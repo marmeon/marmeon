@@ -41,6 +41,7 @@ export class OAuthServiceProvider implements ServiceProvider {
     oauthCredentials('gitlab', { issuer: 'optional' }),
     oauthCredentials('discord'),
   ];
+
   static commands: readonly CommandClass[] = [MakeOAuthCommand, MakeSocialAccountsTableCommand];
   // The migration of `social_accounts`, which `marmeon make:social-accounts-table` and `marmeon publish @marmeon/oauth` copy into the app's `system` module. It is declared here and not on
   // `SocialAccountsServiceProvider`: publish reads only the providers a package exports at its main entry, and the table serves `@marmeon/oauth/accounts`.
@@ -53,7 +54,17 @@ export class OAuthServiceProvider implements ServiceProvider {
     // Per request: it writes into the session of the browser that asks.
     container.scoped(OAuth, (c) => {
       const node = c.make(EnvironmentConfig).node;
-      return new OAuth(c.make(OAuthProviders), () => (container.has(Session) ? c.make(Session) : undefined), () => (container.has(SessionConfig) ? c.make(SessionConfig) : undefined), () => c.make(HttpClient), c.make(OAuthConfig), c.make(Clock), c.make(Logger), node === 'development' || node === 'test');
+
+      return new OAuth(
+        c.make(OAuthProviders),
+        () => (container.has(Session) ? c.make(Session) : undefined),
+        () => (container.has(SessionConfig) ? c.make(SessionConfig) : undefined),
+        () => c.make(HttpClient),
+        c.make(OAuthConfig),
+        c.make(Clock),
+        c.make(Logger),
+        node === 'development' || node === 'test',
+      );
     });
   }
 

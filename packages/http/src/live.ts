@@ -18,7 +18,9 @@ import type { LiveSubscription } from './protocol.ts';
  * closing when an account's sign-ins end, which `@marmeon/auth` and `@marmeon/session` announce internally.
  */
 export interface LiveAudience {
-  check(): Promise<{ readonly kind: 'guest' } | { readonly kind: 'ended' } | { readonly kind: 'account'; readonly scope: string }>;
+  check(): Promise<
+    { readonly kind: 'guest' } | { readonly kind: 'ended' } | { readonly kind: 'account'; readonly scope: string }
+  >;
 }
 
 export const LiveAudience = token<LiveAudience>('LiveAudience');
@@ -54,14 +56,18 @@ function checkedOnly(only: unknown, where: string): readonly string[] | undefine
   if (!Array.isArray(only) || !only.every((name) => typeof name === 'string' && name !== '')) {
     throw new TypeError(`${where}: only is a list of prop names, got ${JSON.stringify(only)}.`);
   }
+
   return [...(only as string[])];
 }
 
 /** `channel` when it is a channel's name — else a clear error. */
 export function checkedChannel(channel: unknown, where: string): string {
   if (!isLiveChannel(channel)) {
-    throw new TypeError(`${where}: a live channel is a name of letters, digits, "_", "-", "." and ":" (at most 200) — got ${JSON.stringify(channel)}.`);
+    throw new TypeError(
+      `${where}: a live channel is a name of letters, digits, "_", "-", "." and ":" (at most 200) — got ${JSON.stringify(channel)}.`,
+    );
   }
+
   return channel;
 }
 
@@ -79,7 +85,9 @@ const declared = new WeakMap<object, LiveDeclaration[]>();
 export function addLive<R extends object>(result: R, channel: unknown, options: { only?: unknown } = {}): R {
   const where = `.live(${JSON.stringify(channel)})`;
   const only = checkedOnly(options.only, where);
+
   declared.set(result, [...(declared.get(result) ?? []), { channel: checkedChannel(channel, where), ...(only ? { only } : {}) }]);
+
   return result;
 }
 
@@ -91,12 +99,17 @@ export function liveOf(result: object): readonly LiveDeclaration[] {
 /** `to` (made from `from`: a layer from its view) declares what `from` did. */
 export function carryLive(from: object, to: object): void {
   const subscriptions = declared.get(from);
+
   if (subscriptions) declared.set(to, [...subscriptions]);
 }
 
 /** Defines `.live()` on a plain result object — not enumerable: a result is data. */
 export function withLiveMethod<R extends object>(result: R): R {
-  Object.defineProperty(result, 'live', { enumerable: false, value: (channel: unknown, options?: { only?: unknown }) => addLive(result, channel, options) });
+  Object.defineProperty(result, 'live', {
+    enumerable: false,
+    value: (channel: unknown, options?: { only?: unknown }) => addLive(result, channel, options),
+  });
+
   return result;
 }
 
@@ -105,7 +118,9 @@ export function withLiveMethod<R extends object>(result: R): R {
  * expected type: `'avtar' is not a prop of this page — its props: activity, profile, …`.
  */
 export type LiveOnly<O extends readonly string[], Names extends string, What extends string = 'this page'> = {
-  readonly [I in keyof O]: O[I] extends Names ? O[I] : `'${O[I] & string}' is not a prop of ${What} — its props: ${JoinNames<Names>}`;
+  readonly [I in keyof O]: O[I] extends Names
+    ? O[I]
+    : `'${O[I] & string}' is not a prop of ${What} — its props: ${JoinNames<Names>}`;
 };
 
 /**
@@ -113,7 +128,9 @@ export type LiveOnly<O extends readonly string[], Names extends string, What ext
  * the props the hint names, `broadcast.refresh(channel, { only })`; all of them when it names none) when the server hints a
  * change, over one stream per tab. Default `only`: whatever the hint names, or everything.
  */
-export type LiveMethod<R, Names extends string, What extends string = 'this page'> = <const O extends readonly string[] = readonly []>(
+export type LiveMethod<R, Names extends string, What extends string = 'this page'> = <
+  const O extends readonly string[] = readonly [],
+>(
   channel: string,
   options?: { readonly only?: LiveOnly<O, Names, What> },
 ) => R;
@@ -145,18 +162,23 @@ export async function signedLive(
   if (declarations.length === 0) return undefined;
   const subscriptions: LiveSubscription[] = [];
   const tokens = new Map<string, string>();
+
   for (const declaration of declarations) {
     const channel = typeof declaration.channel === 'function' ? await declaration.channel() : declaration.channel;
+
     if (channel === undefined || channel === null) continue;
     const name = checkedChannel(channel, 'A shared live channel');
     let token = tokens.get(name);
+
     if (token === undefined) {
       token = signer().sign(name);
       // No session to bind it to in a read-only request (a guest's island): no subscription, the answer itself still goes out.
       if (token === undefined) continue;
       tokens.set(name, token);
     }
+
     subscriptions.push({ channel: name, ...(declaration.only ? { only: declaration.only } : {}), token });
   }
+
   return subscriptions.length > 0 ? subscriptions : undefined;
 }

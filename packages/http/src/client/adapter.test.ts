@@ -73,10 +73,12 @@ async function createTextApp(rootId = 'app') {
   const render = async (page: PageObject) => {
     root.textContent = `${page.component} ${JSON.stringify(page.props)}`;
   };
+
   // "Hydrating" plain text means keeping the server's; without markup the adapter renders the page itself.
   if (!hasServerMarkup(root)) await render(initialPage);
   const navigator = new Navigator({ features: [historyFallback], initialPage, render });
   const stops = [navigator.start(), showProgress(navigator, { delayMs: 0 })];
+
   return { navigator, root, stop: () => stops.forEach((stop) => stop()) };
 }
 
@@ -86,27 +88,44 @@ const users: Record<string, string> = { '1': 'Ada', '2': 'Grace' };
 const requests: { method: string; url: string; headers: Record<string, string> }[] = [];
 let slow: Promise<void> | undefined;
 
-const page = (component: string, url: string, props: Record<string, unknown>, extra: Partial<PageObject> = {}): PageObject => ({ component, url, props, version: 'v1', ...extra });
+const page = (component: string, url: string, props: Record<string, unknown>, extra: Partial<PageObject> = {}): PageObject => ({
+  component,
+  url,
+  props,
+  version: 'v1',
+  ...extra,
+});
 
 function respond(body: PageObject, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json' } });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json' },
+  });
 }
 
 /** `/users/:id` with a deferred `activity` and an optional `stats` (only by name, in a partial reload); `POST /logout` → 409. */
 async function server(input: string, init: RequestInit = {}): Promise<Response> {
   const url = new URL(input, 'https://app.test');
   const headers = { ...(init.headers as Record<string, string>) };
+
   requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers });
   await slow;
   if (url.pathname === '/logout' && init.method === 'POST') {
     // Signing out: ClientHistory.clear() — the client must load the next page fully and forget what it kept.
     return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
   }
+
   const id = /^\/users\/(\d+)$/.exec(url.pathname)?.[1];
+
   if (!id || !users[id]) return new Response('not found', { status: 404 });
   const all = { user: users[id], activity: [`${users[id]} signed in`], stats: { links: Number(id) * 3 } };
   const partial = headers[PARTIAL_COMPONENT_HEADER] === 'users/Show' ? headers[PARTIAL_DATA_HEADER]?.split(',') : undefined;
-  if (partial) return respond(page('users/Show', url.pathname, Object.fromEntries(partial.map((key) => [key, all[key as keyof typeof all]]))));
+
+  if (partial)
+    return respond(
+      page('users/Show', url.pathname, Object.fromEntries(partial.map((key) => [key, all[key as keyof typeof all]]))),
+    );
+
   return respond(page('users/Show', url.pathname, { user: all.user }, { deferredProps: { default: ['activity'] } }));
 }
 
@@ -126,16 +145,22 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = server as typeof fetch;
     document.cookie = 'XSRF-TOKEN=token-from-the-cookie';
     const loads: string[] = [];
+
     window.location.assign = (url: string | URL) => void loads.push(String(url));
     serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
 
     const { navigator, root, stop } = await createTextApp();
     const text = () => root.textContent ?? '';
+
     expect(text()).toBe('users/Show {"user":"Ada"}'); // the server's markup, kept
 
     // A visit: the next page as JSON, rendered by the adapter; the history entry holds no props.
     await navigator.visit('/users/2');
-    expect(requests.at(-1)).toMatchObject({ method: 'GET', url: '/users/2', headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-version': 'v1' } });
+    expect(requests.at(-1)).toMatchObject({
+      method: 'GET',
+      url: '/users/2',
+      headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-version': 'v1' },
+    });
     expect(window.location.pathname).toBe('/users/2');
     expect(text()).toContain('"user":"Grace"');
     expect(isHistoryState(window.history.state)).toBe(true);
@@ -143,10 +168,14 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
     // Deferred props: loaded right after the page showed, by a partial reload of their group, merged in.
     await vi.waitFor(() => expect(text()).toBe('users/Show {"user":"Grace","activity":["Grace signed in"]}'));
-    expect(requests.at(-1)!.headers).toMatchObject({ [PARTIAL_COMPONENT_HEADER]: 'users/Show', [PARTIAL_DATA_HEADER]: 'activity' });
+    expect(requests.at(-1)!.headers).toMatchObject({
+      [PARTIAL_COMPONENT_HEADER]: 'users/Show',
+      [PARTIAL_DATA_HEADER]: 'activity',
+    });
 
     // Back and Forward: from the in-memory cache — no request, the page as it was left.
     const asked = requests.length;
+
     window.history.back();
     await vi.waitFor(() => expect(text()).toContain('"user":"Ada"'));
     expect(window.location.pathname).toBe('/users/1');
@@ -156,8 +185,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
     // A partial reload: only `stats` is asked for and sent, and merged into the props the page has.
     let release!: () => void;
+
     slow = new Promise((done) => (release = done));
     const reloading = navigator.reload({ only: ['stats'] });
+
     // The progress bar of the core shows while it runs (delay 0) — plain DOM, no adapter code.
     await vi.waitFor(() => expect(document.querySelector(`[${PROGRESS_ATTRIBUTE}]`)).not.toBeNull());
     release();
@@ -168,7 +199,12 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     // A 409 with a location (signing out, a new build): a full page load there, every page in memory dropped.
     expect(navigator.cachedPages).toBeGreaterThan(0);
     const ended = await navigator.visit('/logout', { method: 'post' });
-    expect(requests.at(-1)).toMatchObject({ method: 'POST', url: '/logout', headers: { 'x-xsrf-token': 'token-from-the-cookie' } });
+
+    expect(requests.at(-1)).toMatchObject({
+      method: 'POST',
+      url: '/logout',
+      headers: { 'x-xsrf-token': 'token-from-the-cookie' },
+    });
     expect(ended).toBeUndefined();
     expect(loads).toEqual(['https://app.test/login']);
     expect(navigator.cachedPages).toBe(0);
@@ -180,6 +216,7 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => server(input, init)) as typeof fetch;
     const { navigator, stop } = await createTextApp();
     const forged = new RegionOwner(navigator.regionOwner.entry);
+
     expect(() => navigator.use(islands).region('/islands/sign-ins', { owner: forged })).toThrow(TypeError);
     expect(forged.live.size).toBe(0);
     expect(navigator.regionOwner.live.size).toBe(0);
@@ -192,6 +229,7 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => server(input, init)) as typeof fetch;
     const mine = await createTextApp();
     const other = new Navigator({ features: [], initialPage: readInitialPage(), render: async () => undefined });
+
     expect(() => mine.navigator.use(islands).region('/islands/sign-ins', { owner: other.regionOwner })).toThrow(TypeError);
     expect(() => other.use(islands).region('/islands/sign-ins', { owner: mine.navigator.regionOwner })).toThrow(TypeError);
     expect(requests).toEqual([]);
@@ -199,9 +237,11 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     // A key nothing shows gets a detached store: it creates no slot and is empty again on the next ask.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const lost = mine.navigator.use(remember).of('no-such-entry');
+
     lost.set('draft', 'x');
     expect(mine.navigator.use(remember).of('no-such-entry').size).toBe(0);
     const unselected = mine.navigator.use(selection).of('members', 'no-such-entry');
+
     unselected.set([1], true);
     expect(mine.navigator.use(selection).of('members', 'no-such-entry').keys).toEqual([]);
     expect(mine.navigator.regionOwner.entry).toBe(entry);
@@ -216,12 +256,17 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
       const headers = { ...(init.headers as Record<string, string>) };
+
       requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers });
       if (headers[REGION_HEADER] !== 'island') return server(input, init);
       // The server's side (packages/server): the island's region object — or, for the admins' island, its outcome.
-      if (url.pathname === '/islands/admins') return new Response(null, { status: 204, headers: { [REGION_STATUS_HEADER]: 'forbidden' } });
+      if (url.pathname === '/islands/admins')
+        return new Response(null, { status: 204, headers: { [REGION_STATUS_HEADER]: 'forbidden' } });
       const body = { component: 'dashboard/SignIns', props: { who: ['Ada'] }, url: url.pathname + url.search, version: 'v1' };
-      return new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' } });
+
+      return new Response(JSON.stringify(body), {
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' },
+      });
     }) as typeof fetch;
     serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
     // The adapter: a page renders its islands into elements of their own, from the regions of its entry (`owner`).
@@ -232,12 +277,15 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
       const region = navigator.use(islands).region(url, { owner });
       const draw = () => {
         const { status, region: shown } = region.snapshot;
+
         element.textContent = shown ? `${shown.component} ${JSON.stringify(shown.props)}` : status;
       };
+
       region.subscribe(draw);
       draw();
       void region.load();
     };
+
     navigator = new Navigator({
       features: [historyFallback],
       initialPage,
@@ -248,14 +296,20 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
       },
     });
     const stop = navigator.start();
+
     await navigator.visit('/users/2');
     const island = () => root.querySelector('#island')!.textContent;
+
     await vi.waitFor(() => expect(island()).toBe('dashboard/SignIns {"who":["Ada"]}'));
     expect(root.querySelector('#admins')!.textContent).toBe('forbidden');
-    expect(requests.filter((request) => request.headers[REGION_HEADER] === 'island').map((request) => request.url)).toEqual(['/islands/sign-ins?limit=5', '/islands/admins']);
+    expect(requests.filter((request) => request.headers[REGION_HEADER] === 'island').map((request) => request.url)).toEqual([
+      '/islands/sign-ins?limit=5',
+      '/islands/admins',
+    ]);
 
     await navigator.visit('/users/1');
     const asked = requests.length;
+
     window.history.back();
     await vi.waitFor(() => expect(window.location.pathname).toBe('/users/2'));
     await vi.waitFor(() => expect(island()).toBe('dashboard/SignIns {"who":["Ada"]}'));
@@ -269,8 +323,13 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it("names the package entry it runs in on every request — and sends nothing in the app's own document", async () => {
     window.fetch = server as typeof fetch;
     serverRenderedDocument(page('status::Index', '/users/1', {}, { entry: 'status' }));
-    const inEntry = new Navigator({ features: [historyFallback, islands], initialPage: readInitialPage(), render: async () => undefined });
+    const inEntry = new Navigator({
+      features: [historyFallback, islands],
+      initialPage: readInitialPage(),
+      render: async () => undefined,
+    });
     const stopEntry = inEntry.start();
+
     await inEntry.visit('/users/2');
     await inEntry.use(islands).region('/islands/admins').load();
     // The visit, its deferred props and the island: all of them.
@@ -283,6 +342,7 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     serverRenderedDocument(page('users/Show', '/users/1', {}));
     const app = new Navigator({ features: [historyFallback], initialPage: readInitialPage(), render: async () => undefined });
     const stopApp = app.start();
+
     await app.visit('/users/2');
     expect(requests.length).toBeGreaterThanOrEqual(1);
     expect(requests.some((request) => 'x-marmeon-entry' in request.headers)).toBe(false);
@@ -291,11 +351,18 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
   it('loads a page of another entry fully: a 409 for `entry` is not postponed like a new build', async () => {
     const loads: string[] = [];
+
     window.location.assign = (url: string | URL) => void loads.push(String(url));
-    window.fetch = (async () => new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/status', [RELOAD_HEADER]: 'entry' } })) as typeof fetch;
+    window.fetch = (async () =>
+      new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/status', [RELOAD_HEADER]: 'entry' } })) as typeof fetch;
     serverRenderedDocument(page('users/Show', '/users/1', {}));
-    const navigator = new Navigator({ features: [historyFallback], initialPage: readInitialPage(), render: async () => undefined });
+    const navigator = new Navigator({
+      features: [historyFallback],
+      initialPage: readInitialPage(),
+      render: async () => undefined,
+    });
     const stop = navigator.start();
+
     await navigator.visit('/status');
     expect(loads).toEqual([`${window.location.origin}/status`]);
     stop();
@@ -304,14 +371,23 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it('shows the exception of an island whose answer speaks another protocol version', async () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const headers = { ...(init.headers as Record<string, string>) };
+
       if (headers[REGION_HEADER] !== 'island') return server(input, init);
       const body = { component: 'dashboard/SignIns', props: {}, url: '/islands/sign-ins', version: 'v1' };
-      return new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: '2', [REGION_HEADER]: 'island', 'content-type': 'application/json' } });
+
+      return new Response(JSON.stringify(body), {
+        headers: { [PAGE_HEADER]: '2', [REGION_HEADER]: 'island', 'content-type': 'application/json' },
+      });
     }) as typeof fetch;
     serverRenderedDocument(page('users/Show', '/users/1', {}));
-    const navigator = new Navigator({ features: [historyFallback], initialPage: readInitialPage(), render: async () => undefined });
+    const navigator = new Navigator({
+      features: [historyFallback],
+      initialPage: readInitialPage(),
+      render: async () => undefined,
+    });
     const stop = navigator.start();
     const region = navigator.use(islands).region('/islands/sign-ins');
+
     await region.load();
     expect(region.snapshot.status).toBe('exception');
     stop();
@@ -321,8 +397,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
       const headers = { ...(init.headers as Record<string, string>) };
+
       requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers });
       if (url.pathname !== '/users/1/edit') return server(input, init);
+
       // The server's side: a layer's page object (`this.view(…).layer({ base })`).
       return respond(page('users/Edit', '/users/1/edit', { name: 'Ada' }, { layer: { key: 'users/Edit', base: '/users/1' } }));
     }) as typeof fetch;
@@ -342,11 +420,15 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
           pageRenders++;
           root.innerHTML = `<p>${next.component}</p><div id="layers"></div>`;
         }
-        root.querySelector('#layers')!.innerHTML = layers.map((layer) => `<dialog open data-depth="${layer.depth}">${layer.page.component}</dialog>`).join('');
+
+        root.querySelector('#layers')!.innerHTML = layers
+          .map((layer) => `<dialog open data-depth="${layer.depth}">${layer.page.component}</dialog>`)
+          .join('');
       },
     });
     const stop = navigator.start();
     const dialogs = () => [...root.querySelectorAll('dialog')].map((dialog) => dialog.textContent);
+
     // A plain visit, and the adapter attached no layers: the server answers with one, the core loads the layers' chunk first.
     await navigator.visit('/users/1/edit');
     expect(dialogs()).toEqual(['users/Edit']);
@@ -365,9 +447,14 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = server as typeof fetch;
     window.history.replaceState(null, '', '/users/1');
     // What the SSR stream left in the document: the island's markup and, in its boundary, the `RegionResult` the kernel resolved.
-    const streamed: RegionResult = { status: 'ready', region: { component: 'dashboard/SignIns', props: { who: ['Ada'] }, url: '/islands/sign-ins', version: 'v1' } };
+    const streamed: RegionResult = {
+      status: 'ready',
+      region: { component: 'dashboard/SignIns', props: { who: ['Ada'] }, url: '/islands/sign-ins', version: 'v1' },
+    };
+
     serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
-    document.getElementById('app')!.innerHTML = `<p>users/Show</p><div id="island">dashboard/SignIns {"who":["Ada"]}</div><script type="application/json" id="marmeon-island-0">${scriptJson(streamed)}</script>`;
+    document.getElementById('app')!.innerHTML =
+      `<p>users/Show</p><div id="island">dashboard/SignIns {"who":["Ada"]}</div><script type="application/json" id="marmeon-island-0">${scriptJson(streamed)}</script>`;
     const initialPage = readInitialPage();
     const root = await rootElement('app');
     let navigator!: Navigator;
@@ -375,16 +462,20 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
       // The adapter reads the data block once, while hydrating — a later render (Back) finds the region in the entry's memory.
       const block = document.getElementById('marmeon-island-0');
       const initial = block ? regionInitial(JSON.parse(block.textContent!) as RegionResult) : undefined;
+
       block?.remove();
       const region = navigator.use(islands).region('/islands/sign-ins', { owner, initial });
       const draw = () => {
         const shown = region.snapshot.region;
+
         element.textContent = shown ? `${shown.component} ${JSON.stringify(shown.props)}` : region.snapshot.status;
       };
+
       region.subscribe(draw);
       draw();
       void region.load();
     };
+
     navigator = new Navigator({
       features: [historyFallback],
       initialPage,
@@ -394,8 +485,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
       },
     });
     const stop = navigator.start();
+
     renderIsland(root.querySelector('#island')!, navigator.regionOwner);
     const island = () => root.querySelector('#island')!.textContent;
+
     expect(island()).toBe('dashboard/SignIns {"who":["Ada"]}');
     await navigator.visit('/users/2');
     window.history.back();
@@ -409,8 +502,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
       const headers = { ...(init.headers as Record<string, string>) };
+
       requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers });
       if (url.pathname !== '/users/1/edit') return server(input, init);
+
       return respond(page('users/Edit', '/users/1/edit', { name: 'Ada' }, { layer: { key: 'users/Edit', base: '/users/1' } }));
     }) as typeof fetch;
     window.history.replaceState(null, '', '/users/1');
@@ -425,10 +520,12 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     });
     const stop = navigator.start();
     const dialogs = () => [...root.querySelectorAll('dialog')].map((dialog) => dialog.textContent);
+
     await navigator.visit('/users/1/edit', { layer: true });
     expect(requests.at(-1)!.headers).toMatchObject({ [REGION_HEADER]: 'layer' });
     expect(window.history.state).toMatchObject({ layer: { depth: 1 } });
     const asked = requests.length;
+
     window.history.back();
     await vi.waitFor(() => expect(dialogs()).toEqual([]));
     window.history.forward();
@@ -441,28 +538,45 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it('runs an action with an optimistic patch: shown at once, rolled back on a 422 — kept, with its flash, on success', async () => {
     let answer: 'invalid' | 'ok' = 'invalid';
     let release!: () => void;
+
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
       const headers = { ...(init.headers as Record<string, string>) };
+
       requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers });
       if (headers[ACTION_HEADER] !== 'true') return server(input, init);
       await new Promise<void>((done) => (release = done));
-      if (answer === 'invalid') return new Response(JSON.stringify({ message: 'Invalid.', errors: { link: ['Not yours.'] } }), { status: 422, headers: { 'content-type': 'application/json' } });
+      if (answer === 'invalid')
+        return new Response(JSON.stringify({ message: 'Invalid.', errors: { link: ['Not yours.'] } }), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        });
       // The kernel's answer to an action that redirected: 204 + where to, and the flash messages it took.
       const flash = [{ id: 'f1', key: 'toast', data: { message: 'Removed.' } }];
-      return new Response(null, { status: 204, headers: { [ACTION_REDIRECT_HEADER]: '/users/1', [FLASH_HEADER]: encodeURIComponent(JSON.stringify(flash)) } });
+
+      return new Response(null, {
+        status: 204,
+        headers: { [ACTION_REDIRECT_HEADER]: '/users/1', [FLASH_HEADER]: encodeURIComponent(JSON.stringify(flash)) },
+      });
     }) as typeof fetch;
     window.history.replaceState(null, '', '/users/1');
     serverRenderedDocument(page('users/Show', '/users/1', { links: ['blog', 'code'] }));
     const { navigator, root, stop } = await createTextApp();
     const toasts: string[] = [];
+
     navigator.on('flash', (message) => toasts.push((message.data as { message: string }).message));
     // The adapter attaches the features where it uses them: actions, and the patches of the page's entry.
     const run = navigator.use(actions).run;
     const pageTarget = () => navigator.use(optimistic).target(navigator.regionOwner.entry!);
-    const withoutCode = { target: pageTarget(), patch: (props: Readonly<Record<string, unknown>>) => ({ links: (props.links as string[]).filter((link) => link !== 'code') }) };
+    const withoutCode = {
+      target: pageTarget(),
+      patch: (props: Readonly<Record<string, unknown>>) => ({
+        links: (props.links as string[]).filter((link) => link !== 'code'),
+      }),
+    };
 
     const failing = run('/users/1/links/code', { method: 'delete', optimistic: withoutCode });
+
     await vi.waitFor(() => expect(root.textContent).toBe('users/Show {"links":["blog"]}')); // at once, before the answer
     release();
     expect(await failing).toMatchObject({ ok: false, kind: 'invalid', errors: { link: ['Not yours.'] } });
@@ -471,6 +585,7 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
     answer = 'ok';
     const succeeding = run('/users/1/links/code', { method: 'delete', optimistic: { ...withoutCode, target: pageTarget() } });
+
     await vi.waitFor(() => expect(root.textContent).toBe('users/Show {"links":["blog"]}'));
     release();
     expect(await succeeding).toMatchObject({ ok: true, kind: 'redirect', redirect: '/users/1' });
@@ -483,19 +598,25 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
   it('fires a flash message once: not again for a partial reload that brings it again, nor for Back/Forward', async () => {
     const toast = { id: 'saved-1', key: 'toast', data: { message: 'Saved.' } };
+
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
       const headers = { ...(init.headers as Record<string, string>) };
+
       requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers });
-      if (url.pathname === '/users/1' && init.method === 'PUT') return respond(page('users/Show', '/users/1', { user: 'Ada L.' }, { flash: [toast] }));
+      if (url.pathname === '/users/1' && init.method === 'PUT')
+        return respond(page('users/Show', '/users/1', { user: 'Ada L.' }, { flash: [toast] }));
       // A race of two requests delivered the same message twice: by its id, it fires once.
-      if (headers[PARTIAL_DATA_HEADER]) return respond(page('users/Show', '/users/1', { stats: { links: 3 } }, { flash: [toast] }));
+      if (headers[PARTIAL_DATA_HEADER])
+        return respond(page('users/Show', '/users/1', { stats: { links: 3 } }, { flash: [toast] }));
+
       return server(input, init);
     }) as typeof fetch;
     window.history.replaceState(null, '', '/users/1');
     serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
     const { navigator, stop } = await createTextApp();
     const toasts: string[] = [];
+
     navigator.onFlash('toast', (message) => toasts.push((message.data as { message: string }).message));
     await navigator.visit('/users/1', { method: 'put', data: { name: 'Ada L.' } });
     expect(toasts).toEqual(['Saved.']);
@@ -526,11 +647,13 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
       confirm: (request) => (asked.push(`${request.kind}: ${request.message}`), answer),
     });
     const stop = navigator.start();
+
     await navigator.visit('/users/2');
     await vi.waitFor(() => expect(root.textContent).toContain('activity')); // its deferred props are in
     let dirty = true;
     const lift = navigator.use(guard).add({ message: 'Unsaved changes.', active: () => dirty });
     const sent = requests.length;
+
     expect(await navigator.visit('/users/1')).toBeUndefined();
     expect(requests.length).toBe(sent); // Stay: nothing sent
     expect(asked).toEqual(['leave: Unsaved changes.']);
@@ -555,14 +678,23 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it('shows an instant visit’s placeholder, remembers state per entry and postpones a new build — all from the core', async () => {
     let release!: () => void;
     let newBuild = false;
+
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
-      requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers: { ...(init.headers as Record<string, string>) } });
-      if (newBuild) return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: url.pathname, [RELOAD_HEADER]: 'version' } });
+
+      requests.push({
+        method: init.method ?? 'GET',
+        url: url.pathname + url.search,
+        headers: { ...(init.headers as Record<string, string>) },
+      });
+      if (newBuild)
+        return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: url.pathname, [RELOAD_HEADER]: 'version' } });
       if (url.pathname === '/users/2') await new Promise<void>((done) => (release = done));
+
       return server(input, init);
     }) as typeof fetch;
     const loads: string[] = [];
+
     window.location.assign = (url: string | URL) => void loads.push(String(url));
     window.history.replaceState(null, '', '/users/1');
     serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
@@ -578,15 +710,18 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
         root.textContent = `${next.component} ${JSON.stringify(next.props)}`;
       },
     });
+
     owner = navigator.regionOwner;
     // Instant visits — attached where an instant link renders (React loads them then).
     navigator.use(instant);
     const stop = navigator.start();
     // Remembered state of /users/1's entry — the feature attached where a component remembers.
     const remembered = () => navigator.use(remember).of(owner.entry!);
+
     remembered().set('tab', 'links');
 
     const visiting = navigator.visit('/users/2', { instant: { component: 'users/Show', props: { name: 'Grace' } } });
+
     await vi.waitFor(() => expect(root.textContent).toBe('Loading Grace …'));
     expect(window.location.pathname).toBe('/users/1'); // the entry comes with the page
     release();
@@ -626,7 +761,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     });
     const stop = navigator.start();
     // Page requests — not the deferred props a page loads after it.
-    const pages = () => requests.filter((request) => !request.headers[PARTIAL_DATA_HEADER]).map((request) => `${request.method} ${request.url} ${request.headers[PURPOSE_HEADER] ?? ''}`.trim());
+    const pages = () =>
+      requests
+        .filter((request) => !request.headers[PARTIAL_DATA_HEADER])
+        .map((request) => `${request.method} ${request.url} ${request.headers[PURPOSE_HEADER] ?? ''}`.trim());
 
     // An instant link rendered (its feature attached), then the pointer rested on it: the prefetch feature attaches with its
     // chunk, after the instant visits — its hooks still run first (`order`), so the instant visit knows the page is here.
@@ -651,7 +789,9 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
 
   it('reloads what a view declares when Back shows it from memory — with the revalidateOnBack feature attached', async () => {
     window.fetch = server as typeof fetch;
-    const revalidations = () => requests.filter((request) => request.headers[PARTIAL_DATA_HEADER] === 'stats').map((request) => request.url);
+    const revalidations = () =>
+      requests.filter((request) => request.headers[PARTIAL_DATA_HEADER] === 'stats').map((request) => request.url);
+
     for (const attached of [false, true]) {
       window.history.replaceState(null, '', '/users/1');
       serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
@@ -663,8 +803,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
         // The view says so (React: `Show.revalidateOnBack = ['stats']`) — read by the feature, when it is attached.
         revalidateOnBack: (component) => (component === 'users/Show' ? ['stats'] : undefined),
       });
+
       if (attached) navigator.use(revalidateOnBack);
       const stop = navigator.start();
+
       await navigator.visit('/users/2');
       requests.length = 0;
       window.history.back();
@@ -680,15 +822,31 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it('keeps URL state with the query-state feature, attached where it is used', async () => {
     window.fetch = (async (input: string, init: RequestInit = {}) => {
       const url = new URL(input, 'https://app.test');
-      requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search, headers: { ...(init.headers as Record<string, string>) } });
+
+      requests.push({
+        method: init.method ?? 'GET',
+        url: url.pathname + url.search,
+        headers: { ...(init.headers as Record<string, string>) },
+      });
       const sort = url.searchParams.get('sort') ?? 'name';
-      return respond(page('people/Index', url.pathname + url.search, { people: sort === 'name' ? ['Ada', 'Grace'] : ['Grace', 'Ada'] }, { query: { sort }, queryDefaults: { sort: 'name' } }));
+
+      return respond(
+        page(
+          'people/Index',
+          url.pathname + url.search,
+          { people: sort === 'name' ? ['Ada', 'Grace'] : ['Grace', 'Ada'] },
+          { query: { sort }, queryDefaults: { sort: 'name' } },
+        ),
+      );
     }) as typeof fetch;
     window.history.replaceState(null, '', '/people');
-    serverRenderedDocument(page('people/Index', '/people', { people: ['Ada', 'Grace'] }, { query: {}, queryDefaults: { sort: 'name' } }));
+    serverRenderedDocument(
+      page('people/Index', '/people', { people: ['Ada', 'Grace'] }, { query: {}, queryDefaults: { sort: 'name' } }),
+    );
     const { navigator, root, stop } = await createTextApp();
     // The adapter attaches it where a component shows query state — an app without it carries none of its code.
     const state = navigator.use(queryState).create<{ sort: string }>({ only: ['people'] });
+
     expect(state.value()).toEqual({ sort: 'name' });
     state.set({ sort: '-name' });
     expect(state.value()).toEqual({ sort: '-name' }); // at once — the URL follows with the visit
@@ -705,6 +863,7 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
     document.getElementById('app')!.innerHTML = '\n  ';
     const { root, stop } = await createTextApp();
+
     expect(root.textContent).toBe('users/Show {"user":"Ada"}');
     stop();
   });
@@ -712,29 +871,46 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it('shares link and form behaviour: which clicks visit, the first error per field', () => {
     const click = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, defaultPrevented: false };
     const location = { href: 'https://app.test/users/1', origin: 'https://app.test' };
+
     expect(visitUrlOf(click, '/users/2?tab=links#top', undefined, location)).toBe('https://app.test/users/2?tab=links#top');
     expect(visitUrlOf({ ...click, metaKey: true }, '/users/2', undefined, location)).toBeUndefined(); // a new tab
     expect(visitUrlOf(click, '/users/2', '_blank', location)).toBeUndefined();
     expect(visitUrlOf(click, 'https://example.com/', undefined, location)).toBeUndefined();
     expect(visitUrlOf({ ...click, defaultPrevented: true }, '/users/2', undefined, location)).toBeUndefined();
-    expect(Object.keys(firstErrors(page('users/Edit', '/users/1/edit', { errors: JSON.parse('{"__proto__":["Bad."],"toString":["Bad."]}') })))).toEqual(['__proto__', 'toString']);
-    expect(firstErrors(page('users/Edit', '/users/1/edit', { errors: { name: ['Too short.', 'Taken.'], bio: 'Too long.' } }))).toEqual({ name: 'Too short.', bio: 'Too long.' });
+    expect(
+      Object.keys(
+        firstErrors(page('users/Edit', '/users/1/edit', { errors: JSON.parse('{"__proto__":["Bad."],"toString":["Bad."]}') })),
+      ),
+    ).toEqual(['__proto__', 'toString']);
+    expect(
+      firstErrors(page('users/Edit', '/users/1/edit', { errors: { name: ['Too short.', 'Taken.'], bio: 'Too long.' } })),
+    ).toEqual({ name: 'Too short.', bio: 'Too long.' });
   });
 
   it('validates a plain form live: an input left shows the server’s message in the DOM, the password never leaves', async () => {
     const sent: { fields: string | null; body: string }[] = [];
+
     window.fetch = (async (_input: string, init: RequestInit = {}) => {
       const headers = init.headers as Record<string, string>;
+
       sent.push({ fields: headers[VALIDATE_HEADER] ?? null, body: String(init.body) });
       const email = (JSON.parse(String(init.body)) as { email?: string }).email;
+
       return email === 'ada@example.com'
-        ? new Response(JSON.stringify({ errors: { email: ['Taken.'] } }), { status: 422, headers: { 'content-type': 'application/json', [VALIDATED_HEADER]: 'email' } })
+        ? new Response(JSON.stringify({ errors: { email: ['Taken.'] } }), {
+            status: 422,
+            headers: { 'content-type': 'application/json', [VALIDATED_HEADER]: 'email' },
+          })
         : new Response(null, { status: 204, headers: { [VALIDATED_HEADER]: 'email' } });
     }) as typeof fetch;
     serverRenderedDocument(page('auth/Register', '/register', {}));
     const { navigator, stop } = await createTextApp();
+
     // The adapter's form: plain inputs, an element per error — the core decides when to ask and what lands.
-    document.body.insertAdjacentHTML('beforeend', '<form><input name="email"><input name="password" type="password"><small id="email-error"></small></form>');
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<form><input name="email"><input name="password" type="password"><small id="email-error"></small></form>',
+    );
     const form = document.querySelector('form')!;
     const data = () => Object.fromEntries(new FormData(form)) as Record<string, unknown>;
     // Its code loads on the form's first use: the first input fetches the feature's chunk.
@@ -745,14 +921,17 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
         document.getElementById('email-error')!.textContent = outcome.kind === 'invalid' ? (outcome.errors.email?.[0] ?? '') : '';
       },
     });
+
     form.addEventListener('input', (event) => live.changed((event.target as HTMLInputElement).name));
     form.addEventListener('focusout', (event) => live.blurred((event.target as HTMLInputElement).name));
     const fill = (name: string, value: string) => {
       const input = form.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+
       input.value = value;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     };
+
     fill('password', 'hunter2-secret');
     fill('email', 'ada@example.com');
     await vi.waitFor(() => expect(document.getElementById('email-error')!.textContent).toBe('Taken.'));
@@ -766,7 +945,10 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
   it("loads a page's messages in its locale, falling back where the server says (fallbackLocale)", async () => {
     const calls: unknown[][] = [];
     const messages: PageMessages<string> = { fallback: 'en', load: async (...args) => (calls.push(args), 'catalog') };
-    expect(await loadPageMessages(page('users/Show', '/users/1', {}, { locale: 'fr', fallbackLocale: 'de' }), messages)).toBe('catalog');
+
+    expect(await loadPageMessages(page('users/Show', '/users/1', {}, { locale: 'fr', fallbackLocale: 'de' }), messages)).toBe(
+      'catalog',
+    );
     await loadPageMessages(page('users/Show', '/users/1', {}), messages); // a server without i18n: the loader's own fallback
     expect(calls).toEqual([['fr', { fallback: 'de' }], ['en']]);
     expect(await loadPageMessages(page('users/Show', '/users/1', {}), undefined)).toBeUndefined();
@@ -784,36 +966,48 @@ describe('two tabs of one browser, each a plain-DOM adapter (tab sync)', () => {
         : page('users/Show', pathname, { user: session.user, email: 'ada@example.com' }, { epoch: session.epoch });
     const tab = (url: string) => {
       const win = new FakeWindow(`https://app.test${url}`, channels);
+
       win.handler = (to, init) => {
         const { pathname } = new URL(to);
+
         if (pathname === SESSION_PATH) return Response.json({ epoch: session.epoch });
         if (pathname === '/logout' && init.method === 'POST') {
           session.user = undefined;
           session.epoch = 'guest';
+
           return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
         }
+
         return respond(answer(pathname));
       };
+
       const root = document.createElement('div');
+
       document.body.append(root);
       // The adapter: a page as its component name and props, in text.
       const render = async (shown: PageObject) => void (root.textContent = `${shown.component} ${JSON.stringify(shown.props)}`);
       const load = (path: string) => {
         const initial = answer(path);
+
         void render(initial);
         const navigator = new Navigator({ initialPage: initial, render, window: win, features: [tabSync] });
+
         navigator.start();
+
         return navigator;
       };
+
       return { win, root, navigator: load(url), load };
     };
     const settled = async () => {
       for (let i = 0; i < 6; i++) await new Promise((done) => setTimeout(done, 0));
     };
+
     document.body.innerHTML = '';
 
     const a = tab('/dashboard');
     const b = tab('/dashboard');
+
     await b.navigator.visit('/users/1');
     expect(b.root.textContent).toContain('ada@example.com');
     await settled();
@@ -829,9 +1023,15 @@ describe('two tabs of one browser, each a plain-DOM adapter (tab sync)', () => {
     expect(b.navigator.cachedPages).toBe(0);
     // The reload: the server's page for this browser now.
     const reloaded = b.load('/users/1');
+
     expect(b.root.textContent).toBe('auth/Login {}');
     expect(reloaded.page.epoch).toBe('guest');
     // What the tabs said to each other: epochs, nothing else.
-    expect(channels.posted.map((message) => message.data)).toEqual([{ v: 1, epoch: 'signed-in' }, { v: 1, epoch: 'signed-in' }, { v: 1, epoch: 'guest' }, { v: 1, epoch: 'guest' }]);
+    expect(channels.posted.map((message) => message.data)).toEqual([
+      { v: 1, epoch: 'signed-in' },
+      { v: 1, epoch: 'signed-in' },
+      { v: 1, epoch: 'guest' },
+      { v: 1, epoch: 'guest' },
+    ]);
   });
 });

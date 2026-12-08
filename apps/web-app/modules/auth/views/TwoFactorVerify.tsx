@@ -46,7 +46,9 @@ export default function TwoFactorVerify({ totp, passkey }: { totp: boolean; pass
         </p>
       )}
       {!totp && passkey && <p>{t('two_factor.verify_passkey_intro')}</p>}
-      <p>{!totp && passkey ? t('passkeys.or_recovery') : recovery ? t('two_factor.recovery_intro') : t('two_factor.verify_intro')}</p>
+      <p>
+        {!totp && passkey ? t('passkeys.or_recovery') : recovery ? t('two_factor.recovery_intro') : t('two_factor.verify_intro')}
+      </p>
       <form
         method="post"
         action={route('auth.two-factor.verify.store')}

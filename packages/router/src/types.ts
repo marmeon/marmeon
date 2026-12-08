@@ -56,7 +56,8 @@ export interface RequestContext<TParams extends object = EmptyObject> extends Re
  * What a handler or middleware receives: the request context plus everything
  * that upstream middleware added via `next({ ... })`.
  */
-export type HttpContext<TState extends object = EmptyObject, TParams extends object = EmptyObject> = RequestContext<TParams> & TState;
+export type HttpContext<TState extends object = EmptyObject, TParams extends object = EmptyObject> = RequestContext<TParams> &
+  TState;
 
 /**
  * Middleware that adds nothing may call `next()`; otherwise the extension is mandatory, also when only some
@@ -91,8 +92,10 @@ export interface MiddlewareHandler<TRequires extends object = EmptyObject, TAdds
 }
 
 /** Middleware as a plain object, from `defineMiddleware`. */
-export interface Middleware<TRequires extends object = EmptyObject, TAdds extends object & NoReservedKeys = EmptyObject>
-  extends MiddlewareHandler<TRequires, TAdds> {
+export interface Middleware<
+  TRequires extends object = EmptyObject,
+  TAdds extends object & NoReservedKeys = EmptyObject,
+> extends MiddlewareHandler<TRequires, TAdds> {
   readonly name: string;
   /** The keys it adds to the context; see `DefineMiddlewareOptions`. */
   readonly adds?: readonly string[];
@@ -134,9 +137,12 @@ export interface Invokable<TCtx, TResult = unknown> {
  * plus the validated `body` and the parsed `query`. One type with an optional `request`: a union of "with" and
  * "without request" lets an `authorize` that needs more context slip through the "without" branch.
  */
-export type ControllerClass<TCtx = any, TSchema extends StandardSchemaV1 = any, TQuery extends StandardSchemaV1 = any, TResult = unknown> = (new (
-  ...args: any[]
-) => Invokable<WithQuery<TCtx, TQuery> & BodyOf<TSchema>, TResult>) & {
+export type ControllerClass<
+  TCtx = any,
+  TSchema extends StandardSchemaV1 = any,
+  TQuery extends StandardSchemaV1 = any,
+  TResult = unknown,
+> = (new (...args: any[]) => Invokable<WithQuery<TCtx, TQuery> & BodyOf<TSchema>, TResult>) & {
   readonly request?: RequestDefinition<TSchema, TCtx, TQuery>;
 };
 
@@ -181,7 +187,9 @@ export interface RouteBindingContext<TState extends object = {}> {
 }
 
 /** The state keys the binder class (or any member of a union) reads that the registrar's routes lack — `never` when there are none. */
-type MissingState<B, TState extends object> = B extends new (...args: any[]) => { resolveRouteBinding(value: any, binding: infer C): any }
+type MissingState<B, TState extends object> = B extends new (...args: any[]) => {
+  resolveRouteBinding(value: any, binding: infer C): any;
+}
   ? C extends { readonly ctx: infer Needed }
     ? HttpContext<TState, Readonly<Record<string, string>>> extends Needed
       ? never
@@ -195,7 +203,12 @@ type MissingState<B, TState extends object> = B extends new (...args: any[]) => 
  */
 export type CheckBinderState<B, TState extends object> = [MissingState<B, TState>] extends [never]
   ? unknown
-  : { readonly 'the binder reads more of the request than this route has — bind it behind the middleware that adds it (authenticate(), …), or drop it from its RouteBindingContext<…>': MissingState<B, TState> };
+  : {
+      readonly 'the binder reads more of the request than this route has — bind it behind the middleware that adds it (authenticate(), …), or drop it from its RouteBindingContext<…>': MissingState<
+        B,
+        TState
+      >;
+    };
 
 /** A class that binds route parameters — built per request from the container. */
 export type RouteBinderClass<T = unknown> = (new (...args: any[]) => RouteBinder<T>) & {
@@ -216,7 +229,11 @@ type WithOf<B> = B extends new (...args: any[]) => infer I
   : never;
 
 /** The names `Route.bind(param, B, { with })` takes — none for a binder without a `routeBindingWith`. */
-export type BindingWith<B> = [WithOf<B>] extends [never] ? never : WithOf<B> extends { readonly with: readonly (infer N extends string)[] } ? N : never;
+export type BindingWith<B> = [WithOf<B>] extends [never]
+  ? never
+  : WithOf<B> extends { readonly with: readonly (infer N extends string)[] }
+    ? N
+    : never;
 
 /** What a binder class resolves to — with the relations `W` loaded when `Route.bind()` names some. */
 export type BoundValue<B, W extends string = never> = [W] extends [never]

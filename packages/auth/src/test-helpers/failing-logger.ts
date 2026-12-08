@@ -10,9 +10,11 @@ export const SINK_FAILURES: readonly SinkFailure[] = ['throws', 'rejects'];
 export function failingLogger(failure: SinkFailure): Logger {
   const fail = (): never | Promise<never> => {
     if (failure === 'throws') throw new Error('log sink down');
+
     return Promise.reject(new Error('log sink down'));
   };
   const logger = { debug() {}, info() {}, warn: fail, error: fail, child: () => logger } as unknown as Logger;
+
   return logger;
 }
 
@@ -20,8 +22,10 @@ export function failingLogger(failure: SinkFailure): Logger {
 export function collectUnhandledRejections(): unknown[] {
   const seen: unknown[] = [];
   const collect = (reason: unknown) => void seen.push(reason);
+
   process.on('unhandledRejection', collect);
   onTestFinished(() => void process.off('unhandledRejection', collect));
+
   return seen;
 }
 

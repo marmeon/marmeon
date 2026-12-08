@@ -36,12 +36,15 @@ export class FlashChannel {
    */
   listen(listener: FlashListener, key?: FlashKey): () => void {
     const entry = { key, listener };
+
     this.#listeners.add(entry);
     const heard = this.#waiting.filter((message) => key === undefined || message.key === key);
+
     if (heard.length > 0) {
       this.#waiting = this.#waiting.filter((message) => !heard.includes(message));
       for (const message of heard) call(listener, message);
     }
+
     return () => void this.#listeners.delete(entry);
   }
 
@@ -52,10 +55,12 @@ export class FlashChannel {
       this.#seen.add(message.id);
       if (this.#seen.size > SEEN_LIMIT) this.#seen.delete(this.#seen.values().next().value!);
       const listeners = [...this.#listeners].filter((entry) => entry.key === undefined || entry.key === message.key);
+
       if (listeners.length === 0) {
         this.#waiting = [...this.#waiting, message].slice(-WAITING_LIMIT);
         continue;
       }
+
       for (const { listener } of listeners) call(listener, message);
     }
   }
@@ -70,21 +75,28 @@ export class FlashChannel {
 export const FLASH = slot('flash', () => new FlashChannel());
 
 /** Flash messages of answers on their way to the screen — a slot of the document. */
-export const INBOX = slot('inbox', (): FlashMessage[] => [], (inbox) => void inbox.splice(0));
+export const INBOX = slot(
+  'inbox',
+  (): FlashMessage[] => [],
+  (inbox) => void inbox.splice(0),
+);
 
 /** The page without its flash messages, and the messages — the core keeps pages, never what they delivered. */
 export function takeFlash(page: PageObject): { page: PageObject; flash: readonly FlashMessage[] } {
   if (!('flash' in page)) return { page, flash: [] };
   const { flash, ...rest } = page;
+
   return { page: rest, flash: Array.isArray(flash) ? flash : [] };
 }
 
 /** The flash messages of an action's answer (`x-marmeon-flash`) — none when the header is missing or broken. */
 export function flashOfResponse(response: Pick<Response, 'headers'>): readonly FlashMessage[] {
   const header = response.headers.get(FLASH_HEADER);
+
   if (!header) return [];
   try {
     const parsed: unknown = JSON.parse(decodeURIComponent(header));
+
     return Array.isArray(parsed) ? (parsed as FlashMessage[]) : [];
   } catch {
     return [];
@@ -92,5 +104,10 @@ export function flashOfResponse(response: Pick<Response, 'headers'>): readonly F
 }
 
 function isMessage(value: unknown): value is FlashMessage {
-  return typeof value === 'object' && value !== null && typeof (value as { id?: unknown }).id === 'string' && typeof (value as { key?: unknown }).key === 'string';
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { id?: unknown }).id === 'string' &&
+    typeof (value as { key?: unknown }).key === 'string'
+  );
 }

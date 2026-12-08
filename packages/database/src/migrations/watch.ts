@@ -12,8 +12,12 @@ const SETTLE_MS = 100;
  * database lacks a migration, and answered once it has (a `migrate` in another terminal is noticed within a second). Does nothing in
  * any other environment. See docs/migrations.md#while-you-develop.
  */
-export function watchMigrations(app: Application, warn: (message: string) => void = (message) => process.emitWarning(message)): { close(): void } {
+export function watchMigrations(
+  app: Application,
+  warn: (message: string) => void = (message) => process.emitWarning(message),
+): { close(): void } {
   const watchers: FSWatcher[] = [];
+
   if (!environment.isDevelopment()) return { close() {} };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reload = () => {
@@ -21,8 +25,10 @@ export function watchMigrations(app: Application, warn: (message: string) => voi
     timer = setTimeout(() => {
       try {
         const connections = app.container.make(Connections);
+
         for (const name of connections.used()) {
           const metadata = connections.metadata(name);
+
           if (metadata.managed) metadata.reload();
         }
       } catch (error) {
@@ -31,15 +37,18 @@ export function watchMigrations(app: Application, warn: (message: string) => voi
     }, SETTLE_MS);
     timer.unref();
   };
+
   for (const { directory } of migrationDirectories(app)) {
     // A directory that is not there yet is reported by the first query, as in production; one created while the server runs is
     // watched after the next restart.
     if (!existsSync(directory)) continue;
     const watcher = watch(directory, { persistent: false }, reload);
+
     // The directory was removed or cannot be watched any more: the watcher ends, the server runs on.
     watcher.on('error', () => watcher.close());
     watchers.push(watcher);
   }
+
   return {
     close() {
       clearTimeout(timer);

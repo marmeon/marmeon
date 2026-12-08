@@ -20,7 +20,16 @@ export async function runMigration(
   const plan = planOf(migration, options.direction ?? 'up');
   const before = connections.projection();
   const file = { name: 'test', module: 'test' };
-  const run = (db: Kysely<any>) => executePlan(db, connections.options(name).driver, plan, undefined, listCheckOf(before, plan, file), tablesAtOf(before, plan, file));
+  const run = (db: Kysely<any>) =>
+    executePlan(
+      db,
+      connections.options(name).driver,
+      plan,
+      undefined,
+      listCheckOf(before, plan, file),
+      tablesAtOf(before, plan, file),
+    );
+
   // MySQL commits at every schema change: a transaction would not hold the plan together, and the connection refuses it.
   if (connections.options(name).driver === 'mysql') await run(connections.get(name));
   else await connections.get(name).transaction().execute(run);

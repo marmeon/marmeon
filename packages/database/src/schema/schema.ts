@@ -69,7 +69,8 @@ export class Schema {
   /** Refuses a name the migrator keeps its tables under: `migrations` and `migration_lock`; on MySQL also `migration_interruption`, refused when the migration runs. */
   #allowed(table: string, action: string): void {
     // The last segment: `public.migrations` and `main.migrations` are the same table. And the table Kysely sends: `public. migrations` and `public.migrations.x` are the table `migrations` of `public`.
-    if (!mayBeMigratorTable(lastSegment(table), undefined) && !mayBeMigratorTable(tableParts(table).at(-1)!.name, undefined)) return;
+    if (!mayBeMigratorTable(lastSegment(table), undefined) && !mayBeMigratorTable(tableParts(table).at(-1)!.name, undefined))
+      return;
     throw new SchemaError(
       withCode(
         'D4',
@@ -97,20 +98,31 @@ export class Schema {
   #rawAllowed(node: RawNode, driver: Driver): void {
     // The text as the driver's compiler sends it, read with the driver's own lexing (strings, quoted names, comments, dollar quotes, executable comments).
     const text = rawText(node, driver);
-    for (const word of statementWords(text, driver)) if (mayBeMigratorTable(word, undefined)) this.#rawNames(word, driver === 'mysql' && hasExecutableComment(text) ? 'comment' : driver === 'sqlite' ? 'string' : undefined);
+
+    for (const word of statementWords(text, driver))
+      if (mayBeMigratorTable(word, undefined))
+        this.#rawNames(
+          word,
+          driver === 'mysql' && hasExecutableComment(text) ? 'comment' : driver === 'sqlite' ? 'string' : undefined,
+        );
   }
 
   /** Runs the callback that describes a table, and closes the description: it is synchronous like `up()`. */
   static #describe(table: string, build: (table: Blueprint) => void): Blueprint {
     const blueprint = new Blueprint(table);
     const result = build(blueprint) as unknown;
+
     blueprint.seal();
     if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
       (result as PromiseLike<unknown>).then(undefined, () => {});
       throw new Error(
-        withCode('D14', `The callback that describes table "${table}" returned a promise. It runs while the plan is built and must be synchronous. See docs/migrations.md#migration-structure.`),
+        withCode(
+          'D14',
+          `The callback that describes table "${table}" returned a promise. It runs while the plan is built and must be synchronous. See docs/migrations.md#migration-structure.`,
+        ),
       );
     }
+
     return blueprint;
   }
 
@@ -120,12 +132,29 @@ export class Schema {
     this.#unqualified(table, 'create the table');
     const blueprint = Schema.#describe(table, build);
     const parts = blueprintParts(blueprint);
+
     if (parts.columns.length === 0) throw new Error(`Table "${table}" needs at least one column.`);
-    if (parts.drops.length || parts.renames.length || parts.dropIndexes.length || parts.nullability.length || parts.retirements.length || parts.dropChecks.length) {
-      throw new Error('dropColumn(), renameColumn(), dropIndex(), dropCheck(), notNull(), nullable() and retire() only work when changing a table (schema.alter).');
+    if (
+      parts.drops.length ||
+      parts.renames.length ||
+      parts.dropIndexes.length ||
+      parts.nullability.length ||
+      parts.retirements.length ||
+      parts.dropChecks.length
+    ) {
+      throw new Error(
+        'dropColumn(), renameColumn(), dropIndex(), dropCheck(), notNull(), nullable() and retire() only work when changing a table (schema.alter).',
+      );
     }
-    if (parts.foreignKeys.length) throw new Error(`foreign('${parts.foreignKeys[0]!.column}') only works when changing a table (schema.alter): use foreignId(…).constrained() in create().`);
-    if (parts.oneOfChanges.length) throw new Error(`oneOf('${parts.oneOfChanges[0]!.column}', …) only works when changing a table (schema.alter): use table.string('${parts.oneOfChanges[0]!.column}').oneOf(…) in create().`);
+
+    if (parts.foreignKeys.length)
+      throw new Error(
+        `foreign('${parts.foreignKeys[0]!.column}') only works when changing a table (schema.alter): use foreignId(…).constrained() in create().`,
+      );
+    if (parts.oneOfChanges.length)
+      throw new Error(
+        `oneOf('${parts.oneOfChanges[0]!.column}', …) only works when changing a table (schema.alter): use table.string('${parts.oneOfChanges[0]!.column}').oneOf(…) in create().`,
+      );
     this.#add({ kind: 'create', table, blueprint });
   }
 
@@ -137,6 +166,7 @@ export class Schema {
   alter(table: string, build: (table: Blueprint) => void): void {
     this.#allowed(table, 'alter the table');
     const blueprint = Schema.#describe(table, build);
+
     this.#add({ kind: 'alter', table, blueprint });
   }
 
@@ -177,11 +207,15 @@ export class Schema {
    */
   raw(statement: RawBuilder<unknown> | RawStatements): void {
     // A `RawBuilder` has `execute`; the per-driver form is a plain object.
-    const statements: RawStatements = 'execute' in statement ? { sqlite: statement, pgsql: statement, mysql: statement } : statement;
+    const statements: RawStatements =
+      'execute' in statement ? { sqlite: statement, pgsql: statement, mysql: statement } : statement;
+
     for (const driver of ['sqlite', 'pgsql', 'mysql'] as const) {
       const one = statements[driver];
+
       if (one) this.#rawAllowed(one.toOperationNode() as RawNode, driver);
     }
+
     this.#add({ kind: 'raw', statements });
   }
 }

@@ -21,7 +21,9 @@ export default function NewAccessToken({ name, plainText }: Props) {
   return (
     <section ref={section}>
       <Head title={t('tokens.new')} />
-      <h2>{t('tokens.new')}: {name}</h2>
+      <h2>
+        {t('tokens.new')}: {name}
+      </h2>
       {/* The dialog's description: read with its name when it opens (focus goes to "Done": the first control of the dialog, which `showModal()` focuses). */}
       <p data-layer-description="">
         <strong>{t('tokens.copy')}</strong>

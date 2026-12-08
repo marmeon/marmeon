@@ -31,35 +31,40 @@ class LoginLimits {
 
 class OwnVerify {
   static verify(): void {
-    throw new Error('the start check called an app\'s own static verify');
+    throw new Error("the start check called an app's own static verify");
   }
+
   handle(_ctx: unknown, next: () => Promise<Response>) {
     return next();
   }
 }
 
 async function boot({ broken = false } = {}) {
-  const application = await createApplication({
-    root: import.meta.dirname,
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, CacheServiceProvider, LoginLimits],
-    modules: [
-      defineModule({
-        name: 'limits',
-        apiRoutes: openRoutes((Route) => {
-          Route.middleware(throttle('login')).post('/login', () => ({ ok: true }));
-          Route.middleware(throttle('client')).post('/client', () => ({ ok: true }));
-          Route.middleware(throttle('api')).get('/items', () => []);
-          Route.middleware(throttle('unset')).get('/unset', () => []);
-          Route.middleware(throttle('bad')).get('/bad', () => ((ran += 1), { ok: true }));
-          Route.middleware(throttle('open')).get('/open', () => ({ ok: true }));
-          if (broken) Route.middleware(throttle('nope')).get('/broken', () => []);
-          // An app's middleware with a `static verify` of its own: the server's start check never calls it.
-          Route.middleware(OwnVerify).get('/own', () => []);
+  const application = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, CacheServiceProvider, LoginLimits],
+      modules: [
+        defineModule({
+          name: 'limits',
+          apiRoutes: openRoutes((Route) => {
+            Route.middleware(throttle('login')).post('/login', () => ({ ok: true }));
+            Route.middleware(throttle('client')).post('/client', () => ({ ok: true }));
+            Route.middleware(throttle('api')).get('/items', () => []);
+            Route.middleware(throttle('unset')).get('/unset', () => []);
+            Route.middleware(throttle('bad')).get('/bad', () => ((ran += 1), { ok: true }));
+            Route.middleware(throttle('open')).get('/open', () => ({ ok: true }));
+            if (broken) Route.middleware(throttle('nope')).get('/broken', () => []);
+            // An app's middleware with a `static verify` of its own: the server's start check never calls it.
+            Route.middleware(OwnVerify).get('/own', () => []);
+          }),
         }),
-      }),
-    ],
-  }, { env: { APP_KEY: generateKey(), CACHE_DRIVER: 'memory' } });
+      ],
+    },
+    { env: { APP_KEY: generateKey(), CACHE_DRIVER: 'memory' } },
+  );
+
   return createHttpKernel(application);
 }
 
@@ -81,6 +86,7 @@ describe('Limit', () => {
     ['null', null, 'null'],
   ])('refuses %s as a key, naming the kind and never the value', (_name, key, kind) => {
     const attempt = () => Limit.perMinute(5).by(key as never);
+
     expect(attempt).toThrow(TypeError);
     expect(attempt).toThrow(`A limit's key is a string (\`.by(String(ctx.user?.id ?? clientKey(ctx.ip)))\`), not ${kind}.`);
     expect(attempt).not.toThrow('42');
@@ -129,6 +135,7 @@ describe('Limit', () => {
     expect(() => new Limit(5, { milliseconds: 500 })).toThrow(RangeError);
     expect(() => new Limit(5, 1.5)).toThrow(RangeError);
     const weeks = Temporal.Duration.from({ weeks: 1 });
+
     expect(() => new Limit(5, weeks as never)).toThrow(TypeError);
     expect(() => new Limit(5, Temporal.Duration.from({ years: 1 }) as never)).toThrow(TypeError);
     expect(new Limit(5, Temporal.Duration.from({ minutes: 1 }) as never).decaySeconds).toBe(60);
@@ -166,6 +173,7 @@ describe('clientKey()', () => {
 
   it('keys an IPv6 address by its /64, however it is written', () => {
     const key = '2001:db8:1:2::/64';
+
     expect(clientKey('2001:db8:1:2::1')).toBe(key);
     expect(clientKey('2001:0db8:0001:0002:0000:0000:0000:0001')).toBe(key);
     expect(clientKey('2001:DB8:1:2:ffff:ffff:ffff:ffff')).toBe(key);
@@ -188,35 +196,47 @@ describe('throttle() by the client', () => {
   it('counts a whole IPv6 /64 as one client — rotating the address inside it opens no new budget', async () => {
     const app = await boot();
     const statuses: number[] = [];
+
     for (let i = 1; i <= 4; i++) {
       const { init, env } = peer(`2001:db8:1:2::${i.toString(16)}`);
+
       statuses.push((await app.request('/api/client', init, env)).status);
     }
+
     expect(statuses).toEqual([200, 200, 200, 429]);
     // Another /64 and an IPv4 address have budgets of their own.
     const other = peer('2001:db8:1:3::1');
+
     expect((await app.request('/api/client', other.init, other.env)).status).toBe(200);
     const v4 = peer('203.0.113.9');
+
     expect((await app.request('/api/client', v4.init, v4.env)).status).toBe(200);
   });
 
   it('counts an IPv4-mapped peer with its IPv4 address', async () => {
     const app = await boot();
+
     for (const remote of ['203.0.113.9', '::ffff:203.0.113.9', '203.0.113.9']) {
       const { init, env } = peer(remote);
+
       expect((await app.request('/api/client', init, env)).status).toBe(200);
     }
+
     const { init, env } = peer('::ffff:203.0.113.9');
+
     expect((await app.request('/api/client', init, env)).status).toBe(429);
   });
 
   it('is not escaped by X-Forwarded-For when no proxy is trusted', async () => {
     const app = await boot();
     const statuses: number[] = [];
+
     for (let i = 1; i <= 4; i++) {
       const { init, env } = peer('203.0.113.9', { 'x-forwarded-for': `2001:db8:${i}::1` });
+
       statuses.push((await app.request('/api/client', init, env)).status);
     }
+
     expect(statuses).toEqual([200, 200, 200, 429]);
   });
 });
@@ -224,6 +244,7 @@ describe('throttle() by the client', () => {
 describe('throttle()', () => {
   it('never lets a route run unlimited because the limit came out of a missing setting', async () => {
     const app = await boot();
+
     for (let i = 0; i < 3; i++) expect((await app.request('/api/unset')).status).toBe(500);
   });
 
@@ -231,10 +252,12 @@ describe('throttle()', () => {
     const app = await boot();
     const statuses: number[] = [];
     let last: Response | undefined;
+
     for (let i = 0; i < 4; i++) {
       last = await app.request('/api/login', login('ada@example.com'));
       statuses.push(last.status);
     }
+
     expect(statuses).toEqual([200, 200, 200, 429]);
     expect(last!.headers.get('retry-after')).toMatch(/^(59|60)$/);
     expect(last!.headers.get('x-ratelimit-remaining')).toBe('0');
@@ -243,6 +266,7 @@ describe('throttle()', () => {
 
   it('counts per key — another email has its own budget', async () => {
     const app = await boot();
+
     for (let i = 0; i < 3; i++) await app.request('/api/login', login('ada@example.com'));
     expect((await app.request('/api/login', login('grace@example.com'))).status).toBe(200);
   });
@@ -250,6 +274,7 @@ describe('throttle()', () => {
   it('reports the remaining budget and applies every limit of a limiter', async () => {
     const app = await boot();
     const first = await app.request('/api/items');
+
     // The tightest limit's headers — the one with the fewest attempts left, wherever it is in the list.
     expect([first.headers.get('x-ratelimit-limit'), first.headers.get('x-ratelimit-remaining')]).toEqual(['2', '1']);
     await app.request('/api/items');
@@ -258,8 +283,10 @@ describe('throttle()', () => {
 
   it('shows the error page with Retry-After to browsers', async () => {
     const app = await boot();
+
     for (let i = 0; i < 3; i++) await app.request('/api/login', login('ada@example.com', 'text/html'));
     const page = await app.request('/api/login', login('ada@example.com', 'text/html'));
+
     expect(page.status).toBe(429);
     expect(page.headers.get('retry-after')).toBeTruthy();
     expect(await page.text()).toContain('Too Many Attempts.');
@@ -279,6 +306,7 @@ describe('throttle()', () => {
 /** The keys a test's app wrote to the counters of `prefix` (`limiter:bad:`) through `increment`, `put` or `add`. */
 function spyOnWrites(prefix: string): () => string[] {
   const spies = (['increment', 'put', 'add'] as const).map((method) => vi.spyOn(StoreCache.prototype, method));
+
   return () => spies.flatMap((spy) => spy.mock.calls.map(([key]) => key)).filter((key) => key.startsWith(prefix));
 }
 
@@ -305,6 +333,7 @@ describe('throttle() with a limiter that answers no valid Limit', () => {
     ran = 0;
     const written = spyOnWrites('limiter:bad:');
     const app = await boot();
+
     for (let i = 0; i < 3; i++) expect((await app.request('/api/bad')).status).toBe(500);
     expect(ran).toBe(0);
     expect(written()).toEqual([]);
@@ -318,7 +347,10 @@ describe('throttle() with a limiter that answers no valid Limit', () => {
     ran = 0;
     const written = spyOnWrites('limiter:bad:');
     const app = await boot();
-    const response = await app.request('/api/bad', { headers: { accept: 'application/json', ...protocolHeaders(), [VALIDATE_HEADER]: 'email' } });
+    const response = await app.request('/api/bad', {
+      headers: { accept: 'application/json', ...protocolHeaders(), [VALIDATE_HEADER]: 'email' },
+    });
+
     expect(response.status).toBe(500);
     expect(ran).toBe(0);
     expect(written()).toEqual([]);
@@ -326,10 +358,17 @@ describe('throttle() with a limiter that answers no valid Limit', () => {
 
   it('throws a TypeError that names the limiter, from the middleware itself', async () => {
     const limiter = new RateLimiter(new StoreCache({ store: new MemoryStore(), locks: new MemoryStore() }));
+
     limiter.for('bad', () => [] as never);
-    const Throttle = throttle('bad') as unknown as new (limiter: RateLimiter, clock: unknown) => { handle(ctx: unknown, next: () => Promise<Response>): Promise<Response> };
+    const Throttle = throttle('bad') as unknown as new (
+      limiter: RateLimiter,
+      clock: unknown,
+    ) => { handle(ctx: unknown, next: () => Promise<Response>): Promise<Response> };
     const middleware = new Throttle(limiter, {});
-    const error = await middleware.handle({ request: new Request('http://localhost/') }, async () => new Response()).catch((thrown: unknown) => thrown);
+    const error = await middleware
+      .handle({ request: new Request('http://localhost/') }, async () => new Response())
+      .catch((thrown: unknown) => thrown);
+
     expect(error).toBeInstanceOf(TypeError);
     expect((error as Error).message).toBe('Rate limiter [bad] needs at least one Limit; for no limit, use Limit.none().');
   });
@@ -337,8 +376,10 @@ describe('throttle() with a limiter that answers no valid Limit', () => {
   it('answers 500 for by(undefined) instead of one counter for every client', async () => {
     answer = () => Limit.perMinute(2).by(undefined as never);
     const written = spyOnWrites('limiter:bad:');
+
     ran = 0;
     const app = await boot();
+
     for (let i = 0; i < 3; i++) expect((await app.request('/api/bad')).status).toBe(500);
     expect(ran).toBe(0);
     expect(written()).toEqual([]);
@@ -348,12 +389,15 @@ describe('throttle() with a limiter that answers no valid Limit', () => {
     answer = () => Limit.none();
     const written = spyOnWrites('limiter:open:');
     const app = await boot();
+
     for (let i = 0; i < 5; i++) {
       const response = await app.request('/api/open');
+
       expect(response.status).toBe(200);
       expect(response.headers.get('x-ratelimit-limit')).toBeNull();
       expect(response.headers.get('x-ratelimit-remaining')).toBeNull();
     }
+
     expect(written()).toEqual([]);
   });
 
@@ -362,6 +406,7 @@ describe('throttle() with a limiter that answers no valid Limit', () => {
     const written = spyOnWrites('limiter:open:');
     const app = await boot();
     const statuses: number[] = [];
+
     for (let i = 0; i < 3; i++) statuses.push((await app.request('/api/open')).status);
     expect(statuses).toEqual([200, 200, 429]);
     expect(written().length).toBeGreaterThan(0);
@@ -388,8 +433,16 @@ describe('limitsOf', () => {
     ['null', null, 'not null'],
     ['a string', 'x', 'not a string'],
     ['a number', 5, 'not a number'],
-    ['a Limit changed to Infinity', Object.assign(Limit.perMinute(5), { maxAttempts: Number.POSITIVE_INFINITY }), 'whose numbers were changed into ones it could not have been made with'],
-    ['a Limit changed afterwards', Object.assign(Limit.perMinute(1), { decaySeconds: 0 }), 'whose numbers were changed into ones it could not have been made with'],
+    [
+      'a Limit changed to Infinity',
+      Object.assign(Limit.perMinute(5), { maxAttempts: Number.POSITIVE_INFINITY }),
+      'whose numbers were changed into ones it could not have been made with',
+    ],
+    [
+      'a Limit changed afterwards',
+      Object.assign(Limit.perMinute(1), { decaySeconds: 0 }),
+      'whose numbers were changed into ones it could not have been made with',
+    ],
   ])('refuses %s with its reason', (_name, given, reason) => {
     expect(() => limitsOf(given, refuse)).toThrow(reason);
   });
@@ -408,11 +461,13 @@ describe('RateLimiter.attempts()', () => {
   const open = () => {
     const store = new MemoryStore();
     const cache = new StoreCache({ store, locks: store });
+
     return { cache, limiter: new RateLimiter(cache) };
   };
 
   it('reads 0 when the key holds no count, whatever else it holds', async () => {
     const { cache, limiter } = open();
+
     expect(await limiter.attempts('k')).toBe(0);
     await cache.put('limiter:k', 'abc');
     expect(await limiter.attempts('k')).toBe(0);
@@ -452,4 +507,3 @@ describe('limitOf', () => {
     expect(limitOf(Object.assign(Limit.none(), { decaySeconds: Number.NaN }))).toBeUndefined();
   });
 });
-

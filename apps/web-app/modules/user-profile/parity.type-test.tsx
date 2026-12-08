@@ -28,8 +28,12 @@ export function Remembered() {
   useForm('user-profile.update', { name: '', bio: '' }, { params: { user: 1 }, remember: { key: 'profile-edit' } });
   // No overload matches this call. The last overload gave the following error. Type '"password"' is not assignable to type
   // '"password fields are never remembered — they stay in the field until the page is left"'. (No sensitive field here to name.)
-  // @ts-expect-error
-  useForm('auth.register.store', { name: '', email: '', password: '', password_confirmation: '' }, { remember: { include: ['password'] } });
+  useForm(
+    'auth.register.store',
+    { name: '', email: '', password: '', password_confirmation: '' },
+    // @ts-expect-error
+    { remember: { include: ['password'] } },
+  );
 
   // Params forgotten — "No overload matches this call. The last overload gave the following error. …
   // Type '{ name: string; bio: string; }' is not assignable to type '"'user-profile.update' takes route parameters — pass them
@@ -83,11 +87,15 @@ export function Forms() {
 }
 
 /** A placeholder takes what the controller declares (`declare readonly instant: { name: string }`). */
-export const ProfilePlaceholder = (({ name }: { name: string }) => <h1>{name}</h1>) satisfies Placeholder<ShowUserProfileController>;
+export const ProfilePlaceholder = (({ name }: { name: string }) => (
+  <h1>{name}</h1>
+)) satisfies Placeholder<ShowUserProfileController>;
 // Type '({ title }: { title: string; }) => Element' does not satisfy the expected type 'ComponentType<{ name: string; }>'. …
 // Property 'title' is missing in type '{ name: string; }' but required in type '{ title: string; }'.
-// @ts-expect-error
-export const WrongPlaceholder = (({ title }: { title: string }) => <h1>{title}</h1>) satisfies Placeholder<ShowUserProfileController>;
+export const WrongPlaceholder = (({ title }: { title: string }) => (
+  <h1>{title}</h1>
+  // @ts-expect-error
+)) satisfies Placeholder<ShowUserProfileController>;
 export const PeoplePlaceholder = (() => <h1>People</h1>) satisfies Placeholder<ListPeopleController>;
 
 export function Instant({ id, name }: { id: number; name: string }) {

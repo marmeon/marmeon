@@ -20,6 +20,7 @@ export class RecordEditorSignIn {
 
   async handle(event: InstanceType<typeof EditorSlot.events.SignedIn>): Promise<void> {
     const role = await this.#roles.roleOf(event.user.id);
+
     if (role !== 'editor' && role !== 'viewer') return;
     this.#log.record({ guard: event.guard, userId: event.user.id, at: event.at });
   }

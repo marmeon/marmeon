@@ -17,7 +17,11 @@ export abstract class Controller {
    * over the page on screen: `this.view('user-profile/Edit', { profile }).layer({ base: 'user-profile.show', params: { user } })`.
    * Throws a `TypeError` for a status outside 200 to 599, and for 204, 205 and 304. See docs/responses.md#pages.
    */
-  protected view<const V extends string, const TProps extends ViewProps>(component: CheckViewName<V>, props: TProps & ReservedProps, options?: ResultOptions): PageResult<TProps, V> {
+  protected view<const V extends string, const TProps extends ViewProps>(
+    component: CheckViewName<V>,
+    props: TProps & ReservedProps,
+    options?: ResultOptions,
+  ): PageResult<TProps, V> {
     return view<V, TProps>(component, props, options);
   }
 
@@ -35,7 +39,10 @@ export abstract class Controller {
    * with `<Island route="dashboard.sign-ins">`. GET routes only (a type error on others): an island reads, it never
    * writes — its request cannot change the session, cookies or flash data. Not a page: visited directly, it is a 404.
    */
-  protected island<const V extends string, const TProps extends ViewProps>(component: CheckViewName<V>, props: TProps): IslandResult<TProps, V> {
+  protected island<const V extends string, const TProps extends ViewProps>(
+    component: CheckViewName<V>,
+    props: TProps,
+  ): IslandResult<TProps, V> {
     return island<V, TProps>(component, props);
   }
 

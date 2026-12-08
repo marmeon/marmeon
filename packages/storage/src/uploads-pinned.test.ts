@@ -26,7 +26,9 @@ const HTML = new TextEncoder().encode('<html><script>alert(1)</script></html>');
 /** A PNG header followed by `length` bytes — big enough to need many chunks. */
 function bigPng(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
+
   bytes.set(PNG);
+
   return bytes;
 }
 
@@ -39,7 +41,11 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     directory = tempDir('marmeon-uploads-pinned-');
     clock = new TestClock();
     clock.freeze();
-    connections = new Connections({ connections: { default: { driver: 'sqlite', database: join(directory, 'uploads.sqlite'), managed: false } }, root: directory, logger: silent });
+    connections = new Connections({
+      connections: { default: { driver: 'sqlite', database: join(directory, 'uploads.sqlite'), managed: false } },
+      root: directory,
+      logger: silent,
+    });
     await sql`
       create table ${sql.table(UPLOADS_TABLE)} (
         id varchar(36) primary key, session varchar(64) not null, route varchar(200) not null, field varchar(200) not null,
@@ -69,24 +75,38 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     });
   const SCOPE = { session: 's', route: 'avatar.update', field: 'avatar' };
   const request = (size: number) => ({ ...SCOPE, rule: { maxBytes: 100 * 1024 * 1024, mime: undefined }, name: 'a.png', size });
-  const options = (endpoint: string): S3DiskOptions => ({ driver: 's3', bucket: 'uploads', region: 'us-east-1', endpoint, credentials: { accessKeyId: 'a', secretAccessKey: 's' }, root: '', visibility: 'private' });
-  const memory = () => new MemoryDisk({ name: 'public', visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock });
+  const options = (endpoint: string): S3DiskOptions => ({
+    driver: 's3',
+    bucket: 'uploads',
+    region: 'us-east-1',
+    endpoint,
+    credentials: { accessKeyId: 'a', secretAccessKey: 's' },
+    root: '',
+    visibility: 'private',
+  });
+  const memory = () =>
+    new MemoryDisk({ name: 'public', visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock });
   const upload = (found: TemporaryUpload | RejectedUpload) => {
     expect(found).toBeInstanceOf(TemporaryUpload);
+
     return found as TemporaryUpload;
   };
 
   /** A target on a disk backed by `fake`, whose browser POST the test plays itself. */
   async function target(fake: FakeS3, size = PNG.byteLength, endpoint = 'http://store-a.test') {
     const disk = new S3Disk({ name: 'uploads', options: options(endpoint), visibility: 'private', clock, load: fake.load });
+
     vi.spyOn(disk, 'presignedPost').mockResolvedValue({ url: 'http://store-a.test/uploads', fields: {} });
     const uploads = service(disk);
     const { token } = await uploads.target(request(size));
+
     return { disk, uploads, token, id: token.slice(3, 39) };
   }
 
   it('the service marks a file as text only when it is nothing but text — a CSV, not UTF-16 HTML or a PNG', async () => {
-    const encode = (value: string, bom: number[]) => Uint8Array.from([...bom, ...[...value].flatMap((c) => [c.charCodeAt(0), 0])]);
+    const encode = (value: string, bom: number[]) =>
+      Uint8Array.from([...bom, ...[...value].flatMap((c) => [c.charCodeAt(0), 0])]);
+
     for (const [head, text] of [
       [new TextEncoder().encode('a;b\n1;2\n'), true],
       [encode('a,b\n', [0xff, 0xfe]), true],
@@ -95,6 +115,7 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     ] as const) {
       const fake = new FakeS3();
       const { uploads, token, id } = await target(fake, head.byteLength);
+
       fake.post('uploads', id, head);
       expect(upload(await uploads.resolve(token, SCOPE)).plainText).toBe(text);
     }
@@ -103,33 +124,43 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   it('a second POST to the policy after the check: store() refuses and nothing lands', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake);
+
     fake.post('uploads', id, PNG);
     const checked = upload(await uploads.resolve(token, SCOPE));
+
     expect(checked.mime).toBe('image/png');
     fake.post('uploads', id, HTML); // the policy still allows it
     const elsewhere = memory();
+
     await expect(checked.store(elsewhere, 'avatars')).rejects.toBeInstanceOf(ValidationError);
     expect(await elsewhere.list('', { recursive: true })).toEqual([]);
     expect(fake.objects.has(`uploads/${id}`)).toBe(false);
-    await expect(checked.store(elsewhere, 'avatars')).rejects.toMatchObject({ issues: [{ message: expect.stringContaining('saved already') }] });
+    await expect(checked.store(elsewhere, 'avatars')).rejects.toMatchObject({
+      issues: [{ message: expect.stringContaining('saved already') }],
+    });
   });
 
   it('the same after the check, with the destination on the same store: the copy refuses and nothing lands', async () => {
     const fake = new FakeS3();
     const { disk, uploads, token, id } = await target(fake);
+
     fake.post('uploads', id, PNG);
     const checked = upload(await uploads.resolve(token, SCOPE));
+
     fake.post('uploads', id, HTML);
     await expect(checked.store(disk, 'avatars')).rejects.toBeInstanceOf(ValidationError);
     expect([...fake.objects.keys()].filter((id) => id.startsWith('uploads/avatars/'))).toEqual([]);
     expect(fake.calledWith('CopyObject')[0]).toMatchObject({ CopySourceIfMatch: expect.any(String) });
     expect(fake.objects.has(`uploads/${id}`)).toBe(false);
-    await expect(checked.store(disk, 'avatars')).rejects.toMatchObject({ issues: [{ message: expect.stringContaining('saved already') }] });
+    await expect(checked.store(disk, 'avatars')).rejects.toMatchObject({
+      issues: [{ message: expect.stringContaining('saved already') }],
+    });
   });
 
   it('a store that answers without an ETag cannot pin the object: invalid', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake);
+
     fake.post('uploads', id, PNG);
     fake.headWithoutEtag = true;
     expect(await uploads.resolve(token, SCOPE)).toEqual(new RejectedUpload('invalid'));
@@ -138,22 +169,26 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   it('a POST between the size check and the first bytes: invalid', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake);
+
     fake.post('uploads', id, PNG);
     fake.beforeGet = () => {
       fake.beforeGet = undefined;
       fake.post('uploads', id, HTML);
     };
+
     expect(await uploads.resolve(token, SCOPE)).toEqual(new RejectedUpload('invalid'));
   });
 
   it('a second POST before the check is what the check sees — and what is stored', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake);
+
     fake.post('uploads', id, HTML);
     fake.post('uploads', id, PNG);
     const checked = upload(await uploads.resolve(token, SCOPE));
     const elsewhere = memory();
     const key = await checked.store(elsewhere, 'avatars');
+
     expect(await elsewhere.get(key)).toEqual(PNG);
     expect(fake.calledWith('GetObject').every((get) => typeof get.IfMatch === 'string')).toBe(true);
   });
@@ -163,10 +198,18 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     const source = new FakeS3();
     const destination = new FakeS3();
     const { uploads, token, id } = await target(source, size);
+
     source.post('uploads', id, bigPng(size));
     const checked = upload(await uploads.resolve(token, SCOPE));
-    const other = new S3Disk({ name: 'public', options: { ...options('http://store-b.test'), bucket: 'public' }, visibility: 'private', clock, load: destination.load });
+    const other = new S3Disk({
+      name: 'public',
+      options: { ...options('http://store-b.test'), bucket: 'public' },
+      visibility: 'private',
+      clock,
+      load: destination.load,
+    });
     const key = await checked.store(other, 'avatars');
+
     expect(destination.objects.get(`public/${key}`)?.bytes.byteLength).toBe(size);
     expect(destination.calledWith('PutObject')[0]).toMatchObject({ ContentLength: size, ContentType: 'image/png' });
     expect(destination.biggestPutChunk).toBeLessThanOrEqual(256 * 1024);
@@ -177,9 +220,11 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     const size = 8 * 1024 * 1024;
     const fake = new FakeS3();
     const { disk, uploads, token, id } = await target(fake, size);
+
     fake.post('uploads', id, bigPng(size));
     const checked = upload(await uploads.resolve(token, SCOPE));
     const key = await checked.store(disk, 'avatars');
+
     expect(fake.calledWith('PutObject')).toEqual([]);
     expect(fake.objects.get(`uploads/${key}`)).toMatchObject({ contentType: 'image/png' });
     expect(fake.calledWith('GetObject').length).toBe(1); // only the first bytes
@@ -189,9 +234,11 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   /** A PNG header for a picture of 300 × 200, followed by `length` bytes. */
   function pngOf(length: number): Uint8Array {
     const bytes = new Uint8Array(length);
+
     bytes.set(PNG);
     bytes.set([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0x2c, 0, 0, 0, 0xc8], 8);
     bytes.set([0, 0, 0, 0, 0x49, 0x44, 0x41, 0x54], 33); // an empty IDAT chunk: no metadata chunk can follow it
+
     return bytes;
   }
 
@@ -199,10 +246,13 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
     const size = 8 * 1024 * 1024;
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake, size);
+
     fake.post('uploads', id, pngOf(size));
     const checked = upload(await uploads.resolve(token, SCOPE));
+
     expect(await checked.dimensions()).toEqual({ width: 300, height: 200 });
     const ranged = fake.calledWith('GetObject').filter((input) => input.Range !== undefined);
+
     expect(ranged).toHaveLength(1);
     expect(ranged[0]).toMatchObject({ Range: 'bytes=0-262143', IfMatch: expect.any(String) });
   });
@@ -210,10 +260,12 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   it('dimensions() of an object that was posted again after the check is undefined, not the new file’s size', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake, 1024);
+
     fake.post('uploads', id, pngOf(1024));
     const checked = upload(await uploads.resolve(token, SCOPE));
     // Another picture, so that an unpinned read would answer with its size; HTML would be undefined anyway.
     const other = pngOf(1024);
+
     other.set([0, 0, 0, 0x64, 0, 0, 0, 0x32], 16);
     fake.post('uploads', id, other);
     expect(await checked.dimensions()).toBeUndefined();
@@ -222,13 +274,17 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   it('bytes() reads the whole object pinned by the ETag, without using the upload up — store() works after it', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake, 1024);
+
     fake.post('uploads', id, pngOf(1024));
     const checked = upload(await uploads.resolve(token, SCOPE));
+
     expect(await checked.bytes()).toEqual(pngOf(1024));
     const whole = fake.calledWith('GetObject').filter((input) => input.Range === undefined && input.IfMatch !== undefined);
+
     expect(whole.length).toBeGreaterThanOrEqual(1);
     expect(fake.calledWith('DeleteObject')).toEqual([]);
     const elsewhere = memory();
+
     await checked.store(elsewhere, 'avatars');
     elsewhere.assertCount(1);
   });
@@ -236,8 +292,10 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   it('bytes() and text() of an object that was posted again after the check are a 422, not the new file', async () => {
     const fake = new FakeS3();
     const { uploads, token, id } = await target(fake, PNG.byteLength);
+
     fake.post('uploads', id, PNG);
     const checked = upload(await uploads.resolve(token, SCOPE));
+
     fake.post('uploads', id, HTML);
     await expect(checked.bytes()).rejects.toBeInstanceOf(ValidationError);
     await expect(checked.text()).rejects.toBeInstanceOf(ValidationError);
@@ -246,61 +304,86 @@ describe('an uploaded S3 object is pinned by its ETag from the check to the stor
   it.skipIf(!S3_ENDPOINT)('against a real store: dimensions() reads the size of a large object from a range', async () => {
     await ensureBucket();
     const s3 = new S3Disk({ name: 'uploads', options: s3Options(`p-${randomUUID()}`, 'private'), visibility: 'private', clock });
+
     try {
       const uploads = service(s3);
       const contents = pngOf(2 * 1024 * 1024);
       const { upload: policy, token } = await uploads.target(request(contents.byteLength));
       const form = new FormData();
+
       for (const [name, value] of Object.entries(policy.fields!)) form.append(name, value);
       form.append('file', new Blob([new Uint8Array(contents)]));
       expect((await fetch(policy.url, { method: 'POST', body: form })).status).toBeLessThan(300);
       const checked = upload(await uploads.resolve(token, SCOPE));
+
       expect(await checked.dimensions()).toEqual({ width: 300, height: 200 });
     } finally {
       await s3.close();
     }
   });
 
-  it.skipIf(!S3_ENDPOINT)('against a real store: two POSTs to one policy — the second is refused at store(), on the same store and on another disk', async () => {
-    await ensureBucket();
-    const s3 = new S3Disk({ name: 'uploads', options: s3Options(`p-${randomUUID()}`, 'private'), visibility: 'private', clock });
-    try {
-      const uploads = service(s3);
-      for (const destination of [s3, memory()]) {
-        const { upload: policy, token } = await uploads.target(request(PNG.byteLength + HTML.byteLength));
-        const post = async (contents: Uint8Array<ArrayBuffer>) => {
-          const form = new FormData();
-          for (const [name, value] of Object.entries(policy.fields!)) form.append(name, value);
-          form.append('file', new Blob([contents]));
-          expect((await fetch(policy.url, { method: 'POST', body: form })).status).toBeLessThan(300);
-        };
-        await post(new Uint8Array(PNG));
-        const checked = upload(await uploads.resolve(token, SCOPE));
-        expect(checked.mime).toBe('image/png');
-        await post(new Uint8Array(HTML));
-        await expect(checked.store(destination, 'avatars')).rejects.toBeInstanceOf(ValidationError);
-        expect(await destination.list('avatars', { recursive: true })).toEqual([]);
+  it.skipIf(!S3_ENDPOINT)(
+    'against a real store: two POSTs to one policy — the second is refused at store(), on the same store and on another disk',
+    async () => {
+      await ensureBucket();
+      const s3 = new S3Disk({
+        name: 'uploads',
+        options: s3Options(`p-${randomUUID()}`, 'private'),
+        visibility: 'private',
+        clock,
+      });
+
+      try {
+        const uploads = service(s3);
+
+        for (const destination of [s3, memory()]) {
+          const { upload: policy, token } = await uploads.target(request(PNG.byteLength + HTML.byteLength));
+          const post = async (contents: Uint8Array<ArrayBuffer>) => {
+            const form = new FormData();
+
+            for (const [name, value] of Object.entries(policy.fields!)) form.append(name, value);
+            form.append('file', new Blob([contents]));
+            expect((await fetch(policy.url, { method: 'POST', body: form })).status).toBeLessThan(300);
+          };
+
+          await post(new Uint8Array(PNG));
+          const checked = upload(await uploads.resolve(token, SCOPE));
+
+          expect(checked.mime).toBe('image/png');
+          await post(new Uint8Array(HTML));
+          await expect(checked.store(destination, 'avatars')).rejects.toBeInstanceOf(ValidationError);
+          expect(await destination.list('avatars', { recursive: true })).toEqual([]);
+        }
+      } finally {
+        await s3.close();
       }
-    } finally {
-      await s3.close();
-    }
-  });
+    },
+  );
 
   it.skipIf(!S3_ENDPOINT)('against a real store: a file is stored by copy and by stream, byte for byte', async () => {
     await ensureBucket();
     const s3 = new S3Disk({ name: 'uploads', options: s3Options(`p-${randomUUID()}`, 'private'), visibility: 'private', clock });
     // Another region counts as another store: the file is streamed, not copied.
-    const other = new S3Disk({ name: 'public', options: { ...s3Options(`q-${randomUUID()}`, 'private'), region: 'eu-west-1' }, visibility: 'private', clock });
+    const other = new S3Disk({
+      name: 'public',
+      options: { ...s3Options(`q-${randomUUID()}`, 'private'), region: 'eu-west-1' },
+      visibility: 'private',
+      clock,
+    });
+
     try {
       const uploads = service(s3);
+
       for (const destination of [s3, other, memory()]) {
         const size = 3 * 1024 * 1024;
         const { upload: policy, token } = await uploads.target(request(size));
         const form = new FormData();
+
         for (const [name, value] of Object.entries(policy.fields!)) form.append(name, value);
         form.append('file', new Blob([bigPng(size) as Uint8Array<ArrayBuffer>]));
         expect((await fetch(policy.url, { method: 'POST', body: form })).status).toBeLessThan(300);
         const key = await upload(await uploads.resolve(token, SCOPE)).store(destination, 'avatars');
+
         expect(await destination.size(key)).toBe(size);
         expect(await destination.mimeType(key)).toBe('image/png');
       }

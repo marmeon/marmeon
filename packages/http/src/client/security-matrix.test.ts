@@ -2,7 +2,16 @@ import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlashMessage } from '../page.ts';
 import { LAYER_BACKDROP } from '../page-support.ts';
-import { LOCATION_HEADER, ONCE_HEADER, PAGE_HEADER, REGION_HEADER, RELOAD_HEADER, type PageObject, type RegionObject, PROTOCOL_VERSION } from '../protocol.ts';
+import {
+  LOCATION_HEADER,
+  ONCE_HEADER,
+  PAGE_HEADER,
+  REGION_HEADER,
+  RELOAD_HEADER,
+  type PageObject,
+  type RegionObject,
+  PROTOCOL_VERSION,
+} from '../protocol.ts';
 import type { FeatureHost } from './core.ts';
 import { defineFeature, slot, type Feature, type FeatureHook, type PendingVisit, type Slot } from './feature.ts';
 import { actions, type ActionsFeature } from './features/actions.ts';
@@ -31,7 +40,17 @@ import { visitUrlOf } from './links.ts';
 import { Navigator } from './navigation.ts';
 import { islands, type IslandsFeature } from './features/islands.ts';
 import { REMEMBERED } from './remember.ts';
-import { boot, FakeChannels, FakeWindow, ORIGIN, page, pageResponse, PATHS, settle, type FakeEventSource } from './test-window.ts';
+import {
+  boot,
+  FakeChannels,
+  FakeWindow,
+  ORIGIN,
+  page,
+  pageResponse,
+  PATHS,
+  settle,
+  type FakeEventSource,
+} from './test-window.ts';
 import { TOP } from './scroll.ts';
 import { loadSensitiveFields } from './remember.ts';
 
@@ -52,9 +71,16 @@ await loadSensitiveFields();
  */
 
 const CANARY = 'CANARY-signed-in';
-const secretPage = (url: string, component = 'pages/Show', extra: Partial<PageObject> = {}): PageObject => ({ ...page(url, { secret: `${CANARY} ${url}` }, component), ...extra });
-const conflict = (reason: 'history' | 'version', location = '/login') => new Response(null, { status: 409, headers: { [LOCATION_HEADER]: location, [RELOAD_HEADER]: reason } });
-const islandResponse = (body: RegionObject) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' } });
+const secretPage = (url: string, component = 'pages/Show', extra: Partial<PageObject> = {}): PageObject => ({
+  ...page(url, { secret: `${CANARY} ${url}` }, component),
+  ...extra,
+});
+const conflict = (reason: 'history' | 'version', location = '/login') =>
+  new Response(null, { status: 409, headers: { [LOCATION_HEADER]: location, [RELOAD_HEADER]: reason } });
+const islandResponse = (body: RegionObject) =>
+  new Response(JSON.stringify(body), {
+    headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' },
+  });
 
 /** An XHR that sends nothing back — until it is aborted (an upload under way): what it was sent, and whether it was aborted. */
 class PendingXhr extends EventTarget {
@@ -70,16 +96,20 @@ class PendingXhr extends EventTarget {
     super();
     PendingXhr.opened.push(this);
   }
+
   open(_method: string, url: string) {
     this.url = url;
   }
+
   setRequestHeader() {}
   getAllResponseHeaders() {
     return '';
   }
+
   send() {
     this.upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: true, loaded: 1, total: 2 }));
   }
+
   abort() {
     this.aborted = true;
     this.dispatchEvent(new Event('abort'));
@@ -88,7 +118,9 @@ class PendingXhr extends EventTarget {
 
 /** A response that never comes — until the request is aborted. */
 const pending = (init: RequestInit) =>
-  new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }));
+  new Promise<Response>((_, reject) =>
+    init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }),
+  );
 
 /** Whether `value` holds the canary anywhere — strings, arrays, maps, sets, objects, their getters. */
 function holdsCanary(value: unknown, seen = new Set<unknown>(), depth = 0): boolean {
@@ -97,9 +129,11 @@ function holdsCanary(value: unknown, seen = new Set<unknown>(), depth = 0): bool
   if (value instanceof AbortController || value instanceof AbortSignal || value instanceof Promise) return false;
   seen.add(value);
   const next = (item: unknown) => holdsCanary(item, seen, depth + 1);
+
   if (value instanceof Map) return [...value].some(([key, item]) => next(key) || next(item));
   if (value instanceof Set || Array.isArray(value)) return [...value].some(next);
   const items: unknown[] = Object.values(value);
+
   for (let proto = Object.getPrototypeOf(value); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
     for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(proto))) {
       if (!descriptor.get) continue;
@@ -110,6 +144,7 @@ function holdsCanary(value: unknown, seen = new Set<unknown>(), depth = 0): bool
       }
     }
   }
+
   return items.some(next);
 }
 
@@ -119,8 +154,10 @@ function emptied(value: unknown): boolean {
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value !== 'object' || value === null) return true;
   const { size, list } = value as { size?: unknown; list?: unknown };
+
   if (typeof size === 'number') return size === 0;
   if (Array.isArray(list)) return list.length === 0;
+
   return Object.values(value).every((item) => item === undefined);
 }
 
@@ -134,75 +171,114 @@ interface Recorded {
 
 /** `feature`, set up with a host that records the slots it uses and the hooks it registers. */
 function recorded(feature: Feature, into: Recorded[]): Feature {
-  return defineFeature(feature.name, (host) => {
-    const record: Recorded = { feature: feature.name, slots: [], hooks: [] };
-    into.push(record);
-    const watched = new Proxy(host, {
-      get(target, name) {
-        if (name === 'entry') {
-          return (slot: Slot<unknown>, key?: string) => {
-            const value = target.entry(slot, key);
-            record.slots.push({ slot, key: key ?? target.key, value });
-            return value;
-          };
-        }
-        if (name === 'document') {
-          return (slot: Slot<unknown>) => {
-            const value = target.document(slot);
-            if (!record.slots.some((seen) => seen.value === value)) record.slots.push({ slot, key: undefined, value });
-            return value;
-          };
-        }
-        if (name === 'on') {
-          return (hook: FeatureHook, run: (...args: never[]) => unknown) => {
-            record.hooks.push([hook, run]);
-            return target.on(hook, run as never);
-          };
-        }
-        return Reflect.get(target, name, target);
-      },
-    });
-    record.api = feature.setup(watched);
-    return record.api;
-  }, feature.order);
+  return defineFeature(
+    feature.name,
+    (host) => {
+      const record: Recorded = { feature: feature.name, slots: [], hooks: [] };
+
+      into.push(record);
+      const watched = new Proxy(host, {
+        get(target, name) {
+          if (name === 'entry') {
+            return (slot: Slot<unknown>, key?: string) => {
+              const value = target.entry(slot, key);
+
+              record.slots.push({ slot, key: key ?? target.key, value });
+
+              return value;
+            };
+          }
+
+          if (name === 'document') {
+            return (slot: Slot<unknown>) => {
+              const value = target.document(slot);
+
+              if (!record.slots.some((seen) => seen.value === value)) record.slots.push({ slot, key: undefined, value });
+
+              return value;
+            };
+          }
+
+          if (name === 'on') {
+            return (hook: FeatureHook, run: (...args: never[]) => unknown) => {
+              record.hooks.push([hook, run]);
+
+              return target.on(hook, run as never);
+            };
+          }
+
+          return Reflect.get(target, name, target);
+        },
+      });
+
+      record.api = feature.setup(watched);
+
+      return record.api;
+    },
+    feature.order,
+  );
 }
 
 /** A visit as the `start` hook sees it — a plain GET of `url`, for probing what a feature hands back. */
-const probeVisit = (url: string): PendingVisit => ({ options: {}, method: 'get', target: new URL(url, ORIGIN), from: undefined, layer: false, keeps: false, leaving: () => true, url, partial: false, takes: true });
+const probeVisit = (url: string): PendingVisit => ({
+  options: {},
+  method: 'get',
+  target: new URL(url, ORIGIN),
+  from: undefined,
+  layer: false,
+  keeps: false,
+  leaving: () => true,
+  url,
+  partial: false,
+  takes: true,
+});
 
 /**
  * What still holds signed-in data after an event, by feature: a slot not emptied, a hook that hands the data out again (probed
  * with canary-free input for every entry key it may know), an API that shows it.
  */
-async function leftovers(records: readonly Recorded[], keys: readonly string[], urls: readonly string[], scope: (key: string | undefined) => boolean = () => true): Promise<string[]> {
+async function leftovers(
+  records: readonly Recorded[],
+  keys: readonly string[],
+  urls: readonly string[],
+  scope: (key: string | undefined) => boolean = () => true,
+): Promise<string[]> {
   const problems: string[] = [];
   const probe = page('/probe', {}, 'pages/Probe');
+
   for (const { feature, slots, hooks, api } of records) {
     for (const { slot: used, key, value } of slots) {
       if (!scope(key)) continue;
-      if (!emptied(value) || holdsCanary(value)) problems.push(`${feature}: its slot "${used.name}"${key ? ` of entry ${key}` : ''} still holds data`);
+      if (!emptied(value) || holdsCanary(value))
+        problems.push(`${feature}: its slot "${used.name}"${key ? ` of entry ${key}` : ''} still holds data`);
     }
+
     for (const [hook, run] of hooks) {
-      const calls: unknown[][] = {
-        paint: keys.map((key) => [key, probe]),
-        stack: keys.map((key) => [key]),
-        state: keys.map((key) => [key, TOP]),
-        extras: [[]],
-        top: [[]],
-        pinned: [[]],
-        position: [[]],
-        unsaved: [[() => true, []]],
-        start: urls.map((url) => [probeVisit(url)]),
-      }[hook as string] ?? [];
+      const calls: unknown[][] =
+        {
+          paint: keys.map((key) => [key, probe]),
+          stack: keys.map((key) => [key]),
+          state: keys.map((key) => [key, TOP]),
+          extras: [[]],
+          top: [[]],
+          pinned: [[]],
+          position: [[]],
+          unsaved: [[() => true, []]],
+          start: urls.map((url) => [probeVisit(url)]),
+        }[hook as string] ?? [];
+
       for (const args of calls) {
         let result = (run as (...args: unknown[]) => unknown)(...args);
         const part = result as { page?: Promise<unknown> } | undefined;
+
         if (part?.page) result = await part.page;
         if (holdsCanary(result)) problems.push(`${feature}: its hook "${hook}" hands out signed-in data`);
       }
     }
+
     if (holdsCanary(api)) problems.push(`${feature}: its API still shows signed-in data`);
   }
+
   return [...new Set(problems)];
 }
 
@@ -210,7 +286,27 @@ async function leftovers(records: readonly Recorded[], keys: readonly string[], 
  * Every feature a navigator can attach — an adapter attaches each where it is used, the core loads the layers
  * itself when the server answers with one: the matrix holds them all to the same rules.
  */
-const ALL_FEATURES: readonly Feature[] = [layers, optimistic, actions, remember, queryState, prefetch, revalidateOnBack, instant, guard, islands, uploads, live, liveValidation, hooks, devtools, tabSync, selection, historyFallback, viewTransitions];
+const ALL_FEATURES: readonly Feature[] = [
+  layers,
+  optimistic,
+  actions,
+  remember,
+  queryState,
+  prefetch,
+  revalidateOnBack,
+  instant,
+  guard,
+  islands,
+  uploads,
+  live,
+  liveValidation,
+  hooks,
+  devtools,
+  tabSync,
+  selection,
+  historyFallback,
+  viewTransitions,
+];
 
 /**
  * Live props are server-driven: the core attaches the feature object it imports (`features/live.ts`) when a page follows a
@@ -220,46 +316,76 @@ const ALL_FEATURES: readonly Feature[] = [layers, optimistic, actions, remember,
 function recordInPlace(feature: Feature, into: Recorded[]): () => void {
   const stand = recorded(feature, into);
   const use = Navigator.prototype.use;
-  const spy = vi.spyOn(Navigator.prototype, 'use').mockImplementation(function (this: Navigator, handle: Parameters<Navigator['use']>[0]) {
+  const spy = vi.spyOn(Navigator.prototype, 'use').mockImplementation(function (
+    this: Navigator,
+    handle: Parameters<Navigator['use']>[0],
+  ) {
     return use.call(this, handle === feature ? stand : handle);
   } as Navigator['use']);
+
   return () => spy.mockRestore();
 }
 
 /** A signed-in tab where every feature holds the canary somewhere — and what it takes to look at it all again. */
-async function stocked({ extra = [], cacheSize, lazyLayers }: { extra?: readonly Feature[]; cacheSize?: number; lazyLayers?: Promise<void> } = {}) {
+async function stocked({
+  extra = [],
+  cacheSize,
+  lazyLayers,
+}: { extra?: readonly Feature[]; cacheSize?: number; lazyLayers?: Promise<void> } = {}) {
   // The browser's channels (tab sync) and the server's session epoch — another tab may change it.
   const channels = new FakeChannels();
   const server = { epoch: 'e1' };
   const win = new FakeWindow(`${ORIGIN}/users/1`, channels);
+
   win.confirmAnswer = true;
   const records: Recorded[] = [];
   // `lazyLayers`: the layers are not attached — their code arrives (recorded like the others) once the promise resolves.
   // The History fallback only where the tab has no Navigation API — as createMarmeonApp attaches it.
-  const features = [...ALL_FEATURES.filter((feature) => feature !== live && (!lazyLayers || feature !== layers) && (!win.navigation || feature !== historyFallback)), ...extra].map((feature) => recorded(feature, records));
+  const features = [
+    ...ALL_FEATURES.filter(
+      (feature) => feature !== live && (!lazyLayers || feature !== layers) && (!win.navigation || feature !== historyFallback),
+    ),
+    ...extra,
+  ].map((feature) => recorded(feature, records));
   const restoreLive = recordInPlace(live, records);
   const loadLayers = lazyLayers && (async () => (await lazyLayers, recorded(layers, records) as Feature<LayerStack>));
+
   win.XMLHttpRequest = PendingXhr as never;
   win.handler = (url, init) => {
     const { pathname } = new URL(url);
+
     if (pathname === SESSION_PATH) return Response.json({ epoch: server.epoch });
     // An upload's target: its token is the signed-in user's — the canary.
     if ((init.headers as Record<string, string> | undefined)?.['x-marmeon-upload']) {
       return Response.json({ token: `tu_${CANARY}`, upload: { method: 'PUT', url: `/_marmeon/uploads/1?signature=${CANARY}` } });
     }
-    if (pathname === '/islands/activity') return islandResponse({ component: 'dashboard/Activity', props: { items: [CANARY] }, url: pathname, version: null });
+
+    if (pathname === '/islands/activity')
+      return islandResponse({ component: 'dashboard/Activity', props: { items: [CANARY] }, url: pathname, version: null });
     if (pathname === '/users/1/like') return pending(init);
-    if (pathname === '/users/1/edit') return pageResponse(secretPage(pathname, 'users/Edit', { layer: { key: 'edit', base: '/users/1' } }));
+    if (pathname === '/users/1/edit')
+      return pageResponse(secretPage(pathname, 'users/Edit', { layer: { key: 'edit', base: '/users/1' } }));
+
     return pageResponse(secretPage(pathname));
   };
+
   // The page follows a live channel: its token is the signed-in user's — the canary.
-  const initial: PageObject = { ...secretPage('/users/1', 'users/Show'), onceProps: { locales: { key: 'locales' } }, onceScope: 'ada', epoch: 'e1', live: [{ channel: 'users.1', only: ['secret'], token: CANARY }] };
+  const initial: PageObject = {
+    ...secretPage('/users/1', 'users/Show'),
+    onceProps: { locales: { key: 'locales' } },
+    onceScope: 'ada',
+    epoch: 'e1',
+    live: [{ channel: 'users.1', only: ['secret'], token: CANARY }],
+  };
+
   initial.props.locales = [CANARY];
   const tab = boot(win, initial, { features, ...(cacheSize ? { cacheSize } : {}), ...(loadLayers ? { loadLayers } : {}) });
+
   // The core loads the live feature: its stream opens, says hello and hints a change — kept until the burst ends.
   for (let i = 0; i < 50 && !win.source; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   restoreLive();
   const stream = win.source as FakeEventSource;
+
   stream.emit('hello', { seq: { 'users.1': 1 } });
   stream.emit('refresh', { channel: 'users.1', only: ['secret'], seq: 2 });
   const { navigator } = tab;
@@ -270,13 +396,22 @@ async function stocked({ extra = [], cacheSize, lazyLayers }: { extra?: readonly
   // with its optimistic patch and its listing, a flash message nobody heard yet, a layer, a guard.
   // What adapters use of the features attached where they are used — through the recorded ones.
   const api = <API>(name: string) => records.find((record) => record.feature === name)!.api as API;
+
   await api<Prefetches>('prefetch').prefetch('/users/2');
   await api<IslandsFeature>('islands').region('/islands/activity').load();
   const submissions = () => api<ActionsFeature>('actions').submissions().list;
+
   api<RememberFeature>('remember').of(pageKey).set('draft', { note: CANARY });
   const liking = new AbortController();
+
   (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__ = devtoolsReports(() => api<DevtoolsFeature>('devtools'));
-  const action = api<ActionsFeature>('actions').run('/users/1/like', { data: { note: CANARY }, name: 'like', signal: liking.signal, optimistic: { target: api<PagePatches>('optimistic').target(pageKey), patch: (props) => ({ ...props, liked: CANARY }) } });
+  const action = api<ActionsFeature>('actions').run('/users/1/like', {
+    data: { note: CANARY },
+    name: 'like',
+    signal: liking.signal,
+    optimistic: { target: api<PagePatches>('optimistic').target(pageKey), patch: (props) => ({ ...props, liked: CANARY }) },
+  });
+
   host.flash.deliver([{ id: 'unheard', key: 'toast', data: CANARY } as unknown as FlashMessage]);
   if (!lazyLayers) await navigator.visit('/users/1/edit', { layer: true });
   // Rows ticked in a table: their keys are the signed-in user's — on the page's entry and on the layer's.
@@ -287,18 +422,49 @@ async function stocked({ extra = [], cacheSize, lazyLayers }: { extra?: readonly
   // hook, the action's optimistic patch and a hydration error with the page's text.
   api<ClientHooks>('hooks').on('before', () => {});
   const recorder = api<DevtoolsFeature>('devtools');
+
   recorder.record.recoverable(new Error(`Text content does not match: ${CANARY}`), 'users/Show', false);
   recorder.cache.set('request:1', { entries: [CANARY] });
   // An upload under way: its target answered with the token, its bytes still going (the XHR never answers).
   const uploaded: (Upload | null)[] = [];
-  api<UploadsFeature>('uploads').start({ method: 'put', url: '/users/1/avatar', field: 'avatar', file: new File(['png'], 'me.png', { type: 'image/png' }), onChange: (upload) => uploaded.push(upload) });
+
+  api<UploadsFeature>('uploads').start({
+    method: 'put',
+    url: '/users/1/avatar',
+    field: 'avatar',
+    file: new File(['png'], 'me.png', { type: 'image/png' }),
+    onChange: (upload) => uploaded.push(upload),
+  });
   await settle();
   await settle();
   const layerKey = navigator.layers[0]?.entry ?? 'no-layer';
   // What the core itself keeps — once props, flash messages, the islands of the page's entry — and the remembered input of it.
-  const core = { once: host.once, flash: host.flash, regions: host.entry(REGIONS, pageKey), remembered: host.entry(REMEMBERED, pageKey) };
+  const core = {
+    once: host.once,
+    flash: host.flash,
+    regions: host.entry(REGIONS, pageKey),
+    remembered: host.entry(REMEMBERED, pageKey),
+  };
   const prefetched = () => api<Prefetches>('prefetch').size;
-  return { win, tab, navigator, host, records, core, action, liking, pageKey, layerKey, submissions, prefetched, uploaded, stream, channels, server };
+
+  return {
+    win,
+    tab,
+    navigator,
+    host,
+    records,
+    core,
+    action,
+    liking,
+    pageKey,
+    layerKey,
+    submissions,
+    prefetched,
+    uploaded,
+    stream,
+    channels,
+    server,
+  };
 }
 
 afterEach(() => {
@@ -314,8 +480,10 @@ const perEntry = (records: readonly Recorded[]) => records.filter((record) => re
 /** What the core still keeps of the signed-in user after the document was left. */
 function coreLeftovers({ core, navigator, host, submissions, prefetched }: Awaited<ReturnType<typeof stocked>>): string[] {
   const problems: string[] = [];
+
   if (core.once.size > 0) problems.push('core: once props');
   const heard: unknown[] = [];
+
   core.flash.listen((message) => heard.push(message));
   host.flash.listen((message) => heard.push(message));
   if (heard.length > 0) problems.push('core: a flash message nobody heard');
@@ -324,12 +492,15 @@ function coreLeftovers({ core, navigator, host, submissions, prefetched }: Await
   if (navigator.regionOwner.live.size > 0) problems.push('core: the islands on screen');
   if (core.remembered.size > 0) problems.push('remember: remembered input');
   if (navigator.cachedPages > 0) problems.push('core: pages in memory');
-  if (navigator.layers.length > 0 || submissions().length > 0 || prefetched() > 0) problems.push('core: the navigator still lists data');
+  if (navigator.layers.length > 0 || submissions().length > 0 || prefetched() > 0)
+    problems.push('core: the navigator still lists data');
+
   return problems;
 }
 
 /** Every history entry as the browser keeps it (serialized, written to disk) — with the canary in it, or not. */
-const historyWithCanary = (win: FakeWindow) => win.entries.filter((entry) => entry.disk.includes(CANARY)).map((entry) => entry.url);
+const historyWithCanary = (win: FakeWindow) =>
+  win.entries.filter((entry) => entry.disk.includes(CANARY)).map((entry) => entry.url);
 
 describe.each(PATHS)('%s path', (path) => {
   beforeEach(() => void (FakeWindow.path = path));
@@ -338,6 +509,7 @@ describe.each(PATHS)('%s path', (path) => {
   describe('the security matrix — every feature × every event that must forget the signed-in user', () => {
     it('every feature holds something before (or the matrix would prove nothing)', async () => {
       const tab = await stocked();
+
       expect(tab.core.once.size).toBe(1);
       expect(tab.core.regions.size).toBe(1);
       expect(tab.navigator.regionOwner.live.size).toBe(1);
@@ -376,12 +548,21 @@ describe.each(PATHS)('%s path', (path) => {
       const directory = new URL('./features/', import.meta.url);
       const modules = readdirSync(directory).filter((file) => file.endsWith('.ts') && !file.includes('.test.'));
       const features: string[] = [];
+
       for (const file of modules) {
         for (const value of Object.values(await import(new URL(file, directory).href))) {
-          if (typeof value === 'object' && value !== null && typeof (value as Feature).setup === 'function' && typeof (value as Feature).name === 'string') features.push((value as Feature).name);
+          if (
+            typeof value === 'object' &&
+            value !== null &&
+            typeof (value as Feature).setup === 'function' &&
+            typeof (value as Feature).name === 'string'
+          )
+            features.push((value as Feature).name);
         }
       }
+
       const missing = features.filter((name) => !ALL_FEATURES.some((feature) => feature.name === name));
+
       expect(missing, `not in ALL_FEATURES: ${missing.join(', ')}`).toEqual([]);
       expect(features.length).toBeGreaterThanOrEqual(17);
     });
@@ -390,6 +571,7 @@ describe.each(PATHS)('%s path', (path) => {
       const tab = await stocked();
       const xhr = PendingXhr.opened.at(-1)!;
       const upload = tab.uploaded.at(-1)!;
+
       expect(xhr.aborted).toBe(false);
       tab.win.handler = () => conflict('history');
       await tab.navigator.visit('/users/3');
@@ -401,14 +583,22 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('a 409 in the background (signed out in another tab): the live stream is closed, its slot empty — no hint reloads anything', async () => {
       const tab = await stocked();
+
       expect(tab.stream.closed).toBe(false);
       tab.win.handler = () => conflict('history');
       await tab.navigator.reload({ async: true });
       expect(tab.win.loads).toEqual(['replace https://app.test/login']);
       expect(tab.stream.closed).toBe(true);
-      expect(await leftovers(tab.records.filter((record) => record.feature === 'live'), [tab.pageKey], [])).toEqual([]);
+      expect(
+        await leftovers(
+          tab.records.filter((record) => record.feature === 'live'),
+          [tab.pageKey],
+          [],
+        ),
+      ).toEqual([]);
       // What still arrives on the closed stream, or a tab coming back, opens nothing and reloads nothing.
       const requests = tab.win.requests.length;
+
       tab.stream.emit('refresh', { channel: 'users.1', only: ['secret'], seq: 3 });
       tab.win.show();
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -420,6 +610,7 @@ describe.each(PATHS)('%s path', (path) => {
     it('an upload that arrived holds its token until the document is left — then its Upload sends nothing', async () => {
       const tab = await stocked();
       const done: (Upload | null)[] = [];
+
       class AnsweringXhr extends PendingXhr {
         override send() {
           Object.assign(this, { status: 200, responseText: '{"size":3}' });
@@ -427,9 +618,16 @@ describe.each(PATHS)('%s path', (path) => {
         }
       }
       tab.win.XMLHttpRequest = AnsweringXhr as never;
-      tab.navigator.use(uploads).start({ method: 'put', url: '/users/1/avatar', field: 'avatar', file: new File(['png'], 'b.png'), onChange: (upload) => done.push(upload) });
+      tab.navigator.use(uploads).start({
+        method: 'put',
+        url: '/users/1/avatar',
+        field: 'avatar',
+        file: new File(['png'], 'b.png'),
+        onChange: (upload) => done.push(upload),
+      });
       for (let i = 0; i < 6; i++) await settle();
       const arrived = done.at(-1)!;
+
       expect([arrived.status, arrived.progress]).toEqual(['uploaded', 1]);
       expect(JSON.stringify({ avatar: arrived })).toBe(`{"avatar":"tu_${CANARY}"}`);
       // Never a property of the Upload — only what it hands to JSON.
@@ -442,10 +640,12 @@ describe.each(PATHS)('%s path', (path) => {
     for (const reason of ['history', 'version'] as const) {
       it(`a 409 (${reason === 'history' ? 'signed out' : 'a new build'}) leaves nothing of it — in no feature, not in the core, not in history.state`, async () => {
         const tab = await stocked();
+
         tab.win.handler = () => conflict(reason);
         await tab.navigator.visit('/users/3');
         expect(tab.win.loads).toEqual(['assign https://app.test/login']);
         const problems = await leftovers(tab.records, [tab.pageKey, tab.layerKey], ['/users/2']);
+
         // The problems as the assertion's message (Vitest shortens the list it prints).
         expect(problems, problems.join('; ')).toEqual([]);
         expect(coreLeftovers(tab)).toEqual([]);
@@ -459,6 +659,7 @@ describe.each(PATHS)('%s path', (path) => {
       const tab = await stocked();
       // What the core keeps, held from before: it forgets its slot maps when the document is left (a later look would find new ones).
       const { core } = tab;
+
       tab.server.epoch = 'e2';
       tab.channels.inject({ v: 1, epoch: 'e2' });
       for (let i = 0; i < 6; i++) await settle();
@@ -473,6 +674,7 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('memory letting go of an entry (LRU) empties what every feature kept of it — the page’s and the layer’s', async () => {
       const tab = await stocked({ cacheSize: 3 });
+
       // The action ends first (see the next test for one still under way).
       tab.liking.abort();
       await tab.action;
@@ -482,10 +684,12 @@ describe.each(PATHS)('%s path', (path) => {
       expect(tab.navigator.cachedPages).toBe(3);
       const gone = new Set([tab.pageKey, tab.layerKey]);
       const problems = await leftovers(perEntry(tab.records), [...gone], [], (key) => key !== undefined && gone.has(key));
+
       expect(problems, problems.join('; ')).toEqual([]);
       expect(tab.core.regions.size).toBe(0);
       expect(tab.core.remembered.size).toBe(0);
-      for (const key of gone) expect([tab.host.peek(REGIONS, key), tab.host.peek(REMEMBERED, key)]).toEqual([undefined, undefined]);
+      for (const key of gone)
+        expect([tab.host.peek(REGIONS, key), tab.host.peek(REMEMBERED, key)]).toEqual([undefined, undefined]);
       // Back to the page: the server is asked — nothing comes back from memory.
       tab.win.goTo(0);
       await settle();
@@ -497,11 +701,14 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('an action still under way keeps its optimistic patch on an entry memory let go of — the user’s own change, until it ends', async () => {
       const tab = await stocked({ cacheSize: 3 });
+
       tab.win.handler = (url) => pageResponse(page(new URL(url).pathname, {}, 'pages/Other'));
       for (const url of ['/b', '/c', '/d', '/e']) await tab.navigator.visit(url);
       // Per document, not per entry (the action settles it on the entry whether it is in memory or not): Back to the entry while
       // the action is under way shows it over the server's page again.
-      expect(await leftovers(perEntry(tab.records), [tab.pageKey], [], () => false)).toEqual(['optimistic: its hook "paint" hands out signed-in data']);
+      expect(await leftovers(perEntry(tab.records), [tab.pageKey], [], () => false)).toEqual([
+        'optimistic: its hook "paint" hands out signed-in data',
+      ]);
       tab.liking.abort();
       await tab.action;
       expect(await leftovers(perEntry(tab.records), [tab.pageKey], [], () => false)).toEqual([]);
@@ -509,8 +716,11 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('a page of another scope (someone else signed in, in another tab) drops every once prop kept — never put back', async () => {
       const tab = await stocked();
-      tab.win.handler = () => pageResponse({ ...page('/users/3', {}, 'pages/Show'), onceProps: { locales: { key: 'locales' } }, onceScope: 'grace' });
+
+      tab.win.handler = () =>
+        pageResponse({ ...page('/users/3', {}, 'pages/Show'), onceProps: { locales: { key: 'locales' } }, onceScope: 'grace' });
       const shown = await tab.navigator.visit('/users/3');
+
       expect(shown?.props).toEqual({});
       expect(tab.core.once.size).toBe(0);
       // Not a document change: the other features keep their data — the 409 of signing in or out takes it.
@@ -521,22 +731,35 @@ describe.each(PATHS)('%s path', (path) => {
       const leaky = defineFeature('leaky', (host) => {
         host.on('paint', (key, shown) => {
           if (!kept.has(key)) kept.set(key, shown.props);
+
           return { ...shown, props: { ...shown.props, earlier: kept.get(key) } };
         });
       });
       const tab = await stocked({ extra: [leaky] });
+
       tab.win.handler = () => conflict('history');
       await tab.navigator.visit('/users/3');
-      expect(await leftovers(tab.records, [tab.pageKey, tab.layerKey], ['/users/2'])).toEqual(['leaky: its hook "paint" hands out signed-in data']);
+      expect(await leftovers(tab.records, [tab.pageKey, tab.layerKey], ['/users/2'])).toEqual([
+        'leaky: its hook "paint" hands out signed-in data',
+      ]);
     });
 
     it('catches a feature whose slot does not empty', async () => {
-      const FORGETFUL = slot('forgetful', () => new Map<string, unknown>(), () => undefined);
-      const forgetful = defineFeature('forgetful', (host) => host.on('paint', (key, shown) => (host.document(FORGETFUL).set(key, shown.props), shown)));
+      const FORGETFUL = slot(
+        'forgetful',
+        () => new Map<string, unknown>(),
+        () => undefined,
+      );
+      const forgetful = defineFeature('forgetful', (host) =>
+        host.on('paint', (key, shown) => (host.document(FORGETFUL).set(key, shown.props), shown)),
+      );
       const tab = await stocked({ extra: [forgetful] });
+
       tab.win.handler = () => conflict('history');
       await tab.navigator.visit('/users/3');
-      expect(await leftovers(tab.records, [tab.pageKey, tab.layerKey], ['/users/2'])).toEqual(['forgetful: its slot "forgetful" still holds data']);
+      expect(await leftovers(tab.records, [tab.pageKey, tab.layerKey], ['/users/2'])).toEqual([
+        'forgetful: its slot "forgetful" still holds data',
+      ]);
     });
   });
 
@@ -555,21 +778,30 @@ describe.each(PATHS)('%s path', (path) => {
         fail = () => reject(new Error('Failed to fetch dynamically imported module'));
       });
       const tab = await stocked({ lazyLayers: arrival });
+
       expect(tab.navigator.layers).toEqual([]);
-      const answer = { ...secretPage(url, 'users/Edit', { layer: { key: 'edit', base: '/users/1' } }), onceProps: { roles: { key: 'roles' } }, onceScope: 'ada' };
+      const answer = {
+        ...secretPage(url, 'users/Edit', { layer: { key: 'edit', base: '/users/1' } }),
+        onceProps: { roles: { key: 'roles' } },
+        onceScope: 'ada',
+      };
+
       answer.props.roles = [CANARY];
       answer.flash = [{ id: 'saved', key: 'toast', data: CANARY } as unknown as FlashMessage];
       tab.win.handler = (url) => (new URL(url).pathname === '/users/1/edit' ? pageResponse(answer) : conflict('history'));
       const opening = tab.navigator.visit('/users/1/edit');
+
       // The answer is here; the code is not.
       await settle();
       await settle();
       expect(tab.records.some((record) => record.feature === 'layers')).toBe(false);
+
       return { ...tab, opening, release, fail };
     }
 
     it('a 409 (signed out) while the code loads: once it arrives, nothing of the layer is shown or kept — in no feature, not in the core, not in history.state', async () => {
       const tab = await waiting();
+
       await tab.navigator.reload({ async: true });
       expect(tab.win.loads).toEqual(['replace https://app.test/login']);
       tab.release();
@@ -587,6 +819,7 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('the code cannot load: the browser loads the layer’s URL — and nothing of the signed-in tab survives here', async () => {
       const tab = await waiting();
+
       tab.fail();
       expect(await tab.opening).toBeUndefined();
       expect(tab.win.loads).toEqual(['assign https://app.test/users/1/edit']);
@@ -598,6 +831,7 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('the code cannot load and the layer’s URL starts with two slashes: the browser loads that path of this site, never another host', async () => {
       const tab = await waiting('//evil.example/x');
+
       tab.fail();
       expect(await tab.opening).toBeUndefined();
       expect(tab.win.loads).toEqual([`assign ${ORIGIN}//evil.example/x`]);
@@ -605,8 +839,10 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('the code cannot load and the layer’s URL is no http(s) address: the browser loads nothing', async () => {
       const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
       try {
         const tab = await waiting('javascript:alert(1)');
+
         tab.fail();
         expect(await tab.opening).toBeUndefined();
         expect(tab.win.loads).toEqual([]);
@@ -627,17 +863,27 @@ describe.each(PATHS)('%s path', (path) => {
     /** A signed-in tab with the core alone: pages in memory, once props, a flash message nobody listens to yet. */
     async function bare() {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = (url) => pageResponse(secretPage(new URL(url).pathname));
-      const initial: PageObject = { ...secretPage('/users/1', 'users/Show'), onceProps: { locales: { key: 'locales' } }, onceScope: 'ada', flash: [toast('unheard')] };
+      const initial: PageObject = {
+        ...secretPage('/users/1', 'users/Show'),
+        onceProps: { locales: { key: 'locales' } },
+        onceScope: 'ada',
+        flash: [toast('unheard')],
+      };
+
       initial.props.locales = [CANARY];
       const tab = boot(win, initial, { features: [] });
+
       for (const url of ['/users/2', '/users/3']) await tab.navigator.visit(url);
+
       return { win, ...tab };
     }
 
     for (const reason of ['history', 'version'] as const) {
       it(`a 409 (${reason === 'history' ? 'signed out' : 'a new build'}) loads the page fully and leaves nothing — not in memory, not in history.state`, async () => {
         const { win, navigator } = await bare();
+
         expect(navigator.cachedPages).toBeGreaterThan(0);
         expect(win.requests.at(-1)!.headers).toMatchObject({ [ONCE_HEADER]: 'locales' });
         win.handler = () => conflict(reason);
@@ -647,6 +893,7 @@ describe.each(PATHS)('%s path', (path) => {
         expect(historyWithCanary(win)).toEqual([]);
         // Nobody listened before the document was left: the message is gone, not waiting for the first listener.
         const heard: unknown[] = [];
+
         navigator.on('flash', (message) => heard.push(message));
         expect(heard).toEqual([]);
       });
@@ -662,20 +909,36 @@ describe.each(PATHS)('%s path', (path) => {
         const { win, navigator, shown } = await bare();
         const host = navigator.use(defineFeature('probe', (given: FeatureHost) => given));
         let answer!: (response: Response) => void;
-        win.handler = (url) => (new URL(url).pathname === '/users/9' ? new Promise<Response>((resolve) => (answer = resolve)) : conflict('history'));
+
+        win.handler = (url) =>
+          new URL(url).pathname === '/users/9' ? new Promise<Response>((resolve) => (answer = resolve)) : conflict('history');
         const rendered = shown.length;
+
         if (kind !== 'a visit') {
           // An entry whose page memory let go of, right before the one on screen.
-          win.entries.splice(win.index, 0, win.entryOf(`${ORIGIN}/users/9`, { component: 'users/Show', url: '/users/9', key: 'gone', scroll: { x: 0, y: 0 } }));
+          win.entries.splice(
+            win.index,
+            0,
+            win.entryOf(`${ORIGIN}/users/9`, { component: 'users/Show', url: '/users/9', key: 'gone', scroll: { x: 0, y: 0 } }),
+          );
           win.index++;
         }
+
         const under = kind === 'a visit' ? navigator.visit('/users/9') : (win.back(), undefined);
+
         await settle();
         expect(win.requests.at(-1)!.url).toBe(`${ORIGIN}/users/9`);
         await navigator.reload({ async: true });
         expect(win.loads).toEqual(['replace https://app.test/login']);
         // The protected page still arrives — after the document was left.
-        answer(pageResponse({ ...secretPage('/users/9'), onceProps: { roles: { key: 'roles' } }, onceScope: 'ada', flash: [toast('late')] }));
+        answer(
+          pageResponse({
+            ...secretPage('/users/9'),
+            onceProps: { roles: { key: 'roles' } },
+            onceScope: 'ada',
+            flash: [toast('late')],
+          }),
+        );
         expect(await under).toBeUndefined();
         await settle();
         await settle();
@@ -686,8 +949,11 @@ describe.each(PATHS)('%s path', (path) => {
         expect(host.inbox).toEqual([]);
         expect(historyWithCanary(win)).toEqual([]);
         // No entry written for it — Back's own entry (there before) keeps what it held.
-        expect(win.entries.filter((entry) => entry.url.endsWith('/users/9')).map((entry) => JSON.parse(entry.state).key)).toEqual(kind === 'a visit' ? [] : ['gone']);
+        expect(win.entries.filter((entry) => entry.url.endsWith('/users/9')).map((entry) => JSON.parse(entry.state).key)).toEqual(
+          kind === 'a visit' ? [] : ['gone'],
+        );
         const heard: unknown[] = [];
+
         navigator.on('flash', (message) => heard.push(message));
         expect(heard).toEqual([]);
         expect(win.loads).toEqual(['replace https://app.test/login']);
@@ -696,8 +962,11 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('a page of another scope drops the once props kept — never put back into it, and the next request names none', async () => {
       const { win, navigator } = await bare();
-      win.handler = () => pageResponse({ ...page('/users/9', {}, 'pages/Show'), onceProps: { locales: { key: 'locales' } }, onceScope: 'grace' });
+
+      win.handler = () =>
+        pageResponse({ ...page('/users/9', {}, 'pages/Show'), onceProps: { locales: { key: 'locales' } }, onceScope: 'grace' });
       const shown = await navigator.visit('/users/9');
+
       expect(shown?.props).toEqual({});
       await navigator.visit('/users/1');
       expect(win.requests.at(-1)!.headers[ONCE_HEADER]).toBeUndefined();
@@ -706,6 +975,7 @@ describe.each(PATHS)('%s path', (path) => {
     it('a flash message fires once, by its id — the same one delivered again (a race, a partial reload) does not fire again', async () => {
       const { win, navigator } = await bare();
       const fired: string[] = [];
+
       navigator.on('flash', (message) => fired.push(message.id));
       win.handler = () => pageResponse({ ...secretPage('/users/3'), flash: [toast('saved')] });
       await navigator.visit('/users/3', { method: 'put', data: {} });
@@ -715,9 +985,14 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('a visit’s own confirmation is asked by the core — a no sends nothing, with no guard attached', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/logout-done'));
       const asked: string[] = [];
-      const { navigator } = boot(win, page('/users/1'), { features: [], confirm: (request) => (asked.push(request.message), false) });
+      const { navigator } = boot(win, page('/users/1'), {
+        features: [],
+        confirm: (request) => (asked.push(request.message), false),
+      });
+
       expect(await navigator.visit('/users/1/delete', { method: 'delete', confirm: 'Delete your account?' })).toBeUndefined();
       expect(asked).toEqual(['Delete your account?']);
       expect(win.requests).toEqual([]);
@@ -725,6 +1000,7 @@ describe.each(PATHS)('%s path', (path) => {
 
     it('history.state holds where an entry is, never what it showed — Back and Forward included', async () => {
       const { win, navigator } = await bare();
+
       win.back();
       await settle();
       win.forward();
@@ -733,7 +1009,11 @@ describe.each(PATHS)('%s path', (path) => {
       expect(historyWithCanary(win)).toEqual([]);
       for (const { state } of win.entries.filter((entry) => entry.state !== 'null')) {
         expect(Object.keys(JSON.parse(state) as object).sort()).toEqual(expect.arrayContaining(['component', 'key', 'url']));
-        expect(Object.keys(JSON.parse(state) as object).every((field) => ['component', 'url', 'key', 'index', 'scroll', 'scrollRegions'].includes(field))).toBe(true);
+        expect(
+          Object.keys(JSON.parse(state) as object).every((field) =>
+            ['component', 'url', 'key', 'index', 'scroll', 'scrollRegions'].includes(field),
+          ),
+        ).toBe(true);
       }
     });
   });
@@ -749,24 +1029,34 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
   /** A tab whose page is a path that starts with two slashes — a path on this site, and a host to a careless `fetch`. */
   function odd() {
     const win = new FakeWindow(at(EVIL));
+
     win.handler = (url) => pageResponse(page(new URL(url).pathname, {}, 'pages/Show'));
     const tab = boot(win, page(EVIL, {}, 'pages/Show'), { features: [] });
+
     return { win, ...tab };
   }
 
   it('a reload, a partial reload and a form write fetch this site, never the host the path names', async () => {
     // One tab each: the fake window, like a browser, moves nowhere the first answer's entry could not.
     const sent: string[] = [];
-    for (const send of [(tab: ReturnType<typeof odd>) => tab.navigator.reload({ preserveUrl: true }), (tab: ReturnType<typeof odd>) => tab.navigator.reload({ only: ['a'], preserveUrl: true }), (tab: ReturnType<typeof odd>) => tab.navigator.visit(at(EVIL), { method: 'post', data: {}, preserveUrl: true })]) {
+
+    for (const send of [
+      (tab: ReturnType<typeof odd>) => tab.navigator.reload({ preserveUrl: true }),
+      (tab: ReturnType<typeof odd>) => tab.navigator.reload({ only: ['a'], preserveUrl: true }),
+      (tab: ReturnType<typeof odd>) => tab.navigator.visit(at(EVIL), { method: 'post', data: {}, preserveUrl: true }),
+    ]) {
       const tab = odd();
+
       await send(tab);
       sent.push(tab.win.requests[0]!.url);
     }
+
     expect(sent).toEqual([at(EVIL), at(EVIL), at(EVIL)]);
   });
 
   it('an action and a prefetch fetch this site as well', async () => {
     const { win, navigator } = odd();
+
     await navigator.use(actions).run(at(EVIL), { data: {} });
     await navigator.use(prefetch).prefetch(at(EVIL), { layer: true });
     expect(win.requests.length).toBeGreaterThan(1);
@@ -776,12 +1066,15 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
   /** The answer a redirect to another site gives: a page, from a URL that is not this site's. */
   const foreign = () => {
     const response = pageResponse(page('/stolen', { a: 'stolen' }, 'pages/Show'));
+
     Object.defineProperty(response, 'url', { value: 'https://evil.example/phish' });
+
     return response;
   };
 
   it('a visit answered from another site is never read as a page: the browser loads it', async () => {
     const { win, navigator, shown } = odd();
+
     win.handler = foreign;
     expect(await navigator.visit('/users/2')).toBeUndefined();
     expect(win.loads).toEqual(['assign https://evil.example/phish']);
@@ -791,11 +1084,14 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
   it('a prefetch answered from another site is dropped — and one from this site is kept', async () => {
     const { win, navigator } = odd();
     const prefetches = navigator.use(prefetch);
+
     await prefetches.prefetch('/users/3');
     expect(prefetches.size).toBe(1);
     const other = odd();
+
     other.win.handler = foreign;
     const dropped = other.navigator.use(prefetch);
+
     await dropped.prefetch('/users/3');
     expect(dropped.size).toBe(0);
     expect(other.win.loads).toEqual([]);
@@ -805,6 +1101,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
   it('a revalidation after an action, answered from another site, changes nothing on the page', async () => {
     const { win, navigator } = odd();
     const target = navigator.use(optimistic).target(navigator.use(defineFeature('probe', (given: FeatureHost) => given)).key!);
+
     win.handler = (_url, init) => (init.method === 'POST' ? new Response(null, { status: 204 }) : foreign());
     await navigator.use(actions).run(at(EVIL), { data: {}, reload: { target, spec: { only: ['a'] } } });
     expect(navigator.page.props).toEqual({});
@@ -813,10 +1110,13 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('a layer reloads from this site, and what another site answers is not read as the layer', async () => {
     const { win, navigator } = odd();
+
     navigator.use(layers);
-    win.handler = (url) => pageResponse({ ...page(new URL(url).pathname, {}, 'users/Edit'), layer: { key: 'edit', base: '/users/1' } });
+    win.handler = (url) =>
+      pageResponse({ ...page(new URL(url).pathname, {}, 'users/Edit'), layer: { key: 'edit', base: '/users/1' } });
     await navigator.visit(at('//evil.example/edit'), { layer: true });
     const layer = navigator.layers[0]!;
+
     expect(layer.page.url).toBe('//evil.example/edit');
     win.requests.length = 0;
     await layer.reload();
@@ -825,8 +1125,10 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('a layer reload answered from another site is not read as the layer: the browser loads it', async () => {
     const { win, navigator } = odd();
+
     navigator.use(layers);
-    win.handler = (url) => pageResponse({ ...page(new URL(url).pathname, {}, 'users/Edit'), layer: { key: 'edit', base: '/users/1' } });
+    win.handler = (url) =>
+      pageResponse({ ...page(new URL(url).pathname, {}, 'users/Edit'), layer: { key: 'edit', base: '/users/1' } });
     await navigator.visit('/users/1/edit', { layer: true });
     win.handler = foreign;
     await navigator.layers[0]!.reload();
@@ -836,8 +1138,14 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('closing a layer reloads the page from this site', async () => {
     const { win, navigator } = odd();
+
     navigator.use(layers);
-    win.handler = (url) => pageResponse(new URL(url).pathname === '/users/1/edit' ? { ...page('/users/1/edit', {}, 'users/Edit'), layer: { key: 'edit', base: EVIL } } : page(new URL(url).pathname, {}, 'pages/Show'));
+    win.handler = (url) =>
+      pageResponse(
+        new URL(url).pathname === '/users/1/edit'
+          ? { ...page('/users/1/edit', {}, 'users/Edit'), layer: { key: 'edit', base: EVIL } }
+          : page(new URL(url).pathname, {}, 'pages/Show'),
+      );
     await navigator.visit('/users/1/edit', { layer: true });
     win.requests.length = 0;
     await navigator.layers[0]!.close({ reload: true });
@@ -847,12 +1155,19 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('closing the top layer reloads the layer beneath from this site as well', async () => {
     const { win, navigator } = odd();
+
     navigator.use(layers);
     win.handler = (url) => {
       const { pathname } = new URL(url);
       const key = pathname === '/b' ? 'b' : 'a';
-      return pageResponse(pathname === EVIL ? page(pathname, {}, 'pages/Show') : { ...page(pathname, {}, 'users/Edit'), layer: { key, base: EVIL } });
+
+      return pageResponse(
+        pathname === EVIL
+          ? page(pathname, {}, 'pages/Show')
+          : { ...page(pathname, {}, 'users/Edit'), layer: { key, base: EVIL } },
+      );
     };
+
     await navigator.visit(at('//evil.example/a'), { layer: true });
     await navigator.layers[0]!.visit('/b', { layer: true });
     expect(navigator.layers).toHaveLength(2);
@@ -864,8 +1179,14 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('closing a deep-linked layer over a backdrop visits the page from this site', async () => {
     const win = new FakeWindow(at('/b'));
+
     win.handler = (url) => pageResponse(page(new URL(url).pathname, {}, 'pages/Show'));
-    const { navigator } = boot(win, { ...page(EVIL, {}, LAYER_BACKDROP), layers: [{ ...page('/b', {}, 'users/Edit'), layer: { key: 'b', base: EVIL } }] }, { features: [layers] });
+    const { navigator } = boot(
+      win,
+      { ...page(EVIL, {}, LAYER_BACKDROP), layers: [{ ...page('/b', {}, 'users/Edit'), layer: { key: 'b', base: EVIL } }] },
+      { features: [layers] },
+    );
+
     expect(navigator.layers).toHaveLength(1);
     await navigator.layers[0]!.close();
     expect(win.requests.map((request) => request.url)).toEqual([at(EVIL)]);
@@ -873,6 +1194,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('an island loads from this site', async () => {
     const { win, navigator } = odd();
+
     win.handler = () => islandResponse({ component: 'app/Members', props: {}, url: EVIL, version: null } as RegionObject);
     await navigator.use(islands).region(at(EVIL)).load();
     expect(win.requests.map((request) => request.url)).toEqual([at(EVIL)]);
@@ -882,12 +1204,20 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
     const { win, navigator } = odd();
     const uploading = navigator.use(uploads);
     const file = new File(['png'], 'me.png', { type: 'image/png' });
+
     uploading.start({ method: 'put', url: at(EVIL), field: 'avatar', file, onChange: () => {} });
     await settle();
     expect(win.requests.map((request) => request.url)).toEqual([at(EVIL)]);
     win.requests.length = 0;
     const states: (Upload | null)[] = [];
-    uploading.start({ method: 'put', url: 'https://evil.example/avatar', field: 'avatar', file, onChange: (upload) => states.push(upload) });
+
+    uploading.start({
+      method: 'put',
+      url: 'https://evil.example/avatar',
+      field: 'avatar',
+      file,
+      onChange: (upload) => states.push(upload),
+    });
     await settle();
     expect(win.requests).toEqual([]);
     expect(states.at(-1)?.status).toBe('failed');
@@ -895,6 +1225,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('a 409 to another host loads it fully — it is never a client visit', async () => {
     const { win, navigator } = odd();
+
     win.handler = () => conflict('history', 'https://evil.example/');
     await navigator.visit('/users/2');
     expect(win.loads).toEqual(['assign https://evil.example/']);
@@ -903,6 +1234,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('an answer that is no page and has no address of its own is loaded from this site, never as another host', async () => {
     const { win, navigator } = odd();
+
     win.handler = () => new Response('{}', { status: 401, headers: { 'content-type': 'application/json' } });
     await navigator.reload({ preserveUrl: true });
     expect(win.loads).toEqual([`assign ${at(EVIL)}`]);
@@ -910,6 +1242,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('an action’s 409 that names a path of two slashes loads it from this site', async () => {
     const { win, navigator } = odd();
+
     win.handler = () => conflict('history', '//evil.example/x');
     await navigator.use(actions).run(at(EVIL), { data: {} });
     expect(win.loads).toEqual([`assign ${at('//evil.example/x')}`]);
@@ -917,29 +1250,50 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
   it('a 409 that names a path of two slashes loads it from this site, never as another host', async () => {
     const { win, navigator } = odd();
+
     win.handler = () => conflict('history', '//evil.example/x');
     await navigator.visit('/users/2');
     expect(win.loads).toEqual([`assign ${at('//evil.example/x')}`]);
   });
 
-  it.each(['/.//evil.example/x', '/a/..//evil.example/x', '/%2e//evil.example/x'])('a link to %s visits this site: a click never leaves it', async (href) => {
-    const { win, navigator } = odd();
-    const url = visitUrlOf({ button: 0, defaultPrevented: false, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }, href, undefined, win.location);
-    expect(url).toBeDefined();
-    await navigator.visit(url!);
-    expect(win.loads).toEqual([]);
-    expect(win.requests.length).toBe(1);
-    expect(new URL(win.requests[0]!.url).origin).toBe(ORIGIN);
-  });
+  it.each(['/.//evil.example/x', '/a/..//evil.example/x', '/%2e//evil.example/x'])(
+    'a link to %s visits this site: a click never leaves it',
+    async (href) => {
+      const { win, navigator } = odd();
+      const url = visitUrlOf(
+        { button: 0, defaultPrevented: false, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false },
+        href,
+        undefined,
+        win.location,
+      );
+
+      expect(url).toBeDefined();
+      await navigator.visit(url!);
+      expect(win.loads).toEqual([]);
+      expect(win.requests.length).toBe(1);
+      expect(new URL(win.requests[0]!.url).origin).toBe(ORIGIN);
+    },
+  );
 
   describe('only http and https are loaded', () => {
-    const REFUSED = ['javascript:alert(1)', ' javascript:alert(1)', 'java\tscript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>alert(1)</script>', 'vbscript:x', 'blob:https://app.test/1', 'file:///etc/passwd'];
+    const REFUSED = [
+      'javascript:alert(1)',
+      ' javascript:alert(1)',
+      'java\tscript:alert(1)',
+      'JaVaScRiPt:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:x',
+      'blob:https://app.test/1',
+      'file:///etc/passwd',
+    ];
     let errors: ReturnType<typeof vi.spyOn>;
+
     beforeEach(() => void (errors = vi.spyOn(console, 'error').mockImplementation(() => {})));
     afterEach(() => errors.mockRestore());
 
     it.each(REFUSED)('a visit to %j loads nothing and sends nothing', async (url) => {
       const { win, navigator } = odd();
+
       expect(await navigator.visit(url)).toBeUndefined();
       expect(await navigator.visit(url, { method: 'post', data: {} })).toBeUndefined();
       expect(win.loads).toEqual([]);
@@ -949,6 +1303,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
     it('a visit to another site over https still loads it', async () => {
       const { win, navigator } = odd();
+
       await navigator.visit('https://other.example/page');
       expect(win.loads).toEqual(['assign https://other.example/page']);
     });
@@ -956,6 +1311,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
     it.each(REFUSED)('a 409 that names %j loads no such address', async (url) => {
       for (const reason of ['history', 'version'] as const) {
         const { win, navigator } = odd();
+
         win.handler = () => conflict(reason, url);
         await navigator.visit('/users/2');
         // Signing in or out still ends this document — the page on screen loads again; a new build waits for an address it can load.
@@ -964,8 +1320,12 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
     });
 
     it('a 409 on a replacing visit and on an action loads the page on screen again, no such address', async () => {
-      for (const send of [(tab: ReturnType<typeof odd>) => tab.navigator.visit('/users/2', { replace: true }), (tab: ReturnType<typeof odd>) => tab.navigator.use(actions).run('/users/2', { data: {} })]) {
+      for (const send of [
+        (tab: ReturnType<typeof odd>) => tab.navigator.visit('/users/2', { replace: true }),
+        (tab: ReturnType<typeof odd>) => tab.navigator.use(actions).run('/users/2', { data: {} }),
+      ]) {
         const tab = odd();
+
         tab.win.handler = () => conflict('history', 'javascript:alert(1)');
         await send(tab);
         expect(tab.win.loads).toEqual(['reload']);
@@ -974,6 +1334,7 @@ describe.each(PATHS)('%s path — requests go to the origin that was checked', (
 
     it('a redirect an action reports is visited like any address: nothing for a script URL', async () => {
       const { win, navigator } = odd();
+
       win.handler = () => new Response(null, { status: 204, headers: { 'x-marmeon-redirect': 'data:text/html,x' } });
       await navigator.use(actions).run('/users/2', { data: {}, onRedirect: 'visit' });
       expect(win.loads).toEqual([]);

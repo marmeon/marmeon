@@ -7,6 +7,7 @@ import type { Task } from './scheduler.ts';
 function nameOf(job: JobClass): string {
   try {
     const { name } = job;
+
     return typeof name === 'string' && name !== '' ? name : '(unnamed class)';
   } catch {
     return '(unnamed class)';
@@ -22,21 +23,26 @@ function nameOf(job: JobClass): string {
 export async function warnJobNames(tasks: readonly Task[], app: Application, warn: (text: string) => void): Promise<void> {
   try {
     const jobs = tasks.filter((task) => task.definition.kind === 'job');
+
     if (jobs.length === 0) return;
     const { container } = app;
     const { environment } = container.make(ScheduleConfig);
     const queue = await import('@marmeon/queue');
     const registry = container.make(queue.JobRegistry);
+
     for (const task of jobs) {
       try {
         const { environments } = task.definition;
+
         if (environments !== undefined && !environments.includes(environment)) continue;
         const job = task.definition.target as JobClass;
         const registered = registry.get(job.job);
+
         if (registered === undefined || registry.has(job)) continue;
         const mine = nameOf(job);
         const other = nameOf(registered);
         const same = mine === other;
+
         warn(
           `The task "${task.name}" queues ${mine} ("${job.job}"), but this app registers that job name for ${same ? 'another class' : other}. The queue of @marmeon/queue refuses ${mine}, so the task's runs fail. Schedule the class the app registers, or a job class of your own (not a subclass of it) with another job name (not under marmeon.), listed in a module's jobs.` +
             (same ? ' Two classes with one name also come from an app that loads two copies of one package: load one.' : ''),

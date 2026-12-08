@@ -22,7 +22,15 @@ export interface TwoFactorTable {
 }
 
 /** The columns readiness waits for on `two_factor_authentications`. */
-export const TWO_FACTOR_COLUMNS = ['id', 'user_id', 'secret', 'confirmed_at', 'last_used_step', 'created_at', 'updated_at'] as const satisfies readonly (keyof TwoFactorTable)[];
+export const TWO_FACTOR_COLUMNS = [
+  'id',
+  'user_id',
+  'secret',
+  'confirmed_at',
+  'last_used_step',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof TwoFactorTable)[];
 
 /** The columns it needs on `two_factor_recovery_codes`: only the hash of a code is stored. */
 export interface RecoveryCodeTable {
@@ -35,7 +43,14 @@ export interface RecoveryCodeTable {
 }
 
 /** The columns readiness waits for on `two_factor_recovery_codes`. */
-export const RECOVERY_CODE_COLUMNS = ['id', 'user_id', 'code_hash', 'used_at', 'created_at', 'updated_at'] as const satisfies readonly (keyof RecoveryCodeTable)[];
+export const RECOVERY_CODE_COLUMNS = [
+  'id',
+  'user_id',
+  'code_hash',
+  'used_at',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof RecoveryCodeTable)[];
 
 /** What the store keeps for an account's authenticator: the secret still encrypted (the service decrypts it). */
 export interface TotpRecord {
@@ -63,13 +78,20 @@ export class TwoFactorStore extends TwoFactorState {
    * @internal Built by the container. `tables`: the tables of the factor and of the recovery codes (default `two_factor_authentications`
    * and `two_factor_recovery_codes`, plain lower-case names).
    */
-  constructor(connections: Connections, clock: Clock, options: { readonly tables?: { readonly twoFactor?: string; readonly recoveryCodes?: string } } = {}) {
+  constructor(
+    connections: Connections,
+    clock: Clock,
+    options: { readonly tables?: { readonly twoFactor?: string; readonly recoveryCodes?: string } } = {},
+  ) {
     super();
     this.#connections = connections;
     this.#clock = clock;
     // The statements are typed on the default names; the names given here are checked and reach them as identifiers only.
     this.#twoFactor = assertTableName('TwoFactorStore', options.tables?.twoFactor ?? TWO_FACTOR_TABLE) as typeof TWO_FACTOR_TABLE;
-    this.#recoveryCodes = assertTableName('TwoFactorStore', options.tables?.recoveryCodes ?? RECOVERY_CODES_TABLE) as typeof RECOVERY_CODES_TABLE;
+    this.#recoveryCodes = assertTableName(
+      'TwoFactorStore',
+      options.tables?.recoveryCodes ?? RECOVERY_CODES_TABLE,
+    ) as typeof RECOVERY_CODES_TABLE;
   }
 
   /** @internal The tables the factor and the recovery codes are in; the readiness check waits for them. */
@@ -79,12 +101,24 @@ export class TwoFactorStore extends TwoFactorState {
 
   /** `['totp']` once the authenticator is confirmed; a setup that was begun but not confirmed changes nothing about signing in. */
   async factors(userId: AuthUserId): Promise<readonly SecondFactor[]> {
-    const row = await this.#db().selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).where('confirmed_at', 'is not', null).executeTakeFirst();
+    const row = await this.#db()
+      .selectFrom(this.#twoFactor)
+      .select('id')
+      .where('user_id', '=', userId)
+      .where('confirmed_at', 'is not', null)
+      .executeTakeFirst();
+
     return row === undefined ? [] : ['totp'];
   }
 
   async enabledSince(userId: AuthUserId): Promise<Date | undefined> {
-    const row = await this.#db().selectFrom(this.#twoFactor).select('confirmed_at').where('user_id', '=', userId).where('confirmed_at', 'is not', null).executeTakeFirst();
+    const row = await this.#db()
+      .selectFrom(this.#twoFactor)
+      .select('confirmed_at')
+      .where('user_id', '=', userId)
+      .where('confirmed_at', 'is not', null)
+      .executeTakeFirst();
+
     return row?.confirmed_at == null ? undefined : new Date(row.confirmed_at);
   }
 
@@ -95,19 +129,33 @@ export class TwoFactorStore extends TwoFactorState {
       .select((eb) => [secret(eb, 'secret'), 'confirmed_at', 'last_used_step'])
       .where('user_id', '=', userId)
       .executeTakeFirst();
+
     if (row === undefined) return undefined;
-    return { encryptedSecret: row.secret, confirmed: row.confirmed_at !== null, lastUsedStep: row.last_used_step === null ? null : Number(row.last_used_step) };
+
+    return {
+      encryptedSecret: row.secret,
+      confirmed: row.confirmed_at !== null,
+      lastUsedStep: row.last_used_step === null ? null : Number(row.last_used_step),
+    };
   }
 
   /** @internal Starts setting up an authenticator with this (encrypted) secret, replacing an unconfirmed attempt. Throws when one is already confirmed: disable it first. */
   async startSetup(userId: AuthUserId, encryptedSecret: string): Promise<void> {
     const now = this.#now();
+
     if (onMysql(this.#connections)) return this.#startSetupOnMysql(userId, encryptedSecret, now);
     // One statement decides, so parallel starts (a double click) never collide: the unique index on `user_id` turns the second into an
     // update of the unconfirmed row, and a confirmed row is never touched — then nothing changes and we refuse.
     const result = await this.#db()
       .insertInto(this.#twoFactor)
-      .values({ user_id: userId, secret: encryptedSecret, confirmed_at: null, last_used_step: null, created_at: now, updated_at: now })
+      .values({
+        user_id: userId,
+        secret: encryptedSecret,
+        confirmed_at: null,
+        last_used_step: null,
+        created_at: now,
+        updated_at: now,
+      })
       .onConflict((conflict) =>
         conflict
           .column('user_id')
@@ -115,7 +163,9 @@ export class TwoFactorStore extends TwoFactorState {
           .where(`${this.#twoFactor}.confirmed_at`, 'is', null),
       )
       .executeTakeFirst();
-    if (result.numInsertedOrUpdatedRows === 0n) throw new Error('Two-factor authentication with an authenticator app is already on for this account: disable it first.');
+
+    if (result.numInsertedOrUpdatedRows === 0n)
+      throw new Error('Two-factor authentication with an authenticator app is already on for this account: disable it first.');
   }
 
   /**
@@ -126,14 +176,33 @@ export class TwoFactorStore extends TwoFactorState {
    */
   async #startSetupOnMysql(userId: AuthUserId, encryptedSecret: string, now: Date): Promise<void> {
     const db = this.#db();
+
     for (let attempt = 1; ; attempt++) {
       try {
         const started = await mysqlTransaction(this.#connections, async () => {
-          const row = await db.selectFrom(this.#twoFactor).select(['id', 'confirmed_at']).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+          const row = await db
+            .selectFrom(this.#twoFactor)
+            .select(['id', 'confirmed_at'])
+            .where('user_id', '=', userId)
+            .forUpdate()
+            .executeTakeFirst();
+
           if (row === undefined) {
-            await db.insertInto(this.#twoFactor).values({ user_id: userId, secret: encryptedSecret, confirmed_at: null, last_used_step: null, created_at: now, updated_at: now }).execute();
+            await db
+              .insertInto(this.#twoFactor)
+              .values({
+                user_id: userId,
+                secret: encryptedSecret,
+                confirmed_at: null,
+                last_used_step: null,
+                created_at: now,
+                updated_at: now,
+              })
+              .execute();
+
             return true;
           }
+
           if (row.confirmed_at !== null) return false;
           const updated = await db
             .updateTable(this.#twoFactor)
@@ -141,9 +210,15 @@ export class TwoFactorStore extends TwoFactorState {
             .where('id', '=', row.id)
             .where('confirmed_at', 'is', null)
             .executeTakeFirst();
+
           return updated.numUpdatedRows > 0n;
         });
-        if (!started) throw new Error('Two-factor authentication with an authenticator app is already on for this account: disable it first.');
+
+        if (!started)
+          throw new Error(
+            'Two-factor authentication with an authenticator app is already on for this account: disable it first.',
+          );
+
         return;
       } catch (error) {
         if (!isUniqueViolation(error) || attempt >= 3) throw error;
@@ -161,8 +236,14 @@ export class TwoFactorStore extends TwoFactorState {
    * own (`DROP_REMEMBER_TOKEN`): they were made without a second factor, and the remember-me sign-in treats every surviving token of such
    * an account as having proven one.
    */
-  async confirm(userId: AuthUserId, step: number, reencryptedSecret: string, codeHashes: readonly string[] | null): Promise<boolean> {
+  async confirm(
+    userId: AuthUserId,
+    step: number,
+    reencryptedSecret: string,
+    codeHashes: readonly string[] | null,
+  ): Promise<boolean> {
     const db = this.#db();
+
     return this.#transaction(async () => {
       const now = this.#now();
       const result = await db
@@ -171,8 +252,10 @@ export class TwoFactorStore extends TwoFactorState {
         .where('user_id', '=', userId)
         .where('confirmed_at', 'is', null)
         .executeTakeFirst();
+
       if (result.numUpdatedRows === 0n) return false;
       if (codeHashes !== null) await this.#replaceCodes(userId, codeHashes);
+
       return true;
     });
   }
@@ -190,6 +273,7 @@ export class TwoFactorStore extends TwoFactorState {
       .where('confirmed_at', 'is not', null)
       .where((eb) => eb.or([eb('last_used_step', 'is', null), eb('last_used_step', '<', step)]))
       .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
@@ -203,13 +287,16 @@ export class TwoFactorStore extends TwoFactorState {
       .where(sql<boolean>`${sql.ref('code_hash')} = ${codeHash}`)
       .where('used_at', 'is', null)
       .executeTakeFirst();
+
     if (result.numUpdatedRows === 0n) return undefined;
+
     return this.#remaining(userId, onMysql(this.#connections));
   }
 
   /** @internal Replaces every recovery code of the account (spent or not) with these hashes, in one transaction. */
   async replaceRecoveryCodes(userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
     const db = this.#db();
+
     await this.#transaction(async () => {
       // Two requests making new codes at once would interleave their deletes and inserts: the account's row is the lock.
       await db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).forUpdate().execute();
@@ -229,12 +316,14 @@ export class TwoFactorStore extends TwoFactorState {
       .select((eb) => eb.fn.countAll<number | string>().as('remaining'))
       .where('user_id', '=', userId)
       .where('used_at', 'is', null);
+
     return Number((await (locking ? count.forShare() : count).executeTakeFirstOrThrow()).remaining);
   }
 
   /** @internal Removes the authenticator; with `lastFactor` the recovery codes go in the same transaction (they belong to the account's factors, not to this one). */
   async removeTotp(userId: AuthUserId, { lastFactor }: { lastFactor: boolean }): Promise<void> {
     const db = this.#db();
+
     await this.#transaction(async () => {
       await db.deleteFrom(this.#twoFactor).where('user_id', '=', userId).execute();
       if (lastFactor) await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
@@ -248,9 +337,11 @@ export class TwoFactorStore extends TwoFactorState {
 
   async #replaceCodes(userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
     const db = this.#db();
+
     await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
     if (codeHashes.length === 0) return;
     const now = this.#now();
+
     await db
       .insertInto(this.#recoveryCodes)
       .values(codeHashes.map((hash) => ({ user_id: userId, code_hash: hash, used_at: null, created_at: now, updated_at: now })))

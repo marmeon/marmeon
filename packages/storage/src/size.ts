@@ -14,8 +14,11 @@ export function unknownSize<S extends ReadableStream>(body: S): S {
  */
 export function lengthOf(file: OpenedFile): number | undefined {
   const text = String(file.size).trim();
+
   if (!/^\d+$/.test(text)) return undefined;
   const length = Number(text);
+
   if (!Number.isSafeInteger(length)) return undefined;
+
   return length === 0 && typeof file.body === 'object' && file.body !== null && UNKNOWN_SIZE in file.body ? undefined : length;
 }

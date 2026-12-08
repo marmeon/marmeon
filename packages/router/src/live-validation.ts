@@ -24,11 +24,13 @@ const FIELD = /^[\w-]{1,100}(?:\.[\w-]{1,100}){0,9}$/;
  */
 export function liveValidationFields(request: Request): readonly string[] | undefined {
   const header = request.headers.get(VALIDATE_HEADER);
+
   if (header === null) return undefined;
   const fields = header
     .split(',')
     .map((field) => field.trim())
     .filter((field) => FIELD.test(field));
+
   return [...new Set(fields)].slice(0, MAX_FIELDS);
 }
 
@@ -43,9 +45,12 @@ export function isLiveValidation(request: Request): boolean {
  */
 export function issueOfFields(issue: StandardIssue, fields: readonly string[]): boolean {
   const path = (issue.path ?? []).map((segment) => String(typeof segment === 'object' ? segment.key : segment));
+
   if (path.length === 0) return false;
+
   return fields.some((field) => {
     const named = field.split('.');
+
     return named.length <= path.length && named.every((segment, index) => path[index] === segment);
   });
 }

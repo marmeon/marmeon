@@ -27,8 +27,19 @@ const noSubscription = () => () => {};
  * is open.
  * @internal
  */
-export function LayerStack({ entries, resolve, frame, base }: { entries: readonly LayerEntry[]; resolve: ResolvePage; frame: LayerFrame | undefined; base: RouterValue }) {
+export function LayerStack({
+  entries,
+  resolve,
+  frame,
+  base,
+}: {
+  entries: readonly LayerEntry[];
+  resolve: ResolvePage;
+  frame: LayerFrame | undefined;
+  base: RouterValue;
+}) {
   const open = entries.length > 0;
+
   useLayoutEffect(() => {
     if (!open || typeof document === 'undefined') return undefined;
     // The page keeps its scroll position under the layers, and does not move. `overflow: hidden` alone does not hold on iOS, which
@@ -39,10 +50,13 @@ export function LayerStack({ entries, resolve, frame, base }: { entries: readonl
     const y = window.scrollY;
     const x = window.scrollX;
     const previousOverflow = root.style.overflow;
-    const previous = ['position', 'top', 'left', 'right', 'width'].map((property) => [property, body.style.getPropertyValue(property)] as const);
+    const previous = ['position', 'top', 'left', 'right', 'width'].map(
+      (property) => [property, body.style.getPropertyValue(property)] as const,
+    );
     // A classic scrollbar disappears with the overflow: its gutter stays reserved, so the page does not shift sideways.
     const gutter = window.innerWidth > root.clientWidth;
     const previousGutter = root.style.scrollbarGutter;
+
     if (gutter) root.style.scrollbarGutter = 'stable';
     root.style.overflow = 'hidden';
     body.style.position = 'fixed';
@@ -50,6 +64,7 @@ export function LayerStack({ entries, resolve, frame, base }: { entries: readonl
     body.style.left = `${-x}px`;
     body.style.right = '0';
     body.style.width = '100%';
+
     return () => {
       root.style.overflow = previousOverflow;
       root.style.scrollbarGutter = previousGutter;
@@ -59,20 +74,44 @@ export function LayerStack({ entries, resolve, frame, base }: { entries: readonl
     };
   }, [open]);
   if (!open) return null;
+
   // In an element: a Suspense boundary at the top of the tree would hold the server's whole shell back.
   return (
     <div data-marmeon-layers="">
       {entries.map((entry, index) => (
-        <LayerScope key={entry.id} entry={entry} isTop={index === entries.length - 1} resolve={resolve} frame={frame} base={base} />
+        <LayerScope
+          key={entry.id}
+          entry={entry}
+          isTop={index === entries.length - 1}
+          resolve={resolve}
+          frame={frame}
+          base={base}
+        />
       ))}
     </div>
   );
 }
 
-function LayerScope({ entry, isTop, resolve, frame, base }: { entry: LayerEntry; isTop: boolean; resolve: ResolvePage; frame: LayerFrame | undefined; base: RouterValue }) {
+function LayerScope({
+  entry,
+  isTop,
+  resolve,
+  frame,
+  base,
+}: {
+  entry: LayerEntry;
+  isTop: boolean;
+  resolve: ResolvePage;
+  frame: LayerFrame | undefined;
+  base: RouterValue;
+}) {
   const { layer } = entry;
   // What its view renders: its props with the optimistic patches under way over them.
-  const live = useSyncExternalStore(layer?.subscribe ?? noSubscription, () => layer?.view ?? entry.page, () => entry.page);
+  const live = useSyncExternalStore(
+    layer?.subscribe ?? noSubscription,
+    () => layer?.view ?? entry.page,
+    () => entry.page,
+  );
   const manifest = useContext(RoutesContext);
   // The page beneath speaks the language; the layer shows its instants in the zone its own page names.
   const i18n = useContext(I18nContext);
@@ -81,13 +120,16 @@ function LayerScope({ entry, isTop, resolve, frame, base }: { entry: LayerEntry;
   const [shown, setShown] = useState(live);
   const view = loadView(resolve, live.component) as Promise<unknown> & { status?: string };
   const ready = view.status === 'fulfilled';
+
   useEffect(() => {
     if (ready || live === shown) return undefined;
     let current = true;
+
     void view.then(
       () => current && setShown(live),
       () => current && setShown(live), // its error boundary shows the failure
     );
+
     return () => {
       current = false;
     };
@@ -104,12 +146,30 @@ function LayerScope({ entry, isTop, resolve, frame, base }: { entry: LayerEntry;
       prefetch: (url, options) => base.prefetch(url, { ...options, layer: true }),
       // An action's patches and reloads from inside the layer are the layer's.
       optimistic: (patch) => {
-        if (!layer) throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? '[marmeon:R14] Actions run in the browser, not while rendering on the server.' : '[marmeon:R14]');
+        if (!layer)
+          throw new Error(
+            process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+              ? '[marmeon:R14] Actions run in the browser, not while rendering on the server.'
+              : '[marmeon:R14]',
+          );
+
         return layer.optimistic(patch as never);
       },
       reloading: (options) => {
-        if (!layer) throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? '[marmeon:R14] Actions run in the browser, not while rendering on the server.' : '[marmeon:R14]');
-        return reloadsOf((spec) => layer.reloading(spec), layer.owner, manifest, options as { islands?: readonly string[] }, page.urlLocales);
+        if (!layer)
+          throw new Error(
+            process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+              ? '[marmeon:R14] Actions run in the browser, not while rendering on the server.'
+              : '[marmeon:R14]',
+          );
+
+        return reloadsOf(
+          (spec) => layer.reloading(spec),
+          layer.owner,
+          manifest,
+          options as { islands?: readonly string[] },
+          page.urlLocales,
+        );
       },
     }),
     [base, page, layer, manifest],
@@ -126,7 +186,11 @@ function LayerScope({ entry, isTop, resolve, frame, base }: { entry: LayerEntry;
     }),
     [entry.depth, isTop, page, layer],
   );
-  const layerI18n = useMemo(() => (i18n && i18n.timeZone !== page.timeZone ? { ...i18n, timeZone: page.timeZone } : i18n), [i18n, page.timeZone]);
+  const layerI18n = useMemo(
+    () => (i18n && i18n.timeZone !== page.timeZone ? { ...i18n, timeZone: page.timeZone } : i18n),
+    [i18n, page.timeZone],
+  );
+
   return (
     <I18nContext.Provider value={layerI18n}>
       <RouterContext.Provider value={router}>
@@ -142,11 +206,22 @@ function LayerScope({ entry, isTop, resolve, frame, base }: { entry: LayerEntry;
   );
 }
 
-function LayerContent({ resolve, page, frame, state }: { resolve: ResolvePage; page: PageObject; frame: LayerFrame | undefined; state: LayerState }) {
+function LayerContent({
+  resolve,
+  page,
+  frame,
+  state,
+}: {
+  resolve: ResolvePage;
+  page: PageObject;
+  frame: LayerFrame | undefined;
+  state: LayerState;
+}) {
   const View = viewOf(resolve, page.component);
   const own = View.layer;
   const Frame = typeof own === 'function' ? own : (frame ?? LayerDialog);
   const variant: LayerVariant = typeof own === 'string' ? own : 'modal';
+
   return (
     <Frame layer={state} variant={variant}>
       <ErrorBoundary resetKey={page} fallback={(error) => <RenderErrorFallback resolve={resolve} error={error} />}>

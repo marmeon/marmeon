@@ -1,5 +1,13 @@
 import { resolveRoute } from '@marmeon/http/client';
-import type { BrowserParamsOf, BrowserRouteNameInput, CheckBrowserRouteName, Param, Query, QueryParams, RouteManifest } from '@marmeon/http/page';
+import type {
+  BrowserParamsOf,
+  BrowserRouteNameInput,
+  CheckBrowserRouteName,
+  Param,
+  Query,
+  QueryParams,
+  RouteManifest,
+} from '@marmeon/http/page';
 import { createContext, useContext, useMemo } from 'react';
 import { RouterContext, useStableUrlLocales } from './app.tsx';
 
@@ -7,14 +15,26 @@ import { RouterContext, useStableUrlLocales } from './app.tsx';
 export const RoutesContext = createContext<RouteManifest | undefined>(undefined);
 
 /** What the page on screen tells `resolveRoute` about the address of a localized route: its locale, and how the app prefixes its locales. */
-export function pageUrlOptions(page: { readonly locale?: string | undefined; readonly urlLocales?: { readonly unprefixed: string; readonly supported: readonly string[] } | undefined } | undefined): { pageLocale: string | undefined; urlLocales: { readonly unprefixed: string; readonly supported: readonly string[] } | undefined } {
+export function pageUrlOptions(
+  page:
+    | {
+        readonly locale?: string | undefined;
+        readonly urlLocales?: { readonly unprefixed: string; readonly supported: readonly string[] } | undefined;
+      }
+    | undefined,
+): {
+  pageLocale: string | undefined;
+  urlLocales: { readonly unprefixed: string; readonly supported: readonly string[] } | undefined;
+} {
   return { pageLocale: page?.locale, urlLocales: page?.urlLocales };
 }
 
 /** A named route's URL, typed against the routes the browser knows: `route('user-profile.show', { user: 7 }, { tab: 'links' })`. */
 export type RouteFunction = <const N extends BrowserRouteNameInput>(
   name: CheckBrowserRouteName<N>,
-  ...args: {} extends BrowserParamsOf<N> ? [params?: BrowserParamsOf<N>, query?: QueryParams<N>] : [params: BrowserParamsOf<N>, query?: QueryParams<N>]
+  ...args: {} extends BrowserParamsOf<N>
+    ? [params?: BrowserParamsOf<N>, query?: QueryParams<N>]
+    : [params: BrowserParamsOf<N>, query?: QueryParams<N>]
 ) => string;
 
 /**
@@ -33,8 +53,11 @@ export function useRoute(): RouteFunction {
   const page = useContext(RouterContext)?.page;
   const pageLocale = page?.locale;
   const urlLocales = useStableUrlLocales(page?.urlLocales);
+
   return useMemo(
-    () => ((name: string, params?: Readonly<Record<string, Param>>, query?: Query) => resolveRoute(manifest, name, { params, query, pageLocale, urlLocales }).url) as RouteFunction,
+    () =>
+      ((name: string, params?: Readonly<Record<string, Param>>, query?: Query) =>
+        resolveRoute(manifest, name, { params, query, pageLocale, urlLocales }).url) as RouteFunction,
     [manifest, pageLocale, urlLocales],
   );
 }

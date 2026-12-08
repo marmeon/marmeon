@@ -15,7 +15,10 @@ describe('marmeon dev: its companions', { timeout: 30_000 }, () => {
   beforeAll(() => {
     // An app with a long-running command — what `marmeon dev` runs beside the server (the queue worker): it stops on SIGTERM.
     app = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-companion-')));
-    writeFileSync(join(app, 'package.json'), JSON.stringify({ type: 'module', dependencies: { '@marmeon/core': '*', marmeon: '*' } }));
+    writeFileSync(
+      join(app, 'package.json'),
+      JSON.stringify({ type: 'module', dependencies: { '@marmeon/core': '*', marmeon: '*' } }),
+    );
     mkdirSync(join(app, 'node_modules/@marmeon'), { recursive: true });
     symlinkSync(join(repo, 'packages/core'), join(app, 'node_modules/@marmeon/core'), 'dir');
     symlinkSync(join(repo, 'packages/cli'), join(app, 'node_modules/marmeon'), 'dir');
@@ -53,8 +56,14 @@ describe('marmeon dev: its companions', { timeout: 30_000 }, () => {
   it('a companion stops by itself — as on SIGTERM — when its server ends without stopping it (killed, crashed)', async () => {
     // Its own process group, so that the test sees every process of the tree by PID — and ends what is left of it.
     const { MARMEON_CHILD: _child, NODE_OPTIONS: _options, ...parent } = process.env;
-    const server = spawn(process.execPath, [join(app, 'server.mjs')], { cwd: app, detached: true, env: { ...parent, NODE_ENV: 'development', NO_COLOR: '1', APP_KEY: `base64:${Buffer.alloc(32, 4).toString('base64')}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const server = spawn(process.execPath, [join(app, 'server.mjs')], {
+      cwd: app,
+      detached: true,
+      env: { ...parent, NODE_ENV: 'development', NO_COLOR: '1', APP_KEY: `base64:${Buffer.alloc(32, 4).toString('base64')}` },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let output = '';
+
     server.stdout.on('data', (chunk) => (output += chunk));
     server.stderr.on('data', (chunk) => (output += chunk));
     const group = () =>
@@ -63,6 +72,7 @@ describe('marmeon dev: its companions', { timeout: 30_000 }, () => {
         .split(/\s+/)
         .filter(Boolean)
         .map(Number);
+
     onTestFinished(() => {
       for (const pid of group()) {
         try {
@@ -73,14 +83,17 @@ describe('marmeon dev: its companions', { timeout: 30_000 }, () => {
       }
     });
     const deadline = Date.now() + 20_000;
+
     while (!/waiting \d+/.test(output)) {
       if (Date.now() > deadline || server.exitCode !== null) throw new Error(`the companion did not start:\n${output}`);
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+
     // The server, the companion's launcher and — in the monorepo — the launcher's Node with the source condition.
     expect(group().length, output).toBeGreaterThanOrEqual(2);
     process.kill(server.pid!, 'SIGKILL'); // the server ends without any shutdown
     const until = Date.now() + 15_000;
+
     while (group().length > 0 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(group(), `left running after its server was killed:\n${output}`).toEqual([]);
     // It ran its own shutdown — the command saw SIGTERM —, it was not killed.

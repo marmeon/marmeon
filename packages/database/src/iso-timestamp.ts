@@ -9,10 +9,14 @@ const TEXT = /^(\d{4,}-\d\d-\d\d)[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:\+00(
 export function isoTimestamp(value: string): string {
   if (value === 'infinity' || value === '-infinity' || value.endsWith('Z')) return value;
   const match = TEXT.exec(value);
+
   if (match) {
     const [, date, time, seconds = '00', fraction = ''] = match;
+
     return `${date}T${time}:${seconds}.${fraction.padEnd(3, '0').slice(0, 3)}Z`;
   }
+
   const date = new Date(value);
+
   return Number.isNaN(date.getTime()) ? value : date.toISOString();
 }

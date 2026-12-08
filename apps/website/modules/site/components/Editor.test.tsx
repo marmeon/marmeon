@@ -40,7 +40,9 @@ describe('Editor without JavaScript', () => {
   });
 
   it('names the files with headings of the given level', () => {
-    expect(renderToString(<Editor label="Pair" files={[files[0]!]} headingLevel={3} />)).toContain('<h3 class="editor-name">ShowController.ts</h3>');
+    expect(renderToString(<Editor label="Pair" files={[files[0]!]} headingLevel={3} />)).toContain(
+      '<h3 class="editor-name">ShowController.ts</h3>',
+    );
     expect(renderToString(<Editor label="Pair" files={files} />)).toContain('<h4 class="tabs-heading">Show.tsx</h4>');
   });
 
@@ -52,7 +54,10 @@ describe('Editor without JavaScript', () => {
 describe('Editor with JavaScript', () => {
   it('turns two files into a tablist with two tabs', async () => {
     await act(async () => root.render(<Editor label="Pair" files={files} />));
-    expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(['ShowController.ts', 'Show.tsx']);
+    expect([...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual([
+      'ShowController.ts',
+      'Show.tsx',
+    ]);
     expect(container.querySelector('[style]')).toBeNull();
   });
 

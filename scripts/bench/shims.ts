@@ -20,11 +20,13 @@ export type Measure = (typeof MEASURES)[number];
 /** `all` is all four. */
 export function parseMeasures(values: readonly string[]): Measure[] {
   const measures = new Set<Measure>();
+
   for (const value of values.flatMap((value) => value.split(',')).filter(Boolean)) {
     if (value === 'all') for (const measure of MEASURES) measures.add(measure);
     else if ((MEASURES as readonly string[]).includes(value)) measures.add(value as Measure);
     else throw new Error(`Unknown measure "${value}" — one of all, ${MEASURES.join(', ')}.`);
   }
+
   return [...measures];
 }
 
@@ -54,7 +56,7 @@ const REWRITES: Record<Measure, Rewrite> = {
   },
   epoch: {
     file: 'packages/http/src/session-epoch.ts',
-    find: 'export function epochOf(scope: Pick<Container, \'has\' | \'make\'> | undefined): string | undefined {',
+    find: "export function epochOf(scope: Pick<Container, 'has' | 'make'> | undefined): string | undefined {",
     replace:
       `export function epochOf(scope: Pick<Container, 'has' | 'make'> | undefined): string | undefined { return ${BENCH}.run('epoch', __benchEpochOf, [scope]); }\n` +
       `function __benchEpochOf(scope: Pick<Container, 'has' | 'make'> | undefined): string | undefined {`,
@@ -72,29 +74,40 @@ const BEFORE: Record<Measure, (args: unknown[]) => unknown> = {
 export function install(checkout: string, off: readonly Measure[]): void {
   const counters = Object.fromEntries(MEASURES.map((measure) => [measure, 0])) as Record<Measure, number>;
   const disabled = new Set(off);
+
   (globalThis as { __marmeonBench?: unknown }).__marmeonBench = {
     counters,
     run(measure: Measure, original: (...args: unknown[]) => unknown, args: unknown[]): unknown {
       if (disabled.has(measure) && measure !== 'csp') return BEFORE[measure](args);
       counters[measure]++;
+
       return original(...args);
     },
   };
   const byUrl = new Map<string, Rewrite & { measure: Measure }>();
+
   for (const measure of MEASURES) {
     const rewrite = REWRITES[measure];
+
     byUrl.set(pathToFileURL(join(checkout, rewrite.file)).href, { ...rewrite, measure });
   }
+
   registerHooks({
     load(url, context, nextLoad) {
       const result = nextLoad(url, context);
       const rewrite = byUrl.get(url);
+
       if (!rewrite || result.source === undefined || result.source === null) return result;
-      const source = typeof result.source === 'string' ? result.source : Buffer.from(result.source as Uint8Array).toString('utf8');
+      const source =
+        typeof result.source === 'string' ? result.source : Buffer.from(result.source as Uint8Array).toString('utf8');
       const at = source.indexOf(rewrite.find);
+
       if (at === -1 || source.indexOf(rewrite.find, at + 1) !== -1) {
-        throw new Error(`pnpm bench: the anchor of the measure "${rewrite.measure}" is not exactly once in ${rewrite.file} any more — update scripts/bench/shims.ts.`);
+        throw new Error(
+          `pnpm bench: the anchor of the measure "${rewrite.measure}" is not exactly once in ${rewrite.file} any more — update scripts/bench/shims.ts.`,
+        );
       }
+
       return { ...result, source: source.slice(0, at) + rewrite.replace + source.slice(at + rewrite.find.length) };
     },
   });

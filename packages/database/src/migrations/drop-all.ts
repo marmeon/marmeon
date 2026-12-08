@@ -13,11 +13,20 @@ import { unknownDriver } from '../supported-driver.ts';
 export async function dropAllTables(db: Kysely<any>, driver: Driver): Promise<void> {
   if (driver === 'mysql') return dropMysql(db);
   // Kysely's own catalog query resolves its operators and functions through the search path too.
-  const present = driver === 'pgsql' ? await underCatalogPath(db, (read) => read.introspection.getTables()) : await db.introspection.getTables();
+  const present =
+    driver === 'pgsql'
+      ? await underCatalogPath(db, (read) => read.introspection.getTables())
+      : await db.introspection.getTables();
   const tables = present.filter((t) => t.name !== LOCK_TABLE);
+
   switch (driver) {
     case 'pgsql':
-      await dropPostgres(db, present.map((t) => t.schema).filter((schema): schema is string => !!schema), tables);
+      await dropPostgres(
+        db,
+        present.map((t) => t.schema).filter((schema): schema is string => !!schema),
+        tables,
+      );
+
       return;
     case 'sqlite':
       return dropSqlite(db, tables);
@@ -46,11 +55,15 @@ async function dropSqlite(db: Kysely<any>, tables: { name: string; isView: boole
  * the transaction on MySQL, so the transaction fails with D24 (see `docs/transactions.md#on-mysql`). `sql.id` keeps a dot in a name.
  */
 async function dropMysql(db: Kysely<any>): Promise<void> {
-  const found = await sql<{ name: string; kind: string }>`select table_name as name, table_type as kind from information_schema.tables
+  const found = await sql<{
+    name: string;
+    kind: string;
+  }>`select table_name as name, table_type as kind from information_schema.tables
     where table_schema = database() and table_type in ('BASE TABLE', 'VIEW') order by table_name`.execute(db);
   // The migration lock of MySQL is a named lock on the server (`GET_LOCK`), not a row in a table, so no table is kept here.
   const named = found.rows;
   const tables = named.filter((row) => row.kind === 'BASE TABLE');
+
   if (tables.length > 0) await sql`drop table ${sql.join(tables.map((row) => sql.id(row.name)))}`.execute(db);
   for (const view of named.filter((row) => row.kind === 'VIEW')) await sql`drop view if exists ${sql.id(view.name)}`.execute(db);
 }
@@ -63,9 +76,14 @@ type Row = { name: string; kind?: string };
  * Only what the connection's role owns and no extension brought: a function of `pg_trgm` or an object of another role is not the app's to
  * drop, and `drop` would fail on it. Only the schemas of the app's tables and `current_schema()` are looked at.
  */
-async function dropPostgres(db: Kysely<any>, tableSchemas: string[], tables: { name: string; schema?: string; isView: boolean; isForeign?: boolean }[]): Promise<void> {
+async function dropPostgres(
+  db: Kysely<any>,
+  tableSchemas: string[],
+  tables: { name: string; schema?: string; isView: boolean; isForeign?: boolean }[],
+): Promise<void> {
   // Asked under the app's path: the schema of the current path is what `pg_catalog, pg_temp` below no longer shows.
-  const current = (await sql<{ schema: string | null }>`select pg_catalog.current_schema() as schema`.execute(db)).rows[0]?.schema;
+  const current = (await sql<{ schema: string | null }>`select pg_catalog.current_schema() as schema`.execute(db)).rows[0]
+    ?.schema;
   const schemas = [...new Set([...tableSchemas, ...(current ? [current] : [])])].filter((schema) => !SYSTEM_SCHEMA.test(schema));
   // `sql.id` keeps a dot in a name; `sql.table` would read it as a schema separator.
   const qualified = (t: { name: string; schema?: string }) => (t.schema ? sql.id(t.schema, t.name) : sql.id(t.name));
@@ -82,31 +100,61 @@ async function dropPostgres(db: Kysely<any>, tableSchemas: string[], tables: { n
   await underCatalogPath(db, async (scope) => {
     const views = await sql<Row>`
       select c.oid::pg_catalog.regclass::pg_catalog.text as name, c.relkind as kind from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-      where c.relkind in ('v', 'm') and n.nspname = any(${schemas}::pg_catalog.text[]) and ${owned('pg_catalog.pg_class', 'c.oid', 'c.relowner')}`.execute(scope);
-    for (const view of views.rows) await sql`${sql.raw(view.kind === 'm' ? 'drop materialized view if exists' : 'drop view if exists')} ${sql.raw(view.name)} cascade`.execute(scope);
+      where c.relkind in ('v', 'm') and n.nspname = any(${schemas}::pg_catalog.text[]) and ${owned('pg_catalog.pg_class', 'c.oid', 'c.relowner')}`.execute(
+      scope,
+    );
+
+    for (const view of views.rows)
+      await sql`${sql.raw(view.kind === 'm' ? 'drop materialized view if exists' : 'drop view if exists')} ${sql.raw(view.name)} cascade`.execute(
+        scope,
+      );
   });
 
   // `getTables()` lists foreign tables with the tables; `drop table` refuses them. These drops are not limited to the role's own
   // objects: a table of another role stops the command, which is better than a database that is not empty. The names carry their schema.
   for (const t of tables.filter((t) => !t.isView)) {
-    await (t.isForeign ? sql`drop foreign table if exists ${qualified(t)} cascade` : sql`drop table if exists ${qualified(t)} cascade`).execute(db);
+    await (
+      t.isForeign ? sql`drop foreign table if exists ${qualified(t)} cascade` : sql`drop table if exists ${qualified(t)} cascade`
+    ).execute(db);
   }
 
   // Constructors of a range or multirange type depend on it internally and go with it.
-  await dropped('drop routine if exists', async (scope) => (await sql<Row>`
+  await dropped(
+    'drop routine if exists',
+    async (scope) =>
+      (
+        await sql<Row>`
     select p.oid::pg_catalog.regprocedure::pg_catalog.text as name from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
     where n.nspname = any(${schemas}::pg_catalog.text[]) and ${owned('pg_catalog.pg_proc', 'p.oid', 'p.proowner')}
-    and not exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass and d.objid = p.oid and d.deptype = 'i')`.execute(scope)).rows);
+    and not exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass and d.objid = p.oid and d.deptype = 'i')`.execute(
+          scope,
+        )
+      ).rows,
+  );
 
   // Enum, domain, range and a composite no table stands behind. Array and multirange types go with their element or range.
-  await dropped('drop type if exists', async (scope) => (await sql<Row>`
+  await dropped(
+    'drop type if exists',
+    async (scope) =>
+      (
+        await sql<Row>`
     select t.oid::pg_catalog.regtype::pg_catalog.text as name from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
     where (t.typtype in ('e', 'd', 'r') or (t.typtype = 'c' and exists (select 1 from pg_catalog.pg_class c where c.oid = t.typrelid and c.relkind = 'c')))
-    and n.nspname = any(${schemas}::pg_catalog.text[]) and ${owned('pg_catalog.pg_type', 't.oid', 't.typowner')}`.execute(scope)).rows);
+    and n.nspname = any(${schemas}::pg_catalog.text[]) and ${owned('pg_catalog.pg_type', 't.oid', 't.typowner')}`.execute(scope)
+      ).rows,
+  );
 
   // A sequence a column owns (serial, identity) went with its table.
-  await dropped('drop sequence if exists', async (scope) => (await sql<Row>`
+  await dropped(
+    'drop sequence if exists',
+    async (scope) =>
+      (
+        await sql<Row>`
     select c.oid::pg_catalog.regclass::pg_catalog.text as name from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
     where c.relkind = 'S' and n.nspname = any(${schemas}::pg_catalog.text[]) and ${owned('pg_catalog.pg_class', 'c.oid', 'c.relowner')}
-    and not exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass and d.objid = c.oid and d.deptype in ('a', 'i'))`.execute(scope)).rows);
+    and not exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass and d.objid = c.oid and d.deptype in ('a', 'i'))`.execute(
+          scope,
+        )
+      ).rows,
+  );
 }

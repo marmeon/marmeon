@@ -11,7 +11,9 @@ const routes = {
 describe('resolveRoute with the locale of the page', () => {
   it('fills it into a localized route that is given none', () => {
     expect(resolveRoute(routes, 'about.index', { pageLocale: 'de' }).url).toBe('/de/about');
-    expect(resolveRoute(routes, 'about.feature', { params: { feature: 'routes' }, query: { tab: 'one' }, pageLocale: 'de-AT' }).url).toBe('/de-AT/about/routes?tab=one');
+    expect(
+      resolveRoute(routes, 'about.feature', { params: { feature: 'routes' }, query: { tab: 'one' }, pageLocale: 'de-AT' }).url,
+    ).toBe('/de-AT/about/routes?tab=one');
   });
 
   it('keeps an explicit locale over the page locale', () => {
@@ -29,9 +31,12 @@ describe('resolveRoute with the locale of the page', () => {
 
   it('fails loudly for the positional form and for a key it does not know', () => {
     const untyped = resolveRoute as (...args: unknown[]) => unknown;
+
     expect(() => untyped(routes, 'people.show', { person: 7 })).toThrow(TypeError);
     expect(() => untyped(routes, 'people.show', { person: 7 })).toThrow('not [person]');
-    expect(() => untyped(routes, 'people.show', undefined, { tab: 'one' })).toThrow('takes { params, query, pageLocale, urlLocales }');
+    expect(() => untyped(routes, 'people.show', undefined, { tab: 'one' })).toThrow(
+      'takes { params, query, pageLocale, urlLocales }',
+    );
     expect(() => untyped(routes, 'about.index', undefined, undefined, { locale: 'de' })).toThrow(TypeError);
     expect(() => untyped(routes, 'about.index', 'de')).toThrow(TypeError);
   });
@@ -41,14 +46,17 @@ describe('resolveRoute with the locale of the page', () => {
     const tooMany = () => resolveRoute(routes, 'about.index', {}, {});
     // @ts-expect-error an unknown key
     const unknown = () => resolveRoute(routes, 'about.index', { locale: 'de' });
+
     expect([tooMany, unknown]).toHaveLength(2);
   });
 
   it('keeps a locale that is no language inside one path segment of this site', () => {
     for (const locale of ['//evil.example', '/\\evil.example', 'a/b']) {
       const { url } = resolveRoute(routes, 'about.index', { params: { locale }, pageLocale: 'de' });
+
       expect(url).toMatch(/^\/[^/]+\/about$/);
     }
+
     expect(() => resolveRoute(routes, 'about.index', { params: { locale: '..' }, pageLocale: 'de' })).toThrow('a dot segment');
   });
 });
@@ -58,7 +66,10 @@ describe('resolveRoute with the locale without a prefix', () => {
 
   it('builds the page of that locale without its prefix, any other with it', () => {
     expect(resolveRoute(routes, 'about.index', { pageLocale: 'de', ...mode }).url).toBe('/about');
-    expect(resolveRoute(routes, 'about.feature', { params: { feature: 'routes' }, query: { tab: 'one' }, pageLocale: 'de', ...mode }).url).toBe('/about/routes?tab=one');
+    expect(
+      resolveRoute(routes, 'about.feature', { params: { feature: 'routes' }, query: { tab: 'one' }, pageLocale: 'de', ...mode })
+        .url,
+    ).toBe('/about/routes?tab=one');
     expect(resolveRoute(routes, 'about.index', { pageLocale: 'en', ...mode }).url).toBe('/en/about');
   });
 
@@ -74,10 +85,22 @@ describe('resolveRoute with the locale without a prefix', () => {
 
   it('refuses urlLocales that are not an unprefixed locale and a list of locales', () => {
     // @ts-expect-error supported is missing
-    expect(() => resolveRoute(routes, 'about.index', { urlLocales: { unprefixed: 'de' } })).toThrow('urlLocales as { unprefixed: string, supported: string[] }');
+    expect(() => resolveRoute(routes, 'about.index', { urlLocales: { unprefixed: 'de' } })).toThrow(
+      'urlLocales as { unprefixed: string, supported: string[] }',
+    );
     const untyped = resolveRoute as (...args: unknown[]) => unknown;
-    for (const urlLocales of [{ unprefixed: 'de' }, { supported: ['en', 'de'] }, { unprefixed: 'de', supported: 'en' }, { unprefixed: 'de', supported: [1] }, 'de', null]) {
-      expect(() => untyped(routes, 'about.index', { pageLocale: 'de', urlLocales })).toThrow('urlLocales as { unprefixed: string, supported: string[] }');
+
+    for (const urlLocales of [
+      { unprefixed: 'de' },
+      { supported: ['en', 'de'] },
+      { unprefixed: 'de', supported: 'en' },
+      { unprefixed: 'de', supported: [1] },
+      'de',
+      null,
+    ]) {
+      expect(() => untyped(routes, 'about.index', { pageLocale: 'de', urlLocales })).toThrow(
+        'urlLocales as { unprefixed: string, supported: string[] }',
+      );
     }
   });
 

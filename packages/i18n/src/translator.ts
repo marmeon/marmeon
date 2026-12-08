@@ -57,9 +57,11 @@ export function createTranslator(catalog: Catalog, locale: () => string, { local
   const translator = {
     get: (key: string, params?: Readonly<Record<string, unknown>>) => catalog.text(locale(), key, params, undefined, timeZone),
     has: (key: string) => catalog.has(locale(), key),
-    text: (key: string, params?: Readonly<Record<string, unknown>>, fallback?: string) => catalog.text(locale(), key, params, fallback, timeZone),
+    text: (key: string, params?: Readonly<Record<string, unknown>>, fallback?: string) =>
+      catalog.text(locale(), key, params, fallback, timeZone),
     forLocale(wanted: string | null | undefined): Translator {
       const fixed = supportedLocale(wanted, locales()) ?? locale();
+
       return createTranslator(catalog, () => fixed, { locales, timeZone });
     },
     get locale() {
@@ -74,5 +76,6 @@ export function createTranslator(catalog: Catalog, locale: () => string, { local
       return catalog.formatter(locale(), timeZone);
     },
   };
+
   return translator as unknown as Translator;
 }

@@ -18,7 +18,14 @@ describe('time zones', () => {
   });
 
   it('refuses a timestamp or an annotated one, which Temporal would read as an offset or a zone', () => {
-    for (const value of ['2026-10-14T05:00:00+01:00', '2026-10-14T05:00:00Z', '2026-10-14T05:00:00[Europe/Berlin]', '2026-10-14T05:00:00+01:00[Europe/Berlin]', '', '1']) {
+    for (const value of [
+      '2026-10-14T05:00:00+01:00',
+      '2026-10-14T05:00:00Z',
+      '2026-10-14T05:00:00[Europe/Berlin]',
+      '2026-10-14T05:00:00+01:00[Europe/Berlin]',
+      '',
+      '1',
+    ]) {
       expect(canonicalTimeZone(value), value).toBeUndefined();
     }
   });

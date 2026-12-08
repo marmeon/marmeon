@@ -17,7 +17,11 @@ class ReportJob {
 class TransformingJob {
   static readonly job = 'test.transforming';
   static readonly schema = v.object({});
-  static readonly result = v.pipe(v.string(), v.transform((value) => value.length));
+  static readonly result = v.pipe(
+    v.string(),
+    v.transform((value) => value.length),
+  );
+
   handle(): string {
     return 'abc';
   }
@@ -152,9 +156,15 @@ void queue.dispatch(DateJob, {});
 void queue.dispatch(UndefinedJob, {});
 // @ts-expect-error bulk() checks the return value as well
 void queue.bulk([[UnkeptValueJob, {}]]);
-// @ts-expect-error chain() checks the return value as well
-void queue.chain([[PlainJob, {}], [UnkeptValueJob, {}]]);
-void queue.chain([[PlainJob, {}], [ReportJob, { id: 1 }]]);
+void queue.chain([
+  [PlainJob, {}],
+  // @ts-expect-error chain() checks the return value as well
+  [UnkeptValueJob, {}],
+]);
+void queue.chain([
+  [PlainJob, {}],
+  [ReportJob, { id: 1 }],
+]);
 
 // A union of classes is checked member by member: one valid class never lets another pass.
 declare const valid: typeof ReportJob | typeof TransformingJob;
@@ -178,6 +188,7 @@ async function reading(id: string, signal: AbortSignal): Promise<void> {
   const text: string | undefined = await queue.result(TransformingJob, id);
   const waited = await queue.result(ReportJob, id, { wait: { seconds: 5 }, signal, connection: 'redis' });
   const same: JobResult<typeof ReportJob> | undefined = waited;
+
   void [typed, url, length, text, same];
   // @ts-expect-error a job without static result keeps nothing to read
   await queue.result(PlainJob, id);
@@ -189,4 +200,5 @@ async function reading(id: string, signal: AbortSignal): Promise<void> {
   // @ts-expect-error wait is a duration, not a string
   await queue.result(ReportJob, id, { wait: '5s' });
 }
+
 void reading;

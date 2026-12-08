@@ -47,18 +47,30 @@ export class ChatChannel implements NotificationChannel {
 
   async deliver(delivery: Delivery): Promise<void> {
     const { class: Class, notification } = delivery;
-    const toChat = (notification as { toChat?: (recipient: unknown, data: unknown, t: Translator) => ChatMessage | Promise<ChatMessage> }).toChat;
-    if (typeof toChat !== 'function') throw new NotificationError(`${Class.name} (${delivery.type}) goes through the chat channel, but has no toChat(recipient, data, t) method.`);
+    const toChat = (
+      notification as { toChat?: (recipient: unknown, data: unknown, t: Translator) => ChatMessage | Promise<ChatMessage> }
+    ).toChat;
+
+    if (typeof toChat !== 'function')
+      throw new NotificationError(
+        `${Class.name} (${delivery.type}) goes through the chat channel, but has no toChat(recipient, data, t) method.`,
+      );
     const message = await toChat.call(notification, delivery.record, delivery.data, delivery.translator);
+
     try {
       await this.#notifier.queue(message, delivery.queue);
     } catch (error) {
       if (!(error instanceof ChatError)) throw error;
       // a recipient's own address: skipped, the delivery's other channels go on
       if (error instanceof ChatAddressError && typeof message.to === 'object') {
-        this.#logger.warn(`${Class.name} (${delivery.type}): the chat message was not queued, ${describeDestination(message.to)} is refused.`, { notification: delivery.type });
+        this.#logger.warn(
+          `${Class.name} (${delivery.type}): the chat message was not queued, ${describeDestination(message.to)} is refused.`,
+          { notification: delivery.type },
+        );
+
         return;
       }
+
       // a driver that threw: a retry may fix it
       if (error instanceof ChatDriverError) throw error;
       throw new NotificationChannelError(`${Class.name} (${delivery.type}): ${error.message}`, { cause: error });

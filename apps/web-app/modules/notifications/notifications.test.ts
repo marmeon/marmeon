@@ -19,13 +19,20 @@ beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
 const FIREFOX = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.6; rv:142.0) Gecko/20100101 Firefox/142.0';
 
 const signIn = (app: TestApp, user: User, headers: Record<string, string> = {}) =>
-  app.post('/login', { form: { email: user.email, password: 'password' }, headers: { 'user-agent': FIREFOX, ...headers } }).assertRedirect('/users/me');
+  app
+    .post('/login', { form: { email: user.email, password: 'password' }, headers: { 'user-agent': FIREFOX, ...headers } })
+    .assertRedirect('/users/me');
 
 const me = (user: User) => ({ type: 'user', id: user.id }) as const;
 
 /** The notifications rows of a user. */
 async function rows(app: TestApp, user: User) {
-  const { rows } = await sql<{ id: string; type: string; data: unknown; read_at: string | null }>`select id, type, data, read_at from notifications where recipient_type = 'user' and recipient_id = ${String(user.id)} order by created_at`.execute(
+  const { rows } = await sql<{
+    id: string;
+    type: string;
+    data: unknown;
+    read_at: string | null;
+  }>`select id, type, data, read_at from notifications where recipient_type = 'user' and recipient_id = ${String(user.id)} order by created_at`.execute(
     app.make(Connections).get(),
   );
   return rows;
@@ -36,14 +43,31 @@ describe('"New sign-in"', () => {
     const app = await createTestApp(application, { database: 'refresh' });
     const ada = await app.factory(UserFactory).create({ name: 'Ada', locale: 'en' });
     await signIn(app, ada);
-    app.queue.assertListenerQueued(NotifyAboutNewSignIn, (payload) => payload.userId === ada.id && payload.via === 'attempt' && payload.userAgent === FIREFOX);
+    app.queue.assertListenerQueued(
+      NotifyAboutNewSignIn,
+      (payload) => payload.userId === ada.id && payload.via === 'attempt' && payload.userAgent === FIREFOX,
+    );
     app.notifications.assertNothingSent(); // in the request, nothing but the queued listener
 
     await app.queue.work();
-    app.notifications.assertSent(me(ada), NewSignInNotification, (data) => data.agent === FIREFOX && !Number.isNaN(Date.parse(data.at)));
+    app.notifications.assertSent(
+      me(ada),
+      NewSignInNotification,
+      (data) => data.agent === FIREFOX && !Number.isNaN(Date.parse(data.at)),
+    );
     await app.notifications.deliver();
-    expect(await rows(app, ada)).toEqual([expect.objectContaining({ type: 'auth.new-sign-in', data: { at: expect.any(String), ip: null, browser: 'Firefox · macOS' }, read_at: null })]);
-    app.mail.assertQueued(NewSignInMail, (_mail, message, options) => message.to[0]!.address === ada.email && message.subject === 'A new sign-in to Marmeon' && options.queue === 'mail');
+    expect(await rows(app, ada)).toEqual([
+      expect.objectContaining({
+        type: 'auth.new-sign-in',
+        data: { at: expect.any(String), ip: null, browser: 'Firefox · macOS' },
+        read_at: null,
+      }),
+    ]);
+    app.mail.assertQueued(
+      NewSignInMail,
+      (_mail, message, options) =>
+        message.to[0]!.address === ada.email && message.subject === 'A new sign-in to Marmeon' && options.queue === 'mail',
+    );
   });
 
   it('fails a listener job queued under the event name of the release before (auth.login) once no worker knows it — held for a deploy in progress, never dropped', async () => {
@@ -57,12 +81,14 @@ describe('"New sign-in"', () => {
     app.travel({ hours: 6, minutes: 10 });
     expect(await app.queue.work()).toMatchObject({ failed: 1 });
     const [failed] = await app.queue.failed();
-    expect(failed!.exception).toContain('No queued listener "auth.notify-about-new-sign-in" of the event "auth.login" is registered in this app');
+    expect(failed!.exception).toContain(
+      'No queued listener "auth.notify-about-new-sign-in" of the event "auth.login" is registered in this app',
+    );
     expect(failed!.exception).toContain('No worker could run it within 6 hours');
     app.notifications.assertNothingSent();
   });
 
-  it('writes the mail in the user\'s language, not the language of the sign-in (a German user, an English request)', async () => {
+  it("writes the mail in the user's language, not the language of the sign-in (a German user, an English request)", async () => {
     const app = await createTestApp(application, { database: 'refresh' });
     const ada = await app.factory(UserFactory).create({ locale: 'de' });
     await signIn(app, ada, { 'accept-language': 'en' });
@@ -85,7 +111,16 @@ describe('"New sign-in"', () => {
 
   it('is not sent for a registration — it signs nobody in (private registration)', async () => {
     const app = await createTestApp(application, { database: 'refresh' });
-    await app.post('/register', { form: { name: 'Katherine Johnson', email: 'kj@example.com', password: 'orbital mechanics', password_confirmation: 'orbital mechanics' } }).assertRedirect('/register/sent');
+    await app
+      .post('/register', {
+        form: {
+          name: 'Katherine Johnson',
+          email: 'kj@example.com',
+          password: 'orbital mechanics',
+          password_confirmation: 'orbital mechanics',
+        },
+      })
+      .assertRedirect('/register/sent');
     app.events.assertNotDispatched(SignedIn);
     await app.queue.work();
     app.notifications.assertNothingSent();
@@ -99,7 +134,9 @@ describe('"New sign-in"', () => {
     expect(await rows(app, ada)).toHaveLength(1);
     app.mail.assertQueuedCount(NewSignInMail, 1);
     // send() (a queued delivery) works the same way — its job, then the row.
-    await app.make(Notifications).send(me(ada), NewSignInNotification, { at: new Date().toISOString(), ip: '203.0.113.9', agent: null });
+    await app
+      .make(Notifications)
+      .send(me(ada), NewSignInNotification, { at: new Date().toISOString(), ip: '203.0.113.9', agent: null });
     app.queue.assertDispatched(SendQueuedNotification, { notification: 'auth.new-sign-in' });
     await app.queue.work();
     expect((await rows(app, ada)).map((row) => (row.data as { ip: string | null }).ip)).toEqual([null, '203.0.113.9']);
@@ -113,7 +150,10 @@ describe('the bell and the list', () => {
     const alan = await app.factory(UserFactory).create({ name: 'Alan', locale: 'en' });
     const notifications = app.make(Notifications);
     const data = { at: '2026-10-03T08:00:00.000Z', ip: '203.0.113.9', agent: FIREFOX };
-    const adas = [await notifications.sendNow(me(ada), NewSignInNotification, data), await notifications.sendNow(me(ada), NewSignInNotification, data)];
+    const adas = [
+      await notifications.sendNow(me(ada), NewSignInNotification, data),
+      await notifications.sendNow(me(ada), NewSignInNotification, data),
+    ];
     const alans = await notifications.sendNow(me(alan), NewSignInNotification, data);
     return { app, ada, alan, adas, alans };
   }
@@ -121,21 +161,32 @@ describe('the bell and the list', () => {
   it('counts the unread notifications on every page (a shared prop) — nothing for guests', async () => {
     const { app, ada } = await seeded();
     await app.actingAs(ada).navigating().get('/users/me').assertRedirect();
-    await app.actingAs(ada).navigating().get('/dashboard').assertOk().assertPage('dashboard/Show', { bell: { unread: 2 } });
+    await app
+      .actingAs(ada)
+      .navigating()
+      .get('/dashboard')
+      .assertOk()
+      .assertPage('dashboard/Show', { bell: { unread: 2 } });
     await app.navigating().get('/login').assertPage('auth/Login', { bell: null });
   });
 
-  it('lists the user\'s own notifications, in their words', async () => {
+  it("lists the user's own notifications, in their words", async () => {
     const { app, ada, adas } = await seeded();
     const page = app.actingAs(ada).navigating().get('/notifications').assertOk();
     await page.assertPage<ShowNotificationsController>('notifications/Index', { bell: { unread: 2 } });
-    const { notifications } = (await page).page()!.props as { notifications: { data: { id: string; title: string; body: string; read: boolean }[]; meta: { nextCursor: string | null } } };
+    const { notifications } = (await page).page()!.props as {
+      notifications: { data: { id: string; title: string; body: string; read: boolean }[]; meta: { nextCursor: string | null } };
+    };
     expect(notifications.data.map((notification) => notification.id).sort()).toEqual([...adas].sort());
-    expect(notifications.data[0]).toMatchObject({ title: 'New sign-in to your account', body: 'From 203.0.113.9 · Firefox · macOS', read: false });
+    expect(notifications.data[0]).toMatchObject({
+      title: 'New sign-in to your account',
+      body: 'From 203.0.113.9 · Firefox · macOS',
+      read: false,
+    });
     expect(notifications.meta.nextCursor).toBeNull();
   });
 
-  it('marks one read — someone else\'s is a 404 and stays unread (IDOR)', async () => {
+  it("marks one read — someone else's is a 404 and stays unread (IDOR)", async () => {
     const { app, ada, alan, adas, alans } = await seeded();
     await app.actingAs(ada).post(`/notifications/${alans}/read`, { json: {} }).assertNotFound();
     expect((await rows(app, alan))[0]!.read_at).toBeNull();
@@ -146,14 +197,14 @@ describe('the bell and the list', () => {
     expect(await app.make(Inbox).count(me(alan))).toBe(1);
   });
 
-  it('marks all of the user\'s read — nobody else\'s', async () => {
+  it("marks all of the user's read — nobody else's", async () => {
     const { app, ada, alan } = await seeded();
     await app.actingAs(ada).post('/notifications/read-all', { json: {} }).assertOk().assertJson({ read: 2 });
     expect(await app.make(Inbox).count(me(ada))).toBe(0);
     expect(await app.make(Inbox).count(me(alan))).toBe(1);
   });
 
-  it('deletes one — someone else\'s is a 404 and stays (IDOR); the user\'s other tabs hear it', async () => {
+  it("deletes one — someone else's is a 404 and stays (IDOR); the user's other tabs hear it", async () => {
     const { app, ada, alan, adas, alans } = await seeded();
     await app.actingAs(ada).delete(`/notifications/${alans}`, { json: {} }).assertNotFound();
     expect(await rows(app, alan)).toHaveLength(1);
@@ -173,7 +224,11 @@ describe('the bell and the list', () => {
     const notifications = app.make(Notifications);
     for (let i = 0; i < 10; i++) {
       app.travel({ seconds: 1 });
-      await notifications.sendNow(me(ada), NewSignInNotification, { at: '2026-10-03T08:00:00.000Z', ip: `203.0.113.${i}`, agent: FIREFOX });
+      await notifications.sendNow(me(ada), NewSignInNotification, {
+        at: '2026-10-03T08:00:00.000Z',
+        ip: `203.0.113.${i}`,
+        agent: FIREFOX,
+      });
     }
     type Feed = { data: { id: string; body: string }[]; meta: { nextCursor: string | null } };
     const first = (await app.actingAs(ada).navigating().get('/notifications').assertOk()).page()!;
@@ -184,7 +239,13 @@ describe('the bell and the list', () => {
     // The cursor is no row's data in plain text.
     expect(Buffer.from(feed.meta.nextCursor!, 'base64url').toString('latin1')).not.toContain('2026-');
 
-    const more = (await app.actingAs(ada).reloading<ShowNotificationsController>('notifications/Index', { only: ['notifications'] }).get(`/notifications?cursor=${feed.meta.nextCursor}`).assertOk()).page()!;
+    const more = (
+      await app
+        .actingAs(ada)
+        .reloading<ShowNotificationsController>('notifications/Index', { only: ['notifications'] })
+        .get(`/notifications?cursor=${feed.meta.nextCursor}`)
+        .assertOk()
+    ).page()!;
     const next = more.props.notifications as Feed;
     expect(next.data).toHaveLength(2);
     expect(next.meta.nextCursor).toBeNull();

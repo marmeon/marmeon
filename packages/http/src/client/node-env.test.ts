@@ -20,6 +20,7 @@ const message = (run: () => unknown) => {
   } catch (error) {
     return (error as Error).message;
   }
+
   throw new Error('did not throw');
 };
 
@@ -27,9 +28,12 @@ const message = (run: () => unknown) => {
 function observe(value: string | undefined) {
   vi.stubEnv('NODE_ENV', value);
   const patched = vi.fn();
+
   (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__ = { patches: patched };
   const target = { add: () => 7, settle: () => {} } as unknown as Parameters<typeof applyPatches>[0][number]['target'];
+
   applyPatches([{ target, patch: (props) => props }]);
+
   return {
     development: isDevelopment(),
     c1: message(() => resolveRoute(undefined, 'people.show')),
@@ -40,14 +44,26 @@ function observe(value: string | undefined) {
 }
 
 describe('NODE_ENV is checked positively in the client core', () => {
-  it.each([[undefined], ['production'], ['Development'], ['dev'], ['staging']])('NODE_ENV=%j takes the production branch: short codes, no devtools hook', (value) => {
-    const seen = observe(value);
-    const expected = { development: false, c1: '[marmeon:C1] people.show', c2: '[marmeon:C2] people.show', c5: '[marmeon:C5] 0', hook: 0 };
-    for (const [key, short] of Object.entries(expected)) expect(seen[key as keyof typeof seen], `NODE_ENV=${value} ${key}`).toBe(short);
-  });
+  it.each([[undefined], ['production'], ['Development'], ['dev'], ['staging']])(
+    'NODE_ENV=%j takes the production branch: short codes, no devtools hook',
+    (value) => {
+      const seen = observe(value);
+      const expected = {
+        development: false,
+        c1: '[marmeon:C1] people.show',
+        c2: '[marmeon:C2] people.show',
+        c5: '[marmeon:C5] 0',
+        hook: 0,
+      };
+
+      for (const [key, short] of Object.entries(expected))
+        expect(seen[key as keyof typeof seen], `NODE_ENV=${value} ${key}`).toBe(short);
+    },
+  );
 
   it.each([['development'], ['test']])('NODE_ENV=%j explains and calls the devtools hook', (value) => {
     const seen = observe(value);
+
     expect(seen.development).toBe(true);
     expect(seen.c1).toMatch(/^\[marmeon:C1\] Route \[people\.show\]: the browser has no route manifest/);
     expect(seen.c2).toMatch(/^\[marmeon:C2\] Route \[people\.show\] is not defined in the browser/);

@@ -11,19 +11,50 @@ import {
   TriggerErrorLabController,
 } from './controllers/ShowLabPageController.ts';
 import { SendDevtoolsLabController, ShowDevtoolsLabController } from './controllers/ShowDevtoolsLabController.ts';
-import { CreateOneTimeLinkLabController, ShowAnnouncementLabController, OpenOneTimeLinkLabController, UseOneTimeLinkLabController } from './controllers/OneTimeLinkLabController.ts';
-import { ClaimInvitationLabController, ShowInvitationLabController, StoreInvitationLabController } from './controllers/InvitationLabController.ts';
-import { CreateGuestLabController, EditGuestLabController, StoreGuestLabController, UpdateGuestLabController } from './controllers/GuestLabController.ts';
+import {
+  CreateOneTimeLinkLabController,
+  ShowAnnouncementLabController,
+  OpenOneTimeLinkLabController,
+  UseOneTimeLinkLabController,
+} from './controllers/OneTimeLinkLabController.ts';
+import {
+  ClaimInvitationLabController,
+  ShowInvitationLabController,
+  StoreInvitationLabController,
+} from './controllers/InvitationLabController.ts';
+import {
+  CreateGuestLabController,
+  EditGuestLabController,
+  StoreGuestLabController,
+  UpdateGuestLabController,
+} from './controllers/GuestLabController.ts';
 import { LabOnly } from './LabOnly.ts';
 import { LocalOidcHost } from './LocalOidcHost.ts';
 import { OneTimeLinkRepository } from './OneTimeLinkRepository.ts';
-import { AddQuestionLabController, ShowSurveyLabController, StoreSurveyLabController } from './controllers/SurveyLabController.ts';
+import {
+  AddQuestionLabController,
+  ShowSurveyLabController,
+  StoreSurveyLabController,
+} from './controllers/SurveyLabController.ts';
 import { Surveys } from './SurveyRepository.ts';
-import { ShowQueueRunLabController, ShowQueueRunsLabController, StartBatchLabController, StartFlowLabController } from './controllers/QueueLabController.ts';
+import {
+  ShowQueueRunLabController,
+  ShowQueueRunsLabController,
+  StartBatchLabController,
+  StartFlowLabController,
+} from './controllers/QueueLabController.ts';
 import { SendChatLabController, ShowChatLabController } from './controllers/ChatLabController.ts';
 import { PingWebhookLabController, ShowWebhookPingLabController } from './controllers/WebhookPingLabController.ts';
-import { ShowLocalOidcAuthorizeController, ShowLocalOidcConfigurationController, StoreLocalOidcAuthorizeController } from './controllers/LocalOidcController.ts';
-import { RaceValidationLabController, ShowValidationLabController, StoreValidationLabController } from './controllers/ValidationLabController.ts';
+import {
+  ShowLocalOidcAuthorizeController,
+  ShowLocalOidcConfigurationController,
+  StoreLocalOidcAuthorizeController,
+} from './controllers/LocalOidcController.ts';
+import {
+  RaceValidationLabController,
+  ShowValidationLabController,
+  StoreValidationLabController,
+} from './controllers/ValidationLabController.ts';
 
 // Unnamed on purpose: they are not part of the app (no route names in bootstrap/routes.ts, nothing in the browser's
 // manifest). `LabOnly` is the first middleware of every `/lab` chain below (after `credentialPage()` where the path is a credential): a
@@ -68,7 +99,10 @@ export default defineRoutes((Route) => {
   // lab's 404 included: it runs before `LabOnly`.
   const link = group.middleware(credentialPage()).middleware(LabOnly);
   link.authorize(everyone).middleware(throttle('lab.one-time-links')).post('/one-time-links', CreateOneTimeLinkLabController);
-  link.authorize(everyone).bind('link', OneTimeLinkRepository, { public: true }).get('/one-time-links/:link', OpenOneTimeLinkLabController);
+  link
+    .authorize(everyone)
+    .bind('link', OneTimeLinkRepository, { public: true })
+    .get('/one-time-links/:link', OpenOneTimeLinkLabController);
   // The POST changes data, so the link itself is the decision: the binder found an unused link by its token, and the update that
   // uses it up decides again.
   link
@@ -78,10 +112,20 @@ export default defineRoutes((Route) => {
     .post('/one-time-links/:link', UseOneTimeLinkLabController);
   // A form behind a token: the token's route trades it for the link's id in the session and redirects to a page without it. That page
   // and its POST keep `same-origin`, so `back()` returns to the form after a failed validation.
-  link.authorize(everyone).bind('link', OneTimeLinkRepository, { public: true }).get('/invitations/:link', ClaimInvitationLabController);
+  link
+    .authorize(everyone)
+    .bind('link', OneTimeLinkRepository, { public: true })
+    .get('/invitations/:link', ClaimInvitationLabController);
   // A public page that carries a token only sometimes: cacheable as it is, `no-store` and without a Referer once the address has `?invite=`.
-  group.middleware(credentialPage({ query: ['invite'] })).middleware(LabOnly).authorize(everyone).get('/announcement', ShowAnnouncementLabController);
-  const form = group.middleware(credentialPage({ referrer: 'same-origin' })).middleware(LabOnly).authorize(everyone);
+  group
+    .middleware(credentialPage({ query: ['invite'] }))
+    .middleware(LabOnly)
+    .authorize(everyone)
+    .get('/announcement', ShowAnnouncementLabController);
+  const form = group
+    .middleware(credentialPage({ referrer: 'same-origin' }))
+    .middleware(LabOnly)
+    .authorize(everyone);
   form.get('/invitation', ShowInvitationLabController);
   form.post('/invitation', StoreInvitationLabController);
   // An address an editor entered, called by the server: `HttpClient` refuses what is not public when it sends.

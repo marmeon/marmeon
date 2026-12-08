@@ -47,6 +47,7 @@ function createFormatter(formats: LocaleFormats): Formatter {
     relative(date, now, options = { numeric: 'auto' }) {
       const seconds = (time(date) - time(now)) / 1000;
       const [unit, size] = UNITS.find(([, size]) => Math.abs(seconds) >= size) ?? ['second', 1];
+
       return formats.relative(options).format(Math.round(seconds / size), unit);
     },
   };
@@ -94,27 +95,37 @@ export class Catalog {
     if (!/^[\w-]+$/.test(namespace)) throw new MessageError(`Invalid namespace "${namespace}" in ${source}.`);
     const code = localeKey(locale);
     const namespaces = this.#messages.get(code) ?? new Map<string, Map<string, Entry>>();
+
     if (namespaces.has(namespace)) {
       const earlier = this.#spelling.get(code)!;
+
       throw new MessageError(
         earlier === locale
           ? `The ${namespace} messages in ${locale} are defined twice (${source}).`
           : `The ${namespace} messages in ${locale} are defined twice (${source}; ${earlier} and ${locale} are one locale).`,
       );
     }
+
     const entries = new Map<string, Entry>();
     const walk = (tree: unknown, path: string) => {
       if (typeof tree !== 'object' || tree === null || Array.isArray(tree)) {
-        throw new MessageError(`${source} must export an object of messages (strings, nested in objects)${path ? ` — ${path} is not one` : ''}.`);
+        throw new MessageError(
+          `${source} must export an object of messages (strings, nested in objects)${path ? ` — ${path} is not one` : ''}.`,
+        );
       }
+
       for (const [key, value] of Object.entries(tree)) {
         if (key.includes('.')) throw new MessageError(`Message keys may not contain dots: "${key}" in ${source}.`);
         const at = path ? `${path}.${key}` : key;
+
         if (typeof value === 'string') {
           try {
             entries.set(at, { message: value, parts: parseMessage(value), locale });
           } catch (error) {
-            if (error instanceof MessageSyntaxError) throw new MessageError(`[marmeon:S5] Message ${namespace}.${at} in ${source} is malformed: ${error.message.replace(/^\[marmeon:S5\] /, '')}`);
+            if (error instanceof MessageSyntaxError)
+              throw new MessageError(
+                `[marmeon:S5] Message ${namespace}.${at} in ${source} is malformed: ${error.message.replace(/^\[marmeon:S5\] /, '')}`,
+              );
             throw error;
           }
         } else {
@@ -122,23 +133,28 @@ export class Catalog {
         }
       }
     };
+
     walk(messages, '');
     namespaces.set(namespace, entries);
     this.#messages.set(code, namespaces);
     if (!this.#spelling.has(code)) this.#spelling.set(code, locale);
+
     return this;
   }
 
   /** @internal Names `locale` in this spelling, when it has messages (in any spelling): what {@link Catalog.locales} then shows. */
   spell(locale: string): this {
     const code = localeKey(locale);
+
     if (this.#messages.has(code)) this.#spelling.set(code, locale);
+
     return this;
   }
 
   /** @internal Adds a namespace's messages in `locale`, in place of the ones it has (the framework's texts with an app's wording). */
   replace(locale: string, namespace: string, messages: unknown, source = `${namespace} (${locale})`): this {
     this.#messages.get(localeKey(locale))?.delete(namespace);
+
     return this.add(locale, namespace, messages, source);
   }
 
@@ -154,14 +170,18 @@ export class Catalog {
 
   #find(locale: string, key: string): Entry | undefined {
     const dot = key.indexOf('.');
+
     if (dot === -1) return undefined;
     const namespace = key.slice(0, dot);
     const path = key.slice(dot + 1);
     const code = localeKey(locale);
+
     for (const candidate of new Set([code, baseLanguage(code), ...this.#fallbackKeys])) {
       const entry = candidate === undefined ? undefined : this.#messages.get(candidate)?.get(namespace)?.get(path);
+
       if (entry) return entry;
     }
+
     return undefined;
   }
 
@@ -179,8 +199,15 @@ export class Catalog {
    * `key`'s message with its placeholders filled — formatted for the locale the message was found in (a fallback
    * English text gets English plurals). `fallback` when no locale has the key; else the key itself.
    */
-  text(locale: string, key: string, params: Readonly<Record<string, unknown>> = {}, fallback?: string, timeZone?: string): string {
+  text(
+    locale: string,
+    key: string,
+    params: Readonly<Record<string, unknown>> = {},
+    fallback?: string,
+    timeZone?: string,
+  ): string {
     const entry = this.#find(locale, key);
+
     if (entry) return formatParts(entry.parts, params, this.#formatsOf(entry.locale, timeZone));
     if (fallback === undefined) return key;
     try {
@@ -195,7 +222,9 @@ export class Catalog {
    * adapter's hook returns: as a method, the adapter needs no runtime import of this package (only its types).
    */
   translate<N extends string>(locale: string, namespace: N, timeZone?: string): Translate<N> {
-    const t = (key: string, params?: Readonly<Record<string, unknown>>) => this.text(locale, `${namespace}.${key}`, params, undefined, timeZone);
+    const t = (key: string, params?: Readonly<Record<string, unknown>>) =>
+      this.text(locale, `${namespace}.${key}`, params, undefined, timeZone);
+
     return Object.assign(t, {
       locale,
       namespace,
@@ -208,14 +237,18 @@ export class Catalog {
   formatter(locale: string, timeZone?: string): Formatter {
     const key = zoneKey(locale, timeZone);
     let formatter = this.#formatters.get(key);
+
     if (!formatter) this.#formatters.set(key, (formatter = createFormatter(this.#formatsOf(locale, timeZone))));
+
     return formatter;
   }
 
   #formatsOf(locale: string, timeZone?: string): LocaleFormats {
     const key = zoneKey(locale, timeZone);
     let formats = this.#formats.get(key);
+
     if (!formats) this.#formats.set(key, (formats = new LocaleFormats(locale, timeZone)));
+
     return formats;
   }
 }

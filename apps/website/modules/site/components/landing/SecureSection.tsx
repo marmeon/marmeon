@@ -66,7 +66,15 @@ export function SecureSection() {
             {PROTECTIONS.map(({ title, text, href, page, icon }) => (
               <li key={title}>
                 <span className="protection-icon" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" focusable="false">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    focusable="false"
+                  >
                     <path d={icon} />
                   </svg>
                 </span>

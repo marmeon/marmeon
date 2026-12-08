@@ -33,22 +33,32 @@ export function mergePage(current: PageObject, partial: PageObject, reset: Reset
   const props: Record<string, unknown> = { ...current.props };
   const match = partial.matchPropsOn ?? [];
   const arrived = Object.keys(partial.props);
+
   for (const [key, value] of Object.entries(partial.props)) {
     if (reset === true || reset.includes(key)) props[key] = value;
     else if (partial.mergeProps?.includes(key)) props[key] = mergeValues(props[key], value, false, key, match);
     else if (partial.deepMergeProps?.includes(key)) props[key] = mergeValues(props[key], value, true, key, match);
     else props[key] = value;
   }
+
   const page: PageObject = { ...partial, props };
   const deferredProps = stillPending(current.deferredProps, arrived);
+
   if (deferredProps) page.deferredProps = deferredProps;
   else delete page.deferredProps;
   // The partial's merge marks for the props it brought, the page's for the rest (entries start with the prop's name).
   for (const name of MERGE_MARKS) {
-    const marks = [...new Set([...(current[name] ?? []).filter((entry) => !arrived.includes(entry.split('.', 1)[0]!)), ...(partial[name] ?? [])])];
+    const marks = [
+      ...new Set([
+        ...(current[name] ?? []).filter((entry) => !arrived.includes(entry.split('.', 1)[0]!)),
+        ...(partial[name] ?? []),
+      ]),
+    ];
+
     if (marks.length > 0) page[name] = marks;
     else delete page[name];
   }
+
   return page;
 }
 
@@ -61,13 +71,18 @@ function mergeValues(current: unknown, next: unknown, deep: boolean, path: strin
   if (Array.isArray(current) && Array.isArray(next)) return append(current, next, matchKey(path, match));
   if (isPlainObject(current) && isPlainObject(next)) {
     const merged: Record<string, unknown> = { ...current, ...next };
+
     if (!deep) {
-      if (Array.isArray(current.data) && Array.isArray(next.data)) merged.data = append(current.data, next.data, matchKey(`${path}.data`, match));
+      if (Array.isArray(current.data) && Array.isArray(next.data))
+        merged.data = append(current.data, next.data, matchKey(`${path}.data`, match));
     } else {
-      for (const key of Object.keys(next)) if (Object.hasOwn(current, key)) merged[key] = mergeValues(current[key], next[key], true, `${path}.${key}`, match);
+      for (const key of Object.keys(next))
+        if (Object.hasOwn(current, key)) merged[key] = mergeValues(current[key], next[key], true, `${path}.${key}`, match);
     }
+
     return merged;
   }
+
   return next;
 }
 
@@ -85,18 +100,22 @@ function matchKey(path: string, match: readonly string[]): string | undefined {
  */
 function append(current: readonly unknown[], next: readonly unknown[], key: string | undefined): unknown[] {
   if (key === undefined) return [...current, ...next];
-  const keyOf = (item: unknown) => key.split('.').reduce<unknown>((value, part) => (isPlainObject(value) ? value[part] : undefined), item);
+  const keyOf = (item: unknown) =>
+    key.split('.').reduce<unknown>((value, part) => (isPlainObject(value) ? value[part] : undefined), item);
   const merged = [...current];
   const at = new Map<unknown, number>();
+
   merged.forEach((item, index) => at.set(keyOf(item), index));
   for (const item of next) {
     const id = keyOf(item);
     const index = id === undefined ? undefined : at.get(id);
+
     if (index === undefined) {
       at.set(id, merged.length);
       merged.push(item);
     } else merged[index] = item;
   }
+
   return merged;
 }
 
@@ -109,6 +128,7 @@ function stillPending(groups: PageObject['deferredProps'], arrived: readonly str
   const pending = Object.entries(groups)
     .map(([group, props]) => [group, props.filter((prop) => !arrived.includes(prop))] as const)
     .filter(([, props]) => props.length > 0);
+
   return pending.length > 0 ? Object.fromEntries(pending) : undefined;
 }
 
@@ -123,13 +143,18 @@ export function pick(props: Readonly<Record<string, unknown>>, names: readonly s
  */
 export function keepDeferred(current: PageObject, loaded: PageObject): PageObject {
   const deferred = Object.values(loaded.deferredProps ?? {}).flat();
-  const kept = pick(current.props, deferred.filter((name) => !Object.hasOwn(loaded.props, name)));
+  const kept = pick(
+    current.props,
+    deferred.filter((name) => !Object.hasOwn(loaded.props, name)),
+  );
+
   return Object.keys(kept).length === 0 ? loaded : { ...loaded, props: { ...kept, ...loaded.props } };
 }
 
 /** `page` with the query of `from` (or without one, when `from` has none) — `preserveUrl`: the URL stays the one on screen. */
 export function withQueryOf(page: PageObject, from: PageObject): PageObject {
   const { query: _query, queryDefaults: _defaults, ...rest } = page;
+
   return {
     ...rest,
     ...(from.query ? { query: from.query } : {}),

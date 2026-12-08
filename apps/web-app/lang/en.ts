@@ -30,7 +30,8 @@ const en = {
     stay: 'Stay',
     prompt: 'Type “{text}” to confirm',
     // Another tab signed in or out, or switched the language (tab sync), while this one has unsaved changes.
-    session: 'You signed in or out, or changed the language, in another tab. Load this page again? Your unsaved changes will be lost.',
+    session:
+      'You signed in or out, or changed the language, in another tab. Load this page again? Your unsaved changes will be lost.',
     reload: 'Load again',
   },
   // The page links of a list (<Pagination>, layouts/Pagination.tsx).

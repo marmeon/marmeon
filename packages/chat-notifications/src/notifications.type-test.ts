@@ -35,6 +35,7 @@ class Textless {
   via() {
     return ['chat'] as const;
   }
+
   toChat() {
     return { to: 'ops' } as const;
   }
@@ -47,6 +48,7 @@ class Aimless {
   via() {
     return ['chat'] as const;
   }
+
   toChat() {
     return { text: 'hello' } as const;
   }
@@ -59,8 +61,14 @@ class Alerted {
   via() {
     return ['chat'] as const;
   }
+
   async toChat(pinger: { readonly name: string }, data: NotificationData<typeof Alerted>, t: { readonly locale: string }) {
-    return { to: 'ops', title: pinger.name, text: `${t.locale}: ${data.order}`, fields: [{ label: 'Order', value: data.order }] } satisfies ChatMessage;
+    return {
+      to: 'ops',
+      title: pinger.name,
+      text: `${t.locale}: ${data.order}`,
+      fields: [{ label: 'Order', value: data.order }],
+    } satisfies ChatMessage;
   }
 }
 
@@ -83,6 +91,7 @@ export class Checked implements Notification<'pinger'> {
   via() {
     return ['chat'] as const;
   }
+
   toChat(pinger: { readonly name: string }): ChatMessage {
     return { to: 'ops', text: pinger.name };
   }

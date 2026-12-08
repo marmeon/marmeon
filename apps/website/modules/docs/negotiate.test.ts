@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { prefersMarkdown } from './negotiate.ts';
 import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 
-const asks = (accept?: string, extra: Record<string, string> = {}) => prefersMarkdown(new Request('http://localhost/docs', { headers: { ...(accept === undefined ? {} : { accept }), ...extra } }));
+const asks = (accept?: string, extra: Record<string, string> = {}) =>
+  prefersMarkdown(new Request('http://localhost/docs', { headers: { ...(accept === undefined ? {} : { accept }), ...extra } }));
 
 describe('prefersMarkdown', () => {
   it.each([
-    ['Chrome', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'],
+    [
+      'Chrome',
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+    ],
     ['Firefox and Safari', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
     ['any type', '*/*'],
     ['any text', 'text/*'],

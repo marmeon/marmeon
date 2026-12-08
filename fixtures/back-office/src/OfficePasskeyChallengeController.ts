@@ -6,7 +6,9 @@ import { OfficeAuth, OfficeTwoFactor } from './guard.ts';
 
 export const PasskeyChallengeRequest = defineRequest({
   schema: r.object({
-    response: r.value<AuthenticationResponseJSON>((value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.challenge.failed')),
+    response: r.value<AuthenticationResponseJSON>((value) =>
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.challenge.failed',
+    ),
   }),
 });
 
@@ -31,22 +33,31 @@ export class OfficePasskeyChallengeController extends Controller {
 
   async handle(ctx: ContextOf<typeof PasskeyChallengeRequest>) {
     const done = await this.#twoFactor.challenge({ passkey: ctx.body.response });
+
     if (done.ok) {
       if (this.#auth.passwordCheckScope().typed) {
         const device = await this.#auth.deviceCookie();
+
         if (device) ctx.cookies.set(device.name, device.value, device.options);
       }
+
       return this.redirect().intended().route('office.index');
     }
+
     switch (done.error.kind) {
       case 'no-challenge':
       case 'expired':
         return this.json({ error: this.#translator.get('office.challenge.expired'), login: true }, { status: 422 });
       case 'throttled':
-        return this.json({ error: this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds }) }, { status: 429 });
+        return this.json(
+          { error: this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds }) },
+          { status: 429 },
+        );
       case 'invalid-code':
         // The last wrong try ended the wait: the password is typed again.
-        if (done.error.attemptsLeft === 0) return this.json({ error: this.#translator.get('office.challenge.locked'), login: true }, { status: 422 });
+        if (done.error.attemptsLeft === 0)
+          return this.json({ error: this.#translator.get('office.challenge.locked'), login: true }, { status: 422 });
+
         return this.json({ error: this.#translator.get('office.challenge.failed') }, { status: 422 });
     }
   }

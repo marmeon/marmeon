@@ -25,7 +25,11 @@ export type NodeEnvironmentName = 'development' | 'test' | 'production';
 export const NODE_ENVIRONMENTS = ['development', 'test', 'production'] as const satisfies readonly NodeEnvironmentName[];
 
 /** `APP_ENV` when it is not set: the name that goes with `NODE_ENV`. */
-const APP_ENVIRONMENTS: Readonly<Record<NodeEnvironmentName, string>> = { development: 'local', test: 'testing', production: 'production' };
+const APP_ENVIRONMENTS: Readonly<Record<NodeEnvironmentName, string>> = {
+  development: 'local',
+  test: 'testing',
+  production: 'production',
+};
 
 /**
  * What the launcher and the long-running commands check about `NODE_ENV`, with the `.env` it may come from. Not API: an app
@@ -36,6 +40,7 @@ export const environmentChecks = {
   /** Whether `NODE_ENV` was taken from the app's `.env` rather than set in the process's environment. */
   fromDotEnv(env: NodeEnvironment & { readonly [DOTENV_MARKER]?: string | undefined } = process.env): boolean {
     const name = nodeEnv(env);
+
     return name !== undefined && env[DOTENV_MARKER] === name;
   },
 
@@ -45,13 +50,19 @@ export const environmentChecks = {
    */
   problem(env: NodeEnvironment = process.env): string | undefined {
     const name = nodeEnv(env);
+
     if (name === undefined || known(name)) return undefined;
     const where = environmentChecks.fromDotEnv(env) ? ' (in .env)' : '';
-    const docs = 'NODE_ENV is development, test or production; APP_ENV names the environment (docs/configuration.md#the-environment-node_env).';
+    const docs =
+      'NODE_ENV is development, test or production; APP_ENV names the environment (docs/configuration.md#the-environment-node_env).';
     const lower = name.toLowerCase();
-    if (known(lower)) return `NODE_ENV=${name}${where} is not an environment Node knows — it is case-sensitive: set NODE_ENV=${lower}.`;
+
+    if (known(lower))
+      return `NODE_ENV=${name}${where} is not an environment Node knows — it is case-sensitive: set NODE_ENV=${lower}.`;
     // A name worth repeating; anything else (a long or odd value) is not echoed.
-    if (/^[A-Za-z0-9_.-]{1,40}$/.test(name)) return `NODE_ENV=${name}${where} is not an environment Node knows — set NODE_ENV=production and APP_ENV=${name}. ${docs}`;
+    if (/^[A-Za-z0-9_.-]{1,40}$/.test(name))
+      return `NODE_ENV=${name}${where} is not an environment Node knows — set NODE_ENV=production and APP_ENV=${name}. ${docs}`;
+
     return `NODE_ENV${where} is not an environment Node knows — set NODE_ENV=production, and name the environment in APP_ENV. ${docs}`;
   },
 
@@ -62,8 +73,10 @@ export const environmentChecks = {
    */
   check(env: NodeEnvironment = process.env): void {
     const problem = environmentChecks.problem(env);
+
     if (problem === undefined) return;
     const error = new ConfigError(withCode('K6', `Invalid environment — the application cannot start:\n  • ${problem}`));
+
     error.stack = `${error.name}: ${error.message}`; // the location of the throw is noise here
     throw error;
   },
@@ -74,6 +87,7 @@ export const environmentChecks = {
    */
   dotEnvDevelopmentWarning(command: string, env: NodeEnvironment = process.env): string | undefined {
     if (!environment.isDevelopment(env) || !environmentChecks.fromDotEnv(env)) return undefined;
+
     return (
       `NODE_ENV=development comes from .env, not from the environment: marmeon ${command} runs with the development tools ` +
       '(error pages with source code, devtools, Vite) and without the production protections. On a server, set NODE_ENV=production ' +
@@ -117,6 +131,7 @@ export const environment = {
    */
   isProtected(env: NodeEnvironment = process.env): boolean {
     const name = nodeEnv(env);
+
     return name !== 'development' && name !== 'test';
   },
 
@@ -127,8 +142,10 @@ export const environment = {
    */
   app(env: NodeEnvironment = process.env): string {
     const own = env.APP_ENV || undefined; // an empty APP_ENV is a missing one
+
     if (own !== undefined) return own;
     const name = nodeEnv(env) ?? 'production';
+
     return known(name) ? APP_ENVIRONMENTS[name] : 'production';
   },
 
@@ -140,7 +157,12 @@ export const environment = {
    */
   describe(env: NodeEnvironment = process.env, app: string = environment.app(env)): string {
     const name = nodeEnv(env);
-    const notes = [`APP_ENV=${app}`, ...(name === undefined ? ['NODE_ENV unset'] : []), ...(environmentChecks.fromDotEnv(env) ? ['NODE_ENV from .env'] : [])];
+    const notes = [
+      `APP_ENV=${app}`,
+      ...(name === undefined ? ['NODE_ENV unset'] : []),
+      ...(environmentChecks.fromDotEnv(env) ? ['NODE_ENV from .env'] : []),
+    ];
+
     return `${name ?? 'production'} (${notes.join(', ')})`;
   },
 } as const;
@@ -156,7 +178,10 @@ export const environment = {
  * docs/configuration.md#where-node_env-comes-from.
  * @internal The launcher's: an app reads `NODE_ENV` through `environment`.
  */
-export function buildEnvironment(env: Record<string, string | undefined> = process.env): { readonly notes: readonly string[]; readonly warnings: readonly string[] } {
+export function buildEnvironment(env: Record<string, string | undefined> = process.env): {
+  readonly notes: readonly string[];
+  readonly warnings: readonly string[];
+} {
   environmentChecks.check(env);
   if (environment.isDevelopment(env) && !environmentChecks.fromDotEnv(env)) {
     return {
@@ -167,12 +192,23 @@ export function buildEnvironment(env: Record<string, string | undefined> = proce
       ],
     };
   }
+
   const name = nodeEnv(env);
   const fromDotEnv = environmentChecks.fromDotEnv(env);
+
   env.NODE_ENV = 'production';
   delete env[DOTENV_MARKER];
-  if (name === 'development' && fromDotEnv) return { notes: ['NODE_ENV=development of .env is for the commands of this machine — marmeon build builds for production.'], warnings: [] };
-  if (name === 'test') return { notes: ['marmeon build with NODE_ENV=test builds for production — the tests run the app without a build.'], warnings: [] };
+  if (name === 'development' && fromDotEnv)
+    return {
+      notes: ['NODE_ENV=development of .env is for the commands of this machine — marmeon build builds for production.'],
+      warnings: [],
+    };
+  if (name === 'test')
+    return {
+      notes: ['marmeon build with NODE_ENV=test builds for production — the tests run the app without a build.'],
+      warnings: [],
+    };
+
   return { notes: [], warnings: [] };
 }
 
@@ -196,14 +232,19 @@ const reported = new Set<string>();
  * warning. A `NODE_ENV` that is none of `development`, `test`, `production` throws ({@link environmentChecks.check}) — the start error.
  * @internal The launcher's: an app reads `NODE_ENV` through `environment`.
  */
-export function resolveEnvironment(root: string, { fallback, env = process.env }: { fallback?: string; env?: Record<string, string | undefined> } = {}): ResolvedEnvironment {
+export function resolveEnvironment(
+  root: string,
+  { fallback, env = process.env }: { fallback?: string; env?: Record<string, string | undefined> } = {},
+): ResolvedEnvironment {
   let source: ResolvedEnvironment['source'];
   const own = env.NODE_ENV || undefined;
+
   if (own !== undefined) {
     source = env[DOTENV_MARKER] === own ? '.env' : 'process';
     if (source === 'process') delete env[DOTENV_MARKER];
   } else {
     const fromFile = readEnvFile(join(root, '.env')).NODE_ENV || undefined;
+
     if (fromFile !== undefined) {
       env.NODE_ENV = fromFile;
       env[DOTENV_MARKER] = fromFile;
@@ -218,25 +259,31 @@ export function resolveEnvironment(root: string, { fallback, env = process.env }
       source = 'unset';
     }
   }
+
   // Nothing reads the environment before it is known to be one: an unknown NODE_ENV stops here.
   environmentChecks.check(env);
   const name = env.NODE_ENV || undefined;
   const warnings: string[] = [];
   const overlay = name === undefined ? {} : readEnvFile(join(root, `.env.${name}`));
+
   // APP_ENV the same way, as `loadEnv` layers it — the process's, else `.env.{NODE_ENV}`'s, else `.env`'s — so every line that
   // names the environment (a worker's, `migrate`'s) says the name the configuration reads. Never a default: that is `app()`'s.
   if (!env.APP_ENV) {
     const named = overlay.APP_ENV || readEnvFile(join(root, '.env')).APP_ENV;
+
     if (named) env.APP_ENV = named;
   }
+
   if (name !== undefined) {
     const file = `.env.${name}`;
     const defined = overlay.NODE_ENV;
     const message = `NODE_ENV in ${file} is ignored: ${file} is chosen by NODE_ENV and cannot set it — set NODE_ENV in the environment or in .env.`;
+
     if (defined !== undefined && !reported.has(message)) {
       reported.add(message);
       warnings.push(message);
     }
   }
+
   return { name, source, warnings };
 }

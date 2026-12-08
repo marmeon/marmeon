@@ -7,7 +7,9 @@ import { parseVersion, type Version } from './framework/versions.ts';
 
 const v = (text: string): Version => {
   const version = parseVersion(text);
+
   if (!version) throw new Error(`not a version: ${text}`);
+
   return version;
 };
 
@@ -20,8 +22,14 @@ class FakeProcess extends PackageManagerProcess {
     super();
     this.#answer = answer;
   }
-  override run(name: 'pnpm' | 'npm', args: readonly string[], options: PackageManagerRun): Promise<{ code: number; stdout: string }> {
+
+  override run(
+    name: 'pnpm' | 'npm',
+    args: readonly string[],
+    options: PackageManagerRun,
+  ): Promise<{ code: number; stdout: string }> {
     this.calls.push({ name, args, options });
+
     return this.#answer();
   }
 }
@@ -38,7 +46,23 @@ describe('parseTarget', () => {
     expect(parseTarget('rc-2')).toEqual({ kind: 'tag', tag: 'rc-2' });
   });
 
-  it.each(['^1.2.0', '../x', '1.2', '~1.2.0', 'file:../x', 'npm:evil@1', '1.2.0 --foo', '1.2.0+b', '1.2.0-rc.1+build.5', '--registry=https://evil.test', 'Next', '-next', '', 'next beta', 'git+https://x.test/y'])('refuses %j with exit 2', (value) => {
+  it.each([
+    '^1.2.0',
+    '../x',
+    '1.2',
+    '~1.2.0',
+    'file:../x',
+    'npm:evil@1',
+    '1.2.0 --foo',
+    '1.2.0+b',
+    '1.2.0-rc.1+build.5',
+    '--registry=https://evil.test',
+    'Next',
+    '-next',
+    '',
+    'next beta',
+    'git+https://x.test/y',
+  ])('refuses %j with exit 2', (value) => {
     expect(() => parseTarget(value)).toThrow(CommandArgumentsError);
   });
 });
@@ -47,37 +71,65 @@ describe('resolveTarget', () => {
   it.each(['npm-view.json', 'pnpm-view.json'])('resolves latest from the real answer in %s', async (file) => {
     const process = answering(fixture(file));
     const result = await resolveTarget({ kind: 'latest' }, 'pnpm', process, '/app');
+
     expect(result).toEqual({ ok: true, version: v('1.1.0'), explicit: false });
     expect(process.calls).toHaveLength(1);
-    expect(process.calls[0]).toMatchObject({ name: 'pnpm', args: ['view', 'marmeon', 'dist-tags', 'versions', '--json'], options: { cwd: '/app', interactive: false, stdout: 'capture' } });
+    expect(process.calls[0]).toMatchObject({
+      name: 'pnpm',
+      args: ['view', 'marmeon', 'dist-tags', 'versions', '--json'],
+      options: { cwd: '/app', interactive: false, stdout: 'capture' },
+    });
   });
 
   it('runs the package manager of the app', async () => {
     const process = answering(fixture('npm-view.json'));
+
     await resolveTarget({ kind: 'latest' }, 'npm', process, '/app');
     expect(process.calls[0]?.name).toBe('npm');
   });
 
   it('resolves a tag, and a prerelease is fine for a tag; the registry chooses a tag, so it is not explicit', async () => {
     const process = answering(registry({ latest: '1.1.0', next: '1.2.0-rc.1' }, ['1.1.0', '1.2.0-rc.1']));
-    expect(await resolveTarget({ kind: 'tag', tag: 'next' }, 'pnpm', process, '/app')).toEqual({ ok: true, version: v('1.2.0-rc.1'), explicit: false });
+
+    expect(await resolveTarget({ kind: 'tag', tag: 'next' }, 'pnpm', process, '/app')).toEqual({
+      ok: true,
+      version: v('1.2.0-rc.1'),
+      explicit: false,
+    });
   });
 
   it('does not call a tag below the installed version explicit', async () => {
     const process = answering(registry({ latest: '1.1.0', next: '0.9.0' }, ['0.9.0', '1.1.0']));
-    expect(await resolveTarget({ kind: 'tag', tag: 'next' }, 'pnpm', process, '/app')).toMatchObject({ ok: true, explicit: false });
+
+    expect(await resolveTarget({ kind: 'tag', tag: 'next' }, 'pnpm', process, '/app')).toMatchObject({
+      ok: true,
+      explicit: false,
+    });
   });
 
   it('refuses build metadata on a tag and on an exact version', async () => {
-    const tag = await resolveTarget({ kind: 'tag', tag: 'next' }, 'pnpm', answering(registry({ latest: '1.1.0', next: '1.2.0-rc.1+x' }, ['1.1.0', '1.2.0-rc.1+x'])), '/app');
+    const tag = await resolveTarget(
+      { kind: 'tag', tag: 'next' },
+      'pnpm',
+      answering(registry({ latest: '1.1.0', next: '1.2.0-rc.1+x' }, ['1.1.0', '1.2.0-rc.1+x'])),
+      '/app',
+    );
+
     expect(tag).toMatchObject({ ok: false });
     expect((tag as { message: string }).message).toContain('not an exact version');
-    expect(await resolveTarget({ kind: 'version', version: v('1.2.0+b') }, 'pnpm', answering(''), '/app')).toMatchObject({ ok: false });
+    expect(await resolveTarget({ kind: 'version', version: v('1.2.0+b') }, 'pnpm', answering(''), '/app')).toMatchObject({
+      ok: false,
+    });
   });
 
   it('makes no call for an exact version', async () => {
     const process = answering('never read');
-    expect(await resolveTarget({ kind: 'version', version: v('1.2.0') }, 'pnpm', process, '/app')).toEqual({ ok: true, version: v('1.2.0'), explicit: true });
+
+    expect(await resolveTarget({ kind: 'version', version: v('1.2.0') }, 'pnpm', process, '/app')).toEqual({
+      ok: true,
+      version: v('1.2.0'),
+      explicit: true,
+    });
     expect(process.calls).toEqual([]);
   });
 
@@ -101,21 +153,35 @@ describe('resolveTarget', () => {
     ['an empty answer', ''],
   ])('refuses %s', async (_name, stdout) => {
     const result = await resolveTarget({ kind: 'latest' }, 'pnpm', answering(stdout), '/app');
+
     expect(result).toMatchObject({ ok: false });
     expect((result as { message: string }).message).toContain('--to=<version>');
   });
 
-  it('reads a tag from the answer\'s own tags only, never from the prototype', async () => {
-    const result = await resolveTarget({ kind: 'tag', tag: 'constructor' }, 'pnpm', answering(registry({ latest: '1.1.0' }, ['1.1.0'])), '/app');
+  it("reads a tag from the answer's own tags only, never from the prototype", async () => {
+    const result = await resolveTarget(
+      { kind: 'tag', tag: 'constructor' },
+      'pnpm',
+      answering(registry({ latest: '1.1.0' }, ['1.1.0'])),
+      '/app',
+    );
+
     expect(result).toMatchObject({ ok: false });
     expect((result as { message: string }).message).toContain('has no "constructor" tag');
   });
 
   it('refuses a failed call and a call that throws', async () => {
     const failed = await resolveTarget({ kind: 'latest' }, 'pnpm', answering(fixture('npm-view.json'), 1), '/app');
+
     expect(failed).toMatchObject({ ok: false });
     expect((failed as { message: string }).message).toContain('--to=<version>');
-    const thrown = await resolveTarget({ kind: 'latest' }, 'pnpm', new FakeProcess(() => Promise.reject(new Error('pnpm did not finish within 60 s'))), '/app');
+    const thrown = await resolveTarget(
+      { kind: 'latest' },
+      'pnpm',
+      new FakeProcess(() => Promise.reject(new Error('pnpm did not finish within 60 s'))),
+      '/app',
+    );
+
     expect(thrown).toMatchObject({ ok: false });
     expect((thrown as { message: string }).message).toContain('60 s');
     expect((thrown as { message: string }).message).toContain('--to=<version>');

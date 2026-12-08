@@ -42,8 +42,14 @@ export const keyAsString = conflict({ version: 1 }, 'notes.stale');
 
 /** A route form carries the conflict of its controller: `current` is what JSON makes of `conflict(current)`; a route that never answers one has none. */
 export function RenameForm() {
-  const form = useForm('user-profile.links.update', { label: 'Blog', seen: '2026-01-01T00:00:00.000Z' }, { params: { user: 1, link: 2 } });
-  expectTypeOf(form.conflict).toEqualTypeOf<{ readonly message: string; readonly current: { label: string; savedAt: string } | undefined } | undefined>();
+  const form = useForm(
+    'user-profile.links.update',
+    { label: 'Blog', seen: '2026-01-01T00:00:00.000Z' },
+    { params: { user: 1, link: 2 } },
+  );
+  expectTypeOf(form.conflict).toEqualTypeOf<
+    { readonly message: string; readonly current: { label: string; savedAt: string } | undefined } | undefined
+  >();
   void form.submit({
     onConflict: (found) => {
       expectTypeOf(found.message).toEqualTypeOf<string>();
@@ -54,7 +60,11 @@ export function RenameForm() {
   const plain = useForm('user-profile.update', { name: 'Ada' }, { params: { user: 1 } });
   expectTypeOf(plain.conflict).toEqualTypeOf<{ readonly message: string; readonly current: undefined } | undefined>();
   return (
-    <Form route="user-profile.links.update" params={{ user: 1, link: 2 }} onConflict={(found) => expectTypeOf(found.current).toEqualTypeOf<{ label: string; savedAt: string } | undefined>()}>
+    <Form
+      route="user-profile.links.update"
+      params={{ user: 1, link: 2 }}
+      onConflict={(found) => expectTypeOf(found.current).toEqualTypeOf<{ label: string; savedAt: string } | undefined>()}
+    >
       {(state) => {
         expectTypeOf(state.conflict?.message).toEqualTypeOf<string | undefined>();
         return null;
@@ -77,12 +87,18 @@ export function ByController() {
 
 /** What the render function of `<Form>` gets: the conflict with the `C` of the route, `unknown` where none is given. */
 export function RenderState() {
-  expectTypeOf<FormRenderState<{ label: string }, Found>['conflict']>().toEqualTypeOf<{ readonly message: string; readonly current: Found | undefined } | undefined>();
-  expectTypeOf<FormRenderState<{ label: string }>['conflict']>().toEqualTypeOf<{ readonly message: string; readonly current: unknown } | undefined>();
+  expectTypeOf<FormRenderState<{ label: string }, Found>['conflict']>().toEqualTypeOf<
+    { readonly message: string; readonly current: Found | undefined } | undefined
+  >();
+  expectTypeOf<FormRenderState<{ label: string }>['conflict']>().toEqualTypeOf<
+    { readonly message: string; readonly current: unknown } | undefined
+  >();
   return (
     <Form route="user-profile.links.update" params={{ user: 1, link: 2 }}>
       {(state) => {
-        expectTypeOf(state.conflict).toEqualTypeOf<{ readonly message: string; readonly current: Found | undefined } | undefined>();
+        expectTypeOf(state.conflict).toEqualTypeOf<
+          { readonly message: string; readonly current: Found | undefined } | undefined
+        >();
         return null;
       }}
     </Form>
@@ -97,4 +113,7 @@ export class OwnConflictProp extends Controller {
     return this.view('user-profile/Links', { _conflict: 1 });
   }
 }
-expectTypeOf<PageProps<SearchProfileLinksController>['_conflict']>().toEqualTypeOf<{ message: string; current?: unknown } | null>();
+expectTypeOf<PageProps<SearchProfileLinksController>['_conflict']>().toEqualTypeOf<{
+  message: string;
+  current?: unknown;
+} | null>();

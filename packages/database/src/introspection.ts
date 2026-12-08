@@ -103,14 +103,28 @@ export async function introspect(run: CatalogQuery, driver: Driver): Promise<Int
       nullable: nullable.has(`${table}\0${column}`),
     }))
     .sort((a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column));
-  return { foreignKeys, uniques, columns, markers: [], types, secretColumns: [], primaryKeys: await primaryKeyColumns(run, driver) };
+
+  return {
+    foreignKeys,
+    uniques,
+    columns,
+    markers: [],
+    types,
+    secretColumns: [],
+    primaryKeys: await primaryKeyColumns(run, driver),
+  };
 }
 
 /** Every table's columns with their types, in order, and the nullable ones (`table\0column`). Views are left out on every driver. */
-export async function tableColumns(run: CatalogQuery, driver: Driver): Promise<{ types: Map<string, Map<string, string>>; nullable: Set<string>; extension: Set<string> }> {
+export async function tableColumns(
+  run: CatalogQuery,
+  driver: Driver,
+): Promise<{ types: Map<string, Map<string, string>>; nullable: Set<string>; extension: Set<string> }> {
   let columnRows: ColumnRow[];
+
   if (driver === 'sqlite') {
-    columnRows = await run<ColumnRow>(`select m.name as table_name, p.name as column_name, lower(p.type) as type, (p."notnull" = 0 and p.pk = 0) as nullable
+    columnRows =
+      await run<ColumnRow>(`select m.name as table_name, p.name as column_name, lower(p.type) as type, (p."notnull" = 0 and p.pk = 0) as nullable
           from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' order by m.name, p.cid`);
   } else if (driver === 'pgsql') {
     // The relations an unqualified name finds (`$1`, asked under the app's search path), whichever schema of the path holds them: with `"$user", public` and an empty schema named like the role,
@@ -133,7 +147,8 @@ export async function tableColumns(run: CatalogQuery, driver: Driver): Promise<{
     // without one is missing here and the check after a migration (`#lacking`) fails closed on it. For a connection with `managed: false`
     // the same holds for `migrations`: a role that does not see it is not told that Marmeon migrates the database (`assertNotMigrated`),
     // and no secret column is known — the role needs `select` on the whole database. See docs/database.md#the-catalog-of-mysql.
-    columnRows = await run<ColumnRow>(`select c.table_name as table_name, c.column_name as column_name, lower(c.column_type) as type, c.is_nullable = 'YES' as nullable
+    columnRows =
+      await run<ColumnRow>(`select c.table_name as table_name, c.column_name as column_name, lower(c.column_type) as type, c.is_nullable = 'YES' as nullable
           from information_schema.columns c
             join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
           where c.table_schema = database() and t.table_type = 'BASE TABLE'
@@ -141,17 +156,21 @@ export async function tableColumns(run: CatalogQuery, driver: Driver): Promise<{
   } else {
     return unknownDriver(driver);
   }
+
   const types = new Map<string, Map<string, string>>();
   const nullable = new Set<string>();
   const extension = new Set<string>();
+
   for (const row of columnRows) {
     // Numbers, not booleans: an app's own parser for booleans (global to `pg`) may give back strings.
     if (Number(row.extension) === 1) extension.add(row.table_name);
     let table = types.get(row.table_name);
+
     if (!table) types.set(row.table_name, (table = new Map()));
     table.set(row.column_name, row.type);
     if (Number(row.nullable) === 1) nullable.add(`${row.table_name}\0${row.column_name}`);
   }
+
   // `extension`: tables an extension created (PostGIS's `spatial_ref_sys`) belong to no app — not an unknown table of it.
   return { types, nullable, extension };
 }
@@ -165,7 +184,10 @@ interface ColumnRow {
   extension?: number;
 }
 
-async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ table: string; column: string; references: string; referenced: string }[]> {
+async function foreignKeyRows(
+  run: CatalogQuery,
+  driver: Driver,
+): Promise<{ table: string; column: string; references: string; referenced: string }[]> {
   if (driver === 'sqlite') {
     const rows = await run<{ table_name: string; id: number; seq: number; references: string; from: string; to: string }>(
       // Without a column, a foreign key references the primary key.
@@ -174,10 +196,12 @@ async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ tabl
         from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table'`,
     );
     const composite = new Set(rows.filter((row) => row.seq > 0).map((row) => `${row.table_name}\0${row.id}`));
+
     return rows
       .filter((row) => !composite.has(`${row.table_name}\0${row.id}`))
       .map((row) => ({ table: row.table_name, column: row.from, references: row.references, referenced: row.to }));
   }
+
   if (driver === 'mysql') {
     // Left out: a constraint to a table of another database (`referenced_table_schema = database()`: its columns are not read) and one to
     // a table of this database the role cannot see (no row in `information_schema.tables`: a relation to a table without columns).
@@ -192,7 +216,16 @@ async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ tabl
     //   part of a longer key;
     // - both ends, the column of the child and the referenced column, are among the columns the role sees.
     const { types } = await tableColumns(run, 'mysql');
-    const rows = await run<{ table_name: string; constraint_name: string; column_name: string; referenced_table: string; referenced_column: string; referenced_index: string | null; position: number | string; referenced_position: number | string | null }>(
+    const rows = await run<{
+      table_name: string;
+      constraint_name: string;
+      column_name: string;
+      referenced_table: string;
+      referenced_column: string;
+      referenced_index: string | null;
+      position: number | string;
+      referenced_position: number | string | null;
+    }>(
       `select k.table_name as table_name, k.constraint_name as constraint_name, k.column_name as column_name,
           k.referenced_table_name as referenced_table, k.referenced_column_name as referenced_column, r.unique_constraint_name as referenced_index,
           k.ordinal_position as position, k.position_in_unique_constraint as referenced_position
@@ -202,29 +235,56 @@ async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ tabl
         where k.table_schema = database() and k.referenced_table_schema = database() and k.referenced_table_name is not null
         order by k.table_name, k.constraint_name, k.ordinal_position`,
     );
-    const parts = await run<{ table_name: string; index_name: string; column_name: string | null; sub_part: number | string | null; non_unique: number | string }>(
+    const parts = await run<{
+      table_name: string;
+      index_name: string;
+      column_name: string | null;
+      sub_part: number | string | null;
+      non_unique: number | string;
+    }>(
       `select table_name as table_name, index_name as index_name, column_name as column_name, sub_part as sub_part, non_unique as non_unique
         from information_schema.statistics where table_schema = database() order by table_name, index_name, seq_in_index`,
     );
     const indexes = new Map<string, typeof parts>();
     const partial = new Set<string>();
+
     for (const part of parts) {
-      indexes.set(`${part.table_name}\0${part.index_name}`, [...(indexes.get(`${part.table_name}\0${part.index_name}`) ?? []), part]);
+      indexes.set(`${part.table_name}\0${part.index_name}`, [
+        ...(indexes.get(`${part.table_name}\0${part.index_name}`) ?? []),
+        part,
+      ]);
       if (part.column_name !== null && !types.get(part.table_name)?.has(part.column_name)) partial.add(part.table_name);
     }
+
     const sizes = new Map<string, number>();
-    for (const row of rows) sizes.set(`${row.table_name}\0${row.constraint_name}`, (sizes.get(`${row.table_name}\0${row.constraint_name}`) ?? 0) + 1);
+
+    for (const row of rows)
+      sizes.set(`${row.table_name}\0${row.constraint_name}`, (sizes.get(`${row.table_name}\0${row.constraint_name}`) ?? 0) + 1);
+
     return rows
       .filter((row) => {
         if (partial.has(row.table_name) || sizes.get(`${row.table_name}\0${row.constraint_name}`) !== 1) return false;
         if (Number(row.position) !== 1 || Number(row.referenced_position) !== 1) return false;
-        if (!types.get(row.table_name)?.has(row.column_name) || !types.get(row.referenced_table)?.has(row.referenced_column)) return false;
+        if (!types.get(row.table_name)?.has(row.column_name) || !types.get(row.referenced_table)?.has(row.referenced_column))
+          return false;
         const index = row.referenced_index === null ? undefined : indexes.get(`${row.referenced_table}\0${row.referenced_index}`);
         const [only] = index ?? [];
-        return index?.length === 1 && only!.column_name === row.referenced_column && only!.sub_part === null && Number(only!.non_unique) === 0;
+
+        return (
+          index?.length === 1 &&
+          only!.column_name === row.referenced_column &&
+          only!.sub_part === null &&
+          Number(only!.non_unique) === 0
+        );
       })
-      .map((row) => ({ table: row.table_name, column: row.column_name, references: row.referenced_table, referenced: row.referenced_column }));
+      .map((row) => ({
+        table: row.table_name,
+        column: row.column_name,
+        references: row.referenced_table,
+        referenced: row.referenced_column,
+      }));
   }
+
   if (driver !== 'pgsql') return unknownDriver(driver);
   const rows = await run<{ table_name: string; foreign_table: string; columns: string[]; foreign_columns: string[] }>(`
     select t.relname::text as table_name,
@@ -234,9 +294,15 @@ async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ tabl
       array(select a.attname::text from pg_catalog.unnest(c.confkey) with ordinality k(n, i) join pg_catalog.pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.n order by k.i) as foreign_columns
     from pg_catalog.pg_constraint c join pg_catalog.pg_class t on t.oid = c.conrelid join pg_catalog.pg_class f on f.oid = c.confrelid join pg_catalog.pg_namespace fn on fn.oid = f.relnamespace
     where t.oid = any($1::pg_catalog.oid[]) and c.contype = 'f'`);
+
   return rows
     .filter((row) => row.columns.length === 1)
-    .map((row) => ({ table: row.table_name, column: row.columns[0]!, references: row.foreign_table, referenced: row.foreign_columns[0]! }));
+    .map((row) => ({
+      table: row.table_name,
+      column: row.columns[0]!,
+      references: row.foreign_table,
+      referenced: row.foreign_columns[0]!,
+    }));
 }
 
 /** Table → its unique column sets (unique indexes without a condition, and the primary key), sorted. */
@@ -244,27 +310,33 @@ async function uniqueSets(run: CatalogQuery, driver: Driver): Promise<Map<string
   const sets = new Map<string, string[][]>();
   const add = (table: string, columns: string[]) => {
     let list = sets.get(table);
+
     if (!list) sets.set(table, (list = []));
     if (!list.some((other) => other.join('\0') === columns.join('\0'))) list.push(columns);
   };
+
   if (driver === 'sqlite') {
     const indexed = await run<{ table_name: string; index_name: string; column_name: string }>(
       `select m.name as table_name, i.name as index_name, c.name as column_name from sqlite_master m join pragma_index_list(m.name) i join pragma_index_info(i.name) c
         where m.type = 'table' and i."unique" = 1 and i.partial = 0 order by m.name, i.name, c.seqno`,
     );
     const byIndex = new Map<string, { table: string; columns: string[] }>();
+
     for (const row of indexed) {
       const key = `${row.table_name}\0${row.index_name}`;
       const entry = byIndex.get(key) ?? { table: row.table_name, columns: [] };
+
       entry.columns.push(row.column_name);
       byIndex.set(key, entry);
     }
+
     for (const { table, columns } of byIndex.values()) add(table, columns);
     // An INTEGER PRIMARY KEY is the rowid: it has no index of its own, only `pk` in table_info.
     const keys = await run<{ table_name: string; column_name: string }>(
       `select m.name as table_name, p.name as column_name from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' and p.pk > 0 order by m.name, p.pk`,
     );
     const primary = new Map<string, string[]>();
+
     for (const row of keys) primary.set(row.table_name, [...(primary.get(row.table_name) ?? []), row.column_name]);
     for (const [table, columns] of primary) add(table, columns);
   } else if (driver === 'mysql') {
@@ -272,18 +344,26 @@ async function uniqueSets(run: CatalogQuery, driver: Driver): Promise<Map<string
     // name) is left out whole: a prefix index compares the first characters only, and under the column's collation, such as
     // `utf8mb4_0900_ai_ci`, where `'ß' = 'ss'`, two values that `=` calls equal have different prefixes: the index lets both in, and a
     // lookup through it misses one.
-    const rows = await run<{ table_name: string; index_name: string; column_name: string | null; sub_part: number | string | null }>(
+    const rows = await run<{
+      table_name: string;
+      index_name: string;
+      column_name: string | null;
+      sub_part: number | string | null;
+    }>(
       `select table_name as table_name, index_name as index_name, column_name as column_name, sub_part as sub_part
         from information_schema.statistics where table_schema = database() and non_unique = 0 order by table_name, index_name, seq_in_index`,
     );
     const byIndex = new Map<string, { table: string; columns: string[]; whole: boolean }>();
+
     for (const row of rows) {
       const key = `${row.table_name}\0${row.index_name}`;
       const entry = byIndex.get(key) ?? { table: row.table_name, columns: [], whole: true };
+
       if (row.column_name === null || row.sub_part !== null) entry.whole = false;
       else entry.columns.push(row.column_name);
       byIndex.set(key, entry);
     }
+
     for (const { table, columns, whole } of byIndex.values()) if (whole) add(table, columns);
   } else {
     if (driver !== 'pgsql') return unknownDriver(driver);
@@ -292,19 +372,24 @@ async function uniqueSets(run: CatalogQuery, driver: Driver): Promise<Map<string
         array(select a.attname::text from pg_catalog.unnest(i.indkey) with ordinality k(n, o) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
       from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid
       where t.oid = any($1::pg_catalog.oid[]) and (i.indisunique or i.indisprimary) and i.indpred is null and i.indexprs is null`);
+
     for (const row of rows) add(row.table_name, row.columns);
   }
+
   for (const list of sets.values()) list.sort((a, b) => byCodePoint(a.join('\0'), b.join('\0')));
+
   return new Map([...sets].sort(([a], [b]) => byCodePoint(a, b)));
 }
 
 /** Table → the columns of its primary key, in key order, sorted by table. */
 async function primaryKeyColumns(run: CatalogQuery, driver: Driver): Promise<Map<string, string[]>> {
   const keys = new Map<string, string[]>();
+
   if (driver === 'sqlite') {
     const rows = await run<{ table_name: string; column_name: string }>(
       `select m.name as table_name, p.name as column_name from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' and p.pk > 0 order by m.name, p.pk`,
     );
+
     for (const row of rows) keys.set(row.table_name, [...(keys.get(row.table_name) ?? []), row.column_name]);
   } else if (driver === 'mysql') {
     // A key on a prefix of a column (`sub_part`) or on an expression (no column name) is no key of the column's values: a table with one
@@ -314,7 +399,9 @@ async function primaryKeyColumns(run: CatalogQuery, driver: Driver): Promise<Map
         where table_schema = database() and index_name = 'PRIMARY' order by table_name, seq_in_index`,
     );
     const partial = new Set(rows.filter((row) => row.column_name === null || row.sub_part !== null).map((row) => row.table_name));
-    for (const row of rows) if (!partial.has(row.table_name)) keys.set(row.table_name, [...(keys.get(row.table_name) ?? []), row.column_name!]);
+
+    for (const row of rows)
+      if (!partial.has(row.table_name)) keys.set(row.table_name, [...(keys.get(row.table_name) ?? []), row.column_name!]);
   } else {
     if (driver !== 'pgsql') return unknownDriver(driver);
     const rows = await run<{ table_name: string; columns: string[] }>(`
@@ -322,8 +409,10 @@ async function primaryKeyColumns(run: CatalogQuery, driver: Driver): Promise<Map
         array(select a.attname::text from pg_catalog.unnest(i.indkey) with ordinality k(n, o) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
       from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid
       where t.oid = any($1::pg_catalog.oid[]) and i.indisprimary`);
+
     for (const row of rows) keys.set(row.table_name, row.columns);
   }
+
   return new Map([...keys].sort(([a], [b]) => byCodePoint(a, b)));
 }
 
@@ -333,7 +422,11 @@ async function primaryKeyColumns(run: CatalogQuery, driver: Driver): Promise<Map
  */
 export function relationProblemsMessage(problems: readonly string[]): string | undefined {
   if (problems.length === 0) return undefined;
-  return withCode('D26', `The foreign keys of the migrations give relations that clash:\n${problems.map((problem) => `- ${problem}`).join('\n')}\nSee docs/migrations.md#relations-from-foreign-keys.`);
+
+  return withCode(
+    'D26',
+    `The foreign keys of the migrations give relations that clash:\n${problems.map((problem) => `- ${problem}`).join('\n')}\nSee docs/migrations.md#relations-from-foreign-keys.`,
+  );
 }
 
 const COUNT = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
@@ -353,37 +446,55 @@ export function deriveRelations(facts: SchemaFacts): DerivedRelations {
   // The origin of a pivot's relation → what to say when it clashes: the pivot is a guess from the unique index.
   const pivotHints = new Map<string, string>();
   const hint = (...from: (string | undefined)[]) => {
-    const found = from.map((origin) => (origin === undefined ? undefined : pivotHints.get(origin))).find((text) => text !== undefined);
+    const found = from
+      .map((origin) => (origin === undefined ? undefined : pivotHints.get(origin)))
+      .find((text) => text !== undefined);
+
     return found === undefined ? '' : ` (${found})`;
   };
   const softDeletes = new Set(facts.markers.filter((m) => m.marker === 'soft_deletes').map((m) => m.table));
-  const inverses = new Map(facts.markers.filter((m) => m.marker === 'inverse' && m.value).map((m) => [`${m.table}\0${m.column}`, m.value!]));
+  const inverses = new Map(
+    facts.markers.filter((m) => m.marker === 'inverse' && m.value).map((m) => [`${m.table}\0${m.column}`, m.value!]),
+  );
   const add = (table: string, name: string, relation: Relation, origin: string) => {
     const key = `${table}\0${name}`;
+
     if (facts.columns.get(table)?.includes(name)) {
       problems.push(
         relation.kind === 'belongsTo'
           ? `${origin} references ${relation.table}, so its relation would be named "${name}" like the column — name the column ${name}_id`
           : `${table} has a column "${name}", and ${origin} would add a relation of that name — name the relation: .inverse('…')${hint(origin)}`,
       );
+
       return;
     }
+
     const earlier = origins.get(key);
+
     if (earlier) {
-      problems.push(`${table} would get two relations named "${name}" (from ${earlier} and ${origin}) — name one of them: .inverse('…')${hint(earlier, origin)}`);
+      problems.push(
+        `${table} would get two relations named "${name}" (from ${earlier} and ${origin}) — name one of them: .inverse('…')${hint(earlier, origin)}`,
+      );
+
       return;
     }
+
     origins.set(key, origin);
     let map = relations.get(table);
+
     if (!map) relations.set(table, (map = new Map()));
     map.set(name, relation);
   };
   const unique = (table: string, columns: readonly string[]) =>
-    (facts.uniques.get(table) ?? []).some((set) => set.length === columns.length && columns.every((column) => set.includes(column)));
+    (facts.uniques.get(table) ?? []).some(
+      (set) => set.length === columns.length && columns.every((column) => set.includes(column)),
+    );
 
   const keys = [...facts.foreignKeys].sort((a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column));
+
   for (const key of keys) {
     const origin = `${key.table}.${key.column}`;
+
     add(
       key.table,
       key.column.replace(/_id$/, ''),
@@ -399,6 +510,7 @@ export function deriveRelations(facts: SchemaFacts): DerivedRelations {
     );
     const inverse = inverses.get(`${key.table}\0${key.column}`);
     const siblings = keys.filter((other) => other.table === key.table && other.references === key.references);
+
     // Two or more foreign keys to one table: every one names its way back, or none of them gets one.
     if (siblings.length > 1 && siblings.some((sibling) => !inverses.has(`${sibling.table}\0${sibling.column}`))) {
       if (siblings[0] === key) {
@@ -406,9 +518,12 @@ export function deriveRelations(facts: SchemaFacts): DerivedRelations {
           `${key.table} has ${COUNT[siblings.length] ?? siblings.length} foreign keys to ${key.references} (${siblings.map((s) => s.column).join(', ')}) — name the inverse relations: .inverse('…')`,
         );
       }
+
       continue;
     }
+
     const one = unique(key.table, [key.column]);
+
     add(
       key.references,
       inverse ?? key.table,
@@ -426,9 +541,19 @@ export function deriveRelations(facts: SchemaFacts): DerivedRelations {
 
   // A pivot: exactly two foreign keys, to two different tables, unique together.
   const byTable = new Map<string, ForeignKey[]>();
+
   for (const key of keys) byTable.set(key.table, [...(byTable.get(key.table) ?? []), key]);
   for (const [pivot, pair] of byTable) {
-    if (pair.length !== 2 || pair[0]!.references === pair[1]!.references || !unique(pivot, pair.map((k) => k.column)) || notPivot.has(pivot)) continue;
+    if (
+      pair.length !== 2 ||
+      pair[0]!.references === pair[1]!.references ||
+      !unique(
+        pivot,
+        pair.map((k) => k.column),
+      ) ||
+      notPivot.has(pivot)
+    )
+      continue;
     for (const [near, far] of [pair, pair.toReversed()] as [ForeignKey, ForeignKey][]) {
       pivotHints.set(
         `${pivot} (${near.column}, ${far.column})`,
@@ -437,7 +562,15 @@ export function deriveRelations(facts: SchemaFacts): DerivedRelations {
       add(
         near.references,
         far.references,
-        { kind: 'belongsToMany', table: far.references, pivot, foreignKey: near.column, relatedKey: far.column, localKey: near.referenced, targetKey: far.referenced },
+        {
+          kind: 'belongsToMany',
+          table: far.references,
+          pivot,
+          foreignKey: near.column,
+          relatedKey: far.column,
+          localKey: near.referenced,
+          targetKey: far.referenced,
+        },
         `${pivot} (${near.column}, ${far.column})`,
       );
     }
@@ -448,5 +581,6 @@ export function deriveRelations(facts: SchemaFacts): DerivedRelations {
       .sort(([a], [b]) => byCodePoint(a, b))
       .map(([table, map]) => [table, new Map([...map].sort(([a], [b]) => byCodePoint(a, b)))] as const),
   );
+
   return { relations: sorted, problems };
 }

@@ -78,30 +78,39 @@ describe('Search', () => {
     // @ts-expect-error — a filter value is never null (undefined is refused at run time only: an optional property takes it).
     await search.query({ in: PageIndex, term: 'x', filters: { kind: null } });
     const list = [PageIndex, PostIndex];
+
     await search.query({ in: list, term: 'x', filters: { kind: 'page' } });
   });
 
   it('returns hits as a union by index, each with the key type of its index', async () => {
     const result = await search.query({ in: [PageIndex, PostIndex], term: 'x' });
+
     if (!result.ok) {
       const kind: 'unavailable' | 'missing-index' = result.error.kind;
+
       void kind;
+
       return;
     }
+
     for (const hit of result.value.data) {
       if (hit.index === 'pages') {
         const id: number = hit.key;
+
         void id;
       } else {
         const slug: string = hit.key;
         // @ts-expect-error — the key of a post is a string.
         const wrong: number = hit.key;
+
         void [slug, wrong];
       }
     }
+
     const hit: SearchHit<typeof PageIndex> = { index: 'pages', key: 1, score: 1, excerpt: [{ text: 'a', match: true }] };
     // @ts-expect-error — the index name of a page hit is 'pages'.
     const other: SearchHit<typeof PageIndex> = { index: 'posts', key: 1, score: 1 };
+
     void [hit, other];
   });
 });

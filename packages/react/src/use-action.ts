@@ -1,5 +1,13 @@
 import type { Submission } from '@marmeon/http/client/adapter';
-import { resolveRoute, type ActionError, type ActionMethod, type ActionOutcome, type Confirm, type OptimisticUpdate, type Reloading } from '@marmeon/http/client';
+import {
+  resolveRoute,
+  type ActionError,
+  type ActionMethod,
+  type ActionOutcome,
+  type Confirm,
+  type OptimisticUpdate,
+  type Reloading,
+} from '@marmeon/http/client';
 import { actions, errorRecord } from '@marmeon/http/client/adapter';
 import type {
   ActionBodyOf,
@@ -37,10 +45,25 @@ export type ActionField<N extends string> = [ActionBodyOf<N>] extends [never] ? 
 export type ActionResultOf<N extends string> =
   | ([ActionDataOf<N>] extends [never]
       ? never
-      : { readonly ok: true; readonly kind: 'data'; readonly status: number; readonly data: ActionDataOf<N>; readonly flash: readonly FlashMessage[] })
-  | (ActionRedirects<N> extends true ? { readonly ok: true; readonly kind: 'redirect'; readonly redirect: string; readonly flash: readonly FlashMessage[] } : never)
-  | { readonly ok: false; readonly kind: 'invalid'; readonly errors: Partial<Record<ActionField<N>, string>>; readonly message: string | undefined }
-  | (ActionConflicts<N> extends true ? { readonly ok: false; readonly kind: 'conflict'; readonly current: ActionConflictOf<N>; readonly message: string } : never)
+      : {
+          readonly ok: true;
+          readonly kind: 'data';
+          readonly status: number;
+          readonly data: ActionDataOf<N>;
+          readonly flash: readonly FlashMessage[];
+        })
+  | (ActionRedirects<N> extends true
+      ? { readonly ok: true; readonly kind: 'redirect'; readonly redirect: string; readonly flash: readonly FlashMessage[] }
+      : never)
+  | {
+      readonly ok: false;
+      readonly kind: 'invalid';
+      readonly errors: Partial<Record<ActionField<N>, string>>;
+      readonly message: string | undefined;
+    }
+  | (ActionConflicts<N> extends true
+      ? { readonly ok: false; readonly kind: 'conflict'; readonly current: ActionConflictOf<N>; readonly message: string }
+      : never)
   | { readonly ok: false; readonly kind: 'exception'; readonly exception: ActionError }
   | { readonly ok: false; readonly kind: 'cancelled' };
 
@@ -53,7 +76,9 @@ type DataOption<N extends string> = [ActionBodyOf<N>] extends [never]
     ? { data?: ActionFields<ActionBodyOf<N>> }
     : { data: ActionFields<ActionBodyOf<N>> };
 
-type ParamsOption<N extends string, RequiresParams extends boolean> = RequiresParams extends true ? { params: BrowserParamsOf<N> } : { params?: BrowserParamsOf<N> };
+type ParamsOption<N extends string, RequiresParams extends boolean> = RequiresParams extends true
+  ? { params: BrowserParamsOf<N> }
+  : { params?: BrowserParamsOf<N> };
 
 type QueryOption<N extends string> = MethodOf<N> extends 'get' ? { query?: QueryParams<N> } : { query?: never };
 
@@ -82,9 +107,10 @@ export type ActionSubmitOptions<N extends string, RequiresParams extends boolean
     confirm?: Confirm;
   };
 
-type SubmitArgs<N extends string, RequiresParams extends boolean> = {} extends ActionSubmitOptions<N, RequiresParams>
-  ? [options?: ActionSubmitOptions<N, RequiresParams>]
-  : [options: ActionSubmitOptions<N, RequiresParams>];
+type SubmitArgs<N extends string, RequiresParams extends boolean> =
+  {} extends ActionSubmitOptions<N, RequiresParams>
+    ? [options?: ActionSubmitOptions<N, RequiresParams>]
+    : [options: ActionSubmitOptions<N, RequiresParams>];
 
 /** A call of an action under way, as `usePendingSubmissions` and `action.submissions` list it — a ghost row's data. */
 export interface PendingSubmission<N extends string, Input = ActionFields<ActionBodyOf<N>> | RouteFormFields<N>> {
@@ -123,11 +149,16 @@ export interface ClientAction<N extends string, RequiresParams extends boolean =
 }
 
 function firstMessages(errors: Readonly<Record<string, readonly string[]>>): Record<string, string> {
-  return errorRecord(Object.entries(errors).flatMap(([field, messages]) => (typeof messages[0] === 'string' ? [[field, messages[0]] as const] : [])));
+  return errorRecord(
+    Object.entries(errors).flatMap(([field, messages]) =>
+      typeof messages[0] === 'string' ? [[field, messages[0]] as const] : [],
+    ),
+  );
 }
 
 function flatten<T>(value: T | readonly T[] | readonly (T | readonly T[])[] | undefined): T[] {
   if (value === undefined) return [];
+
   return (Array.isArray(value) ? (value as unknown[]) : [value]).flat() as T[];
 }
 
@@ -137,8 +168,13 @@ function flatten<T>(value: T | readonly T[] | readonly (T | readonly T[])[] | un
  * CSRF, authorization and validation run as for a form. It never touches the history; its answer is never cached; a redirect
  * is reported, not followed. See docs/actions.md#sending.
  */
-export function useAction<const N extends BrowserRouteNameInput>(name: CheckActionRouteName<N>): ClientAction<N, {} extends BrowserParamsOf<N> ? false : true>;
-export function useAction<const N extends BrowserRouteNameInput>(name: CheckActionRouteName<N>, params: BrowserParamsOf<N>): ClientAction<N, false>;
+export function useAction<const N extends BrowserRouteNameInput>(
+  name: CheckActionRouteName<N>,
+): ClientAction<N, {} extends BrowserParamsOf<N> ? false : true>;
+export function useAction<const N extends BrowserRouteNameInput>(
+  name: CheckActionRouteName<N>,
+  params: BrowserParamsOf<N>,
+): ClientAction<N, false>;
 export function useAction(name: string, params?: Readonly<Record<string, Param>>): ClientAction<string, boolean> {
   const router = useRouterContext();
   const manifest = useContext(RoutesContext);
@@ -148,23 +184,43 @@ export function useAction(name: string, params?: Readonly<Record<string, Param>>
   const [errors, setErrors] = useState<Record<string, string>>(errorRecord);
   const controller = useRef(new AbortController());
   const boundParams = useRef(params);
+
   boundParams.current = params;
   const nextCall = useRef(0);
 
   const submit = useCallback(
-    async (options: Partial<ActionSubmitOptions<string>> & { params?: Readonly<Record<string, Param>>; query?: Query } = {}): Promise<ActionResultOf<string>> => {
+    async (
+      options: Partial<ActionSubmitOptions<string>> & { params?: Readonly<Record<string, Param>>; query?: Query } = {},
+    ): Promise<ActionResultOf<string>> => {
       const navigator = router.navigator();
+
       if (!navigator) {
-        throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:R7] useAction('${name}'): actions run in the browser, not while rendering on the server.` : `[marmeon:R7] ${name}`);
+        throw new Error(
+          process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+            ? `[marmeon:R7] useAction('${name}'): actions run in the browser, not while rendering on the server.`
+            : `[marmeon:R7] ${name}`,
+        );
       }
-      const target = resolveRoute(manifest, name, { params: { ...boundParams.current, ...options.params }, query: options.query, ...pageUrlOptions(router.page) });
+
+      const target = resolveRoute(manifest, name, {
+        params: { ...boundParams.current, ...options.params },
+        query: options.query,
+        ...pageUrlOptions(router.page),
+      });
       const method = target.method.split(',')[0]!.toLowerCase() as ActionMethod;
       const body = options.data as Record<string, unknown> | undefined;
       const id = ++nextCall.current;
-      const pending: PendingSubmission<string> = { id, input: (body ?? {}) as PendingSubmission<string>['input'], method, url: target.url };
+      const pending: PendingSubmission<string> = {
+        id,
+        input: (body ?? {}) as PendingSubmission<string>['input'],
+        method,
+        url: target.url,
+      };
+
       setCalls((current) => [...current, pending]);
       setErrors(errorRecord());
       let outcome: ActionOutcome;
+
       try {
         // The feature attaches on first use: an app without actions carries none of it.
         outcome = await navigator.use(actions).run(target.url, {
@@ -181,10 +237,16 @@ export function useAction(name: string, params?: Readonly<Record<string, Param>>
       } finally {
         setCalls((current) => current.filter((call) => call !== pending));
       }
-      const typed: ActionResultOf<string> = outcome.kind === 'invalid' ? { ok: false, kind: 'invalid', errors: firstMessages(outcome.errors), message: outcome.message } : outcome;
+
+      const typed: ActionResultOf<string> =
+        outcome.kind === 'invalid'
+          ? { ok: false, kind: 'invalid', errors: firstMessages(outcome.errors), message: outcome.message }
+          : outcome;
+
       setResult(typed);
       if (typed.kind === 'invalid') setErrors(typed.errors as Record<string, string>);
       if (typed.kind === 'data') setData(typed.data);
+
       return typed;
     },
     [router, manifest, name],
@@ -195,7 +257,10 @@ export function useAction(name: string, params?: Readonly<Record<string, Param>>
     controller.current = new AbortController();
   }, []);
   const clearErrors = useCallback(
-    (...fields: string[]) => setErrors((current) => errorRecord(fields.length === 0 ? [] : Object.entries(current).filter(([field]) => !fields.includes(field)))),
+    (...fields: string[]) =>
+      setErrors((current) =>
+        errorRecord(fields.length === 0 ? [] : Object.entries(current).filter(([field]) => !fields.includes(field))),
+      ),
     [],
   );
 
@@ -230,15 +295,27 @@ const noSubscription = () => () => {};
  * {adding.map((call) => <li key={call.id} aria-busy="true">{call.input.label}</li>)}
  * ```
  */
-export function usePendingSubmissions<const N extends BrowserRouteNameInput>(name: CheckBrowserRouteName<N>): readonly PendingSubmission<N>[] {
+export function usePendingSubmissions<const N extends BrowserRouteNameInput>(
+  name: CheckBrowserRouteName<N>,
+): readonly PendingSubmission<N>[] {
   // Attached while rendering: a route form's visit is listed from then on — the component showing its ghost rows is there first.
   const submissions = useRouterContext().navigator()?.use(actions).submissions();
-  const all = useSyncExternalStore(submissions?.subscribe ?? noSubscription, () => submissions?.list ?? NO_SUBMISSIONS, () => NO_SUBMISSIONS);
+  const all = useSyncExternalStore(
+    submissions?.subscribe ?? noSubscription,
+    () => submissions?.list ?? NO_SUBMISSIONS,
+    () => NO_SUBMISSIONS,
+  );
+
   return useMemo(
     () =>
       all
         .filter((submission) => submission.name === name)
-        .map((submission) => ({ id: submission.id, input: submission.input as PendingSubmission<N>['input'], method: submission.method, url: submission.url })),
+        .map((submission) => ({
+          id: submission.id,
+          input: submission.input as PendingSubmission<N>['input'],
+          method: submission.method,
+          url: submission.url,
+        })),
     [all, name],
   );
 }

@@ -9,7 +9,12 @@ export function Pagination(props: Omit<PaginationProps, 'labels'>) {
   return (
     <Pages
       {...props}
-      labels={{ navigation: t('pagination.navigation'), previous: t('pagination.previous'), next: t('pagination.next'), page: (page) => t('pagination.page', { page }) }}
+      labels={{
+        navigation: t('pagination.navigation'),
+        previous: t('pagination.previous'),
+        next: t('pagination.next'),
+        page: (page) => t('pagination.page', { page }),
+      }}
     />
   );
 }

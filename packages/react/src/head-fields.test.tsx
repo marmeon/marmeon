@@ -45,7 +45,10 @@ const meta = (selector: string) => document.head.querySelector(selector)?.getAtt
 
 describe('<Head> fields in the browser', () => {
   it('writes the merged fields, with URLs made absolute against the browser origin', async () => {
-    await show({ description: 'Layout', openGraph: { siteName: 'Shop' } }, { title: 'Page', canonical: '/a', openGraph: { image: '/x.png' } });
+    await show(
+      { description: 'Layout', openGraph: { siteName: 'Shop' } },
+      { title: 'Page', canonical: '/a', openGraph: { image: '/x.png' } },
+    );
     expect(meta('meta[name="description"]')).toBe('Layout');
     expect(meta('meta[property="og:site_name"]')).toBe('Shop');
     expect(meta('meta[property="og:title"]')).toBe('Page');
@@ -56,6 +59,7 @@ describe('<Head> fields in the browser', () => {
   it('replaces a field on navigation, removes the ones the next page does not set and never doubles one', async () => {
     await show({ description: 'One', openGraph: { image: '/one.png' } });
     const description = document.head.querySelector('meta[name="description"]');
+
     page++;
     await show({ description: 'Two' });
     expect(meta('meta[name="description"]')).toBe('Two');
@@ -82,7 +86,7 @@ describe('<Head> fields in the browser', () => {
     expect(managed()).toHaveLength(0);
   });
 
-  it('resolves against the origin the server gave, not the browser\'s — and the browser\'s without one', async () => {
+  it("resolves against the origin the server gave, not the browser's — and the browser's without one", async () => {
     registry = new HeadRegistry('https://www.example.com', warn);
     await show({ canonical: '/a', openGraph: { url: '/a', image: '/x.png' } });
     expect(document.head.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe('https://www.example.com/a');
@@ -104,12 +108,19 @@ describe('<Head> fields in the browser', () => {
   });
 
   it('follows a navigation between languages and to a page that is not localized', async () => {
-    const hreflangs = () => [...document.head.querySelectorAll('link[rel="alternate"]')].map((link) => `${link.getAttribute('hreflang')} ${link.getAttribute('href')}`);
+    const hreflangs = () =>
+      [...document.head.querySelectorAll('link[rel="alternate"]')].map(
+        (link) => `${link.getAttribute('hreflang')} ${link.getAttribute('href')}`,
+      );
+
     await show({ description: 'a' });
-    registry.setLanguages(languagesOf({ locale: 'en', alternates: { en: '/en/a?utm_x=1', de: '/de/a?utm_x=1', 'x-default': '/a?utm_x=1' } }));
+    registry.setLanguages(
+      languagesOf({ locale: 'en', alternates: { en: '/en/a?utm_x=1', de: '/de/a?utm_x=1', 'x-default': '/a?utm_x=1' } }),
+    );
     expect(hreflangs()).toEqual(['en https://app.test/en/a', 'de https://app.test/de/a', 'x-default https://app.test/a']);
     expect(document.head.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe('https://app.test/en/a');
     const english = document.head.querySelector('link[rel="alternate"][hreflang="en"]');
+
     registry.setLanguages(languagesOf({ locale: 'de', alternates: { en: '/en/b', de: '/de/b', 'x-default': '/b' } }));
     expect(hreflangs()).toEqual(['en https://app.test/en/b', 'de https://app.test/de/b', 'x-default https://app.test/b']);
     expect(document.head.querySelector('link[rel="alternate"][hreflang="en"]')).toBe(english);
@@ -139,7 +150,7 @@ describe('<Head> fields in the browser', () => {
     expect(document.head.querySelector('link[rel="canonical"], link[rel="alternate"]')).toBeNull();
   });
 
-  it('leaves the server\'s other field tags to the <Head> that takes them over later', async () => {
+  it("leaves the server's other field tags to the <Head> that takes them over later", async () => {
     document.head.innerHTML =
       '<meta name="description" content="server" data-marmeon-head="ssr"/><link rel="canonical" href="https://app.test/en/a" data-marmeon-head="ssr"/>';
     registry.setLanguages(languagesOf({ locale: 'en', alternates: { en: '/en/a' } }));
@@ -157,6 +168,7 @@ describe('<Head jsonLd> in the browser', () => {
 
   it('writes each block as the text of a script, whatever the text says', async () => {
     const value = { '@type': 'Person', name: '</script><script>alert(1)</script><!--' };
+
     await show({ jsonLd: [value, { '@type': 'Article' }] });
     expect(blocks()).toHaveLength(2);
     expect(JSON.parse(blocks()[0]!.textContent!)).toEqual(value);
@@ -167,6 +179,7 @@ describe('<Head jsonLd> in the browser', () => {
   it('replaces the block on navigation and removes it when the next page has none', async () => {
     await show({ jsonLd: { '@type': 'Article', headline: 'One' } });
     const first = blocks()[0];
+
     page++;
     await show({ jsonLd: { '@type': 'Article', headline: 'Two' } });
     expect(blocks()).toHaveLength(1);
@@ -198,6 +211,7 @@ describe('<Head jsonLd> in the browser', () => {
     } finally {
       delete (HTMLScriptElement.prototype as { textContent?: string }).textContent;
     }
+
     expect(blocks()).toHaveLength(0);
     expect(meta('meta[name="description"]')).toBe('Kept');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('require-trusted-types-for'));
@@ -216,14 +230,17 @@ describe('<Head jsonLd> in the browser', () => {
     } finally {
       delete (HTMLScriptElement.prototype as { textContent?: string }).textContent;
     }
+
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('@graph of 1 node'));
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('undefined'));
   });
 
   it('names a block that is no JSON in development', async () => {
     const cycle: Record<string, unknown> = { '@type': 'Article' };
+
     cycle.self = cycle;
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     try {
       await expect(show({ jsonLd: cycle as never })).rejects.toThrow('@type "Article"');
     } finally {

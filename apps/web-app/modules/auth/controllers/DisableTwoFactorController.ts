@@ -28,6 +28,11 @@ export class DisableTwoFactorController extends Controller {
     if (!disabled.ok) throw new ValidationError({ password: [passwordCheckMessage(this.#translator, disabled.error)] });
     // With a passkey left, only the authenticator app went: the account is still protected.
     const stillProtected = (await this.#twoFactor.status()).factors.length > 0;
-    return this.redirect().route('auth.two-factor').flash('toast', { kind: 'success', message: this.#translator.get(stillProtected ? 'auth.two_factor.authenticator_removed' : 'auth.two_factor.disabled') });
+    return this.redirect()
+      .route('auth.two-factor')
+      .flash('toast', {
+        kind: 'success',
+        message: this.#translator.get(stillProtected ? 'auth.two_factor.authenticator_removed' : 'auth.two_factor.disabled'),
+      });
   }
 }

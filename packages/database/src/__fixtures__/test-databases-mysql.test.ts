@@ -15,11 +15,13 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a checkout on MySQL', 
 
   async function connect() {
     const { createConnection } = await import('mysql2/promise');
+
     return createConnection(MYSQL_URL!);
   }
 
   afterAll(async () => {
     const connection = await connect();
+
     try {
       for (const name of [own, lookalike, foreign]) await connection.query(`drop database if exists \`${name}\``);
     } finally {
@@ -29,13 +31,17 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a checkout on MySQL', 
 
   it('drops the databases of the given tag and leaves a tag that starts alike, another tag, marmeon and the system databases', async () => {
     const connection = await connect();
+
     try {
       for (const name of [own, lookalike, foreign]) await connection.query(`create database \`${name}\``);
       await dropOwnMysqlDatabases(MYSQL_URL!, tag);
       const [rows] = await connection.query('show databases');
       const left = (rows as { Database: string }[]).map((row) => row.Database);
+
       expect(left).not.toContain(own);
-      expect(left).toEqual(expect.arrayContaining([lookalike, foreign, 'marmeon', 'mysql', 'information_schema', 'performance_schema', 'sys']));
+      expect(left).toEqual(
+        expect.arrayContaining([lookalike, foreign, 'marmeon', 'mysql', 'information_schema', 'performance_schema', 'sys']),
+      );
     } finally {
       await connection.end();
     }

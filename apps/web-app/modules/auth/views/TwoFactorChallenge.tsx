@@ -49,7 +49,13 @@ export default function TwoFactorChallenge({ totp, passkey }: { totp: boolean; p
           {passkeyError && <small role="alert"> {passkeyError}</small>}
         </p>
       )}
-      <p>{!totp && passkey ? t('passkeys.or_recovery') : recovery ? t('two_factor.recovery_intro') : t('two_factor.challenge_intro')}</p>
+      <p>
+        {!totp && passkey
+          ? t('passkeys.or_recovery')
+          : recovery
+            ? t('two_factor.recovery_intro')
+            : t('two_factor.challenge_intro')}
+      </p>
       <form
         method="post"
         action={route('auth.two-factor.challenge.store')}

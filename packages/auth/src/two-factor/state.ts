@@ -21,7 +21,14 @@ export abstract class TwoFactorState {
 
   /** Refuses to be built itself: the container builds an unbound abstract key as an empty object, which would fail much later. */
   constructor() {
-    if (new.target === TwoFactorState) throw new ContainerError(withCode('K1', `TwoFactorState is abstract: bind a source of second factors with container.bind(TwoFactorState, …) or combineFactors().`), { reason: 'unbound', key: 'TwoFactorState', path: [] });
+    if (new.target === TwoFactorState)
+      throw new ContainerError(
+        withCode(
+          'K1',
+          `TwoFactorState is abstract: bind a source of second factors with container.bind(TwoFactorState, …) or combineFactors().`,
+        ),
+        { reason: 'unbound', key: 'TwoFactorState', path: [] },
+      );
   }
 
   abstract factors(userId: AuthUserId): Promise<readonly SecondFactor[]>;
@@ -54,7 +61,9 @@ export class NoTwoFactorState extends TwoFactorState {
 /** One state from several sources (`TwoFactorStore`, the passkey store): an account has every factor any source reports, each once. */
 export function combineFactors(...sources: readonly TwoFactorState[]): TwoFactorState {
   const combined = new CombinedFactors(sources);
+
   SOURCES.set(combined, sources);
+
   return combined;
 }
 
@@ -65,19 +74,30 @@ class CombinedFactors extends TwoFactorState {
     super();
     for (const source of sources) {
       for (const method of ['factors', 'enabledSince', 'removeAll'] as const) {
-        if (typeof source[method] !== 'function') throw new TypeError(withCode('A6', `combineFactors() was given a source without ${method}(userId) (JavaScript, a cast): every source extends TwoFactorState.`));
+        if (typeof source[method] !== 'function')
+          throw new TypeError(
+            withCode(
+              'A6',
+              `combineFactors() was given a source without ${method}(userId) (JavaScript, a cast): every source extends TwoFactorState.`,
+            ),
+          );
       }
     }
+
     this.#sources = sources;
   }
 
   async factors(userId: AuthUserId): Promise<readonly SecondFactor[]> {
     const lists = await Promise.all(this.#sources.map((source) => source.factors(userId)));
+
     return [...new Set(lists.flat())];
   }
 
   async enabledSince(userId: AuthUserId): Promise<Date | undefined> {
-    const dates = (await Promise.all(this.#sources.map((source) => source.enabledSince(userId)))).filter((date): date is Date => date !== undefined);
+    const dates = (await Promise.all(this.#sources.map((source) => source.enabledSince(userId)))).filter(
+      (date): date is Date => date !== undefined,
+    );
+
     return dates.length === 0 ? undefined : new Date(Math.min(...dates.map((date) => date.getTime())));
   }
 
@@ -91,6 +111,7 @@ const SOURCES = new WeakMap<TwoFactorState, readonly TwoFactorState[]>();
 /** The states a state is made of: those {@link combineFactors} joined, down to the ones that read a table; the state itself otherwise. Package-internal. */
 export function factorSources(state: TwoFactorState): readonly TwoFactorState[] {
   const parts = SOURCES.get(state);
+
   return parts ? parts.flatMap(factorSources) : [state];
 }
 
@@ -113,7 +134,11 @@ export interface SecondFactorPasskeys {
    * open challenge of this account and of `during` (the waiting sign-in, or the signed-in session's step-up) used up either way. Never throws for a bad response — a verdict other than `valid`. Package-internal (a symbol key):
    * `TwoFactor` calls it after it has read the waiting sign-in and counted the attempt, so an app cannot call it without those.
    */
-  [VERIFY_SECOND_FACTOR](userId: AuthUserId, assertion: PasskeyAssertion, during?: 'sign-in' | 'step-up'): Promise<PasskeyVerdict>;
+  [VERIFY_SECOND_FACTOR](
+    userId: AuthUserId,
+    assertion: PasskeyAssertion,
+    during?: 'sign-in' | 'step-up',
+  ): Promise<PasskeyVerdict>;
 }
 /** The key of {@link SecondFactorPasskeys.verify}'s method. */
 export const VERIFY_SECOND_FACTOR = Symbol('marmeon.auth.verifySecondFactor');

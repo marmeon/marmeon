@@ -19,6 +19,7 @@ export class ShowSessionsController extends Controller {
       lastSeenAt: signIn.lastSeenAt.toISOString(),
       device: { browser: signIn.device.browser ?? null, system: signIn.device.system ?? null },
     }));
+
     return this.view('office::Sessions', { signIns });
   }
 }

@@ -16,7 +16,8 @@ beforeEach(async () => {
 });
 
 const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0';
-const SAFARI = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+const SAFARI =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
 
 interface ListedSignIn {
   readonly id: string;
@@ -33,13 +34,17 @@ describe('sign-ins on the security page', () => {
     return cookies.remember ? browser.withCookie(REMEMBER, cookies.remember) : browser;
   };
   const listOf = async (session: string, userAgent: string) => {
-    const page = await as({ session }).navigating().get('/settings/security', { headers: { 'user-agent': userAgent } });
+    const page = await as({ session })
+      .navigating()
+      .get('/settings/security', { headers: { 'user-agent': userAgent } });
     return page.page()!.props.signIns as readonly ListedSignIn[];
   };
 
   // The toast a redirect leaves in the session, as the page it leads to delivers it.
   const toastAfter = async (response: { cookie(name: string): string | undefined }, session: string) => {
-    const page = await as({ session: response.cookie(SESSION) ?? session }).navigating().get('/settings/security');
+    const page = await as({ session: response.cookie(SESSION) ?? session })
+      .navigating()
+      .get('/settings/security');
     return page.flash().find((message) => message.key === 'toast')?.data;
   };
 
@@ -59,7 +64,7 @@ describe('sign-ins on the security page', () => {
     expect(JSON.stringify(fromPhone)).not.toContain('Mozilla');
   });
 
-  it("signs the other browser out on its next request when its sign-in is ended", async () => {
+  it('signs the other browser out on its next request when its sign-in is ended', async () => {
     const ada = await app.factory(UserFactory).create();
     const laptop = (await signIn(ada.email, FIREFOX)).cookie(SESSION)!;
     const phoneLogin = await signIn(ada.email, SAFARI, { remember: 'on' });
@@ -98,8 +103,13 @@ describe('sign-ins on the security page', () => {
     away.assertRedirect('/confirm-password');
     await as({ session: phone }).get('/users/me').assertAuthenticated(ada);
 
-    const confirmed = await app.withCookie(SESSION, away.cookie(SESSION)!).post('/confirm-password', { form: { password: 'password' } });
-    await app.withCookie(SESSION, confirmed.cookie(SESSION)!).post(`/settings/sign-ins/${other.id}/end`).assertRedirect('/settings/security');
+    const confirmed = await app
+      .withCookie(SESSION, away.cookie(SESSION)!)
+      .post('/confirm-password', { form: { password: 'password' } });
+    await app
+      .withCookie(SESSION, confirmed.cookie(SESSION)!)
+      .post(`/settings/sign-ins/${other.id}/end`)
+      .assertRedirect('/settings/security');
     await as({ session: phone }).expectingJson().get('/users/me').assertUnauthorized();
   });
 
@@ -125,7 +135,10 @@ describe('sign-ins on the security page', () => {
     const protectedApp = await createTestApp(application, { csrf: true, database: 'refresh' });
     const ada = await protectedApp.factory(UserFactory).create();
     const login = (userAgent: string) =>
-      protectedApp.post('/login', { form: { email: ada.email, password: 'password' }, headers: { 'user-agent': userAgent, 'sec-fetch-site': 'same-origin' } });
+      protectedApp.post('/login', {
+        form: { email: ada.email, password: 'password' },
+        headers: { 'user-agent': userAgent, 'sec-fetch-site': 'same-origin' },
+      });
     const laptopLogin = await login(FIREFOX);
     const phone = (await login(SAFARI)).cookie(SESSION)!;
     const laptop = protectedApp.withCookie(SESSION, laptopLogin.cookie(SESSION)!);

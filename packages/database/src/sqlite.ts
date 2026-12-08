@@ -18,7 +18,16 @@ import {
   type SqliteStatement,
   type UnaryOperationNode,
 } from 'kysely';
-import { COMMENT_STARTS, LINE_COMMENT_STARTS, LineCommentTracker, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
+import {
+  COMMENT_STARTS,
+  LINE_COMMENT_STARTS,
+  LineCommentTracker,
+  minusBeforeMinus,
+  refuseExplainFormat,
+  refuseFunctionName,
+  refuseJsonOperator,
+  refuseOperator,
+} from './compiler-text.ts';
 
 type Bindable = null | number | bigint | string | Uint8Array;
 type Row = Record<string, unknown>;
@@ -39,14 +48,18 @@ export function createSqliteDialect(path: string): SqliteDialect {
   })({
     database: async () => {
       const db = new DatabaseSync(path, { timeout: 5000 });
+
       opened = db;
       // Enforced, not assumed (node:sqlite's default): a relation typed non-null relies on its foreign key.
       db.exec('PRAGMA foreign_keys = ON');
       if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
+
       return adaptNodeSqlite(db);
     },
   });
+
   TRANSACTION_OPEN.set(dialect, () => opened?.isTransaction ?? false);
+
   return dialect;
 }
 
@@ -62,7 +75,10 @@ const ROW_LOCKS = new Set(['ForUpdate', 'ForNoKeyUpdate', 'ForShare', 'ForKeySha
 /** Kysely's SQLite compiler without row locks, and with the text Kysely writes as it is checked (`compiler-text.ts`). */
 export class RowLockFreeCompiler extends SqliteQueryCompiler {
   protected override visitSelectQuery(node: SelectQueryNode): void {
-    const modifiers = node.endModifiers?.filter((modifier) => modifier.modifier === undefined || !ROW_LOCKS.has(modifier.modifier));
+    const modifiers = node.endModifiers?.filter(
+      (modifier) => modifier.modifier === undefined || !ROW_LOCKS.has(modifier.modifier),
+    );
+
     super.visitSelectQuery(modifiers?.length === node.endModifiers?.length ? node : { ...node, endModifiers: modifiers });
   }
 
@@ -70,6 +86,7 @@ export class RowLockFreeCompiler extends SqliteQueryCompiler {
 
   override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
     this.#lines.reset();
+
     return super.compileQuery(node, queryId);
   }
 
@@ -80,6 +97,7 @@ export class RowLockFreeCompiler extends SqliteQueryCompiler {
 
   protected override visitRaw(node: RawNode): void {
     const start = this.#lines.length;
+
     super.visitRaw(node);
     if (this.#lines.commentSince(start)) this.append('\n');
   }
@@ -136,6 +154,7 @@ export function adaptNodeSqlite(db: DatabaseSync): SqliteDatabase {
       const statement = db.prepare(sql);
       const convert = converters(statement);
       const read = convert ? (row: unknown) => convert(row as Row) : (row: unknown) => row;
+
       return {
         // better-sqlite3's meaning: the statement returns rows (SELECT, RETURNING, some PRAGMAs).
         reader: statement.columns().length > 0,
@@ -154,9 +173,12 @@ function bind(parameters: ReadonlyArray<unknown>): Bindable[] {
     if (typeof value === 'boolean') return value ? 1 : 0;
     if (value instanceof Date) {
       if (Number.isNaN(value.getTime())) throw new TypeError(`SQLite cannot bind parameter ${index + 1}: Invalid Date.`);
+
       return value.toISOString();
     }
+
     const type = value === undefined ? 'undefined' : ((value as object).constructor?.name ?? typeof value);
+
     throw new TypeError(
       `SQLite cannot bind parameter ${index + 1} of type ${type}. ` +
         'Pass a string, number, bigint, boolean, Date, Uint8Array or null (JSON: JSON.stringify it).',
@@ -167,25 +189,37 @@ function bind(parameters: ReadonlyArray<unknown>): Bindable[] {
 /** Per statement, once: which result columns need converting — or undefined when none do. */
 function converters(statement: StatementSync): ((row: Row) => Row) | undefined {
   const conversions: [string, (value: unknown) => unknown][] = [];
+
   for (const column of statement.columns()) {
     const declared = column.type?.toLowerCase();
     const decimal = declared && /^(?:numeric|decimal)\(\s*\d+\s*,\s*(\d+)\s*\)$/.exec(declared);
+
     if (declared === 'boolean' || declared === 'bool') conversions.push([column.name, toBoolean]);
     else if (decimal) conversions.push([column.name, toDecimal(Number(decimal[1]))]);
     else if (declared === 'json' || declared === 'jsonb') conversions.push([column.name, parseJson]);
     else if (declared === undefined || declared === null) conversions.push([column.name, parseJsonExpression]);
   }
+
   if (conversions.length === 0) return undefined;
+
   return (row) => {
     for (const [name, convert] of conversions) row[name] = convert(row[name]);
+
     return row;
   };
 }
 
 /** SQLite stores `numeric(p, s)` as a number (so it sorts numerically); read it back like Postgres does: `'12.50'`. */
-const toDecimal = (scale: number) => (value: unknown) => (typeof value === 'number' ? value.toFixed(scale) : typeof value === 'bigint' ? `${value}${scale ? `.${'0'.repeat(scale)}` : ''}` : value);
-const toBoolean = (value: unknown) => (typeof value === 'number' || typeof value === 'bigint' ? value !== 0 && value !== 0n : value);
+const toDecimal = (scale: number) => (value: unknown) =>
+  typeof value === 'number'
+    ? value.toFixed(scale)
+    : typeof value === 'bigint'
+      ? `${value}${scale ? `.${'0'.repeat(scale)}` : ''}`
+      : value;
+const toBoolean = (value: unknown) =>
+  typeof value === 'number' || typeof value === 'bigint' ? value !== 0 && value !== 0n : value;
 const parseJson = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
+
 function parseJsonExpression(value: unknown): unknown {
   if (typeof value !== 'string' || (value[0] !== '[' && value[0] !== '{')) return value;
   try {

@@ -28,6 +28,9 @@ export class LogoutOtherDevicesController extends Controller {
     // The new session key made the cookie of this browser worthless: it gets a new one.
     const device = await this.#auth.deviceCookie();
     if (device) ctx.cookies.set(device.name, device.value, device.options);
-    return this.back('/settings/security').flash('toast', { kind: 'success', message: this.#translator.get('auth.security.devices_done') });
+    return this.back('/settings/security').flash('toast', {
+      kind: 'success',
+      message: this.#translator.get('auth.security.devices_done'),
+    });
   }
 }

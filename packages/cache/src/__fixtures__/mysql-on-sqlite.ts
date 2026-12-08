@@ -8,22 +8,31 @@ export type Db = ReturnType<ReturnType<typeof databaseConnections>['get']>;
 export function intercept(db: Db, answer: (query: { sql: string }) => object | undefined): Db {
   const bound = (target: object, property: string | symbol) => {
     const value: unknown = Reflect.get(target, property, target);
+
     return typeof value === 'function' ? value.bind(target) : value;
   };
   const executor = (real: object) =>
     new Proxy(real, {
       get: (target, property) =>
         property === 'executeQuery'
-          ? async (query: { sql: string }, ...rest: unknown[]) => answer(query) ?? (Reflect.get(target, property, target) as (...args: unknown[]) => Promise<object>).call(target, query, ...rest)
+          ? async (query: { sql: string }, ...rest: unknown[]) =>
+              answer(query) ??
+              (Reflect.get(target, property, target) as (...args: unknown[]) => Promise<object>).call(target, query, ...rest)
           : bound(target, property),
     });
-  return new Proxy(db as object, { get: (target, property) => (property === 'getExecutor' ? () => executor((target as { getExecutor(): object }).getExecutor()) : bound(target, property)) }) as Db;
+
+  return new Proxy(db as object, {
+    get: (target, property) =>
+      property === 'getExecutor' ? () => executor((target as { getExecutor(): object }).getExecutor()) : bound(target, property),
+  }) as Db;
 }
 
 /** What `information_schema` answers for the tables of `CACHE_TABLE_SHAPES` when they are made by the stub migration. */
 export function shapeRows(sql: string): { rows: object[] } | undefined {
-  if (sql.includes('information_schema.triggers') || sql.includes('information_schema.referential_constraints')) return { rows: [] };
-  if (sql.includes('information_schema.tables')) return { rows: CACHE_TABLE_SHAPES.map(({ table }) => ({ table_name: table, engine: 'InnoDB' })) };
+  if (sql.includes('information_schema.triggers') || sql.includes('information_schema.referential_constraints'))
+    return { rows: [] };
+  if (sql.includes('information_schema.tables'))
+    return { rows: CACHE_TABLE_SHAPES.map(({ table }) => ({ table_name: table, engine: 'InnoDB' })) };
   if (sql.includes('information_schema.columns')) {
     return {
       rows: CACHE_TABLE_SHAPES.flatMap(({ table, columns }) =>
@@ -40,14 +49,36 @@ export function shapeRows(sql: string): { rows: object[] } | undefined {
       ),
     };
   }
+
   if (sql.includes('information_schema.statistics')) {
     return {
       rows: CACHE_TABLE_SHAPES.flatMap(({ table, unique, indexes }) => [
-        ...unique.map((column, i) => ({ table_name: table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
-        ...indexes.map((index) => (Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns)).flatMap((columns) => columns.map((column, i) => ({ table_name: table, index_name: `${table}_${columns.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
+        ...unique.map((column, i) => ({
+          table_name: table,
+          index_name: 'PRIMARY',
+          non_unique: 0,
+          seq_in_index: i + 1,
+          column_name: column,
+          sub_part: null,
+        })),
+        ...indexes
+          .map((index) =>
+            Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns,
+          )
+          .flatMap((columns) =>
+            columns.map((column, i) => ({
+              table_name: table,
+              index_name: `${table}_${columns.join('_')}_index`,
+              non_unique: 1,
+              seq_in_index: i + 1,
+              column_name: column,
+              sub_part: null,
+            })),
+          ),
       ]),
     };
   }
+
   return undefined;
 }
 

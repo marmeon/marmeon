@@ -29,20 +29,28 @@ export class OfficeLoginController extends Controller {
   async handle(ctx: ContextOf<typeof LoginRequest>) {
     const { email, password } = ctx.body;
     const signedIn = await this.#auth.attempt(email, password);
+
     if (signedIn.ok) {
       // This browser proved the password: its device cookie keeps the editor signing in when strangers have used up the account's daily ceiling.
       // Without it, anyone who knows an address could lock its owner out for good, and the package has no password reset yet.
       const device = await this.#auth.deviceCookie();
+
       if (device) ctx.cookies.set(device.name, device.value, device.options);
+
       return this.redirect().intended().route('office.index');
     }
+
     // The password was right, but the editor has a second factor and nobody is signed in yet: on to the code (or passkey). The guard's sign-in waits for it.
     if (signedIn.error.kind === 'two-factor-required') return this.redirect().route('office.two-factor.challenge');
     // An unknown address and a wrong password answer alike; whatever else comes back signs nobody in.
     if (signedIn.error.kind === 'throttled') {
-      const message = signedIn.error.account ? this.#translator.get('office.login.locked') : this.#translator.get('office.login.throttled', { seconds: signedIn.error.retryAfterSeconds });
+      const message = signedIn.error.account
+        ? this.#translator.get('office.login.locked')
+        : this.#translator.get('office.login.throttled', { seconds: signedIn.error.retryAfterSeconds });
+
       throw new ValidationError({ email: [message] }, { email });
     }
+
     throw new ValidationError({ email: [this.#translator.get('office.login.failed')] }, { email });
   }
 }

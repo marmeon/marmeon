@@ -32,10 +32,13 @@ const TOP_KEY = /^([A-Za-z][A-Za-z0-9]*):(?: (.*))?$/;
 function scalar(text: string): string | undefined {
   if (text.startsWith("'") || text.startsWith('"')) {
     const quoted = QUOTED_TOKEN.exec(text)?.[1];
+
     return quoted === undefined ? undefined : quoted.slice(1, -1);
   }
+
   // A comment after whitespace ends a plain scalar; `#` inside one is not in the allowed characters.
   const plain = (text.includes(' #') ? text.slice(0, text.indexOf(' #')) : text).trimEnd();
+
   return PLAIN_SCALAR.test(plain) && !plain.includes(': ') && !plain.endsWith(':') ? plain : undefined;
 }
 
@@ -47,8 +50,10 @@ function entryOf(body: string): { readonly key: string; readonly rest: string | 
   const quoted = QUOTED_KEY.exec(body);
   const plain = quoted ? undefined : PLAIN_KEY.exec(body);
   const match = quoted ?? plain;
+
   if (!match) return undefined;
   const key = quoted ? match[1]!.slice(1, -1) : match[1]!;
+
   return key === '<<' ? undefined : { key, rest: valueOf(match[2]) };
 }
 
@@ -62,14 +67,17 @@ function entryOf(body: string): { readonly key: string; readonly rest: string | 
  */
 export function readPnpmWorkspace(file: string): PnpmWorkspaceFile {
   let text: string;
+
   try {
     text = readFileSync(file, 'utf8');
   } catch {
     return { readable: false, line: 1 };
   }
+
   const lines = text.replaceAll('\r\n', '\n').split('\n');
   // A lone CR ends a line for a YAML parser, which this reader would take for the middle of one (a comment hiding a key).
   const lone = lines.findIndex((line) => line.includes('\r'));
+
   if (lone !== -1) return { readable: false, line: lone + 1 };
   let section: string | undefined;
   let packages = false;
@@ -78,37 +86,47 @@ export function readPnpmWorkspace(file: string): PnpmWorkspaceFile {
   // The indentations of the open levels (the top level is 0), and the one a `key:` line just opened for the next line.
   let levels = [0];
   let opens: number | undefined;
+
   for (const [index, line] of lines.entries()) {
     const fail = { readable: false, line: index + 1 } as const;
+
     if (BLANK.test(line) || COMMENT.test(line)) continue;
     // Spaces only: a tab is part of the body, which no form allows.
     let indent = 0;
+
     while (line[indent] === ' ') indent++;
     const body = line.slice(indent);
+
     if (opens === indent) levels.push(indent);
     else if (!levels.includes(indent)) return fail;
     levels = levels.slice(0, levels.indexOf(indent) + 1);
     opens = undefined;
     if (indent === 0) {
       const top = TOP_KEY.exec(line);
+
       if (!top) return fail;
       section = top[1]!;
       if (section === 'packages') packages = true;
       const block = ['overrides', 'patchedDependencies', 'packages'].includes(section);
       // A section opens a block: an inline value would be another form (flow, alias, a scalar where a mapping belongs).
       const rest = valueOf(top[2]);
+
       if (rest !== undefined && (block || scalar(rest) === undefined)) return fail;
       if (rest === undefined) opens = 2;
       continue;
     }
+
     if (section === undefined) return fail;
     const flat = section === 'overrides' || section === 'patchedDependencies';
+
     if (body.startsWith('- ')) {
       if (flat || scalar(body.slice(2)) === undefined) return fail;
       continue;
     }
+
     if (section === 'packages') return fail;
     const entry = entryOf(body);
+
     if (!entry) return fail;
     if (entry.rest === undefined) {
       // A key without a value opens a level, except where only entries with scalars are allowed.
@@ -116,11 +134,14 @@ export function readPnpmWorkspace(file: string): PnpmWorkspaceFile {
       opens = indent + 2;
       continue;
     }
+
     const value = scalar(entry.rest);
+
     if (value === undefined) return fail;
     if (flat && indent !== 2) return fail;
     if (section === 'overrides') overrides.push({ key: entry.key, value });
     if (section === 'patchedDependencies') patched.push(entry.key);
   }
+
   return { readable: true, packages, overrides, patchedDependencies: patched };
 }

@@ -20,9 +20,19 @@ const noSubscription = () => () => {};
 export function useLiveUpdates(): LiveUpdatesState {
   const navigator = useRouterContext().navigator();
   const [updates, setUpdates] = useState<LiveUpdates | undefined>(() => navigator?.loaded(loadLive)?.updates);
+
   useEffect(() => {
-    if (!updates) navigator?.load(loadLive).then((feature) => setUpdates(feature.updates), () => {});
+    if (!updates)
+      navigator?.load(loadLive).then(
+        (feature) => setUpdates(feature.updates),
+        () => {},
+      );
   }, [navigator, updates]);
-  const pending = useSyncExternalStore(updates?.subscribe ?? noSubscription, () => updates?.pending === true, () => false);
+  const pending = useSyncExternalStore(
+    updates?.subscribe ?? noSubscription,
+    () => updates?.pending === true,
+    () => false,
+  );
+
   return { pending, apply: () => updates?.apply() };
 }

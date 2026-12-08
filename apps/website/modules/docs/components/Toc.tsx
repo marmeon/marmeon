@@ -20,7 +20,11 @@ function Entries({ entries }: { entries: readonly TocEntry[] }) {
 export function Toc({ entries, slug }: { entries: readonly TocEntry[]; slug?: string }) {
   if (entries.length === 0 && !slug) return null;
   return (
-    <aside className="toc" aria-labelledby={entries.length > 0 ? 'toc-title' : undefined} aria-label={entries.length > 0 ? undefined : 'For your agent'}>
+    <aside
+      className="toc"
+      aria-labelledby={entries.length > 0 ? 'toc-title' : undefined}
+      aria-label={entries.length > 0 ? undefined : 'For your agent'}
+    >
       {entries.length > 0 && (
         <>
           <p id="toc-title" className="toc-title">

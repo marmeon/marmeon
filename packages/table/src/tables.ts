@@ -1,17 +1,48 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Gate, PolicyClass } from '@marmeon/auth';
-import { cursorPaginate, outsideTransaction, paginate, sql, type Connection, type CursorEncrypter, type SelectQuery } from '@marmeon/database';
+import {
+  cursorPaginate,
+  outsideTransaction,
+  paginate,
+  sql,
+  type Connection,
+  type CursorEncrypter,
+  type SelectQuery,
+} from '@marmeon/database';
 import { driverOf, leaveOutSelections, selectedExpression, selectionsOf, unknownDriver } from '@marmeon/database/internal';
 import { SystemClock, type Clock, type Translator } from '@marmeon/core';
 import { json, RedirectResult, type JsonResult } from '@marmeon/http';
 import { ACTION_HEADER, isConflictResult, isJsonResult, isRedirectResult, PAGE_HEADER } from '@marmeon/http/internal';
-import { addVary, contentDisposition, expectsJson, EXPECTS_JSON_VARY, HttpError, ValidationError, type ClassResolver, type HttpContext, type RouteDefinition } from '@marmeon/router';
+import {
+  addVary,
+  contentDisposition,
+  expectsJson,
+  EXPECTS_JSON_VARY,
+  HttpError,
+  ValidationError,
+  type ClassResolver,
+  type HttpContext,
+  type RouteDefinition,
+} from '@marmeon/router';
 import { fillPath, isResponse, matchParams, withoutLocale } from '@marmeon/router/internal';
 import * as v from 'valibot';
 import type { TableActionResult, TableColumn, TableData, TableExportEntry, TableFilter } from './client/index.ts';
 import { csvLine, CSV_BOM, isCsvDelimiter } from './csv.ts';
 import { isSchema, normalizeOptions } from './helpers.ts';
-import type { ActionInputSource, AnyBulkAction, AnyColumn, AnyFilter, AnyRowAction, KeyType, AnyExport, DataTable, TableDefinition, TableExportInfo, TableProps, TableVisibility } from './define.ts';
+import type {
+  ActionInputSource,
+  AnyBulkAction,
+  AnyColumn,
+  AnyFilter,
+  AnyRowAction,
+  KeyType,
+  AnyExport,
+  DataTable,
+  TableDefinition,
+  TableExportInfo,
+  TableProps,
+  TableVisibility,
+} from './define.ts';
 import { isText, parseState, queryKeys, stateQuery, TableQueryError, type TableState } from './state.ts';
 
 /** The request context a table's query needs. */
@@ -34,8 +65,13 @@ export function recordEndpoint(route: RouteDefinition, definition: TableDefiniti
 const PAGES = new WeakMap<RouteDefinition, Map<TableDefinition, Partial<Record<TableEndpointKind, RouteDefinition>>>>();
 
 /** @internal — `endpoints()` records the page a table is attached to, with the endpoints it made (none for a table without actions and exports). */
-export function recordPage(page: RouteDefinition, definition: TableDefinition, routes: Partial<Record<TableEndpointKind, RouteDefinition>>): void {
+export function recordPage(
+  page: RouteDefinition,
+  definition: TableDefinition,
+  routes: Partial<Record<TableEndpointKind, RouteDefinition>>,
+): void {
   const tables = PAGES.get(page) ?? new Map();
+
   tables.set(definition, routes);
   PAGES.set(page, tables);
 }
@@ -48,7 +84,12 @@ export function tablesOn(page: RouteDefinition): readonly TableDefinition[] {
 /** @internal — the table an endpoint route serves. */
 export function endpointOf(route: RouteDefinition): { readonly definition: TableDefinition; readonly kind: TableEndpointKind } {
   const found = ENDPOINTS.get(route);
-  if (!found) throw new Error(`${route.path} is no route of a table — a table's endpoints are registered by Route.get(…).attach(Table.endpoints()).`);
+
+  if (!found)
+    throw new Error(
+      `${route.path} is no route of a table — a table's endpoints are registered by Route.get(…).attach(Table.endpoints()).`,
+    );
+
   return found;
 }
 
@@ -87,7 +128,10 @@ const CHECKED = new WeakMap<TableDefinition, ReadonlyMap<string, string>>();
 
 type Row = Record<string, unknown>;
 
-const RowKey = v.union([v.pipe(v.number(), v.safeInteger()), v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.check(isText, 'No NUL character or half of a surrogate pair.'))]);
+const RowKey = v.union([
+  v.pipe(v.number(), v.safeInteger()),
+  v.pipe(v.string(), v.minLength(1), v.maxLength(200), v.check(isText, 'No NUL character or half of a surrogate pair.')),
+]);
 
 /** The body of a row action: the key of the row, and the action's input (checked against its schema, not here). */
 const ActionBody = v.object({ key: RowKey, input: v.optional(v.unknown()) });
@@ -112,7 +156,15 @@ export class DataTables {
   readonly #clock: () => Clock;
 
   /** @internal — the container builds it (`TableServiceProvider`); an app injects `DataTables`. */
-  constructor(db: Connection<any>, gate: () => Gate, resolve: ClassResolver, encrypter: () => CursorEncrypter, metadata?: () => RelationMetadata, translator: () => Translator | undefined = () => undefined, clock: () => Clock = () => new SystemClock()) {
+  constructor(
+    db: Connection<any>,
+    gate: () => Gate,
+    resolve: ClassResolver,
+    encrypter: () => CursorEncrypter,
+    metadata?: () => RelationMetadata,
+    translator: () => Translator | undefined = () => undefined,
+    clock: () => Clock = () => new SystemClock(),
+  ) {
     this.#db = db;
     this.#gate = gate;
     this.#resolve = resolve;
@@ -130,36 +182,48 @@ export class DataTables {
     const definition = table.definition;
     const context = ctx as unknown as HttpContext;
     const routes = this.#attached(definition, context);
+
     await this.#authorizeTable(definition, context);
     await this.#verify(definition, context);
     assertQuerySchema(definition, context);
     const view = await this.#view(definition, context);
     const state = parseState(definition, new URL(context.request.url).searchParams);
+
     await checkState(definition, state, view);
     const filtered = this.#filtered(definition, context, state, view);
     const projected = project(definition, filtered, view.columns);
     const keyName = keyNameOf(definition);
     let rows: Row[];
     let page: TableData['page'];
+
     if (definition.cursor) {
       const sort = state.sort!;
-      const result = await cursorPaginate(this.#db.selectFrom(projected.as('table_rows')).selectAll() as SelectQuery<any, any, Row>, {
-        column: sort.column,
-        key: keyName,
-        cursor: state.cursor,
-        perPage: state.perPage,
-        direction: sort.direction,
-        encrypter: this.#encrypter(),
-        // The table's own cursors only: another table's with the same order does not decrypt here.
-        name: `table:${definition.name}`,
-      });
+      const result = await cursorPaginate(
+        this.#db.selectFrom(projected.as('table_rows')).selectAll() as SelectQuery<any, any, Row>,
+        {
+          column: sort.column,
+          key: keyName,
+          cursor: state.cursor,
+          perPage: state.perPage,
+          direction: sort.direction,
+          encrypter: this.#encrypter(),
+          // The table's own cursors only: another table's with the same order does not decrypt here.
+          name: `table:${definition.name}`,
+        },
+      );
+
       rows = result.data;
       page = { type: 'cursor', perPage: state.perPage, perPageOptions: definition.perPage, nextCursor: result.meta.nextCursor };
     } else {
-      const result = await paginate(this.#db, ordered(definition, projected, state, driverOf(this.#db)), { page: state.page, perPage: state.perPage });
+      const result = await paginate(this.#db, ordered(definition, projected, state, driverOf(this.#db)), {
+        page: state.page,
+        perPage: state.perPage,
+      });
+
       rows = result.data as Row[];
       page = { type: 'offset', perPageOptions: definition.perPage, ...result.meta };
     }
+
     const picked = rows.map((row) => pick(row, view, keyName));
     const can = await this.#abilities(view.actions, picked);
     const keys = queryKeys(definition);
@@ -168,23 +232,23 @@ export class DataTables {
     const data: TableData = {
       name: definition.name,
       key: keyName,
-      columns: view.columns.map(
-        ([name, col]): TableColumn => ({
-          name,
-          label: view.label(col),
-          sortable: col.isSortable,
-          searchable: col.isSearchable,
-          sort: state.sort?.column === name ? state.sort.direction : null,
-        }),
-      ),
+      columns: view.columns.map(([name, col]): TableColumn => ({
+        name,
+        label: view.label(col),
+        sortable: col.isSortable,
+        searchable: col.isSearchable,
+        sort: state.sort?.column === name ? state.sort.direction : null,
+      })),
       rows: picked.map((row, index) => ({ ...row, can: can[index]! })),
       sort: state.sort ? { column: state.sort.column, direction: state.sort.direction } : null,
       search: view.columns.some(([, col]) => col.isSearchable) ? { value: state.search } : null,
       filters: await Promise.all(
         view.filters.map(async ([name, entry]): Promise<TableFilter> => {
           const value = state.filters[name] ?? null;
+
           if (entry.type === 'dateRange') return { name, type: 'dateRange', key: keys.filter(name), value };
           const { values, labels } = (await view.options(name))!;
+
           return { name, type: entry.type, key: keys.filter(name), options: values, labels, value };
         }),
       ),
@@ -193,8 +257,14 @@ export class DataTables {
       state: query,
       actions: view.actions.map(([name, entry]) => ({ name, url: urls.action(name), confirm: entry.confirms })),
       bulk: view.bulk.map(([name, entry]) => ({ name, url: urls.bulk(name), confirm: entry.confirms, max: entry.limit })),
-      exports: view.exports.map(([name, entry]) => ({ name, format: 'csv' as const, url: urls.export(name, query), max: entry.limit })),
+      exports: view.exports.map(([name, entry]) => ({
+        name,
+        format: 'csv' as const,
+        url: urls.export(name, query),
+        max: entry.limit,
+      })),
     };
+
     return data as unknown as TableProps<T>;
   }
 
@@ -210,18 +280,24 @@ export class DataTables {
     const definition = table.definition;
     const context = ctx as unknown as HttpContext;
     const routes = this.#attached(definition, context);
+
     try {
       await this.#authorizeTable(definition, context);
     } catch (error) {
-      if (error instanceof HttpError && (error.status === 403 || error.status === 404)) return [] as unknown as TableProps<T>['exports'];
+      if (error instanceof HttpError && (error.status === 403 || error.status === 404))
+        return [] as unknown as TableProps<T>['exports'];
       throw error;
     }
+
     const urls = this.#endpoints(definition, context, routes);
     const entries: TableExportEntry[] = [];
+
     // One after another, as `#view()` does: a policy that queries must not open a connection per export at once.
     for (const [name, entry] of Object.entries(definition.exports)) {
-      if ((await this.#visible(entry.visibility, context)) && (await this.#namesAny(definition, entry, context))) entries.push({ name, format: 'csv', url: urls.export(name, {}), max: entry.limit });
+      if ((await this.#visible(entry.visibility, context)) && (await this.#namesAny(definition, entry, context)))
+        entries.push({ name, format: 'csv', url: urls.export(name, {}), max: entry.limit });
     }
+
     return entries as unknown as TableProps<T>['exports'];
   }
 
@@ -232,6 +308,7 @@ export class DataTables {
   async runAction(definition: TableDefinition, name: string, ctx: HttpContext): Promise<unknown> {
     await this.#authorizeTable(definition, ctx);
     const entry = Object.hasOwn(definition.actions, name) ? definition.actions[name]! : undefined;
+
     if (!entry) throw new HttpError(404);
     if (!(await this.#visible(entry.visibility, ctx))) throw forbidden(); // a hidden action: refused when called directly too
     const body = await parseBody(ActionBody, ctx);
@@ -239,17 +316,34 @@ export class DataTables {
     const view = await this.#view(definition, ctx);
     // Parsed by the key's type first: a key that is none (text for an integer key) is no row — it never reaches the database.
     const key = parseKey(definition.keyType, body.key);
+
     if (key === undefined) throw new HttpError(404);
     const keyName = keyNameOf(definition);
-    const found = await project(definition, this.#base(definition, ctx, view.columns), view.columns).where(definition.key, '=', key).limit(1).executeTakeFirst();
+    const found = await project(definition, this.#base(definition, ctx, view.columns), view.columns)
+      .where(definition.key, '=', key)
+      .limit(1)
+      .executeTakeFirst();
+
     // Not a row of this table for this user — another tenant's, gone, made up: the same 404 either way.
     if (!found) throw new HttpError(404);
     const row = pick(found as Row, view, keyName);
+
     if (entry.authorization) {
-      const allowed = await this.#gate().allows(entry.authorization.policy as PolicyClass<any>, entry.authorization.ability as never, row as never);
+      const allowed = await this.#gate().allows(
+        entry.authorization.policy as PolicyClass<any>,
+        entry.authorization.ability as never,
+        row as never,
+      );
+
       if (!allowed) throw forbidden();
     }
-    const result = await (this.#resolve(entry.handler) as { handle(row: unknown, ctx: unknown, input: unknown): unknown }).handle(row, ctx, input);
+
+    const result = await (this.#resolve(entry.handler) as { handle(row: unknown, ctx: unknown, input: unknown): unknown }).handle(
+      row,
+      ctx,
+      input,
+    );
+
     return answer(ctx, result, { done: 1, skipped: 0, missing: 0 });
   }
 
@@ -264,6 +358,7 @@ export class DataTables {
     await this.#authorizeTable(definition, ctx);
     await this.#verify(definition, ctx);
     const entry = Object.hasOwn(definition.bulk, name) ? definition.bulk[name]! : undefined;
+
     if (!entry) throw new HttpError(404);
     if (!(await this.#visible(entry.visibility, ctx))) throw forbidden(); // a hidden bulk action: refused when called directly too
     const body = await parseBody(bulkBody(entry.limit), ctx);
@@ -273,33 +368,64 @@ export class DataTables {
     const keyName = keyNameOf(definition);
     let rows: Row[];
     let missing = 0;
+
     if (!('all' in body)) {
       const keys = [...new Set(body.keys.map(String))];
       // Keys that do not parse by the key's type are no rows of the table: counted as missing, never sent to the database.
       const usable = [...new Set(keys.map((key) => parseKey(definition.keyType, key)).filter((key) => key !== undefined))];
-      const found = usable.length === 0 ? [] : await project(definition, this.#base(definition, ctx, view.columns), view.columns).where(definition.key, 'in', usable).execute();
+      const found =
+        usable.length === 0
+          ? []
+          : await project(definition, this.#base(definition, ctx, view.columns), view.columns)
+              .where(definition.key, 'in', usable)
+              .execute();
+
       rows = (found as Row[]).map((row) => pick(row, view, keyName));
       missing = keys.length - rows.length;
     } else {
       // A form without JavaScript sends `all=1` and posts to the bulk URL with the table's query; an action sends `{ all: true, query }`.
       const state = parseState(definition, body.query ? Object.entries(body.query) : new URL(ctx.request.url).searchParams);
+
       await checkState(definition, state, view);
       const filtered = this.#filtered(definition, ctx, state, view);
       // At most max + 1: one more than allowed says "too many" without counting them all.
-      const found = await ordered(definition, project(definition, filtered, view.columns), state, driverOf(this.#db)).limit(entry.limit + 1).execute();
+      const found = await ordered(definition, project(definition, filtered, view.columns), state, driverOf(this.#db))
+        .limit(entry.limit + 1)
+        .execute();
+
       if (found.length > entry.limit) {
-        throw new ValidationError({ all: [`More than ${entry.limit} rows match — narrow the filter (this action takes at most ${entry.limit}).`] });
+        throw new ValidationError({
+          all: [`More than ${entry.limit} rows match — narrow the filter (this action takes at most ${entry.limit}).`],
+        });
       }
+
       rows = (found as Row[]).map((row) => pick(row, view, keyName));
     }
+
     let allowed = rows;
-    if (entry.authorization) { // the policy per row: refused rows are left out and counted
+
+    if (entry.authorization) {
+      // the policy per row: refused rows are left out and counted
       const { policy, ability } = entry.authorization;
-      const answers = (await this.#gate().withAbilities(rows as never[], policy as PolicyClass<any>, [ability] as never)) as unknown as { can: Record<string, boolean> }[];
+      const answers = (await this.#gate().withAbilities(
+        rows as never[],
+        policy as PolicyClass<any>,
+        [ability] as never,
+      )) as unknown as { can: Record<string, boolean> }[];
+
       allowed = rows.filter((_, index) => answers[index]!.can[ability] === true);
     }
+
     const skipped = rows.length - allowed.length;
-    const result = allowed.length > 0 ? await (this.#resolve(entry.handler) as { handle(rows: unknown, ctx: unknown, input: unknown): unknown }).handle(allowed, ctx, input) : undefined;
+    const result =
+      allowed.length > 0
+        ? await (this.#resolve(entry.handler) as { handle(rows: unknown, ctx: unknown, input: unknown): unknown }).handle(
+            allowed,
+            ctx,
+            input,
+          )
+        : undefined;
+
     return answer(ctx, result, { done: allowed.length, skipped, missing });
   }
 
@@ -310,13 +436,22 @@ export class DataTables {
   async #input(source: ActionInputSource | undefined, given: unknown, ctx: HttpContext): Promise<unknown> {
     if (source === undefined) {
       if (given !== undefined) throw new ValidationError({ input: ['This action takes no input.'] });
+
       return undefined;
     }
+
     const schema = isSchema(source) ? source : await source(this.#resolve, ctx);
-    const result = await schema['~standard'].validate(given, { libraryOptions: { marmeon: { resolve: this.#resolve, ctx, live: false } } });
+    const result = await schema['~standard'].validate(given, {
+      libraryOptions: { marmeon: { resolve: this.#resolve, ctx, live: false } },
+    });
+
     if (result.issues) {
-      throw ValidationError.fromIssues(result.issues.map((issue) => ({ ...issue, path: ['input', ...(issue.path ?? [])] })), {});
+      throw ValidationError.fromIssues(
+        result.issues.map((issue) => ({ ...issue, path: ['input', ...(issue.path ?? [])] })),
+        {},
+      );
     }
+
     return result.value;
   }
 
@@ -329,19 +464,25 @@ export class DataTables {
     await this.#authorizeTable(definition, ctx);
     await this.#verify(definition, ctx);
     const entry = Object.hasOwn(definition.exports, name) ? definition.exports[name]! : undefined;
+
     if (!entry) throw new HttpError(404);
     if (!(await this.#visible(entry.visibility, ctx))) throw forbidden(); // the export's own authorization
     const view = await this.#view(definition, ctx);
     const fileColumns = fileColumnsOf(entry, view.fileColumns);
+
     // An export whose named columns are all hidden from this user is refused first: before the URL's state (whose options may query)
     // and before the count and the record.
     if (entry.chosen !== undefined && fileColumns.length === 0) throw forbidden();
     const state = parseState(definition, new URL(ctx.request.url).searchParams);
+
     await checkState(definition, state, view);
     // The file's columns: those of its definition (or all) that this request may see; the sort column too when the file has none of it —
     // the keyset needs it — selected and never written.
     const names = fileColumns.map(([alias]) => alias);
-    const selecting = state.sort && !names.includes(state.sort.column) ? [...fileColumns, [state.sort.column, definition.columns[state.sort.column]!] as const] : fileColumns;
+    const selecting =
+      state.sort && !names.includes(state.sort.column)
+        ? [...fileColumns, [state.sort.column, definition.columns[state.sort.column]!] as const]
+        : fileColumns;
     const filtered = this.#filtered(definition, ctx, state, view, selecting);
     // Before the count and the record: an answer that is no delimiter fails the export with nothing written down.
     const delimiter = await this.#delimiter(entry, ctx);
@@ -351,19 +492,39 @@ export class DataTables {
       .selectFrom(filtered.select(sql<number>`1`.as('row')).as('exported'))
       .select(sql<number | string>`count(*)`.as('count'))
       .executeTakeFirstOrThrow()) as { count: number | string };
+
     if (Number(count) > entry.limit) {
-      throw new HttpError(422, `More than ${entry.limit} rows match — narrow the filter (an export takes at most ${entry.limit}).`);
+      throw new HttpError(
+        422,
+        `More than ${entry.limit} rows match — narrow the filter (an export takes at most ${entry.limit}).`,
+      );
     }
+
     // The record before the first batch, from the count of the query the file is read from: a throw is an error page, no file.
     if (entry.recorder) {
-      const info: TableExportInfo = { table: definition.name, export: name, rows: Number(count), columns: names, state: { sort: state.sort && { ...state.sort }, search: state.search, filters: { ...state.filters } } };
+      const info: TableExportInfo = {
+        table: definition.name,
+        export: name,
+        rows: Number(count),
+        columns: names,
+        state: { sort: state.sort && { ...state.sort }, search: state.search, filters: { ...state.filters } },
+      };
+
       await (this.#resolve(entry.recorder) as { handle(info: TableExportInfo, ctx: unknown): unknown }).handle(info, ctx);
     }
-    const header = csvLine(fileColumns.map(([alias, col]) => view.label(col) ?? alias), delimiter);
+
+    const header = csvLine(
+      fileColumns.map(([alias, col]) => view.label(col) ?? alias),
+      delimiter,
+    );
     // Batch after batch by the key (keyset), never by OFFSET: each goes on after the last row written — in the table's order, then
     // the key — so a row deleted or added meanwhile shifts no later row out of the file or into it twice.
     const keyName = keyNameOf(definition);
-    const rows = this.#db.selectFrom(project(definition, filtered, selecting).as('table_rows')).selectAll() as SelectQuery<any, any, Row>;
+    const rows = this.#db.selectFrom(project(definition, filtered, selecting).as('table_rows')).selectAll() as SelectQuery<
+      any,
+      any,
+      Row
+    >;
     const encrypter = this.#encrypter();
     const batch = (cursor: string | null) =>
       cursorPaginate(rows, {
@@ -377,7 +538,15 @@ export class DataTables {
         name: `table-export:${definition.name}`,
       });
     const encoder = new TextEncoder();
-    const lines = (batchRows: readonly Row[]) => batchRows.map((row) => csvLine(names.map((alias) => row[alias]), delimiter)).join('');
+    const lines = (batchRows: readonly Row[]) =>
+      batchRows
+        .map((row) =>
+          csvLine(
+            names.map((alias) => row[alias]),
+            delimiter,
+          ),
+        )
+        .join('');
     // The first batch before the answer: a failing query is an error page, not a cut-off file.
     const first = await batch(null);
     // Later batches run once the handler has answered — a framework boundary: in the request's context (its log context, its
@@ -392,11 +561,13 @@ export class DataTables {
       async pull(controller) {
         if (next === null) return;
         const page = await inRequest(() => outsideTransaction(() => batch(next)));
+
         next = page.meta.nextCursor;
         if (page.data.length > 0) controller.enqueue(encoder.encode(lines(page.data)));
         if (next === null) controller.close();
       },
     });
+
     return new Response(body, {
       headers: {
         'content-type': 'text/csv; charset=utf-8',
@@ -415,7 +586,8 @@ export class DataTables {
 
   async #visible(visibility: TableVisibility | undefined, ctx: HttpContext): Promise<boolean> {
     if (!visibility) return true;
-    if (visibility.kind === 'policy') return this.#gate().allows(visibility.policy as PolicyClass<any>, visibility.ability as never);
+    if (visibility.kind === 'policy')
+      return this.#gate().allows(visibility.policy as PolicyClass<any>, visibility.ability as never);
     try {
       return (await visibility.check(ctx, this.#resolve)) === true;
     } catch (error) {
@@ -429,13 +601,18 @@ export class DataTables {
   async #namesAny(definition: TableDefinition, entry: AnyExport, ctx: HttpContext): Promise<boolean> {
     if (entry.chosen === undefined) return true;
     for (const name of entry.chosen) if (await this.#visible(definition.columns[name]!.visibility, ctx)) return true;
+
     return false;
   }
 
   /** The separator of this request's file: the export's own, or the answer of its function — checked, a refusal is an error before any byte. */
   async #delimiter(entry: AnyExport, ctx: HttpContext) {
-    const chosen = typeof entry.separator === 'function' ? await entry.separator(ctx, this.#resolve, this.#translator()) : entry.separator;
-    if (!isCsvDelimiter(chosen)) throw new TypeError(`exportCsv().delimiter(…) answered ${JSON.stringify(chosen)}: "," ";" or a tab.`);
+    const chosen =
+      typeof entry.separator === 'function' ? await entry.separator(ctx, this.#resolve, this.#translator()) : entry.separator;
+
+    if (!isCsvDelimiter(chosen))
+      throw new TypeError(`exportCsv().delimiter(…) answered ${JSON.stringify(chosen)}: "," ";" or a tab.`);
+
     return chosen;
   }
 
@@ -447,11 +624,16 @@ export class DataTables {
   async #filename(definition: TableDefinition, name: string, entry: AnyExport, ctx: HttpContext): Promise<string> {
     // Only an export without `filename()` takes the default: a function that answers `undefined` is a mistake, not "no name".
     const chosen = typeof entry.stem === 'function' ? await entry.stem(ctx, this.#resolve, this.#translator()) : entry.stem;
+
     if (entry.stem !== undefined && typeof chosen !== 'string') {
-      throw new TypeError(`Table "${definition.name}", export '${name}': filename(…) answered ${JSON.stringify(chosen) ?? String(chosen)}, not a string.`);
+      throw new TypeError(
+        `Table "${definition.name}", export '${name}': filename(…) answered ${JSON.stringify(chosen) ?? String(chosen)}, not a string.`,
+      );
     }
+
     // The app's clock (so `app.freeze()` fixes the name), as the UTC day: the app has no display zone.
     const day = new Date(this.#clock().now()).toISOString().slice(0, 10);
+
     return `${cleanStem(chosen ?? '') || `${definition.name}-${day}`}.csv`;
   }
 
@@ -461,13 +643,17 @@ export class DataTables {
     const ask = (visibility: TableVisibility | undefined) => {
       if (!visibility) return Promise.resolve(true);
       let answer = answers.get(visibility);
+
       if (!answer) answers.set(visibility, (answer = this.#visible(visibility, ctx)));
+
       return answer;
     };
     const keep = async <E extends { readonly visibility: TableVisibility | undefined }>(record: Readonly<Record<string, E>>) => {
       const out: (readonly [string, E])[] = [];
+
       // One after another: a policy that queries must not open a connection per entry at once.
       for (const [name, entry] of Object.entries(record)) if (await ask(entry.visibility)) out.push([name, entry]);
+
       return out;
     };
     const seen = await keep(definition.columns);
@@ -478,7 +664,9 @@ export class DataTables {
     const shown = new Set(fileColumns.map(([, col]) => col));
     const hidden = Object.values(definition.columns).filter((col) => !shown.has(col));
     // (`has` reads a related row's column, not one of the table's.)
-    const filters = (await keep(definition.filters)).filter(([, filter]) => filter.type === 'has' || !hidden.some((col) => sameColumn(col.ref, filter.ref)));
+    const filters = (await keep(definition.filters)).filter(
+      ([, filter]) => filter.type === 'has' || !hidden.some((col) => sameColumn(col.ref, filter.ref)),
+    );
     const options = new Map<string, Promise<ResolvedOptions | undefined>>();
     // A label function asks the translator at its first use, after the locale middleware ran; once per column.
     const labels = new Map<AnyColumn, string | null>();
@@ -486,10 +674,16 @@ export class DataTables {
       if (typeof col.text !== 'function') return col.text;
       if (!labels.has(col)) {
         const translator = this.#translator();
-        labels.set(col, col.text((key, params) => translator?.text(key, params) ?? key));
+
+        labels.set(
+          col,
+          col.text((key, params) => translator?.text(key, params) ?? key),
+        );
       }
+
       return labels.get(col)!;
     };
+
     return {
       label,
       columns,
@@ -497,12 +691,16 @@ export class DataTables {
       filters,
       options: (name) => {
         let found = options.get(name);
+
         if (!found) options.set(name, (found = this.#optionsOf(definition, name, ctx)));
+
         return found;
       },
       actions: await keep(definition.actions),
       bulk: await keep(definition.bulk),
-      exports: (await keep(definition.exports)).filter(([, entry]) => entry.chosen === undefined || fileColumnsOf(entry, fileColumns).length > 0),
+      exports: (await keep(definition.exports)).filter(
+        ([, entry]) => entry.chosen === undefined || fileColumnsOf(entry, fileColumns).length > 0,
+      ),
     };
   }
 
@@ -515,40 +713,63 @@ export class DataTables {
     if (CHECKED.has(definition)) return;
     const filters = Object.entries(definition.filters).filter(([, entry]) => entry.type === 'has');
     const qualified = new Map<string, string>();
+
     if (filters.length > 0) {
       const metadata = this.#metadata?.();
-      if (!metadata) throw new Error(`Table "${definition.name}": filter.has() needs the schema's metadata, which this DataTables was built without.`);
+
+      if (!metadata)
+        throw new Error(
+          `Table "${definition.name}": filter.has() needs the schema's metadata, which this DataTables was built without.`,
+        );
       if (!metadata.fresh) await sql`select 1`.execute(this.#db);
       const node = (definition.query(this.#db, ctx, this.#resolve) as unknown as { toOperationNode(): any }).toOperationNode();
-      const tables = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)].flatMap((item: any): string[] => {
-        const table = item?.table ?? item?.node?.table;
-        return typeof table?.identifier?.name === 'string' ? [table.identifier.name] : [];
-      });
+      const tables = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join: any) => join.table)].flatMap(
+        (item: any): string[] => {
+          const table = item?.table ?? item?.node?.table;
+
+          return typeof table?.identifier?.name === 'string' ? [table.identifier.name] : [];
+        },
+      );
+
       for (const [name, entry] of filters) {
         const where = `Table "${definition.name}": the filter '${name}' (filter.has('${entry.ref}'))`;
         const found = tables.flatMap((table) => metadata.relations.get(table)?.get(entry.ref) ?? []);
+
         if (found.length !== 1) {
-          throw new Error(`${where} needs ${found.length === 0 ? `a relation '${entry.ref}' of ${tables.join(', ') || 'the query'}, which has none` : `exactly one table of the query with a relation '${entry.ref}', but ${found.length} have it`}.`);
+          throw new Error(
+            `${where} needs ${found.length === 0 ? `a relation '${entry.ref}' of ${tables.join(', ') || 'the query'}, which has none` : `exactly one table of the query with a relation '${entry.ref}', but ${found.length} have it`}.`,
+          );
         }
+
         const related = found[0]!.table;
         const column = entry.column ?? 'id';
+
         if (!metadata.columns.get(related)?.includes(column)) {
-          throw new Error(`${where} compares with ${related}.${column}, which is no column of ${related} (or a secret one) — name one: filter.has('${entry.ref}', options, { column: … }).`);
+          throw new Error(
+            `${where} compares with ${related}.${column}, which is no column of ${related} (or a secret one) — name one: filter.has('${entry.ref}', options, { column: … }).`,
+          );
         }
+
         qualified.set(name, `${related}.${column}`);
       }
     }
+
     CHECKED.set(definition, qualified);
   }
 
   /** The options of one filter for this request: a function is called here, with the request's `ctx`, and its list checked. */
   async #optionsOf(definition: TableDefinition, name: string, ctx: HttpContext): Promise<ResolvedOptions | undefined> {
     const entry = Object.hasOwn(definition.filters, name) ? definition.filters[name] : undefined;
+
     if (!entry || entry.type === 'dateRange') return undefined;
     // Rebuilt from the named fields, whichever way they came: nothing else an option carries reaches the props.
     const { values, labels } = entry.source
-      ? normalizeOptions(`Table "${definition.name}": the options of the filter '${name}'`, await entry.source(this.#resolve, ctx))
+      ? normalizeOptions(
+          `Table "${definition.name}": the options of the filter '${name}'`,
+          await entry.source(this.#resolve, ctx),
+        )
       : { values: [...entry.options], labels: [...entry.labels] };
+
     return { values, labels, allowed: new Set(values) };
   }
 
@@ -557,59 +778,94 @@ export class DataTables {
     const query = definition.query(this.#db, ctx, this.#resolve);
     const { selected, secret } = selectionsOf(query);
     const asked = Object.entries(definition.columns).find(([, col]) => secret.has(col.ref));
+
     if (asked) {
-      throw new Error(`Table "${definition.name}": the column '${asked[0]}' reads ${asked[1].ref}, a secret column its query asks for with secret() — a table never shows one.`);
+      throw new Error(
+        `Table "${definition.name}": the column '${asked[0]}' reads ${asked[1].ref}, a secret column its query asks for with secret() — a table never shows one.`,
+      );
     }
+
     // Under its own name: the projection cannot rename a value the query selects (SQL has no alias of an alias in one select).
     const renamed = Object.entries(definition.columns).find(([alias, col]) => selected.has(col.ref) && alias !== col.ref);
+
     if (renamed) {
       const [alias, { ref }] = renamed;
-      throw new Error(`Table "${definition.name}": the column '${alias}' reads ${ref}, a value its query selects — name the column ${ref}: ${ref}: column('${ref}').`);
+
+      throw new Error(
+        `Table "${definition.name}": the column '${alias}' reads ${ref}, a value its query selects — name the column ${ref}: ${ref}: column('${ref}').`,
+      );
     }
+
     const shown = new Set(used.map(([, col]) => col));
-    const hidden = new Set(Object.values(definition.columns).flatMap((col) => (selected.has(col.ref) && !shown.has(col) ? [col.ref] : [])));
+    const hidden = new Set(
+      Object.values(definition.columns).flatMap((col) => (selected.has(col.ref) && !shown.has(col) ? [col.ref] : [])),
+    );
+
     return leaveOutSelections(query, hidden);
   }
 
   /** The base query with the state's filters and search — on visible columns and filters only (checked before). */
-  #filtered(definition: TableDefinition, ctx: HttpContext, state: TableState, view: View, used: View['columns'] = view.columns): SelectQuery<any, any, any> {
+  #filtered(
+    definition: TableDefinition,
+    ctx: HttpContext,
+    state: TableState,
+    view: View,
+    used: View['columns'] = view.columns,
+  ): SelectQuery<any, any, any> {
     let query = this.#base(definition, ctx, used);
     const selected = selectedBy(query);
+
     for (const [name, value] of Object.entries(state.filters)) {
       const entry = definition.filters[name]!;
+
       if (entry.type === 'has') {
         // A bound value on the related table's column, and only ever one more AND on the base query: the filter narrows, never widens.
         // The column is qualified with the related table: an unqualified name the related table lacks would resolve to the outer row's.
         const column = CHECKED.get(definition)?.get(name);
-        if (column === undefined) throw new Error(`Table "${definition.name}": the filter '${name}' was not checked against the schema.`);
+
+        if (column === undefined)
+          throw new Error(`Table "${definition.name}": the filter '${name}' was not checked against the schema.`);
         query = query.whereHas(entry.ref as never, ((related: any) => related.where(column, '=', value)) as never);
         continue;
       }
+
       if (selected.has(entry.ref)) {
-        throw new Error(`Table "${definition.name}": the filter '${name}' reads ${entry.ref}, a value its query selects — a filter runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be filtered by.`);
+        throw new Error(
+          `Table "${definition.name}": the filter '${name}' reads ${entry.ref}, a value its query selects — a filter runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be filtered by.`,
+        );
       }
+
       if (entry.type === 'select') {
         query = query.where(entry.ref, '=', value);
       } else {
         const [from = '', to = ''] = value.split('..');
+
         if (from) query = query.where(entry.ref, '>=', from);
         if (to) query = query.where(entry.ref, '<', nextDay(to));
       }
     }
+
     const searched = view.columns.filter(([, col]) => col.isSearchable);
+
     if (state.search && searched.length > 0) {
       const value = searched.find(([, col]) => selected.has(col.ref));
+
       if (value) {
         throw new Error(
           `Table "${definition.name}": the column '${value[0]}' is a value its query selects — it can be shown and sorted by, not searched: the search runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be searched.`,
         );
       }
+
       // Cast to text: a number column is searched as its digits (Postgres has no `lower(integer)`). `!` escapes, not a backslash:
       // a backslash is MySQL's own escape in text, so a one-character `escape` of it is no portable literal.
       const pattern = `%${state.search.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
       const text = textType(driverOf(this.#db));
-      query = query.where((eb) => eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as ${text})) like ${pattern} escape '!'`)));
+
+      query = query.where((eb) =>
+        eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as ${text})) like ${pattern} escape '!'`)),
+      );
     }
+
     return query;
   }
 
@@ -617,23 +873,33 @@ export class DataTables {
   async #abilities(actions: View['actions'], rows: readonly Row[]): Promise<Record<string, boolean>[]> {
     const can: Record<string, boolean>[] = rows.map(() => ({}));
     const byPolicy = new Map<PolicyClass, { abilities: Set<string>; names: [string, string][] }>();
+
     for (const [name, entry] of actions) {
       if (!entry.authorization) {
         for (const answer of can) answer[name] = true;
         continue;
       }
+
       const group = byPolicy.get(entry.authorization.policy) ?? { abilities: new Set(), names: [] };
+
       group.abilities.add(entry.authorization.ability);
       group.names.push([name, entry.authorization.ability]);
       byPolicy.set(entry.authorization.policy, group);
     }
+
     if (rows.length === 0) return can;
     for (const [policy, { abilities, names }] of byPolicy) {
-      const answers = (await this.#gate().withAbilities(rows as never[], policy as PolicyClass<any>, [...abilities] as never)) as unknown as { can: Record<string, boolean> }[];
+      const answers = (await this.#gate().withAbilities(
+        rows as never[],
+        policy as PolicyClass<any>,
+        [...abilities] as never,
+      )) as unknown as { can: Record<string, boolean> }[];
+
       answers.forEach((answer, index) => {
         for (const [name, ability] of names) can[index]![name] = answer.can[ability] === true;
       });
     }
+
     return can;
   }
 
@@ -643,6 +909,7 @@ export class DataTables {
    */
   #attached(definition: TableDefinition, ctx: HttpContext): Partial<Record<TableEndpointKind, RouteDefinition>> {
     const found = ctx.route ? PAGES.get(ctx.route)?.get(definition) : undefined;
+
     if (found) return found;
     throw new Error(
       `Table "${definition.name}" is not attached to ${ctx.route ? `${ctx.route.methods.join('|')} ${ctx.route.path}` : "this request's route"} — hang it on the page that shows it: ` +
@@ -655,12 +922,15 @@ export class DataTables {
     const { params, prefixed } = pageParams(ctx);
     // The endpoints lie under the page's own address: without the prefix where the page answered without one.
     const url = (kind: TableEndpointKind, param: string, name: string) =>
-      fillPath(definition.name, prefixed ? routes[kind]!.path : withoutLocale(routes[kind]!.path), { ...params, [param]: name }).path;
+      fillPath(definition.name, prefixed ? routes[kind]!.path : withoutLocale(routes[kind]!.path), { ...params, [param]: name })
+        .path;
+
     return {
       action: (name: string) => url('action', 'tableAction', name),
       bulk: (name: string) => url('bulk', 'tableBulk', name),
       export: (name: string, query: Readonly<Record<string, string>>) => {
         const search = new URLSearchParams(query).toString();
+
         return `${url('export', 'tableExport', name)}${search ? `?${search}` : ''}`;
       },
     };
@@ -682,7 +952,9 @@ function textType(driver: 'sqlite' | 'pgsql' | 'mysql' | undefined) {
 }
 
 function twice(definition: TableDefinition, first: string, second: string): Error {
-  return new Error(`Table "${definition.name}": its endpoints are attached to two pages with the same URLs (${first}, ${second}) — the router serves the first alone.`);
+  return new Error(
+    `Table "${definition.name}": its endpoints are attached to two pages with the same URLs (${first}, ${second}) — the router serves the first alone.`,
+  );
 }
 
 /** The path of a registration: an endpoint's path without its `/_tables/<name>/…` tail. */
@@ -701,13 +973,17 @@ function shapeOf(path: string): string {
  */
 export function distinctRegistrations(): (route: RouteDefinition) => void {
   const seen = new Map<TableDefinition, Map<string, string>>();
+
   return (route) => {
     const entry = ENDPOINTS.get(route);
+
     if (!entry) return;
     const known = seen.get(entry.definition) ?? new Map<string, string>();
+
     seen.set(entry.definition, known);
     const key = `${entry.kind} ${shapeOf(prefixOf(entry.definition, route, entry.kind))}`;
     const first = known.get(key);
+
     if (first !== undefined) throw twice(entry.definition, first, route.path);
     known.set(key, route.path);
   };
@@ -716,14 +992,20 @@ export function distinctRegistrations(): (route: RouteDefinition) => void {
 /** The path every endpoint of `kind` ends with, after the registration's prefix. */
 function endpointSuffix(definition: TableDefinition, kind: TableEndpointKind): string {
   const base = `/_tables/${definition.name}`;
-  return kind === 'action' ? `${base}/actions/:tableAction` : kind === 'bulk' ? `${base}/bulk/:tableBulk` : `${base}/export/:tableExport`;
+
+  return kind === 'action'
+    ? `${base}/actions/:tableAction`
+    : kind === 'bulk'
+      ? `${base}/bulk/:tableBulk`
+      : `${base}/export/:tableExport`;
 }
 
 // --- helpers --------------------------------------------------------------------------------------------------------------
 
 /** Control characters (C0, DEL, C1) and the ones that reorder or hide text (zero-width and tag characters, direction marks, embeddings, isolates, line and paragraph separators). */
-// oxlint-disable-next-line no-control-regex -- control characters are exactly what it removes
-const UNSAFE_IN_NAME = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const UNSAFE_IN_NAME =
+  // oxlint-disable-next-line no-control-regex -- control characters are exactly what it removes
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
 
 /** The most code points a file's name keeps, before its extension. */
 const NAME_MAX = 100;
@@ -738,18 +1020,22 @@ function cleanStem(stem: string): string {
   const trim = (text: string) => {
     let start = 0;
     let end = text.length;
+
     while (start < end && (text[start] === '.' || text[start] === ' ')) start++;
     while (end > start && (text[end - 1] === '.' || text[end - 1] === ' ')) end--;
+
     return text.slice(start, end);
   };
   const cleaned = trim(stem.toWellFormed().replace(UNSAFE_IN_NAME, '').replace(/[/\\]/g, '-'));
   // Stops after NAME_MAX code points instead of splitting the whole stem into an array first.
   let cut = '';
   let count = 0;
+
   for (const point of cleaned) {
     if (count++ === NAME_MAX) break;
     cut += point;
   }
+
   return trim(cut);
 }
 
@@ -766,12 +1052,22 @@ export function keyNameOf(definition: TableDefinition): string {
  * The query with the columns `used` (the visible ones, by name) and the key selected — nothing else: a hidden column never reaches the SQL. A value the
  * base query selects itself (`withCount(…, { as })`) is in its rows already, under its name ({@link DataTables.#base} left out the hidden ones).
  */
-function project(definition: TableDefinition, query: SelectQuery<any, any, any>, used: View['columns']): SelectQuery<any, any, Row> {
+function project(
+  definition: TableDefinition,
+  query: SelectQuery<any, any, any>,
+  used: View['columns'],
+): SelectQuery<any, any, Row> {
   const keyName = keyNameOf(definition);
-  const keyCovered = used.some(([alias, col]) => alias === keyName && (col.ref === definition.key || col.ref.endsWith(`.${keyName}`) || col.ref === keyName));
+  const keyCovered = used.some(
+    ([alias, col]) => alias === keyName && (col.ref === definition.key || col.ref.endsWith(`.${keyName}`) || col.ref === keyName),
+  );
   const selected = selectedBy(query);
   const columns = used.filter(([, col]) => !selected.has(col.ref));
-  return query.select((eb) => [...columns.map(([alias, col]) => eb.ref(col.ref).as(alias)), ...(keyCovered ? [] : [eb.ref(definition.key).as(keyName)])]);
+
+  return query.select((eb) => [
+    ...columns.map(([alias, col]) => eb.ref(col.ref).as(alias)),
+    ...(keyCovered ? [] : [eb.ref(definition.key).as(keyName)]),
+  ]);
 }
 
 function selectedBy(query: SelectQuery<any, any, any>): ReadonlySet<string> {
@@ -785,6 +1081,7 @@ function selectedBy(query: SelectQuery<any, any, any>): ReadonlySet<string> {
 function fileColumnsOf(entry: AnyExport, seen: View['columns']): View['columns'] {
   if (entry.chosen === undefined) return seen;
   const visible = new Map(seen);
+
   return entry.chosen.flatMap((name) => (visible.has(name) ? [[name, visible.get(name)!] as const] : []));
 }
 
@@ -793,25 +1090,35 @@ function fileColumnsOf(entry: AnyExport, seen: View['columns']): View['columns']
  * computes under a name (`withCount(…, { as })`) is ordered by its own expression: MySQL may read a column of that name instead of the name
  * inside the test for NULL that stands for `NULLS LAST`, and refuses the statement otherwise. The rows come in the same order.
  */
-function ordered(definition: TableDefinition, query: SelectQuery<any, any, Row>, state: TableState, driver: 'sqlite' | 'pgsql' | 'mysql' | undefined): SelectQuery<any, any, Row> {
+function ordered(
+  definition: TableDefinition,
+  query: SelectQuery<any, any, Row>,
+  state: TableState,
+  driver: 'sqlite' | 'pgsql' | 'mysql' | undefined,
+): SelectQuery<any, any, Row> {
   const direction = state.sort?.direction ?? 'asc';
   let out = query;
+
   if (state.sort) {
     const ref = definition.columns[state.sort.column]!.ref;
     const computed = driver === 'mysql' && selectionsOf(query).selected.has(ref) ? selectedExpression(query, ref) : undefined;
+
     out = out.orderBy(
       (eb) => computed ?? eb.ref(ref),
       (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast(),
     );
   }
+
   return out.orderBy((eb) => eb.ref(definition.key), direction);
 }
 
 /** Only the visible columns and the key, by name — whatever else a row carries (a select of the base query) stays on the server. */
 function pick(row: Row, view: View, keyName: string): Row {
   const out: Row = {};
+
   for (const [alias] of view.columns) out[alias] = row[alias];
   out[keyName] = row[keyName];
+
   return out;
 }
 
@@ -819,6 +1126,7 @@ function pick(row: Row, view: View, keyName: string): Row {
 function sameColumn(a: string, b: string): boolean {
   if (a === b) return true;
   if (a.includes('.') && b.includes('.')) return false;
+
   return a.slice(a.lastIndexOf('.') + 1) === b.slice(b.lastIndexOf('.') + 1);
 }
 
@@ -826,14 +1134,20 @@ function sameColumn(a: string, b: string): boolean {
 async function checkState(definition: TableDefinition, state: TableState, view: View): Promise<void> {
   const keys = queryKeys(definition);
   const visible = new Set(view.columns.map(([alias]) => alias));
-  if (state.sort && !visible.has(state.sort.column)) throw new HttpError(400, `${keys.sort}: the table "${definition.name}" does not sort by that.`);
+
+  if (state.sort && !visible.has(state.sort.column))
+    throw new HttpError(400, `${keys.sort}: the table "${definition.name}" does not sort by that.`);
   const filters = new Set(view.filters.map(([name]) => name));
-  for (const name of Object.keys(state.filters)) if (!filters.has(name)) throw new HttpError(400, `${keys.filter(name)}: the table "${definition.name}" has no such filter.`);
-  if (state.search && !view.columns.some(([, col]) => col.isSearchable)) throw new HttpError(400, `${keys.search}: the table "${definition.name}" has no such field.`);
+
+  for (const name of Object.keys(state.filters))
+    if (!filters.has(name)) throw new HttpError(400, `${keys.filter(name)}: the table "${definition.name}" has no such filter.`);
+  if (state.search && !view.columns.some(([, col]) => col.isSearchable))
+    throw new HttpError(400, `${keys.search}: the table "${definition.name}" has no such field.`);
   // Last, because options computed for the request may ask the database: only a value this request's list holds goes on (the
   // message names the key, never the value).
   for (const [name, value] of Object.entries(state.filters)) {
     const options = await view.options(name);
+
     if (options && !options.allowed.has(value)) throw new TableQueryError(`${keys.filter(name)}: one of its options.`);
   }
 }
@@ -842,6 +1156,7 @@ async function checkState(definition: TableDefinition, state: TableState, view: 
 function assertQuerySchema(definition: TableDefinition, ctx: HttpContext): void {
   const query = (ctx as { query?: unknown }).query;
   const key = queryKeys(definition).perPage;
+
   if (query instanceof URLSearchParams || typeof query !== 'object' || query === null || !Object.hasOwn(query, key)) {
     throw new Error(
       `Table "${definition.name}": the page's route does not parse the table's query — give its request the table's schema: ` +
@@ -853,7 +1168,9 @@ function assertQuerySchema(definition: TableDefinition, ctx: HttpContext): void 
 /** The day after `YYYY-MM-DD`. */
 function nextDay(day: string): string {
   const date = new Date(`${day}T00:00:00Z`);
+
   date.setUTCDate(date.getUTCDate() + 1);
+
   return date.toISOString().slice(0, 10);
 }
 
@@ -865,16 +1182,28 @@ const INT8_MAX = 9223372036854775807n;
  * digits), a `bigint` key digits within Postgres' `bigint`, a `uuid` key a UUID, a `string` key text up to 200 characters.
  */
 export function parseKey(type: KeyType, value: unknown): string | number | undefined {
-  const text = typeof value === 'number' ? (Number.isSafeInteger(value) ? String(value) : undefined) : typeof value === 'string' ? value : undefined;
+  const text =
+    typeof value === 'number'
+      ? Number.isSafeInteger(value)
+        ? String(value)
+        : undefined
+      : typeof value === 'string'
+        ? value
+        : undefined;
+
   if (text === undefined || text.length === 0 || text.length > 200) return undefined;
   switch (type) {
     case 'integer': {
       if (!/^-?\d{1,16}$/.test(text)) return undefined;
       const number = Number(text);
+
       return Number.isSafeInteger(number) ? number : undefined;
     }
+
     case 'bigint':
-      return /^-?\d{1,19}$/.test(text) && BigInt(text) <= INT8_MAX && BigInt(text) >= -INT8_MAX - 1n ? String(BigInt(text)) : undefined;
+      return /^-?\d{1,19}$/.test(text) && BigInt(text) <= INT8_MAX && BigInt(text) >= -INT8_MAX - 1n
+        ? String(BigInt(text))
+        : undefined;
     case 'uuid':
       return UUID.test(text) ? text.toLowerCase() : undefined;
     case 'string':
@@ -890,14 +1219,19 @@ function bulkBody(max: number) {
       query: v.optional(v.record(v.pipe(v.string(), v.maxLength(200)), v.pipe(v.string(), v.maxLength(2048)))),
       input: v.optional(v.unknown()),
     }),
-    v.object({ keys: v.pipe(v.array(RowKey), v.minLength(1), v.maxLength(max, `At most ${max} rows at once.`)), input: v.optional(v.unknown()) }),
+    v.object({
+      keys: v.pipe(v.array(RowKey), v.minLength(1), v.maxLength(max, `At most ${max} rows at once.`)),
+      input: v.optional(v.unknown()),
+    }),
   ]);
 }
 
 async function parseBody<S extends v.GenericSchema>(schema: S, ctx: HttpContext): Promise<v.InferOutput<S>> {
   const input = await ctx.input();
   const result = v.safeParse(schema, input);
+
   if (!result.success) throw ValidationError.fromIssues(result.issues as never, {});
+
   return result.output;
 }
 
@@ -909,13 +1243,18 @@ async function parseBody<S extends v.GenericSchema>(schema: S, ctx: HttpContext)
 function answer(ctx: HttpContext, result: unknown, counts: Omit<TableActionResult, 'data'>): unknown {
   if (isResponse(result) || isRedirectResult(result) || isJsonResult(result)) return result;
   // Its data would go out as a 200 with counts: a stale save reported as a success.
-  if (isConflictResult(result)) throw new TypeError("A table action's handler returned conflict(…): a table's endpoint answers its counts, so a stale save would read as a success. Answer with data, or throw.");
+  if (isConflictResult(result))
+    throw new TypeError(
+      "A table action's handler returned conflict(…): a table's endpoint answers its counts, so a stale save would read as a success. Answer with data, or throw.",
+    );
   const headers = ctx.request.headers;
   const wantsJson = headers.get(ACTION_HEADER) !== null || (expectsJson(ctx.request) && headers.get(PAGE_HEADER) === null);
   // Redirect or JSON depends on these request headers: a shared cache must not hand one variant to the other client.
   const vary = addVary(undefined, [...EXPECTS_JSON_VARY, ACTION_HEADER, PAGE_HEADER]);
+
   if (!wantsJson) return new RedirectResult().back('/').header('vary', vary.vary);
   const payload: TableActionResult = result === undefined ? counts : { ...counts, data: result };
+
   // About this user's rows: never cached, also when it is no action request (an API client, a test).
   return json(payload, { headers: { 'cache-control': 'no-store', ...vary } }) satisfies JsonResult<TableActionResult>;
 }
@@ -929,20 +1268,26 @@ function pageParams(ctx: HttpContext): { params: Record<string, string>; prefixe
   const pathname = new URL(ctx.request.url).pathname;
   const pattern = ctx.route?.path ?? '/';
   const locale = ctx.route?.localized === true ? (ctx.params as Record<string, unknown> | undefined)?.locale : undefined;
+
   if (typeof locale !== 'string') return { params: rawParams(pattern, pathname), prefixed: true };
   let first: string | undefined;
+
   try {
     first = decodeURIComponent(pathname.split('/')[1] ?? '');
   } catch {
     first = undefined;
   }
+
   if (first === locale) return { params: rawParams(pattern, pathname), prefixed: true };
+
   return { params: { ...rawParams(withoutLocale(pattern), pathname), locale }, prefixed: false };
 }
 
 /** The raw path parameters of a request: its route's pattern laid over its path (`/teams/:team` + `/teams/7` → `{ team: '7' }`). */
 function rawParams(pattern: string, pathname: string): Record<string, string> {
   const params: Record<string, string> = {};
+
   for (const [name, value] of Object.entries(matchParams(pattern, pathname) ?? {})) params[name] = decodeURIComponent(value);
+
   return params;
 }

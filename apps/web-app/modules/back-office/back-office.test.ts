@@ -29,17 +29,27 @@ afterEach(() => vi.unstubAllEnvs());
 
 /** The customers of the app (`users`), by id. */
 const customers = (target: TestApp): Promise<User[]> => target.make(UserRepository).query().selectAll().orderBy('id').execute();
-const office = (target: TestApp) => target.make(Connections).get().selectFrom('office_users').select(['id', 'name', 'email', 'role']).orderBy('id').execute() as Promise<OfficeUser[]>;
+const office = (target: TestApp) =>
+  target
+    .make(Connections)
+    .get()
+    .selectFrom('office_users')
+    .select(['id', 'name', 'email', 'role'])
+    .orderBy('id')
+    .execute() as Promise<OfficeUser[]>;
 
 /** The back office guard's device cookie (the app runs on HTTP in tests: no `__Host-` prefix). */
 const DEVICE = 'marmeon_device.office.device';
 const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0';
-const SAFARI = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+const SAFARI =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
 
 /** A browser of its own: it keeps the cookies of its responses, as a person's does. */
 const browser = (userAgent = FIREFOX) => app.keepingCookies().withHeaders({ 'user-agent': userAgent });
-const editorSignsIn = (as: TestApp, who: { email: string }, password = 'password') => as.post('/office/login', { form: { email: who.email, password } });
-const customerSignsIn = (as: TestApp, who: { email: string }, password = 'password') => as.post('/login', { form: { email: who.email, password } });
+const editorSignsIn = (as: TestApp, who: { email: string }, password = 'password') =>
+  as.post('/office/login', { form: { email: who.email, password } });
+const customerSignsIn = (as: TestApp, who: { email: string }, password = 'password') =>
+  as.post('/login', { form: { email: who.email, password } });
 const propsOf = async (as: TestApp, path: string) => (await as.navigating().get(path)).page()!.props as Record<string, any>;
 
 describe('the back office with users of its own', () => {
@@ -114,7 +124,8 @@ describe('the back office with users of its own', () => {
       const phone = browser(SAFARI);
       await editorSignsIn(laptop, eve);
       await editorSignsIn(phone, eve);
-      const list = async (as: TestApp) => (await propsOf(as, '/office/sessions')).signIns as { id: string; current: boolean; device: { browser: string | null } }[];
+      const list = async (as: TestApp) =>
+        (await propsOf(as, '/office/sessions')).signIns as { id: string; current: boolean; device: { browser: string | null } }[];
       const fromLaptop = await list(laptop);
       expect(fromLaptop.map((row) => [row.current, row.device.browser])).toEqual([
         [true, 'Firefox'],
@@ -143,7 +154,9 @@ describe('the back office with users of its own', () => {
       const db = app.make(Connections).get();
       const [theirs] = await db.selectFrom('sign_ins').select('id').where('user_id', '=', ada.id).execute();
       expect(theirs).toBeDefined();
-      expect(((await propsOf(editor, '/office/sessions')).signIns as { id: string }[]).map((row) => row.id)).not.toContain(theirs!.id);
+      expect(((await propsOf(editor, '/office/sessions')).signIns as { id: string }[]).map((row) => row.id)).not.toContain(
+        theirs!.id,
+      );
       await editor.post(`/office/sessions/${theirs!.id}/end`).assertRedirect('/office/sessions');
       expect(await db.selectFrom('sign_ins').select('id').where('id', '=', theirs!.id).execute()).toHaveLength(1);
       await customer.get('/dashboard').assertOk();
@@ -178,7 +191,9 @@ describe('the back office with users of its own', () => {
       await customerSignsIn(both, ada, 'the customer’s own word').assertRedirect();
       await editorSignsIn(both, eve).assertRedirect('/office');
       app.travel({ minutes: 20 });
-      await both.post('/office/confirm-password', { form: { password: 'the customer’s own word' } }).assertInvalid({ password: 'The password is not correct.' });
+      await both
+        .post('/office/confirm-password', { form: { password: 'the customer’s own word' } })
+        .assertInvalid({ password: 'The password is not correct.' });
       await both.get('/office/secure').assertRedirect('/office/confirm-password');
       await both.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect();
       await both.get('/office/secure').assertOk();
@@ -189,8 +204,11 @@ describe('the back office with users of its own', () => {
     it('answers the sixth sign-in of a minute with `throttled`, and counts the customer’s sign-ins apart, though the address is the same', async () => {
       const shared = { email: ada.email };
       const editor = browser();
-      for (let attempt = 1; attempt <= 5; attempt++) await editorSignsIn(editor, shared, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
-      await editorSignsIn(editor, shared, 'wrong').assertInvalid({ email: /^Too many sign-in attempts\. Try again in \d+ seconds?\.$/ });
+      for (let attempt = 1; attempt <= 5; attempt++)
+        await editorSignsIn(editor, shared, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
+      await editorSignsIn(editor, shared, 'wrong').assertInvalid({
+        email: /^Too many sign-in attempts\. Try again in \d+ seconds?\.$/,
+      });
       // The app's counter for the same address and client stays at zero: Ada signs in, and her wrong attempts are answered, not throttled.
       const customer = browser();
       await customerSignsIn(customer, ada, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
@@ -201,15 +219,21 @@ describe('the back office with users of its own', () => {
 
     it('refuses the editor’s right password while the count of the minute holds', async () => {
       const editor = browser();
-      for (let attempt = 1; attempt <= 5; attempt++) await editorSignsIn(editor, eve, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
-      await editorSignsIn(editor, eve).assertInvalid({ email: /^Too many sign-in attempts\. Try again in \d+ seconds?\.$/ }).assertGuest({ guard: OfficeGuard });
+      for (let attempt = 1; attempt <= 5; attempt++)
+        await editorSignsIn(editor, eve, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
+      await editorSignsIn(editor, eve)
+        .assertInvalid({ email: /^Too many sign-in attempts\. Try again in \d+ seconds?\.$/ })
+        .assertGuest({ guard: OfficeGuard });
       app.travel({ minutes: 2 });
       await editorSignsIn(editor, eve).assertRedirect('/office').assertAuthenticated(eve, { guard: OfficeGuard });
     });
 
     it('limits the route itself: the thirty-first sign-in of a minute from one client is 429, whatever the addresses, and the app’s sign-in is not touched', async () => {
       const statuses: number[] = [];
-      for (let n = 1; n <= 31; n++) statuses.push((await browser().post('/office/login', { form: { email: `nobody${n}@example.com`, password: 'wrong' } })).status);
+      for (let n = 1; n <= 31; n++)
+        statuses.push(
+          (await browser().post('/office/login', { form: { email: `nobody${n}@example.com`, password: 'wrong' } })).status,
+        );
       expect(statuses.slice(0, 30)).not.toContain(429);
       expect(statuses[30]).toBe(429);
       // The app's sign-in has a count of its own: Ada signs in from the same client.
@@ -224,11 +248,16 @@ describe('the back office with users of its own', () => {
       const device = owner.cookie(DEVICE)!;
       expect(device, 'the sign-in hands the owner’s browser a device cookie').toBeTruthy();
       const from = (n: number) => app.withIp(`2001:db8:${(0x2000 + n).toString(16)}::1`);
-      for (let n = 1; n <= 10; n++) await editorSignsIn(from(n), eve, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
+      for (let n = 1; n <= 10; n++)
+        await editorSignsIn(from(n), eve, 'wrong').assertInvalid({ email: 'These credentials do not match our records.' });
       // Ten failures from ten clients are the account's ceiling: now a sign-in from another client is refused, with the right password too.
-      await editorSignsIn(from(20), eve).assertInvalid({ email: 'Too many failed sign-ins for this account. Try again later.' }).assertGuest({ guard: OfficeGuard });
+      await editorSignsIn(from(20), eve)
+        .assertInvalid({ email: 'Too many failed sign-ins for this account. Try again later.' })
+        .assertGuest({ guard: OfficeGuard });
       // The owner's browser carries the cookie of its own sign-in and gets in.
-      await editorSignsIn(from(21).withCookie(DEVICE, device), eve).assertRedirect('/office').assertAuthenticated(eve, { guard: OfficeGuard });
+      await editorSignsIn(from(21).withCookie(DEVICE, device), eve)
+        .assertRedirect('/office')
+        .assertAuthenticated(eve, { guard: OfficeGuard });
     });
   });
 
@@ -243,8 +272,18 @@ describe('the back office with users of its own', () => {
     });
 
     it('is asked for the editors of the bound guard in the test helpers, as a slot or as the guard', async () => {
-      await app.actingAs(eve, { guard: OfficeGuard }).navigating().get('/office').assertOk().assertPage('office::Overview', { canPublish: true });
-      await app.actingAs(victor, { guard: EditorSlot }).navigating().get('/office').assertOk().assertPage('office::Overview', { canPublish: false });
+      await app
+        .actingAs(eve, { guard: OfficeGuard })
+        .navigating()
+        .get('/office')
+        .assertOk()
+        .assertPage('office::Overview', { canPublish: true });
+      await app
+        .actingAs(victor, { guard: EditorSlot })
+        .navigating()
+        .get('/office')
+        .assertOk()
+        .assertPage('office::Overview', { canPublish: false });
       // A customer with the id of an editor is nobody to the back office.
       await app.actingAs(ada).get('/office').assertRedirect('/office/login');
       await app.actingAs(eve, { guard: OfficeGuard }).get('/dashboard').assertRedirect('/login');
@@ -252,7 +291,13 @@ describe('the back office with users of its own', () => {
 
     it('is no yes for an app policy on a route of the back office: the prop is false, the action 403, and development warns with A9', async () => {
       const warnings: string[] = [];
-      const logger = { debug() {}, info() {}, warn: (message: string) => void warnings.push(message), error() {}, child: () => logger } as unknown as Logger;
+      const logger = {
+        debug() {},
+        info() {},
+        warn: (message: string) => void warnings.push(message),
+        error() {},
+        child: () => logger,
+      } as unknown as Logger;
       // An app policy that would say yes to every customer: it must not be asked for an editor.
       class AppOnlyPolicy {
         view(_user: AuthUser) {
@@ -277,16 +322,23 @@ describe('the back office with users of its own', () => {
           editors.authorize(everyone).get('/office/probe/prop', AskGate);
           editors.authorize(can(AppOnlyPolicy, 'view') as never).post('/office/probe/action', () => 'done');
           // The same policy on a route of the app is yes: the policy itself is fine.
-          Route.middleware(authenticate()).authorize(can(AppOnlyPolicy, 'view')).get('/probe/app-action', () => 'done');
+          Route.middleware(authenticate())
+            .authorize(can(AppOnlyPolicy, 'view'))
+            .get('/probe/app-action', () => 'done');
         }),
       });
       await app.close();
-      app = await createTestApp({ ...application, modules: [...application.modules!, probe] }, { database: 'refresh', seed: true, override: (container) => container.instance(Logger, logger) });
+      app = await createTestApp(
+        { ...application, modules: [...application.modules!, probe] },
+        { database: 'refresh', seed: true, override: (container) => container.instance(Logger, logger) },
+      );
       [ada] = (await customers(app)) as [User];
       [eve] = (await office(app)) as [OfficeUser, ...OfficeUser[]];
       vi.stubEnv('NODE_ENV', 'development');
       const editor = app.actingAs(eve, { guard: OfficeGuard });
-      expect((await editor.get('/office/probe/prop', { headers: { accept: 'application/json' } })).json()).toEqual({ canView: false });
+      expect((await editor.get('/office/probe/prop', { headers: { accept: 'application/json' } })).json()).toEqual({
+        canView: false,
+      });
       await editor.post('/office/probe/action').assertForbidden();
       expect(warnings.filter((warning) => /A9/.test(warning)).length).toBeGreaterThan(0);
       expect(warnings.join('\n')).toMatch(/AppOnlyPolicy.*'web'.*'office'/s);
@@ -295,7 +347,11 @@ describe('the back office with users of its own', () => {
   });
 
   describe('the editor sign-ins the app lists', () => {
-    const entries = () => app.make(EditorSignInLog).entries().map((entry) => [entry.guard, entry.userId]);
+    const entries = () =>
+      app
+        .make(EditorSignInLog)
+        .entries()
+        .map((entry) => [entry.guard, entry.userId]);
 
     it('records the editor’s sign-in as (office, the editor’s id), once, and none for a customer’s with the same id', async () => {
       expect(entries()).toEqual([]);
@@ -320,8 +376,12 @@ describe('the back office with users of its own', () => {
     it('has the back office’s own policy, not the app’s', async () => {
       const response = await app.get('/office/login', { headers: { accept: 'text/html' } }).assertOk();
       const policy = response.headers.get('content-security-policy')!;
-      expect(policy).toMatch(/^script-src 'nonce-[^']+' 'strict-dynamic'; object-src 'none'; base-uri 'self'; style-src 'self' 'nonce-[^']+'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'$/);
-      expect((await app.get('/login', { headers: { accept: 'text/html' } })).headers.get('content-security-policy')).not.toMatch(/img-src|connect-src/);
+      expect(policy).toMatch(
+        /^script-src 'nonce-[^']+' 'strict-dynamic'; object-src 'none'; base-uri 'self'; style-src 'self' 'nonce-[^']+'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'$/,
+      );
+      expect((await app.get('/login', { headers: { accept: 'text/html' } })).headers.get('content-security-policy')).not.toMatch(
+        /img-src|connect-src/,
+      );
     });
 
     it('sets the guard’s own cookies and not the app’s remember-me cookie', async () => {

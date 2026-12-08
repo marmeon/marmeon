@@ -17,10 +17,16 @@ const HISTORY = [await loadHistoryFallback()];
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const DEFAULTS = { q: '', sort: 'name' };
-const routes: RouteManifest = { people: { method: 'get', path: '/people' }, find: { method: 'get', path: '/people/find' }, show: { method: 'get', path: '/users/:user' }, home: { method: 'get', path: '/:locale/people', localized: true } };
+const routes: RouteManifest = {
+  people: { method: 'get', path: '/people' },
+  find: { method: 'get', path: '/people/find' },
+  show: { method: 'get', path: '/users/:user' },
+  home: { method: 'get', path: '/:locale/people', localized: true },
+};
 
 function People({ people }: { people: string[] }) {
   const [query, setQuery] = useQueryState('people', { only: ['people'], debounceMs: 30, history: 'replace' });
+
   return (
     <main>
       <input data-testid="q" value={query.q as string} onChange={(event) => setQuery({ q: event.target.value })} />
@@ -36,11 +42,13 @@ function People({ people }: { people: string[] }) {
 /** A child that sets the state as it mounts — its effect runs before the hook's own (children first). */
 function SortOnMount({ set }: { set: (update: { sort: string }) => void }) {
   useEffect(() => set({ sort: '-name' }), [set]);
+
   return null;
 }
 
 function Early({ people }: { people: string[] }) {
   const [query, setQuery] = useQueryState('people', { only: ['people'], history: 'replace' });
+
   return (
     <main>
       <SortOnMount set={setQuery} />
@@ -65,6 +73,7 @@ function Directory({ people }: { people: string[] }) {
 /** A layer with a search field: its query state belongs to the layer. */
 function Find({ people }: { people: string[] }) {
   const [query, setQuery] = useQueryState('find', { only: ['people'], history: 'replace' });
+
   return (
     <section>
       <h2>Find</h2>
@@ -77,6 +86,7 @@ function Find({ people }: { people: string[] }) {
 /** The same layer without `only`: every prop comes again, and the input must not remount. */
 function FindAll({ people }: { people: string[] }) {
   const [query, setQuery] = useQueryState('find');
+
   return (
     <section>
       <h2>Find</h2>
@@ -89,6 +99,7 @@ function FindAll({ people }: { people: string[] }) {
 /** The same list on a page whose route has a parameter, and on one whose route is localized. */
 function SearchList({ name }: { name: string }) {
   const [query, setQuery] = useQueryState(name, { only: ['people'], debounceMs: 30, history: 'replace' });
+
   return (
     <main>
       <input data-testid="q" value={query.q as string} onChange={(event) => setQuery({ q: event.target.value })} />
@@ -96,28 +107,44 @@ function SearchList({ name }: { name: string }) {
     </main>
   );
 }
+
 function UserPeople() {
   return <SearchList name="show" />;
 }
+
 function LocalizedPeople() {
   return <SearchList name="home" />;
 }
 
 function Misplaced() {
   useQueryState('people');
+
   return null;
 }
 
 const pages: Record<string, PageComponent> = { UserPeople, LocalizedPeople, People, Early, Misplaced, Directory, Find, FindAll };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const NAMES = ['Ada', 'Alan', 'Grace'];
 const peoplePage = (url: string): PageObject => {
   const search = new URL(url, 'https://app.test').searchParams;
   const q = (search.get('q') ?? '').trim();
   const sort = search.get('sort') === '-name' ? '-name' : 'name';
   const people = NAMES.filter((name) => name.toLowerCase().includes(q.toLowerCase()));
+
   if (sort === '-name') people.reverse();
-  return { component: listView, url, props: { people }, version: null, query: { ...(q ? { q } : {}), ...(sort !== 'name' ? { sort } : {}) }, queryDefaults: DEFAULTS };
+
+  return {
+    component: listView,
+    url,
+    props: { people },
+    version: null,
+    query: { ...(q ? { q } : {}), ...(sort !== 'name' ? { sort } : {}) },
+    queryDefaults: DEFAULTS,
+  };
 };
 
 let layerView = 'app/Find';
@@ -140,13 +167,28 @@ beforeEach(() => {
   pageExtra = {};
   listView = 'app/People';
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
-    requests.push({ url: String(input).replace(window.location.origin, ''), headers: { ...(init.headers as Record<string, string>) } });
+    requests.push({
+      url: String(input).replace(window.location.origin, ''),
+      headers: { ...(init.headers as Record<string, string>) },
+    });
     if (new URL(String(input).replace(window.location.origin, ''), location.href).pathname === '/people/find') {
       if (String(input).replace(window.location.origin, '').includes('q=')) await gate;
       const found = peoplePage(String(input).replace(window.location.origin, '').replace('/people/find', '/people'));
-      return new Response(JSON.stringify({ ...found, component: component(), url: String(input).replace(window.location.origin, ''), layer: { key: 'app/Find', base: '/people' } }), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+
+      return new Response(
+        JSON.stringify({
+          ...found,
+          component: component(),
+          url: String(input).replace(window.location.origin, ''),
+          layer: { key: 'app/Find', base: '/people' },
+        }),
+        { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } },
+      );
     }
-    return new Response(JSON.stringify({ ...peoplePage(String(input).replace(window.location.origin, '')), ...pageExtra }), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+
+    return new Response(JSON.stringify({ ...peoplePage(String(input).replace(window.location.origin, '')), ...pageExtra }), {
+      headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+    });
   });
 });
 
@@ -157,15 +199,22 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
 const wait = (ms: number) => act(async () => void (await new Promise((done) => setTimeout(done, ms))));
+
 /** Until the assertion holds — React gets a turn (act) between the tries; never a fixed time that a loaded machine overruns. */
 async function until(assertion: () => void, timeout = 5000) {
   const deadline = Date.now() + timeout;
+
   for (;;) {
     await wait(5);
     try {
@@ -175,10 +224,12 @@ async function until(assertion: () => void, timeout = 5000) {
     }
   }
 }
+
 /** Types into a controlled React input (the value setter React listens to, then an input event) — synchronously, in one act. */
 const typeNow = (testId: string, value: string) =>
   act(() => {
     const input = $(testId) as HTMLInputElement;
+
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
@@ -222,6 +273,7 @@ describe('useQueryState', () => {
 
   it('belongs to the page of its route — elsewhere it throws a readable error (the page’s error boundary shows it)', async () => {
     const errors: unknown[] = [];
+
     vi.spyOn(console, 'error').mockImplementation((...args) => void errors.push(args));
     await mount({ component: 'app/Misplaced', url: '/users/1', props: {}, version: null });
     expect(JSON.stringify(errors.map(String))).toContain('is used on /users/1, a page of another route');
@@ -262,6 +314,7 @@ describe('useQueryState', () => {
     typeNow('lq', 'al');
     await until(() => expect($('found').textContent).toBe('Alan'));
     const sent = requests.slice(opened);
+
     expect(sent.map((r) => r.url)).toEqual(['/people/find?q=al']);
     expect(sent[0]!.headers).toMatchObject({ 'x-marmeon-region': 'layer', [PARTIAL_DATA_HEADER]: 'people' });
     expect(history.length).toBe(entries);
@@ -281,13 +334,20 @@ describe('useQueryState', () => {
     await act(async () => $('open').click());
     await until(() => expect($('lq')).not.toBeNull(), 5000);
     let release!: () => void;
+
     gate = new Promise<void>((resolve) => (release = resolve));
 
     typeNow('lq', 'al');
     await until(() => expect(requests.some((r) => r.url === '/people/find?q=al')).toBe(true));
-    await act(async () => void container.ownerDocument.querySelector('dialog[data-marmeon-layer]')!.dispatchEvent(new Event('cancel', { cancelable: true })));
+    await act(
+      async () =>
+        void container.ownerDocument
+          .querySelector('dialog[data-marmeon-layer]')!
+          .dispatchEvent(new Event('cancel', { cancelable: true })),
+    );
     await until(() => expect(container.ownerDocument.querySelector('dialog[data-marmeon-layer]')).toBeNull());
     const entries = history.length;
+
     release();
     await wait(50);
     expect(container.ownerDocument.querySelector('dialog[data-marmeon-layer]')).toBeNull();
@@ -301,6 +361,7 @@ describe('useQueryState', () => {
     await act(async () => $('open').click());
     await until(() => expect($('lq')).not.toBeNull(), 5000);
     const input = $('lq');
+
     input.focus();
     const entries = history.length;
 

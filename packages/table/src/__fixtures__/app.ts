@@ -9,7 +9,19 @@ import { IncomingRequest, PROTOCOL_VERSION } from '@marmeon/http/internal';
 import { defineMiddleware, type HttpContext } from '@marmeon/router';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { rules as r } from '@marmeon/validation';
-import { action, bulk, column, defineTable, exportCsv, filter, DataTables, TableServiceProvider, type DataTable, type TableContext, type TableExportInfo } from '../index.ts';
+import {
+  action,
+  bulk,
+  column,
+  defineTable,
+  exportCsv,
+  filter,
+  DataTables,
+  TableServiceProvider,
+  type DataTable,
+  type TableContext,
+  type TableExportInfo,
+} from '../index.ts';
 import { EmailPolicy, MemberPolicy } from './policies.ts';
 import { openRoutes } from '../test-helpers/open-routes.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
@@ -23,7 +35,11 @@ export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
  */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 /** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
-export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = [
+  'sqlite',
+  ...(PGSQL_URL ? (['pgsql'] as const) : []),
+  ...(MYSQL_URL ? (['mysql'] as const) : []),
+];
 export type TestDriver = (typeof drivers)[number];
 
 /** A statement's text with MySQL's backticks written as the double quotes of the other drivers, for a test that matches the names in it. */
@@ -50,13 +66,20 @@ export const USERS: Readonly<Record<number, TestUser>> = {
 };
 
 /** The request's user, from `x-test-user` — and the team in the URL must be theirs (the tenant). */
-export const acting = defineMiddleware<Authenticated & { team: number }>('acting', (ctx, next) => {
-  const user = USERS[Number(ctx.request.headers.get('x-test-user'))];
-  if (!user) return new Response('Unauthorized', { status: 401 });
-  const team = Number((ctx.params as { team?: string }).team);
-  if (team !== user.team) return new Response('Not Found', { status: 404 });
-  return next({ user: user as never, team });
-}, { adds: ['user', 'team'] });
+export const acting = defineMiddleware<Authenticated & { team: number }>(
+  'acting',
+  (ctx, next) => {
+    const user = USERS[Number(ctx.request.headers.get('x-test-user'))];
+
+    if (!user) return new Response('Unauthorized', { status: 401 });
+    const team = Number((ctx.params as { team?: string }).team);
+
+    if (team !== user.team) return new Response('Not Found', { status: 404 });
+
+    return next({ user: user as never, team });
+  },
+  { adds: ['user', 'team'] },
+);
 
 /** What the actions did — one per app (the container's singleton). */
 export class Recorder {
@@ -110,6 +133,7 @@ export class DeactivateMany {
 
   handle(rows: readonly { readonly id: number }[]) {
     this.#recorder.batches.push(rows.map((row) => row.id));
+
     return { last: rows.at(-1)?.id };
   }
 }
@@ -164,6 +188,7 @@ export class SetRoles {
 
   async handle(rows: readonly { readonly id: number }[], _ctx: unknown, input: { readonly role: 'admin' | 'member' }) {
     const ids = rows.map((row) => row.id);
+
     this.#recorder.inputs.push([ids, input]);
     await this.#connections.get().updateTable('members').set({ role: input.role }).where('id', 'in', ids).execute();
   }
@@ -181,6 +206,7 @@ export class MoveToTeam {
 
   async handle(rows: readonly { readonly id: number }[], _ctx: unknown, input: { readonly team: number }) {
     const ids = rows.map((row) => row.id);
+
     this.#recorder.inputs.push([ids, input]);
     await this.#connections.get().updateTable('members').set({ team_id: input.team }).where('id', 'in', ids).execute();
   }
@@ -228,6 +254,7 @@ export class TeamScope {
   /** The team of the request's user, read from the request itself: only a resolver of this request knows it. */
   teamOf(): number {
     this.#recorder.scoped += 1;
+
     return USERS[Number(this.#request.headers.get('x-test-user'))]!.team;
   }
 }
@@ -241,7 +268,11 @@ export const ScopedTable = defineTable({
   filters: { role: filter.select('members.role', ['admin', 'member']) },
   actions: { deactivate: action(Deactivate).authorize(MemberPolicy, 'deactivate') },
   bulk: { deactivate: bulk(DeactivateMany).authorize(MemberPolicy, 'deactivate').max(5) },
-  export: { csv: exportCsv().authorize(() => true).onExport(RecordExport) },
+  export: {
+    csv: exportCsv()
+      .authorize(() => true)
+      .onExport(RecordExport),
+  },
 });
 
 /** A table with a `filter.has()`: its first request checks the filter against the base query, which resolves its scope, too. */
@@ -316,6 +347,7 @@ const feed = (name: string) =>
     defaultSort: '-seen',
     pagination: { perPage: 2, cursor: true },
   });
+
 export const FeedTable = feed('feed');
 
 /** Another list with the same order and the same keys: a cursor of the feed is no cursor of this one. */
@@ -352,8 +384,12 @@ export const LedgerTable = defineTable({
   defaultSort: 'note',
   export: {
     csv: exportCsv().authorize(() => true),
-    semicolon: exportCsv().authorize(() => true).delimiter(';'),
-    tab: exportCsv().authorize(() => true).delimiter('\t'),
+    semicolon: exportCsv()
+      .authorize(() => true)
+      .delimiter(';'),
+    tab: exportCsv()
+      .authorize(() => true)
+      .delimiter('\t'),
   },
 });
 
@@ -363,7 +399,9 @@ export const LocalizedTable = defineTable({
   query: (db, ctx: TeamContext) => db.selectFrom('members').where('members.team_id', '=', ctx.team),
   key: 'members.id',
   columns: {
-    name: column('members.name').label((t) => t('columns.name')).sortable(),
+    name: column('members.name')
+      .label((t) => t('columns.name'))
+      .sortable(),
     // A translation that is a formula: the heading goes through the same escape as a cell.
     role: column('members.role').label((t) => t('columns.role')),
     plain: column('members.email').label('E-mail'),
@@ -371,10 +409,17 @@ export const LocalizedTable = defineTable({
   },
   defaultSort: 'name',
   export: {
-    csv: exportCsv().authorize(() => true).delimiter((_ctx, _resolve, translator) => (translator?.locale === 'de' ? ';' : ',')),
+    csv: exportCsv()
+      .authorize(() => true)
+      .delimiter((_ctx, _resolve, translator) => (translator?.locale === 'de' ? ';' : ',')),
     // From the request's own context: administrators get a semicolon.
-    byUser: exportCsv().authorize(() => true).delimiter((ctx) => (ctx.user.admin ? ';' : ',')),
-    wrong: exportCsv().authorize(() => true).delimiter(() => '|' as never).onExport(RecordExport),
+    byUser: exportCsv()
+      .authorize(() => true)
+      .delimiter((ctx) => (ctx.user.admin ? ';' : ',')),
+    wrong: exportCsv()
+      .authorize(() => true)
+      .delimiter(() => '|' as never)
+      .onExport(RecordExport),
   },
 });
 
@@ -435,8 +480,14 @@ export const FileColumnsTable = defineTable({
   defaultSort: 'name',
   export: {
     all: exportCsv().authorize(() => true),
-    chosen: exportCsv().authorize(() => true).columns(['active', 'name', 'email', 'seen']).onExport(RecordExport),
-    admins: exportCsv().authorize(() => true).columns(['email', 'seen']).onExport(RecordExport),
+    chosen: exportCsv()
+      .authorize(() => true)
+      .columns(['active', 'name', 'email', 'seen'])
+      .onExport(RecordExport),
+    admins: exportCsv()
+      .authorize(() => true)
+      .columns(['email', 'seen'])
+      .onExport(RecordExport),
   },
 });
 
@@ -452,7 +503,10 @@ export class FileColumnsPage extends Controller {
   }
 
   async handle(ctx: ContextOf<typeof FileColumnsRequest> & Authenticated & { team: number }) {
-    return this.json({ table: await this.#tables.resolve(FileColumnsTable, ctx), listed: await this.#tables.exports(FileColumnsTable, ctx) });
+    return this.json({
+      table: await this.#tables.resolve(FileColumnsTable, ctx),
+      listed: await this.#tables.exports(FileColumnsTable, ctx),
+    });
   }
 }
 
@@ -462,7 +516,11 @@ export const SmallExportTable = defineTable({
   query: (db, ctx: TeamContext) => db.selectFrom('members').where('members.team_id', '=', ctx.team),
   key: 'members.id',
   columns: { name: column('members.name').sortable() },
-  export: { csv: exportCsv().max(3).authorize(() => true) },
+  export: {
+    csv: exportCsv()
+      .max(3)
+      .authorize(() => true),
+  },
 });
 
 /** Exports that record themselves: one of any size, one limited to three rows. */
@@ -470,11 +528,17 @@ export const AuditedTable = defineTable({
   name: 'audited',
   query: (db, ctx: TeamContext) => db.selectFrom('members').where('members.team_id', '=', ctx.team),
   key: 'members.id',
-  columns: { name: column('members.name').sortable().searchable(), email: column('members.email').visible(MemberPolicy, 'viewEmails') },
+  columns: {
+    name: column('members.name').sortable().searchable(),
+    email: column('members.email').visible(MemberPolicy, 'viewEmails'),
+  },
   filters: { role: filter.select('members.role', ['admin', 'member']) },
   export: {
     csv: exportCsv().authorize(MemberPolicy, 'export').onExport(RecordExport),
-    small: exportCsv().max(3).authorize(() => true).onExport(RecordExport),
+    small: exportCsv()
+      .max(3)
+      .authorize(() => true)
+      .onExport(RecordExport),
   },
 });
 
@@ -497,12 +561,28 @@ export const NamedTable = defineTable({
   key: 'members.id',
   columns: { name: column('members.name').sortable() },
   export: {
-    given: exportCsv().authorize(() => true).filename((ctx) => decodeURIComponent(ctx.request.headers.get('x-test-name') ?? '')),
-    day: exportCsv().authorize(() => true).filename((ctx, resolve) => `team-${ctx.params.team}-${new Date(resolve(Clock).now()).toISOString().slice(0, 10)}`),
-    fixed: exportCsv().authorize(() => true).filename('summer party'),
-    broken: exportCsv().authorize(() => true).filename(() => { throw new Error('no name for you'); }).onExport(RecordExport),
-    nothing: exportCsv().authorize(() => true).filename((() => undefined) as never).onExport(RecordExport),
-    number: exportCsv().authorize(() => true).filename((() => 42) as never),
+    given: exportCsv()
+      .authorize(() => true)
+      .filename((ctx) => decodeURIComponent(ctx.request.headers.get('x-test-name') ?? '')),
+    day: exportCsv()
+      .authorize(() => true)
+      .filename((ctx, resolve) => `team-${ctx.params.team}-${new Date(resolve(Clock).now()).toISOString().slice(0, 10)}`),
+    fixed: exportCsv()
+      .authorize(() => true)
+      .filename('summer party'),
+    broken: exportCsv()
+      .authorize(() => true)
+      .filename(() => {
+        throw new Error('no name for you');
+      })
+      .onExport(RecordExport),
+    nothing: exportCsv()
+      .authorize(() => true)
+      .filename((() => undefined) as never)
+      .onExport(RecordExport),
+    number: exportCsv()
+      .authorize(() => true)
+      .filename((() => 42) as never),
   },
 });
 
@@ -531,9 +611,15 @@ export class ExportLinksPage extends Controller {
 
   async handle(ctx: HttpContext & Authenticated & { team: number }) {
     const which = new URL(ctx.request.url).searchParams.get('which');
+
     if (which === 'unattached') return this.json({ exports: await this.#tables.exports(LedgerTable, ctx as never) });
     // Two tables on one page need their own prefixes: the guarded one has its page.
-    const table = ctx.route?.path.endsWith('/guarded-links') ? GuardedTable : ctx.route?.path.endsWith('/scoped-links') ? ScopedTable : ExportsOnlyTable;
+    const table = ctx.route?.path.endsWith('/guarded-links')
+      ? GuardedTable
+      : ctx.route?.path.endsWith('/scoped-links')
+        ? ScopedTable
+        : ExportsOnlyTable;
+
     return this.json({ exports: await this.#tables.exports(table, ctx as never) });
   }
 }
@@ -590,21 +676,30 @@ export const InputTable = defineTable({
       .visible((ctx: { user: { admin?: boolean } }) => ctx.user.admin === true)
       .input(() => {
         inputFactories.calls++;
+
         return r.object({ role: r.in(['admin', 'member']) });
       }),
-    setRole: action(SetRole).authorize(MemberPolicy, 'act').input(r.object({ role: r.in(['admin', 'member']) })),
+    setRole: action(SetRole)
+      .authorize(MemberPolicy, 'act')
+      .input(r.object({ role: r.in(['admin', 'member']) })),
     deactivate: action(Deactivate).authorize(MemberPolicy, 'act'),
     stale: action(Stale).authorize(MemberPolicy, 'act'),
   },
   bulk: {
     stale: bulk(StaleMany).authorize(MemberPolicy, 'act'),
-    setRole: bulk(SetRoles).authorize(MemberPolicy, 'act').input(r.object({ role: r.in(['admin', 'member']) })).max(5),
+    setRole: bulk(SetRoles)
+      .authorize(MemberPolicy, 'act')
+      .input(r.object({ role: r.in(['admin', 'member']) }))
+      .max(5),
     moveToTeam: bulk(MoveToTeam)
       .authorize(MemberPolicy, 'act')
       .input(() => {
         inputFactories.calls++;
+
         return r.object({
-          team: r.integer().exists(TeamRepository, 'id', { where: (query, ctx: HttpContext<Authenticated & { team: number }>) => query.where('id', '=', ctx.team) }),
+          team: r.integer().exists(TeamRepository, 'id', {
+            where: (query, ctx: HttpContext<Authenticated & { team: number }>) => query.where('id', '=', ctx.team),
+          }),
         });
       })
       .max(5),
@@ -613,6 +708,7 @@ export const InputTable = defineTable({
       .visible((ctx: { user: { admin?: boolean } }) => ctx.user.admin === true)
       .input(() => {
         inputFactories.calls++;
+
         return r.object({ team: r.integer().exists(TeamRepository, 'id') });
       }),
     deactivate: bulk(DeactivateMany).authorize(MemberPolicy, 'act'),
@@ -640,7 +736,11 @@ export const ByEmailBulkTable = defineTable({
 /** A base query that loads a relation: the table pages it like any other query. */
 export const WithTeamTable = defineTable({
   name: 'with-team',
-  query: (db, ctx: TeamContext) => db.selectFrom('members').where('members.team_id', '=', ctx.team).with('team', (team) => team.select('name')),
+  query: (db, ctx: TeamContext) =>
+    db
+      .selectFrom('members')
+      .where('members.team_id', '=', ctx.team)
+      .with('team', (team) => team.select('name')),
   key: 'members.id',
   columns: { name: column('members.name').sortable() },
   defaultSort: 'name',
@@ -684,15 +784,28 @@ export const TeamFilterTable = defineTable({
       async (resolve, ctx: TeamContext & { params: { team: string } }) => {
         filterOptions.calls++;
         filterOptions.params.push(ctx.params.team);
-        const rows = await resolve(Connections).get().selectFrom('members').select(['name', 'email', 'team_id']).where('team_id', '=', ctx.team).orderBy('name').execute();
+        const rows = await resolve(Connections)
+          .get()
+          .selectFrom('members')
+          .select(['name', 'email', 'team_id'])
+          .where('team_id', '=', ctx.team)
+          .orderBy('name')
+          .execute();
+
         // A row spread into the option: what else it carries (the e-mail) must not reach the props.
         return rows.map((row) => ({ ...row, value: row.name, label: `Member ${row.name}` }));
       },
       { column: 'name' },
     ),
     ada: filter.has('members', ['Ada', 'Mallory'], { column: 'name' }),
-    role: filter.has('members', (_resolve, ctx: TeamContext) => ((ctx.user as unknown as TestUser).admin ? ['admin', 'member'] : ['member']), { column: 'role' }),
-    hidden: filter.has('members', ['Ada'], { column: 'name' }).visible((ctx: { user: { admin?: boolean } }) => ctx.user.admin === true),
+    role: filter.has(
+      'members',
+      (_resolve, ctx: TeamContext) => ((ctx.user as unknown as TestUser).admin ? ['admin', 'member'] : ['member']),
+      { column: 'role' },
+    ),
+    hidden: filter
+      .has('members', ['Ada'], { column: 'name' })
+      .visible((ctx: { user: { admin?: boolean } }) => ctx.user.admin === true),
   },
   bulk: { touch: bulk(DeactivateMany).authorize(MemberPolicy, 'act').max(5) },
   export: { csv: exportCsv().authorize(() => true) },
@@ -705,7 +818,11 @@ export const RoleOptionsTable = defineTable({
   key: 'members.id',
   columns: { name: column('members.name').sortable(), role: column('members.role') },
   defaultSort: 'name',
-  filters: { role: filter.select('members.role', (_resolve, ctx: TeamContext) => ((ctx.user as unknown as TestUser).admin ? [{ value: 'admin', label: 'Administrators' }, 'member'] : ['member'])) },
+  filters: {
+    role: filter.select('members.role', (_resolve, ctx: TeamContext) =>
+      (ctx.user as unknown as TestUser).admin ? [{ value: 'admin', label: 'Administrators' }, 'member'] : ['member'],
+    ),
+  },
 });
 
 /** An action, a bulk action and an export that each decide for themselves — registered with middleware per endpoint. */
@@ -852,7 +969,9 @@ export class ExportInTransaction extends Controller {
   }
 
   handle(ctx: HttpContext<Authenticated & { team: number }>) {
-    return this.#connections.transaction(() => this.#tables.export(MembersTable.definition, 'csv', ctx as unknown as HttpContext));
+    return this.#connections.transaction(() =>
+      this.#tables.export(MembersTable.definition, 'csv', ctx as unknown as HttpContext),
+    );
   }
 }
 
@@ -959,13 +1078,16 @@ const PAGE_PATHS: Readonly<Record<string, string>> = {
 /** The URL of an endpoint of `table` in the app, for the page the table is attached to: `endpoint(MembersTable, 'action', 'deactivate')`. */
 export function endpoint(table: DataTable, kind: 'action' | 'bulk' | 'export', name: string, team = 1): string {
   const page = PAGE_PATHS[table.definition.name];
+
   if (page === undefined) throw new Error(`The fixture app has no page for the table '${table.definition.name}'.`);
   const segment = kind === 'action' ? 'actions' : kind === 'bulk' ? 'bulk' : 'export';
+
   return `/teams/${team}${page}/_tables/${table.definition.name}/${segment}/${name}`;
 }
 
 const routes = openRoutes((Route) => {
   const team = Route.prefix('/teams/:team').middleware(acting);
+
   team.get('/members', MembersPage).attach(MembersTable.endpoints());
   // The same table on a second page, whose request decides who may see it: its endpoints answer only an admin of the team.
   team.prefix('/in/:role').get('/members', AdminMembersPage).attach(MembersTable.endpoints());
@@ -998,17 +1120,29 @@ const routes = openRoutes((Route) => {
   team.get('/input', StubPage).attach(InputTable.endpoints());
   // A parameter in the page's path: the endpoints under it carry it, too.
   team.get('/views/:view', MembersPage).attach(MembersTable.endpoints());
-  Route.prefix('/bound/:team').middleware(acting).bind('team', TeamRepository).authorize(() => true).get('/members', MembersPage).attach(MembersTable.endpoints());
+  Route.prefix('/bound/:team')
+    .middleware(acting)
+    .bind('team', TeamRepository)
+    .authorize(() => true)
+    .get('/members', MembersPage)
+    .attach(MembersTable.endpoints());
   team.get('/admin-only', AdminOnlyPage).attach(AdminOnlyTable.endpoints());
-  team.middleware(traced('registrar')).get('/probed', StubPage).attach(
-    ProbedTable.endpoints({
-      export: { middleware: [traced('export-first'), traced('export-second')] },
-      bulk: { middleware: [traced('bulk')] },
-      action: { middleware: [traced('action')] },
-    }),
-  );
+  team
+    .middleware(traced('registrar'))
+    .get('/probed', StubPage)
+    .attach(
+      ProbedTable.endpoints({
+        export: { middleware: [traced('export-first'), traced('export-second')] },
+        bulk: { middleware: [traced('bulk')] },
+        action: { middleware: [traced('action')] },
+      }),
+    );
   // A path that holds the word `export`: the middleware follows the kind of endpoint, not the path. `all` runs on every kind.
-  team.prefix('/export').middleware(traced('registrar')).get('/', StubPage).attach(ProbedTable.endpoints({ middleware: [traced('all')], export: { middleware: [traced('export-first')] } }));
+  team
+    .prefix('/export')
+    .middleware(traced('registrar'))
+    .get('/', StubPage)
+    .attach(ProbedTable.endpoints({ middleware: [traced('all')], export: { middleware: [traced('export-first')] } }));
 });
 
 export interface TableTestApp {
@@ -1017,20 +1151,40 @@ export interface TableTestApp {
   readonly recorder: Recorder;
   /** Every query since the app started (or since `queries.length = 0`). */
   readonly queries: QueryEvent[];
-  request(path: string, init?: { user?: number; method?: string; json?: unknown; action?: boolean; form?: string; headers?: Record<string, string> }): Promise<Response>;
-  insert(rows: readonly Partial<{ id: number; team_id: number; name: string; email: string; role: string; created_at: string; last_seen_at: string | null; active: boolean | null }>[]): Promise<void>;
+  request(
+    path: string,
+    init?: { user?: number; method?: string; json?: unknown; action?: boolean; form?: string; headers?: Record<string, string> },
+  ): Promise<Response>;
+  insert(
+    rows: readonly Partial<{
+      id: number;
+      team_id: number;
+      name: string;
+      email: string;
+      role: string;
+      created_at: string;
+      last_seen_at: string | null;
+      active: boolean | null;
+    }>[],
+  ): Promise<void>;
   close(): Promise<void>;
 }
 
 /** A fresh database per app: SQLite in memory, or a new Postgres or MySQL database (dropped by `close()`). */
-async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url?: string }> {
-  if (driver === 'sqlite') return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
+async function freshDatabase(
+  driver: TestDriver,
+): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url?: string }> {
+  if (driver === 'sqlite')
+    return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
   if (driver === 'mysql') return freshMysqlDatabase();
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: silent });
+
   await sql`create database ${sql.id(name)}`.execute(admin.get());
   const url = new URL(PGSQL_URL!);
+
   url.pathname = `/${name}`;
+
   return {
     env: { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: url.href, DB_POOL_MAX: '3' },
     drop: async () => {
@@ -1045,10 +1199,17 @@ async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, 
  */
 async function freshMysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
-  const admin = new Connections({ connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } }, root: '/', logger: silent });
+  const admin = new Connections({
+    connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } },
+    root: '/',
+    logger: silent,
+  });
+
   await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
   const url = new URL(MYSQL_URL!);
+
   url.pathname = `/${name}`;
+
   return {
     env: { DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: url.href, DB_POOL_MAX: '3' },
     drop: async () => {
@@ -1069,50 +1230,112 @@ export const traced = (name: string) =>
     endpointTrace.push(name);
     if (ctx.request.headers.get('x-test-block') === name) return new Response('Too Many Requests', { status: 429 });
     if (ctx.request.headers.get('x-test-throw') === name) throw new Error(`${name} failed`);
+
     return next();
   });
 
 /** The team members of every test: Ada, Alan, Grace (protected by the policy) and Edsger in team 1, Mallory in team 2. */
 export const MEMBERS = [
-  { id: 1, team_id: 1, name: 'Ada', email: 'ada@example.com', role: 'admin', created_at: '2026-01-10 09:00:00', last_seen_at: '2026-10-01 10:00:00' },
-  { id: 2, team_id: 1, name: 'Alan', email: 'alan@example.com', role: 'member', created_at: '2026-02-10 09:00:00', last_seen_at: null },
-  { id: 3, team_id: 1, name: 'Grace', email: 'grace@example.com', role: 'member', created_at: '2026-03-10 09:00:00', last_seen_at: '2026-10-03 10:00:00' },
-  { id: 4, team_id: 1, name: 'Edsger', email: 'edsger@example.com', role: 'member', created_at: '2026-03-20 09:00:00', last_seen_at: null },
-  { id: 9, team_id: 2, name: 'Mallory', email: 'mallory@example.com', role: 'admin', created_at: '2026-01-01 09:00:00', last_seen_at: '2026-10-02 10:00:00' },
+  {
+    id: 1,
+    team_id: 1,
+    name: 'Ada',
+    email: 'ada@example.com',
+    role: 'admin',
+    created_at: '2026-01-10 09:00:00',
+    last_seen_at: '2026-10-01 10:00:00',
+  },
+  {
+    id: 2,
+    team_id: 1,
+    name: 'Alan',
+    email: 'alan@example.com',
+    role: 'member',
+    created_at: '2026-02-10 09:00:00',
+    last_seen_at: null,
+  },
+  {
+    id: 3,
+    team_id: 1,
+    name: 'Grace',
+    email: 'grace@example.com',
+    role: 'member',
+    created_at: '2026-03-10 09:00:00',
+    last_seen_at: '2026-10-03 10:00:00',
+  },
+  {
+    id: 4,
+    team_id: 1,
+    name: 'Edsger',
+    email: 'edsger@example.com',
+    role: 'member',
+    created_at: '2026-03-20 09:00:00',
+    last_seen_at: null,
+  },
+  {
+    id: 9,
+    team_id: 2,
+    name: 'Mallory',
+    email: 'mallory@example.com',
+    role: 'admin',
+    created_at: '2026-01-01 09:00:00',
+    last_seen_at: '2026-10-02 10:00:00',
+  },
 ];
 
 /** `translator: false` leaves the app without a `Translator`, as one without @marmeon/i18n. */
-export async function tableApp(driver: TestDriver, options: { readonly translator?: boolean; readonly root?: string } = {}): Promise<TableTestApp> {
+export async function tableApp(
+  driver: TestDriver,
+  options: { readonly translator?: boolean; readonly root?: string } = {},
+): Promise<TableTestApp> {
   const database = await freshDatabase(driver);
   const recorder = new Recorder();
-  const application = await createApplication({
-    // A test that runs startServer needs a root of its own, with the files of a build.
-    root: options.root ?? tempDir('marmeon-table-app-'),
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, TableServiceProvider],
-    modules: [defineModule({ name: 'table-test', routes })],
-  }, {
-    env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
-    override: (container) => {
-      container.instance(Logger, silent);
-      container.instance(Recorder, recorder);
-      // A translator speaking the request's `x-test-locale` (English without it).
-      if (options.translator !== false) container.scoped(Translator, (scope) => {
-        const locale = scope.make(IncomingRequest).headers.get('x-test-locale') ?? 'en';
-        const messages: Record<string, Record<string, string>> = {
-          en: { 'columns.name': 'Name', 'columns.role': 'Role' },
-          de: { 'columns.name': 'Name', 'columns.role': '=Rolle' },
-        };
-        return { locale, has: (key) => key in messages[locale]!, text: (key) => messages[locale]![key] ?? key };
-      });
-      // The request's user for the policies: from the same header the `acting` middleware reads.
-      container.scoped(Gate, (scope) => {
-        const auth = { user: async () => USERS[Number(scope.make(IncomingRequest).headers.get('x-test-user'))] } as unknown as Auth;
-        return new Gate(auth, withRequestGuard((Class) => scope.make(Class)));
-      });
+  const application = await createApplication(
+    {
+      // A test that runs startServer needs a root of its own, with the files of a build.
+      root: options.root ?? tempDir('marmeon-table-app-'),
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        DatabaseServiceProvider,
+        TableServiceProvider,
+      ],
+      modules: [defineModule({ name: 'table-test', routes })],
     },
-  });
+    {
+      env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+      override: (container) => {
+        container.instance(Logger, silent);
+        container.instance(Recorder, recorder);
+        // A translator speaking the request's `x-test-locale` (English without it).
+        if (options.translator !== false)
+          container.scoped(Translator, (scope) => {
+            const locale = scope.make(IncomingRequest).headers.get('x-test-locale') ?? 'en';
+            const messages: Record<string, Record<string, string>> = {
+              en: { 'columns.name': 'Name', 'columns.role': 'Role' },
+              de: { 'columns.name': 'Name', 'columns.role': '=Rolle' },
+            };
+
+            return { locale, has: (key) => key in messages[locale]!, text: (key) => messages[locale]![key] ?? key };
+          });
+        // The request's user for the policies: from the same header the `acting` middleware reads.
+        container.scoped(Gate, (scope) => {
+          const auth = {
+            user: async () => USERS[Number(scope.make(IncomingRequest).headers.get('x-test-user'))],
+          } as unknown as Auth;
+
+          return new Gate(
+            auth,
+            withRequestGuard((Class) => scope.make(Class)),
+          );
+        });
+      },
+    },
+  );
   const connections = application.container.make(Connections);
+
   await runMigration(connections, {
     up: (schema) =>
       schema.create('teams', (table) => {
@@ -1120,7 +1343,14 @@ export async function tableApp(driver: TestDriver, options: { readonly translato
         table.string('name');
       }),
   });
-  await connections.get().insertInto('teams').values([{ id: 1, name: 'Team one' }, { id: 2, name: 'Team two' }]).execute();
+  await connections
+    .get()
+    .insertInto('teams')
+    .values([
+      { id: 1, name: 'Team one' },
+      { id: 2, name: 'Team two' },
+    ])
+    .execute();
   await runMigration(connections, {
     up: (schema) =>
       schema.create('members', (table) => {
@@ -1149,17 +1379,25 @@ export async function tableApp(driver: TestDriver, options: { readonly translato
       }),
   });
   const queries: QueryEvent[] = [];
+
   connections.onQuery((query) => void queries.push(query));
   const db = connections.get();
   const insert: TableTestApp['insert'] = async (rows) => {
     if (rows.length === 0) return;
-    for (let at = 0; at < rows.length; at += 200) await db.insertInto('members').values(rows.slice(at, at + 200) as never).execute();
+    for (let at = 0; at < rows.length; at += 200)
+      await db
+        .insertInto('members')
+        .values(rows.slice(at, at + 200) as never)
+        .execute();
     // Postgres keeps its own counter for `id`, so it is set past the ids inserted above. An insert with an id moves MySQL's `auto_increment` on its own.
-    if (driver === 'pgsql') await sql`select setval(pg_get_serial_sequence('members', 'id'), (select max(id) from members))`.execute(db);
+    if (driver === 'pgsql')
+      await sql`select setval(pg_get_serial_sequence('members', 'id'), (select max(id) from members))`.execute(db);
   };
+
   await insert(MEMBERS);
   queries.length = 0;
   const kernel = createHttpKernel(application);
+
   return {
     application,
     connections,

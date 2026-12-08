@@ -64,6 +64,7 @@ export interface ClientHooks {
 /** The `before` event of `visit`: `cancelled` follows `cancel()`. */
 function beforeVisit(visit: PendingVisit): BeforeVisit {
   let cancelled = false;
+
   return {
     url: visit.target.href,
     method: visit.method,
@@ -84,17 +85,25 @@ export const hooks = /* @__PURE__ */ defineFeature(
   'hooks',
   (host: FeatureHost): ClientHooks => {
     const listeners: { [E in HookEvent]: Set<HookEvents[E]> } = { before: new Set(), invalid: new Set() };
+
     host.on('visit', (visit) => {
       if (listeners.before.size === 0) return undefined;
       const event = beforeVisit(visit);
+
       notify(listeners.before, event);
+
       return event.cancelled ? false : undefined;
     });
-    host.navigator.on('error', (errors, visit) => notify(listeners.invalid, { errors, url: visit.url, method: visit.method, name: visit.name }));
+    host.navigator.on('error', (errors, visit) =>
+      notify(listeners.invalid, { errors, url: visit.url, method: visit.method, name: visit.name }),
+    );
+
     return {
       on: (event, listener) => {
         const set = listeners[event] as Set<typeof listener>;
+
         set.add(listener);
+
         return () => void set.delete(listener);
       },
     };

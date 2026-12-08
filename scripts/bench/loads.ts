@@ -12,10 +12,13 @@ const loads = { total: 0, typescript: 0, packages: {} as Record<string, number> 
 registerHooks({
   load(url, context, nextLoad) {
     const result = nextLoad(url, context);
+
     loads.total++;
     if (result.format === 'module-typescript' || result.format === 'commonjs-typescript') loads.typescript++;
     const name = packageOf(url);
+
     loads.packages[name] = (loads.packages[name] ?? 0) + 1;
+
     return result;
   },
 });
@@ -24,8 +27,10 @@ registerHooks({
 function packageOf(url: string): string {
   if (url.startsWith('node:')) return 'node:';
   const installed = /node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/.exec(url);
+
   if (installed) return installed[1]!;
   const workspace = /\/packages\/([^/]+)\/(?:dist|src)\//.exec(url);
+
   return workspace ? `@marmeon/${workspace[1]}` : 'app';
 }
 

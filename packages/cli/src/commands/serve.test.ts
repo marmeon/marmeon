@@ -11,7 +11,12 @@ import { ServeCommand } from './serve.ts';
 
 const migrations = vi.hoisted(() => ({ close: vi.fn(), watch: vi.fn() }));
 const unlisted = vi.hoisted(() => ({ warnUnlisted: vi.fn((..._args: unknown[]) => 0) }));
-const server = vi.hoisted(() => ({ close: vi.fn(async () => {}), lastError: { close: vi.fn(), idle: vi.fn() }, startLastError: vi.fn(), startServer: vi.fn() }));
+const server = vi.hoisted(() => ({
+  close: vi.fn(async () => {}),
+  lastError: { close: vi.fn(), idle: vi.fn() },
+  startLastError: vi.fn(),
+  startServer: vi.fn(),
+}));
 
 vi.mock('@marmeon/server', () => ({
   ServerConfig: class {},
@@ -41,13 +46,25 @@ async function serve(nodeEnv: string, root = '/nowhere', warn: (text: string) =>
   server.startServer.mockImplementation(async () => ({ close: server.close }));
   server.startLastError.mockImplementation(async () => server.lastError);
   migrations.watch.mockImplementation(async () => ({ close: migrations.close }));
-  const app = { container: { has: () => false }, modules: [], providers: [class Provider { static [providerJobs] = []; }], definition: { root }, shutdownTimeoutMs: 10_000 } as unknown as Application;
+  const app = {
+    container: { has: () => false },
+    modules: [],
+    providers: [
+      class Provider {
+        static [providerJobs] = [];
+      },
+    ],
+    definition: { root },
+    shutdownTimeoutMs: 10_000,
+  } as unknown as Application;
+
   lastApp = app;
   const logger = { info: () => {} } as unknown as Logger;
   const devProcesses = { all: () => [] } as unknown as DevProcesses;
   const command = new ServeCommand(app, logger, {} as RouteTypes, devProcesses);
   const output = { error: () => {}, warn, info: () => {} } as unknown as CommandInput['output'];
   const running = command.handle({ args: [], options: {}, output, root, spawn: async () => 0, prompt: noPrompt });
+
   await vi.waitFor(() => expect(server.startServer).toHaveBeenCalled());
   await vi.waitFor(() => expect(process.listenerCount('SIGINT')).toBeGreaterThan(0));
   process.emit('SIGINT');
@@ -100,23 +117,27 @@ describe('marmeon serve and the versions of the @marmeon packages', () => {
   function mixedApp(): string {
     const root = realpathSync(tempDir('marmeon-serve-packages-'));
     const versions = { '@marmeon/core': '1.0.0-rc.1', '@marmeon/storage': '0.4.0' };
+
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: versions }));
     for (const [name, version] of Object.entries(versions)) {
       mkdirSync(join(root, 'node_modules', name), { recursive: true });
       writeFileSync(join(root, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
     }
+
     return root;
   }
 
   it('warns once at the start of the development server and starts it all the same', async () => {
     const warn = vi.fn();
+
     await serve('development', mixedApp(), warn);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('@marmeon/storage is 0.4.0, the app\'s framework is 1.0.0-rc.1'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("@marmeon/storage is 0.4.0, the app's framework is 1.0.0-rc.1"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('pnpm add -E @marmeon/storage@1.0.0-rc.1'));
   });
 
   it('reads nothing of the packages for a production server', async () => {
     const warn = vi.fn();
+
     await serve('production', mixedApp(), warn);
     expect(warn).not.toHaveBeenCalled();
   });

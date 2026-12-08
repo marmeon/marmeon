@@ -34,6 +34,7 @@ const location = (root: string, file: string, line: number): SourceLocation => (
 /** Whether `file` is inside `root` (no way out through `..` or a link's name). */
 const inside = (root: string, file: string) => {
   const path = relative(root, file);
+
   return path !== '' && !path.startsWith('..') && !isAbsolute(path);
 };
 
@@ -41,15 +42,22 @@ const inside = (root: string, file: string) => {
 export async function findController(root: string, name: string): Promise<SourceLocation | undefined> {
   if (!IDENTIFIER.test(name)) return undefined;
   const declaration = new RegExp(`^export\\s+(?:default\\s+)?(?:abstract\\s+)?class\\s+${name.replaceAll('$', '\\$')}\\b`, 'm');
+
   for (const pattern of SOURCES) {
-    for await (const found of glob(pattern, { cwd: root, exclude: (path) => /node_modules|(^|\/)dist\/|\.test\.ts$/.test(String(path)) })) {
+    for await (const found of glob(pattern, {
+      cwd: root,
+      exclude: (path) => /node_modules|(^|\/)dist\/|\.test\.ts$/.test(String(path)),
+    })) {
       const file = join(root, found);
+
       if (!inside(root, file)) continue;
       const text = await readFile(file, 'utf8').catch(() => '');
       const match = declaration.exec(text);
+
       if (match) return location(root, file, text.slice(0, match.index).split('\n').length);
     }
   }
+
   return undefined;
 }
 
@@ -57,9 +65,12 @@ export async function findController(root: string, name: string): Promise<Source
 export function findView(root: string, component: string): SourceLocation | undefined {
   if (!COMPONENT.test(component)) return undefined;
   const [module, ...rest] = component.split('/');
+
   for (const extension of ['tsx', 'jsx']) {
     const file = join(root, 'modules', module!, 'views', `${rest.join('/')}.${extension}`);
+
     if (inside(root, file) && existsSync(file)) return location(root, file, 1);
   }
+
   return undefined;
 }

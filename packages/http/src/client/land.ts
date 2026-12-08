@@ -4,7 +4,10 @@ import type { NavigatorCore } from './core.ts';
 import { keepDeferred, mergePage, type ResetProps } from './merge.ts';
 
 /** What landing props needs of the navigator. */
-export type LandCore = Pick<NavigatorCore, 'cache' | 'page' | 'key' | 'left' | 'transitioning' | 'props' | 'setPage' | 'draw' | 'paint'>;
+export type LandCore = Pick<
+  NavigatorCore,
+  'cache' | 'page' | 'key' | 'left' | 'transitioning' | 'props' | 'setPage' | 'draw' | 'paint'
+>;
 
 /**
  * Merges loaded props into the page of history entry `key` — and shows it, if that is the page on screen. `replace`: the
@@ -23,9 +26,11 @@ export async function land(
   if (core.left) return undefined;
   const onScreen = core.key === key && !core.transitioning;
   const target = onScreen ? core.page : core.cache.peek(key)?.page;
+
   // The entry shows another URL now (a replacing visit): these props are not for it.
   if (!target || target.url !== page.url || target.component !== page.component) return undefined;
   const merged = replace ? keepDeferred(target, loaded) : mergePage(target, loaded, reset);
+
   updatePage(core.cache, key, merged);
   landed?.();
   if (onScreen) {
@@ -33,5 +38,6 @@ export async function land(
     await core.draw(core.paint(key, merged), { preserveState: true });
     if (replace) core.props.load();
   }
+
   return merged;
 }

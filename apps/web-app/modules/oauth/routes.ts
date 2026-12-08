@@ -21,7 +21,10 @@ export default defineRoutes((Route) => {
   // The buttons — an island, which a page of yours places with `<Island route="oauth.sign-in" />`.
   guests.get('/oauth/sign-in', ShowSignInButtonsController).name('oauth.sign-in');
   // A POST only: a GET that opened a flow could be made by any page that links to it.
-  guests.middleware(throttle('oauth.redirect')).post(`/auth/${PROVIDER}/redirect`, OAuthRedirectController).name('oauth.redirect');
+  guests
+    .middleware(throttle('oauth.redirect'))
+    .post(`/auth/${PROVIDER}/redirect`, OAuthRedirectController)
+    .name('oauth.redirect');
 
   // Decided for the panel: only signed-in people manage their accounts. Linking and unlinking carry no `confirmedPassword()`, on purpose: the
   // confirmation can come from a provider as well as from a password (an account without a password has none to type), and `SocialAccounts`
@@ -30,12 +33,19 @@ export default defineRoutes((Route) => {
   // The panel — an island, which a settings page of yours places with `<Island route="oauth.accounts" />`.
   account.get('/oauth/accounts', ShowConnectedAccountsController).name('oauth.accounts');
   // A POST only, like the sign-in's start. Only an account whose address is confirmed links one; `SocialAccounts` checks that too.
-  account.middleware(verified()).middleware(throttle('oauth.link')).post(`/oauth/accounts/${PROVIDER}`, LinkSocialAccountController).name('oauth.link');
+  account
+    .middleware(verified())
+    .middleware(throttle('oauth.link'))
+    .post(`/oauth/accounts/${PROVIDER}`, LinkSocialAccountController)
+    .name('oauth.link');
   // One removal per session at a time (block()): two that arrive together could each see another way in that the other takes away.
   account.post(`/oauth/accounts/${PROVIDER}/remove`, UnlinkSocialAccountController).name('oauth.unlink').block();
   // Confirming with a provider: the buttons for the confirmation page of your app, and the start of the round trip.
   account.get('/oauth/confirm', ShowConfirmButtonsController).name('oauth.confirm-options');
-  account.middleware(throttle('oauth.confirm')).post(`/oauth/confirm/${PROVIDER}`, ConfirmWithProviderController).name('oauth.confirm');
+  account
+    .middleware(throttle('oauth.confirm'))
+    .post(`/oauth/confirm/${PROVIDER}`, ConfirmWithProviderController)
+    .name('oauth.confirm');
 
   // Not behind `guest()` or `authenticate()`: the provider sends the browser back here, and this route also completes the flows of a
   // signed-in person (linking an account, confirming one), which `guest()` would turn away before the flow is spent. The flow itself is

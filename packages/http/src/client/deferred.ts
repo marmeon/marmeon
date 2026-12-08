@@ -51,6 +51,7 @@ export class PropLoader {
    */
   load(): void {
     const { page, key } = this.#core;
+
     if (key === undefined || !page.deferredProps) return;
     this.#run((loader) => loader.loadPage(key, page));
   }
@@ -65,6 +66,7 @@ export class PropLoader {
   async receiveStreamed(group: string, streamed: DeferredResult | null): Promise<void> {
     // Not a streamed group, and the code not there: the first page streams none, nothing to fetch for it.
     const loader = this.#ready ?? (this.#streamed.has(group) ? await this.#load() : undefined);
+
     if (loader) return loader.receiveStreamed(group, streamed);
     // The code could not load: the group is asked for like any deferred group, by the loader that comes next.
     this.#streamed.delete(group);

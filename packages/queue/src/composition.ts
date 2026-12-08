@@ -1,4 +1,13 @@
-import { BatchRefusedError, type NewBatch, type PruneBatchesOptions, type Settlement, type StoredBatch, type StoredBatchState, type StoredMember, type StoredPush } from './driver.ts';
+import {
+  BatchRefusedError,
+  type NewBatch,
+  type PruneBatchesOptions,
+  type Settlement,
+  type StoredBatch,
+  type StoredBatchState,
+  type StoredMember,
+  type StoredPush,
+} from './driver.ts';
 import { PRIORITY_LIMIT, QueueError } from './registry.ts';
 
 /** The format version of a stored batch: the `v` of its structure. A reader of another version never reads it and a writer never writes it. */
@@ -21,15 +30,19 @@ export function isCompositionId(value: unknown): value is string {
 }
 
 const CONTINUATIONS = ['then', 'catch', 'finally', 'parent'] as const;
+
 type Continuations = { readonly [name in (typeof CONTINUATIONS)[number]]?: StoredPush };
 
 /** The continuations of `source` that are set, as an object of their own. */
 function continuationsOf(source: { readonly [name in (typeof CONTINUATIONS)[number]]?: StoredPush | undefined }): Continuations {
   const kept: { -readonly [name in (typeof CONTINUATIONS)[number]]?: StoredPush } = {};
+
   for (const name of CONTINUATIONS) {
     const continuation = source[name];
+
     if (continuation !== undefined) kept[name] = continuation;
   }
+
   return kept;
 }
 
@@ -68,7 +81,10 @@ export interface BatchState {
  * the id of the job that failed). A flow has an entry for each member and none for any other job; a batch has entries only for members that
  * ended, and a job without one has not been seen yet.
  */
-export type MemberState = { readonly state: 'pending' } | { readonly state: 'done' } | { readonly state: 'failed'; readonly job: string };
+export type MemberState =
+  | { readonly state: 'pending' }
+  | { readonly state: 'done' }
+  | { readonly state: 'failed'; readonly job: string };
 
 /** The entry `create` stores for each member of a flow: it has not ended. */
 export interface MemberEntry {
@@ -81,7 +97,9 @@ export interface MemberEntry {
 export class MemberStateError extends Error {}
 
 /** The state a driver stores for `member` in the step that applied an event: the member ended (`pending` is written by `create` only). */
-export type MemberWrite = ({ readonly state: 'done' } | { readonly state: 'failed'; readonly job: string }) & { readonly member: string };
+export type MemberWrite = ({ readonly state: 'done' } | { readonly state: 'failed'; readonly job: string }) & {
+  readonly member: string;
+};
 
 /** What happens to a batch: a job ends, a batch is cancelled, jobs are added. */
 export type BatchEvent =
@@ -93,7 +111,8 @@ export type BatchEvent =
   | { readonly type: 'parentReopened' }
   | { readonly type: 'added'; readonly count: number };
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /** The state a batch starts with, whatever it holds: no check. {@link newBatchProblem} checks it by reading it back. */
@@ -122,16 +141,21 @@ export function newBatchProblem(batch: NewBatch): string | undefined {
     if (!isCompositionId(batch.id)) return 'A batch id must be a UUID.';
     if (batch.kind !== 'batch' && batch.kind !== 'flow') return 'A batch is a batch or a flow.';
     if (!Number.isSafeInteger(batch.total) || batch.total < 0) return 'The total of a batch is a whole number, 0 or more.';
-    if (batch.name !== undefined && (typeof batch.name !== 'string' || batch.name.length > MAX_BATCH_NAME)) return `The name of a batch is a string of at most ${MAX_BATCH_NAME} characters.`;
+    if (batch.name !== undefined && (typeof batch.name !== 'string' || batch.name.length > MAX_BATCH_NAME))
+      return `The name of a batch is a string of at most ${MAX_BATCH_NAME} characters.`;
     if (batch.kind === 'batch' && batch.members !== undefined) return 'Only a flow has members.';
     if (batch.kind === 'flow') {
       if (!Array.isArray(batch.members)) return 'A flow needs its members.';
       if (batch.members.length !== batch.total) return 'A flow has as many members as its total.';
       if (batch.total > MAX_FLOW_CHILDREN) return `A node of a flow has at most ${MAX_FLOW_CHILDREN} children.`;
-      if (batch.members.some((member) => !isObject(member) || !isCompositionId(member.id) || typeof member.job !== 'string')) return 'A member of a flow has a UUID as its id and a job name.';
-      if (new Set(batch.members.map((member) => member.id)).size !== batch.members.length) return 'A member of a flow appears once.';
+      if (batch.members.some((member) => !isObject(member) || !isCompositionId(member.id) || typeof member.job !== 'string'))
+        return 'A member of a flow has a UUID as its id and a job name.';
+      if (new Set(batch.members.map((member) => member.id)).size !== batch.members.length)
+        return 'A member of a flow appears once.';
     }
+
     const reason = readBatchState(JSON.parse(JSON.stringify(buildState(batch, 0)))).reason;
+
     return reason === undefined ? undefined : `The batch cannot be stored: ${reason}.`;
   } catch {
     return 'The batch cannot be stored.';
@@ -141,7 +165,9 @@ export function newBatchProblem(batch: NewBatch): string | undefined {
 /** The state of a batch just created at `now`. Throws for a batch {@link newBatchProblem} names. */
 export function newBatchState(batch: NewBatch, now: number): BatchState {
   const problem = newBatchProblem(batch);
+
   if (problem !== undefined) throw new TypeError(problem);
+
   return buildState(batch, now);
 }
 
@@ -149,8 +175,14 @@ export function newBatchState(batch: NewBatch, now: number): BatchState {
  * The state of a batch just created, the continuations that are due already, and the entries the driver stores for the members of a flow (none for a batch): a batch of no job queues `then` and `finally`, a flow of no
  * child its `parent`. Throws for a batch {@link newBatchProblem} names.
  */
-export function startBatch(batch: NewBatch, now: number): { state: BatchState; push: StoredPush[]; members: readonly MemberEntry[] } {
-  return { ...resolveContinuations(newBatchState(batch, now), false, now), members: (batch.members ?? []).map(({ id, job }) => ({ member: id, job, state: 'pending' as const })) };
+export function startBatch(
+  batch: NewBatch,
+  now: number,
+): { state: BatchState; push: StoredPush[]; members: readonly MemberEntry[] } {
+  return {
+    ...resolveContinuations(newBatchState(batch, now), false, now),
+    members: (batch.members ?? []).map(({ id, job }) => ({ member: id, job, state: 'pending' as const })),
+  };
 }
 
 /**
@@ -161,14 +193,20 @@ export function startBatch(batch: NewBatch, now: number): { state: BatchState; p
  */
 export function batchDueForPrune(state: BatchState, options: PruneBatchesOptions): boolean {
   const { finishedAt, cancelledAt, createdAt, pendingJobs, parentSettledAt, parentFailedAt } = state;
+
   if (state.kind === 'flow') {
     if (parentSettledAt !== undefined) return options.finishedBefore !== undefined && parentSettledAt < options.finishedBefore;
     if (parentFailedAt !== undefined) return options.failedBefore !== undefined && parentFailedAt < options.failedBefore;
   } else if (finishedAt !== undefined) {
     const before = pendingJobs === 0 || cancelledAt !== undefined ? options.finishedBefore : options.failedBefore;
+
     return before !== undefined && finishedAt < before;
   }
-  return (cancelledAt !== undefined && options.cancelledBefore !== undefined && cancelledAt < options.cancelledBefore) || (options.unfinishedBefore !== undefined && createdAt < options.unfinishedBefore);
+
+  return (
+    (cancelledAt !== undefined && options.cancelledBefore !== undefined && cancelledAt < options.cancelledBefore) ||
+    (options.unfinishedBefore !== undefined && createdAt < options.unfinishedBefore)
+  );
 }
 
 /** Whether every job of the batch has ended: only the failed ones are left. */
@@ -184,11 +222,13 @@ function resolveContinuations(state: BatchState, firstFailure: boolean, now: num
   const owed: { -readonly [name in ContinuationName]?: StoredPush } = continuationsOf(state);
   const take = (name: ContinuationName): void => {
     const continuation = owed[name];
+
     if (continuation === undefined) return;
     push.push(continuation);
     delete owed[name];
   };
   const ran = allRan(state);
+
   if (state.kind === 'batch') {
     if (state.pendingJobs === 0 && state.cancelledAt === undefined) take('then');
     if (firstFailure) take('catch');
@@ -196,7 +236,9 @@ function resolveContinuations(state: BatchState, firstFailure: boolean, now: num
   } else if (state.cancelledAt !== undefined || (state.allowFailures ? ran : state.pendingJobs === 0)) {
     take('parent');
   }
+
   const { then: _then, catch: _catch, finally: _finally, parent: _parent, ...counters } = state;
+
   return { state: { ...counters, ...(state.finishedAt === undefined && ran ? { finishedAt: now } : {}), ...owed }, push };
 }
 
@@ -216,9 +258,16 @@ export function applyBatchEvent(
   now: number,
   member: MemberState | undefined,
 ): { state: BatchState; push: StoredPush[]; changed: boolean; member?: MemberWrite } {
-  if ('member' in event && member !== undefined && member.state !== 'pending' && member.state !== 'done' && member.state !== 'failed') {
+  if (
+    'member' in event &&
+    member !== undefined &&
+    member.state !== 'pending' &&
+    member.state !== 'done' &&
+    member.state !== 'failed'
+  ) {
     throw new MemberStateError('A member has a state this release does not know.');
   }
+
   const unchanged = { state, push: [], changed: false };
   let { totalJobs, pendingJobs, failedJobs, cancelledAt } = state;
   let write: MemberWrite | undefined;
@@ -237,6 +286,7 @@ export function applyBatchEvent(
         // Every job that is left has failed already: none is left to end.
         return unchanged;
       }
+
       write = { member: event.member, state: 'done' };
       pendingJobs -= 1;
       break;
@@ -248,15 +298,19 @@ export function applyBatchEvent(
       break;
     case 'parentSettled':
       if (state.kind !== 'flow' || state.parentSettledAt !== undefined) return unchanged;
+
       return { state: { ...state, parentSettledAt: now }, push: [], changed: true };
     case 'parentReopened': {
       // The parent is back on the queue: the flow no longer says it failed.
       if (state.kind !== 'flow' || state.parentFailedAt === undefined) return unchanged;
       const { parentFailedAt: _failed, ...reopened } = state;
+
       return { state: reopened, push: [], changed: true };
     }
+
     case 'parentFailed':
       if (state.kind !== 'flow') return unchanged;
+
       return { state: { ...state, parentFailedAt: now }, push: [], changed: true };
     case 'cancelled':
       if (cancelledAt !== undefined || allRan(state)) return unchanged;
@@ -272,28 +326,55 @@ export function applyBatchEvent(
       return unchanged;
   }
 
-  const { state: next, push } = resolveContinuations({ ...state, totalJobs, pendingJobs, failedJobs, ...(cancelledAt === undefined ? {} : { cancelledAt }) }, event.type === 'failed' && state.failedJobs === 0, now);
+  const { state: next, push } = resolveContinuations(
+    { ...state, totalJobs, pendingJobs, failedJobs, ...(cancelledAt === undefined ? {} : { cancelledAt }) },
+    event.type === 'failed' && state.failedJobs === 0,
+    now,
+  );
+
   return { state: next, push, changed: true, ...(write === undefined ? {} : { member: write }) };
 }
 
 /** The result of {@link readBatchState}: the state, or `undefined` with the reason it was not read, a clause that completes a sentence such as "The stored batch cannot be read: …". */
-export type BatchRead = { readonly state: BatchState; readonly reason?: undefined } | { readonly state: undefined; readonly reason: string };
+export type BatchRead =
+  | { readonly state: BatchState; readonly reason?: undefined }
+  | { readonly state: undefined; readonly reason: string };
 
 function readPush(value: unknown): StoredPush | undefined | null {
   if (value === undefined) return undefined;
   if (!isObject(value) || typeof value.queue !== 'string' || typeof value.payload !== 'string') return null;
-  if (value.priority !== undefined && (typeof value.priority !== 'number' || !Number.isSafeInteger(value.priority) || Math.abs(value.priority) > PRIORITY_LIMIT)) return null;
+  if (
+    value.priority !== undefined &&
+    (typeof value.priority !== 'number' || !Number.isSafeInteger(value.priority) || Math.abs(value.priority) > PRIORITY_LIMIT)
+  )
+    return null;
+
   return { queue: value.queue, payload: value.payload, ...(value.priority === undefined ? {} : { priority: value.priority }) };
 }
 
 const refused = (reason: string): BatchRead => ({ state: undefined, reason });
 
 function readV1(json: Record<string, unknown>): BatchRead {
-  const { id, kind, name, totalJobs, pendingJobs, failedJobs, allowFailures, createdAt, cancelledAt, finishedAt, parentSettledAt, parentFailedAt } = json;
+  const {
+    id,
+    kind,
+    name,
+    totalJobs,
+    pendingJobs,
+    failedJobs,
+    allowFailures,
+    createdAt,
+    cancelledAt,
+    finishedAt,
+    parentSettledAt,
+    parentFailedAt,
+  } = json;
+
   if (!isCompositionId(id)) return refused('the id is not a UUID');
   if (kind !== 'batch' && kind !== 'flow') return refused('the kind is neither batch nor flow');
   if (name !== undefined && typeof name !== 'string') return refused('the name is not a string');
-  if (!isCount(totalJobs) || !isCount(pendingJobs) || !isCount(failedJobs) || !isCount(createdAt)) return refused('a count is not a whole number');
+  if (!isCount(totalJobs) || !isCount(pendingJobs) || !isCount(failedJobs) || !isCount(createdAt))
+    return refused('a count is not a whole number');
   if (failedJobs > pendingJobs) return refused('more jobs failed than are pending');
   if (cancelledAt !== undefined && !isCount(cancelledAt)) return refused('cancelledAt is not a time');
   if (finishedAt !== undefined && !isCount(finishedAt)) return refused('finishedAt is not a time');
@@ -301,11 +382,14 @@ function readV1(json: Record<string, unknown>): BatchRead {
   if (parentFailedAt !== undefined && !isCount(parentFailedAt)) return refused('parentFailedAt is not a time');
   if (typeof allowFailures !== 'boolean') return refused('allowFailures is not true or false');
   const continuations: { -readonly [name in ContinuationName]?: StoredPush } = {};
+
   for (const continuation of CONTINUATIONS) {
     const read = readPush(json[continuation]);
+
     if (read === null) return refused(`the ${continuation} is not a job to queue`);
     if (read !== undefined) continuations[continuation] = read;
   }
+
   return {
     state: {
       v: BATCH_FORMAT,
@@ -341,9 +425,13 @@ export function readBatchState(json: unknown): BatchRead {
   if (!isObject(json)) return refused('it is not an object');
   const version = json.v;
   const reader = typeof version === 'number' && Object.hasOwn(BATCH_READERS, version) ? BATCH_READERS[version] : undefined;
+
   if (reader === undefined) {
-    return refused(`the format version is ${typeof version === 'number' ? version : 'missing'}; this release reads versions ${Object.keys(BATCH_READERS).join(', ')}`);
+    return refused(
+      `the format version is ${typeof version === 'number' ? version : 'missing'}; this release reads versions ${Object.keys(BATCH_READERS).join(', ')}`,
+    );
   }
+
   return reader(json);
 }
 
@@ -351,7 +439,11 @@ export function readBatchState(json: unknown): BatchRead {
  * The batch as an app may see it: counters and ids, no continuation and so no payload. `failedJobIds` are the jobs of the members in the
  * failed state and `members` those of a flow (in the order `create` gave them, each with its state), which the driver reads from its member store.
  */
-export function toStoredBatch(state: BatchState, failedJobIds: readonly string[], members: readonly StoredMember[] | undefined): StoredBatch {
+export function toStoredBatch(
+  state: BatchState,
+  failedJobIds: readonly string[],
+  members: readonly StoredMember[] | undefined,
+): StoredBatch {
   return {
     v: state.v,
     id: state.id,
@@ -398,33 +490,50 @@ export function toStoredState(state: BatchState): StoredBatchState {
 export function settlementProblem(settlement: Settlement | undefined): string | undefined {
   if (settlement === undefined) return undefined;
   const { batch, result, parentOf } = settlement;
+
   if (parentOf !== undefined && !isCompositionId(parentOf)) return 'The flow a parent job settles must be a UUID.';
   if (batch !== undefined) {
     if (!isObject(batch)) return 'The settlement of a batch is an object.';
-    if (!isCompositionId(batch.id) || !isCompositionId(batch.member) || !isCompositionId(batch.job)) return 'The batch, member and job of a settlement must be UUIDs.';
-    if (batch.outcome !== 'succeeded' && batch.outcome !== 'skipped' && batch.outcome !== 'failed') return 'The outcome of a settlement is succeeded, skipped or failed.';
+    if (!isCompositionId(batch.id) || !isCompositionId(batch.member) || !isCompositionId(batch.job))
+      return 'The batch, member and job of a settlement must be UUIDs.';
+    if (batch.outcome !== 'succeeded' && batch.outcome !== 'skipped' && batch.outcome !== 'failed')
+      return 'The outcome of a settlement is succeeded, skipped or failed.';
   }
+
   if (result !== undefined) {
     if (!isObject(result)) return 'The result of a settlement is an object.';
     if (!isCompositionId(result.id)) return 'The id of a result must be a UUID.';
     if (result.batch !== undefined && !isCompositionId(result.batch)) return 'The batch of a result must be a UUID.';
-    if (batch !== undefined && result.batch !== undefined && result.batch !== batch.id) return 'The result belongs to another batch than the one the settlement settles.';
-    if (batch !== undefined && result.id !== batch.job) return 'A job writes its own result only: the result id is the job id of the settlement.';
-    if (typeof result.job !== 'string' || typeof result.value !== 'string' || typeof result.expiresAt !== 'number' || !Number.isFinite(result.expiresAt)) return 'A result has a job name, a value and a time it expires.';
+    if (batch !== undefined && result.batch !== undefined && result.batch !== batch.id)
+      return 'The result belongs to another batch than the one the settlement settles.';
+    if (batch !== undefined && result.id !== batch.job)
+      return 'A job writes its own result only: the result id is the job id of the settlement.';
+    if (
+      typeof result.job !== 'string' ||
+      typeof result.value !== 'string' ||
+      typeof result.expiresAt !== 'number' ||
+      !Number.isFinite(result.expiresAt)
+    )
+      return 'A result has a job name, a value and a time it expires.';
   }
+
   return undefined;
 }
 
 /** The event a valid settlement of a batch stands for. */
 export function settlementEvent(batch: NonNullable<Settlement['batch']>): BatchEvent {
-  return batch.outcome === 'failed' ? { type: 'failed', member: batch.member, job: batch.job } : { type: batch.outcome, member: batch.member };
+  return batch.outcome === 'failed'
+    ? { type: 'failed', member: batch.member, job: batch.job }
+    : { type: batch.outcome, member: batch.member };
 }
 
 /** `payload`, the JSON of a job record, written again with `availableAt` set to `now` — the job is claimable from now. Unchanged when it is no JSON object. */
 export function withAvailableAt(payload: string, now: number): string {
   try {
     const value: unknown = JSON.parse(payload);
+
     if (!isObject(value)) return payload;
+
     return JSON.stringify({ ...value, availableAt: now });
   } catch {
     return payload;

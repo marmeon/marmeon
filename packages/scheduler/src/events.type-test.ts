@@ -9,5 +9,6 @@ export function due(event: ScheduledTaskEvent, result: TaskResult, run: TaskRun)
   void result.minute;
   // @ts-expect-error — and in a run
   void run.minute;
+
   return [event.dueAt, result.dueAt, run.dueAt];
 }

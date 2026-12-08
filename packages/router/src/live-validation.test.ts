@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { isLiveValidation, issueOfFields, liveValidationFields, VALIDATE_HEADER } from './live-validation.ts';
 
-const request = (header?: string) => new Request('http://localhost/x', { method: 'POST', headers: header === undefined ? {} : { [VALIDATE_HEADER]: header } });
+const request = (header?: string) =>
+  new Request('http://localhost/x', { method: 'POST', headers: header === undefined ? {} : { [VALIDATE_HEADER]: header } });
 
 describe('live validation', () => {
   it('reads the named fields — trimmed, deduplicated, paths allowed, nonsense left out', () => {
     expect(liveValidationFields(request())).toBeUndefined();
-    expect(liveValidationFields(request(' name , email,name ,address.city, links.0.url'))).toEqual(['name', 'email', 'address.city', 'links.0.url']);
+    expect(liveValidationFields(request(' name , email,name ,address.city, links.0.url'))).toEqual([
+      'name',
+      'email',
+      'address.city',
+      'links.0.url',
+    ]);
     expect(liveValidationFields(request('a b,<script>,..,x.'))).toEqual([]);
     expect(liveValidationFields(request(Array.from({ length: 100 }, (_, i) => `f${i}`).join(',')))).toHaveLength(64);
   });

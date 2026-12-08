@@ -23,11 +23,14 @@ export type Backend = import('@marmeon/live').LiveBackend;
 
 export function liveTypes() {
   const profile = { name: 'Ada' };
+
   // A page follows a channel — its own props and the shared ones by name.
   view('users/Show' as never, { profile, activity: [] as string[] }).live('users.1', { only: ['profile', 'activity'] });
   view('users/Show' as never, { profile }).live('users.1').flash as unknown;
   island('dash/SignIns' as never, { entries: [] as number[] }).live('dashboard.sign-ins');
-  view('users/Edit' as never, { profile }).layer({} as never).live('users.1', { only: ['profile'] });
+  view('users/Edit' as never, { profile })
+    .layer({} as never)
+    .live('users.1', { only: ['profile'] });
   shared.live(() => notificationsChannel({ type: 'user', id: 1 }), { only: ['errors'] });
 
   // Type '"unknownProp"' is not assignable to type '"'unknownProp' is not a prop of this page — its props: errors, profile"'.
@@ -37,8 +40,10 @@ export function liveTypes() {
   // @ts-expect-error — not a prop of the island (an island has no shared props)
   island('dash/SignIns' as never, { entries: [] as number[] }).live('dashboard.sign-ins', { only: ['entris'] });
   // Type '"profle"' is not assignable to type '"'profle' is not a prop of this layer — its props: errors, profile"'.
-  // @ts-expect-error — not a prop of the layer
-  view('users/Edit' as never, { profile }).layer({} as never).live('users.1', { only: ['profle'] });
+  view('users/Edit' as never, { profile })
+    .layer({} as never)
+    // @ts-expect-error — not a prop of the layer
+    .live('users.1', { only: ['profle'] });
   // Type '"nope"' is not assignable to type '"'nope' is not a prop of the shared props — its props: errors"'.
   // @ts-expect-error — not a shared prop
   shared.live('x', { only: ['nope'] });

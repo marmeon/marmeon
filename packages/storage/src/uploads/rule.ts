@@ -72,14 +72,19 @@ export type CheckDimensionMime<M extends string> = M extends DimensionMime
   : M extends 'image/avif'
     ? `'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes ${JoinNames<DimensionMime>})`
     : M extends UploadMime
-    ? `'${M}' has no pixel size to check — dimensions takes ${JoinNames<DimensionMime>}`
-    : CheckUploadMime<M>;
+      ? `'${M}' has no pixel size to check — dimensions takes ${JoinNames<DimensionMime>}`
+      : CheckUploadMime<M>;
 
 /** The `mime` an `upload()` takes: any recognisable type, or with `dimensions` image types only (a PDF has no pixel size). */
-type MimeOption<M extends string, D> = [D] extends [undefined] ? { readonly mime?: readonly CheckUploadMime<M>[] } : { readonly mime: readonly CheckDimensionMime<M>[] };
+type MimeOption<M extends string, D> = [D] extends [undefined]
+  ? { readonly mime?: readonly CheckUploadMime<M>[] }
+  : { readonly mime: readonly CheckDimensionMime<M>[] };
 
 /** Message keys of the rule (namespace `marmeon`), with the English text for apps without @marmeon/i18n. */
-const MESSAGES: Record<UploadProblem | 'required' | 'max' | 'type' | 'text' | 'width' | 'height' | 'pixels' | 'unreadable', [key: string, fallback: string]> = {
+const MESSAGES: Record<
+  UploadProblem | 'required' | 'max' | 'type' | 'text' | 'width' | 'height' | 'pixels' | 'unreadable',
+  [key: string, fallback: string]
+> = {
   required: ['marmeon.validation.upload.required', 'Choose a file.'],
   invalid: ['marmeon.validation.upload.invalid', 'The file did not arrive — choose it again.'],
   expired: ['marmeon.validation.upload.expired', 'The upload expired — choose the file again.'],
@@ -95,6 +100,7 @@ const MESSAGES: Record<UploadProblem | 'required' | 'max' | 'type' | 'text' | 'w
 
 function message(kind: keyof typeof MESSAGES, params: Record<string, unknown> = {}): (issue: object) => string {
   const [key, fallback] = MESSAGES[kind];
+
   return translatable(key, params, fallback);
 }
 
@@ -103,10 +109,12 @@ export function formatBytes(bytes: number): string {
   const units = ['bytes', 'KB', 'MB', 'GB'];
   let value = bytes;
   let unit = 0;
+
   while (value >= 1000 && unit < units.length - 1) {
     value /= 1000;
     unit++;
   }
+
   return `${unit === 0 ? value : Number(value.toFixed(1))} ${units[unit]}`;
 }
 
@@ -128,21 +136,37 @@ export function upload<const M extends string = UploadMime, const D extends Uplo
     | { readonly maxBytes: number; readonly text: true; readonly mime?: never; readonly dimensions?: never },
 ): UploadSchema {
   for (const key of Object.keys(options)) {
-    if (!UPLOAD_OPTIONS.includes(key)) throw new TypeError(`upload() does not know the option "${key}" — it takes ${UPLOAD_OPTIONS.join(', ')}.`);
+    if (!UPLOAD_OPTIONS.includes(key))
+      throw new TypeError(`upload() does not know the option "${key}" — it takes ${UPLOAD_OPTIONS.join(', ')}.`);
   }
-  if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0) throw new RangeError(`upload() needs maxBytes > 0, not ${String(options.maxBytes)}.`);
+
+  if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes <= 0)
+    throw new RangeError(`upload() needs maxBytes > 0, not ${String(options.maxBytes)}.`);
   if (options.text !== undefined && options.text !== true) throw new TypeError('upload() takes text: true or no text at all.');
-  if (options.text && options.mime !== undefined) throw new TypeError('upload() takes text or mime, not both: text accepts any text file, mime names the types of files recognised by their bytes.');
+  if (options.text && options.mime !== undefined)
+    throw new TypeError(
+      'upload() takes text or mime, not both: text accepts any text file, mime names the types of files recognised by their bytes.',
+    );
   const dimensions = checkedDimensions(options);
-  const rule: UploadRule = { maxBytes: options.maxBytes, mime: options.mime as readonly UploadMime[] | undefined, ...(options.text ? { text: true } : {}), ...(dimensions ? { dimensions } : {}) };
+  const rule: UploadRule = {
+    maxBytes: options.maxBytes,
+    mime: options.mime as readonly UploadMime[] | undefined,
+    ...(options.text ? { text: true } : {}),
+    ...(dimensions ? { dimensions } : {}),
+  };
+
   for (const mime of rule.mime ?? []) {
-    if (!(mime in UPLOAD_TYPES) || (mime as string) === 'application/octet-stream') throw new TypeError(`upload() cannot recognise "${mime}" by its bytes — see docs/storage.md#uploads for the types it can.`);
-    if (dimensions && !(DIMENSION_MIMES as readonly string[]).includes(mime)) throw new TypeError(`upload() cannot check the pixel size of "${mime}" — dimensions takes ${DIMENSION_MIMES.join(', ')}.`);
+    if (!(mime in UPLOAD_TYPES) || (mime as string) === 'application/octet-stream')
+      throw new TypeError(`upload() cannot recognise "${mime}" by its bytes — see docs/storage.md#uploads for the types it can.`);
+    if (dimensions && !(DIMENSION_MIMES as readonly string[]).includes(mime))
+      throw new TypeError(`upload() cannot check the pixel size of "${mime}" — dimensions takes ${DIMENSION_MIMES.join(', ')}.`);
   }
+
   const types = (rule.mime ?? []).map(label).join(', ');
   const tooLarge = message('max', { max: formatBytes(rule.maxBytes) });
   const wrongType = rule.text ? message('text') : message('type', { types: types || 'any but HTML, SVG and XML' });
   const unreadable = message('unreadable', { types });
+
   return r.value<TemporaryUpload, UploadInput>(
     (value) => {
       if (value === null || value === undefined || value === '') return message('required');
@@ -151,16 +175,22 @@ export function upload<const M extends string = UploadMime, const D extends Uplo
       if (!(value instanceof TemporaryUpload)) return message('invalid');
       if (value.size > rule.maxBytes) return tooLarge;
       if (rule.text && !(value.mime === 'application/octet-stream' && value.plainText)) return wrongType;
-      if (isActiveType(value.mime) || (rule.mime !== undefined && !rule.mime.includes(value.mime as UploadMime))) return wrongType;
+      if (isActiveType(value.mime) || (rule.mime !== undefined && !rule.mime.includes(value.mime as UploadMime)))
+        return wrongType;
       if (dimensions) {
         // Fail closed: a file the hook never measured (a direct validate()) or whose header says nothing is not known to be small.
         const size = MEASURED.get(value);
+
         if (!size) return unreadable;
-        if (dimensions.maxWidth !== undefined && size.width > dimensions.maxWidth) return message('width', { max: String(dimensions.maxWidth) });
-        if (dimensions.maxHeight !== undefined && size.height > dimensions.maxHeight) return message('height', { max: String(dimensions.maxHeight) });
+        if (dimensions.maxWidth !== undefined && size.width > dimensions.maxWidth)
+          return message('width', { max: String(dimensions.maxWidth) });
+        if (dimensions.maxHeight !== undefined && size.height > dimensions.maxHeight)
+          return message('height', { max: String(dimensions.maxHeight) });
         // Above 2^53 the product loses precision, far above any safe-integer limit, so the comparison stays right.
-        if (dimensions.maxPixels !== undefined && size.width * size.height > dimensions.maxPixels) return message('pixels', { max: String(dimensions.maxPixels) });
+        if (dimensions.maxPixels !== undefined && size.width * size.height > dimensions.maxPixels)
+          return message('pixels', { max: String(dimensions.maxPixels) });
       }
+
       return undefined;
     },
     { meta: { [UPLOAD_RULE]: rule } },
@@ -168,22 +198,41 @@ export function upload<const M extends string = UploadMime, const D extends Uplo
 }
 
 /** The `dimensions` option as given, once it is known to be usable; undefined when there is none. */
-function checkedDimensions(options: { readonly dimensions?: UploadDimensions | undefined; readonly mime?: readonly string[] | undefined; readonly text?: unknown }): UploadDimensions | undefined {
+function checkedDimensions(options: {
+  readonly dimensions?: UploadDimensions | undefined;
+  readonly mime?: readonly string[] | undefined;
+  readonly text?: unknown;
+}): UploadDimensions | undefined {
   const { dimensions } = options;
+
   if (dimensions === undefined) return undefined;
   if (options.text) throw new TypeError('upload() takes text or dimensions, not both: a text file has no pixel size.');
-  if (options.mime === undefined) throw new TypeError(`upload() with dimensions needs mime: the image types to measure (${DIMENSION_MIMES.join(', ')}) — any type could let a file through unmeasured.`);
-  if (typeof dimensions !== 'object' || dimensions === null) throw new TypeError('upload() takes dimensions as { maxWidth, maxHeight, maxPixels }.');
+  if (options.mime === undefined)
+    throw new TypeError(
+      `upload() with dimensions needs mime: the image types to measure (${DIMENSION_MIMES.join(', ')}) — any type could let a file through unmeasured.`,
+    );
+  if (typeof dimensions !== 'object' || dimensions === null)
+    throw new TypeError('upload() takes dimensions as { maxWidth, maxHeight, maxPixels }.');
   for (const key of Object.keys(dimensions)) {
-    if (!(DIMENSION_LIMITS as readonly string[]).includes(key)) throw new TypeError(`upload() does not know the dimensions limit "${key}" — it takes ${DIMENSION_LIMITS.join(', ')}.`);
+    if (!(DIMENSION_LIMITS as readonly string[]).includes(key))
+      throw new TypeError(`upload() does not know the dimensions limit "${key}" — it takes ${DIMENSION_LIMITS.join(', ')}.`);
   }
+
   const given = DIMENSION_LIMITS.filter((key) => dimensions[key] !== undefined);
+
   if (given.length === 0) throw new RangeError(`upload() needs at least one of ${DIMENSION_LIMITS.join(', ')} in dimensions.`);
   for (const key of given) {
     const value = dimensions[key];
-    if (!Number.isSafeInteger(value) || value! <= 0) throw new RangeError(`upload() needs dimensions.${key} > 0, not ${String(value)}.`);
+
+    if (!Number.isSafeInteger(value) || value! <= 0)
+      throw new RangeError(`upload() needs dimensions.${key} > 0, not ${String(value)}.`);
   }
-  return { ...(dimensions.maxWidth !== undefined ? { maxWidth: dimensions.maxWidth } : {}), ...(dimensions.maxHeight !== undefined ? { maxHeight: dimensions.maxHeight } : {}), ...(dimensions.maxPixels !== undefined ? { maxPixels: dimensions.maxPixels } : {}) } as UploadDimensions;
+
+  return {
+    ...(dimensions.maxWidth !== undefined ? { maxWidth: dimensions.maxWidth } : {}),
+    ...(dimensions.maxHeight !== undefined ? { maxHeight: dimensions.maxHeight } : {}),
+    ...(dimensions.maxPixels !== undefined ? { maxPixels: dimensions.maxPixels } : {}),
+  } as UploadDimensions;
 }
 
 /** The `upload()` rule of `schema`, when it is one — also through `.nullable()`, `.optional()`, `.custom()` (the rules made from it keep its mark). */
@@ -197,9 +246,12 @@ function holdsUpload(node: unknown, seen: WeakSet<object>): boolean {
   seen.add(node);
   if (uploadRuleOf(node)) return true;
   const contents = contentsOf(node);
+
   switch (contents?.kind) {
     case 'object':
-      return [contents.fields, ...contents.conditional].some((shape) => Object.values(shape).some((entry) => holdsUpload(entry, seen)));
+      return [contents.fields, ...contents.conditional].some((shape) =>
+        Object.values(shape).some((entry) => holdsUpload(entry, seen)),
+      );
     case 'list':
       return holdsUpload(contents.item, seen);
     case 'union':
@@ -224,28 +276,47 @@ export function uploadFields(schema: unknown): Map<string, UploadRule> {
   const walk = (node: unknown, path: string, depth: number, unsupported: string | undefined) => {
     // Depth counts the fields of objects; an upload found below the cap is refused, not skipped.
     if (depth > 10) {
-      if (holdsUpload(node, new WeakSet())) throw new StorageSetupError(withCode('S2', `${path === '' ? 'The body' : `\`${path}\``} is nested deeper than 10 fields — flatten the body schema, the files in it cannot be found (docs/storage.md#uploads).`));
+      if (holdsUpload(node, new WeakSet()))
+        throw new StorageSetupError(
+          withCode(
+            'S2',
+            `${path === '' ? 'The body' : `\`${path}\``} is nested deeper than 10 fields — flatten the body schema, the files in it cannot be found (docs/storage.md#uploads).`,
+          ),
+        );
+
       return;
     }
+
     const rule = uploadRuleOf(node);
+
     if (rule) {
       if (unsupported !== undefined) {
         throw new StorageSetupError(
-          withCode('S2', `${path === '' ? 'The body' : `\`${path}\``} holds ${unsupported}, which uploads do not support yet — give each file a field of its own in an object that is always there (docs/storage.md#uploads).`),
+          withCode(
+            'S2',
+            `${path === '' ? 'The body' : `\`${path}\``} holds ${unsupported}, which uploads do not support yet — give each file a field of its own in an object that is always there (docs/storage.md#uploads).`,
+          ),
         );
       }
+
       if (path !== '') found.set(path, rule);
+
       return;
     }
+
     const contents = contentsOf(node);
+
     if (!contents) return;
     const field = (key: string) => (path === '' ? key : `${path}.${key}`);
+
     switch (contents.kind) {
       case 'object':
         for (const [key, entry] of Object.entries(contents.fields)) walk(entry, field(key), depth + 1, unsupported);
         for (const shape of contents.conditional) {
-          for (const [key, entry] of Object.entries(shape)) walk(entry, field(key), depth + 1, reason(unsupported, 'a file in fields that apply only under a condition'));
+          for (const [key, entry] of Object.entries(shape))
+            walk(entry, field(key), depth + 1, reason(unsupported, 'a file in fields that apply only under a condition'));
         }
+
         break;
       case 'list':
         walk(contents.item, path, depth, reason(unsupported, 'a list of files'));
@@ -258,6 +329,8 @@ export function uploadFields(schema: unknown): Map<string, UploadRule> {
         break;
     }
   };
+
   walk(schema, '', 0, undefined);
+
   return found;
 }

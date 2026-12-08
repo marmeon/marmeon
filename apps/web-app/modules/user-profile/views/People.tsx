@@ -76,7 +76,9 @@ export default function People({ people, now }: Props) {
                 {person.name}
               </Link>
               {person.isMe && ` ${t('people.you')}`}{' '}
-              <small>{person.lastLoginAt ? t('people.last_seen', { when: ago(person.lastLoginAt) }) : t('people.never_signed_in')}</small>
+              <small>
+                {person.lastLoginAt ? t('people.last_seen', { when: ago(person.lastLoginAt) }) : t('people.never_signed_in')}
+              </small>
             </li>
           ))}
         </ul>

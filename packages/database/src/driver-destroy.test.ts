@@ -10,7 +10,8 @@ function fake(options: { failDestroy?: number } = {}) {
     init: async () => {
       calls.init += 1;
     },
-    acquireConnection: async () => ({ executeQuery: async () => ({ rows: [] }), streamQuery: async function* () {} }) as unknown as DatabaseConnection,
+    acquireConnection: async () =>
+      ({ executeQuery: async () => ({ rows: [] }), streamQuery: async function* () {} }) as unknown as DatabaseConnection,
     beginTransaction: async () => {},
     commitTransaction: async () => {},
     rollbackTransaction: async () => {},
@@ -23,20 +24,25 @@ function fake(options: { failDestroy?: number } = {}) {
       }
     },
   };
+
   return { driver: new MarmeonDriver(driver, { name: 'default', driver: 'pgsql', target: 'stub' }), calls };
 }
 
 describe('MarmeonDriver.destroy()', () => {
   it('passes nothing on for a driver that never initialised, and refuses a later init() without initialising the inner one', async () => {
     const { driver, calls } = fake();
+
     await driver.destroy();
-    await expect(driver.init()).rejects.toThrow('The database connections are closed (the application shut down); cannot use "default".');
+    await expect(driver.init()).rejects.toThrow(
+      'The database connections are closed (the application shut down); cannot use "default".',
+    );
     await expect(driver.isolate()).rejects.toThrow('cannot use "default"');
     expect(calls).toEqual({ init: 0, destroy: 0 });
   });
 
   it('closes the inner driver once, however often it is called', async () => {
     const { driver, calls } = fake();
+
     await driver.init();
     await Promise.all([driver.destroy(), driver.destroy()]);
     await driver.destroy();
@@ -45,6 +51,7 @@ describe('MarmeonDriver.destroy()', () => {
 
   it('tries again after a close that failed, and stays closed to init()', async () => {
     const { driver, calls } = fake({ failDestroy: 1 });
+
     await driver.init();
     await expect(driver.destroy()).rejects.toThrow('close failed');
     await expect(driver.init()).rejects.toThrow('cannot use "default"');
@@ -67,6 +74,7 @@ describe('MarmeonDriver.destroy()', () => {
         events.push('destroy');
       },
     } as unknown as Driver;
+
     return { driver: new MarmeonDriver(driver, { name: 'default', driver: 'pgsql', target: 'stub' }), events, settle };
   }
 
@@ -74,6 +82,7 @@ describe('MarmeonDriver.destroy()', () => {
     const { driver, events, settle } = slow();
     const initialising = driver.init();
     const closing = driver.destroy();
+
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(events).toEqual([]);
     settle();
@@ -86,6 +95,7 @@ describe('MarmeonDriver.destroy()', () => {
     const initialising = driver.init();
     const failed = expect(initialising).rejects.toThrow('no server');
     const closing = driver.destroy();
+
     settle(new Error('no server'));
     await failed;
     await expect(closing).resolves.toBeUndefined();
@@ -93,12 +103,22 @@ describe('MarmeonDriver.destroy()', () => {
   });
 
   it('refuses with the shutdown message a request that waited for the lock of a single connection, and releases the lock', async () => {
-    const inner = { init: async () => {}, acquireConnection: async () => ({ executeQuery: async () => ({ rows: [] }), streamQuery: async function* () {} }) as unknown as DatabaseConnection, releaseConnection: async () => {}, destroy: async () => {} } as unknown as Driver;
+    const inner = {
+      init: async () => {},
+      acquireConnection: async () =>
+        ({ executeQuery: async () => ({ rows: [] }), streamQuery: async function* () {} }) as unknown as DatabaseConnection,
+      releaseConnection: async () => {},
+      destroy: async () => {},
+    } as unknown as Driver;
     const driver = new MarmeonDriver(inner, { name: 'default', driver: 'sqlite', target: 'stub' }, { single: true });
+
     await driver.init();
     const first = await driver.acquireConnection();
     const waiting = driver.acquireConnection();
-    const refused = expect(waiting).rejects.toThrow('The database connections are closed (the application shut down); cannot use "default".');
+    const refused = expect(waiting).rejects.toThrow(
+      'The database connections are closed (the application shut down); cannot use "default".',
+    );
+
     await new Promise((resolve) => setTimeout(resolve, 10));
     await driver.destroy();
     await driver.releaseConnection(first);

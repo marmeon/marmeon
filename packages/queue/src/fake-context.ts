@@ -76,30 +76,49 @@ export class FakeJobContext implements JobContext {
   /** @internal Built by {@link fakeJobContext}. */
   constructor(options: FakeJobContextOptions = {}) {
     for (const key of Object.keys(options)) {
-      if (!OPTION_KEYS.includes(key)) throw new TypeError(`Unknown option "${key}" for fakeJobContext() — it takes ${OPTION_KEYS.join(', ')}.`);
+      if (!OPTION_KEYS.includes(key))
+        throw new TypeError(`Unknown option "${key}" for fakeJobContext() — it takes ${OPTION_KEYS.join(', ')}.`);
     }
+
     for (const key of ['attempt', 'tries'] as const) {
       const value = options[key];
-      if (value !== undefined && !(Number.isInteger(value) && value >= 1)) throw new TypeError(`fakeJobContext(): ${key} must be a whole number from 1, not ${String(value)}.`);
+
+      if (value !== undefined && !(Number.isInteger(value) && value >= 1))
+        throw new TypeError(`fakeJobContext(): ${key} must be a whole number from 1, not ${String(value)}.`);
     }
+
     this.id = options.id ?? crypto.randomUUID();
     this.name = options.name ?? 'test.job';
     this.attempt = options.attempt ?? 1;
     this.tries = options.tries ?? 1;
     this.queue = options.queue ?? 'default';
     this.connection = options.connection ?? 'fake';
-    if (options.children !== undefined && !Array.isArray(options.children)) throw new TypeError('fakeJobContext(): children is a list of outcomes: [{ id, job, status }].');
-    if (options.results !== undefined && !Array.isArray(options.results)) throw new TypeError('fakeJobContext(): results is a list of [Job, value] pairs.');
+    if (options.children !== undefined && !Array.isArray(options.children))
+      throw new TypeError('fakeJobContext(): children is a list of outcomes: [{ id, job, status }].');
+    if (options.results !== undefined && !Array.isArray(options.results))
+      throw new TypeError('fakeJobContext(): results is a list of [Job, value] pairs.');
     for (const entry of options.children ?? []) {
       const keys = typeof entry === 'object' && entry !== null ? Object.keys(entry) : [];
       const outcome = entry as Partial<ChildOutcome>;
-      if (keys.length !== 3 || !['id', 'job', 'status'].every((key) => keys.includes(key)) || typeof outcome.id !== 'string' || typeof outcome.job !== 'string' || !['processed', 'failed', 'pending'].includes(outcome.status as string)) {
-        throw new TypeError('fakeJobContext(): each of children is { id, job, status } with text for id and job and a status of processed, failed or pending.');
+
+      if (
+        keys.length !== 3 ||
+        !['id', 'job', 'status'].every((key) => keys.includes(key)) ||
+        typeof outcome.id !== 'string' ||
+        typeof outcome.job !== 'string' ||
+        !['processed', 'failed', 'pending'].includes(outcome.status as string)
+      ) {
+        throw new TypeError(
+          'fakeJobContext(): each of children is { id, job, status } with text for id and job and a status of processed, failed or pending.',
+        );
       }
     }
+
     for (const entry of options.results ?? []) {
-      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'function') throw new TypeError('fakeJobContext(): each of results is a job class and its value: [ResizeImageJob, { url }].');
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'function')
+        throw new TypeError('fakeJobContext(): each of results is a job class and its value: [ResizeImageJob, { url }].');
     }
+
     this.#children = (options.children ?? []).map((child) => ({ ...child }));
     this.#results = [...(options.results ?? [])];
     this.batch = options.batch === undefined ? undefined : this.#batchOf(options.batch);
@@ -107,25 +126,38 @@ export class FakeJobContext implements JobContext {
 
   #batchOf(given: NonNullable<FakeJobContextOptions['batch']>): JobBatch {
     const snapshot = batchSnapshot(given);
+
     return {
       id: snapshot.id,
       get: async () => ({ ...snapshot, failedJobIds: [...snapshot.failedJobIds] }),
       cancelled: async () => snapshot.cancelled,
       add: async (jobs: PendingJobs<readonly JobClass[]>) => {
         // What the worker's `add()` refuses, before anything is recorded.
-        if (inTransaction()) throw new QueueError('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');
+        if (inTransaction())
+          throw new QueueError(
+            'job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.',
+          );
         const list = checkAddedShape(jobs);
+
         checkAddedConnection(list, this.connection);
         for (const [job] of list) {
-          if (typeof job !== 'function' || typeof job.job !== 'string') throw new QueueError(`Only job classes can be dispatched (a class with static job and static schema), not ${String(job)}.`);
+          if (typeof job !== 'function' || typeof job.job !== 'string')
+            throw new QueueError(
+              `Only job classes can be dispatched (a class with static job and static schema), not ${String(job)}.`,
+            );
         }
+
         // What a worker will see: the JSON of each payload, checked against the schema as a dispatch checks it.
         for (const [job, payload] of list) await validatePayload(job, toJson(job, payload), 'dispatch');
         // Last, as in the worker, whose store says so after it prepared the jobs.
-        if (snapshot.finished || snapshot.cancelled || snapshot.kind === 'flow') throw new QueueError(`The batch ${snapshot.id} takes no more jobs: it is finished, cancelled, a flow or gone.`);
+        if (snapshot.finished || snapshot.cancelled || snapshot.kind === 'flow')
+          throw new QueueError(`The batch ${snapshot.id} takes no more jobs: it is finished, cancelled, a flow or gone.`);
+
         return list.map(([job, payload]) => {
           const id = crypto.randomUUID();
+
           this.#added.push({ job, payload, id });
+
           return id;
         });
       },
@@ -168,6 +200,7 @@ export class FakeJobContext implements JobContext {
   release(delay?: Duration): void {
     // Validated before the request is taken, like the worker's context: a refused delay records nothing.
     const seconds = delaySeconds(delay);
+
     if (this.#take()) this.#released = { delaySeconds: seconds };
   }
 
@@ -187,14 +220,17 @@ export class FakeJobContext implements JobContext {
   async childResults<J extends JobClass>(job: J & CheckResult<J>): Promise<JobResult<J>[]> {
     refuseWithoutResult(job);
     const values: unknown[] = [];
+
     for (const [ran, result] of this.#results) {
       if (ran !== job) continue;
       const json = resultToJson(job, result, isEncryptedJob(job));
+
       checkResultSize(job, json);
       // The envelope a worker stores; the ciphertext of an encrypted class is not measured here.
       if (!isEncryptedJob(job)) checkResultSize(job, plainEnvelope(json));
       values.push(await validateResult(job, JSON.parse(json)));
     }
+
     return values as JobResult<J>[];
   }
 
@@ -209,25 +245,36 @@ export class FakeJobContext implements JobContext {
         release: async () => void this.#held.delete(name),
       }),
     } as unknown as Cache;
+
     return runOnce(async () => store, key, fn, { ...(options.for === undefined ? {} : { for: options.for }), lockSeconds: 60 });
   }
 
   /** Passes when the job released itself — after `delay` (seconds or a duration) when given. An invalid `delay` throws what a dispatch with it throws (a `QueueError`, or a `TypeError` for NaN), not an `AssertionError`. */
   assertReleased(delay?: Duration): this {
     const released = this.#released;
-    if (released === undefined) throw new AssertionError({ message: `Expected ${this.name} to be released, but it ${this.#did()}.` });
+
+    if (released === undefined)
+      throw new AssertionError({ message: `Expected ${this.name} to be released, but it ${this.#did()}.` });
     if (delay !== undefined) {
       const expected = delaySeconds(delay);
+
       if (released.delaySeconds !== expected) {
-        throw new AssertionError({ message: `Expected ${this.name} to be released after ${expected} s, but it was released after ${released.delaySeconds} s.`, actual: released.delaySeconds, expected });
+        throw new AssertionError({
+          message: `Expected ${this.name} to be released after ${expected} s, but it was released after ${released.delaySeconds} s.`,
+          actual: released.delaySeconds,
+          expected,
+        });
       }
     }
+
     return this;
   }
 
   /** Passes when the job did not release itself. */
   assertNotReleased(): this {
-    if (this.#released !== undefined) throw new AssertionError({ message: `Expected ${this.name} not to be released, but it ${this.#did()}.` });
+    if (this.#released !== undefined)
+      throw new AssertionError({ message: `Expected ${this.name} not to be released, but it ${this.#did()}.` });
+
     return this;
   }
 
@@ -237,94 +284,162 @@ export class FakeJobContext implements JobContext {
    */
   assertFailed(reason?: string | RegExp | ErrorClass): this {
     const failed = this.#failed;
+
     if (failed === undefined) throw new AssertionError({ message: `Expected ${this.name} to fail, but it ${this.#did()}.` });
     if (reason === undefined) return this;
     const text = failed.reason instanceof Error ? failed.reason.message : failed.reason;
     const ok =
-      typeof reason === 'string' ? text === reason
-      : reason instanceof RegExp ? new RegExp(reason.source, reason.flags.replace(/[gy]/g, '')).test(text)
-      : typeof reason === 'function' ? failed.reason instanceof reason
-      : badReason(reason);
+      typeof reason === 'string'
+        ? text === reason
+        : reason instanceof RegExp
+          ? new RegExp(reason.source, reason.flags.replace(/[gy]/g, '')).test(text)
+          : typeof reason === 'function'
+            ? failed.reason instanceof reason
+            : badReason(reason);
+
     if (!ok) {
-      const want = typeof reason === 'function' ? `an error of ${reason.name}` : typeof reason === 'string' ? `the reason ${JSON.stringify(reason)}` : `a reason matching ${String(reason)}`;
+      const want =
+        typeof reason === 'function'
+          ? `an error of ${reason.name}`
+          : typeof reason === 'string'
+            ? `the reason ${JSON.stringify(reason)}`
+            : `a reason matching ${String(reason)}`;
+
       throw new AssertionError({ message: `Expected ${this.name} to fail with ${want}, but it ${this.#did()}.` });
     }
+
     return this;
   }
 
   /** Passes when the job did not fail itself. */
   assertNotFailed(): this {
-    if (this.#failed !== undefined) throw new AssertionError({ message: `Expected ${this.name} not to fail, but it ${this.#did()}.` });
+    if (this.#failed !== undefined)
+      throw new AssertionError({ message: `Expected ${this.name} not to fail, but it ${this.#did()}.` });
+
     return this;
   }
 
   /** Passes when the job discarded itself. */
   assertDiscarded(): this {
-    if (this.#discarded === undefined) throw new AssertionError({ message: `Expected ${this.name} to be discarded, but it ${this.#did()}.` });
+    if (this.#discarded === undefined)
+      throw new AssertionError({ message: `Expected ${this.name} to be discarded, but it ${this.#did()}.` });
+
     return this;
   }
 
   /** Passes when `job.batch.add()` was asked to add `job` — exactly `count` times when given. */
   assertAdded(job: JobClass, count?: number): this {
     const times = this.#added.filter((entry) => entry.job === job).length;
+
     if (count === undefined ? times > 0 : times === count) return this;
-    const what = this.#added.length === 0 ? 'nothing' : this.#added.map((entry) => `${entry.job.name} ${safeJson(entry.payload)}`).join('; ');
-    const expected = count === undefined ? `to add ${job.name} (${job.job})` : `to add ${job.name} (${job.job}) ${count} ${count === 1 ? 'time' : 'times'}`;
-    throw new AssertionError({ message: `Expected ${this.name} ${expected}, but it ${count === undefined ? '' : `added it ${times} ${times === 1 ? 'time' : 'times'}; it `}added: ${what}.`, ...(count === undefined ? {} : { actual: times, expected: count }) });
+    const what =
+      this.#added.length === 0
+        ? 'nothing'
+        : this.#added.map((entry) => `${entry.job.name} ${safeJson(entry.payload)}`).join('; ');
+    const expected =
+      count === undefined
+        ? `to add ${job.name} (${job.job})`
+        : `to add ${job.name} (${job.job}) ${count} ${count === 1 ? 'time' : 'times'}`;
+
+    throw new AssertionError({
+      message: `Expected ${this.name} ${expected}, but it ${count === undefined ? '' : `added it ${times} ${times === 1 ? 'time' : 'times'}; it `}added: ${what}.`,
+      ...(count === undefined ? {} : { actual: times, expected: count }),
+    });
   }
 
   /** The first request wins, as in the worker; a later one changes nothing. */
   #take(): boolean {
     if (this.#requested) return false;
     this.#requested = true;
+
     return true;
   }
 
   #did(): string {
     if (this.#released) return `was released after ${this.#released.delaySeconds} s`;
-    if (this.#failed) return `failed with ${this.#failed.reason instanceof Error ? `${this.#failed.reason.constructor.name}: ${this.#failed.reason.message}` : JSON.stringify(this.#failed.reason)}`;
-    if (this.#discarded) return this.#discarded.reason === undefined ? 'was discarded' : `was discarded (${JSON.stringify(this.#discarded.reason)})`;
+    if (this.#failed)
+      return `failed with ${this.#failed.reason instanceof Error ? `${this.#failed.reason.constructor.name}: ${this.#failed.reason.message}` : JSON.stringify(this.#failed.reason)}`;
+    if (this.#discarded)
+      return this.#discarded.reason === undefined ? 'was discarded' : `was discarded (${JSON.stringify(this.#discarded.reason)})`;
+
     return 'asked for nothing';
   }
 }
 
-const BATCH_FIELDS = ['id', 'name', 'kind', 'totalJobs', 'pendingJobs', 'failedJobs', 'failedJobIds', 'allowFailures', 'createdAt', 'cancelledAt', 'finishedAt'];
+const BATCH_FIELDS = [
+  'id',
+  'name',
+  'kind',
+  'totalJobs',
+  'pendingJobs',
+  'failedJobs',
+  'failedJobIds',
+  'allowFailures',
+  'createdAt',
+  'cancelledAt',
+  'finishedAt',
+];
 /** What a real batch derives, and what it derives it from. */
-const DERIVED: Record<string, string> = { processedJobs: 'totalJobs and pendingJobs', progress: 'totalJobs and pendingJobs', finished: 'finishedAt', cancelled: 'cancelledAt' };
+const DERIVED: Record<string, string> = {
+  processedJobs: 'totalJobs and pendingJobs',
+  progress: 'totalJobs and pendingJobs',
+  finished: 'finishedAt',
+  cancelled: 'cancelledAt',
+};
 
 /** The batch `job.batch.get()` reads: the fields given, the rest as `toBatch()` derives them from the counters. */
 function batchSnapshot(given: unknown): Batch {
   const fail = (message: string): never => {
     throw new TypeError(`fakeJobContext(): batch ${message}`);
   };
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) return fail('is an object with the batch\'s id: { id, … }.');
+
+  if (typeof given !== 'object' || given === null || Array.isArray(given))
+    return fail("is an object with the batch's id: { id, … }.");
   const fields = given as Record<string, unknown>;
+
   for (const key of Object.keys(fields)) {
     if (key in DERIVED) fail(`takes no "${key}": it follows from ${DERIVED[key]}.`);
     if (!BATCH_FIELDS.includes(key)) fail(`has no field "${key}" — it takes ${BATCH_FIELDS.join(', ')}.`);
   }
+
   if (typeof fields.id !== 'string' || fields.id === '') fail('needs its id, a string: { id, … }.');
   const count = (key: string, fallback: number): number => {
     const value = fields[key] ?? fallback;
-    return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fail(`${key} must be a whole number from 0, not ${String(value)}.`);
+
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0
+      ? value
+      : fail(`${key} must be a whole number from 0, not ${String(value)}.`);
   };
   const time = (key: string): number | undefined => {
     const value = fields[key];
-    return value === undefined || (typeof value === 'number' && Number.isFinite(value)) ? (value as number | undefined) : fail(`${key} is a time in epoch ms, not ${String(value)}.`);
+
+    return value === undefined || (typeof value === 'number' && Number.isFinite(value))
+      ? (value as number | undefined)
+      : fail(`${key} is a time in epoch ms, not ${String(value)}.`);
   };
+
   if (fields.name !== undefined && typeof fields.name !== 'string') fail('name is text.');
   if (fields.kind !== undefined && fields.kind !== 'batch' && fields.kind !== 'flow') fail('kind is "batch" or "flow".');
   if (fields.allowFailures !== undefined && typeof fields.allowFailures !== 'boolean') fail('allowFailures is true or false.');
   const failedJobIds = fields.failedJobIds ?? [];
+
   if (!Array.isArray(failedJobIds) || failedJobIds.some((id) => typeof id !== 'string')) fail('failedJobIds is a list of ids.');
   const cancelledAt = time('cancelledAt');
   const finishedAt = time('finishedAt');
   const totalJobs = count('totalJobs', 0);
   const pendingJobs = count('pendingJobs', 0);
   const failedJobs = count('failedJobs', (failedJobIds as string[]).length);
+
   if (pendingJobs > totalJobs) fail(`has more pending jobs (${pendingJobs}) than totalJobs (${totalJobs}).`);
-  if (failedJobs > pendingJobs) fail(`has more failed jobs (${failedJobs}) than pendingJobs (${pendingJobs}): a failed job counts as pending until a retry succeeds.`);
-  if (finishedAt !== undefined && pendingJobs !== failedJobs) fail(`is finished (finishedAt) while pendingJobs (${pendingJobs}) is not failedJobs (${failedJobs}): a batch finishes only when the jobs left are the failed ones.`);
+  if (failedJobs > pendingJobs)
+    fail(
+      `has more failed jobs (${failedJobs}) than pendingJobs (${pendingJobs}): a failed job counts as pending until a retry succeeds.`,
+    );
+  if (finishedAt !== undefined && pendingJobs !== failedJobs)
+    fail(
+      `is finished (finishedAt) while pendingJobs (${pendingJobs}) is not failedJobs (${failedJobs}): a batch finishes only when the jobs left are the failed ones.`,
+    );
+
   return toBatch({
     v: 1,
     id: fields.id as string,

@@ -6,8 +6,10 @@ import { writeFileSync } from 'node:fs';
 if (process.env.MCP_HANG) {
   const file = process.env.MCP_HANG;
   const { NODE_OPTIONS: _options, MCP_HANG: _hang, ...env } = process.env;
+
   process.on('SIGTERM', () => {});
   setInterval(() => {}, 1000);
   const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { env, stdio: 'inherit' });
+
   writeFileSync(file, String(holder.pid));
 }

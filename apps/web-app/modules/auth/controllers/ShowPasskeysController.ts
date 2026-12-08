@@ -18,7 +18,14 @@ export class ShowPasskeysController extends Controller {
     const passkeys = await this.#passkeys.list();
     const status = await this.#twoFactor.status();
     return this.view('auth/Passkeys', {
-      passkeys: passkeys.map((passkey) => ({ id: passkey.id, name: passkey.name, createdAt: passkey.createdAt, lastUsedAt: passkey.lastUsedAt, suspended: passkey.suspended, synced: passkey.synced })),
+      passkeys: passkeys.map((passkey) => ({
+        id: passkey.id,
+        name: passkey.name,
+        createdAt: passkey.createdAt,
+        lastUsedAt: passkey.lastUsedAt,
+        suspended: passkey.suspended,
+        synced: passkey.synced,
+      })),
       // Removing the account's last factor asks for the password (and takes the recovery codes along).
       lastFactor: passkeys.length === 1 && status.factors.every((factor) => factor === 'passkey'),
       firstFactor: status.factors.length === 0,

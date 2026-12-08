@@ -20,6 +20,8 @@ export function clientNames() {
   const action: ClientAction<'x'> | undefined = undefined;
   const failed: VisitError | undefined = undefined;
   const outcome: ActionError | undefined = undefined;
+
   return [failed, outcome, action];
 }
+
 export type Unused = [ActionException, VisitException, Router, Action];

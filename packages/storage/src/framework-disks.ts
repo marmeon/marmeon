@@ -10,6 +10,7 @@ const FRAMEWORK_DISKS = new WeakSet<Disk>();
 /** Marks a disk `Storage` built; returns it. */
 export function frameworkDisk<D extends Disk>(disk: D): D {
   FRAMEWORK_DISKS.add(disk);
+
   return disk;
 }
 

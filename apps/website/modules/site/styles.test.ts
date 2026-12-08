@@ -87,7 +87,7 @@ describe('the landing header', () => {
     expect(Number(rule(chrome, '.site-header').get('z-index'))).toBeGreaterThan(0);
   });
 
-  it('puts the sheet at the header\'s height: its token is the row\'s min-height plus the border', () => {
+  it("puts the sheet at the header's height: its token is the row's min-height plus the border", () => {
     const height = rule(chrome, '.site-header').get('--site-header-height');
     const row = Number.parseInt(rule(chrome, '.site-header-inner').get('min-height') ?? '', 10);
     const border = Number.parseInt(/^(\d+)px solid/.exec(rule(chrome, '.site-header').get('border-bottom') ?? '')?.[1] ?? '', 10);
@@ -109,7 +109,7 @@ describe('the headers at their breakpoints', () => {
     expect(rule(media(chrome, '(min-width: 900px) and (max-width: 1149px)'), '.site-search-label').get('display')).toBe('none');
   });
 
-  it('hides the docs top bar\'s search box and links on a phone on purpose: the magnifier and the footer take over', () => {
+  it("hides the docs top bar's search box and links on a phone on purpose: the magnifier and the footer take over", () => {
     expect(media(chrome, '(max-width: 760px)')).toMatch(/\.docs-search-box,\s*\.docs-top-nav\s*\{[^}]*display:\s*none/);
   });
 });
@@ -120,15 +120,22 @@ describe('the stylesheets', () => {
     const sheets = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.css'));
     expect(sheets).toContain('base.css');
     const urls = sheets.flatMap((sheet) =>
-      [...readFileSync(resolve(root, sheet), 'utf8').matchAll(/url\(\s*(['"]?)(\.{1,2}\/[^'")]+)\1\s*\)/g)].map(([, , path]) => resolve(root, dirname(sheet), path!)),
+      [...readFileSync(resolve(root, sheet), 'utf8').matchAll(/url\(\s*(['"]?)(\.{1,2}\/[^'")]+)\1\s*\)/g)].map(([, , path]) =>
+        resolve(root, dirname(sheet), path!),
+      ),
     );
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.filter((path) => !existsSync(path))).toEqual([]);
   });
 
-  it('colours the testing and islands cards\' own headings only: no selector of testing.css reaches the editor\'s file names', () => {
-    const css = readFileSync(resolve(import.meta.dirname, '../../styles/landing/testing.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    const selectors = [...css.matchAll(/(?:^|\})\s*([^{}]+)\{/g)].flatMap((match) => match[1]!.split(',').map((selector) => selector.trim()));
+  it("colours the testing and islands cards' own headings only: no selector of testing.css reaches the editor's file names", () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../../styles/landing/testing.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const selectors = [...css.matchAll(/(?:^|\})\s*([^{}]+)\{/g)].flatMap((match) =>
+      match[1]!.split(',').map((selector) => selector.trim()),
+    );
     const headings = selectors.filter((selector) => /(^|[\s>])h[1-6]\b/.test(selector));
     expect(new Set(headings)).toEqual(new Set(['.landing .duo-card > h2']));
     // A bare descendant selector on the band or the card would colour `.editor .tabs-heading` too.

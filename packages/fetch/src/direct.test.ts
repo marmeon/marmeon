@@ -19,28 +19,45 @@ type Counted = { server: Server; port: number; connections: () => number; reques
 /** What a test opens: closed after it, connections first. */
 const open: { closeAllConnections(): void; close(callback: () => void): unknown }[] = [];
 
-async function listen(handler: (request: IncomingMessage, response: ServerResponse) => void = (_, response) => void response.end('ok')): Promise<Counted> {
+async function listen(
+  handler: (request: IncomingMessage, response: ServerResponse) => void = (_, response) => void response.end('ok'),
+): Promise<Counted> {
   let connections = 0;
   let requests = 0;
   const server = createServer((request, response) => {
     requests++;
     handler(request, response);
   });
+
   server.on('connection', () => void connections++);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   open.push(server);
+
   return { server, port: (server.address() as AddressInfo).port, connections: () => connections, requests: () => requests };
 }
 
 afterEach(async () => {
-  await Promise.all(open.splice(0).map((server) => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); })));
+  await Promise.all(
+    open.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    ),
+  );
 });
 
 const LOOPBACK = [parseRange('127.0.0.1/32')];
 
 async function refusal(promise: Promise<unknown>): Promise<FetchError> {
-  const error = await promise.then(() => undefined, (caught: unknown) => caught);
+  const error = await promise.then(
+    () => undefined,
+    (caught: unknown) => caught,
+  );
+
   expect(error).toBeInstanceOf(FetchError);
+
   return error as FetchError;
 }
 
@@ -53,6 +70,7 @@ describe('direct — refuses before any socket opens', () => {
   ])('%s', async (_name, url) => {
     const target = await listen();
     const error = await refusal(send({ url: new URL(url(target.port)) }, { allow: [] }));
+
     expect(error.reason).toBe('refused');
     expect(error.message).toContain('resolves to an address that is not public');
     expect(target.connections()).toBe(0);
@@ -63,21 +81,31 @@ describe('direct — refuses before any socket opens', () => {
     const target = await listen();
     let asked = 0;
     const error = await refusal(
-      send({ url: new URL(`http://mixed.example:${target.port}/`) }, { allow: [], resolve: async () => (asked++, ['93.184.216.34', '127.0.0.1']) }),
+      send(
+        { url: new URL(`http://mixed.example:${target.port}/`) },
+        { allow: [], resolve: async () => (asked++, ['93.184.216.34', '127.0.0.1']) },
+      ),
     );
+
     expect(error.reason).toBe('refused');
     expect(asked).toBe(1);
     expect(target.connections()).toBe(0);
   });
 
   it('keeps the resolved address out of the message and in the cause', async () => {
-    const error = await refusal(send({ url: new URL('http://rebind.example/') }, { allow: [], resolve: async () => ['10.1.2.3'] }));
+    const error = await refusal(
+      send({ url: new URL('http://rebind.example/') }, { allow: [], resolve: async () => ['10.1.2.3'] }),
+    );
+
     expect(error.message).toBe('The host "rebind.example" resolves to an address that is not public.');
     expect(error.cause).toEqual({ addresses: ['10.1.2.3'] });
   });
 
   it('an answer that is not an address', async () => {
-    const error = await refusal(send({ url: new URL('http://odd.example/') }, { allow: [], resolve: async () => ['not-an-address'] }));
+    const error = await refusal(
+      send({ url: new URL('http://odd.example/') }, { allow: [], resolve: async () => ['not-an-address'] }),
+    );
+
     expect(error.reason).toBe('refused');
   });
 });
@@ -85,7 +113,11 @@ describe('direct — refuses before any socket opens', () => {
 describe('direct — pins the connection to the checked list', () => {
   it('reaches the server through a name the operating system cannot resolve', async () => {
     const target = await listen((_, response) => void response.end('pinned'));
-    const response = await send({ url: new URL(`http://pinned.invalid:${target.port}/path?q=1`) }, { allow: LOOPBACK, resolve: async () => ['127.0.0.1'] });
+    const response = await send(
+      { url: new URL(`http://pinned.invalid:${target.port}/path?q=1`) },
+      { allow: LOOPBACK, resolve: async () => ['127.0.0.1'] },
+    );
+
     expect(response.status).toBe(200);
     expect(await new Response(response.body).text()).toBe('pinned');
     expect(target.connections()).toBe(1);
@@ -97,6 +129,7 @@ describe('direct — pins the connection to the checked list', () => {
     let asked = 0;
     const resolve = async () => answers[Math.min(asked++, 1)]!;
     const response = await send({ url: new URL(`http://rebind.example:${target.port}/`) }, { allow: LOOPBACK, resolve });
+
     await response.body.cancel();
     expect(asked).toBe(1);
     expect(target.connections()).toBe(1);
@@ -112,6 +145,7 @@ describe('direct — pins the connection to the checked list', () => {
       { url: new URL(`http://named.invalid:${target.port}/`), headers: { 'Accept-Encoding': 'gzip', Host: 'other.example' } },
       { allow: LOOPBACK, resolve: async () => ['127.0.0.1'] },
     );
+
     await response.body.cancel();
     expect(seen.host).toBe(`named.invalid:${target.port}`);
     expect(seen['accept-encoding']).toBe('identity');
@@ -130,6 +164,7 @@ describe('direct — pins the connection to the checked list', () => {
       { url: new URL(`http://127.0.0.1:${target.port}/`), method: 'POST', body: 'payload' },
       { allow: LOOPBACK },
     );
+
     await response.body.cancel();
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('http://10.0.0.1/');
@@ -142,13 +177,22 @@ describe('direct — pins the connection to the checked list', () => {
 describe('direct — time limits and abort', () => {
   it('gives a timeout when the server accepts and never answers', async () => {
     const target = await listen(() => {});
-    const error = await refusal(send({ url: new URL(`http://127.0.0.1:${target.port}/`) }, { allow: LOOPBACK, timeouts: { response: 50 } }));
+    const error = await refusal(
+      send({ url: new URL(`http://127.0.0.1:${target.port}/`) }, { allow: LOOPBACK, timeouts: { response: 50 } }),
+    );
+
     expect(error.reason).toBe('timeout');
     expect(target.connections()).toBe(1);
   });
 
   it('gives a timeout when name resolution does not finish', async () => {
-    const error = await refusal(send({ url: new URL('http://slow.example/') }, { allow: [], timeouts: { connect: 50 }, resolve: () => new Promise(() => {}) }));
+    const error = await refusal(
+      send(
+        { url: new URL('http://slow.example/') },
+        { allow: [], timeouts: { connect: 50 }, resolve: () => new Promise(() => {}) },
+      ),
+    );
+
     expect(error.reason).toBe('timeout');
   });
 
@@ -156,11 +200,15 @@ describe('direct — time limits and abort', () => {
     const target = await listen(() => {});
     const early = AbortSignal.abort('stop');
     const error = await refusal(send({ url: new URL(`http://127.0.0.1:${target.port}/`), signal: early }, { allow: LOOPBACK }));
+
     expect(error.reason).toBe('aborted');
     expect(error.cause).toBe('stop');
     expect(target.connections()).toBe(0);
     const controller = new AbortController();
-    const pending = refusal(send({ url: new URL(`http://127.0.0.1:${target.port}/`), signal: controller.signal }, { allow: LOOPBACK }));
+    const pending = refusal(
+      send({ url: new URL(`http://127.0.0.1:${target.port}/`), signal: controller.signal }, { allow: LOOPBACK }),
+    );
+
     await new Promise<void>((resolve) => target.server.once('request', () => resolve()));
     controller.abort();
     expect((await pending).reason).toBe('aborted');
@@ -169,8 +217,12 @@ describe('direct — time limits and abort', () => {
   it('asks the resolver nothing when the signal is aborted already', async () => {
     let asked = 0;
     const error = await refusal(
-      send({ url: new URL('http://named.example/'), signal: AbortSignal.abort() }, { allow: [], resolve: async () => (asked++, ['93.184.216.34']) }),
+      send(
+        { url: new URL('http://named.example/'), signal: AbortSignal.abort() },
+        { allow: [], resolve: async () => (asked++, ['93.184.216.34']) },
+      ),
     );
+
     expect(error.reason).toBe('aborted');
     expect(asked).toBe(0);
   });
@@ -181,11 +233,19 @@ describe('direct — time limits and abort', () => {
       response.write('first');
     });
     const controller = new AbortController();
-    const response = await send({ url: new URL(`http://127.0.0.1:${target.port}/`), signal: controller.signal }, { allow: LOOPBACK });
+    const response = await send(
+      { url: new URL(`http://127.0.0.1:${target.port}/`), signal: controller.signal },
+      { allow: LOOPBACK },
+    );
     const reader = response.body.getReader();
+
     expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
     controller.abort();
-    const error = await reader.read().then(() => undefined, (caught: unknown) => caught);
+    const error = await reader.read().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
     expect(error).toBeInstanceOf(FetchError);
     expect((error as FetchError).reason).toBe('aborted');
   });
@@ -197,7 +257,11 @@ describe('direct — time limits and abort', () => {
       setTimeout(() => response.socket?.destroy(), 20);
     });
     const response = await send({ url: new URL(`http://127.0.0.1:${target.port}/`) }, { allow: LOOPBACK });
-    const error = await new Response(response.body).text().then(() => undefined, (caught: unknown) => caught);
+    const error = await new Response(response.body).text().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
     expect(error).toBeInstanceOf(FetchError);
     expect((error as FetchError).reason).toBe('network');
   });
@@ -205,8 +269,10 @@ describe('direct — time limits and abort', () => {
   it('reports a refused connection as a network failure', async () => {
     const target = await listen();
     const port = target.port;
+
     await new Promise<void>((resolve) => target.server.close(() => resolve()));
     const error = await refusal(send({ url: new URL(`http://127.0.0.1:${port}/`) }, { allow: LOOPBACK }));
+
     expect(error.reason).toBe('network');
   });
 });
@@ -224,8 +290,13 @@ describe('direct — answers that are not a response', () => {
         if (reply !== '') socket.write(reply);
       });
     });
+
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    open.push({ closeAllConnections: () => sockets.forEach((socket) => socket.destroy()), close: (callback) => server.close(callback) });
+    open.push({
+      closeAllConnections: () => sockets.forEach((socket) => socket.destroy()),
+      close: (callback) => server.close(callback),
+    });
+
     return { port: (server.address() as AddressInfo).port, connections: () => connections };
   }
 
@@ -238,14 +309,20 @@ describe('direct — answers that are not a response', () => {
 
   it.each(answers)('settles with a FetchError for %s', async (_name, reply, method) => {
     const target = await raw(reply);
-    const error = await refusal(send({ url: new URL(`http://127.0.0.1:${target.port}/`), method }, { allow: LOOPBACK, timeouts: { response: 5_000 } }));
+    const error = await refusal(
+      send({ url: new URL(`http://127.0.0.1:${target.port}/`), method }, { allow: LOOPBACK, timeouts: { response: 5_000 } }),
+    );
+
     expect(error.reason).toBe('network');
     expect(target.connections()).toBe(1);
   });
 
   it.each(answers)('times out against a silent server, method of %s', async (_name, _reply, method) => {
     const silent = await raw('');
-    const timedOut = await refusal(send({ url: new URL(`http://127.0.0.1:${silent.port}/`), method }, { allow: LOOPBACK, timeouts: { response: 50 } }));
+    const timedOut = await refusal(
+      send({ url: new URL(`http://127.0.0.1:${silent.port}/`), method }, { allow: LOOPBACK, timeouts: { response: 50 } }),
+    );
+
     expect(timedOut.reason).toBe('timeout');
   });
 
@@ -255,10 +332,17 @@ describe('direct — answers that are not a response', () => {
       socket.on('error', () => {});
       socket.once('data', () => socket.write(reply, () => answered.resolve()));
     });
+
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     open.push({ closeAllConnections: () => {}, close: (callback) => server.close(callback) });
     const controller = new AbortController();
-    const pending = refusal(send({ url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`), method, signal: controller.signal }, { allow: LOOPBACK, timeouts: { response: 5_000 } }));
+    const pending = refusal(
+      send(
+        { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`), method, signal: controller.signal },
+        { allow: LOOPBACK, timeouts: { response: 5_000 } },
+      ),
+    );
+
     await answered.promise;
     controller.abort();
     // The request closes on the answer, so it may have settled already; either way it settled with a FetchError, never hung.
@@ -274,6 +358,7 @@ describe('direct — a request that cannot be sent', () => {
   ])('refuses %s without opening a socket', async (_name, extra) => {
     const target = await listen();
     const error = await refusal(send({ url: new URL(`http://127.0.0.1:${target.port}/`), ...extra }, { allow: LOOPBACK }));
+
     expect(error.reason).toBe('refused');
     expect(target.connections()).toBe(0);
   });
@@ -286,26 +371,35 @@ describe('direct — a request that cannot be sent', () => {
     });
     const headers = JSON.parse('{"__proto__":"x"}') as Record<string, string>;
     const response = await send({ url: new URL(`http://127.0.0.1:${target.port}/`), headers }, { allow: LOOPBACK });
+
     await response.body.cancel();
     expect(raw.map((entry) => entry.toLowerCase())).toContain('__proto__');
   });
 
-  it.each(['DELETE', 'GET', 'OPTIONS', 'POST'])('sends the body of a %s request framed, so the server reads it whole', async (method) => {
-    const received: string[] = [];
-    const target = await listen((request, response) => {
-      let body = '';
-      request.setEncoding('utf8').on('data', (chunk: string) => (body += chunk));
-      request.on('end', () => {
-        received.push(`${request.method} ${body}`);
-        response.end('ok');
+  it.each(['DELETE', 'GET', 'OPTIONS', 'POST'])(
+    'sends the body of a %s request framed, so the server reads it whole',
+    async (method) => {
+      const received: string[] = [];
+      const target = await listen((request, response) => {
+        let body = '';
+
+        request.setEncoding('utf8').on('data', (chunk: string) => (body += chunk));
+        request.on('end', () => {
+          received.push(`${request.method} ${body}`);
+          response.end('ok');
+        });
       });
-    });
-    const response = await send({ url: new URL(`http://127.0.0.1:${target.port}/`), method, body: 'päyload' }, { allow: LOOPBACK });
-    expect(response.status).toBe(200);
-    await response.body.cancel();
-    expect(received).toEqual([`${method} päyload`]);
-    expect(target.requests()).toBe(1);
-  });
+      const response = await send(
+        { url: new URL(`http://127.0.0.1:${target.port}/`), method, body: 'päyload' },
+        { allow: LOOPBACK },
+      );
+
+      expect(response.status).toBe(200);
+      await response.body.cancel();
+      expect(received).toEqual([`${method} päyload`]);
+      expect(target.requests()).toBe(1);
+    },
+  );
 
   it('refuses a scheme other than http and https', async () => {
     expect((await refusal(send({ url: new URL('ftp://127.0.0.1/') }, { allow: LOOPBACK }))).reason).toBe('refused');
@@ -314,11 +408,14 @@ describe('direct — a request that cannot be sent', () => {
 
   it('refuses a user name or a password in the address instead of dropping it', async () => {
     const target = await listen();
+
     for (const authority of ['user@', 'user:secret@', ':secret@']) {
       const error = await refusal(send({ url: new URL(`http://${authority}127.0.0.1:${target.port}/`) }, { allow: LOOPBACK }));
+
       expect(error.reason).toBe('refused');
       expect(error.message).toBe('The address carries a user name or a password. Send credentials in a header instead.');
     }
+
     expect(target.connections()).toBe(0);
   });
 });
@@ -326,21 +423,50 @@ describe('direct — a request that cannot be sent', () => {
 describe('direct — IPv6 and https', () => {
   it('connects to an allowed IPv6 literal and refuses it without the range', async () => {
     const server = createServer((_, response) => void response.end('six'));
+
     await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '::1', resolve));
     open.push(server);
     const port = (server.address() as AddressInfo).port;
     const response = await send({ url: new URL(`http://[::1]:${port}/`) }, { allow: [parseRange('::1/128')] });
+
     expect(await new Response(response.body).text()).toBe('six');
     expect((await refusal(send({ url: new URL(`http://[::1]:${port}/`) }, { allow: LOOPBACK }))).reason).toBe('refused');
   });
 
   it('pins the connection of an https request and keeps the name for SNI and the certificate', async () => {
     const dir = tempDir('marmeon-fetch-tls-');
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-subj', '/CN=pinned.invalid', '-addext', 'subjectAltName=DNS:pinned.invalid', '-days', '1'], { stdio: 'pipe' });
+
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'ec',
+        '-pkeyopt',
+        'ec_paramgen_curve:prime256v1',
+        '-nodes',
+        '-keyout',
+        join(dir, 'key.pem'),
+        '-out',
+        join(dir, 'cert.pem'),
+        '-subj',
+        '/CN=pinned.invalid',
+        '-addext',
+        'subjectAltName=DNS:pinned.invalid',
+        '-days',
+        '1',
+      ],
+      { stdio: 'pipe' },
+    );
     const cert = readFileSync(join(dir, 'cert.pem'), 'utf8');
     let serverName: string | false | null | undefined;
     let secured = 0;
-    const server = createHttpsServer({ key: readFileSync(join(dir, 'key.pem')), cert }, (_, response) => void response.end('secure'));
+    const server = createHttpsServer(
+      { key: readFileSync(join(dir, 'key.pem')), cert },
+      (_, response) => void response.end('secure'),
+    );
+
     server.on('secureConnection', (socket) => {
       secured++;
       serverName = socket.servername;
@@ -349,12 +475,17 @@ describe('direct — IPv6 and https', () => {
     open.push(server);
     const port = (server.address() as AddressInfo).port;
 
-    const response = await send({ url: new URL(`https://pinned.invalid:${port}/`) }, { allow: LOOPBACK, ca: cert, resolve: async () => ['127.0.0.1'] });
+    const response = await send(
+      { url: new URL(`https://pinned.invalid:${port}/`) },
+      { allow: LOOPBACK, ca: cert, resolve: async () => ['127.0.0.1'] },
+    );
+
     expect(await new Response(response.body).text()).toBe('secure');
     expect(serverName).toBe('pinned.invalid');
     expect(secured).toBe(1);
 
     const other = await refusal(send({ url: new URL(`https://127.0.0.1:${port}/`) }, { allow: LOOPBACK, ca: cert }));
+
     expect(other.reason).toBe('network');
   });
 });
@@ -366,11 +497,19 @@ describe('direct — the https handshake', () => {
       sockets.add(socket);
       socket.on('error', () => {});
     });
+
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    open.push({ closeAllConnections: () => sockets.forEach((socket) => socket.destroy()), close: (callback) => server.close(callback) });
+    open.push({
+      closeAllConnections: () => sockets.forEach((socket) => socket.destroy()),
+      close: (callback) => server.close(callback),
+    });
     const error = await refusal(
-      send({ url: new URL(`https://127.0.0.1:${(server.address() as AddressInfo).port}/`) }, { allow: LOOPBACK, timeouts: { connect: 100, response: 20_000 } }),
+      send(
+        { url: new URL(`https://127.0.0.1:${(server.address() as AddressInfo).port}/`) },
+        { allow: LOOPBACK, timeouts: { connect: 100, response: 20_000 } },
+      ),
     );
+
     expect(error.reason).toBe('timeout');
     expect(error.message).toBe('The connection was not established in time.');
   });
@@ -379,6 +518,7 @@ describe('direct — the https handshake', () => {
 describe('direct — trusted authorities', () => {
   it('keeps the built-in authorities next to an extra one, and leaves Node’s list alone without one', () => {
     const list = trustedAuthorities('extra-certificate');
+
     expect(list).toContain('extra-certificate');
     expect(list).toEqual(expect.arrayContaining(rootCertificates.slice(0, 5)));
     expect(list!.length).toBeGreaterThan(50);
@@ -397,6 +537,7 @@ describe('direct — no environment proxy', () => {
       killSignal: 'SIGKILL',
       env: { ...process.env, NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, NO_PROXY: '', no_proxy: '' },
     });
+
     expect(stdout.trim()).toBe('200');
     expect(target.connections()).toBe(1);
     expect(proxy.connections()).toBe(0);

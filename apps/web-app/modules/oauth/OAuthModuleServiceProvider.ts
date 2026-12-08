@@ -7,14 +7,21 @@ import { LINK_STARTS_PER_DAY } from './limits.ts';
 import { SocialUsers } from './SocialUsers.ts';
 
 /** Every request from one client counts together: an IPv6 address counts as its /64, the block one connection gets. */
-const perClient = (attempts: number): LimiterCallback => (ctx) => Limit.perMinute(attempts).by(clientKey(ctx.ip));
+const perClient =
+  (attempts: number): LimiterCallback =>
+  (ctx) =>
+    Limit.perMinute(attempts).by(clientKey(ctx.ip));
 
 /** Every request of one signed-in user counts together, per minute and, with `daily`, per day; without a user, the requests of one client. */
-const perUser = (attempts: number, daily?: number): LimiterCallback => (ctx) => {
-  const id = (ctx.user as { id?: unknown } | undefined)?.id;
-  const key = typeof id === 'string' || typeof id === 'number' ? `user:${id}` : clientKey(ctx.ip);
-  return daily === undefined ? Limit.perMinute(attempts).by(key) : [Limit.perMinute(attempts).by(key), Limit.perDay(daily).by(key)];
-};
+const perUser =
+  (attempts: number, daily?: number): LimiterCallback =>
+  (ctx) => {
+    const id = (ctx.user as { id?: unknown } | undefined)?.id;
+    const key = typeof id === 'string' || typeof id === 'number' ? `user:${id}` : clientKey(ctx.ip);
+    return daily === undefined
+      ? Limit.perMinute(attempts).by(key)
+      : [Limit.perMinute(attempts).by(key), Limit.perDay(daily).by(key)];
+  };
 
 export class OAuthModuleServiceProvider implements ServiceProvider {
   register(container: Container): void {

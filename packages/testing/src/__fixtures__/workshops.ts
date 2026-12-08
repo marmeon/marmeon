@@ -18,12 +18,19 @@ async function book(connections: Connections, locked: boolean): Promise<Response
   const booked = await connections.transaction(async () => {
     const workshop = db.selectFrom('workshops').select('capacity').where('id', '=', 1);
     const { capacity } = await (locked ? workshop.forUpdate() : workshop).executeTakeFirstOrThrow();
-    const taken = await db.selectFrom('bookings').select(({ fn }) => fn.countAll().as('taken')).where('workshop_id', '=', 1).executeTakeFirstOrThrow();
+    const taken = await db
+      .selectFrom('bookings')
+      .select(({ fn }) => fn.countAll().as('taken'))
+      .where('workshop_id', '=', 1)
+      .executeTakeFirstOrThrow();
+
     await setTimeout(30);
     if (Number(taken.taken) >= capacity) return false;
     await db.insertInto('bookings').values({ workshop_id: 1, guest: 'Ada' }).execute();
+
     return true;
   });
+
   return Response.json({ booked }, { status: booked ? 201 : 409 });
 }
 
@@ -33,6 +40,7 @@ export class BookWithLockController extends Controller {
     super();
     this.#connections = connections;
   }
+
   handle() {
     return book(this.#connections, true);
   }
@@ -44,6 +52,7 @@ export class BookWithoutLockController extends Controller {
     super();
     this.#connections = connections;
   }
+
   handle() {
     return book(this.#connections, false);
   }

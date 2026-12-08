@@ -36,11 +36,13 @@ const descriptorJSON = (descriptor: { id: string; transports?: string[] | undefi
 /** The one input the framework asks for (`credProps`); the library's `prf` carries byte buffers, which options as JSON never hold. */
 function extensionsJSON(extensions: LibraryCreationOptions['extensions']): AuthenticationExtensionsClientInputsJSON | undefined {
   if (!extensions) return undefined;
+
   return extensions.credProps !== undefined ? { credProps: extensions.credProps } : {};
 }
 
 function creationOptionsJSON(options: LibraryCreationOptions): PublicKeyCredentialCreationOptionsJSON {
   const extensions = extensionsJSON(options.extensions);
+
   return {
     rp: options.rp,
     user: options.user,
@@ -58,6 +60,7 @@ function creationOptionsJSON(options: LibraryCreationOptions): PublicKeyCredenti
 
 function requestOptionsJSON(options: LibraryRequestOptions): PublicKeyCredentialRequestOptionsJSON {
   const extensions = extensionsJSON(options.extensions);
+
   return {
     challenge: options.challenge,
     ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
@@ -135,6 +138,7 @@ function sameChallenge(expected: string): (received: string) => boolean {
   return (received) => {
     const a = Buffer.from(received);
     const b = Buffer.from(expected);
+
     return a.length === b.length && timingSafeEqual(a, b);
   };
 }
@@ -144,6 +148,7 @@ function isCrossOrigin(clientDataJSON: unknown): boolean {
   if (typeof clientDataJSON !== 'string') return true;
   try {
     const data = JSON.parse(Buffer.from(clientDataJSON, 'base64url').toString('utf8')) as { crossOrigin?: unknown } | null;
+
     return typeof data !== 'object' || data === null || data.crossOrigin === true;
   } catch {
     return true;
@@ -152,7 +157,9 @@ function isCrossOrigin(clientDataJSON: unknown): boolean {
 
 /** The transports a browser reported, cut to the known ones. */
 function knownTransports(list: readonly unknown[] | undefined): string[] {
-  return (list ?? []).filter((transport): transport is string => typeof transport === 'string' && TRANSPORTS.includes(transport)).slice(0, TRANSPORTS.length);
+  return (list ?? [])
+    .filter((transport): transport is string => typeof transport === 'string' && TRANSPORTS.includes(transport))
+    .slice(0, TRANSPORTS.length);
 }
 
 /** Equal in constant time; a missing value is never equal. */
@@ -160,12 +167,14 @@ function sameHandle(received: unknown, stored: string): boolean {
   if (typeof received !== 'string') return false;
   const a = Buffer.from(received, 'base64url');
   const b = Buffer.from(stored, 'base64url');
+
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** The bit length of a big-endian number. */
 function bitLength(bytes: Uint8Array): number {
   const first = bytes.findIndex((byte) => byte !== 0);
+
   return first === -1 ? 0 : (bytes.length - first) * 8 - Math.clz32(bytes[first]!) + 24;
 }
 
@@ -176,7 +185,14 @@ function bitLength(bytes: Uint8Array): number {
  */
 function withoutAttestation(response: RegistrationResponseJSON) {
   const decoded = decodeAttestationObject(Buffer.from(response.response.attestationObject, 'base64url'));
-  const attestationObject = cbor(new Map<unknown, unknown>([['fmt', 'none'], ['attStmt', new Map()], ['authData', decoded.get('authData')]])).toString('base64url');
+  const attestationObject = cbor(
+    new Map<unknown, unknown>([
+      ['fmt', 'none'],
+      ['attStmt', new Map()],
+      ['authData', decoded.get('authData')],
+    ]),
+  ).toString('base64url');
+
   return { ...registrationForLibrary(response), response: { ...response.response, attestationObject } };
 }
 
@@ -202,26 +218,33 @@ export async function verifyRegistration(
       requireUserVerification: true,
       supportedAlgorithmIDs: [...PASSKEY_ALGORITHMS],
     });
+
     if (!verified.verified) throw new Error('not verified');
     const { credential, aaguid, userVerified, credentialDeviceType, credentialBackedUp } = verified.registrationInfo;
+
     // Checked again on the result: a parameter forgotten above would otherwise let a response without verification through unseen.
     if (userVerified !== true) throw new Error('user not verified');
     // Presence and verification once more on the flags byte itself — the one place a check of the library's cannot be forgotten.
     const flags = decodeAttestationObject(verified.registrationInfo.attestationObject).get('authData')[32]!;
+
     if ((flags & (FLAG_UP | FLAG_UV)) !== (FLAG_UP | FLAG_UV)) throw new Error('user not present and verified');
     if (Buffer.from(credential.id, 'base64url').length > MAX_CREDENTIAL_ID_BYTES) throw new Error('credential id too long');
     const algorithm = decodeCredentialPublicKey(credential.publicKey).get(cose.COSEKEYS.alg);
+
     if (typeof algorithm !== 'number' || !PASSKEY_ALGORITHMS.includes(algorithm)) throw new Error('algorithm not offered');
     if (algorithm === -257) {
       // COSE labels of an RSA key (RFC 8230): -1 the modulus n, -2 the exponent e.
       const key = decodeCredentialPublicKey(credential.publicKey) as unknown as Map<number, unknown>;
       const modulus = key.get(-1) as Uint8Array | undefined;
       const exponent = key.get(-2) as Uint8Array | undefined;
+
       if (!modulus || !exponent) throw new Error('RSA key incomplete');
       if (bitLength(modulus) > MAX_RSA_BITS) throw new Error('RSA key too large');
       if (bitLength(modulus) < MIN_RSA_BITS) throw new Error('RSA key too small');
-      if (exponent.length !== RSA_EXPONENT.length || !timingSafeEqual(Buffer.from(exponent), RSA_EXPONENT)) throw new Error('RSA exponent is not 65537');
+      if (exponent.length !== RSA_EXPONENT.length || !timingSafeEqual(Buffer.from(exponent), RSA_EXPONENT))
+        throw new Error('RSA exponent is not 65537');
     }
+
     return ok({
       credentialId: credential.id,
       publicKey: Buffer.from(credential.publicKey).toString('base64url'),
@@ -234,6 +257,7 @@ export async function verifyRegistration(
     });
   } catch (error) {
     logQuietly(logger, 'debug', 'A passkey registration was refused', { reason: error });
+
     return err({ kind: 'invalid' });
   }
 }
@@ -258,17 +282,26 @@ export async function verifyAuthentication(
   logger?: Logger,
 ): Promise<Result<VerifiedAuthentication, VerifyError>> {
   let verified;
+
   try {
     if (isCrossOrigin(response?.response?.clientDataJSON)) throw new Error('cross-origin response');
-    if (response.id !== stored.credentialId || response.rawId !== stored.credentialId) throw new Error('response is for another credential');
+    if (response.id !== stored.credentialId || response.rawId !== stored.credentialId)
+      throw new Error('response is for another credential');
     // Registration refuses short RSA keys and unknown algorithms; a stored key is refused here too, like any invalid credential.
-    const storedKey = decodeCredentialPublicKey(new Uint8Array(Buffer.from(stored.publicKey, 'base64url'))) as unknown as Map<number, unknown>;
+    const storedKey = decodeCredentialPublicKey(new Uint8Array(Buffer.from(stored.publicKey, 'base64url'))) as unknown as Map<
+      number,
+      unknown
+    >;
     const storedAlgorithm = storedKey.get(cose.COSEKEYS.alg);
-    if (typeof storedAlgorithm !== 'number' || !PASSKEY_ALGORITHMS.includes(storedAlgorithm)) throw new Error('stored algorithm not offered');
+
+    if (typeof storedAlgorithm !== 'number' || !PASSKEY_ALGORITHMS.includes(storedAlgorithm))
+      throw new Error('stored algorithm not offered');
     if (storedKey.get(cose.COSEKEYS.kty) === cose.COSEKTY.RSA) {
       const modulus = storedKey.get(-1) as Uint8Array | undefined;
+
       if (!modulus || bitLength(modulus) < MIN_RSA_BITS) throw new Error('stored RSA key too small');
     }
+
     verified = await verifyAuthenticationResponse({
       response: authenticationForLibrary(response),
       expectedChallenge: sameChallenge(expected.challenge),
@@ -286,23 +319,36 @@ export async function verifyAuthentication(
     if (!verified.verified) throw new Error('not verified');
     if (verified.authenticationInfo.userVerified !== true) throw new Error('user not verified');
     const flags = Buffer.from(response.response.authenticatorData, 'base64url')[32]!;
+
     if ((flags & (FLAG_UP | FLAG_UV)) !== (FLAG_UP | FLAG_UV)) throw new Error('user not present and verified');
     // The flag never changes for a key; a change means this is not the key that was registered.
     if (((flags & FLAG_BE) !== 0) !== stored.backupEligible) throw new Error('backup eligibility changed');
     const handle = response.response.userHandle;
-    if (expected.discoverable ? !sameHandle(handle, stored.userHandle) : handle !== undefined && handle !== '' && !sameHandle(handle, stored.userHandle)) {
-      throw new Error('user handle missing or not the passkey owner\'s');
+
+    if (
+      expected.discoverable
+        ? !sameHandle(handle, stored.userHandle)
+        : handle !== undefined && handle !== '' && !sameHandle(handle, stored.userHandle)
+    ) {
+      throw new Error("user handle missing or not the passkey owner's");
     }
   } catch (error) {
     logQuietly(logger, 'debug', 'A passkey sign-in was refused', { reason: error });
+
     return err({ kind: 'invalid' });
   }
+
   const { newCounter, credentialBackedUp } = verified.authenticationInfo;
+
   // Synchronised passkeys report 0 every time and pass; any other counter must move forward, or the key may have been copied.
   if ((newCounter > 0 || stored.signCount > 0) && newCounter <= stored.signCount) {
-    logQuietly(logger, 'debug', 'A passkey sign-in was refused', { reason: `counter ${newCounter} did not pass ${stored.signCount}` });
+    logQuietly(logger, 'debug', 'A passkey sign-in was refused', {
+      reason: `counter ${newCounter} did not pass ${stored.signCount}`,
+    });
+
     return err({ kind: 'clone-suspected' });
   }
+
   return ok({ signCount: newCounter, backedUp: credentialBackedUp });
 }
 
@@ -322,19 +368,21 @@ export async function registrationOptions(
     readonly existing: readonly { credentialId: string; transports?: readonly string[] }[];
   },
 ): Promise<PublicKeyCredentialCreationOptionsJSON> {
-  return creationOptionsJSON(await generateRegistrationOptions({
-    rpName: input.rpName,
-    rpID: input.rpId,
-    userID: input.userHandle as Uint8Array<ArrayBuffer>,
-    userName: input.userName,
-    userDisplayName: input.userDisplayName,
-    challenge: input.challenge as Uint8Array<ArrayBuffer>,
-    timeout: PASSKEY_TIMEOUT,
-    attestationType: 'none',
-    supportedAlgorithmIDs: [...PASSKEY_ALGORITHMS],
-    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-    excludeCredentials: descriptors(input.existing),
-  }));
+  return creationOptionsJSON(
+    await generateRegistrationOptions({
+      rpName: input.rpName,
+      rpID: input.rpId,
+      userID: input.userHandle as Uint8Array<ArrayBuffer>,
+      userName: input.userName,
+      userDisplayName: input.userDisplayName,
+      challenge: input.challenge as Uint8Array<ArrayBuffer>,
+      timeout: PASSKEY_TIMEOUT,
+      attestationType: 'none',
+      supportedAlgorithmIDs: [...PASSKEY_ALGORITHMS],
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      excludeCredentials: descriptors(input.existing),
+    }),
+  );
 }
 
 /**
@@ -347,11 +395,13 @@ export async function authenticationOptions(
     readonly allow?: readonly { credentialId: string; transports?: readonly string[] }[];
   },
 ): Promise<PublicKeyCredentialRequestOptionsJSON> {
-  return requestOptionsJSON(await generateAuthenticationOptions({
-    rpID: input.rpId,
-    challenge: input.challenge as Uint8Array<ArrayBuffer>,
-    timeout: PASSKEY_TIMEOUT,
-    userVerification: 'required',
-    ...(input.allow ? { allowCredentials: descriptors(input.allow) } : {}),
-  }));
+  return requestOptionsJSON(
+    await generateAuthenticationOptions({
+      rpID: input.rpId,
+      challenge: input.challenge as Uint8Array<ArrayBuffer>,
+      timeout: PASSKEY_TIMEOUT,
+      userVerification: 'required',
+      ...(input.allow ? { allowCredentials: descriptors(input.allow) } : {}),
+    }),
+  );
 }

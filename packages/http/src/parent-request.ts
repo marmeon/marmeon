@@ -22,6 +22,7 @@ export class ParentRequest {
    */
   resolve<T>(token: Key<T>): T | undefined {
     const scope = this.#scope;
+
     return scope?.has(token) ? (scope.make(token as never) as T) : undefined;
   }
 

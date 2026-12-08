@@ -20,7 +20,8 @@ export type TableRowOf<T extends AnyTableData> = T['rows'][number];
 /** The names of `T`'s columns (the visible ones — a hidden column is in no prop). */
 export type ColumnOf<T extends AnyTableData> = T['columns'][number]['name'];
 /** The names of `T`'s sortable columns. */
-export type SortableOf<T extends AnyTableData> = T extends TableData<infer _R, infer _C, infer _F, infer _A, infer _B, infer _E, infer S> ? S : string;
+export type SortableOf<T extends AnyTableData> =
+  T extends TableData<infer _R, infer _C, infer _F, infer _A, infer _B, infer _E, infer S> ? S : string;
 /** The names of `T`'s filters. */
 export type FilterOf<T extends AnyTableData> = T['filters'][number]['name'];
 /** The entry of `T`'s filter called `N` — of the kind the table's definition gave it. */
@@ -37,7 +38,9 @@ export type ExportOf<T extends AnyTableData> = T['exports'][number]['name'];
  * returned, as JSON (`unknown` for a table the types do not know).
  */
 export type TableRunOutcome<D = unknown, O = never, W extends boolean = true> =
-  | (W extends true ? { readonly ok: true; readonly kind: 'data'; readonly status: number; readonly data: TableActionResult<D> } : never)
+  | (W extends true
+      ? { readonly ok: true; readonly kind: 'data'; readonly status: number; readonly data: TableActionResult<D> }
+      : never)
   | ([O] extends [never] ? never : { readonly ok: true; readonly kind: 'data'; readonly status: number; readonly data: O })
   // No `conflict` kind: a table refuses a handler that returns `conflict(…)` (a type error, and a thrown one at run time).
   | Exclude<ActionOutcome, { readonly ok: true; readonly kind: 'data' } | { readonly kind: 'conflict' }>;
@@ -51,7 +54,13 @@ export interface TableRunOptions {
 }
 
 /** What the handler of `N` answers (`R` maps names to it): `unknown` when the types do not know. */
-type OutcomeOf<R, N> = 0 extends 1 & R ? TableRunOutcome : N extends keyof R ? (R[N] extends TableAnswer<infer D, infer O, infer W> ? TableRunOutcome<D, O, W> : TableRunOutcome) : TableRunOutcome;
+type OutcomeOf<R, N> = 0 extends 1 & R
+  ? TableRunOutcome
+  : N extends keyof R
+    ? R[N] extends TableAnswer<infer D, infer O, infer W>
+      ? TableRunOutcome<D, O, W>
+      : TableRunOutcome
+    : TableRunOutcome;
 /** What the handler of `T`'s row action `N` answered, as JSON (`unknown` when the types do not know it). */
 export type TableActionOutcomeOf<T extends AnyTableData, N> = OutcomeOf<NonNullable<T['~results']>['actions'], N>;
 /** What the handler of `T`'s bulk action `N` answered, as JSON (`unknown` when the types do not know it). */
@@ -61,9 +70,17 @@ type ActionInputs<T extends AnyTableData> = NonNullable<T['~inputs']>['actions']
 type BulkInputs<T extends AnyTableData> = NonNullable<T['~inputs']>['bulk'];
 
 /** The options of `run(name, row, options)`: `input` is required for an action defined with `.input()` and refused for any other (optional on an untyped controller). */
-export type ActionRunArgs<T extends AnyTableData, N> = 0 extends 1 & ActionInputs<T> ? [options?: TableRunOptions & { input?: unknown }] : N extends keyof ActionInputs<T> ? [options: TableRunOptions & { input: ActionInputs<T>[N] }] : [options?: TableRunOptions & { input?: never }];
+export type ActionRunArgs<T extends AnyTableData, N> = 0 extends 1 & ActionInputs<T>
+  ? [options?: TableRunOptions & { input?: unknown }]
+  : N extends keyof ActionInputs<T>
+    ? [options: TableRunOptions & { input: ActionInputs<T>[N] }]
+    : [options?: TableRunOptions & { input?: never }];
 /** The options of `runBulk(name, options)`: `input` is required for a bulk action defined with `.input()` and refused for any other (optional on an untyped controller). */
-export type BulkRunArgs<T extends AnyTableData, N> = 0 extends 1 & BulkInputs<T> ? [options?: TableRunOptions & { input?: unknown }] : N extends keyof BulkInputs<T> ? [options: TableRunOptions & { input: BulkInputs<T>[N] }] : [options?: TableRunOptions & { input?: never }];
+export type BulkRunArgs<T extends AnyTableData, N> = 0 extends 1 & BulkInputs<T>
+  ? [options?: TableRunOptions & { input?: unknown }]
+  : N extends keyof BulkInputs<T>
+    ? [options: TableRunOptions & { input: BulkInputs<T>[N] }]
+    : [options?: TableRunOptions & { input?: never }];
 
 /** What a table controller takes besides the props. See docs/tables.md#in-the-browser. */
 export interface TableControllerOptions {
@@ -94,9 +111,16 @@ const list = (names: readonly string[]) => (names.length > 0 ? names.join(', ') 
  */
 function propOf(page: Pick<PageObject, 'props'>, data: Pick<AnyTableData, 'name' | 'columns'>): string | undefined {
   const entries = Object.entries(page.props);
+
   return (
     entries.find(([, value]) => value === data)?.[0] ??
-    entries.find(([, value]) => typeof value === 'object' && value !== null && (value as AnyTableData).name === data.name && Array.isArray((value as AnyTableData).columns))?.[0]
+    entries.find(
+      ([, value]) =>
+        typeof value === 'object' &&
+        value !== null &&
+        (value as AnyTableData).name === data.name &&
+        Array.isArray((value as AnyTableData).columns),
+    )?.[0]
   );
 }
 
@@ -124,8 +148,11 @@ export interface TableStatusInfo {
 export function tableStatus(info: TableStatusInfo): string {
   if (info.total === null) return `${info.shown} ${info.shown === 1 ? 'row' : 'rows'} shown`;
   let text = `${info.total} ${info.total === 1 ? 'row' : 'rows'}`;
-  if (info.sort && info.total > 0) text += `, sorted by ${info.sort.label} (${info.sort.direction === 'asc' ? 'ascending' : 'descending'})`;
+
+  if (info.sort && info.total > 0)
+    text += `, sorted by ${info.sort.label} (${info.sort.direction === 'asc' ? 'ascending' : 'descending'})`;
   if (info.page) text += `, page ${info.page.page} of ${info.page.lastPage}`;
+
   return text;
 }
 
@@ -161,6 +188,7 @@ export class TableController<T extends AnyTableData = AnyTableData> {
   /** Rows that are gone from the props (an action, a reload) are no longer selected. */
   prune(): void {
     const data = this.#data;
+
     this.selection.retain(data.rows.map((row) => keyOf(data, row)));
   }
 
@@ -178,6 +206,7 @@ export class TableController<T extends AnyTableData = AnyTableData> {
   sort(column: SortableOf<T>, direction?: SortDirection): void {
     const data = this.#data;
     const found = data.columns.find((entry) => entry.name === column);
+
     if (!found?.sortable) {
       refuse(
         '[marmeon:C9]',
@@ -186,7 +215,9 @@ export class TableController<T extends AnyTableData = AnyTableData> {
           `The table "${data.name}" does not sort by "${String(column)}" — it sorts by ${list(data.columns.filter((entry) => entry.sortable).map((entry) => entry.name))} (the columns' names in its props, never a database column).`,
       );
     }
+
     const next = direction ?? (found.sort === 'asc' ? 'desc' : 'asc');
+
     this.#set({ [data.query.sort]: sortValue(found.name, next), ...this.#firstPage() });
   }
 
@@ -206,30 +237,48 @@ export class TableController<T extends AnyTableData = AnyTableData> {
     if (rest.length === 0) return this.#data.filters.find((entry) => entry.name === name);
     const value = rest[0] ?? null;
     const found = this.#checkFilter(name, value);
+
     this.#set({ [found.key]: value === null || value === '' ? undefined : value, ...this.#firstPage() });
+
     return undefined;
   }
 
   /** Sets several filters in one visit (a form's "Apply") — `null` takes one off; none changed, no visit. Back to page 1. */
   filterBy(values: { readonly [N in FilterOf<T>]?: string | null }): void {
     const patch: Record<string, unknown> = {};
+
     for (const [name, value] of Object.entries(values) as [FilterOf<T>, string | null | undefined][]) {
       if (value === undefined) continue;
       const found = this.#checkFilter(name, value);
+
       // Unchanged filters stay out: nothing changed, no visit.
       if ((value || null) === found.value) continue;
       patch[found.key] = value === null || value === '' ? undefined : value;
     }
+
     if (Object.keys(patch).length > 0) this.#set({ ...patch, ...this.#firstPage() });
   }
 
   #checkFilter(name: FilterOf<T>, value: string | null) {
     const data = this.#data;
     const found = data.filters.find((entry) => entry.name === name);
-    if (!found) refuse('[marmeon:C10]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" has no filter "${String(name)}" — it has ${list(data.filters.map((entry) => entry.name))}.`);
+
+    if (!found)
+      refuse(
+        '[marmeon:C10]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" has no filter "${String(name)}" — it has ${list(data.filters.map((entry) => entry.name))}.`,
+      );
     if (value !== null && value !== '' && (found.type === 'select' || found.type === 'has') && !found.options.includes(value)) {
-      refuse('[marmeon:C10]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The filter "${found.name}" of the table "${data.name}" takes ${list(found.options)} — not "${value}".`);
+      refuse(
+        '[marmeon:C10]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The filter "${found.name}" of the table "${data.name}" takes ${list(found.options)} — not "${value}".`,
+      );
     }
+
     return found;
   }
 
@@ -239,41 +288,77 @@ export class TableController<T extends AnyTableData = AnyTableData> {
    */
   search(value: string): void {
     const data = this.#data;
-    if (!data.search) refuse('[marmeon:C10]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" cannot search — none of its visible columns is searchable.`);
-    this.#set({ [data.query.search]: value === '' ? undefined : value, ...this.#firstPage() }, { debounceMs: this.#options.searchDebounceMs ?? 300, history: 'replace' });
+
+    if (!data.search)
+      refuse(
+        '[marmeon:C10]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" cannot search — none of its visible columns is searchable.`,
+      );
+    this.#set(
+      { [data.query.search]: value === '' ? undefined : value, ...this.#firstPage() },
+      { debounceMs: this.#options.searchDebounceMs ?? 300, history: 'replace' },
+    );
   }
 
   /** Goes to page `page` (pages by number). */
   goTo(page: number): void {
     const data = this.#data;
+
     if (data.page.type !== 'offset' || !Number.isInteger(page) || page < 1 || page > Math.max(data.page.lastPage, 1)) {
-      refuse('[marmeon:C11]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" has no page ${page}.`);
+      refuse(
+        '[marmeon:C11]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" has no page ${page}.`,
+      );
     }
+
     this.#set({ [data.query.page]: page });
   }
 
   /** The next page of a table paged by cursor. */
   next(): void {
     const data = this.#data;
-    if (data.page.type !== 'cursor' || data.page.nextCursor === null) refuse('[marmeon:C11]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" has no next page.`);
+
+    if (data.page.type !== 'cursor' || data.page.nextCursor === null)
+      refuse(
+        '[marmeon:C11]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" has no next page.`,
+      );
     this.#set({ [data.query.cursor]: data.page.nextCursor });
   }
 
   /** Rows per page — one of `page.perPageOptions`. Back to the first page. */
   perPage(size: number): void {
     const data = this.#data;
-    if (!data.page.perPageOptions.includes(size)) refuse('[marmeon:C11]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" shows ${list(data.page.perPageOptions.map(String))} rows per page — not ${size}.`);
+
+    if (!data.page.perPageOptions.includes(size))
+      refuse(
+        '[marmeon:C11]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" shows ${list(data.page.perPageOptions.map(String))} rows per page — not ${size}.`,
+      );
     this.#set({ [data.query.perPage]: size, ...this.#firstPage() });
   }
 
   #firstPage(): Record<string, undefined> {
     const { query, page } = this.#data;
+
     return page.type === 'offset' ? { [query.page]: undefined } : { [query.cursor]: undefined };
   }
 
-  #set(patch: Record<string, unknown>, { debounceMs = 0, history = 'push' }: { debounceMs?: number; history?: 'push' | 'replace' } = {}): void {
+  #set(
+    patch: Record<string, unknown>,
+    { debounceMs = 0, history = 'push' }: { debounceMs?: number; history?: 'push' | 'replace' } = {},
+  ): void {
     const only = this.#only();
     const state = (this.#query ??= this.#navigator.use(queryState).create());
+
     // Another sort, filter or page is another list: the table's prop is replaced, never merged (the default of `only`).
     state.options = { ...(only ? { only } : {}), debounceMs, history };
     state.set(patch);
@@ -281,6 +366,7 @@ export class TableController<T extends AnyTableData = AnyTableData> {
 
   #only(): string[] | undefined {
     const prop = this.#options.prop ?? propOf(this.#navigator.page, this.#data);
+
     return prop === undefined ? undefined : [prop];
   }
 
@@ -319,13 +405,16 @@ export class TableController<T extends AnyTableData = AnyTableData> {
   /** Whether every row on this page is selected (and there is one). */
   get allSelected(): boolean {
     const keys = this.#keys();
+
     return keys.length > 0 && keys.every((key) => this.selection.has(key));
   }
 
   /** How many rows are selected — every matching one counts (the total, when the page knows it). */
   get selectedCount(): number {
     const selected = this.selection;
+
     if (selected.matching) return this.#data.page.type === 'offset' ? this.#data.page.total : this.#data.rows.length;
+
     return selected.size;
   }
 
@@ -346,8 +435,22 @@ export class TableController<T extends AnyTableData = AnyTableData> {
     const options: TableRunOptions & { input?: unknown } = given ?? {};
     const data = this.#data;
     const entry = data.actions.find((action) => action.name === name);
-    if (!entry) refuse('[marmeon:C12]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" offers no row action "${String(name)}" to this user — it offers ${list(data.actions.map((action) => action.name))}.`);
-    return this.#run(entry.url, { key: keyOf(data, row), ...(options.input !== undefined ? { input: options.input } : {}) }, entry.confirm ? (options.confirm ?? this.confirmText(entry.name, 1)) : options.confirm, options.signal, false) as Promise<TableActionOutcomeOf<T, N>>;
+
+    if (!entry)
+      refuse(
+        '[marmeon:C12]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" offers no row action "${String(name)}" to this user — it offers ${list(data.actions.map((action) => action.name))}.`,
+      );
+
+    return this.#run(
+      entry.url,
+      { key: keyOf(data, row), ...(options.input !== undefined ? { input: options.input } : {}) },
+      entry.confirm ? (options.confirm ?? this.confirmText(entry.name, 1)) : options.confirm,
+      options.signal,
+      false,
+    ) as Promise<TableActionOutcomeOf<T, N>>;
   }
 
   /**
@@ -359,15 +462,39 @@ export class TableController<T extends AnyTableData = AnyTableData> {
     const options: TableRunOptions & { input?: unknown } = given ?? {};
     const data = this.#data;
     const entry = data.bulk.find((action) => action.name === name);
-    if (!entry) refuse('[marmeon:C12]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" offers no bulk action "${String(name)}" to this user — it offers ${list(data.bulk.map((action) => action.name))}.`);
+
+    if (!entry)
+      refuse(
+        '[marmeon:C12]',
+        data.name,
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+          `The table "${data.name}" offers no bulk action "${String(name)}" to this user — it offers ${list(data.bulk.map((action) => action.name))}.`,
+      );
     const selected = this.selection;
-    const body = { ...(selected.matching ? { all: true, query: data.state } : { keys: selected.keys }), ...(options.input !== undefined ? { input: options.input } : {}) };
-    return this.#run(entry.url, body, entry.confirm ? (options.confirm ?? this.confirmText(entry.name, this.selectedCount)) : options.confirm, options.signal, true) as Promise<TableBulkOutcomeOf<T, N>>;
+    const body = {
+      ...(selected.matching ? { all: true, query: data.state } : { keys: selected.keys }),
+      ...(options.input !== undefined ? { input: options.input } : {}),
+    };
+
+    return this.#run(
+      entry.url,
+      body,
+      entry.confirm ? (options.confirm ?? this.confirmText(entry.name, this.selectedCount)) : options.confirm,
+      options.signal,
+      true,
+    ) as Promise<TableBulkOutcomeOf<T, N>>;
   }
 
-  async #run(url: string, body: Record<string, unknown>, confirm: Confirm | undefined, signal: AbortSignal | undefined, bulk: boolean): Promise<TableRunOutcome> {
+  async #run(
+    url: string,
+    body: Record<string, unknown>,
+    confirm: Confirm | undefined,
+    signal: AbortSignal | undefined,
+    bulk: boolean,
+  ): Promise<TableRunOutcome> {
     const only = this.#only();
     let loaded: typeof import('./run.ts');
+
     try {
       // The actions feature and the page's reloads: a chunk of their own, loaded with the first run.
       loaded = await import('./run.ts');
@@ -375,11 +502,15 @@ export class TableController<T extends AnyTableData = AnyTableData> {
       // Its code could not be loaded (offline, a deployment took the chunk away): nothing was sent.
       return { ok: false, kind: 'exception', exception: { type: 'network', cause } };
     }
+
     const outcome = await loaded.runTableAction(this.#navigator, { url, body, confirm, signal, only });
+
     if (bulk && outcome.ok) this.selection.clear();
     // A table's endpoint never answers a conflict (`TableRunOutcome` has no such kind): one a handler fakes with a 409 and the conflict
     // header is a failure like any other status.
-    if (outcome.kind === 'conflict') return { ok: false, kind: 'exception', exception: { type: 'server', status: 409, message: outcome.message } };
+    if (outcome.kind === 'conflict')
+      return { ok: false, kind: 'exception', exception: { type: 'server', status: 409, message: outcome.message } };
+
     return outcome as TableRunOutcome;
   }
 
@@ -398,7 +529,15 @@ export class TableController<T extends AnyTableData = AnyTableData> {
 /** The URL of export `name` of table `data` — with its sort, search and filters (the server's state: what the page shows). */
 export function exportUrl<T extends AnyTableData>(data: T, name: ExportOf<T>): string {
   const entry = data.exports.find((item) => item.name === name);
-  if (!entry) refuse('[marmeon:C12]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" offers no export "${String(name)}" to this user — it offers ${list(data.exports.map((item) => item.name))}.`);
+
+  if (!entry)
+    refuse(
+      '[marmeon:C12]',
+      data.name,
+      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+        `The table "${data.name}" offers no export "${String(name)}" to this user — it offers ${list(data.exports.map((item) => item.name))}.`,
+    );
+
   return entry.url;
 }
 
@@ -406,20 +545,34 @@ export function exportUrl<T extends AnyTableData>(data: T, name: ExportOf<T>): s
  * The URL of `page` sorted by `column` — ascending, or the other way round when it is sorted so — and back on its first page: for a link
  * in the column's heading that works without JavaScript (and on the server). Defaults are left out, as the server parsed them.
  */
-export function sortUrl<T extends AnyTableData>(data: T, column: SortableOf<T>, page: Pick<PageObject, 'url' | 'query' | 'queryDefaults'>): string {
+export function sortUrl<T extends AnyTableData>(
+  data: T,
+  column: SortableOf<T>,
+  page: Pick<PageObject, 'url' | 'query' | 'queryDefaults'>,
+): string {
   const found = data.columns.find((entry) => entry.name === column && entry.sortable);
-  if (!found) refuse('[marmeon:C9]', data.name, (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && `The table "${data.name}" does not sort by "${String(column)}".`);
+
+  if (!found)
+    refuse(
+      '[marmeon:C9]',
+      data.name,
+      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+        `The table "${data.name}" does not sort by "${String(column)}".`,
+    );
   const first = data.page.type === 'offset' ? data.query.page : data.query.cursor;
+
   return urlOf(page, { [data.query.sort]: sortValue(found.name, found.sort === 'asc' ? 'desc' : 'asc'), [first]: undefined });
 }
 
 /** The page's URL with its query changed by `patch` (`undefined`: back to the default) — defaults left out, the server's own parse. */
 function urlOf(page: Pick<PageObject, 'url' | 'query' | 'queryDefaults'>, patch: Record<string, unknown>): string {
   const values = pageQueryOf(page);
+
   for (const [key, value] of Object.entries(patch)) {
     if (value !== undefined) values[key] = value;
     else if (page.queryDefaults && Object.hasOwn(page.queryDefaults, key)) values[key] = page.queryDefaults[key];
     else delete values[key];
   }
+
   return queryUrl(page, values);
 }

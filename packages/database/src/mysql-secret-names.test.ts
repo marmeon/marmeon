@@ -43,6 +43,7 @@ describe('the names MySQL may read as another spelling', () => {
     for (const name of ['migrations', 'MIGRATIONS', `MIGRAT${DOTTED_I}ONS`, 'MIGRATION_LOCK', `MIGRAT${DOTTED_I}ON_LOCK`]) {
       expect(mayBeMigratorTable(name, 'mysql'), name).toBe(true);
     }
+
     expect(mayBeMigratorTable(`MIGRAT${DOTTED_I}ONS`, 'pgsql')).toBe(false);
     expect(mayBeMigratorTable(`MIGRAT${DOTTED_I}ONS`, 'sqlite')).toBe(false);
     expect(mayBeMigratorTable('MIGRATIONS', 'pgsql')).toBe(true);
@@ -52,13 +53,47 @@ describe('the names MySQL may read as another spelling', () => {
 describe('a table named under another spelling on MySQL', () => {
   // The guard only: a server with lower_case_table_names 1 or 2 would read the Kelvin name as `keys`; CI runs the server with 0.
   const metadata = (driver: 'mysql' | 'pgsql'): SchemaMetadata =>
-    ({ driver, managed: true, kinds: new Map([['keys', new Map([['id', 'integer'], ['token', 'string']])]]), secrets: new Map([['keys', new Set(['token'])]]) }) as unknown as SchemaMetadata;
-  const planner = new Kysely<any>({ dialect: { createAdapter: () => new MysqlAdapter(), createDriver: () => new DummyDriver(), createIntrospector: (db) => new MysqlIntrospector(db), createQueryCompiler: () => new MysqlQueryCompiler() } });
-  const read = (table: string) => planner.selectFrom(table as never).select('id' as never).toOperationNode();
+    ({
+      driver,
+      managed: true,
+      kinds: new Map([
+        [
+          'keys',
+          new Map([
+            ['id', 'integer'],
+            ['token', 'string'],
+          ]),
+        ],
+      ]),
+      secrets: new Map([['keys', new Set(['token'])]]),
+    }) as unknown as SchemaMetadata;
+  const planner = new Kysely<any>({
+    dialect: {
+      createAdapter: () => new MysqlAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (db) => new MysqlIntrospector(db),
+      createQueryCompiler: () => new MysqlQueryCompiler(),
+    },
+  });
+  const read = (table: string) =>
+    planner
+      .selectFrom(table as never)
+      .select('id' as never)
+      .toOperationNode();
 
   it('refuses a name outside ASCII that is no table exactly but folds to one, before the select list is read', () => {
-    expect(() => guardSecrets(read(`${KELVIN}eys`), metadata('mysql'))).toThrow(/^\[marmeon:D9\] This query reads the table ".*", which MySQL may read as the table "keys"/);
-    expect(() => guardSecrets(planner.selectFrom(`${KELVIN}eys` as never).select('token' as never).toOperationNode(), metadata('mysql'))).toThrow(/^\[marmeon:D9\] This query reads the table/);
+    expect(() => guardSecrets(read(`${KELVIN}eys`), metadata('mysql'))).toThrow(
+      /^\[marmeon:D9\] This query reads the table ".*", which MySQL may read as the table "keys"/,
+    );
+    expect(() =>
+      guardSecrets(
+        planner
+          .selectFrom(`${KELVIN}eys` as never)
+          .select('token' as never)
+          .toOperationNode(),
+        metadata('mysql'),
+      ),
+    ).toThrow(/^\[marmeon:D9\] This query reads the table/);
   });
 
   it('leaves a table of the schema by its name, another table, and any name on another driver', () => {
@@ -77,6 +112,7 @@ describe.runIf(MYSQL_URL !== undefined)('secret columns, read under another spel
   beforeAll(async () => {
     root = workspaceTempDir('marmeon-secret-names-');
     const index = JSON.stringify(new URL('./index.ts', import.meta.url).href);
+
     // The names the shipped stores use, a column named with a letter outside ASCII, and a second table.
     writeFileSync(
       join(root, '2026_01_01_000000_create_strongbox_table.ts'),
@@ -106,10 +142,22 @@ export default defineMigration({
     );
     ({ connections, close } = await freshConnections('mysql'));
     const module: ModuleDefinition = { name: 'strongboxs', migrations: new URL(`file://${root}/`) };
+
     await new Migrator({ modules: [module], root } as unknown as Application, connections).migrate();
     db = connections.get<any>();
     const [owner] = await db.insertInto('owners').values({ name: 'Ada' }).execute();
-    await db.insertInto('strongbox').values({ owner_id: Number(owner!.insertId), label: 'one', [EXACT]: 'plain', token_hash: 'hash-1', remember_validator_hash: 'hash-2', [PIN]: 'hash-3' }).execute();
+
+    await db
+      .insertInto('strongbox')
+      .values({
+        owner_id: Number(owner!.insertId),
+        label: 'one',
+        [EXACT]: 'plain',
+        token_hash: 'hash-1',
+        remember_validator_hash: 'hash-2',
+        [PIN]: 'hash-3',
+      })
+      .execute();
   });
   afterAll(async () => {
     await close?.();
@@ -117,7 +165,11 @@ export default defineMigration({
   });
 
   const refused = async (run: () => { execute(): Promise<unknown> }) => {
-    const error = await (async () => run().execute())().then(() => undefined, (caught: Error) => caught);
+    const error = await (async () => run().execute())().then(
+      () => undefined,
+      (caught: Error) => caught,
+    );
+
     expect(error?.message).toMatch(/^\[marmeon:D9\] /);
     expect(error!.message).not.toContain('hash-');
   };
@@ -136,7 +188,9 @@ export default defineMigration({
     await refused(() => db.selectFrom('strongbox').select(`${other} as t`));
     await refused(() => db.selectFrom('strongbox').select(`strongbox.${other}`));
     await refused(() => db.selectFrom('strongbox as v').select(`v.${other}`));
-    await refused(() => db.selectFrom('owners').innerJoin('strongbox', 'strongbox.owner_id', 'owners.id').select(['owners.name', other]));
+    await refused(() =>
+      db.selectFrom('owners').innerJoin('strongbox', 'strongbox.owner_id', 'owners.id').select(['owners.name', other]),
+    );
   });
 
   it('refuses a qualifier that may be the source under another spelling', async () => {
@@ -146,10 +200,18 @@ export default defineMigration({
 
   it.each(spellings)('refuses %s in the select of a relation', async (_name, other) => {
     const owners = (callback: (q: any) => any) =>
-      db.selectFrom('owners').select('name').withRelation('strongboxs', { table: 'strongbox', foreignKey: 'owner_id', localKey: 'id' }, callback as never);
+      db
+        .selectFrom('owners')
+        .select('name')
+        .withRelation('strongboxs', { table: 'strongbox', foreignKey: 'owner_id', localKey: 'id' }, callback as never);
+
     await refused(() => owners((q) => q.select(['strongbox.label', `strongbox.${other}`])));
     // Unqualified, the relation already refuses a name that is no column of its table.
-    const error = await (async () => owners((q) => q.select(other)).execute())().then(() => undefined, (caught: Error) => caught);
+    const error = await (async () => owners((q) => q.select(other)).execute())().then(
+      () => undefined,
+      (caught: Error) => caught,
+    );
+
     expect(error?.message).toMatch(/^withRelation\('strongboxs'\): ".*" is not a column of strongbox/);
   });
 
@@ -158,17 +220,35 @@ export default defineMigration({
   it('refuses an unqualified name outside ASCII that only a derived table has, joined with a table with secret columns, and reads it qualified', async () => {
     const other = `${String.fromCodePoint(0xc4)}rger`;
     const joined = () =>
-      db
-        .selectFrom('strongbox')
-        .innerJoin(db.selectFrom('owners').select(['id', sql<string>`'x'`.as(other)]).as('d'), 'd.id', 'strongbox.owner_id');
+      db.selectFrom('strongbox').innerJoin(
+        db
+          .selectFrom('owners')
+          .select(['id', sql<string>`'x'`.as(other)])
+          .as('d'),
+        'd.id',
+        'strongbox.owner_id',
+      );
+
     await refused(() => joined().select(['label', other]));
-    expect(await joined().select(['strongbox.label', `d.${other}`]).execute()).toEqual([{ label: 'one', [other]: 'x' }]);
+    expect(
+      await joined()
+        .select(['strongbox.label', `d.${other}`])
+        .execute(),
+    ).toEqual([{ label: 'one', [other]: 'x' }]);
   });
 
   it('still reads a column named exactly, and a name outside ASCII on a table without secret columns', async () => {
     expect(await db.selectFrom('strongbox').select(['label', EXACT]).execute()).toEqual([{ label: 'one', [EXACT]: 'plain' }]);
     // The table of owners holds no secret column: the check leaves the name to the database, whose own error it is.
-    const error = await (async () => db.selectFrom('owners').select(`n${String.fromCodePoint(0xe4)}me`).execute())().then(() => undefined, (caught: Error) => caught);
+    const error = await (async () =>
+      db
+        .selectFrom('owners')
+        .select(`n${String.fromCodePoint(0xe4)}me`)
+        .execute())().then(
+      () => undefined,
+      (caught: Error) => caught,
+    );
+
     expect(error?.message).toMatch(/Unknown column/);
   });
 

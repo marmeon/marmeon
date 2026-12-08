@@ -8,6 +8,7 @@ describe('devStyleTags', () => {
 
   it('escapes the href and the id', () => {
     const tags = devStyleTags([{ href: '/a"><b>&.css', id: '/x/a"><b>&.css' }]);
+
     expect(tags).toContain('href="/a&quot;&gt;&lt;b&gt;&amp;.css"');
     expect(tags).toContain('data-vite-dev-id="/x/a&quot;&gt;&lt;b&gt;&amp;.css"');
     expect(tags).not.toContain('<b>');
@@ -23,6 +24,7 @@ describe('devStyleTags', () => {
       { href: '/a.css', id: '/root/a.css' },
     ]);
     const value = /data-marmeon-dev-id="([^"]*)"/.exec(tags)![1]!.replaceAll('&quot;', '"').replaceAll('&amp;', '&');
+
     expect(JSON.parse(value)).toBe(id);
     expect(tags).not.toContain('\0');
     expect(tags.match(/<script/g)).toHaveLength(1);
@@ -46,7 +48,7 @@ describe('requestUrl', () => {
     expect(requestUrl('/other/a.css', '/app/')).toBeUndefined();
   });
 
-  it('refuses another origin and Vite\'s client', () => {
+  it("refuses another origin and Vite's client", () => {
     expect(requestUrl('https://example.com/x.css', '/')).toBeUndefined();
     expect(requestUrl('//example.com/x.css', '/')).toBeUndefined();
     expect(requestUrl('/\\example.com/x.css', '/')).toBeUndefined();
@@ -60,6 +62,7 @@ describe('isStylesheet', () => {
   });
 
   it('refuses what is not a style', () => {
-    for (const url of ['/a.css?inline', '/a.css?url', '/a.css?raw', '/a.css?worker', '/a.module.css', '/a.ts', '/a.css.ts']) expect(isStylesheet(url), url).toBe(false);
+    for (const url of ['/a.css?inline', '/a.css?url', '/a.css?raw', '/a.css?worker', '/a.module.css', '/a.ts', '/a.css.ts'])
+      expect(isStylesheet(url), url).toBe(false);
   });
 });

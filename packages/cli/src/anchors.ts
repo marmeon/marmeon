@@ -11,12 +11,16 @@ export class Anchors {
   next(heading: string): string {
     const base = plainHeading(heading).toLowerCase().replace(DROPPED, '').replace(/ /g, '-');
     let anchor = base;
+
     while (this.#taken.has(anchor)) {
       const count = (this.#taken.get(base) ?? 0) + 1;
+
       this.#taken.set(base, count);
       anchor = `${base}-${count}`;
     }
+
     this.#taken.set(anchor, 0);
+
     return anchor;
   }
 }
@@ -35,10 +39,12 @@ export function plainHeading(heading: string): string {
   // Code spans stay as they are; only the text between them has markup.
   let out = '';
   let last = 0;
+
   for (const span of text.matchAll(/(`+)([\s\S]*?[^`])\1(?!`)/g)) {
     out += markup(text.slice(last, span.index)) + span[2]!.replace(/^ (.*) $/, '$1');
     last = span.index + span[0].length;
   }
+
   return (out + markup(text.slice(last))).trim();
 }
 
@@ -72,20 +78,30 @@ export function headingsOf(markdown: string): Heading[] {
   const anchors = new Anchors();
   const headings: Heading[] = [];
   let fence: string | undefined;
+
   markdown.split('\n').forEach((line, index) => {
     const opening = FENCE.exec(line);
+
     if (fence !== undefined) {
-      if (opening && opening[1]![0] === fence[0] && opening[1]!.length >= fence.length && line.trim() === opening[1]) fence = undefined;
+      if (opening && opening[1]![0] === fence[0] && opening[1]!.length >= fence.length && line.trim() === opening[1])
+        fence = undefined;
+
       return;
     }
+
     if (opening) {
       fence = opening[1];
+
       return;
     }
+
     const heading = HEADING.exec(line);
+
     if (!heading) return;
     const written = heading[2] ?? '';
+
     headings.push({ line: index, level: heading[1]!.length, text: plainHeading(written), anchor: anchors.next(written) });
   });
+
   return headings;
 }

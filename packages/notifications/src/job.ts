@@ -47,15 +47,31 @@ export class SendQueuedNotification {
 
   async handle(payload: QueuedNotificationPayload, job: JobContext): Promise<void> {
     const notification = this.#registry.get(payload.notification);
+
     // The worker held such a job before it got here (the provider attaches `heldReason` as the queue's hook); this is for a registry that changed in between.
-    if (!notification) throw new NotificationError(`No notification "${payload.notification}" in this app — was it renamed or removed?`);
+    if (!notification)
+      throw new NotificationError(`No notification "${payload.notification}" in this app — was it renamed or removed?`);
     const result = await notification.schema['~standard'].validate(payload.data);
+
     if (result.issues) {
-      return job.fail(new NotificationDataError(`The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`, result.issues));
+      return job.fail(
+        new NotificationDataError(
+          `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`,
+          result.issues,
+        ),
+      );
     }
+
     try {
-      const outcome = await this.#deliverer.deliver(this.#resolver, { id: payload.id, notification, recipient: payload.recipient, data: result.value });
-      if (outcome === 'gone') job.discard(`the ${payload.recipient.type} ${payload.recipient.id} of ${payload.notification} no longer exists`);
+      const outcome = await this.#deliverer.deliver(this.#resolver, {
+        id: payload.id,
+        notification,
+        recipient: payload.recipient,
+        data: result.value,
+      });
+
+      if (outcome === 'gone')
+        job.discard(`the ${payload.recipient.type} ${payload.recipient.id} of ${payload.notification} no longer exists`);
     } catch (error) {
       // A channel the app does not have will not appear by trying again.
       if (error instanceof NotificationChannelError) return job.fail(error);
@@ -73,7 +89,12 @@ export class SendQueuedNotification {
  */
 export async function heldReason(container: Container, payload: QueuedNotificationPayload): Promise<string | undefined> {
   const notification = container.make(NotificationRegistry).get(payload.notification);
-  if (!notification) return `No notification "${payload.notification}" in this app — was it renamed or removed, or does a newer release send it?`;
+
+  if (!notification)
+    return `No notification "${payload.notification}" in this app — was it renamed or removed, or does a newer release send it?`;
   const result = await notification.schema['~standard'].validate(payload.data);
-  return result.issues ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).` : undefined;
+
+  return result.issues
+    ? `The data of ${payload.notification} does not match its static schema (fields: ${describeFields(result.issues)}).`
+    : undefined;
 }

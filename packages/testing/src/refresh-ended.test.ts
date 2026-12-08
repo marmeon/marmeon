@@ -27,14 +27,17 @@ let left = false;
 function leaving(ended: boolean | Error): void {
   left = false;
   const isolate = Connections.prototype.isolate;
+
   vi.spyOn(Connections.prototype, 'isolate').mockImplementation(async function (this: Connections, ...args) {
     const isolation = await isolate.apply(this, args);
+
     return {
       rollback: async () => {
         await isolation.rollback();
         await sql`insert into notes (title) values ('committed')`.execute(this.get());
         left = true;
         if (ended instanceof Error) throw ended;
+
         return { ended };
       },
     };
@@ -49,6 +52,7 @@ describe('a refreshed app after one whose transaction the server ended', () => {
     await (await open()).close();
     vi.restoreAllMocks();
     const next = await open();
+
     try {
       expect(await notes(next)).toBe(0);
     } finally {
@@ -65,6 +69,7 @@ describe('a refreshed app after one whose transaction the server ended', () => {
   it('empties the worker’s database before it isolates itself after a rollback that failed, which says nothing of the transaction', async () => {
     expect(left, 'the earlier test left a committed row').toBe(true);
     const next = await open();
+
     try {
       expect(await notes(next)).toBe(0);
     } finally {
@@ -77,6 +82,7 @@ describe('a refreshed app after one whose transaction the server ended', () => {
     await (await open()).close();
     vi.restoreAllMocks();
     const next = await open();
+
     try {
       expect(await notes(next)).toBe(1);
     } finally {
@@ -95,12 +101,26 @@ describe.skipIf(!process.env.MARMEON_TEST_PGSQL_URL)('a refreshed app on Postgre
   it('empties the worker’s database before it isolates itself', async () => {
     const marker = `raw commit ${crypto.randomUUID()}`;
     const first = await pgsqlOpen();
+
     try {
       await sql`insert into notes (title) values (${marker})`.execute(first.make(Connections).get());
       await sql`commit`.execute(first.make(Connections).get());
       // The precondition: the row is committed, visible to a connection of its own.
       const worker = await workerDatabase(definition.root, pgsqlEnv);
-      const other = new Connections({ connections: { default: { driver: 'pgsql', url: worker.env.DB_URL!, poolMax: 1 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
+      const other = new Connections({
+        connections: { default: { driver: 'pgsql', url: worker.env.DB_URL!, poolMax: 1 } },
+        root: '/',
+        logger: {
+          debug() {},
+          info() {},
+          warn() {},
+          error() {},
+          child() {
+            return this;
+          },
+        },
+      });
+
       try {
         expect((await sql`select id from notes where title = ${marker}`.execute(other.get())).rows).toHaveLength(1);
       } finally {
@@ -109,9 +129,12 @@ describe.skipIf(!process.env.MARMEON_TEST_PGSQL_URL)('a refreshed app on Postgre
     } finally {
       await first.close();
     }
+
     const next = await pgsqlOpen();
+
     try {
       const found = await sql`select id from notes where title = ${marker}`.execute(next.make(Connections).get());
+
       expect(found.rows).toHaveLength(0);
     } finally {
       await next.close();
@@ -124,6 +147,7 @@ describe('a refreshed app on SQLite after a test that ran a raw commit and a beg
   it('empties the worker’s database before it isolates itself', async () => {
     const marker = `raw commit ${crypto.randomUUID()}`;
     const first = await open();
+
     try {
       await sql`insert into notes (title) values (${marker})`.execute(first.make(Connections).get());
       await sql`commit`.execute(first.make(Connections).get());
@@ -132,7 +156,9 @@ describe('a refreshed app on SQLite after a test that ran a raw commit and a beg
     } finally {
       await first.close();
     }
+
     const next = await open();
+
     try {
       expect(await notes(next)).toBe(0);
     } finally {

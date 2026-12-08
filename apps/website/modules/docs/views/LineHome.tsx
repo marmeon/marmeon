@@ -8,7 +8,12 @@ import type { ShowLineHomeController } from '../controllers/ShowLineHomeControll
 export default function LineHome({ line, sections }: PageProps<ShowLineHomeController>) {
   return (
     <div className="docs-home">
-      <SiteHead title={`Documentation (${line.name})`} description={`The documentation of Marmeon ${line.version}.`} path="/docs" noindex />
+      <SiteHead
+        title={`Documentation (${line.name})`}
+        description={`The documentation of Marmeon ${line.version}.`}
+        path="/docs"
+        noindex
+      />
       <div className="docs-home-frame docs-home-line">
         <section className="docs-home-line-intro" aria-labelledby="line-title">
           <div className="docs-home-lead">

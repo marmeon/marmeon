@@ -33,13 +33,28 @@ describe('an unconfirmed address with AUTH_PRIVATE_REGISTRATION=false', () => {
     const session = () => app.withCookie(SESSION, cookie);
 
     await session().post('/settings/two-factor/setup').assertRedirect('/email/verify');
-    await session().post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } }).assertRedirect('/email/verify');
-    await session().post('/settings/two-factor/confirm', { form: { code: twoFactorCode('A'.repeat(32)), password: 'password' } }).assertRedirect('/email/verify');
+    await session()
+      .post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } })
+      .assertRedirect('/email/verify');
+    await session()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode('A'.repeat(32)), password: 'password' } })
+      .assertRedirect('/email/verify');
     await session().post('/settings/passkeys/options', { json: {} }).assertStatus(302);
     await session().expectingJson().post('/settings/passkeys/options', { json: {} }).assertForbidden();
     await session()
       .expectingJson()
-      .post('/settings/passkeys', { json: { response: device().register({ challenge: 'x', rp: { id: 'localhost', name: 'x' }, user: { id: 'x', name: 'x', displayName: 'x' }, pubKeyCredParams: [] } as never), name: 'Mine', password: 'password' } })
+      .post('/settings/passkeys', {
+        json: {
+          response: device().register({
+            challenge: 'x',
+            rp: { id: 'localhost', name: 'x' },
+            user: { id: 'x', name: 'x', displayName: 'x' },
+            pubKeyCredParams: [],
+          } as never),
+          name: 'Mine',
+          password: 'password',
+        },
+      })
       .assertForbidden();
 
     for (const table of FACTOR_TABLES) await app.assertDatabaseCount(table, 0);
@@ -55,17 +70,33 @@ describe('an unconfirmed address with AUTH_PRIVATE_REGISTRATION=false', () => {
   it('revokes the API token a confirmed address made before it moved the account to an address it does not own, at the reset by that address', async () => {
     const holder = await app.factory(UserFactory).create({ email: 'holder@example.com' });
     let cookie = (await app.post('/login', credentialsOf(holder)).assertStatus(303)).cookie(SESSION)!;
-    cookie = (await app.withCookie(SESSION, cookie).post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } })).cookie(SESSION) ?? cookie; // typing the password gives the session a new id
+    cookie =
+      (
+        await app
+          .withCookie(SESSION, cookie)
+          .post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } })
+      ).cookie(SESSION) ?? cookie; // typing the password gives the session a new id
     await app.assertDatabaseCount('personal_access_tokens', 1);
     // Written at once, not confirmed: `first_verified_at` still holds the confirmation of the address before.
-    await app.withCookie(SESSION, cookie).put('/settings/email', { form: { current_password: 'password', email: 'owner@example.com' }, headers: { referer: 'http://localhost/settings/security' } }).assertRedirect('/settings/security');
+    await app
+      .withCookie(SESSION, cookie)
+      .put('/settings/email', {
+        form: { current_password: 'password', email: 'owner@example.com' },
+        headers: { referer: 'http://localhost/settings/security' },
+      })
+      .assertRedirect('/settings/security');
     await app.assertDatabaseHas('users', { id: holder.id, email: 'owner@example.com', email_verified_at: null });
 
     await app.post('/forgot-password', { form: { email: 'owner@example.com' } });
     await app.queue.work();
-    const link = new URL(/https?:\/\/\S+\/reset-password\S*(?=\))/.exec(app.mail.queued(ResetPasswordMail).at(-1)!.message.text)![0]);
+    const link = new URL(
+      /https?:\/\/\S+\/reset-password\S*(?=\))/.exec(app.mail.queued(ResetPasswordMail).at(-1)!.message.text)![0],
+    );
     const opened = await app.get(link.pathname + link.search).assertRedirect('/reset-password');
-    await app.withCookie('password_reset', opened.cookie('password_reset')!).post('/reset-password', { form: { password: 'a new password', password_confirmation: 'a new password' } }).assertRedirect('/login');
+    await app
+      .withCookie('password_reset', opened.cookie('password_reset')!)
+      .post('/reset-password', { form: { password: 'a new password', password_confirmation: 'a new password' } })
+      .assertRedirect('/login');
 
     await app.assertDatabaseCount('personal_access_tokens', 0);
   });
@@ -82,15 +113,25 @@ describe('the reset of an account whose address was never confirmed', () => {
     const authenticator = device();
     let cookie = (await app.post('/login', credentialsOf(user)).assertStatus(303)).cookie(SESSION)!;
     const session = () => app.withCookie(SESSION, cookie);
-    cookie = (await session().post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } })).cookie(SESSION) ?? cookie; // typing the password gives the session a new id
+    cookie =
+      (
+        await session().post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } })
+      ).cookie(SESSION) ?? cookie; // typing the password gives the session a new id
     await session().post('/settings/two-factor/setup');
     const page = await session().navigating().get('/settings/two-factor').assertPage('auth/TwoFactor');
     const setup = page.page()!.props.setup as { secret: string };
-    const confirmed = await session().layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } }).assertLayer('auth/RecoveryCodes');
+    const confirmed = await session()
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
     // Confirming the authenticator signed the other sessions out and proved the factor in this one.
     const proven = app.withCookie(SESSION, confirmed.cookie(SESSION) ?? cookie);
     const options = await proven.post('/settings/passkeys/options', { json: {} }).assertOk();
-    await proven.post('/settings/passkeys', { json: { response: authenticator.register(options.json() as never), name: 'Squatter', password: 'password' } }).assertOk();
+    await proven
+      .post('/settings/passkeys', {
+        json: { response: authenticator.register(options.json() as never), name: 'Squatter', password: 'password' },
+      })
+      .assertOk();
     await app.assertDatabaseCount('passkeys', 1);
     await app.assertDatabaseCount('two_factor_authentications', 1);
     await app.assertDatabaseCount('personal_access_tokens', 1);
@@ -100,22 +141,36 @@ describe('the reset of an account whose address was never confirmed', () => {
   async function reset(user: User) {
     await app.post('/forgot-password', { form: { email: user.email } });
     await app.queue.work();
-    const link = new URL(/https?:\/\/\S+\/reset-password\S*(?=\))/.exec(app.mail.queued(ResetPasswordMail).at(-1)!.message.text)![0]);
+    const link = new URL(
+      /https?:\/\/\S+\/reset-password\S*(?=\))/.exec(app.mail.queued(ResetPasswordMail).at(-1)!.message.text)![0],
+    );
     const opened = await app.get(link.pathname + link.search).assertRedirect('/reset-password');
-    await app.withCookie('password_reset', opened.cookie('password_reset')!).post('/reset-password', { form: { password: 'a new password', password_confirmation: 'a new password' } }).assertRedirect('/login');
+    await app
+      .withCookie('password_reset', opened.cookie('password_reset')!)
+      .post('/reset-password', { form: { password: 'a new password', password_confirmation: 'a new password' } })
+      .assertRedirect('/login');
   }
 
   it('removes the passkeys, the authenticator, the recovery codes and the API tokens', async () => {
     const owner = await app.factory(UserFactory).create();
     const { authenticator } = await holdingEverything(owner);
-    await app.make(Connections).get<any>().updateTable('users').set({ email_verified_at: null, first_verified_at: null }).where('id', '=', owner.id).execute();
+    await app
+      .make(Connections)
+      .get<any>()
+      .updateTable('users')
+      .set({ email_verified_at: null, first_verified_at: null })
+      .where('id', '=', owner.id)
+      .execute();
 
     await reset(owner);
 
     for (const table of FACTOR_TABLES) await app.assertDatabaseCount(table, 0);
     // The squatter's passwordless sign-in has nothing left to use.
     const options = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
-    await app.withCookie(SESSION, options.cookie(SESSION)!).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertStatus(422);
+    await app
+      .withCookie(SESSION, options.cookie(SESSION)!)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertStatus(422);
   });
 
   it('leaves a confirmed account as it is', async () => {
@@ -134,7 +189,13 @@ describe('the reset of an account whose address was never confirmed', () => {
     await holdingEverything(owner);
     // The address changed and is not confirmed yet (`first_verified_at` stays): a reset must not wipe the factors the owner set up.
     // The tokens go: the confirmation may be of the earlier address, whose holder made them and then moved the account to this one.
-    await app.make(Connections).get<any>().updateTable('users').set({ email_verified_at: null }).where('id', '=', owner.id).execute();
+    await app
+      .make(Connections)
+      .get<any>()
+      .updateTable('users')
+      .set({ email_verified_at: null })
+      .where('id', '=', owner.id)
+      .execute();
 
     await reset(owner);
 

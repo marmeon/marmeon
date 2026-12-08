@@ -59,6 +59,7 @@ describe('CSV cells (RFC 4180 + OWASP "CSV Injection")', () => {
 
   it('escapes 100000 spaces in front of a formula without backtracking', () => {
     const value = `${' '.repeat(100_000)}=1`;
+
     expect(csvCell(value)).toBe(`"'${value}"`);
   }, 1000);
 
@@ -66,9 +67,24 @@ describe('CSV cells (RFC 4180 + OWASP "CSV Injection")', () => {
     expect(csvCell('-12.50')).toBe('"-12.50"');
     expect(csvCell('-5')).toBe('"-5"');
     expect(csvCell('+5')).toBe('"\'+5"');
-    for (const text of ['-1+cmd|\'/C calc\'!A0', '-2E3', '-1e5', '-2+3', '-.5', '-5.', '-1.2.3', '--5', '-5 ', '-5\n', '-1,5', '-１', '-1\t']) {
+    for (const text of [
+      "-1+cmd|'/C calc'!A0",
+      '-2E3',
+      '-1e5',
+      '-2+3',
+      '-.5',
+      '-5.',
+      '-1.2.3',
+      '--5',
+      '-5 ',
+      '-5\n',
+      '-1,5',
+      '-１',
+      '-1\t',
+    ]) {
       expect(csvCell(text), text).toBe(`"'${text}"`);
     }
+
     expect(csvCell(['-12.50'])).toBe('"[""-12.50""]"');
     expect(csvCell(-12.5)).toBe('"-12.5"');
   });
@@ -132,6 +148,7 @@ describe('CSV cells (RFC 4180 + OWASP "CSV Injection")', () => {
           for (const space of spaces) {
             for (const rest of ['', 'x', '1', '5.5', "'=", '"q"']) {
               const value = `${quotes}${space}${start}${rest}`;
+
               expect(unescapeCsvCell(unquote(csvCell(value))), JSON.stringify(value)).toBe(value);
             }
           }
@@ -144,6 +161,7 @@ describe('CSV cells (RFC 4180 + OWASP "CSV Injection")', () => {
         for (const quotes of ['', "'", "''"]) {
           for (const space of spaces) {
             const written = unquote(csvCell(`${quotes}${space}${start}1+1`));
+
             expect(written.startsWith("'"), JSON.stringify(written)).toBe(true);
           }
         }
@@ -157,7 +175,7 @@ describe('CSV cells (RFC 4180 + OWASP "CSV Injection")', () => {
     });
 
     it('does not turn a text that was no formula into one', () => {
-      for (const value of ["'x", "''", "'1", "a'=", "x'=1", '\u200B\'=1', "'a =1"]) {
+      for (const value of ["'x", "''", "'1", "a'=", "x'=1", "\u200B'=1", "'a =1"]) {
         expect(unescapeCsvCell(value), value).toBe(value);
         expect(unescapeCsvCell(unquote(csvCell(value))), value).toBe(value);
       }
@@ -170,10 +188,34 @@ describe('CSV cells (RFC 4180 + OWASP "CSV Injection")', () => {
 });
 
 describe('writeCsv()', () => {
-  const CELLS = ['=x', '+x', '-x', '@x', '\tx', '\rx', '\nx', '  =x', '\u200B=x', '\uFF1Dx', '\u2212x', "'=x", "'  =x", '-12.50', '-2E3', 'plain', 'say "hi"', 'a,b;c'];
+  const CELLS = [
+    '=x',
+    '+x',
+    '-x',
+    '@x',
+    '\tx',
+    '\rx',
+    '\nx',
+    '  =x',
+    '\u200B=x',
+    '\uFF1Dx',
+    '\u2212x',
+    "'=x",
+    "'  =x",
+    '-12.50',
+    '-2E3',
+    'plain',
+    'say "hi"',
+    'a,b;c',
+  ];
 
   it('puts the byte order mark first and ends every line with CRLF, every cell quoted', () => {
-    expect(writeCsv([['name', 'n'], ['Ada', 1]])).toBe(`${CSV_BOM}"name","n"\r\n"Ada","1"\r\n`);
+    expect(
+      writeCsv([
+        ['name', 'n'],
+        ['Ada', 1],
+      ]),
+    ).toBe(`${CSV_BOM}"name","n"\r\n"Ada","1"\r\n`);
     expect(writeCsv([['a']], { bom: false })).toBe('"a"\r\n');
     expect(writeCsv([])).toBe(CSV_BOM);
   });
@@ -184,10 +226,27 @@ describe('writeCsv()', () => {
 
   it('escapes every cell that starts like a formula and leaves a plain decimal alone', () => {
     const written = writeCsv([CELLS], { bom: false });
+
     expect(written).toBe(`${CELLS.map(csvCell).join(',')}\r\n`);
-    for (const formula of ['=x', '+x', '-x', '@x', '\tx', '\rx', '\nx', '  =x', '\u200B=x', '\uFF1Dx', '\u2212x', "'=x", "'  =x", '-2E3']) {
+    for (const formula of [
+      '=x',
+      '+x',
+      '-x',
+      '@x',
+      '\tx',
+      '\rx',
+      '\nx',
+      '  =x',
+      '\u200B=x',
+      '\uFF1Dx',
+      '\u2212x',
+      "'=x",
+      "'  =x",
+      '-2E3',
+    ]) {
       expect(written, JSON.stringify(formula)).toContain(`"'${formula}"`);
     }
+
     expect(written).toContain('"-12.50"');
     expect(written).not.toContain('"\'-12.50"');
   });
@@ -196,20 +255,24 @@ describe('writeCsv()', () => {
     for (const delimiter of [',', ';', '\t'] as const) {
       const file = writeCsv([CELLS.map((_, index) => `h${index}`), CELLS], { delimiter });
       const read = readCsv(Buffer.from(file), { unescape: true, delimiter });
+
       expect(read.ok && read.value.rows, JSON.stringify(delimiter)).toEqual([CELLS]);
     }
   });
 
   it('writes what the reader refuses: a cell over maxCellLength and a NUL are no round trip', () => {
     const long = readCsv(Buffer.from(writeCsv([['a'], ['x'.repeat(10_001)]])));
+
     expect(!long.ok && long.error.kind).toBe('cell-too-long');
     const nul = readCsv(Buffer.from(writeCsv([['a'], ['x\0y']])));
+
     expect(!nul.ok && nul.error.kind).toBe('not-text');
   });
 
   it('separates by the delimiter and refuses any other', () => {
     expect(writeCsv([['a', 'b']], { delimiter: ';', bom: false })).toBe('"a";"b"\r\n');
     expect(writeCsv([['a', 'b']], { delimiter: '\t', bom: false })).toBe('"a"\t"b"\r\n');
-    for (const delimiter of ['|', '"', '=', '', ';;']) expect(() => writeCsv([['a']], { delimiter: delimiter as never })).toThrow(TypeError);
+    for (const delimiter of ['|', '"', '=', '', ';;'])
+      expect(() => writeCsv([['a']], { delimiter: delimiter as never })).toThrow(TypeError);
   });
 });

@@ -1,5 +1,12 @@
 // Type guarantees of `actingAs()` with a guard — checked by `tsc` (typecheck), never run.
-import { defineGuard, defineGuardSlot, type AuthUser, type Credentials, type GuardDefinition, type UserProvider } from '@marmeon/auth';
+import {
+  defineGuard,
+  defineGuardSlot,
+  type AuthUser,
+  type Credentials,
+  type GuardDefinition,
+  type UserProvider,
+} from '@marmeon/auth';
 import { authenticatedSession, cookieNames } from '@marmeon/auth/testing';
 import { TwoFactor } from '@marmeon/auth/two-factor';
 import { expectTypeOf } from 'vitest';
@@ -30,7 +37,11 @@ interface DepotUser {
 declare class OfficeUsers implements UserProvider<OfficeUser> {
   findById(id: string): Promise<Credentials<OfficeUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<OfficeUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
@@ -97,17 +108,23 @@ export async function sessionHelperTypes(): Promise<void> {
   // @ts-expect-error a guard passed as undefined is refused for the same reason
   cookieNames(app, undefined);
   const definition: GuardDefinition<OfficeUser> = OfficeGuard;
+
   cookieNames(app, definition);
 }
 
 /** What an app's wrapper written against the released signatures reads from them: the last overload. */
 export function releasedShapes(): void {
-  expectTypeOf<Parameters<TestApp['actingAs']>>().toEqualTypeOf<[user: AppUser, options?: { guard?: 'web' } | { guard: 'api'; abilities?: readonly string[] }]>();
-  expectTypeOf<Parameters<typeof authenticatedSession>>().toEqualTypeOf<[container: Parameters<typeof authenticatedSession>[0], user: AppUser]>();
+  expectTypeOf<Parameters<TestApp['actingAs']>>().toEqualTypeOf<
+    [user: AppUser, options?: { guard?: 'web' } | { guard: 'api'; abilities?: readonly string[] }]
+  >();
+  expectTypeOf<Parameters<typeof authenticatedSession>>().toEqualTypeOf<
+    [container: Parameters<typeof authenticatedSession>[0], user: AppUser]
+  >();
 }
 
 export async function assertionTypes(): Promise<void> {
   const response = await app.get('/');
+
   response.assertAuthenticated(appUser);
   response.assertAuthenticated();
   response.assertAuthenticated(officeUser, { guard: OfficeGuard });

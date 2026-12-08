@@ -15,10 +15,13 @@ export function escapesRoot(root: string, target: string): string | undefined {
 function escapes(realRoot: string, root: string, target: string, depth: number): string | undefined {
   const path = resolve(root, target);
   let ancestor = path;
+
   for (;;) {
     const entry = statOf(ancestor);
+
     if (entry !== undefined) {
       let real: string;
+
       try {
         // `.native` asks the kernel: the JS implementation resolves a link target textually (`d/../x` folds before `d` is followed).
         real = realpathSync.native(ancestor);
@@ -27,17 +30,23 @@ function escapes(realRoot: string, root: string, target: string, depth: number):
         // A dangling link: the write would create what it points at, which must lie inside as well.
         if (depth > 8) return relative(root, ancestor);
         let aim: string;
+
         try {
           aim = resolveLinkTarget(dirname(ancestor), readlinkSync(ancestor));
         } catch {
           return relative(root, ancestor);
         }
+
         return escapes(realRoot, root, aim, depth + 1) === undefined ? undefined : relative(root, ancestor);
       }
+
       if (real === realRoot || isInside(realRoot, real)) return undefined;
+
       return relative(root, linkOf(ancestor, root) ?? path);
     }
+
     const parent = dirname(ancestor);
+
     if (parent === ancestor) return relative(root, path);
     ancestor = parent;
   }
@@ -51,14 +60,18 @@ function escapes(realRoot: string, root: string, target: string, depth: number):
 function resolveLinkTarget(parent: string, target: string): string {
   let existing = isAbsolute(target) ? target : `${realpathSync.native(parent)}${sep}${target}`;
   const missing: string[] = [];
+
   for (;;) {
     try {
       return resolve(realpathSync.native(existing), ...missing);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+
     const name = basename(existing);
-    if (name === '..' || name === '.' || name === '' || dirname(existing) === existing) throw new Error('A link target that cannot be resolved.');
+
+    if (name === '..' || name === '.' || name === '' || dirname(existing) === existing)
+      throw new Error('A link target that cannot be resolved.');
     missing.unshift(name);
     existing = dirname(existing);
   }
@@ -77,9 +90,11 @@ function statOf(path: string): Stats | undefined {
 /** The link on the way from `from` up to `root` that leads out, if the path has one. */
 function linkOf(from: string, root: string): string | undefined {
   let current = from;
+
   for (;;) {
     if (statOf(current)?.isSymbolicLink()) return current;
     const parent = dirname(current);
+
     if (parent === current || relative(root, parent).startsWith('..')) return undefined;
     current = parent;
   }
@@ -93,7 +108,9 @@ function linkOf(from: string, root: string): string | undefined {
  */
 export function unsafeGeneratedPath(root: string, file: string): string | undefined {
   const link = escapesRoot(root, dirname(file));
+
   if (link === undefined) return undefined;
+
   return `${link} leads out of the app, and ${relative(root, file)} would be written through it. Replace the link with a real directory (or a link that stays inside the app). Nothing was written.`;
 }
 
@@ -104,6 +121,7 @@ export function unsafeGeneratedPath(root: string, file: string): string | undefi
  */
 export function unreadableGeneratedPath(root: string, file: string): string | undefined {
   let link: string | undefined;
+
   try {
     link = escapesRoot(root, file);
   } catch (error) {
@@ -117,6 +135,8 @@ export function unreadableGeneratedPath(root: string, file: string): string | un
       link = relative(root, dirname(file));
     }
   }
+
   if (link === undefined) return undefined;
+
   return `${link} leads out of the app, so ${relative(root, file)} was not read. Replace the link with a real directory or file (or a link that stays inside the app).`;
 }

@@ -17,7 +17,14 @@ function describe(result: TaskResult, redactor: Redactor): string {
   if (result.outcome === 'failed') {
     return `failed: ${shown(redactor, result.error instanceof Error ? `${result.error.name}: ${result.error.message}` : String(result.error))}`;
   }
-  const why = { filter: 'when()/skip() said no', 'other-server': 'another server runs it', overlapping: 'its previous run has not finished', 'job-waiting': 'the job queued last time still waits' };
+
+  const why = {
+    filter: 'when()/skip() said no',
+    'other-server': 'another server runs it',
+    overlapping: 'its previous run has not finished',
+    'job-waiting': 'the job queued last time still waits',
+  };
+
   return `skipped — ${why[result.skipped!]}`;
 }
 
@@ -25,16 +32,25 @@ function describe(result: TaskResult, redactor: Redactor): string {
  * A scheduler that cannot start (no cache, a missing command …) says so, without a stack trace. One that starts with
  * locks in a cache that is not shared says that too — and starts.
  */
-async function checked(scheduler: Scheduler, output: CommandInput['output'], redactor: Redactor, options: { warn?: boolean } = {}): Promise<boolean> {
+async function checked(
+  scheduler: Scheduler,
+  output: CommandInput['output'],
+  redactor: Redactor,
+  options: { warn?: boolean } = {},
+): Promise<boolean> {
   try {
     await scheduler.checkProcess();
   } catch (error) {
     if (!(error instanceof ScheduleError)) throw error;
     output.error(shown(redactor, error.message));
+
     return false;
   }
+
   const warning = options.warn === false ? undefined : scheduler.lockWarning();
+
   if (warning) output.warn(escapeControls(warning));
+
   return true;
 }
 
@@ -67,9 +83,13 @@ export class ScheduleWorkCommand {
   async handle({ options, output }: CommandInput): Promise<number> {
     const stopTimeout = options['stop-timeout'] === undefined ? 30 : Number(options['stop-timeout']);
     const blank = typeof options['stop-timeout'] === 'string' && options['stop-timeout'].trim() === '';
+
     if (blank || !Number.isFinite(stopTimeout) || stopTimeout < 0 || stopTimeout > 2_073_600) {
-      throw new CommandArgumentsError(`--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${String(options['stop-timeout'])}.`);
+      throw new CommandArgumentsError(
+        `--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${String(options['stop-timeout'])}.`,
+      );
     }
+
     if (!(await checked(this.#scheduler, output, this.#redactor))) return 1;
 
     const stop = new AbortController();
@@ -80,28 +100,36 @@ export class ScheduleWorkCommand {
       // After the time one provider's `shutdown()` may take as well, so a stuck one does not cut off the providers after it.
       setTimeout(() => process.exit(1), (stopTimeout + 10) * 1000 + this.#app.shutdownTimeoutMs).unref();
     };
+
     process.on('SIGINT', onSignal).on('SIGTERM', onSignal);
 
     const tasks = this.#scheduler.tasks;
     // A scheduler as development because a .env says so: a production command — said loudly, not refused.
     const fromDotEnv = environmentChecks.dotEnvDevelopmentWarning('schedule:work');
+
     if (fromDotEnv) this.#logger.warn(fromDotEnv);
     // The environment it assumed — `.environments(…)` compares against its APP_ENV (`local`, `testing`, `production` by default).
     output.line(
       `Running the schedule every minute: ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}${tasks.length > 0 ? ` (${tasks.map((task) => shown(this.#redactor, task.name)).join(', ')})` : ''} — in ${environment.describe()}`,
     );
     const worker = new ScheduleWorker(this.#scheduler, this.#clock, this.#logger, this.#redactor);
+
     try {
       const running = worker.run({ signal: stop.signal });
+
       // Once, at the start, next to the loop and never before it: a job name another class holds fails every run of its task.
       void warnJobNames(tasks, this.#app, (text) => output.warn(shown(this.#redactor, text)));
       await running;
       if (!(await worker.drain(stopTimeout))) {
-        this.#logger.warn(`${worker.running} ${worker.running === 1 ? 'run' : 'runs'} did not finish within ${stopTimeout}s and end with the process`);
+        this.#logger.warn(
+          `${worker.running} ${worker.running === 1 ? 'run' : 'runs'} did not finish within ${stopTimeout}s and end with the process`,
+        );
         await this.#scheduler.releaseHeld();
         exitAfterShutdown(this.#app, 0, 2000);
       }
+
       this.#logger.info('Scheduler stopped');
+
       return 0;
     } finally {
       process.off('SIGINT', onSignal).off('SIGTERM', onSignal);
@@ -131,12 +159,20 @@ export class ScheduleRunCommand {
   async handle({ output }: CommandInput): Promise<number> {
     if (!(await checked(this.#scheduler, output, this.#redactor))) return 1;
     const runs = await this.#scheduler.tick(this.#clock.now());
+
     if (runs.length === 0) {
       output.line('No scheduled tasks are due.');
+
       return 0;
     }
+
     const results = await Promise.all(runs.map((run) => run.done));
-    for (const result of results) output.line(`${shown(this.#redactor, result.task)}${result.reason === 'catch-up' ? ' (missed earlier)' : ''}: ${describe(result, this.#redactor)}`);
+
+    for (const result of results)
+      output.line(
+        `${shown(this.#redactor, result.task)}${result.reason === 'catch-up' ? ' (missed earlier)' : ''}: ${describe(result, this.#redactor)}`,
+      );
+
     return results.some((result) => result.outcome === 'failed') ? 1 : 0;
   }
 }
@@ -163,13 +199,17 @@ export class ScheduleListCommand {
     const json = options.json === true;
     // The same warning schedule:work and schedule:run start with.
     const warning = this.#scheduler.lockWarning();
+
     if (tasks.length === 0 && !json) {
       output.line('No scheduled tasks. Add a schedule to a module: defineModule({ schedule: defineSchedule((s) => { … }) }).');
+
       return 0;
     }
+
     const now = this.#clock.now();
     const listed = tasks.map((task) => {
       const { definition } = task;
+
       return {
         task,
         // A job's payload and a command's arguments are part of both: masked like a log line.
@@ -186,6 +226,7 @@ export class ScheduleListCommand {
         },
       };
     });
+
     if (json) {
       output.json({
         format: 2,
@@ -200,8 +241,10 @@ export class ScheduleListCommand {
         })),
         warnings: warning ? [warning] : [],
       });
+
       return 0;
     }
+
     output.table(
       ['Task', 'Schedule', 'Next run', 'Does', 'Options'],
       listed.flatMap(({ task, name, does, description, next, options: o }) => {
@@ -212,11 +255,19 @@ export class ScheduleListCommand {
           o.environments ? `only ${o.environments.join('/')}` : '',
           o.filtered ? 'filtered' : '',
         ].filter(Boolean);
-        const row = [escapeControls(name), `${task.expression.source} (${task.timeZone})`, next === undefined ? '—' : formatMinute(next, task.timeZone), escapeControls(does), labels.join(', ')];
+        const row = [
+          escapeControls(name),
+          `${task.expression.source} (${task.timeZone})`,
+          next === undefined ? '—' : formatMinute(next, task.timeZone),
+          escapeControls(does),
+          labels.join(', '),
+        ];
+
         return description === null ? [row] : [row, `  ${description}`];
       }),
     );
     if (warning) output.warn(escapeControls(warning));
+
     return 0;
   }
 }
@@ -237,20 +288,30 @@ export class ScheduleTestCommand {
 
   async handle({ args, output }: CommandInput): Promise<number> {
     const name = args.join(' ').trim();
+
     if (name === '') {
-      throw new CommandArgumentsError(`Which task? marmeon schedule:test <name> — one of: ${this.#scheduler.tasks.map((task) => shown(this.#redactor, task.name)).join(', ') || '(none)'}`);
+      throw new CommandArgumentsError(
+        `Which task? marmeon schedule:test <name> — one of: ${this.#scheduler.tasks.map((task) => shown(this.#redactor, task.name)).join(', ') || '(none)'}`,
+      );
     }
+
     // A test run ignores onOneServer(): no word about where its lock lives.
     if (!(await checked(this.#scheduler, output, this.#redactor, { warn: false }))) return 1;
     let task;
+
     try {
       task = this.#scheduler.task(name);
     } catch (error) {
       if (!(error instanceof ScheduleError)) throw error;
       throw new CommandArgumentsError(shown(this.#redactor, error.message));
     }
+
     const result = await this.#scheduler.runNow(task).done;
-    (result.outcome === 'failed' ? output.error.bind(output) : output.success.bind(output))(`${shown(this.#redactor, task.name)}: ${describe(result, this.#redactor)}`);
+
+    (result.outcome === 'failed' ? output.error.bind(output) : output.success.bind(output))(
+      `${shown(this.#redactor, task.name)}: ${describe(result, this.#redactor)}`,
+    );
+
     return result.outcome === 'failed' ? 1 : 0;
   }
 }

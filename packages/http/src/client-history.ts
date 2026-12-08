@@ -21,7 +21,9 @@ export class ClientHistory {
   clear(options: { siteData?: boolean | readonly SiteData[] } = {}): void {
     this.#cleared = true;
     const { siteData } = options;
-    if (siteData !== undefined) this.#siteData = siteData === true ? ['cache', 'storage'] : siteData === false ? [] : [...new Set(siteData)];
+
+    if (siteData !== undefined)
+      this.#siteData = siteData === true ? ['cache', 'storage'] : siteData === false ? [] : [...new Set(siteData)];
   }
 
   /** @internal Read by the page-protocol middleware. */
@@ -56,27 +58,33 @@ export class ClearClientHistory {
 
   async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
     const response = await next();
+
     if (!this.#history.cleared) return response;
 
     const headers = new Headers(response.headers);
     const siteData = this.#history.siteData;
+
     if (siteData.length > 0) headers.set('clear-site-data', siteData.map((type) => `"${type}"`).join(', '));
     // An action too: signing out through one must not leave the pages in memory either.
     const action = isActionRequest(ctx.request);
+
     if (!isVisit(ctx.request.headers) && !action) {
       return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
     }
 
     const url = new URL(ctx.request.url);
-    const redirect = response.status >= 300 && response.status < 400 ? loadable(response.headers.get('location'), ctx.request.url) : null;
+    const redirect =
+      response.status >= 300 && response.status < 400 ? loadable(response.headers.get('location'), ctx.request.url) : null;
     // An action's own URL is no page: without a redirect, the page it was sent from (this site's `Referer`), else the start.
     const location = redirect ?? (action ? refererPath(ctx.request) : localLocation(url.pathname, url.search));
+
     await response.body?.cancel();
     for (const name of DROPPED) headers.delete(name);
     headers.set(LOCATION_HEADER, location);
     // A document change, never a new build: whatever the response it replaces said (a version check's 409 that ran after a
     // sign-in of this request, say), the client may not postpone this one — `version` is the only cancelable reason.
     headers.set(RELOAD_HEADER, 'history');
+
     return ownResponse(new Response(null, { status: 409, headers }));
   }
 }
@@ -89,7 +97,9 @@ function loadable(location: string | null, base: string): string | null {
   if (location === null) return null;
   try {
     const url = new URL(location, base);
+
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+
     return url.origin === new URL(base).origin ? localLocation(url.pathname, url.search) : url.href;
   } catch {
     return null;
@@ -99,9 +109,11 @@ function loadable(location: string | null, base: string): string | null {
 /** The path of the page `request` came from — when it is this site's; else `/`. */
 function refererPath(request: Request): string {
   const referer = request.headers.get('referer');
+
   if (!referer) return '/';
   try {
     const from = new URL(referer);
+
     return from.origin === new URL(request.url).origin ? localLocation(from.pathname, from.search) : '/';
   } catch {
     return '/';
@@ -119,12 +131,17 @@ export function cacheControl(value: string): MiddlewareClass<{}, {}> {
   const CacheControl = class {
     async handle(_ctx: HttpContext, next: Next<{}>): Promise<Response> {
       const response = await next();
+
       if (response.headers.has('cache-control')) return response;
       const cached = editableResponse(response);
+
       cached.headers.set('cache-control', value);
+
       return cached;
     }
   };
+
   Object.defineProperty(CacheControl, 'name', { value: 'cacheControl' });
+
   return CacheControl;
 }

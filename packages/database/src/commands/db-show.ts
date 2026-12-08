@@ -30,6 +30,7 @@ export class DbShowCommand {
     const db = inspectionConnection(this.#connections, name);
 
     let version: string;
+
     switch (settings.driver) {
       case 'sqlite':
         version = `SQLite ${(await sql<{ v: string }>`select sqlite_version() as v`.execute(db)).rows[0]?.v}`;
@@ -43,23 +44,43 @@ export class DbShowCommand {
       default:
         return unknownDriver(settings);
     }
+
     const tables = await db.introspection.getTables();
     const found = await Promise.all(
       tables.map(async (table) => {
         // `sql.id` keeps a dot in a name; `selectFrom` would read it as a schema separator.
         // MySQL's introspector names the database as the schema: it is the connection's own, and no table of another one is listed.
         const schema = settings.driver === 'mysql' ? undefined : table.schema;
-        const { count } = (await sql<{ count: number }>`select count(*) as count from ${schema ? sql.id(schema, table.name) : sql.id(table.name)}`.execute(db)).rows[0]!;
+        const { count } = (
+          await sql<{
+            count: number;
+          }>`select count(*) as count from ${schema ? sql.id(schema, table.name) : sql.id(table.name)}`.execute(db)
+        ).rows[0]!;
+
         return { name: table.name, schema: schema ?? null, columns: table.columns.length, rows: Number(count) };
       }),
     );
     const described = describeConnection(settings);
 
     if (options.json === true) {
-      output.json({ format: 1, connection: name, driver: settings.driver, target: described.slice(settings.driver.length + 1), server: version, tables: found, warnings: [] });
+      output.json({
+        format: 1,
+        connection: name,
+        driver: settings.driver,
+        target: described.slice(settings.driver.length + 1),
+        server: version,
+        tables: found,
+        warnings: [],
+      });
+
       return 0;
     }
-    const rows = found.map((table) => [printable(table.schema ? `${table.schema}.${table.name}` : table.name), String(table.columns), String(table.rows)]);
+
+    const rows = found.map((table) => [
+      printable(table.schema ? `${table.schema}.${table.name}` : table.name),
+      String(table.columns),
+      String(table.rows),
+    ]);
 
     output.line(`Connection  ${name}`);
     output.line(`Target      ${described}`);
@@ -67,6 +88,7 @@ export class DbShowCommand {
     output.line();
     if (rows.length === 0) output.line('No tables yet.');
     else output.table(['TABLE', 'COLUMNS', 'ROWS'], rows);
+
     return 0;
   }
 }

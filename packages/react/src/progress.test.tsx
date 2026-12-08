@@ -17,11 +17,21 @@ const HISTORY = [await loadHistoryFallback()];
 
 function A() {
   const { visit } = useRouter();
-  return <button type="button" data-testid="go" onClick={() => void visit('/b')}>B</button>;
+
+  return (
+    <button type="button" data-testid="go" onClick={() => void visit('/b')}>
+      B
+    </button>
+  );
 }
+
 const B = () => <p data-page="b">B</p>;
 const pages: Record<string, PageComponent> = { A, B };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const page = (name: string, url: string): PageObject => ({ component: `app/${name}`, props: {}, url, version: null });
 
 let answer: () => void;
@@ -34,7 +44,12 @@ beforeEach(() => {
   document.body.replaceChildren(container);
   // A slow server: the visit is under way until the test answers it.
   vi.spyOn(window, 'fetch').mockImplementation(
-    () => new Promise((resolved) => (answer = () => resolved(new Response(JSON.stringify(page('B', '/b')), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } })))),
+    () =>
+      new Promise(
+        (resolved) =>
+          (answer = () =>
+            resolved(new Response(JSON.stringify(page('B', '/b')), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }))),
+      ),
   );
 });
 
@@ -46,8 +61,20 @@ afterEach(async () => {
 async function mount(progress?: ProgressIndicator) {
   root = createRoot(container);
   const Component = await resolve('app/A');
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={page('A', '/a')} initialComponent={Component} resolve={resolve} {...(progress ? { progress } : {})} />));
+
+  await act(async () =>
+    root.render(
+      <MarmeonApp
+        features={HISTORY}
+        initialPage={page('A', '/a')}
+        initialComponent={Component}
+        resolve={resolve}
+        {...(progress ? { progress } : {})}
+      />,
+    ),
+  );
 }
+
 const bar = () => document.querySelector('[data-marmeon-progress]');
 
 describe('the progress bar is opt-in', () => {
@@ -74,8 +101,10 @@ describe('the progress bar is opt-in', () => {
 
   it('takes the app’s own indicator — started with the navigator, stopped with the app', async () => {
     const calls: string[] = [];
+
     await mount((navigator) => {
       const off = navigator.on('start', (visit) => calls.push(`start ${visit.url}`));
+
       return () => (off(), calls.push('stopped'));
     });
     await act(async () => (container.querySelector('[data-testid="go"]') as HTMLElement).click());
@@ -88,9 +117,13 @@ describe('the progress bar is opt-in', () => {
   it('options or false for progress say what to import instead', () => {
     // @ts-expect-error — progress takes an indicator: progressBar({ delayMs: 250 })
     const before: Parameters<typeof MarmeonApp>[0]['progress'] = { delay: 250 };
-    expect(() => progressIndicator(before)).toThrow("[marmeon:R16] progress takes an indicator: createMarmeonApp({ progress: progressBar({ delayMs: 250 }) }) — import { progressBar } from '@marmeon/react'.");
+
+    expect(() => progressIndicator(before)).toThrow(
+      "[marmeon:R16] progress takes an indicator: createMarmeonApp({ progress: progressBar({ delayMs: 250 }) }) — import { progressBar } from '@marmeon/react'.",
+    );
     // @ts-expect-error — leave progress out for none
     const off: Parameters<typeof MarmeonApp>[0]['progress'] = false;
+
     expect(() => progressIndicator(off)).toThrow('[marmeon:R16]');
     expect(progressIndicator(undefined)).toBeUndefined();
   });

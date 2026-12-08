@@ -88,7 +88,10 @@ class ScratchLocks implements LockStore {
   }
 }
 
-const scratch: CacheDriverFactory = ({ clock }) => ({ store: new ScratchStore(() => clock.now()), locks: new ScratchLocks(() => clock.now()) });
+const scratch: CacheDriverFactory = ({ clock }) => ({
+  store: new ScratchStore(() => clock.now()),
+  locks: new ScratchLocks(() => clock.now()),
+});
 
 /** A cache driver of the app's own, `CACHE_DRIVER=scratch` — a package brings its drivers the same way (docs/drivers.md#bringing-a-driver). */
 export class ScratchCacheServiceProvider {

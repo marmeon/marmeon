@@ -16,6 +16,7 @@ export default function Challenge({ step, totp, passkey }: { step: 'sign-in' | '
   const answerRoute = verify ? 'office.passkeys.step-up' : 'office.passkeys.challenge';
   // Known after hydration only (the server cannot ask the browser): the button appears then.
   const [browserHasPasskeys, setBrowserHasPasskeys] = useState(false);
+
   useEffect(() => setBrowserHasPasskeys(passkeysAvailable()), []);
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -29,9 +30,11 @@ export default function Challenge({ step, totp, passkey }: { step: 'sign-in' | '
     setProblem(null);
     try {
       const options = await postJson(route(optionsRoute));
+
       if (!options.ok) throw Object.assign(new Error('options'), { data: options.data });
       const response = await getPasskey(options.data);
       const done = await postJson(route(answerRoute), { response });
+
       if (!done.ok) {
         // The wait ended (too long, too many wrong tries): the password is typed again.
         if (done.data.login === true) window.location.assign(route('office.login'));
@@ -39,6 +42,7 @@ export default function Challenge({ step, totp, passkey }: { step: 'sign-in' | '
       }
     } catch (error) {
       const data = (error as { data?: { error?: unknown } }).data;
+
       setProblem(typeof data?.error === 'string' ? data.error : t('challenge.cancelled'));
     } finally {
       setWorking(false);
@@ -72,7 +76,16 @@ export default function Challenge({ step, totp, passkey }: { step: 'sign-in' | '
             <p>
               <label htmlFor="code">{t('challenge.code')}</label>
               <br />
-              <input id="code" name="code" type="text" inputMode="numeric" autoComplete="one-time-code" value={codeForm.data.code} onChange={(e) => codeForm.set('code', e.target.value)} aria-invalid={!!codeForm.errors.code} />
+              <input
+                id="code"
+                name="code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={codeForm.data.code}
+                onChange={(e) => codeForm.set('code', e.target.value)}
+                aria-invalid={!!codeForm.errors.code}
+              />
               {codeForm.errors.code && <small role="alert"> {codeForm.errors.code}</small>}
             </p>
             <button type="submit" disabled={codeForm.processing}>
@@ -96,14 +109,28 @@ export default function Challenge({ step, totp, passkey }: { step: 'sign-in' | '
         <p>
           <label htmlFor="recovery_code">{t('challenge.recoveryCode')}</label>
           <br />
-          <input id="recovery_code" name="recovery_code" type="text" autoComplete="off" value={recoveryForm.data.recovery_code} onChange={(e) => recoveryForm.set('recovery_code', e.target.value)} aria-invalid={!!recoveryForm.errors.recovery_code} />
+          <input
+            id="recovery_code"
+            name="recovery_code"
+            type="text"
+            autoComplete="off"
+            value={recoveryForm.data.recovery_code}
+            onChange={(e) => recoveryForm.set('recovery_code', e.target.value)}
+            aria-invalid={!!recoveryForm.errors.recovery_code}
+          />
           {recoveryForm.errors.recovery_code && <small role="alert"> {recoveryForm.errors.recovery_code}</small>}
         </p>
         <button type="submit" disabled={recoveryForm.processing}>
           {t('challenge.useRecovery')}
         </button>
       </form>
-      <p>{verify ? <Link route="office.index">{t('security.back')}</Link> : <Link route="office.login">{t('challenge.back')}</Link>}</p>
+      <p>
+        {verify ? (
+          <Link route="office.index">{t('security.back')}</Link>
+        ) : (
+          <Link route="office.login">{t('challenge.back')}</Link>
+        )}
+      </p>
     </main>
   );
 }

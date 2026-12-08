@@ -29,7 +29,10 @@ export class ShareNavigation {
   }
 
   handle(_ctx: HttpContext, next: Next<{}>) {
-    this.#shared.share('nav', once(() => this.#docs.navigation()));
+    this.#shared.share(
+      'nav',
+      once(() => this.#docs.navigation()),
+    );
     return next();
   }
 }

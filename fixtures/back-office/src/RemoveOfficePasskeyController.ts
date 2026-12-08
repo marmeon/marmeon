@@ -27,6 +27,7 @@ export class RemoveOfficePasskeyController extends Controller {
   async handle(ctx: ContextOf<typeof RemovePasskeyRequest> & HttpContext<{ readonly user: OfficeUser }, { passkey: string }>) {
     const id = /^\d{1,15}$/.test(ctx.params.passkey) ? Number(ctx.params.passkey) : 0;
     const done = await this.#passkeys.remove(id, ctx.body.password);
+
     if (done.ok) return this.json({ removed: id });
     switch (done.error.kind) {
       case 'not-found':

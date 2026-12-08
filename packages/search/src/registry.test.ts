@@ -43,12 +43,19 @@ class PostIndex extends PageRows {
 /** A subclass of PageIndex named `name` whose statics are `statics` (an `undefined` hides the inherited one). */
 function variant(name: string, statics: Record<string, unknown>): typeof PageIndex {
   const Index = { [name]: class extends PageIndex {} }[name]!;
+
   for (const [key, value] of Object.entries(statics)) Object.defineProperty(Index, key, { value, configurable: true });
+
   return Index;
 }
 
 const provider = (name: string, searchIndexes: unknown): ServiceProviderClass =>
-  ({ [name]: class { static searchIndexes = searchIndexes; boot(): void {} } })[name] as unknown as ServiceProviderClass;
+  ({
+    [name]: class {
+      static searchIndexes = searchIndexes;
+      boot(): void {}
+    },
+  })[name] as unknown as ServiceProviderClass;
 
 /** A driver the built-in ones stand in for: the start builds the selected driver, and this file tests the indexes. */
 class MemoryDriverProvider {
@@ -57,7 +64,12 @@ class MemoryDriverProvider {
 
 function boot(options: { modules?: ModuleDefinition[]; providers?: ServiceProviderClass[] }): Promise<Application> {
   return createApplication(
-    { root: import.meta.dirname, discover: false, providers: [SearchServiceProvider, MemoryDriverProvider, ...(options.providers ?? [])], modules: options.modules ?? [] },
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [SearchServiceProvider, MemoryDriverProvider, ...(options.providers ?? [])],
+      modules: options.modules ?? [],
+    },
     { env: { LOG_LEVEL: 'silent', NODE_ENV: 'test', SEARCH_DRIVER: 'memory' } },
   );
 }
@@ -65,35 +77,63 @@ function boot(options: { modules?: ModuleDefinition[]; providers?: ServiceProvid
 const inModule = (...searchIndexes: unknown[]) => boot({ modules: [{ name: 'pages', searchIndexes: searchIndexes as never }] });
 
 async function refusal(promise: Promise<unknown>): Promise<string> {
-  const error = (await promise.then(() => undefined, (caught: unknown) => caught)) as Error;
+  const error = (await promise.then(
+    () => undefined,
+    (caught: unknown) => caught,
+  )) as Error;
+
   expect(error).toBeInstanceOf(SearchSetupError);
+
   return error.message;
 }
 
 describe('SearchIndexes: indexes from modules and providers', () => {
   it('collects the indexes of a module and of a provider, and hands out their classes and frozen infos', async () => {
-    const app = await boot({ modules: [{ name: 'pages', searchIndexes: [PageIndex] }], providers: [provider('BlogServiceProvider', [PostIndex])] });
+    const app = await boot({
+      modules: [{ name: 'pages', searchIndexes: [PageIndex] }],
+      providers: [provider('BlogServiceProvider', [PostIndex])],
+    });
     const indexes = app.container.make(SearchIndexes);
+
     expect(indexes.all()).toEqual([PageIndex, PostIndex]);
     expect(indexes.get('pages')).toBe(PageIndex);
     expect(indexes.get('posts')).toBe(PostIndex);
     expect(indexes.get('nope')).toBeUndefined();
     const info = indexes.info(PageIndex);
-    expect(info).toEqual({ name: 'pages', key: 'id', fields: [{ name: 'title', weight: 'highest' }, { name: 'body', weight: 'normal' }], filters: ['kind'] });
-    expect(Object.isFrozen(info) && Object.isFrozen(info.fields) && Object.isFrozen(info.fields[0]) && Object.isFrozen(info.filters)).toBe(true);
+
+    expect(info).toEqual({
+      name: 'pages',
+      key: 'id',
+      fields: [
+        { name: 'title', weight: 'highest' },
+        { name: 'body', weight: 'normal' },
+      ],
+      filters: ['kind'],
+    });
+    expect(
+      Object.isFrozen(info) && Object.isFrozen(info.fields) && Object.isFrozen(info.fields[0]) && Object.isFrozen(info.filters),
+    ).toBe(true);
   });
 
   it('collects the indexes of a provider a module lists', async () => {
     const app = await boot({ modules: [{ name: 'blog', providers: [provider('BlogProvider', [PostIndex])] }] });
+
     expect(app.container.make(SearchIndexes).all()).toEqual([PostIndex]);
   });
 
   it('keeps what it checked at the start when a static changes later', async () => {
     const Index = variant('LaterIndex', {});
     const app = await inModule(Index);
+
     Object.defineProperty(Index, 'index', { value: 'Not A Name', configurable: true });
     Object.defineProperty(Index, 'fields', { value: { secret_column: 'highest' }, configurable: true });
-    expect(app.container.make(SearchIndexes).info(Index)).toMatchObject({ name: 'pages', fields: [{ name: 'title', weight: 'highest' }, { name: 'body', weight: 'normal' }] });
+    expect(app.container.make(SearchIndexes).info(Index)).toMatchObject({
+      name: 'pages',
+      fields: [
+        { name: 'title', weight: 'highest' },
+        { name: 'body', weight: 'normal' },
+      ],
+    });
   });
 
   it('counts the same class twice as one index, from one list, two modules or a module and a provider', async () => {
@@ -104,25 +144,37 @@ describe('SearchIndexes: indexes from modules and providers', () => {
       ],
       providers: [provider('PagesProvider', [PageIndex])],
     });
+
     expect(app.container.make(SearchIndexes).all()).toEqual([PageIndex]);
   });
 
   it('takes an index without filters and with connection default', async () => {
     const Index = variant('PlainIndex', { filters: undefined, connection: 'default' });
     const app = await inModule(Index);
+
     expect(app.container.make(SearchIndexes).info(Index).filters).toEqual([]);
   });
 
   it('refuses the info of a class that is not registered with a TypeError', async () => {
     const app = await inModule(PageIndex);
-    expect(() => app.container.make(SearchIndexes).info(PostIndex)).toThrow(new TypeError('PostIndex is not a registered search index. List it in a module\'s searchIndexes or a provider\'s static searchIndexes.'));
+
+    expect(() => app.container.make(SearchIndexes).info(PostIndex)).toThrow(
+      new TypeError(
+        "PostIndex is not a registered search index. List it in a module's searchIndexes or a provider's static searchIndexes.",
+      ),
+    );
   });
 });
 
 describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
   it('refuses a name two different classes share, naming both classes and where they come from', async () => {
     const Twin = variant('TwinIndex', { index: 'pages' });
-    expect(await refusal(boot({ modules: [{ name: 'pages', searchIndexes: [PageIndex] }], providers: [provider('CmsServiceProvider', [Twin])] }))).toBe(
+
+    expect(
+      await refusal(
+        boot({ modules: [{ name: 'pages', searchIndexes: [PageIndex] }], providers: [provider('CmsServiceProvider', [Twin])] }),
+      ),
+    ).toBe(
       '[marmeon:Q9] Two search indexes are named "pages": PageIndex (module pages) and TwinIndex (provider CmsServiceProvider). The name is how the index is stored — give each its own static index.',
     );
   });
@@ -144,6 +196,7 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
   it('takes an index name of 64 characters with digits, "_" and "-"', async () => {
     const name = `a1_-${'b'.repeat(60)}`;
     const app = await inModule(variant('LongIndex', { index: name }));
+
     expect(app.container.make(SearchIndexes).get(name)).toBeDefined();
   });
 
@@ -175,16 +228,24 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
 
   it('refuses no fields and more than 32, and takes 32', async () => {
     const many = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, 'low']));
-    expect(await refusal(inModule(variant('EmptyIndex', { fields: {} })))).toBe('[marmeon:Q9] EmptyIndex (module pages) declares 0 fields, but an index has 1 to 32.');
-    expect(await refusal(inModule(variant('WideIndex', { fields: many(33) })))).toBe('[marmeon:Q9] WideIndex (module pages) declares 33 fields, but an index has 1 to 32.');
+
+    expect(await refusal(inModule(variant('EmptyIndex', { fields: {} })))).toBe(
+      '[marmeon:Q9] EmptyIndex (module pages) declares 0 fields, but an index has 1 to 32.',
+    );
+    expect(await refusal(inModule(variant('WideIndex', { fields: many(33) })))).toBe(
+      '[marmeon:Q9] WideIndex (module pages) declares 33 fields, but an index has 1 to 32.',
+    );
     await expect(inModule(variant('FullIndex', { fields: many(32) }))).resolves.toBeDefined();
   });
 
-  it.each(['Title', 'body text', '_body', 'body-text', 'b'.repeat(65), 'constructor'])('refuses the field name %j', async (field) => {
-    expect(await refusal(inModule(variant('BadFieldIndex', { fields: { [field]: 'highest' } })))).toBe(
-      `[marmeon:Q9] BadFieldIndex (module pages) declares the field ${JSON.stringify(field)}, but a field name is lowercase letters, digits and "_", starting with a letter, at most 64 characters, and not "constructor".`,
-    );
-  });
+  it.each(['Title', 'body text', '_body', 'body-text', 'b'.repeat(65), 'constructor'])(
+    'refuses the field name %j',
+    async (field) => {
+      expect(await refusal(inModule(variant('BadFieldIndex', { fields: { [field]: 'highest' } })))).toBe(
+        `[marmeon:Q9] BadFieldIndex (module pages) declares the field ${JSON.stringify(field)}, but a field name is lowercase letters, digits and "_", starting with a letter, at most 64 characters, and not "constructor".`,
+      );
+    },
+  );
 
   it.each([
     ['A', '"A"'],
@@ -232,6 +293,7 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
   it('shows at most 80 characters of a value it refuses', async () => {
     const key = 'k'.repeat(81);
     const Index = variant('LongFieldIndex', { fields: { [key]: 'highest' } });
+
     expect(await refusal(inModule(Index))).toBe(
       `[marmeon:Q9] LongFieldIndex (module pages) declares the field "${'k'.repeat(80)}"…, but a field name is lowercase letters, digits and "_", starting with a letter, at most 64 characters, and not "constructor".`,
     );
@@ -239,19 +301,30 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
 
   it('names an anonymous class and a provider without a name as such', async () => {
     const Anonymous = variant('', { index: 'Bad' });
-    expect(await refusal(inModule(Anonymous))).toMatch(/^\[marmeon:Q9\] \(unnamed class\) \(module pages\) has static index = "Bad"/);
+
+    expect(await refusal(inModule(Anonymous))).toMatch(
+      /^\[marmeon:Q9\] \(unnamed class\) \(module pages\) has static index = "Bad"/,
+    );
     const Nameless = provider('NamelessProvider', [variant('X', { index: 'Bad' })]);
+
     Object.defineProperty(Nameless, 'name', { value: '' });
-    expect(await refusal(boot({ providers: [Nameless] }))).toMatch(/^\[marmeon:Q9\] X \(provider \(unnamed\)\) has static index = "Bad"/);
+    expect(await refusal(boot({ providers: [Nameless] }))).toMatch(
+      /^\[marmeon:Q9\] X \(provider \(unnamed\)\) has static index = "Bad"/,
+    );
   });
 
   it('refuses a filter twice, the filter locale and more than 32 filters, and takes 32', async () => {
     const many = (count: number) => Array.from({ length: count }, (_, index) => `f${index}`);
-    expect(await refusal(inModule(variant('TwiceIndex', { filters: ['kind', 'kind'] })))).toBe('[marmeon:Q9] TwiceIndex (module pages) declares the filter "kind" twice.');
+
+    expect(await refusal(inModule(variant('TwiceIndex', { filters: ['kind', 'kind'] })))).toBe(
+      '[marmeon:Q9] TwiceIndex (module pages) declares the filter "kind" twice.',
+    );
     expect(await refusal(inModule(variant('LocaleIndex', { filters: ['locale'] })))).toBe(
       '[marmeon:Q9] LocaleIndex (module pages) declares the filter "locale", but every search already narrows by locale: remove it from static filters.',
     );
-    expect(await refusal(inModule(variant('ManyIndex', { filters: many(33) })))).toBe('[marmeon:Q9] ManyIndex (module pages) declares 33 filters, but an index has at most 32.');
+    expect(await refusal(inModule(variant('ManyIndex', { filters: many(33) })))).toBe(
+      '[marmeon:Q9] ManyIndex (module pages) declares 33 filters, but an index has at most 32.',
+    );
     await expect(inModule(variant('EnoughIndex', { filters: many(32) }))).resolves.toBeDefined();
   });
 
@@ -281,15 +354,21 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
       source(): never {
         throw new Error('not called');
       }
+
       toDocument = (): AnyDocument => ({ fields: {} });
     }
     const Included = variant('IncludedIndex', {});
+
     Object.defineProperty(Included.prototype, 'includes', { value: true });
-    expect(await refusal(inModule(NoSource))).toBe('[marmeon:Q9] NoSource (module pages) has no method source(): an index class defines source() and toDocument() as methods.');
+    expect(await refusal(inModule(NoSource))).toBe(
+      '[marmeon:Q9] NoSource (module pages) has no method source(): an index class defines source() and toDocument() as methods.',
+    );
     expect(await refusal(inModule(FieldToDocument))).toBe(
       '[marmeon:Q9] FieldToDocument (module pages) has no method toDocument(): an index class defines source() and toDocument() as methods.',
     );
-    expect(await refusal(inModule(Included))).toBe('[marmeon:Q9] IncludedIndex (module pages) has an includes that is no method: define includes(row) as a method, or leave it out.');
+    expect(await refusal(inModule(Included))).toBe(
+      '[marmeon:Q9] IncludedIndex (module pages) has an includes that is no method: define includes(row) as a method, or leave it out.',
+    );
   });
 
   it('refuses a searchIndexes that is no list, of a module and of a provider', async () => {
@@ -302,7 +381,9 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
   });
 
   it('refuses an entry that is no class, a hole included', async () => {
-    expect(await refusal(inModule(PageIndex, 'posts'))).toBe('[marmeon:Q9] module pages lists "posts" at searchIndexes[1], which is not an index class.');
+    expect(await refusal(inModule(PageIndex, 'posts'))).toBe(
+      '[marmeon:Q9] module pages lists "posts" at searchIndexes[1], which is not an index class.',
+    );
     expect(await refusal(boot({ providers: [provider('CmsServiceProvider', [new PageIndex()])] }))).toBe(
       '[marmeon:Q9] provider CmsServiceProvider lists an object at searchIndexes[0], which is not an index class.',
     );
@@ -317,6 +398,7 @@ describe('SearchIndexes: the start refuses a broken definition with Q9', () => {
     const second = variant('SameIndex', { index: 'second' });
     const app = await inModule(first, second);
     const indexes = app.container.make(SearchIndexes);
+
     expect(indexes.get('first')).toBe(first);
     expect(indexes.get('second')).toBe(second);
   });

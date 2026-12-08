@@ -22,7 +22,9 @@ export default function MyActivity({ entries, now }: IslandProps<ShowMyActivityC
         </ul>
       )}
       <p>
-        <small data-refreshed={now}>{t('activity.refreshed', { time: t.format.date(now, { timeStyle: 'medium', timeZone: 'UTC' }) })}</small>
+        <small data-refreshed={now}>
+          {t('activity.refreshed', { time: t.format.date(now, { timeStyle: 'medium', timeZone: 'UTC' }) })}
+        </small>
       </p>
     </>
   );

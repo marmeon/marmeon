@@ -1,7 +1,17 @@
 import { withCode } from '@marmeon/core/internal';
 import { byCodePoint, type ForeignKey, type Introspected, type SchemaMarker } from '../introspection.ts';
 import { loadMigration, type MigrationSource } from '../migrations/load.ts';
-import { blueprintParts, isStringType, mysqlTypeOf, oneOfName, type Blueprint, type ColumnSpec, type IndexCondition, type Driver, type TableMarker } from './blueprint.ts';
+import {
+  blueprintParts,
+  isStringType,
+  mysqlTypeOf,
+  oneOfName,
+  type Blueprint,
+  type ColumnSpec,
+  type IndexCondition,
+  type Driver,
+  type TableMarker,
+} from './blueprint.ts';
 import { planOf, type ListCheck, type PlanStep, type TablesAt } from './plan.ts';
 import { SchemaError } from './schema-error.ts';
 
@@ -84,7 +94,11 @@ export interface SchemaProjection {
 }
 
 /** The columns a table-level marker stands for: dropping or renaming one of them takes the marker with it. */
-export const MARKER_COLUMNS: Readonly<Record<string, TableMarker>> = { deleted_at: 'soft_deletes', created_at: 'timestamps', updated_at: 'timestamps' };
+export const MARKER_COLUMNS: Readonly<Record<string, TableMarker>> = {
+  deleted_at: 'soft_deletes',
+  created_at: 'timestamps',
+  updated_at: 'timestamps',
+};
 
 /** A change of something no migration created with the blueprint: the projection would not hold it, and a mark such as `.secret()` would be lost. */
 function unknown(where: string, what: string): SchemaError {
@@ -93,11 +107,17 @@ function unknown(where: string, what: string): SchemaError {
   const hint = dotted
     ? 'The migrations do not describe a table named with its schema or database: use drop() or dropIfExists() for it, or schema.raw(). See docs/migrations.md#what-the-migrations-describe.'
     : 'Create it with schema.create(): a change in raw SQL keeps no secret, soft-delete or timestamps mark. See docs/migrations.md#raw-sql.';
+
   return new SchemaError(withCode('D19', `${where} changes ${what}, which no migration created with the blueprint. ${hint}`));
 }
 
 function retiredColumn(where: string, table: string, column: string): SchemaError {
-  return new SchemaError(withCode('D19', `${where} changes "${table}.${column}", which an earlier migration retired. A retired column can only be dropped with dropColumn().`));
+  return new SchemaError(
+    withCode(
+      'D19',
+      `${where} changes "${table}.${column}", which an earlier migration retired. A retired column can only be dropped with dropColumn().`,
+    ),
+  );
 }
 
 /** Every driver, from the keys of a record that must name them all: a driver added to the type fails to compile here. */
@@ -118,14 +138,27 @@ export function knownColumns(table: ProjectedTable): ProjectedColumn[] {
  * (the one the column's list was made with, also after a rename in the same `alter()`, or the one the step makes) and whether the column had a list before it.
  * The column is not found when the migrations do not know it.
  */
-export function listCheckOf(before: SchemaProjection, steps: readonly PlanStep[], file: Pick<MigrationSource, 'name' | 'module'>): ListCheck {
+export function listCheckOf(
+  before: SchemaProjection,
+  steps: readonly PlanStep[],
+  file: Pick<MigrationSource, 'name' | 'module'>,
+): ListCheck {
   return (index, table, column) => {
-    const name = applyPlan(before, steps.slice(0, index + 1), file).tables.get(table)?.columns.find((c) => c.name === column)?.valuesCheck;
+    const name = applyPlan(before, steps.slice(0, index + 1), file)
+      .tables.get(table)
+      ?.columns.find((c) => c.name === column)?.valuesCheck;
+
     if (name === undefined) return undefined;
     // A dropCheck() of the same alter() has dropped it by then.
     const step = steps[index];
     const dropped = step?.kind === 'alter' && blueprintParts(step.blueprint).dropChecks.includes(name);
-    const had = !dropped && (applyPlan(before, steps.slice(0, index), file).tables.get(table)?.columns.some((c) => c.valuesCheck === name) ?? false);
+    const had =
+      !dropped &&
+      (applyPlan(before, steps.slice(0, index), file)
+        .tables.get(table)
+        ?.columns.some((c) => c.valuesCheck === name) ??
+        false);
+
     return { name, had };
   };
 }
@@ -135,10 +168,15 @@ export function listCheckOf(before: SchemaProjection, steps: readonly PlanStep[]
  * columns that an earlier step of the plan makes, the rest comes from the database. Steps are
  * applied as they are asked for, in the order of the plan; a plan the projection cannot hold gives no tables (undefined), for this step and the later ones.
  */
-export function tablesAtOf(before: SchemaProjection, steps: readonly PlanStep[], file: Pick<MigrationSource, 'name' | 'module'>): TablesAt {
+export function tablesAtOf(
+  before: SchemaProjection,
+  steps: readonly PlanStep[],
+  file: Pick<MigrationSource, 'name' | 'module'>,
+): TablesAt {
   let projection = before;
   let applied = 0;
   let failed = false;
+
   return (index) => {
     if (failed) return undefined;
     if (index < applied) [projection, applied] = [before, 0];
@@ -148,10 +186,13 @@ export function tablesAtOf(before: SchemaProjection, steps: readonly PlanStep[],
       } catch (error) {
         if (!(error instanceof SchemaError)) throw error;
         failed = true;
+
         return undefined;
       }
+
       applied = index;
     }
+
     return projection.tables;
   };
 }
@@ -162,19 +203,28 @@ export const emptyProjection: SchemaProjection = { migrations: [], tables: new M
  * The projection after one migration's plan. Pure: the projection it is given is not changed. `raw` and `data` steps change nothing —
  * what raw SQL makes is unknown to the projection.
  */
-export function applyPlan(projection: SchemaProjection, steps: readonly PlanStep[], file: Pick<MigrationSource, 'name' | 'module'>): SchemaProjection {
+export function applyPlan(
+  projection: SchemaProjection,
+  steps: readonly PlanStep[],
+  file: Pick<MigrationSource, 'name' | 'module'>,
+): SchemaProjection {
   const tables = new Map(projection.tables);
   const where = `Migration ${file.name} (module "${file.module}")`;
+
   for (const step of steps) {
     switch (step.kind) {
       case 'create': {
         if (tables.has(step.table)) {
-          throw conflict(`${where} creates table "${step.table}", which an earlier migration created and no migration dropped. Every connection shares one namespace of table names.`);
+          throw conflict(
+            `${where} creates table "${step.table}", which an earlier migration created and no migration dropped. Every connection shares one namespace of table names.`,
+          );
         }
+
         tables.set(step.table, change(blank(step.table, file.module), step.blueprint, where));
         referencesLive(tables, step.blueprint, where);
         break;
       }
+
       case 'alter': {
         if (!tables.has(step.table)) throw unknown(where, `table "${step.table}"`);
         alter(tables, step.blueprint, where);
@@ -182,6 +232,7 @@ export function applyPlan(projection: SchemaProjection, steps: readonly PlanStep
         tiedColumns(tables, step.blueprint, where);
         break;
       }
+
       case 'drop':
         tables.delete(step.table);
         break;
@@ -193,16 +244,21 @@ export function applyPlan(projection: SchemaProjection, steps: readonly PlanStep
         break;
     }
   }
+
   return { migrations: [...projection.migrations, { name: file.name, module: file.module }], tables };
 }
 
 /** A table as a string that is the same for tables with the same columns, keys and marks, whatever the order they were added in. */
 function signature(table: ProjectedTable): string {
   const sorted = <T>(items: readonly T[], key: (item: T) => string) => items.toSorted((a, b) => byCodePoint(key(a), key(b)));
+
   return JSON.stringify({
     module: table.module,
     columns: sorted(table.columns, (column) => column.name),
-    uniques: sorted(table.uniques.map((set) => [...set].toSorted(byCodePoint)), (set) => set.join('\0')),
+    uniques: sorted(
+      table.uniques.map((set) => [...set].toSorted(byCodePoint)),
+      (set) => set.join('\0'),
+    ),
     indexes: sorted(table.indexes, (index) => index.name),
     foreignKeys: sorted(table.foreignKeys, (key) => key.column),
     markers: [...table.markers].toSorted(byCodePoint),
@@ -217,24 +273,34 @@ function signature(table: ProjectedTable): string {
  */
 export function differingTables(a: SchemaProjection, b: SchemaProjection): string[] {
   const names = new Set([...a.tables.keys(), ...b.tables.keys()]);
-  return [...names].filter((name) => {
-    const left = a.tables.get(name);
-    const right = b.tables.get(name);
-    return left === undefined || right === undefined || signature(left) !== signature(right);
-  }).toSorted(byCodePoint);
+
+  return [...names]
+    .filter((name) => {
+      const left = a.tables.get(name);
+      const right = b.tables.get(name);
+
+      return left === undefined || right === undefined || signature(left) !== signature(right);
+    })
+    .toSorted(byCodePoint);
 }
 
 /**
  * The projection of migrations, in the order given: each file is loaded and its `up()` plan applied. `only` names the migrations to
  * take — the ones that remain after a rollback.
  */
-export async function projectMigrations(files: readonly MigrationSource[], options: { readonly only?: ReadonlySet<string> } = {}): Promise<SchemaProjection> {
+export async function projectMigrations(
+  files: readonly MigrationSource[],
+  options: { readonly only?: ReadonlySet<string> } = {},
+): Promise<SchemaProjection> {
   let projection = emptyProjection;
+
   for (const file of files) {
     if (options.only && !options.only.has(file.name)) continue;
     const migration = await loadMigration(file);
+
     projection = applyPlan(projection, planOf(migration, 'up', `Migration ${file.name} (module "${file.module}")`), file);
   }
+
   return projection;
 }
 
@@ -251,9 +317,14 @@ export function factsOf(projection: SchemaProjection, driver: Driver): Introspec
   const markers: SchemaMarker[] = [];
   const secretColumns: { table: string; column: string }[] = [];
   const primaryKeys = new Map<string, string[]>();
+
   for (const table of projection.tables.values()) {
     const known = knownColumns(table);
-    columns.set(table.name, known.map((column) => column.name));
+
+    columns.set(
+      table.name,
+      known.map((column) => column.name),
+    );
     types.set(table.name, new Map(known.map((column) => [column.name, column.type[driver]])));
     neutralTypes.set(table.name, new Map(known.map((column) => [column.name, column.type.pgsql])));
     // A retired column stays secret until it is dropped: reading it explicitly is still refused.
@@ -261,19 +332,35 @@ export function factsOf(projection: SchemaProjection, driver: Driver): Introspec
     for (const marker of table.markers) markers.push({ table: table.name, column: '', marker, value: null });
     if (table.pivot === false) markers.push({ table: table.name, column: '', marker: 'not_pivot', value: null });
     const primary = known.filter((column) => column.primary).map((column) => column.name);
+
     if (primary.length) primaryKeys.set(table.name, primary);
     const nullable = new Map(known.map((column) => [column.name, column.nullable]));
+
     for (const key of table.foreignKeys) {
-      foreignKeys.push({ table: table.name, column: key.column, references: key.references, referenced: key.referenced, nullable: nullable.get(key.column) ?? false });
+      foreignKeys.push({
+        table: table.name,
+        column: key.column,
+        references: key.references,
+        referenced: key.referenced,
+        nullable: nullable.get(key.column) ?? false,
+      });
       if (key.inverse) markers.push({ table: table.name, column: key.column, marker: 'inverse', value: key.inverse });
     }
-    if (table.uniques.length) uniques.set(table.name, table.uniques.map((set) => [...set]).sort((a, b) => byCodePoint(a.join('\0'), b.join('\0'))));
+
+    if (table.uniques.length)
+      uniques.set(
+        table.name,
+        table.uniques.map((set) => [...set]).sort((a, b) => byCodePoint(a.join('\0'), b.join('\0'))),
+      );
   }
+
   return {
     foreignKeys: foreignKeys.sort((a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column)),
     uniques: new Map([...uniques].sort(([a], [b]) => byCodePoint(a, b))),
     columns,
-    markers: markers.sort((a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column) || byCodePoint(a.marker, b.marker)),
+    markers: markers.sort(
+      (a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column) || byCodePoint(a.marker, b.marker),
+    ),
     types,
     neutralTypes,
     secretColumns,
@@ -284,11 +371,15 @@ export function factsOf(projection: SchemaProjection, driver: Driver): Introspec
 /** A foreign key that a blueprint adds must not point at a column an earlier migration retired. */
 function referencesLive(tables: ReadonlyMap<string, ProjectedTable>, blueprint: Blueprint, where: string): void {
   const parts = blueprintParts(blueprint);
+
   for (const spec of parts.columns) {
     if (!spec.references) continue;
     const target = tables.get(spec.references.table)?.columns.find((c) => c.name === spec.references!.column);
+
     if (target?.retired) {
-      throw conflict(`${where} makes "${blueprint.table}.${spec.name}" reference "${spec.references.table}.${spec.references.column}", which an earlier migration retired. A retired column can only be dropped.`);
+      throw conflict(
+        `${where} makes "${blueprint.table}.${spec.name}" reference "${spec.references.table}.${spec.references.column}", which an earlier migration retired. A retired column can only be dropped.`,
+      );
     }
   }
 }
@@ -297,30 +388,45 @@ function referencesLive(tables: ReadonlyMap<string, ProjectedTable>, blueprint: 
 function family(type: string): string {
   if (/^(integer|bigint)$/.test(type)) return 'integer';
   if (/^(varchar|text|longtext)\b/.test(type)) return 'string';
+
   return type;
 }
 
 /** The kind of a column for the value of a partial index's condition; `other` for a type the projection leaves alone. */
 function conditionKind(column: ProjectedColumn): 'boolean' | 'integer' | 'string' | 'other' {
   const kinds = DRIVERS.map((driver) => family(column.type[driver]));
+
   if (kinds.some((kind) => kind !== kinds[0])) return 'other';
+
   return kinds[0] === 'boolean' ? 'boolean' : kinds[0] === 'integer' ? 'integer' : kinds[0] === 'string' ? 'string' : 'other';
 }
 
 /** A column that `foreign()` ties to a table must find its target there, of a type that fits; this is known before the first statement runs. */
 function tiedColumns(tables: ReadonlyMap<string, ProjectedTable>, blueprint: Blueprint, where: string): void {
   const source = tables.get(blueprint.table)!;
+
   for (const { column, references } of blueprintParts(blueprint).foreignKeys) {
     const { table, column: referenced } = references!;
     const target = tables.get(table);
+
     if (!target) throw conflict(`${where} ties "${blueprint.table}.${column}" to table "${table}", which no migration created.`);
     const to = target.columns.find((c) => c.name === referenced && !c.retired);
-    if (!to) throw conflict(`${where} ties "${blueprint.table}.${column}" to "${table}.${referenced}", which is not a column of that table (or an earlier migration retired it).`);
+
+    if (!to)
+      throw conflict(
+        `${where} ties "${blueprint.table}.${column}" to "${table}.${referenced}", which is not a column of that table (or an earlier migration retired it).`,
+      );
     const from = source.columns.find((c) => c.name === column);
-    if (!from) throw conflict(`${where} ties "${blueprint.table}.${column}" to "${table}.${referenced}", but the same alter() drops the column.`);
+
+    if (!from)
+      throw conflict(
+        `${where} ties "${blueprint.table}.${column}" to "${table}.${referenced}", but the same alter() drops the column.`,
+      );
     for (const driver of DRIVERS) {
       if (family(from.type[driver]) !== family(to.type[driver])) {
-        throw conflict(`${where} ties "${blueprint.table}.${column}" (${from.type[driver]}) to "${table}.${referenced}" (${to.type[driver]}), which hold different kinds of values. A foreign key joins an integer to an integer and a uuid to a uuid.`);
+        throw conflict(
+          `${where} ties "${blueprint.table}.${column}" (${from.type[driver]}) to "${table}.${referenced}" (${to.type[driver]}), which hold different kinds of values. A foreign key joins an integer to an integer and a uuid to a uuid.`,
+        );
       }
     }
   }
@@ -330,16 +436,30 @@ function tiedColumns(tables: ReadonlyMap<string, ProjectedTable>, blueprint: Blu
 function alter(tables: Map<string, ProjectedTable>, blueprint: Blueprint, where: string): void {
   const parts = blueprintParts(blueprint);
   const before = tables.get(blueprint.table)!;
+
   for (const column of parts.retirements) {
-    const reference = [...tables.values()].find((other) => other.foreignKeys.some((k) => k.references === blueprint.table && k.referenced === column));
-    if (reference) throw conflict(`${where} retires "${blueprint.table}.${column}", which a foreign key of "${reference.name}" references. Drop that foreign key's column first.`);
+    const reference = [...tables.values()].find((other) =>
+      other.foreignKeys.some((k) => k.references === blueprint.table && k.referenced === column),
+    );
+
+    if (reference)
+      throw conflict(
+        `${where} retires "${blueprint.table}.${column}", which a foreign key of "${reference.name}" references. Drop that foreign key's column first.`,
+      );
   }
+
   const after = change(before, blueprint, where);
+
   tables.set(blueprint.table, after);
   for (const { from, to } of parts.renames) {
     for (const [name, other] of tables) {
       if (!other.foreignKeys.some((k) => k.references === blueprint.table && k.referenced === from)) continue;
-      tables.set(name, { ...other, foreignKeys: other.foreignKeys.map((k) => (k.references === blueprint.table && k.referenced === from ? { ...k, referenced: to } : k)) });
+      tables.set(name, {
+        ...other,
+        foreignKeys: other.foreignKeys.map((k) =>
+          k.references === blueprint.table && k.referenced === from ? { ...k, referenced: to } : k,
+        ),
+      });
     }
   }
 }
@@ -350,6 +470,7 @@ function blank(name: string, module: string): ProjectedTable {
 
 function columnOf(spec: ColumnSpec, blueprint: Blueprint): ProjectedColumn {
   const { type } = spec;
+
   return {
     name: spec.name,
     type: { sqlite: String(type.sqlite), pgsql: String(type.pgsql), mysql: String(mysqlTypeOf(spec, blueprint)) },
@@ -381,8 +502,10 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
 
   for (const dropped of parts.dropChecks) {
     const column = columns.find((c) => c.valuesCheck === dropped);
+
     if (column) {
       const { values: _values, valuesCheck: _check, ...rest } = column;
+
       columns = columns.map((c) => (c === column ? rest : c));
     } else if (checks.some((check) => check.name === dropped)) {
       checks = checks.filter((check) => check.name !== dropped);
@@ -398,7 +521,9 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
     indexes = indexes.map((i) => ({
       ...i,
       columns: i.columns.map((c) => (c === from ? to : c)),
-      ...(i.where ? { where: Object.fromEntries(Object.entries(i.where).map(([c, value]) => [c === from ? to : c, value])) } : {}),
+      ...(i.where
+        ? { where: Object.fromEntries(Object.entries(i.where).map(([c, value]) => [c === from ? to : c, value])) }
+        : {}),
     }));
     foreignKeys = foreignKeys.map((k) => (k.column === from ? { ...k, column: to } : k));
     // `inverse` stays with its key; `deleted_at` under another name is no soft delete any more.
@@ -407,50 +532,83 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
 
   for (const spec of parts.columns) {
     if (has(spec.name)) throw conflict(`${where} adds column "${spec.name}" to "${name}", which has it already.`);
-    if (spec.oneOf && (checks.some((check) => check.name === oneOfName(name, spec.name)) || columns.some((c) => c.valuesCheck === oneOfName(name, spec.name)))) {
-      throw conflict(`${where} makes the check constraint "${oneOfName(name, spec.name)}" of "${name}.${spec.name}" with oneOf(), but the table has one of that name. Drop it with dropCheck() or name the other one differently.`);
+    if (
+      spec.oneOf &&
+      (checks.some((check) => check.name === oneOfName(name, spec.name)) ||
+        columns.some((c) => c.valuesCheck === oneOfName(name, spec.name)))
+    ) {
+      throw conflict(
+        `${where} makes the check constraint "${oneOfName(name, spec.name)}" of "${name}.${spec.name}" with oneOf(), but the table has one of that name. Drop it with dropCheck() or name the other one differently.`,
+      );
     }
+
     columns = [...columns, columnOf(spec, blueprint)];
     if (spec.references) {
       const { table: references, column: referenced, onDelete, inverse } = spec.references;
-      foreignKeys = [...foreignKeys, { column: spec.name, references, referenced, ...(onDelete ? { onDelete } : {}),...(inverse ? { inverse } : {}) }];
+
+      foreignKeys = [
+        ...foreignKeys,
+        { column: spec.name, references, referenced, ...(onDelete ? { onDelete } : {}), ...(inverse ? { inverse } : {}) },
+      ];
     }
   }
 
   for (const { name: added, sql } of parts.checks) {
     if (checks.some((check) => check.name === added) || columns.some((c) => c.valuesCheck === added)) {
-      throw conflict(`${where} adds the check constraint "${added}" to "${name}", which has one of that name. Drop it with dropCheck() first.`);
+      throw conflict(
+        `${where} adds the check constraint "${added}" to "${name}", which has one of that name. Drop it with dropCheck() first.`,
+      );
     }
+
     checks = [...checks, { name: added, sql }];
   }
 
   for (const { column } of parts.nullability) live(column, '');
-  for (const { column, nullable } of parts.nullability) columns = columns.map((c) => (c.name === column ? { ...c, nullable: nullable && !c.primary } : c));
+  for (const { column, nullable } of parts.nullability)
+    columns = columns.map((c) => (c.name === column ? { ...c, nullable: nullable && !c.primary } : c));
 
   for (const { column, values } of parts.oneOfChanges) {
     live(column, '');
     const found = columns.find((c) => c.name === column)!;
-    if (!isStringType(found.type.sqlite)) throw conflict(`${where} gives "${name}.${column}" a list with oneOf(), but it is no string() or text() column.`);
+
+    if (!isStringType(found.type.sqlite))
+      throw conflict(`${where} gives "${name}.${column}" a list with oneOf(), but it is no string() or text() column.`);
     if (found.valuesCheck === undefined) {
       const made = oneOfName(name, column);
+
       if (checks.some((check) => check.name === made) || columns.some((c) => c.valuesCheck === made)) {
-        throw conflict(`${where} gives "${name}.${column}" a list with oneOf(), which makes the check constraint "${made}", but the table has one of that name. Drop it with dropCheck() or name the other one differently.`);
+        throw conflict(
+          `${where} gives "${name}.${column}" a list with oneOf(), which makes the check constraint "${made}", but the table has one of that name. Drop it with dropCheck() or name the other one differently.`,
+        );
       }
     }
+
     // The constraint keeps the name it was made with, also after the column was renamed.
-    columns = columns.map((c) => (c === found ? { ...c, values: [...values], valuesCheck: c.valuesCheck ?? oneOfName(name, column) } : c));
+    columns = columns.map((c) =>
+      c === found ? { ...c, values: [...values], valuesCheck: c.valuesCheck ?? oneOfName(name, column) } : c,
+    );
   }
 
   for (const { column, references } of parts.foreignKeys) {
     live(column, '');
     if (parts.retirements.includes(column)) {
-      throw conflict(`${where} ties "${name}.${column}" to a table with foreign() and retires the column in the same alter(): the constraint would exist in the database, and Marmeon would not know the relation. Tie the column in an alter() of its own, or do not retire it.`);
+      throw conflict(
+        `${where} ties "${name}.${column}" to a table with foreign() and retires the column in the same alter(): the constraint would exist in the database, and Marmeon would not know the relation. Tie the column in an alter() of its own, or do not retire it.`,
+      );
     }
+
     if (foreignKeys.some((key) => key.column === column)) {
-      throw conflict(`${where} ties "${name}.${column}" to a table with foreign(), but a foreign key of an earlier migration holds it already.`);
+      throw conflict(
+        `${where} ties "${name}.${column}" to a table with foreign(), but a foreign key of an earlier migration holds it already.`,
+      );
     }
+
     const { table: target, column: referenced, onDelete, inverse } = references!;
-    foreignKeys = [...foreignKeys, { column, references: target, referenced, ...(onDelete ? { onDelete } : {}), ...(inverse ? { inverse } : {}) }];
+
+    foreignKeys = [
+      ...foreignKeys,
+      { column, references: target, referenced, ...(onDelete ? { onDelete } : {}), ...(inverse ? { inverse } : {}) },
+    ];
   }
 
   for (const index of blueprint.allIndexes()) {
@@ -464,28 +622,42 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
         (typeof value === 'string' && (kind === 'boolean' || (kind === 'integer' && !/^-?(0|[1-9]\d*)$/.test(value)))) ||
         (typeof value === 'number' && (kind === 'boolean' || kind === 'string')) ||
         (typeof value === 'boolean' && (kind === 'string' || kind === 'integer'));
+
       if (refused) {
         throw conflict(
           `${where} gives the where of index "${index.name}" ${JSON.stringify(value)} for "${name}.${column}", a ${kind} column. The where of an index takes a value of the column's kind: true or false for a boolean, a number (or a whole number as a string) for an integer, a string for a string.`,
         );
       }
     }
-    indexes = [...indexes.filter((other) => other.name !== index.name), { name: index.name, columns: index.columns, unique: index.unique, ...(index.where ? { where: index.where } : {}) }];
+
+    indexes = [
+      ...indexes.filter((other) => other.name !== index.name),
+      { name: index.name, columns: index.columns, unique: index.unique, ...(index.where ? { where: index.where } : {}) },
+    ];
   }
 
   for (const marker of parts.markers) if (!markers.includes(marker)) markers = [...markers, marker];
 
   for (const column of parts.retirements) {
     const found = columns.find((c) => c.name === column);
+
     if (!found) throw unknown(where, `column "${name}.${column}"`);
-    if (found.retired) throw conflict(`${where} retires "${name}.${column}", which an earlier migration retired. Drop it with dropColumn().`);
+    if (found.retired)
+      throw conflict(`${where} retires "${name}.${column}", which an earlier migration retired. Drop it with dropColumn().`);
     const conditioned = indexes.find((i) => i.where && Object.hasOwn(i.where, column));
+
     if (conditioned) {
-      throw conflict(`${where} retires "${name}.${column}", which the where of the index "${conditioned.name}" names: the index would keep reading a column Marmeon no longer knows. Drop the index first with dropIndex('${conditioned.name}') or dropUnique('${conditioned.name}'), in this or an earlier alter.`);
+      throw conflict(
+        `${where} retires "${name}.${column}", which the where of the index "${conditioned.name}" names: the index would keep reading a column Marmeon no longer knows. Drop the index first with dropIndex('${conditioned.name}') or dropUnique('${conditioned.name}'), in this or an earlier alter.`,
+      );
     }
+
     if (found.primary || (MARKER_COLUMNS[column] !== undefined && markers.includes(MARKER_COLUMNS[column]))) {
-      throw conflict(`${where} retires "${name}.${column}", which is ${found.primary ? 'part of the primary key' : 'the column of a timestamps() or softDeletes() mark'}; Marmeon needs it.`);
+      throw conflict(
+        `${where} retires "${name}.${column}", which is ${found.primary ? 'part of the primary key' : 'the column of a timestamps() or softDeletes() mark'}; Marmeon needs it.`,
+      );
     }
+
     // The new release inserts without a column it does not know; the database has to accept that.
     if (!found.nullable && found.default === null && !found.identity) {
       throw conflict(
@@ -493,18 +665,27 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
           `Make it nullable in an earlier migration (table.nullable('${column}'), Postgres only), or drop it with dropColumn() once no process of the previous release is running. See docs/migrations.md#deploying-new-migrations.`,
       );
     }
+
     // Every insert of the new release would write the same value, and a unique index could refuse the second. A partial unique index counts too:
     // the release still writes the columns of its condition, so a row it inserts can fall under the index. The refusal is the default; only a plan
     // that proves no two rows can collide gets past it (see `cannotCollide`).
-    const unique = indexes.find((i) => i.unique && i.columns.includes(column) && !cannotCollide(i, found, columns, parts.retirements));
+    const unique = indexes.find(
+      (i) => i.unique && i.columns.includes(column) && !cannotCollide(i, found, columns, parts.retirements),
+    );
+
     if (unique && (found.default === 'value' || found.default === 'now')) {
       const condition = unique.where ? ` (where ${describeCondition(unique.where)})` : '';
-      const same = found.default === 'now' ? 'rows it writes at the same moment get the same value' : 'every row of the release that no longer knows it gets the same value';
+      const same =
+        found.default === 'now'
+          ? 'rows it writes at the same moment get the same value'
+          : 'every row of the release that no longer knows it gets the same value';
+
       throw conflict(
         `${where} retires "${name}.${column}", which has a fixed default and is in the unique index "${unique.name}"${condition}: ${same}, so ${unique.columns.length > 1 ? 'the other columns of the index could become unique on their own among the rows it covers' : 'a second row the index covers could collide'}, and the migrations do not prove that no row can. ` +
           `Drop the unique index first with dropUnique('${unique.name}'), in this or an earlier alter. See docs/migrations.md#retiring-a-column.`,
       );
     }
+
     columns = columns.map((c) => (c.name === column ? { ...c, retired: true } : c));
     // The relation and the finders that rested on it are gone; the constraint stays in the database.
     foreignKeys = foreignKeys.filter((k) => k.column !== column);
@@ -522,7 +703,14 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
   // column with a fixed default has to be one that still cannot collide.
   for (const index of indexes) {
     if (!index.unique) continue;
-    const open = columns.find((c) => c.retired && index.columns.includes(c.name) && (c.default === 'value' || c.default === 'now') && !cannotCollide(index, c, columns, []));
+    const open = columns.find(
+      (c) =>
+        c.retired &&
+        index.columns.includes(c.name) &&
+        (c.default === 'value' || c.default === 'now') &&
+        !cannotCollide(index, c, columns, []),
+    );
+
     if (open) {
       throw conflict(
         `${where} leaves the unique index "${index.name}"${index.where ? ` (where ${describeCondition(index.where)})` : ''} over "${name}.${open.name}", which was retired with a fixed default, with rows that could collide: the retirement rested on a condition no row could meet. ` +
@@ -532,7 +720,17 @@ function change(table: ProjectedTable, blueprint: Blueprint, where: string): Pro
   }
 
   const { checks: _before, ...rest } = table;
-  return { ...rest, columns, indexes, foreignKeys, markers: markers.toSorted(byCodePoint), uniques: uniqueSets(columns, indexes), ...(checks.length ? { checks } : {}), ...(parts.notPivot ? { pivot: false as const } : {}) };
+
+  return {
+    ...rest,
+    columns,
+    indexes,
+    foreignKeys,
+    markers: markers.toSorted(byCodePoint),
+    uniques: uniqueSets(columns, indexes),
+    ...(checks.length ? { checks } : {}),
+    ...(parts.notPivot ? { pivot: false as const } : {}),
+  };
 }
 
 /** The primary key, and every unique index, as column sets without a repeated one. */
@@ -541,30 +739,40 @@ function uniqueSets(columns: readonly ProjectedColumn[], indexes: readonly Proje
   const retired = new Set(columns.filter((c) => c.retired).map((c) => c.name));
   const add = (set: string[]) => {
     // A set with a retired column identifies no row for the code that no longer knows the column.
-    if (set.length && !set.some((column) => retired.has(column)) && !sets.some((other) => other.join('\0') === set.join('\0'))) sets.push(set);
+    if (set.length && !set.some((column) => retired.has(column)) && !sets.some((other) => other.join('\0') === set.join('\0')))
+      sets.push(set);
   };
+
   add(columns.filter((c) => c.primary).map((c) => c.name));
   // A partial unique index is unique among the rows that match only: it identifies no row, so it makes no hasOne, no pivot, no unique set.
   for (const index of indexes) if (index.unique && !index.where) add([...index.columns]);
+
   return sets;
 }
 
 /** A renamed table keeps its columns, marks and owner; the foreign keys that point at it follow, as the database does. */
 function rename(tables: Map<string, ProjectedTable>, from: string, to: string, indexes: boolean, where: string): void {
   const table = tables.get(from);
+
   if (!table) throw unknown(where, `table "${from}"`);
   if (tables.has(to)) throw conflict(`${where} renames "${from}" to "${to}", which is the name of another table.`);
   const prefix = `${from}_`;
   const again = (name: string) => (name.startsWith(prefix) ? `${to}_${name.slice(prefix.length)}` : name);
   const renamed = indexes ? table.indexes.map((i) => ({ ...i, name: again(i.name) })) : table.indexes;
   // Postgres renames its constraints with the indexes; SQLite has the names it had.
-  const columns = indexes ? table.columns.map((c) => (c.valuesCheck ? { ...c, valuesCheck: again(c.valuesCheck) } : c)) : table.columns;
+  const columns = indexes
+    ? table.columns.map((c) => (c.valuesCheck ? { ...c, valuesCheck: again(c.valuesCheck) } : c))
+    : table.columns;
   const checks = indexes && table.checks ? table.checks.map((check) => ({ ...check, name: again(check.name) })) : table.checks;
+
   tables.delete(from);
   tables.set(to, { ...table, name: to, indexes: renamed, columns, ...(checks ? { checks } : {}) });
   for (const [name, other] of tables) {
     if (!other.foreignKeys.some((k) => k.references === from)) continue;
-    tables.set(name, { ...other, foreignKeys: other.foreignKeys.map((k) => (k.references === from ? { ...k, references: to } : k)) });
+    tables.set(name, {
+      ...other,
+      foreignKeys: other.foreignKeys.map((k) => (k.references === from ? { ...k, references: to } : k)),
+    });
   }
 }
 
@@ -573,6 +781,7 @@ function describeCondition(where: IndexCondition): string {
     .map(([column, value]) => {
       if (value === null) return `${column} is null`;
       if (typeof value === 'object') return `${column} is not null`;
+
       return `${column} = ${JSON.stringify(value)}`;
     })
     .join(' and ');
@@ -582,16 +791,25 @@ function describeCondition(where: IndexCondition): string {
  * Whether the plan proves that no two rows of the release that no longer knows `retired` can collide in `index`: the column holds NULL (a NULL default),
  * another column of the index is retired too and holds NULL in every row, or the condition of a partial index is one no row can meet.
  */
-function cannotCollide(index: ProjectedIndex, retired: ProjectedColumn, columns: readonly ProjectedColumn[], retiring: readonly string[]): boolean {
+function cannotCollide(
+  index: ProjectedIndex,
+  retired: ProjectedColumn,
+  columns: readonly ProjectedColumn[],
+  retiring: readonly string[],
+): boolean {
   if (retired.nullable && retired.nullDefault) return true;
   const alwaysNull = (c: ProjectedColumn) => c.nullable && (c.default === null || c.nullDefault === true);
   const others = index.columns.filter((c) => c !== retired.name).map((c) => columns.find((other) => other.name === c));
+
   if (others.some((c) => c && (c.retired || retiring.includes(c.name)) && alwaysNull(c))) return true;
+
   return Object.entries(index.where ?? {}).some(([column, value]) => {
     const held = columns.find((c) => c.name === column);
+
     if (!held) return false;
     // A primary key is NOT NULL on Postgres; on SQLite only an identity or an `integer` key (the rowid) is, any other can hold NULL.
     if (value === null) return !held.nullable && (!held.primary || held.identity || held.type.sqlite === 'integer');
+
     return typeof value === 'string' && held.values !== undefined && !held.values.includes(value);
   });
 }

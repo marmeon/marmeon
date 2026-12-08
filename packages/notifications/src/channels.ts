@@ -49,8 +49,12 @@ export class NotificationChannels {
   readonly #factories = new Map<string, ChannelFactory>();
 
   add(name: string, factory: ChannelFactory): this {
-    if (this.#factories.has(name)) throw new NotificationSetupError(withCode('Q6', `Two notification channels are named "${name}" — a channel's name is what via() returns.`));
+    if (this.#factories.has(name))
+      throw new NotificationSetupError(
+        withCode('Q6', `Two notification channels are named "${name}" — a channel's name is what via() returns.`),
+      );
     this.#factories.set(name, factory);
+
     return this;
   }
 
@@ -65,10 +69,18 @@ export class NotificationChannels {
   /** @internal Builds a channel; the notification sender does. */
   make(name: string, container: Resolver): NotificationChannel {
     const factory = this.#factories.get(name);
+
     if (!factory) {
-      const hint = name === 'mail' ? " (the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app's providers)" : '';
-      throw new NotificationError(`via() returned the channel "${name}", which this app does not have${hint}. Channels: ${this.names().join(', ') || 'none'}.`);
+      const hint =
+        name === 'mail'
+          ? " (the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app's providers)"
+          : '';
+
+      throw new NotificationError(
+        `via() returned the channel "${name}", which this app does not have${hint}. Channels: ${this.names().join(', ') || 'none'}.`,
+      );
     }
+
     return factory(container);
   }
 }
@@ -84,18 +96,33 @@ export class DatabaseChannel implements NotificationChannel {
   async deliver(delivery: Delivery): Promise<void> {
     const { class: Class, notification } = delivery;
     const toDatabase = (notification as { toDatabase?: (data: unknown, recipient: unknown) => unknown }).toDatabase;
-    if (typeof toDatabase !== 'function') throw new NotificationError(`${Class.name} (${delivery.type}) goes through the database channel, but has no toDatabase(data, recipient) method.`);
-    if (!Class.database) throw new NotificationError(`${Class.name} (${delivery.type}) goes through the database channel and needs static database — the schema of what toDatabase() returns.`);
+
+    if (typeof toDatabase !== 'function')
+      throw new NotificationError(
+        `${Class.name} (${delivery.type}) goes through the database channel, but has no toDatabase(data, recipient) method.`,
+      );
+    if (!Class.database)
+      throw new NotificationError(
+        `${Class.name} (${delivery.type}) goes through the database channel and needs static database — the schema of what toDatabase() returns.`,
+      );
     const value = await toDatabase.call(notification, delivery.data, delivery.record);
     const result = await Class.database['~standard'].validate(value);
-    if (result.issues) throw new NotificationDataError(`${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(result.issues)}).`, result.issues);
+
+    if (result.issues)
+      throw new NotificationDataError(
+        `${Class.name} (${delivery.type}): toDatabase() returned what static database rejects (fields: ${describeFields(result.issues)}).`,
+        result.issues,
+      );
     // Only what the schema let through is stored (a field it does not know stays out).
     await this.#store.insert({ id: delivery.id, recipient: delivery.recipient, type: delivery.type, data: result.value });
   }
 }
 
 /** Queues a mail — `mailer.queue` of @marmeon/mail, so its transport (and its retries) are the mail job's. */
-export type QueueMail = (mail: NotificationMail, options: { readonly queue?: string; readonly connection?: string }) => Promise<unknown>;
+export type QueueMail = (
+  mail: NotificationMail,
+  options: { readonly queue?: string; readonly connection?: string },
+) => Promise<unknown>;
 
 /**
  * The `mail` channel: `toMail(recipient, data, t)` composes the mail in the recipient's language, and it is **queued**
@@ -112,9 +139,18 @@ export class MailChannel implements NotificationChannel {
 
   async deliver(delivery: Delivery): Promise<void> {
     const { class: Class, notification } = delivery;
-    const toMail = (notification as { toMail?: (recipient: unknown, data: unknown, t: Translator) => NotificationMail | Promise<NotificationMail> }).toMail;
-    if (typeof toMail !== 'function') throw new NotificationError(`${Class.name} (${delivery.type}) goes through the mail channel, but has no toMail(recipient, data, t) method.`);
+    const toMail = (
+      notification as {
+        toMail?: (recipient: unknown, data: unknown, t: Translator) => NotificationMail | Promise<NotificationMail>;
+      }
+    ).toMail;
+
+    if (typeof toMail !== 'function')
+      throw new NotificationError(
+        `${Class.name} (${delivery.type}) goes through the mail channel, but has no toMail(recipient, data, t) method.`,
+      );
     const mail = await toMail.call(notification, delivery.record, delivery.data, delivery.translator);
+
     await this.#queue(mail, delivery.queue);
   }
 }

@@ -65,7 +65,8 @@ export class LocalOidc {
     // Exactly the callback the package derives: a prefix or another address would hand the code to somebody else.
     if (params.redirect_uri !== this.callback(provider)) return 'The redirect_uri is not the callback of this app.';
     if (params.response_type !== 'code') return 'Only response_type=code is supported.';
-    if (params.code_challenge_method !== 'S256' || !CHALLENGE.test(params.code_challenge)) return 'PKCE with code_challenge_method=S256 is required.';
+    if (params.code_challenge_method !== 'S256' || !CHALLENGE.test(params.code_challenge))
+      return 'PKCE with code_challenge_method=S256 is required.';
     if (params.nonce === '' || params.nonce.length > 255) return 'A nonce is required.';
     if (params.state === '' || params.state.length > 255) return 'A state is required.';
     return undefined;

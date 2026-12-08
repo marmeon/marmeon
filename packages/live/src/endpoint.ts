@@ -22,7 +22,9 @@ let lastAuthorizeLog = 0;
 /** The answer to a check that could not be made: no stream — the client tries again later, as for any 503. */
 function unavailable(): Response {
   const response = refuse(503, 'Try again later.');
+
   response.headers.set('retry-after', '5');
+
   return response;
 }
 
@@ -50,7 +52,17 @@ export class LiveStreamController {
   readonly #authorizers: () => readonly LiveAuthorizer[];
   readonly #readAt: () => number | undefined;
 
-  constructor(hub: LiveHub, tokens: LiveTokens, maxChannels: number, scope: () => string | undefined, audience: LiveAudience | undefined, logger: Logger | undefined, redactor: Redactor, authorizers: () => readonly LiveAuthorizer[] = () => [], readAt: () => number | undefined = () => undefined) {
+  constructor(
+    hub: LiveHub,
+    tokens: LiveTokens,
+    maxChannels: number,
+    scope: () => string | undefined,
+    audience: LiveAudience | undefined,
+    logger: Logger | undefined,
+    redactor: Redactor,
+    authorizers: () => readonly LiveAuthorizer[] = () => [],
+    readAt: () => number | undefined = () => undefined,
+  ) {
     this.#hub = hub;
     this.#tokens = tokens;
     this.#maxChannels = maxChannels;
@@ -65,30 +77,41 @@ export class LiveStreamController {
   async handle(ctx: HttpContext): Promise<Response> {
     const query = new URL(ctx.request.url).searchParams;
     const versions = query.getAll('v');
+
     if (versions.length !== 1 || versions[0] !== LIVE_VERSION) return unversioned();
     const connection = query.get('connection') ?? '';
+
     if (!CONNECTION_ID.test(connection)) return refuse(400, 'A live stream names its connection: ?connection=<id>.');
     const given = query.getAll('c');
-    if (given.length === 0 || given.length > this.#maxChannels) return refuse(400, `A live stream follows 1 to ${this.#maxChannels} channels (?c=<token>.<channel>).`);
+
+    if (given.length === 0 || given.length > this.#maxChannels)
+      return refuse(400, `A live stream follows 1 to ${this.#maxChannels} channels (?c=<token>.<channel>).`);
     // When the session began to be read (the session middleware ran before this): an end of the session, its account or `*` after this
     // moment is one what was read may not know of. The hub covers those ends once the stream is in its indexes, up to a minute back.
     const checkedAt = Math.min(this.#readAt() ?? Number.POSITIVE_INFINITY, monotonicNow());
     const scope = this.#scope();
+
     if (scope === undefined) return refuse(401, 'A live stream belongs to a session.');
     const channels = new Set<string>();
+
     for (const pair of given) {
       const dot = pair.indexOf('.');
       const token = pair.slice(0, dot);
       const channel = pair.slice(dot + 1);
+
       // Signed for this session — a rewritten channel, another session's token or an ended one: no stream at all.
-      if (dot < 1 || !isLiveChannel(channel) || !this.#tokens.verify(scope, channel, token)) return refuse(403, 'Not allowed to follow these channels.');
+      if (dot < 1 || !isLiveChannel(channel) || !this.#tokens.verify(scope, channel, token))
+        return refuse(403, 'Not allowed to follow these channels.');
       channels.add(channel);
     }
+
     // After the tokens, so a forged request learns nothing of the sign-in; before the hub, so an ended one holds no place in it.
     let accounts: string[] | undefined;
+
     if (this.#audience) {
       try {
         const who = await this.#audience.check();
+
         if (who.kind === 'ended') return ended();
         if (who.kind === 'account') accounts = this.#tokens.accountScopes(who.scope);
       } catch (error) {
@@ -96,37 +119,59 @@ export class LiveStreamController {
         // Logged at most once a minute: every reconnecting tab would otherwise repeat it.
         if (Date.now() - lastCheckLog >= 60_000) {
           lastCheckLog = Date.now();
-          this.#logger?.error('A live stream could not check its sign-in; refused with 503', { exception: this.#redactor.text(String(error)) });
+          this.#logger?.error('A live stream could not check its sign-in; refused with 503', {
+            exception: this.#redactor.text(String(error)),
+          });
         }
+
         return unavailable();
       }
     }
+
     // After the tokens and the sign-in; fail-closed: only `true` keeps a channel, a throw is no stream. In order, one at a time.
     let followed = [...channels];
     let asked = false;
+
     {
       try {
         // Built here, not with the controller: a class that cannot be built is a 503 of this check, and a forged request never builds one.
         const authorizers = this.#authorizers();
+
         asked = authorizers.length > 0;
         const allowed: string[] = [];
+
         for (const channel of followed) {
           let keep = true;
+
           // Every authorizer, in order; the first to say anything but `true` ends the question.
           for (const authorizer of authorizers) if (keep && (await authorizer.allows(channel, ctx)) !== true) keep = false;
           if (keep) allowed.push(channel);
         }
+
         followed = allowed;
       } catch (error) {
         if (Date.now() - lastAuthorizeLog >= 60_000) {
           lastAuthorizeLog = Date.now();
-          this.#logger?.error('A live stream could not authorize its channels; refused with 503', { exception: this.#redactor.text(String(error)) });
+          this.#logger?.error('A live stream could not authorize its channels; refused with 503', {
+            exception: this.#redactor.text(String(error)),
+          });
         }
+
         return unavailable();
       }
+
       if (asked && followed.length === 0) return refuse(403, 'Not allowed to follow these channels.');
     }
+
     // The hub counts the streams of the process and of the session itself (503, 429) — atomically, in `open()`.
-    return this.#hub.open({ channels: followed, scope, accounts, checkedAt, connection, lastEventId: ctx.request.headers.get('last-event-id'), signal: ctx.request.signal });
+    return this.#hub.open({
+      channels: followed,
+      scope,
+      accounts,
+      checkedAt,
+      connection,
+      lastEventId: ctx.request.headers.get('last-event-id'),
+      signal: ctx.request.signal,
+    });
   }
 }

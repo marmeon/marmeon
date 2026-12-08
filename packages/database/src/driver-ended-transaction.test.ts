@@ -1,6 +1,13 @@
 import { outsideTransaction, TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { runTransaction, type TransactionFrame } from '@marmeon/core/internal';
-import { AbortedTransactionError, CompiledQuery as Compiled, isAbortedTransactionError, type CompiledQuery, type DatabaseConnection, type Driver } from 'kysely';
+import {
+  AbortedTransactionError,
+  CompiledQuery as Compiled,
+  isAbortedTransactionError,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type Driver,
+} from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LATE_FAILURE, MarmeonDriver, releasedOpen } from './driver.ts';
 
@@ -26,6 +33,7 @@ function stub(): Stub {
     executeQuery: async (query: CompiledQuery) => {
       sent.push(query.sql);
       if (fail.has(query.sql)) throw fail.get(query.sql);
+
       return { rows: [] };
     },
     streamQuery: async function* () {},
@@ -33,7 +41,8 @@ function stub(): Stub {
   const driver: Driver = {
     init: async () => {},
     acquireConnection: async () => connection,
-    beginTransaction: async (each) => void (await each.executeQuery({ sql: 'begin', parameters: [] } as unknown as CompiledQuery)),
+    beginTransaction: async (each) =>
+      void (await each.executeQuery({ sql: 'begin', parameters: [] } as unknown as CompiledQuery)),
     commitTransaction: async () => {
       sent.push('commit');
       if (state.commitAborts) throw new AbortedTransactionError();
@@ -50,6 +59,7 @@ function stub(): Stub {
     destroy: async () => {},
   };
   const marmeon = new MarmeonDriver(driver, { name: 'default', driver: 'pgsql', target: 'stub' });
+
   return {
     marmeon,
     sent,
@@ -72,6 +82,7 @@ function stub(): Stub {
 }
 
 const warnings = () => vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+
 afterEach(() => vi.restoreAllMocks());
 
 const insert = (text: string) => Compiled.raw(text);
@@ -80,13 +91,16 @@ const server = (code: string, message: string) => Object.assign(new Error(messag
 describe('a commit that Postgres answers with a rollback, at the driver', () => {
   it('rejects with D24 and the aborted error as cause, a rollback after it sends nothing, and the next begin sends begin', async () => {
     const inner = stub();
+
     inner.commitAborts = true;
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     const error = await inner.marmeon.commitTransaction(connection).then(
       () => undefined,
       (caught: unknown) => caught,
     );
+
     expect(error).toBeInstanceOf(TransactionError);
     expect((error as Error).message).toContain(LATE_FAILURE);
     expect((error as Error).message).toContain('D24');
@@ -105,13 +119,16 @@ describe('a commit that Postgres answers with a rollback, at the driver', () => 
 
   it('a rollback that is not owed is not remembered: the next transaction on the connection rolls back for real', async () => {
     const inner = stub();
+
     inner.commitAborts = true;
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     await inner.marmeon.commitTransaction(connection).catch(() => undefined);
     // Nobody rolled back; the connection goes back to the pool and is handed out again.
     await inner.marmeon.releaseConnection(connection);
     const again = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(again, {});
     await inner.marmeon.rollbackTransaction(again);
     expect(inner.sent).toEqual(['begin', 'commit', 'begin', 'rollback']);
@@ -121,11 +138,17 @@ describe('a commit that Postgres answers with a rollback, at the driver', () => 
 describe('the statements that arrive after a commit Postgres answered with a rollback', () => {
   it('are refused without being sent between the aborted commit and the rollback after it, which sends nothing and lets the connection take statements again', async () => {
     const inner = stub();
+
     inner.commitAborts = true;
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     await inner.marmeon.commitTransaction(connection).catch(() => undefined);
-    const refused = await connection.executeQuery(insert('insert late')).then(() => 'ran', (error: unknown) => error);
+    const refused = await connection.executeQuery(insert('insert late')).then(
+      () => 'ran',
+      (error: unknown) => error,
+    );
+
     expect(refused).toBeInstanceOf(TransactionError);
     expect(refused).not.toBeInstanceOf(TransactionFinishedError);
     await inner.marmeon.rollbackTransaction(connection);
@@ -139,16 +162,24 @@ describe('the statements that arrive after a commit Postgres answered with a rol
 
   it('are refused for an ambient transaction as work of a transaction that was rolled back, not committed — and its rollback is answered, then everything runs again', async () => {
     const inner = stub();
+
     inner.commitAborts = true;
     const outcome = await runTransaction(inner.marmeon, 'default', async () => {
       const connection = await inner.marmeon.acquireConnection();
+
       await inner.marmeon.beginTransaction(connection, {});
       await inner.marmeon.commitTransaction(connection).catch(() => undefined);
-      const late = await connection.executeQuery(insert('insert late')).then(() => 'ran', (error: unknown) => error);
+      const late = await connection.executeQuery(insert('insert late')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
+
       await inner.marmeon.rollbackTransaction(connection);
       await inner.marmeon.releaseConnection(connection);
+
       return late;
     });
+
     expect(outcome).toBeInstanceOf(TransactionFinishedError);
     expect((outcome as Error).message).toContain('was rolled back');
     expect(inner.sent).toEqual(['begin', 'commit']);
@@ -160,9 +191,14 @@ describe('the rollbacks the driver sends on its own', () => {
     warnings();
     const inner = stub();
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     const releasing = inner.marmeon.releaseConnection(connection).catch((error: unknown) => error);
-    const refused = await connection.executeQuery(insert('insert late')).then(() => 'ran', (error: unknown) => error);
+    const refused = await connection.executeQuery(insert('insert late')).then(
+      () => 'ran',
+      (error: unknown) => error,
+    );
+
     expect(refused).toBeInstanceOf(TransactionError);
     expect(await releasing).toBeInstanceOf(TransactionError);
     expect(inner.sent).toEqual(['begin', 'rollback']);
@@ -173,12 +209,18 @@ describe('the rollbacks the driver sends on its own', () => {
     const inner = stub();
     const outcome = await runTransaction(inner.marmeon, 'default', async () => {
       const connection = await inner.marmeon.acquireConnection();
+
       await inner.marmeon.beginTransaction(connection, {});
       // The final release of the connection, which finds the transaction still open; the frame's own acquisition stays counted.
       const releasing = inner.marmeon.releaseDetached(connection).catch((error: unknown) => error);
-      const refused = await connection.executeQuery(insert('insert late')).then(() => 'ran', (error: unknown) => error);
+      const refused = await connection.executeQuery(insert('insert late')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
+
       return { refused, released: await releasing };
     });
+
     expect(outcome.refused).toBeInstanceOf(TransactionFinishedError);
     expect(outcome.released).toBeInstanceOf(TransactionError);
     expect(inner.sent).toEqual(['begin', 'rollback']);
@@ -188,26 +230,53 @@ describe('the rollbacks the driver sends on its own', () => {
     const inner = stub();
     const outcome = await runTransaction(inner.marmeon, 'default', async () => {
       const connection = await inner.marmeon.acquireConnection();
+
       await inner.marmeon.beginTransaction(connection, {});
+
       return runTransaction(inner.marmeon, 'default', async (frame) => {
         const own = await inner.marmeon.acquireConnection();
+
         await inner.marmeon.beginTransaction(own, {});
         await inner.marmeon.beginTransaction(own, {});
-        const closing = inner.marmeon.closed(frame, true).then(() => undefined, (error: unknown) => error);
-        const refused = await own.executeQuery(insert('insert late')).then(() => 'ran', (error: unknown) => error);
+        const closing = inner.marmeon.closed(frame, true).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        const refused = await own.executeQuery(insert('insert late')).then(
+          () => 'ran',
+          (error: unknown) => error,
+        );
+
         return { refused, closed: await closing };
       });
     });
+
     expect(outcome.refused).toBeInstanceOf(TransactionFinishedError);
     expect(outcome.closed).toBeInstanceOf(TransactionError);
-    expect(inner.sent).toEqual(['begin', 'savepoint marmeon_savepoint_1', 'savepoint marmeon_savepoint_2', 'rollback to savepoint marmeon_savepoint_1', 'release savepoint marmeon_savepoint_1']);
+    expect(inner.sent).toEqual([
+      'begin',
+      'savepoint marmeon_savepoint_1',
+      'savepoint marmeon_savepoint_2',
+      'rollback to savepoint marmeon_savepoint_1',
+      'release savepoint marmeon_savepoint_1',
+    ]);
   });
 
   it('seal the connection against a frameless statement while closed() rolls it back, and take one again once it did', async () => {
     const inner = stub();
+
     await twoFramesOf(inner, async ({ a, own }) => {
-      const closing = inner.marmeon.closed(a, true).then(() => undefined, (error: unknown) => error);
-      const during = await outsideTransaction(() => own.executeQuery(insert('insert during')).then(() => 'ran', (error: unknown) => error));
+      const closing = inner.marmeon.closed(a, true).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      const during = await outsideTransaction(() =>
+        own.executeQuery(insert('insert during')).then(
+          () => 'ran',
+          (error: unknown) => error,
+        ),
+      );
+
       expect(during).toBeInstanceOf(TransactionError);
       expect(during).not.toBeInstanceOf(TransactionFinishedError);
       expect(await closing).toBeInstanceOf(TransactionError);
@@ -220,24 +289,46 @@ describe('the rollbacks the driver sends on its own', () => {
     const inner = stub();
     const error = await runTransaction(inner.marmeon, 'default', async () => {
       const connection = await inner.marmeon.acquireConnection();
+
       await inner.marmeon.beginTransaction(connection, {});
+
       return runTransaction(inner.marmeon, 'default', async (frame) => {
         const own = await inner.marmeon.acquireConnection();
+
         await inner.marmeon.beginTransaction(own, {});
         // A level inside it that nothing closes.
         await inner.marmeon.beginTransaction(own, {});
-        return inner.marmeon.closed(frame, true).then(() => undefined, (caught: unknown) => caught);
+
+        return inner.marmeon.closed(frame, true).then(
+          () => undefined,
+          (caught: unknown) => caught,
+        );
       });
     });
+
     expect((error as Error).message).toContain('D24');
-    expect(inner.sent).toEqual(['begin', 'savepoint marmeon_savepoint_1', 'savepoint marmeon_savepoint_2', 'rollback to savepoint marmeon_savepoint_1', 'release savepoint marmeon_savepoint_1']);
+    expect(inner.sent).toEqual([
+      'begin',
+      'savepoint marmeon_savepoint_1',
+      'savepoint marmeon_savepoint_2',
+      'rollback to savepoint marmeon_savepoint_1',
+      'release savepoint marmeon_savepoint_1',
+    ]);
   });
 
   it('refuse the work of the frame while closed() rolls back the connection it still holds, and still send the rollback', async () => {
     const inner = stub();
+
     await twoFramesOf(inner, async ({ a, own }) => {
-      const closing = inner.marmeon.closed(a, true).then(() => undefined, (error: unknown) => error);
-      const refused = await own.executeQuery(insert('insert late')).then(() => 'ran', (error: unknown) => error);
+      const closing = inner.marmeon.closed(a, true).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      const refused = await own.executeQuery(insert('insert late')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
+
       expect(refused).toBeInstanceOf(TransactionFinishedError);
       expect(await closing).toBeInstanceOf(TransactionError);
       expect(inner.sent).toEqual(['begin', 'rollback']);
@@ -248,8 +339,10 @@ describe('the rollbacks the driver sends on its own', () => {
 describe('the note that a transaction ended by a rollback answer is not owed a rollback', () => {
   it('goes at the release: a rollback with no begin after it is refused again, not answered silently', async () => {
     const inner = stub();
+
     inner.commitAborts = true;
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     await inner.marmeon.commitTransaction(connection).catch(() => undefined);
     await inner.marmeon.releaseConnection(connection);
@@ -258,8 +351,10 @@ describe('the note that a transaction ended by a rollback answer is not owed a r
 
   it('goes at the next begin too: a transaction begun on the connection without a release in between rolls back for real', async () => {
     const inner = stub();
+
     inner.commitAborts = true;
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     await inner.marmeon.commitTransaction(connection).catch(() => undefined);
     inner.commitAborts = false;
@@ -274,21 +369,27 @@ describe('a connection released with a transaction still recorded', () => {
     const warn = warnings();
     const inner = stub();
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     // Whoever thought it committed did not: the release says so with D24, after the rollback and the release itself.
     const refused = await inner.marmeon.releaseConnection(connection).then(
       () => undefined,
       (caught: unknown) => caught,
     );
+
     expect(refused).toBeInstanceOf(TransactionError);
     expect((refused as Error).message).toContain(releasedOpen('default'));
     expect(inner.sent).toEqual(['begin', 'rollback']);
     expect(inner.released).toHaveLength(1);
-    expect(warn).toHaveBeenCalledExactlyOnceWith('A transaction on "default" was still open when its connection was released; Marmeon rolled it back', {
-      type: 'MarmeonDatabaseWarning',
-      code: 'MARMEON_TRANSACTION_LEFT_OPEN',
-    });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'A transaction on "default" was still open when its connection was released; Marmeon rolled it back',
+      {
+        type: 'MarmeonDatabaseWarning',
+        code: 'MARMEON_TRANSACTION_LEFT_OPEN',
+      },
+    );
     const again = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(again, {});
     expect(inner.sent).toEqual(['begin', 'rollback', 'begin']);
   });
@@ -297,6 +398,7 @@ describe('a connection released with a transaction still recorded', () => {
     const warn = warnings();
     const inner = stub();
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     inner.rollbackFails = true;
     await expect(inner.marmeon.releaseConnection(connection)).rejects.toBeInstanceOf(TransactionError);
@@ -316,6 +418,7 @@ describe('a connection released with a transaction still recorded', () => {
     const warn = warnings();
     const inner = stub();
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.releaseConnection(connection);
     expect(inner.sent).toEqual([]);
     expect(inner.released).toHaveLength(1);
@@ -326,6 +429,7 @@ describe('a connection released with a transaction still recorded', () => {
     const warn = warnings();
     const inner = stub();
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     await inner.marmeon.commitTransaction(connection);
     await inner.marmeon.releaseConnection(connection);
@@ -336,8 +440,10 @@ describe('a connection released with a transaction still recorded', () => {
 describe('the release of a savepoint that fails', () => {
   const nested = async (inner: Stub) => {
     const connection = await inner.marmeon.acquireConnection();
+
     await inner.marmeon.beginTransaction(connection, {});
     await inner.marmeon.beginTransaction(connection, {});
+
     return connection;
   };
 
@@ -345,11 +451,13 @@ describe('the release of a savepoint that fails', () => {
     const inner = stub();
     const connection = await nested(inner);
     const answer = server('25P02', 'current transaction is aborted, commands ignored until end of transaction block');
+
     inner.fail.set('release savepoint marmeon_savepoint_1', answer);
     const error = await inner.marmeon.commitTransaction(connection).then(
       () => undefined,
       (caught: unknown) => caught,
     );
+
     expect(error).toBeInstanceOf(TransactionError);
     expect((error as Error).message).toContain(LATE_FAILURE);
     expect((error as Error).cause).toBe(answer);
@@ -359,6 +467,7 @@ describe('the release of a savepoint that fails', () => {
     const inner = stub();
     const connection = await nested(inner);
     const answer = server('58000', 'system error');
+
     inner.fail.set('release savepoint marmeon_savepoint_1', answer);
     await expect(inner.marmeon.commitTransaction(connection)).rejects.toBe(answer);
   });
@@ -367,11 +476,15 @@ describe('the release of a savepoint that fails', () => {
 /** As {@link twoFrames} below, with a second statement of frame A on the connection (`own`), still out. */
 async function twoFramesOf(inner: Stub, then: (frames: { a: TransactionFrame; own: DatabaseConnection }) => Promise<void>) {
   const { marmeon } = inner;
+
   await runTransaction(marmeon, 'default', async (frame) => {
     const connection = await marmeon.acquireConnection();
+
     await marmeon.beginTransaction(connection, {});
     const own = await marmeon.acquireConnection();
+
     await then({ a: frame, own });
+
     return 'a';
   });
 }
@@ -388,14 +501,18 @@ describe('closed(): the outermost transaction while a holder keeps the connectio
       await marmeon.acquireConnection();
       ready.resolve();
       await gate.promise;
+
       return 'b';
     });
+
     await ready.promise;
     try {
       await runTransaction(marmeon, 'default', async (frame) => {
         const connection = await marmeon.acquireConnection();
+
         await marmeon.beginTransaction(connection, {});
         await then({ a: frame, b: frameB });
+
         return 'a';
       });
     } finally {
@@ -404,8 +521,9 @@ describe('closed(): the outermost transaction while a holder keeps the connectio
     }
   }
 
-  it('does not roll back for a frame whose holders are not the connection\'s, and does for the frame that owns them', async () => {
+  it("does not roll back for a frame whose holders are not the connection's, and does for the frame that owns them", async () => {
     const inner = stub();
+
     await twoFrames(inner, async ({ a, b }) => {
       await expect(inner.marmeon.closed(b, true)).resolves.toBeUndefined();
       expect(inner.sent).toEqual(['begin']);
@@ -414,9 +532,10 @@ describe('closed(): the outermost transaction while a holder keeps the connectio
     });
   });
 
-  it('tells a failed rollback in a warning and still throws D24 (or leaves the caller\'s error alone)', async () => {
+  it("tells a failed rollback in a warning and still throws D24 (or leaves the caller's error alone)", async () => {
     const warn = warnings();
     const inner = stub();
+
     inner.rollbackFails = true;
     await twoFrames(inner, async ({ a }) => {
       await expect(inner.marmeon.closed(a, true)).rejects.toThrow('D24');
@@ -426,6 +545,7 @@ describe('closed(): the outermost transaction while a holder keeps the connectio
       { type: 'MarmeonDatabaseWarning', code: 'MARMEON_TRANSACTION_LEFT_OPEN' },
     );
     const second = stub();
+
     second.rollbackFails = true;
     await twoFrames(second, async ({ a }) => {
       await expect(second.marmeon.closed(a, false)).resolves.toBeUndefined();

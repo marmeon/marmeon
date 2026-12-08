@@ -20,20 +20,39 @@ describe('DbTypesCheck', { timeout: 30_000 }, () => {
     const check = new DbTypesCheck(generator, app);
     const file = join(root, 'bootstrap/database.d.ts');
 
-    expect(await check.handle()).toEqual([{ severity: 'error', message: 'bootstrap/database.d.ts does not exist', file: 'bootstrap/database.d.ts', fix: 'marmeon db:types' }]);
+    expect(await check.handle()).toEqual([
+      {
+        severity: 'error',
+        message: 'bootstrap/database.d.ts does not exist',
+        file: 'bootstrap/database.d.ts',
+        fix: 'marmeon db:types',
+      },
+    ]);
     await generator.write();
     expect(await check.handle()).toEqual([]);
 
     const { source } = await generator.render();
+
     writeFileSync(file, source.replace('articles', 'posts_old'));
-    expect(await check.handle()).toEqual([{ severity: 'error', message: "bootstrap/database.d.ts is out of date — a migration or a module's `exposes` may have changed", file: 'bootstrap/database.d.ts', fix: 'marmeon db:types' }]);
+    expect(await check.handle()).toEqual([
+      {
+        severity: 'error',
+        message: "bootstrap/database.d.ts is out of date — a migration or a module's `exposes` may have changed",
+        file: 'bootstrap/database.d.ts',
+        fix: 'marmeon db:types',
+      },
+    ]);
 
     writeFileSync(file, source.replace('@marmeon-format 3', '@marmeon-format 9'));
-    expect(await check.handle()).toMatchObject([{ severity: 'error', message: expect.stringContaining('newer version of Marmeon'), code: 'D7' }]);
+    expect(await check.handle()).toMatchObject([
+      { severity: 'error', message: expect.stringContaining('newer version of Marmeon'), code: 'D7' },
+    ]);
 
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, source.replace('// @marmeon-format 3\n', ''));
-    expect(await check.handle()).toMatchObject([{ severity: 'error', message: expect.stringContaining('another version of Marmeon'), code: 'D7', fix: 'marmeon db:types' }]);
+    expect(await check.handle()).toMatchObject([
+      { severity: 'error', message: expect.stringContaining('another version of Marmeon'), code: 'D7', fix: 'marmeon db:types' },
+    ]);
   });
 
   it('reports a file that is a link out of the project as a finding, without reading it', async () => {
@@ -42,16 +61,20 @@ describe('DbTypesCheck', { timeout: 30_000 }, () => {
     const app = { root, modules, container: { has: () => false } } as unknown as Application;
     const generator = typeGenerator(app);
     const { source } = await generator.render();
+
     writeFileSync(join(outside, 'database.d.ts'), source);
     mkdirSync(join(root, 'bootstrap'), { recursive: true });
     symlinkSync(join(outside, 'database.d.ts'), join(root, 'bootstrap/database.d.ts'));
-    expect(await new DbTypesCheck(generator, app).handle()).toMatchObject([{ severity: 'error', message: expect.stringContaining('leads out of the project'), file: 'bootstrap/database.d.ts' }]);
+    expect(await new DbTypesCheck(generator, app).handle()).toMatchObject([
+      { severity: 'error', message: expect.stringContaining('leads out of the project'), file: 'bootstrap/database.d.ts' },
+    ]);
   });
 
   it('needs no database and runs in production too', async () => {
     const root = workspaceTempDir('marmeon-db-types-prod-');
     const app = { root, modules, container: { has: () => false } } as unknown as Application;
     const generator = typeGenerator(app, 'pgsql');
+
     await generator.write();
     vi.stubEnv('NODE_ENV', 'production');
     try {
@@ -65,8 +88,10 @@ describe('DbTypesCheck', { timeout: 30_000 }, () => {
     const root = workspaceTempDir('marmeon-db-types-abort-');
     const app = { root, modules, container: { has: () => false } } as unknown as Application;
     const generator = typeGenerator(app);
+
     await generator.write();
     const controller = new AbortController();
+
     controller.abort(new Error('time is up'));
     await expect(generator.isCurrent(controller.signal)).rejects.toThrow('time is up');
     await expect(new DbTypesCheck(generator, app).handle({ signal: controller.signal })).rejects.toThrow('time is up');

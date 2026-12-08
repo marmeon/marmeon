@@ -12,7 +12,17 @@ import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionConfig, SessionServiceProvider, SessionStore } from '@marmeon/session';
 import { afterAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { freshPgsqlDatabase, PGSQL_URL } from './__fixtures__/databases.ts';
-import { AccountSessions, Auth, authenticate, AuthServiceProvider, Hasher, UserProvider, type AuthUser, type Credentials, type PasswordHash } from './index.ts';
+import {
+  AccountSessions,
+  Auth,
+  authenticate,
+  AuthServiceProvider,
+  Hasher,
+  UserProvider,
+  type AuthUser,
+  type Credentials,
+  type PasswordHash,
+} from './index.ts';
 import { SessionFingerprints } from './fingerprint.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
@@ -27,20 +37,31 @@ class KeyedUsers extends MemoryUsers<AuthUser> {
   afterWrite: (() => Promise<unknown>) | undefined;
   async #written() {
     const hook = this.afterWrite;
+
     this.afterWrite = undefined;
     await hook?.();
   }
+
   /** Runs once, between a request's sign-in check and the action it then takes — another request landing at that moment. */
   between: (() => Promise<unknown>) | undefined;
 
-  override async updatePasswordHash(id: number, hash: PasswordHash, options: { readonly expected?: PasswordHash; readonly sessionKey?: string } = {}): Promise<boolean> {
+  override async updatePasswordHash(
+    id: number,
+    hash: PasswordHash,
+    options: { readonly expected?: PasswordHash; readonly sessionKey?: string } = {},
+  ): Promise<boolean> {
     const wrote = await super.updatePasswordHash(id, hash, options);
+
     if (wrote) await this.#written();
+
     return wrote;
   }
+
   override async updateSessionKey(id: number, key: string, expected: string | null | undefined): Promise<boolean> {
     const wrote = await super.updateSessionKey(id, key, expected);
+
     if (wrote) await this.#written();
+
     return wrote;
   }
 }
@@ -48,7 +69,9 @@ class KeyedUsers extends MemoryUsers<AuthUser> {
 /** A provider that cannot store a key (JavaScript, or a cast): a TypeScript provider cannot leave `updateSessionKey()` out. */
 function plainUsers(): UserProvider {
   const users = new KeyedUsers();
+
   users.rows.set(2, { user: { id: 2, name: 'Link', email: 'link@example.com' }, hash: null, key: null });
+
   return Object.assign(users, { updateSessionKey: undefined }) as never;
 }
 
@@ -60,10 +83,13 @@ class SignInController extends Controller {
     this.#auth = auth;
     this.#users = users;
   }
+
   async handle(ctx: HttpContext<{}, { id: string }>) {
     // A passwordless sign-in — the app checked a link or an OAuth answer before.
     const found = await this.#users.findById(Number(ctx.params.id) as never);
+
     await this.#auth.signIn(found!.user, { remember: ctx.request.headers.get('x-remember') === 'yes' });
+
     return { ok: true };
   }
 }
@@ -74,6 +100,7 @@ class EndOtherSessionsController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     try {
       return { done: await this.#auth.updateSessionKey() };
@@ -89,10 +116,13 @@ class LoginController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     const { email, password } = (await ctx.input()) as { email: string; password: string };
+
     try {
       const signedIn = await this.#auth.attempt(email, password);
+
       return { user: signedIn.ok ? signedIn.value.id : null };
     } catch (error) {
       return { error: (error as Error).message };
@@ -106,6 +136,7 @@ class WhoController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     return { id: (await this.#auth.user())?.id ?? null };
   }
@@ -120,13 +151,16 @@ class RacingController extends Controller {
     this.#auth = auth;
     this.#users = users as KeyedUsers;
   }
+
   async handle(ctx: HttpContext<{}, { action: string }>) {
     await this.#auth.user();
     const between = this.#users.between;
+
     this.#users.between = undefined;
     await between?.();
     if (ctx.params.action === 'key') return { result: await this.#auth.updateSessionKey() };
     if (ctx.params.action === 'password') return { result: await this.#auth.updatePassword('a new password') };
+
     return { result: (await this.#auth.checkPassword('secret')).ok && (await this.#auth.updateSessionKey()) };
   }
 }
@@ -138,6 +172,7 @@ const routes = openRoutes((Route) => {
   Route.get('/who', WhoController);
   Route.post('/login', LoginController);
   const signedIn = Route.middleware(authenticate());
+
   signedIn.get('/me', (ctx) => ({ id: ctx.user.id }));
   signedIn.post('/end-other-sessions', EndOtherSessionsController);
 });
@@ -152,16 +187,29 @@ interface Driver {
 }
 
 const drivers: Driver[] = [
-  { name: 'memory', store: 'MemorySessionStore', env: async () => ({ env: { SESSION_DRIVER: 'memory' }, cleanup: async () => {} }) },
+  {
+    name: 'memory',
+    store: 'MemorySessionStore',
+    env: async () => ({ env: { SESSION_DRIVER: 'memory' }, cleanup: async () => {} }),
+  },
   {
     name: 'file',
     store: 'FileSessionStore',
     env: async () => {
       const directory = mkdtempSync(join(tmpdir(), 'marmeon-auth-sessions-'));
-      return { env: { SESSION_DRIVER: 'file', SESSION_FILES: directory }, cleanup: async () => rmSync(directory, { recursive: true, force: true }) };
+
+      return {
+        env: { SESSION_DRIVER: 'file', SESSION_FILES: directory },
+        cleanup: async () => rmSync(directory, { recursive: true, force: true }),
+      };
     },
   },
-  { name: 'database (sqlite)', store: 'DatabaseSessionStore', sessionsTable: true, env: async () => ({ env: { SESSION_DRIVER: 'database' }, cleanup: async () => {} }) },
+  {
+    name: 'database (sqlite)',
+    store: 'DatabaseSessionStore',
+    sessionsTable: true,
+    env: async () => ({ env: { SESSION_DRIVER: 'database' }, cleanup: async () => {} }),
+  },
   ...(PGSQL_URL
     ? [
         {
@@ -170,6 +218,7 @@ const drivers: Driver[] = [
           sessionsTable: true,
           env: async () => {
             const fresh = await freshPgsqlDatabase();
+
             return { env: { SESSION_DRIVER: 'database', DB_DRIVER: 'pgsql', DB_URL: fresh.url }, cleanup: fresh.drop };
           },
         },
@@ -181,31 +230,60 @@ const drivers: Driver[] = [
           name: 'redis',
           store: 'RedisSessionStore',
           providers: [RedisServiceProvider],
-          env: async () => ({ env: { SESSION_DRIVER: 'redis', REDIS_URL: REDIS_URL, REDIS_PREFIX: `auth-key-${crypto.randomUUID().slice(0, 8)}:` }, cleanup: async () => {} }),
+          env: async () => ({
+            env: { SESSION_DRIVER: 'redis', REDIS_URL: REDIS_URL, REDIS_PREFIX: `auth-key-${crypto.randomUUID().slice(0, 8)}:` },
+            cleanup: async () => {},
+          }),
         },
       ]
     : []),
 ];
 
 const cleanups: (() => Promise<void>)[] = [];
+
 afterAll(async () => {
   for (const cleanup of cleanups) await cleanup();
 });
 
 async function boot(driver: Driver, users: UserProvider) {
   const { env, cleanup } = await driver.env();
-  const application = await createApplication({
-    root: workspaceTempDir('marmeon-session-key-'),
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, ...(driver.providers ?? []), CacheServiceProvider, AuthServiceProvider],
-    modules: [defineModule({ name: 'session-key-test', routes, migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
-  }, {
-    env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory', DB_DATABASE: ':memory:', HASH_ARGON_MEMORY_KB: '1024', HASH_ARGON_TIME: '1', ...env },
-    override: (container: Container) => {
-      container.make(CsrfProtection).disable();
-      container.instance(UserProvider, users);
+  const application = await createApplication(
+    {
+      root: workspaceTempDir('marmeon-session-key-'),
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        SessionServiceProvider,
+        DatabaseServiceProvider,
+        ...(driver.providers ?? []),
+        CacheServiceProvider,
+        AuthServiceProvider,
+      ],
+      modules: [
+        defineModule({ name: 'session-key-test', routes, migrations: new URL('./__fixtures__/migrations/', import.meta.url) }),
+      ],
     },
-  });
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        SESSION_LOTTERY: '0/1',
+        LOG_LEVEL: 'silent',
+        CACHE_DRIVER: 'memory',
+        DB_DATABASE: ':memory:',
+        HASH_ARGON_MEMORY_KB: '1024',
+        HASH_ARGON_TIME: '1',
+        ...env,
+      },
+      override: (container: Container) => {
+        container.make(CsrfProtection).disable();
+        container.instance(UserProvider, users);
+      },
+    },
+  );
+
   cleanups.push(async () => {
     await application.shutdown?.();
     await cleanup();
@@ -214,8 +292,10 @@ async function boot(driver: Driver, users: UserProvider) {
   if (driver.sessionsTable) {
     const connections = application.container.make(Connections);
     const migration = ((await import(SESSIONS_MIGRATION.href)) as { default: Migration }).default;
+
     await runMigration(connections, migration);
   }
+
   expect(application.container.make(SessionConfig).driver).toBe(env.SESSION_DRIVER);
   expect(application.container.make(SessionStore).constructor.name, driver.name).toBe(driver.store);
   if (driver.name.includes('pgsql')) expect(application.container.make(Connections).options('default').driver).toBe('pgsql');
@@ -226,19 +306,29 @@ async function boot(driver: Driver, users: UserProvider) {
       const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
       const response = await kernel.request(path, {
         method: init.method ?? 'GET',
-        headers: { cookie, accept: 'application/json', ...(init.json ? { 'content-type': 'application/json' } : {}), ...init.headers },
+        headers: {
+          cookie,
+          accept: 'application/json',
+          ...(init.json ? { 'content-type': 'application/json' } : {}),
+          ...init.headers,
+        },
         ...(init.json ? { body: JSON.stringify(init.json) } : {}),
       });
+
       for (const header of response.headers.getSetCookie()) {
         const [pair, ...attributes] = header.split(';');
         const [name, value] = pair!.split('=') as [string, string];
+
         if (value === '' || attributes.some((attribute) => /max-age=0\b/i.test(attribute.trim()))) jar.delete(name);
         else jar.set(name, value);
       }
+
       return response;
     };
+
     return { send, jar };
   };
+
   return { browser, hasher: application.container.make(Hasher), accounts: application.container.make(AccountSessions) };
 }
 
@@ -249,7 +339,9 @@ const fingerprints = new SessionFingerprints({ key: new Uint8Array(32).fill(1), 
 
 describe('the fingerprint of an account', () => {
   it('differs between two accounts without a password, and changes with the session key — not with the hash', () => {
-    const of = (user: AuthUser, passwordHash: PasswordHash | null, sessionKey: string | null = null) => fingerprints.of({ user, passwordHash, sessionKey });
+    const of = (user: AuthUser, passwordHash: PasswordHash | null, sessionKey: string | null = null) =>
+      fingerprints.of({ user, passwordHash, sessionKey });
+
     expect(of(link, null), 'two passwordless accounts').not.toBe(of(zelda, null));
     expect(of(link, null, 'key-1')).not.toBe(of(link, null, 'key-2'));
     expect(of(link, null, 'key-1')).not.toBe(of(link, null));
@@ -279,16 +371,19 @@ describe('the fingerprint of an account', () => {
 describe.each(drivers)('auth.updateSessionKey() with SESSION_DRIVER=$name', (driver) => {
   it('ends every other session of the account — this one stays, other accounts stay, the other devices’ remember-me tokens stop working', async () => {
     const users = new KeyedUsers();
+
     users.rows.set(2, { user: link, hash: null, key: null });
     users.rows.set(3, { user: zelda, hash: null, key: null });
     const { browser } = await boot(driver, users);
     const laptop = browser();
     const phone = browser();
     const other = browser();
+
     await laptop.send('/as/2', { method: 'POST' });
     await phone.send('/as/2', { method: 'POST', headers: { 'x-remember': 'yes' } });
     await other.send('/as/3', { method: 'POST' });
     const phoneRemember = phone.jar.get('marmeon_remember');
+
     expect(phoneRemember, 'the phone has a remember-me cookie').toBeDefined();
     expect((await phone.send('/me')).status).toBe(200);
 
@@ -296,11 +391,15 @@ describe.each(drivers)('auth.updateSessionKey() with SESSION_DRIVER=$name', (dri
     expect(users.rows.get(2)!.key, 'a new key is stored').toMatch(/^[\w-]{43}$/);
     expect((await laptop.send('/me')).status, 'this session').toBe(200);
     expect((await phone.send('/me')).status, 'the other session').toBe(401);
-    expect(await (await browser(new Map([['marmeon_remember', phoneRemember!]])).send('/who')).json(), "the other device's remember-me token").toEqual({ id: null });
+    expect(
+      await (await browser(new Map([['marmeon_remember', phoneRemember!]])).send('/who')).json(),
+      "the other device's remember-me token",
+    ).toEqual({ id: null });
     expect((await other.send('/me')).status, "another account's session").toBe(200);
 
     // Again: the key changes every time.
     const first = users.rows.get(2)!.key;
+
     await laptop.send('/end-other-sessions', { method: 'POST' });
     expect(users.rows.get(2)!.key).not.toBe(first);
     expect((await laptop.send('/me')).status).toBe(200);
@@ -312,15 +411,26 @@ describe('a password sign-in after a new session key', () => {
     class KeylessLogin extends KeyedUsers {
       override async findForSignIn(email: string): Promise<Credentials | undefined> {
         const found = await super.findForSignIn(email);
+
         return found && ({ user: found.user, passwordHash: found.passwordHash } as never);
       }
     }
     const users = new KeylessLogin();
     const { browser, hasher } = await boot(drivers[0]!, users);
-    users.rows.set(4, { user: { id: 4, name: 'Ada', email: 'ada@example.com' }, hash: await hasher.make('secret'), key: 'a-rotated-key' });
+
+    users.rows.set(4, {
+      user: { id: 4, name: 'Ada', email: 'ada@example.com' },
+      hash: await hasher.make('secret'),
+      key: 'a-rotated-key',
+    });
     const laptop = browser();
-    const body = await (await laptop.send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })).json();
-    expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/KeylessLogin\.findForSignIn\(\) returned no sessionKey/) });
+    const body = await (
+      await laptop.send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })
+    ).json();
+
+    expect(body, JSON.stringify(body)).toMatchObject({
+      error: expect.stringMatching(/KeylessLogin\.findForSignIn\(\) returned no sessionKey/),
+    });
     expect((await laptop.send('/me')).status).toBe(401);
   });
 
@@ -328,14 +438,25 @@ describe('a password sign-in after a new session key', () => {
     class KeylessById extends KeyedUsers {
       override async findById(id: number): Promise<Credentials | undefined> {
         const found = await super.findById(id);
+
         return found && ({ user: found.user, passwordHash: found.passwordHash } as never);
       }
     }
     const users = new KeylessById();
     const { browser, hasher } = await boot(drivers[0]!, users);
-    users.rows.set(4, { user: { id: 4, name: 'Ada', email: 'ada@example.com' }, hash: await hasher.make('secret'), key: 'a-rotated-key' });
-    const body = await (await browser().send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })).json();
-    expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/KeylessById\.findById\(\) returned no sessionKey/) });
+
+    users.rows.set(4, {
+      user: { id: 4, name: 'Ada', email: 'ada@example.com' },
+      hash: await hasher.make('secret'),
+      key: 'a-rotated-key',
+    });
+    const body = await (
+      await browser().send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })
+    ).json();
+
+    expect(body, JSON.stringify(body)).toMatchObject({
+      error: expect.stringMatching(/KeylessById\.findById\(\) returned no sessionKey/),
+    });
   });
 
   it('treats a key that shows up on the second read as a change during the check, not as a broken provider', async () => {
@@ -343,21 +464,37 @@ describe('a password sign-in after a new session key', () => {
       reads = 0;
       override async findForSignIn(email: string): Promise<Credentials | undefined> {
         const found = await super.findForSignIn(email);
+
         return found && (this.reads++ === 0 ? ({ user: found.user, passwordHash: found.passwordHash } as never) : found);
       }
     }
     const users = new LateKey();
     const { browser, hasher } = await boot(drivers[0]!, users);
-    users.rows.set(4, { user: { id: 4, name: 'Ada', email: 'ada@example.com' }, hash: await hasher.make('secret'), key: 'a-rotated-key' });
-    expect(await (await browser().send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })).json()).toEqual({ user: null });
+
+    users.rows.set(4, {
+      user: { id: 4, name: 'Ada', email: 'ada@example.com' },
+      hash: await hasher.make('secret'),
+      key: 'a-rotated-key',
+    });
+    expect(
+      await (await browser().send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })).json(),
+    ).toEqual({ user: null });
   });
 
   it('signs in with a provider that hands the key back from findForSignIn()', async () => {
     const users = new KeyedUsers();
     const { browser, hasher } = await boot(drivers[0]!, users);
-    users.rows.set(4, { user: { id: 4, name: 'Ada', email: 'ada@example.com' }, hash: await hasher.make('secret'), key: 'a-rotated-key' });
+
+    users.rows.set(4, {
+      user: { id: 4, name: 'Ada', email: 'ada@example.com' },
+      hash: await hasher.make('secret'),
+      key: 'a-rotated-key',
+    });
     const laptop = browser();
-    expect(await (await laptop.send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })).json()).toEqual({ user: 4 });
+
+    expect(
+      await (await laptop.send('/login', { method: 'POST', json: { email: 'ada@example.com', password: 'secret' } })).json(),
+    ).toEqual({ user: 4 });
     expect((await laptop.send('/me')).status, 'the next request after the sign-in').toBe(200);
   });
 });
@@ -366,9 +503,13 @@ describe('auth.updateSessionKey() fails loudly', () => {
   it('when the UserProvider cannot store a key — naming what to implement', async () => {
     const { browser } = await boot(drivers[0]!, plainUsers());
     const laptop = browser();
+
     await laptop.send('/as/2', { method: 'POST' });
     const body = await (await laptop.send('/end-other-sessions', { method: 'POST' })).json();
-    expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/\[marmeon:A5\].*updateSessionKey\(id, key, expected\)/) });
+
+    expect(body, JSON.stringify(body)).toMatchObject({
+      error: expect.stringMatching(/\[marmeon:A5\].*updateSessionKey\(id, key, expected\)/),
+    });
     expect((await laptop.send('/me')).status).toBe(200);
   });
 
@@ -376,39 +517,50 @@ describe('auth.updateSessionKey() fails loudly', () => {
     class ForgetfulUsers extends KeyedUsers {
       override async findById(id: number): Promise<Credentials | undefined> {
         const found = await super.findById(id);
+
         return found && ({ user: found.user, passwordHash: found.passwordHash } as never);
       }
     }
     const users = new ForgetfulUsers();
+
     users.rows.set(2, { user: link, hash: null, key: null });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
+
     await laptop.send('/as/2', { method: 'POST' });
     const body = await (await laptop.send('/end-other-sessions', { method: 'POST' })).json();
+
     expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/does not hand it back as sessionKey/) });
   });
 });
 
 describe('a request that checked its session before AccountSessions.end() ran', () => {
   const ada = { id: 4, name: 'Ada', email: 'ada@example.com' };
+
   async function racing(action: 'key' | 'password' | 'others') {
     const users = new KeyedUsers();
     const { browser, hasher, accounts } = await boot(drivers[0]!, users);
+
     users.rows.set(4, { user: ada, hash: await hasher.make('secret'), key: null });
     const laptop = browser();
+
     await laptop.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret' } });
     expect((await laptop.send('/me')).status, 'signed in').toBe(200);
     users.between = async () => {
       await accounts.end(4);
     };
+
     const response = await laptop.send(`/race/${action}`, { method: 'POST', json: {} });
+
     return { users, laptop, response };
   }
 
   it('auth.updateSessionKey() answers false and signs the request out — it does not bind itself to the new key', async () => {
     const { users, laptop, response } = await racing('key');
+
     expect(await response.json()).toEqual({ result: false });
     const stored = users.rows.get(4)!.key;
+
     expect(stored).toMatch(/^[\w-]{43}$/);
     expect((await laptop.send('/me')).status).toBe(401);
     expect(users.rows.get(4)!.key, 'the key of end() stays').toBe(stored);
@@ -416,11 +568,13 @@ describe('a request that checked its session before AccountSessions.end() ran', 
 
   it('updatePassword() does not bind the session to the state it did not check', async () => {
     const { laptop } = await racing('password');
+
     expect((await laptop.send('/me')).status).toBe(401);
   });
 
   it('signing out the other devices does not bind the session to the state it did not check', async () => {
     const { laptop } = await racing('others');
+
     expect((await laptop.send('/me')).status).toBe(401);
   });
 });
@@ -430,39 +584,53 @@ describe('the compare-and-set contract of updateSessionKey', () => {
     class OldContract extends KeyedUsers {
       override async updateSessionKey(id: number, key: string, expected: string | null | undefined): Promise<boolean> {
         await super.updateSessionKey(id, key, expected);
+
         return undefined as never;
       }
     }
     const users = new OldContract();
+
     users.rows.set(2, { user: link, hash: null, key: null });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
+
     await laptop.send('/as/2', { method: 'POST' });
     const body = await (await laptop.send('/end-other-sessions', { method: 'POST' })).json();
+
     expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/must return whether it stored the key/) });
   });
 });
 
 describe('a remember-me sign-in that is running while the account changes', () => {
   const ada = { id: 4, name: 'Ada', email: 'ada@example.com' };
-  it.each(['key', 'password', 'others'] as const)('stays a guest when the change is %s: the tokens are gone before the new hash or key is written', async (action) => {
-    const users = new KeyedUsers();
-    const { browser, hasher } = await boot(drivers[0]!, users);
-    users.rows.set(4, { user: ada, hash: await hasher.make('secret'), key: null });
-    const laptop = browser();
-    await laptop.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret' } });
-    const phone = browser();
-    await phone.send('/as/4', { method: 'POST', headers: { 'x-remember': 'yes' } });
-    const cookie = phone.jar.get('marmeon_remember')!;
-    expect(cookie).toBeDefined();
-    let who: unknown;
-    // The phone's sign-in lands right after the new hash or key was written: it reads the new state.
-    users.afterWrite = async () => {
-      who = await (await browser(new Map([['marmeon_remember', cookie]])).send('/who')).json();
-    };
-    await laptop.send(`/race/${action}`, { method: 'POST', json: {} });
-    expect(who).toEqual({ id: null });
-  });
+
+  it.each(['key', 'password', 'others'] as const)(
+    'stays a guest when the change is %s: the tokens are gone before the new hash or key is written',
+    async (action) => {
+      const users = new KeyedUsers();
+      const { browser, hasher } = await boot(drivers[0]!, users);
+
+      users.rows.set(4, { user: ada, hash: await hasher.make('secret'), key: null });
+      const laptop = browser();
+
+      await laptop.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret' } });
+      const phone = browser();
+
+      await phone.send('/as/4', { method: 'POST', headers: { 'x-remember': 'yes' } });
+      const cookie = phone.jar.get('marmeon_remember')!;
+
+      expect(cookie).toBeDefined();
+      let who: unknown;
+
+      // The phone's sign-in lands right after the new hash or key was written: it reads the new state.
+      users.afterWrite = async () => {
+        who = await (await browser(new Map([['marmeon_remember', cookie]])).send('/who')).json();
+      };
+
+      await laptop.send(`/race/${action}`, { method: 'POST', json: {} });
+      expect(who).toEqual({ id: null });
+    },
+  );
 });
 
 describe('what a provider answers after the key was written', () => {
@@ -473,11 +641,14 @@ describe('what a provider answers after the key was written', () => {
       }
     }
     const users = new Liar();
+
     users.rows.set(2, { user: link, hash: null, key: 'k'.repeat(40) });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
+
     await laptop.send('/as/2', { method: 'POST' });
     const body = await (await laptop.send('/end-other-sessions', { method: 'POST' })).json();
+
     expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/does not hand it back as sessionKey/) });
   });
 
@@ -485,18 +656,23 @@ describe('what a provider answers after the key was written', () => {
     class Hiding extends KeyedUsers {
       override async findById(id: number): Promise<Credentials | undefined> {
         const found = await super.findById(id);
+
         return found && { user: found.user, passwordHash: found.passwordHash, sessionKey: found.sessionKey };
       }
+
       override async updateSessionKey(): Promise<boolean> {
         return false;
       }
     }
     const users = new Hiding();
+
     users.rows.set(2, { user: link, hash: null, key: null });
     const { browser } = await boot(drivers[0]!, users);
     const laptop = browser();
+
     await laptop.send('/as/2', { method: 'POST' });
     const body = await (await laptop.send('/end-other-sessions', { method: 'POST' })).json();
+
     expect(body, JSON.stringify(body)).toMatchObject({ error: expect.stringMatching(/does not hand it back as sessionKey/) });
   });
 });

@@ -22,6 +22,7 @@ const NONCE_ATTRIBUTE = ` nonce="${CSP_NONCE_PLACEHOLDER}"`;
  */
 export function withNonce(template: string, nonce: string | undefined): string {
   if (!template.includes(CSP_NONCE_PLACEHOLDER)) return template;
+
   return nonce ? template.replaceAll(CSP_NONCE_PLACEHOLDER, nonce) : template.replaceAll(NONCE_ATTRIBUTE, '');
 }
 
@@ -38,16 +39,21 @@ export function serializePage(page: PageObject): string {
  */
 export function documentAround(template: string, page: PageObject, head = ''): { before: string; after: string } {
   const at = template.indexOf(HTML_OUTLET);
+
   if (at === -1) throw new Error(`index.html is missing the ${HTML_OUTLET} outlet.`);
 
   const pageScript = `<script type="application/json" id="${PAGE_SCRIPT_ID}">${serializePage(page)}</script>`;
   // A page title from <Head> replaces the template's default <title>.
-  let before = /<title[\s>]/.test(head) ? template.slice(0, at).replace(/<title>[\s\S]*?<\/title>\s*/, '') : template.slice(0, at);
+  let before = /<title[\s>]/.test(head)
+    ? template.slice(0, at).replace(/<title>[\s\S]*?<\/title>\s*/, '')
+    : template.slice(0, at);
+
   before = withLang(before, page.locale);
   // The page script goes in at the template's own `</head>` before the `<Head>` tags do: the text of a script among
   // them may contain `</head>` (React leaves it as is), and inserting there would close that script early.
   before = before.includes('</head>') ? before.replace('</head>', () => `${pageScript}\n</head>`) : `${before}${pageScript}`;
   before = before.includes(HEAD_OUTLET) ? before.replace(HEAD_OUTLET, () => head) : before;
+
   return { before, after: template.slice(at + HTML_OUTLET.length) };
 }
 
@@ -57,8 +63,10 @@ const LANGUAGE_TAG = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
 /** `<html lang>` of the template set to the page's locale (the template's own when the page has none). */
 export function withLang(html: string, locale: string | undefined): string {
   if (!locale || !LANGUAGE_TAG.test(locale)) return html;
+
   return html.replace(/<html\b([^>]*)>/i, (_tag, attributes: string) => {
     const rest = attributes.replace(/\slang\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i, '');
+
     return `<html lang="${locale}"${rest}>`;
   });
 }
@@ -66,6 +74,7 @@ export function withLang(html: string, locale: string | undefined): string {
 /** The whole document as a string — for markup that is a string (or none: the browser renders the page). */
 export function renderDocument(template: string, page: PageObject, { html, head = '' }: { html: string; head?: string }): string {
   const { before, after } = documentAround(template, page, head);
+
   return before + html + after;
 }
 
@@ -88,10 +97,12 @@ export async function documentOf(
 ): Promise<string | ReadableStream<Uint8Array>> {
   // The deferred groups the render streams: the browser waits for them instead of asking.
   const sent = ssr.streamedProps && ssr.streamedProps.length > 0 ? { ...page, streamedProps: ssr.streamedProps } : page;
+
   if (typeof ssr.html === 'string') return renderDocument(template, sent, { html: ssr.html, head: ssr.head });
   const { before, after } = documentAround(template, sent, ssr.head);
   const markup = ssr.html.getReader();
   const shell = await markup.read();
+
   return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encoder.encode(before));
@@ -101,12 +112,14 @@ export async function documentOf(
     },
     async pull(controller) {
       const { done, value } = await markup.read();
+
       if (!done) return controller.enqueue(value);
       controller.enqueue(encoder.encode(after));
       controller.close();
     },
     cancel(reason) {
       onCancel?.(reason);
+
       return markup.cancel(reason);
     },
   });
@@ -120,6 +133,7 @@ export async function documentOf(
 export function withStyles(template: string, tags: string): string {
   if (!tags) return template;
   const at = template.indexOf('</head>');
+
   return at === -1 ? withPreloads(template, tags) : template.slice(0, at) + tags + '\n' + template.slice(at);
 }
 
@@ -128,7 +142,9 @@ export function withPreloads(template: string, tags: string): string {
   if (!tags) return template;
   for (const marker of [HEAD_OUTLET, '</head>']) {
     const at = template.indexOf(marker);
+
     if (at !== -1) return template.slice(0, at) + tags + '\n' + template.slice(at);
   }
+
   return template;
 }

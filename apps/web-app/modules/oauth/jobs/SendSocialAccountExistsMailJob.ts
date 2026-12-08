@@ -29,7 +29,14 @@ export class SendSocialAccountExistsMailJob {
   readonly #app: AppConfig;
   readonly #limiter: RateLimiter;
 
-  constructor(users: UserRepository, mailer: Mailer, translators: Translators, router: Router, app: AppConfig, limiter: RateLimiter) {
+  constructor(
+    users: UserRepository,
+    mailer: Mailer,
+    translators: Translators,
+    router: Router,
+    app: AppConfig,
+    limiter: RateLimiter,
+  ) {
     this.#users = users;
     this.#mailer = mailer;
     this.#translators = translators;
@@ -47,7 +54,9 @@ export class SendSocialAccountExistsMailJob {
     const login = new URL(this.#router.url(TARGETS.login), this.#app.url).href;
     const t = this.#translators.for(user.locale ?? payload.locale);
     try {
-      await this.#mailer.queue(new SocialAccountExistsMail(user.email, payload.provider, login, this.#app.name, t), { queue: 'mail' });
+      await this.#mailer.queue(new SocialAccountExistsMail(user.email, payload.provider, login, this.#app.name, t), {
+        queue: 'mail',
+      });
     } catch (error) {
       await this.#limiter.clear(key); // nothing was sent: the retry of the job may still send the note
       throw error;

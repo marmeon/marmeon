@@ -2,7 +2,10 @@ import { Application } from '@marmeon/core';
 import type { CommandInput } from 'marmeon';
 
 /** The file the command copies. */
-export const SOCIAL_ACCOUNTS_MIGRATION = new URL('../stubs/migrations/0001_01_01_000000_create_social_accounts_table.ts', import.meta.url);
+export const SOCIAL_ACCOUNTS_MIGRATION = new URL(
+  '../stubs/migrations/0001_01_01_000000_create_social_accounts_table.ts',
+  import.meta.url,
+);
 
 /**
  * `marmeon make:social-accounts-table [--module=system]`: writes the migration of the `social_accounts` table into an app module,
@@ -22,7 +25,11 @@ export class MakeSocialAccountsTableCommand {
   }
 
   async handle(input: CommandInput): Promise<number> {
-    const [{ publishOwnMigrations }, { OAuthServiceProvider }] = await Promise.all([import('@marmeon/database/internal'), import('./provider.ts')]);
+    const [{ publishOwnMigrations }, { OAuthServiceProvider }] = await Promise.all([
+      import('@marmeon/database/internal'),
+      import('./provider.ts'),
+    ]);
+
     return publishOwnMigrations(input, new URL('../', import.meta.url), OAuthServiceProvider, this.#app.providers);
   }
 }

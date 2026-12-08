@@ -1,7 +1,44 @@
 import type { FeatureHandle } from '@marmeon/http/client';
-import { loadInstant, loadPageMessages, readAppOrigin, markBusy, Navigator, laterTarget, loadOptimistic, pageLocale, prefetchWith, RegionOwner, TitleRegistry, type Feature, type Layer, type LayerStack as LayersFeature, type PatchTarget, type RegionOwner as RegionOwnerType } from '@marmeon/http/client/adapter';
-import type { ConfirmAnswer, ConfirmRequest, OptimisticUpdate, PrefetchOptions, Reloading, ProgressIndicator, TitleTemplate, ViewTransitionOption, VisitError, VisitEvent, VisitEvents, VisitOptions } from '@marmeon/http/client';
-import type { BrowserRouteNameInput, CheckIslandRouteName, PageInfo, PageProps, RouteManifest, SharedProps } from '@marmeon/http/page';
+import {
+  loadInstant,
+  loadPageMessages,
+  readAppOrigin,
+  markBusy,
+  Navigator,
+  laterTarget,
+  loadOptimistic,
+  pageLocale,
+  prefetchWith,
+  RegionOwner,
+  TitleRegistry,
+  type Feature,
+  type Layer,
+  type LayerStack as LayersFeature,
+  type PatchTarget,
+  type RegionOwner as RegionOwnerType,
+} from '@marmeon/http/client/adapter';
+import type {
+  ConfirmAnswer,
+  ConfirmRequest,
+  OptimisticUpdate,
+  PrefetchOptions,
+  Reloading,
+  ProgressIndicator,
+  TitleTemplate,
+  ViewTransitionOption,
+  VisitError,
+  VisitEvent,
+  VisitEvents,
+  VisitOptions,
+} from '@marmeon/http/client';
+import type {
+  BrowserRouteNameInput,
+  CheckIslandRouteName,
+  PageInfo,
+  PageProps,
+  RouteManifest,
+  SharedProps,
+} from '@marmeon/http/page';
 import { matchesRoute, pageInfo } from '@marmeon/http/client/adapter';
 import type { PageObject } from '@marmeon/http/protocol';
 import type { Catalog, MessageLoader } from '@marmeon/i18n/messages';
@@ -73,7 +110,9 @@ export type PatchedProps<T> = unknown extends T ? Readonly<Record<string, unknow
  * the patches under way before it), each of its type — a prop the page does not have is named (`'profle' is not a prop of this
  * page`), a value of the wrong type is the usual error, down to the field. It runs again whenever those change: no side effects.
  */
-export type CheckedPatch<R, P> = (props: P) => { readonly [K in keyof R]: K extends keyof P ? P[K] : `'${K & string}' is not a prop of this page` };
+export type CheckedPatch<R, P> = (props: P) => {
+  readonly [K in keyof R]: K extends keyof P ? P[K] : `'${K & string}' is not a prop of this page`;
+};
 
 /**
  * What an action reloads once it succeeded — some props of the page (`only`), all but some (`except`), its islands of a
@@ -113,7 +152,9 @@ export interface ClientRouter<T = unknown> {
    * succeeds: `submit({ optimistic: router.optimistic((props) => ({ likes: props.likes + 1 })) })`. Never in the page's memory
    * before it succeeded, never in `history.state`.
    */
-  optimistic<R extends object>(patch: ((props: PatchedProps<T>) => R) & NoInfer<CheckedPatch<R, PatchedProps<T>>>): OptimisticUpdate;
+  optimistic<R extends object>(
+    patch: ((props: PatchedProps<T>) => R) & NoInfer<CheckedPatch<R, PatchedProps<T>>>,
+  ): OptimisticUpdate;
   /** What an action reloads of this page (or layer) once it succeeded — `submit({ reload: router.reloading({ only: ['profile'] }) })`. */
   reloading<const I extends readonly BrowserRouteNameInput[] = []>(options?: ReloadingOptions<T, I>): readonly Reloading[];
 }
@@ -122,7 +163,10 @@ export interface ClientRouter<T = unknown> {
  * @internal What the hooks read: the page (or the layer) around them and how to navigate from it. A layer brings its own patches
  * and reloads; the page's are its history entry's — `useRouter()` makes them, attaching the optimistic patches on first use.
  */
-export interface RouterValue extends Omit<ClientRouter, 'visit' | 'reload' | 'optimistic' | 'reloading'>, Partial<Pick<ClientRouter, 'optimistic' | 'reloading'>> {
+export interface RouterValue
+  extends
+    Omit<ClientRouter, 'visit' | 'reload' | 'optimistic' | 'reloading'>,
+    Partial<Pick<ClientRouter, 'optimistic' | 'reloading'>> {
   page: PageObject;
   /** {@link ClientRouter.visit}, resolving with the page object — `useRouter()` turns it into the app's `PageInfo`. */
   visit(url: string, options?: TypedVisitOptions): Promise<PageObject | undefined>;
@@ -143,22 +187,34 @@ export function reloadsOf(
   own: (spec: { only?: readonly string[]; except?: readonly string[]; reset?: readonly string[] }) => Reloading,
   owner: RegionOwnerType | null,
   manifest: RouteManifest | undefined,
-  { only, except, reset, islands }: { only?: readonly string[]; except?: readonly string[]; reset?: readonly string[]; islands?: readonly string[] } = {},
+  {
+    only,
+    except,
+    reset,
+    islands,
+  }: { only?: readonly string[]; except?: readonly string[]; reset?: readonly string[]; islands?: readonly string[] } = {},
   urlLocales?: PageObject['urlLocales'],
 ): readonly Reloading[] {
   const reloads: Reloading[] = [];
-  if (!islands || only || except) reloads.push(own({ ...(only ? { only } : {}), ...(except ? { except } : {}), ...(reset ? { reset } : {}) }));
+
+  if (!islands || only || except)
+    reloads.push(own({ ...(only ? { only } : {}), ...(except ? { except } : {}), ...(reset ? { reset } : {}) }));
   for (const name of islands ?? []) {
     const route = manifest && Object.hasOwn(manifest, name) ? manifest[name] : undefined;
+
     if (!route) {
       throw new Error(
-        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
           ? `[marmeon:R8] reloading({ islands: ['${name}'] }): [${name}] is not a route the browser knows — an island reloads where <Island route="${name}"> shows it.`
           : `[marmeon:R8] ${name}`,
       );
     }
-    for (const region of owner?.live.values() ?? []) if (matchesRoute(route, new URL(region.url, 'http://marmeon.invalid').pathname, urlLocales)) reloads.push(region.reloading());
+
+    for (const region of owner?.live.values() ?? [])
+      if (matchesRoute(route, new URL(region.url, 'http://marmeon.invalid').pathname, urlLocales))
+        reloads.push(region.reloading());
   }
+
   return reloads;
 }
 
@@ -169,12 +225,16 @@ export function reloadsOf(
  */
 export function useStableUrlLocales(urlLocales: PageObject['urlLocales']): PageObject['urlLocales'] {
   const key = urlLocales === undefined ? undefined : `${urlLocales.unprefixed}\n${urlLocales.supported.join('\n')}`;
+
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- `key` is the content of `urlLocales`
   return useMemo(() => urlLocales, [key]);
 }
 
 /** The layer stack's module, loading or loaded — marked the way React reads a settled promise (`use()` returns at once). */
-type StackModule = Promise<typeof import('./layer-stack.tsx')> & { status?: 'fulfilled'; value?: typeof import('./layer-stack.tsx') };
+type StackModule = Promise<typeof import('./layer-stack.tsx')> & {
+  status?: 'fulfilled';
+  value?: typeof import('./layer-stack.tsx');
+};
 let stackModule: StackModule | undefined;
 
 /**
@@ -184,12 +244,14 @@ let stackModule: StackModule | undefined;
 export function loadLayerStack(): Promise<typeof import('./layer-stack.tsx')> {
   if (!stackModule) {
     const loading: StackModule = import('./layer-stack.tsx');
+
     loading.then(
       (module) => void Object.assign(loading, { status: 'fulfilled', value: module }),
       () => void (stackModule = undefined),
     );
     stackModule = loading;
   }
+
   return stackModule;
 }
 
@@ -197,8 +259,14 @@ export function loadLayerStack(): Promise<typeof import('./layer-stack.tsx')> {
 export const loadLayers = (): Promise<Feature<LayersFeature>> => loadLayerStack().then((module) => module.layers);
 
 /** The layers over the page, rendered by the stack — loaded already: never suspends (but would, inside its boundary). */
-function Layers(props: { entries: readonly LayerEntry[]; resolve: ResolvePage; frame: LayerFrame | undefined; base: RouterValue }) {
+function Layers(props: {
+  entries: readonly LayerEntry[];
+  resolve: ResolvePage;
+  frame: LayerFrame | undefined;
+  base: RouterValue;
+}) {
   const { LayerStack } = use(loadLayerStack());
+
   return <LayerStack {...props} />;
 }
 
@@ -209,7 +277,9 @@ let nextLayerId = 0;
 /** A layer of the core, as the stack renders it. */
 function entryOf(layer: Layer): LayerEntry {
   let id = layerIds.get(layer);
+
   if (id === undefined) layerIds.set(layer, (id = `layer-${++nextLayerId}`));
+
   return { id, layer, page: layer.view, depth: layer.depth };
 }
 
@@ -217,6 +287,7 @@ function entryOf(layer: Layer): LayerEntry {
 function withoutLayers(page: PageObject): PageObject {
   if (!page.layers) return page;
   const { layers: _layers, ...rest } = page;
+
   return rest;
 }
 
@@ -228,7 +299,14 @@ export const RouterContext = createContext<RouterValue | null>(null);
 
 export function useRouterContext(): RouterValue {
   const value = useContext(RouterContext);
-  if (!value) throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? '[marmeon:R9] Marmeon hooks must be used inside the app createMarmeonApp() renders.' : '[marmeon:R9]');
+
+  if (!value)
+    throw new Error(
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+        ? '[marmeon:R9] Marmeon hooks must be used inside the app createMarmeonApp() renders.'
+        : '[marmeon:R9]',
+    );
+
   return value;
 }
 
@@ -239,13 +317,15 @@ export function useRouterContext(): RouterValue {
  */
 export function useFeature<API>(feature: FeatureHandle<API>): API {
   const navigator = useRouterContext().navigator();
+
   if (!navigator) {
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:R10] useFeature(${feature.name}): the ${feature.name} feature runs in the browser — there is no navigator while rendering on the server. Use it in a component that renders in the browser only.`
         : `[marmeon:R10] ${feature.name}`,
     );
   }
+
   return navigator.use(feature);
 }
 
@@ -255,6 +335,7 @@ export function useFeature<API>(feature: FeatureHandle<API>): API {
  */
 export function usePage<TProps extends object = {}>(): PageInfo<SharedProps & TProps> {
   const { page } = useRouterContext();
+
   return useMemo(() => pageInfo<SharedProps & TProps>(page), [page]);
 }
 
@@ -265,8 +346,12 @@ export function usePage<TProps extends object = {}>(): PageInfo<SharedProps & TP
  */
 export function useAlternates(): readonly { locale: string; url: string; current: boolean }[] {
   const { page } = useRouterContext();
+
   return useMemo(
-    () => Object.entries(page.alternates ?? {}).filter(([locale]) => locale !== 'x-default').map(([locale, url]) => ({ locale, url, current: locale === page.locale })),
+    () =>
+      Object.entries(page.alternates ?? {})
+        .filter(([locale]) => locale !== 'x-default')
+        .map(([locale, url]) => ({ locale, url, current: locale === page.locale })),
     [page.alternates, page.locale],
   );
 }
@@ -283,24 +368,46 @@ const infoOf = (page: PageObject | undefined): PageInfo | undefined => (page ? p
  * ```
  */
 export function useRouter<T = unknown>(): ClientRouter<T> {
-  const { page, visit: visitPage, reload: reloadPage, prefetch, on, optimistic: own, reloading: ownReloading, navigator } = useRouterContext();
+  const {
+    page,
+    visit: visitPage,
+    reload: reloadPage,
+    prefetch,
+    on,
+    optimistic: own,
+    reloading: ownReloading,
+    navigator,
+  } = useRouterContext();
   const urlLocales = useStableUrlLocales(page.urlLocales);
   const routes = useContext(RoutesContext);
   // The page's patches and reloads are those of its history entry — never in its props in memory. The optimistic patches
   // attach on first use: an app that never patches the page carries none of their code (a layer brings its own).
   const optimistic = useCallback(
-    (patch: (props: Readonly<Record<string, unknown>>) => object) => (own ? own(patch as never) : { target: pagePatches(navigator()), patch: patch as never }),
+    (patch: (props: Readonly<Record<string, unknown>>) => object) =>
+      own ? own(patch as never) : { target: pagePatches(navigator()), patch: patch as never },
     [own, navigator],
   );
   const reloading = useCallback(
     (options?: ReloadingOptions) =>
-      ownReloading ? ownReloading(options as never) : reloadsOf((spec) => ({ target: pagePatches(navigator()), spec }), navigator()?.regionOwner ?? null, routes, options as Parameters<typeof reloadsOf>[3], urlLocales),
+      ownReloading
+        ? ownReloading(options as never)
+        : reloadsOf(
+            (spec) => ({ target: pagePatches(navigator()), spec }),
+            navigator()?.regionOwner ?? null,
+            routes,
+            options as Parameters<typeof reloadsOf>[3],
+            urlLocales,
+          ),
     [ownReloading, navigator, routes, urlLocales],
   );
   // The app sees the page's info, never the wire object the navigator resolves with.
   const visit = useCallback(async (url: string, options?: VisitOptions) => infoOf(await visitPage(url, options)), [visitPage]);
   const reload = useCallback(async (options?: ReloadOptions) => infoOf(await reloadPage(options)), [reloadPage]);
-  return useMemo(() => ({ visit, reload, prefetch, on, optimistic, reloading }) as ClientRouter<T>, [visit, reload, prefetch, on, optimistic, reloading]);
+
+  return useMemo(
+    () => ({ visit, reload, prefetch, on, optimistic, reloading }) as ClientRouter<T>,
+    [visit, reload, prefetch, on, optimistic, reloading],
+  );
 }
 
 /**
@@ -313,6 +420,7 @@ function pagePatches(navigator: Navigator | null): PatchTarget {
   if (!navigator) return laterTarget(new Promise(() => {}));
   const loaded = navigator.loaded(loadOptimistic);
   const key = navigator.regionOwner.entry!;
+
   return loaded ? loaded.target(key) : laterTarget(navigator.load(loadOptimistic).then((feature) => feature.target(key)));
 }
 
@@ -321,7 +429,7 @@ export function progressIndicator(progress: MarmeonAppProps['progress'] | unknow
   if (progress === undefined) return undefined;
   if (typeof progress === 'function') return progress as ProgressIndicator;
   throw new TypeError(
-    (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+    process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
       ? `[marmeon:R16] progress takes an indicator: createMarmeonApp({ progress: progressBar({ delayMs: 250 }) }) — import { progressBar } from '@marmeon/react'. Leave it out for no progress bar.`
       : '[marmeon:R16]',
   );
@@ -394,7 +502,12 @@ interface Current {
    * An instant visit's placeholder in the page's place — the target view's `placeholder`, with what the link gave it,
    * inside that view's layouts. The page (the context `usePage()` reads) is still the one before.
    */
-  placeholder?: { readonly Component: ComponentType<any>; readonly View: PageComponent; readonly name: string; readonly props: Readonly<Record<string, unknown>> };
+  placeholder?: {
+    readonly Component: ComponentType<any>;
+    readonly View: PageComponent;
+    readonly name: string;
+    readonly props: Readonly<Record<string, unknown>>;
+  };
 }
 
 /**
@@ -434,7 +547,14 @@ export function MarmeonApp({
     catalog: initialCatalog,
     key: 0,
     ...(initialPlaceholder && initialComponent.placeholder
-      ? { placeholder: { Component: initialComponent.placeholder, View: initialComponent, name: initialPage.component, props: initialPlaceholder } }
+      ? {
+          placeholder: {
+            Component: initialComponent.placeholder,
+            View: initialComponent,
+            name: initialPage.component,
+            props: initialPlaceholder,
+          },
+        }
       : {}),
   });
   const [failure, setFailure] = useState<VisitError | null>(null);
@@ -447,20 +567,41 @@ export function MarmeonApp({
   const render = useCallback(
     async (
       page: PageObject,
-      { preserveState, owner, layers, placeholder, transition, signal }: { preserveState: boolean; owner: RegionOwner; layers: readonly Layer[]; placeholder?: boolean; transition?: readonly string[]; signal?: AbortSignal },
+      {
+        preserveState,
+        owner,
+        layers,
+        placeholder,
+        transition,
+        signal,
+      }: {
+        preserveState: boolean;
+        owner: RegionOwner;
+        layers: readonly Layer[];
+        placeholder?: boolean;
+        transition?: readonly string[];
+        signal?: AbortSignal;
+      },
     ) => {
       const turn = ++renders.current;
+
       if (placeholder) {
         // An instant visit: the target view's placeholder — never the view itself, with props it does not have yet.
         const View = await resolve(viewName(resolve, page.component, page.props));
         const Placeholder = View.placeholder;
+
         if (!Placeholder || renders.current !== turn) return;
         await new Promise<void>((done) => {
           committed.current.push(done);
-          setCurrent((previous) => ({ ...previous, placeholder: { Component: Placeholder, View, name: viewName(resolve, page.component, page.props), props: page.props } }));
+          setCurrent((previous) => ({
+            ...previous,
+            placeholder: { Component: Placeholder, View, name: viewName(resolve, page.component, page.props), props: page.props },
+          }));
         });
+
         return;
       }
+
       // The page's component and its locale's messages, both before it renders: a page in another language (another
       // tab switched it) loads that language's files first. The layers' views too — they show at once.
       const [Component, catalog] = await Promise.all([
@@ -468,6 +609,7 @@ export function MarmeonApp({
         loadPageMessages(page, messages),
         ...(layers.length > 0 ? [loadLayerStack(), ...layers.map((layer) => loadView(resolve, layer.page.component))] : []),
       ]);
+
       // The navigator's call, not the turn counter's: a layer closing or an optimistic draw also counts a turn.
       if (signal?.aborted) return;
       await new Promise<void>((done) => {
@@ -480,7 +622,14 @@ export function MarmeonApp({
           setCurrent((previous) =>
             previous.page === page && previous.owner === owner && preserveState && !previous.placeholder
               ? previous
-              : { page, Component, catalog, key: preserveState && previous.Component === Component && !previous.placeholder ? previous.key : previous.key + 1, owner },
+              : {
+                  page,
+                  Component,
+                  catalog,
+                  key:
+                    preserveState && previous.Component === Component && !previous.placeholder ? previous.key : previous.key + 1,
+                  owner,
+                },
           );
           setLayers(layers.map(entryOf));
         });
@@ -489,6 +638,7 @@ export function MarmeonApp({
     [resolve, messages],
   );
   const renderRef = useRef(render);
+
   renderRef.current = render;
 
   const [questions, setQuestions] = useState<readonly PendingQuestion[]>([]);
@@ -505,6 +655,7 @@ export function MarmeonApp({
             resolve(answer);
           },
         };
+
         setQuestions((current) => [...current, question]);
       }),
     [],
@@ -512,6 +663,7 @@ export function MarmeonApp({
   // One navigator per app, in the browser only (the server renders a single page). Created during the first
   // render, so a page's own effects — which run before this component's — can already visit.
   const navigator = useRef<Navigator | null>(null);
+
   if (navigator.current === null && typeof window !== 'undefined') {
     navigator.current = new Navigator({
       initialPage,
@@ -528,12 +680,14 @@ export function MarmeonApp({
     // What the views use: `revalidateOnBack` with the pages of `resolveModulePages`.
     for (const feature of resolve.features ?? []) navigator.current.use(feature);
   }
+
   // The layers on screen — the core's in the browser; on the server, the deep link's page objects.
   const [layers, setLayers] = useState<readonly LayerEntry[]>(() =>
     navigator.current
       ? navigator.current.layers.map(entryOf)
       : (initialPage.layers ?? []).map((page, index) => ({ id: `layer-${index}`, layer: null, page, depth: index + 1 })),
   );
+
   useLayoutEffect(() => {
     for (const done of committed.current.splice(0)) done();
   }, [current, layers]);
@@ -541,16 +695,20 @@ export function MarmeonApp({
     // When the first page became interactive (hydrated, or rendered when the server sent no markup). A public mark, which browser
     // tests wait for — see docs/testing.md#testing-in-a-browser.
     if (typeof performance !== 'undefined') performance.mark('marmeon:hydrated');
+
     return navigator.current?.start();
   }, []);
   useEffect(() => {
     const nav = navigator.current;
+
     if (!nav) return undefined;
     // A new visit takes the failure notice away — loading deferred props in the background does not.
     const stops = [nav.on('exception', setFailure), nav.on('start', (visit) => visit.async || setFailure(null))];
     const indicator = progressIndicator(progress);
+
     if (indicator) stops.push(indicator(nav));
     if (typeof document !== 'undefined') stops.push(markBusy(nav));
+
     return () => {
       for (const stop of stops) stop();
     };
@@ -558,22 +716,34 @@ export function MarmeonApp({
   }, []);
 
   const browser = useCallback(() => {
-    if (!navigator.current) throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? '[marmeon:R11] Visits run in the browser, not while rendering on the server.' : '[marmeon:R11]');
+    if (!navigator.current)
+      throw new Error(
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? '[marmeon:R11] Visits run in the browser, not while rendering on the server.'
+          : '[marmeon:R11]',
+      );
+
     return navigator.current;
   }, []);
   const visit = useCallback(
     (url: string, options?: VisitOptions) => {
       const nav = browser();
+
       // An instant visit needs the instant code: `<Link instant>` loads it when it renders. A visit before it is here
       // goes without its placeholder.
       if (options?.instant) nav.load(loadInstant).catch(() => undefined);
+
       return nav.visit(url, options);
     },
     [browser],
   );
   const reload = useCallback((options?: ReloadOptions) => browser().reload(options), [browser]);
   // A prefetch while rendering on the server (an effect never runs there) has nothing to do. Its code loads with the first.
-  const prefetch = useCallback((url: string, options?: PrefetchOptions) => (navigator.current ? prefetchWith(navigator.current, url, options) : Promise.resolve()), []);
+  const prefetch = useCallback(
+    (url: string, options?: PrefetchOptions) =>
+      navigator.current ? prefetchWith(navigator.current, url, options) : Promise.resolve(),
+    [],
+  );
   const on = useCallback(<E extends VisitEvent>(event: E, listener: VisitEvents[E]) => browser().on(event, listener), [browser]);
 
   // A page that throws gets one fresh copy of its props from the server: after a hot update, the code may
@@ -581,17 +751,21 @@ export function MarmeonApp({
   const retried = useRef<PageObject | null>(null);
   const onPageError = useCallback((page: PageObject) => {
     const nav = navigator.current;
+
     if (!nav) return;
     if (retried.current && retried.current !== page && retried.current.url === page.url) {
       retried.current = null;
+
       return;
     }
+
     retried.current = page;
     void nav.reload({ preserveState: false });
   }, []);
   // Reloads the page on a click in a layout's error: this is the retry, so the automatic one does not follow it.
   const retry = useCallback(() => {
     const nav = navigator.current;
+
     if (!nav) return;
     retried.current = current.page;
     void nav.reload({ preserveState: false });
@@ -611,21 +785,43 @@ export function MarmeonApp({
   const locale = messages ? pageLocale(page, messages) : page.locale;
   const timeZone = page.timeZone;
   const i18n = useMemo(() => (catalog && locale ? { catalog, locale, timeZone } : null), [catalog, locale, timeZone]);
+
   useEffect(() => {
-    if (locale && typeof document !== 'undefined' && document.documentElement.lang !== locale) document.documentElement.lang = locale;
+    if (locale && typeof document !== 'undefined' && document.documentElement.lang !== locale)
+      document.documentElement.lang = locale;
   }, [locale]);
 
   const titles = useMemo(() => (typeof document === 'undefined' ? undefined : new TitleRegistry(title)), [title]);
   // Decided by `headCollector` (server rendering), not by `document`: a server render in a test has a `document` too.
   const appOrigin = useMemo(() => (headCollector ? appUrl : typeof document === 'undefined' ? undefined : readAppOrigin()), []);
   const absolute = useMemo(
-    () => absoluteResolver(appOrigin, headCollector ? warn : process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? (message) => console.warn(message) : undefined),
+    () =>
+      absoluteResolver(
+        appOrigin,
+        headCollector
+          ? warn
+          : process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+            ? (message) => console.warn(message)
+            : undefined,
+      ),
     [],
   );
-  const fields = useMemo(() => (typeof document === 'undefined' ? undefined : new HeadRegistry(appOrigin, process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? (message) => console.warn(message) : undefined)), []);
+  const fields = useMemo(
+    () =>
+      typeof document === 'undefined'
+        ? undefined
+        : new HeadRegistry(
+            appOrigin,
+            process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+              ? (message) => console.warn(message)
+              : undefined,
+          ),
+    [],
+  );
   // The tags of `<Head>` the server wrote and none took over are removed once the next page is committed — not earlier: a `<Head>`
   // in a Suspense boundary may hydrate late, and a script it takes over has already run.
   const sweptFor = useRef(page);
+
   useEffect(() => {
     if (sweptFor.current === page) return;
     sweptFor.current = page;
@@ -633,9 +829,14 @@ export function MarmeonApp({
   }, [page]);
   // The languages of the page shown: hreflang follows a navigation, also to a page without a `<Head>`.
   useEffect(() => fields?.setLanguages(languagesOf(page)), [fields, page.locale, page.alternates]);
-  const head = useMemo(() => ({ template: title, collector: headCollector, titles, fields, absolute }), [title, headCollector, titles, fields, absolute]);
+  const head = useMemo(
+    () => ({ template: title, collector: headCollector, titles, fields, absolute }),
+    [title, headCollector, titles, fields, absolute],
+  );
 
-  const layouts = placeholder ? layoutsOf(placeholder.View, placeholder.name, layout) : layoutsOf(Component, viewName(resolve, page.component, page.props), layout);
+  const layouts = placeholder
+    ? layoutsOf(placeholder.View, placeholder.name, layout)
+    : layoutsOf(Component, viewName(resolve, page.component, page.props), layout);
   const layoutCatches = layouts.some((Layout) => Layout.error);
   const content = placeholder ? (
     // An instant visit's placeholder: what the link gave it — the real view renders only with its page.
@@ -643,7 +844,12 @@ export function MarmeonApp({
       <placeholder.Component {...placeholder.props} />
     </ErrorBoundary>
   ) : (
-    <ErrorBoundary resetKey={page} onError={() => onPageError(page)} onRendered={() => onPageRendered(page)} fallback={(error) => (layoutCatches ? <Rethrow error={error} /> : <RenderErrorFallback resolve={resolve} error={error} />)}>
+    <ErrorBoundary
+      resetKey={page}
+      onError={() => onPageError(page)}
+      onRendered={() => onPageRendered(page)}
+      fallback={(error) => (layoutCatches ? <Rethrow error={error} /> : <RenderErrorFallback resolve={resolve} error={error} />)}
+    >
       <Component key={key} {...page.props} />
     </ErrorBoundary>
   );
@@ -653,7 +859,11 @@ export function MarmeonApp({
     (children, Layout) => (
       <Layout>
         {Layout.error ? (
-          <ErrorBoundary resetKey={placeholder ?? page} onError={() => onPageError(page)} fallback={(error) => <LayoutError fallback={Layout.error!} error={error} retry={retry} />}>
+          <ErrorBoundary
+            resetKey={placeholder ?? page}
+            onError={() => onPageError(page)}
+            fallback={(error) => <LayoutError fallback={Layout.error!} error={error} retry={retry} />}
+          >
             {children}
           </ErrorBoundary>
         ) : (

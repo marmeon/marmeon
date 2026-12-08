@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { EncryptedSessionCodec, plainSessionCodec, type SessionCodec } from '../codec.ts';
 import type { SessionConfig } from '../config.ts';
 import { Session } from '../session.ts';
-import { createSessionId, SESSION_USER_KEY, sessionKey, type SessionPayload, type SessionStore, type SessionWrite } from '../store.ts';
+import {
+  createSessionId,
+  SESSION_USER_KEY,
+  sessionKey,
+  type SessionPayload,
+  type SessionStore,
+  type SessionWrite,
+} from '../store.ts';
 import { wrapped } from '../test-helpers/wrapped-store.ts';
 import { UserSessions } from '../user-sessions.ts';
 import { LIFETIME, storeKinds, storeUnderTest, type StoreUnderTest } from '../__fixtures__/stores.ts';
@@ -15,17 +22,25 @@ const NEW = { expectedVersion: undefined, lifetimeSeconds: LIFETIME } satisfies 
 const over = (version: number, lifetimeSeconds = LIFETIME): SessionWrite => ({ expectedVersion: version, lifetimeSeconds });
 
 /** One request against `store`: start the session from `id`, run `use`, save. */
-async function request(store: SessionStore, id: string | undefined, use: (session: Session) => void = () => {}, codec?: SessionCodec): Promise<Session> {
+async function request(
+  store: SessionStore,
+  id: string | undefined,
+  use: (session: Session) => void = () => {},
+  codec?: SessionCodec,
+): Promise<Session> {
   const session = new Session(store, config, codec ?? plainSessionCodec);
+
   await session.start(id);
   use(session);
   await session.save();
+
   return session;
 }
 
 /** The payload stored for the session `id` — under its key, as JSON. */
 async function payload(store: SessionStore, id: string): Promise<SessionPayload | undefined> {
   const stored = await store.read(sessionKey(id));
+
   return stored ? (JSON.parse(stored.data) as SessionPayload) : undefined;
 }
 
@@ -41,15 +56,19 @@ function signOutDuringSave(store: SessionStore, key: string, signOut: () => Prom
     armed = false;
     await signOut();
   };
+
   return Object.assign(
     wrapped(store, {
       read: async (k) => {
         const data = await store.read(k);
+
         if (k === key) await strike();
+
         return data;
       },
       write: async (k, data, options) => {
         if (k === key && options.expectedVersion !== undefined) await strike();
+
         return store.write(k, data, options);
       },
     }),
@@ -63,6 +82,7 @@ function signOutDuringSave(store: SessionStore, key: string, signOut: () => Prom
 describe.each(storeKinds)('the %s session store', (kind) => {
   const isDatabase = kind === 'sqlite' || kind === 'pgsql' || kind === 'mysql';
   let current: StoreUnderTest | undefined;
+
   afterEach(async () => {
     await current?.close();
     current = undefined;
@@ -75,6 +95,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('writes, reads, writes back over the version it read, and destroys sessions', async () => {
     const { store } = await open();
     const k = key();
+
     expect(await store.read(k)).toBeUndefined();
     expect(await store.write(k, '{"name":"Ada","cart":["book"]}', NEW)).toBe('written');
     expect(await store.read(k)).toEqual({ data: '{"name":"Ada","cart":["book"]}', version: 1 });
@@ -95,6 +116,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const alan = await request(store, undefined, (session) => session.put(SESSION_USER_KEY, 8));
     const guest = await request(store, undefined, (session) => session.put('visits' as never, 1 as never));
     const sessions = new UserSessions(() => store);
+
     expect(sessions.canEnd()).toBe(isDatabase);
     if (isDatabase) {
       expect(await sessions.end(7)).toBe(2);
@@ -105,6 +127,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
       expect(await sessions.end(7)).toBe(0);
       expect(await payload(store, ada.id)).toBeDefined();
     }
+
     expect(await payload(store, alan.id)).toMatchObject({ [SESSION_USER_KEY]: 8 });
     expect(await payload(store, guest.id)).toBeDefined();
   });
@@ -112,6 +135,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('compares and sets: a write over an older version is a conflict and writes nothing — a new key never replaces a session', async () => {
     const { store } = await open();
     const k = key();
+
     await store.write(k, '{"v":1}', NEW);
     expect(await store.write(k, '{"v":2}', over(1))).toBe('written');
     expect(await store.write(k, '{"stale":true}', over(1))).toBe('conflict');
@@ -123,9 +147,11 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('writes back only what exists: an unknown or destroyed key is gone and stays absent', async () => {
     const { store, rows } = await open();
     const unknown = key();
+
     expect(await store.write(unknown, '{"user":1}', over(1))).toBe('gone');
     expect(await store.read(unknown)).toBeUndefined();
     const destroyed = key();
+
     await store.write(destroyed, '{"user":1}', NEW);
     await store.destroy(destroyed);
     expect(await store.write(destroyed, '{"user":1}', over(1))).toBe('gone');
@@ -136,6 +162,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('expires sessions — and does not write an expired one back', async () => {
     const { store, pass } = await open();
     const k = key();
+
     await store.write(k, '{"user":1}', { expectedVersion: undefined, lifetimeSeconds: 1 });
     await pass(expiry);
     expect(await store.read(k)).toBeUndefined();
@@ -146,9 +173,11 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('collects expired sessions (gc) — Redis expires them itself', async () => {
     const { store, pass } = await open();
     const old = key();
+
     await store.write(old, '{"user":1}', { expectedVersion: undefined, lifetimeSeconds: 1 });
     await pass(expiry);
     const fresh = key();
+
     await store.write(fresh, '{"user":2}', NEW);
     expect(await store.gc(1)).toBe(kind === 'redis' ? 0 : 1);
     expect(await store.read(fresh)).toEqual({ data: '{"user":2}', version: 1 });
@@ -157,18 +186,30 @@ describe.each(storeKinds)('the %s session store', (kind) => {
 
   it.runIf(kind === 'file')("collects only its own files (gc) — a shared folder and the kit's ignore file stay", async () => {
     const { store, target, pass } = await open();
+
     if (target.kind !== 'file') return;
     const old = key();
+
     await store.write(old, '{"user":1}', { expectedVersion: undefined, lifetimeSeconds: 1 });
     await pass(expiry);
     const fresh = key();
+
     await store.write(fresh, '{"user":2}', NEW);
     const leftover = `${key()}.${crypto.randomUUID()}.tmp`;
-    const foreign = ['.gitignore', 'notes.txt', `${key()}.tmp`, `${key()}.${crypto.randomUUID()}.bak`, `${key()}.guard`, `${key()}.guard.break`];
+    const foreign = [
+      '.gitignore',
+      'notes.txt',
+      `${key()}.tmp`,
+      `${key()}.${crypto.randomUUID()}.bak`,
+      `${key()}.guard`,
+      `${key()}.guard.break`,
+    ];
+
     for (const name of [leftover, ...foreign]) {
       await writeFile(join(target.directory, name), 'x');
       await utimes(join(target.directory, name), 0, 0);
     }
+
     expect(await store.gc(1)).toBe(2);
     expect((await readdir(target.directory)).sort()).toEqual([fresh, ...foreign].sort());
   });
@@ -176,19 +217,25 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('never leaves a session behind that a destroy raced — 50 write-backs and destroys at once', async () => {
     const { store } = await open();
     const keys = Array.from({ length: 50 }, key);
+
     for (const k of keys) await store.write(k, JSON.stringify({ user: 1, note: 'x'.repeat(200) }), NEW);
     // Each write-back may land before its destroy (then the destroy removes it) or after (then it is gone) — never between a
     // look and a write.
     await Promise.all(keys.flatMap((k) => [store.write(k, '{"user":1,"note":"y"}', over(1)), store.destroy(k)]));
     const left = (await Promise.all(keys.map((k) => store.read(k)))).filter((data) => data !== undefined);
+
     expect(left).toEqual([]);
   });
 
   it('lets exactly one of many writers over the same version through', async () => {
     const { store } = await open();
     const k = key();
+
     await store.write(k, '{}', NEW);
-    const results = await Promise.all(Array.from({ length: 10 }, (_, i) => store.write(k, JSON.stringify({ writer: i }), over(1))));
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => store.write(k, JSON.stringify({ writer: i }), over(1))),
+    );
+
     expect(results.filter((result) => result === 'written')).toHaveLength(1);
     expect(results.filter((result) => result === 'conflict')).toHaveLength(9);
     expect((await store.read(k))!.version).toBe(2);
@@ -197,6 +244,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('keeps the session under the hash of its id — the id itself is in no key', async () => {
     const { store } = await open();
     const session = await request(store, undefined, (s) => s.put(SESSION_USER_KEY, '7'));
+
     expect(await payload(store, session.id)).toMatchObject({ [SESSION_USER_KEY]: '7' });
     if (kind !== 'file') expect(await store.read(session.id)).toBeUndefined(); // the file store refuses a non-key outright
     expect(sessionKey(session.id)).toMatch(/^[0-9a-f]{64}$/);
@@ -206,6 +254,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const { store } = await open();
     const session = await request(store, undefined, (s) => s.put(SESSION_USER_KEY, '7'));
     const replay = await request(store, sessionKey(session.id));
+
     expect(replay.get(SESSION_USER_KEY)).toBeUndefined();
   });
 
@@ -218,6 +267,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     });
     // Request A (a page's deferred props) loads the signed-in session …
     const slow = new Session(hooked, config, plainSessionCodec);
+
     await slow.start(signedIn.id);
     slow.put('seen', true);
     // … and while it saves, the sign-out destroys it.
@@ -236,6 +286,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
       session.regenerate();
       session.put(SESSION_USER_KEY, '7');
     });
+
     expect(signedIn.id).not.toBe(guest.id);
     expect(await store.read(sessionKey(guest.id))).toBeUndefined();
     expect(await payload(store, signedIn.id)).toMatchObject({ cart: ['book'], [SESSION_USER_KEY]: '7' } satisfies SessionPayload);
@@ -247,24 +298,31 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const sessions = await Promise.all(
       Array.from({ length: 20 }, async (_, i) => {
         const session = new Session(store, config, plainSessionCodec);
+
         await session.start(id);
         session.queueFlash({ id: `m${i}`, key: 'toast', data: { i } });
+
         return session;
       }),
     );
     const saved = await Promise.all(sessions.map((session) => session.save()));
+
     // Every save landed (a conflict is merged, not lost) — or at worst gave up loudly (`abandoned`): never a silent loss.
     expect(sessions.filter((session) => session.abandoned)).toEqual([]);
     expect(saved.every(Boolean)).toBe(true);
     const messages = ((await payload(store, id))!._flash_messages as { id: string }[]).map((message) => message.id);
+
     expect(messages.toSorted()).toEqual(Array.from({ length: 20 }, (_, i) => `m${i}`).toSorted());
   });
 
   it('a message a faster request showed does not come back with a slower request’s copy', async () => {
     const { store } = await open();
-    const { id } = await request(store, undefined, (session) => session.queueFlash({ id: 'saved', key: 'toast', data: 'Saved.' }));
+    const { id } = await request(store, undefined, (session) =>
+      session.queueFlash({ id: 'saved', key: 'toast', data: 'Saved.' }),
+    );
     // B — a prefetch — loads the session while the message waits …
     const prefetch = new Session(store, config, plainSessionCodec);
+
     await prefetch.start(id);
     prefetch.put('seen', 1);
     // … A shows it (takes it) and saves first …
@@ -279,6 +337,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const { store } = await open();
     const { id } = await request(store, undefined, (session) => session.queueFlash({ id: 'm1', key: 'toast', data: 'One' }));
     const page = new Session(store, config, plainSessionCodec);
+
     await page.start(id);
     await request(store, id, (session) => session.queueFlash({ id: 'm2', key: 'toast', data: 'Two' }));
     expect(page.takeFlash().map((message) => message.id)).toEqual(['m1']);
@@ -297,10 +356,12 @@ describe.each(storeKinds)('the %s session store', (kind) => {
           armed = false;
           await request(store, signedIn.id, (session) => session.invalidate());
         }
+
         return store.read(k);
       },
     });
     const slow = new Session(hooked, config, plainSessionCodec);
+
     await slow.start(signedIn.id);
     slow.put('seen', true);
     await request(store, signedIn.id, (session) => session.put('elsewhere', 1)); // the slow one's write is now a conflict …
@@ -314,6 +375,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const { id } = await request(store, undefined, (session) => session.put('theme', 'light'));
     const a = new Session(store, config, plainSessionCodec);
     const b = new Session(store, config, plainSessionCodec);
+
     await a.start(id);
     await b.start(id);
     a.put('theme', 'dark');
@@ -328,14 +390,21 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   it('with SESSION_ENCRYPT the store holds no plaintext — and a payload moved to another session does not open there', async () => {
     const { store } = await open();
     const codec = new EncryptedSessionCodec(new AesGcmEncrypter(new Uint8Array(32).fill(7)));
-    const ada = await request(store, undefined, (s) => (s.put(SESSION_USER_KEY, 'user-ada-17'), s.queueFlash({ id: 'x', key: 'toast', data: 'Welcome back, Ada' })), codec);
+    const ada = await request(
+      store,
+      undefined,
+      (s) => (s.put(SESSION_USER_KEY, 'user-ada-17'), s.queueFlash({ id: 'x', key: 'toast', data: 'Welcome back, Ada' })),
+      codec,
+    );
     const stored = (await store.read(sessionKey(ada.id)))!;
+
     // What the plaintext would hold, in forms a ciphertext cannot (base64url has no quote, space or comma): a short word alone
     // can turn up in random ciphertext.
     expect(stored.data).not.toMatch(/Welcome back, Ada|user-ada-17|"_token"|"toast"/);
     expect((await request(store, ada.id, () => {}, codec)).get(SESSION_USER_KEY)).toBe('user-ada-17');
     // Mallory's own session, Ada's ciphertext copied into its place: bound to Ada's key, it does not decrypt as Mallory's.
     const mallory = await request(store, undefined, (s) => s.put('name', 'Mallory'), codec);
+
     await store.destroy(sessionKey(mallory.id));
     await store.write(sessionKey(mallory.id), stored.data, NEW);
     expect((await request(store, mallory.id, () => {}, codec)).get(SESSION_USER_KEY)).toBeUndefined();
@@ -345,6 +414,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const { store } = await open();
     const id = createSessionId();
     const foreign = JSON.stringify({ [SESSION_USER_KEY]: 7, _auth_password: 'x', restrict: 'reauth-only', _v: 3 });
+
     expect(await store.write(sessionKey(id), foreign, NEW)).toBe('written');
     const before = await store.read(sessionKey(id));
     const guest = await request(store, id, (session) => {
@@ -353,6 +423,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
       session.put('visits', 1);
       session.flashData('status', 'Saved.');
     });
+
     expect(guest.id).not.toBe(id);
     expect(await store.read(sessionKey(id))).toEqual(before);
     // A request that signs in or out ends it: a copy of its cookie does not outlive either.
@@ -360,8 +431,10 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     expect(await store.read(sessionKey(id))).toBeUndefined();
     // A session of the release before carries no mark: it is not read — a new session starts, the old record only expires.
     const old = createSessionId();
+
     await store.write(sessionKey(old), JSON.stringify({ [SESSION_USER_KEY]: 7, _auth_password: 'x' }), NEW);
     const fresh = await request(store, old, (session) => expect(session.get(SESSION_USER_KEY)).toBeUndefined());
+
     expect(fresh.id).not.toBe(old);
   });
 });

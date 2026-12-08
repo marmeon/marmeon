@@ -7,16 +7,20 @@
 export function fitEscaped(source: string, escape: (text: string) => string, max: number): string {
   if (max < 1) return '';
   const whole = escape(source);
+
   if (whole.length <= max) return whole;
   const points = Array.from(source);
   const attempt = (count: number): string => `${escape(points.slice(0, count).join('').trimEnd())}…`;
   let low = 0;
   let high = points.length - 1;
+
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
+
     if (attempt(middle).length <= max) low = middle;
     else high = middle - 1;
   }
+
   return attempt(low);
 }
 
@@ -30,10 +34,13 @@ export function largest(low: number, high: number, fits: (count: number) => bool
   if (!fits(low)) return undefined;
   let best = low;
   let top = high;
+
   while (best < top) {
     const middle = Math.ceil((best + top) / 2);
+
     if (fits(middle)) best = middle;
     else top = middle - 1;
   }
+
   return best;
 }

@@ -28,7 +28,12 @@ export class SearchController extends Controller {
     const view = this.view('docs/Search', {
       results: (): SearchResults => {
         const { q, scope } = ctx.query;
-        return { q, scope, pages: scope === 'sections' ? [] : this.#docs.searchPages(q), sections: scope === 'pages' ? [] : this.#docs.search(q, { limit: 20 }) };
+        return {
+          q,
+          scope,
+          pages: scope === 'sections' ? [] : this.#docs.searchPages(q),
+          sections: scope === 'pages' ? [] : this.#docs.search(q, { limit: 20 }),
+        };
       },
     });
     // Only the router's layer request gets the layer. A shared link, a reload and a visit without JavaScript are the page;

@@ -39,7 +39,10 @@ export class PingWebhookLabController extends LabController {
     try {
       const response = await this.#http.fetch(ctx.body.url, { method: 'POST', json: { ping: true }, timeout: 5 });
       void response.body?.cancel();
-      return this.redirect('/lab/webhook-ping').flash('toast', { kind: 'success', message: `The address answered ${response.status}.` });
+      return this.redirect('/lab/webhook-ping').flash('toast', {
+        kind: 'success',
+        message: `The address answered ${response.status}.`,
+      });
     } catch (error) {
       // The form is open to everyone, so one answer for every failure: the reason (refused, network, …) would tell a stranger what this
       // server's resolver and network can reach. The reason goes to the log.

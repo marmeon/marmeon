@@ -14,6 +14,7 @@ class RecordingBackend extends MemoryLiveBackend {
   readonly ended: string[] = [];
   override async end(scope: string): Promise<void> {
     this.ended.push(scope);
+
     return super.end(scope);
   }
 }
@@ -24,8 +25,10 @@ class KeepController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.put('visits' as never, 1 as never);
+
     return { ok: true };
   }
 }
@@ -36,8 +39,10 @@ class LeaveController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.invalidate();
+
     return { ok: true };
   }
 }
@@ -45,35 +50,61 @@ class LeaveController extends Controller {
 describe('a sign-out whose session cannot be saved', () => {
   it('still ends the streams of the old session, and answers 500', async () => {
     const backend = new RecordingBackend();
-    const application = await createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, ServerServiceProvider, LiveServiceProvider],
-      modules: [
-        defineModule({
-          name: 'board',
-          routes: openRoutes((Route) => {
-            Route.get('/keep', KeepController);
-            Route.post('/leave', LeaveController);
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [
+          EncryptionServiceProvider,
+          HttpServiceProvider,
+          SessionServiceProvider,
+          ServerServiceProvider,
+          LiveServiceProvider,
+        ],
+        modules: [
+          defineModule({
+            name: 'board',
+            routes: openRoutes((Route) => {
+              Route.get('/keep', KeepController);
+              Route.post('/leave', LeaveController);
+            }),
           }),
-        }),
-      ],
-    }, { env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', NODE_ENV: 'test' }, override: (container: Container) => container.instance(LiveBackend, backend) });
+        ],
+      },
+      {
+        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', NODE_ENV: 'test' },
+        override: (container: Container) => container.instance(LiveBackend, backend),
+      },
+    );
+
     onTestFinished(() => application.shutdown());
     const kernel = createHttpKernel(application);
     const first = await kernel.request('/keep', { headers: { accept: 'application/json' } });
-    const sealed = decodeURIComponent(first.headers.getSetCookie().find((header) => header.startsWith('marmeon_session='))!.split(';')[0]!.split('=')[1]!);
+    const sealed = decodeURIComponent(
+      first.headers
+        .getSetCookie()
+        .find((header) => header.startsWith('marmeon_session='))!
+        .split(';')[0]!
+        .split('=')[1]!,
+    );
     const id = await application.container.make(Encrypter).decrypt(sealed, 'cookie:marmeon_session');
     const write = vi.spyOn(application.container.make(SessionStore), 'write').mockRejectedValue(new Error('store down'));
+
     try {
       const left = await kernel.request('/leave', {
         method: 'POST',
-        headers: { accept: 'application/json', 'sec-fetch-site': 'same-origin', cookie: `marmeon_session=${encodeURIComponent(sealed)}` },
+        headers: {
+          accept: 'application/json',
+          'sec-fetch-site': 'same-origin',
+          cookie: `marmeon_session=${encodeURIComponent(sealed)}`,
+        },
       });
+
       expect(left.status).toBe(500);
     } finally {
       write.mockRestore();
     }
+
     expect(backend.ended).toEqual([sessionScope(id)]);
   }, 20_000);
 });

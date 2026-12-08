@@ -5,6 +5,10 @@ const TABLE_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
  * identifier, never as text, but a name that is not plain fails here, where the store is built, not at the first query.
  */
 export function assertTableName(owner: string, name: string): string {
-  if (!TABLE_NAME.test(name)) throw new TypeError(`${owner}: "${name}" is not a plain table name (lower case letters, digits and underscores, at most 63).`);
+  if (!TABLE_NAME.test(name))
+    throw new TypeError(
+      `${owner}: "${name}" is not a plain table name (lower case letters, digits and underscores, at most 63).`,
+    );
+
   return name;
 }

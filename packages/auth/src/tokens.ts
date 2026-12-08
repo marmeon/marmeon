@@ -28,7 +28,17 @@ export interface AccessTokenTable {
 }
 
 /** The columns readiness waits for on `personal_access_tokens`. */
-export const ACCESS_TOKEN_COLUMNS = ['id', 'user_id', 'name', 'token_hash', 'abilities', 'last_used_at', 'expires_at', 'created_at', 'updated_at'] as const satisfies readonly (keyof AccessTokenTable)[];
+export const ACCESS_TOKEN_COLUMNS = [
+  'id',
+  'user_id',
+  'name',
+  'token_hash',
+  'abilities',
+  'last_used_at',
+  'expires_at',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof AccessTokenTable)[];
 
 /** The primary key of a token row: a number in the starter kit's table, a string in one with UUID keys. */
 export type AccessTokenId = number | string;
@@ -71,7 +81,11 @@ export abstract class AccessTokenStore {
 
   /** Refuses to be built itself: the container builds an unbound abstract key as an empty object, which would fail much later. */
   constructor() {
-    if (new.target === AccessTokenStore) throw new ContainerError(withCode('K1', `AccessTokenStore is abstract: bind a store with container.singleton(AccessTokenStore, YourStore).`), { reason: 'unbound', key: 'AccessTokenStore', path: [] });
+    if (new.target === AccessTokenStore)
+      throw new ContainerError(
+        withCode('K1', `AccessTokenStore is abstract: bind a store with container.singleton(AccessTokenStore, YourStore).`),
+        { reason: 'unbound', key: 'AccessTokenStore', path: [] },
+      );
   }
 
   /**
@@ -79,7 +93,11 @@ export abstract class AccessTokenStore {
    * `expiresIn: null` never expires. `DatabaseAccessTokens` throws a `TypeError` for options that lack either (untyped callers), before it writes anything.
    * See `docs/api-tokens.md#creating-tokens`.
    */
-  abstract create(userId: AuthUserId, name: string, options: AccessTokenOptions): Promise<{ plainText: string; token: AccessToken }>;
+  abstract create(
+    userId: AuthUserId,
+    name: string,
+    options: AccessTokenOptions,
+  ): Promise<{ plainText: string; token: AccessToken }>;
   /** The token for a presented plain text — `undefined` for malformed, unknown, wrong, revoked or expired ones, all alike. */
   abstract find(plainText: string): Promise<AccessToken | undefined>;
   /** Notes the use (at most once a minute, not a write per request). */
@@ -115,10 +133,13 @@ export function hashToken(value: string): string {
 export function parseAccessToken(plainText: string, prefix: string): { secret: string } | undefined {
   if (typeof plainText !== 'string' || !plainText.startsWith(prefix)) return undefined;
   const match = /^([A-Za-z0-9]{40})([0-9a-f]{8})$/.exec(plainText.slice(prefix.length));
+
   if (!match) return undefined;
   const [, secret, sum] = match as unknown as [string, string, string];
+
   // The checksum covers prefix and secret: a typo anywhere fails here.
   if (checksum(`${prefix}${secret}`) !== sum) return undefined;
+
   return { secret };
 }
 
@@ -161,11 +182,21 @@ export class DatabaseAccessTokens extends AccessTokenStore {
             .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
             .where((eb) => secretEquals(eb, 'token_hash', values.token_hash))
             .execute();
-          if (found.length !== 1) throw new Error(`DatabaseAccessTokens.create(): the token that was just stored was read back as ${found.length} rows, not one.`);
+
+          if (found.length !== 1)
+            throw new Error(
+              `DatabaseAccessTokens.create(): the token that was just stored was read back as ${found.length} rows, not one.`,
+            );
+
           return found[0]!;
         })
-      : await db.insertInto(ACCESS_TOKEN_TABLE).values(values).returning(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at']).executeTakeFirstOrThrow();
+      : await db
+          .insertInto(ACCESS_TOKEN_TABLE)
+          .values(values)
+          .returning(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
+          .executeTakeFirstOrThrow();
     const body = `${this.#prefix}${secret}`;
+
     return { plainText: `${body}${checksum(body)}`, token: toToken(row) };
   }
 
@@ -179,16 +210,24 @@ export class DatabaseAccessTokens extends AccessTokenStore {
     const row = await this.#db()
       .selectFrom(ACCESS_TOKEN_TABLE)
       .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
-      .where((eb) => secretEquals(eb, 'token_hash', parsed ? hashToken(parsed.secret) : sha256(`${MALFORMED_DOMAIN}${plainText}`)))
+      .where((eb) =>
+        secretEquals(eb, 'token_hash', parsed ? hashToken(parsed.secret) : sha256(`${MALFORMED_DOMAIN}${plainText}`)),
+      )
       .executeTakeFirst();
+
     if (!row) return undefined;
     if (row.expires_at !== null && new Date(row.expires_at).getTime() <= this.#clock.now()) return undefined;
+
     return toToken(row);
   }
 
   async touch(token: AccessToken): Promise<void> {
     if (token.lastUsedAt !== null && this.#clock.now() - new Date(token.lastUsedAt).getTime() < 60_000) return;
-    await this.#db().updateTable(ACCESS_TOKEN_TABLE).set({ last_used_at: new Date(this.#clock.now()) }).where('id', '=', token.id).execute();
+    await this.#db()
+      .updateTable(ACCESS_TOKEN_TABLE)
+      .set({ last_used_at: new Date(this.#clock.now()) })
+      .where('id', '=', token.id)
+      .execute();
   }
 
   async list(userId: AuthUserId): Promise<AccessToken[]> {
@@ -198,16 +237,23 @@ export class DatabaseAccessTokens extends AccessTokenStore {
       .where('user_id', '=', userId)
       .orderBy('id')
       .execute();
+
     return rows.map(toToken);
   }
 
   async revoke(userId: AuthUserId, id: AccessTokenId): Promise<boolean> {
-    const result = await this.#db().deleteFrom(ACCESS_TOKEN_TABLE).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+    const result = await this.#db()
+      .deleteFrom(ACCESS_TOKEN_TABLE)
+      .where('id', '=', id)
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
+
     return result.numDeletedRows > 0n;
   }
 
   async revokeAll(userId: AuthUserId): Promise<number> {
     const result = await this.#db().deleteFrom(ACCESS_TOKEN_TABLE).where('user_id', '=', userId).executeTakeFirst();
+
     return Number(result.numDeletedRows);
   }
 
@@ -221,6 +267,7 @@ export class DatabaseAccessTokens extends AccessTokenStore {
       .where('expires_at', 'is not', null)
       .where('expires_at', '<=', new Date(this.#clock.now() - graceSeconds * 1000))
       .executeTakeFirst();
+
     return Number(result.numDeletedRows);
   }
 
@@ -231,16 +278,35 @@ export class DatabaseAccessTokens extends AccessTokenStore {
 
 /** Refuses options an untyped caller left out: a token without them would be allowed everything, or live forever. */
 function checkOptions(options: unknown): AccessTokenOptions {
-  const given = (typeof options === 'object' && options !== null ? options : {}) as Partial<Record<keyof AccessTokenOptions, unknown>>;
+  const given = (typeof options === 'object' && options !== null ? options : {}) as Partial<
+    Record<keyof AccessTokenOptions, unknown>
+  >;
+
   if (!Array.isArray(given.abilities) || !given.abilities.every((ability) => typeof ability === 'string')) {
-    throw new TypeError("tokens.create() needs { abilities, expiresIn }: abilities is a list of strings (['*'] grants everything).");
+    throw new TypeError(
+      "tokens.create() needs { abilities, expiresIn }: abilities is a list of strings (['*'] grants everything).",
+    );
   }
-  if (given.expiresIn === undefined) throw new TypeError('tokens.create() needs { abilities, expiresIn }: expiresIn is a Duration, or null for a token that never expires.');
+
+  if (given.expiresIn === undefined)
+    throw new TypeError(
+      'tokens.create() needs { abilities, expiresIn }: expiresIn is a Duration, or null for a token that never expires.',
+    );
+
   return given as unknown as AccessTokenOptions;
 }
 
-function toToken(row: { id: AccessTokenId; user_id: number | string; name: string; abilities: unknown; last_used_at: string | Date | null; expires_at: string | Date | null; created_at: string | Date }): AccessToken {
+function toToken(row: {
+  id: AccessTokenId;
+  user_id: number | string;
+  name: string;
+  abilities: unknown;
+  last_used_at: string | Date | null;
+  expires_at: string | Date | null;
+  created_at: string | Date;
+}): AccessToken {
   const iso = (value: string | Date | null) => (value === null ? null : new Date(value).toISOString());
+
   return {
     id: row.id,
     userId: row.user_id as AuthUserId,

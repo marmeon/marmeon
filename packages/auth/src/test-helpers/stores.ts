@@ -1,5 +1,11 @@
 import { err, type Result } from '@marmeon/core';
-import { SignInStore, type RememberedDevice, type RememberTokenError, type SignInRecord, type SignInWindow } from '../sign-ins.ts';
+import {
+  SignInStore,
+  type RememberedDevice,
+  type RememberTokenError,
+  type SignInRecord,
+  type SignInWindow,
+} from '../sign-ins.ts';
 import { AccessTokenStore, type AccessToken, type AccessTokenId } from '../tokens.ts';
 import { TwoFactorState, type SecondFactor } from '../two-factor/state.ts';
 import type { AuthUserId } from '../user.ts';
@@ -57,6 +63,7 @@ class FakeAccessTokens extends AccessTokenStore {
 
   async create(...args: Parameters<AccessTokenStore['create']>): ReturnType<AccessTokenStore['create']> {
     if (this.#parts.create === undefined) throw new Error('not used');
+
     return this.#parts.create(...args);
   }
 
@@ -91,7 +98,22 @@ class FakeAccessTokens extends AccessTokenStore {
 
 /** The methods of a {@link SignInStore} a test can replace in {@link signInStore}. */
 export type SignInParts = {
-  [K in 'create' | 'seen' | 'list' | 'end' | 'endAll' | 'endEveryone' | 'prune' | 'issueToken' | 'dropToken' | 'consume' | 'remembered' | 'forgetToken' | 'rebind']?: SignInStore[K];
+  [
+    K in
+      | 'create'
+      | 'seen'
+      | 'list'
+      | 'end'
+      | 'endAll'
+      | 'endEveryone'
+      | 'prune'
+      | 'issueToken'
+      | 'dropToken'
+      | 'consume'
+      | 'remembered'
+      | 'forgetToken'
+      | 'rebind'
+  ]?: SignInStore[K];
 };
 
 /** A {@link SignInStore} that holds no sign-ins: nothing is found or ended, no cookie is valid, `issueToken` throws — unless the test replaces a method. */
@@ -137,6 +159,7 @@ class FakeSignIns extends SignInStore {
 
   async issueToken(userId: AuthUserId, id: string, token: { until: Date; fingerprint: string }): Promise<string> {
     if (this.#parts.issueToken === undefined) throw new Error('not used');
+
     return this.#parts.issueToken(userId, id, token);
   }
 
@@ -173,39 +196,51 @@ export class DelegatingSignIns extends SignInStore {
   create(...args: Parameters<SignInStore['create']>): Promise<string> {
     return this.inner.create(...args);
   }
+
   seen(...args: Parameters<SignInStore['seen']>): Promise<boolean> {
     return this.inner.seen(...args);
   }
+
   list(...args: Parameters<SignInStore['list']>): Promise<readonly SignInRecord[]> {
     return this.inner.list(...args);
   }
+
   end(...args: Parameters<SignInStore['end']>): Promise<boolean> {
     return this.inner.end(...args);
   }
+
   endAll(...args: Parameters<SignInStore['endAll']>): Promise<number> {
     return this.inner.endAll(...args);
   }
+
   endEveryone(): Promise<number> {
     return this.inner.endEveryone();
   }
+
   prune(...args: Parameters<SignInStore['prune']>): Promise<number> {
     return this.inner.prune(...args);
   }
+
   issueToken(...args: Parameters<SignInStore['issueToken']>): Promise<string> {
     return this.inner.issueToken(...args);
   }
+
   dropToken(...args: Parameters<SignInStore['dropToken']>): Promise<void> {
     return this.inner.dropToken(...args);
   }
+
   consume(cookie: string): Promise<Result<RememberedDevice, RememberTokenError>> {
     return this.inner.consume(cookie);
   }
+
   remembered(cookie: string): Promise<boolean> {
     return this.inner.remembered(cookie);
   }
+
   forgetToken(cookie: string): Promise<void> {
     return this.inner.forgetToken(cookie);
   }
+
   rebind(...args: Parameters<SignInStore['rebind']>): Promise<Result<void, RememberTokenError>> {
     return this.inner.rebind(...args);
   }

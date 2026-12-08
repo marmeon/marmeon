@@ -34,20 +34,26 @@ function oneLine(text: string): string {
 /** The comments in the app's sources that name `check`; real comments only — the text of a string silences nothing. */
 function directivesOf(check: SilenceableCheck, root: string): Directive[] {
   const found: Directive[] = [];
+
   for (const path of sourceFiles(root, { tests: false })) {
     let text: string;
+
     try {
       text = readFileSync(path, 'utf8');
     } catch {
       continue;
     }
+
     if (!text.includes('marmeon-check-ignore')) continue;
     const file = relative(root, path).split('\\').join('/');
+
     for (const comment of sourceComments(text, path.slice(path.lastIndexOf('/') + 1)) ?? []) {
       const match = DIRECTIVE.exec(oneLine(comment.text));
+
       if (!match || !match[1]!.split(',').some((name) => name.trim() === check)) continue;
       const reason = match[2]?.trim();
       const names = match[1]!.split(',');
+
       found.push({
         file,
         line: comment.line,
@@ -58,6 +64,7 @@ function directivesOf(check: SilenceableCheck, root: string): Directive[] {
       });
     }
   }
+
   return found;
 }
 
@@ -67,17 +74,26 @@ function directivesOf(check: SilenceableCheck, root: string): Directive[] {
  * and so is a comment that covers no finding. A name that is no check of this list silences nothing and is not reported.
  * See docs/check.md#silencing-a-finding.
  */
-export function silence(check: SilenceableCheck, root: string, problems: readonly CheckProblem[]): { problems: CheckProblem[]; silenced: SilencedProblem[] } {
+export function silence(
+  check: SilenceableCheck,
+  root: string,
+  problems: readonly CheckProblem[],
+): { problems: CheckProblem[]; silenced: SilencedProblem[] } {
   const directives = directivesOf(check, root);
   const covers = (directive: Directive, problem: CheckProblem) =>
-    problem.file === directive.file && problem.line !== undefined && (problem.line === directive.endLine || (directive.ownLine && problem.line === directive.endLine + 1));
+    problem.file === directive.file &&
+    problem.line !== undefined &&
+    (problem.line === directive.endLine || (directive.ownLine && problem.line === directive.endLine + 1));
   const silenced: SilencedProblem[] = [];
   const kept: CheckProblem[] = [];
+
   for (const problem of problems) {
     const by = directives.find((directive) => directive.reason !== undefined && covers(directive, problem));
+
     if (by) silenced.push({ ...problem, reason: by.reason! });
     else kept.push(problem);
   }
+
   for (const directive of directives) {
     const covered = problems.some((problem) => covers(directive, problem));
     const message = !covered
@@ -87,8 +103,17 @@ export function silence(check: SilenceableCheck, root: string, problems: readonl
       : directive.reason === undefined
         ? `This comment needs a reason after the colon: \`marmeon-check-ignore ${check}: <why this is safe>\`. Without one it silences nothing.`
         : undefined;
+
     if (message === undefined) continue;
-    kept.push({ severity: 'warning', message, file: directive.file, line: directive.line, rule: 'marmeon(check-ignore)', docs: DOCS });
+    kept.push({
+      severity: 'warning',
+      message,
+      file: directive.file,
+      line: directive.line,
+      rule: 'marmeon(check-ignore)',
+      docs: DOCS,
+    });
   }
+
   return { problems: kept, silenced };
 }

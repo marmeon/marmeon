@@ -69,20 +69,26 @@ const jobs = [FarReleaseJob, FarRetryJob, PlainFailingJob, FineJob];
 
 async function app(): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
+
   clock.freeze();
-  const application = await createApplication({
-    root: tempDir('marmeon-queue-delay-limits-'),
-    discover: false,
-    providers: [DatabaseServiceProvider, QueueServiceProvider],
-    modules: [{ name: 'test', jobs }],
-  }, {
-    env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' },
-    override: (container) => {
-      container.instance(Clock, clock);
-      container.instance(Logger, silent);
+  const application = await createApplication(
+    {
+      root: tempDir('marmeon-queue-delay-limits-'),
+      discover: false,
+      providers: [DatabaseServiceProvider, QueueServiceProvider],
+      modules: [{ name: 'test', jobs }],
     },
-  });
+    {
+      env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' },
+      override: (container) => {
+        container.instance(Clock, clock);
+        container.instance(Logger, silent);
+      },
+    },
+  );
+
   await migrate(application.container.make(Connections));
+
   return Object.assign(application, { clock });
 }
 
@@ -90,12 +96,43 @@ function workerOf(application: Application & { clock: TestClock }, logger: Logge
   const container = application.container;
   const driver = new MemoryQueueDriver({ clock: application.clock });
   const runner = new JobRunner(container, container.make(JobRegistry), () => Promise.reject(new Error('no cipher')));
-  return { driver, worker: new Worker({ driver, connection: 'memory', runner, failed: new MemoryFailedJobStore(), clock: application.clock, logger }) };
+
+  return {
+    driver,
+    worker: new Worker({
+      driver,
+      connection: 'memory',
+      runner,
+      failed: new MemoryFailedJobStore(),
+      clock: application.clock,
+      logger,
+    }),
+  };
 }
 
-async function pushRecord(application: Application, driver: MemoryQueueDriver, job: string, extra: Record<string, unknown> = {}): Promise<string> {
+async function pushRecord(
+  application: Application,
+  driver: MemoryQueueDriver,
+  job: string,
+  extra: Record<string, unknown> = {},
+): Promise<string> {
   const uuid = crypto.randomUUID();
-  await driver.push('default', JSON.stringify({ v: 1, uuid, job, data: {}, tries: 3, backoff: [10], dispatchedAt: application.container.make(Clock).now(), ...extra }), 0);
+
+  await driver.push(
+    'default',
+    JSON.stringify({
+      v: 1,
+      uuid,
+      job,
+      data: {},
+      tries: 3,
+      backoff: [10],
+      dispatchedAt: application.container.make(Clock).now(),
+      ...extra,
+    }),
+    0,
+  );
+
   return uuid;
 }
 
@@ -105,6 +142,7 @@ describe('a wait above what a queue holds', () => {
   it('fails the attempt of job.release({ days: 30000 }); the job retries with its backoff and the worker goes on', async () => {
     await using application = await app();
     const { driver, worker } = workerOf(application, silent);
+
     await pushRecord(application, driver, 'test.far-release');
     await pushRecord(application, driver, 'test.fine');
     expect(await run(worker)).toMatchObject({ processed: 2, released: 1 });
@@ -131,9 +169,11 @@ describe('a wait above what a queue holds', () => {
 
   it('warns and falls back to backoff when retryDelay returns more; the worker goes on', async () => {
     const warnings: string[] = [];
+
     await using application = await app();
     const capture: Logger = { ...silent, warn: (message) => void warnings.push(message), child: () => capture };
     const { driver, worker } = workerOf(application, capture);
+
     await pushRecord(application, driver, 'test.far-retry');
     await pushRecord(application, driver, 'test.fine');
     expect(await run(worker)).toMatchObject({ processed: 2, released: 1 });
@@ -145,9 +185,11 @@ describe('a wait above what a queue holds', () => {
 
   it('cuts a stored backoff above the longest wait to it, with one warning per job', async () => {
     const warnings: string[] = [];
+
     await using application = await app();
     const capture: Logger = { ...silent, warn: (message) => void warnings.push(message), child: () => capture };
     const { driver, worker } = workerOf(application, capture);
+
     await pushRecord(application, driver, 'test.plain-failing', { backoff: [1e12] });
     await pushRecord(application, driver, 'test.fine');
     expect(await run(worker)).toMatchObject({ processed: 2, released: 1 });
@@ -166,10 +208,29 @@ describe('a wait above what a queue holds', () => {
   ])('refuses a dispatch delayed by %s and queues nothing', async (_label, delay) => {
     await using application = await app();
     const queue = application.container.make(Queue);
+
     await expect(queue.dispatch(FarRetryJob, {}, { delay })).rejects.toBeInstanceOf(QueueError);
-    await expect(queue.dispatch(FarRetryJob, {}, { delay })).rejects.toThrow('A delay must be seconds from 0 to 2147483647 (or a duration), not');
-    await expect(queue.bulk([[FarRetryJob, {}], [FarRetryJob, {}]], { delay })).rejects.toBeInstanceOf(QueueError);
-    await expect(queue.chain([[FarRetryJob, {}], [FarRetryJob, {}]], { delay })).rejects.toBeInstanceOf(QueueError);
+    await expect(queue.dispatch(FarRetryJob, {}, { delay })).rejects.toThrow(
+      'A delay must be seconds from 0 to 2147483647 (or a duration), not',
+    );
+    await expect(
+      queue.bulk(
+        [
+          [FarRetryJob, {}],
+          [FarRetryJob, {}],
+        ],
+        { delay },
+      ),
+    ).rejects.toBeInstanceOf(QueueError);
+    await expect(
+      queue.chain(
+        [
+          [FarRetryJob, {}],
+          [FarRetryJob, {}],
+        ],
+        { delay },
+      ),
+    ).rejects.toBeInstanceOf(QueueError);
     expect(await queue.size()).toBe(0);
     await queue.dispatch(FarRetryJob, {}, { delay: MAX_DELAY_SECONDS });
     expect(await queue.size()).toBe(1);
@@ -180,7 +241,8 @@ describe('a wait above what a queue holds', () => {
     const container = application.container;
     const memory = new MemoryQueueDriver({ clock: container.make(Clock) });
     const queue = new QueueManager({
-      connection: (name) => (name === 'outside' ? { driver: 'database', queue: 'default', connection: 'default', retryAfterSeconds: 90 } : undefined),
+      connection: (name) =>
+        name === 'outside' ? { driver: 'database', queue: 'default', connection: 'default', retryAfterSeconds: 90 } : undefined,
       connectionNames: () => ['outside'],
       default: 'outside',
       registry: container.make(JobRegistry),
@@ -191,6 +253,7 @@ describe('a wait above what a queue holds', () => {
       logger: silent,
     });
     let refused: unknown;
+
     await container.make(Connections).transaction(async () => {
       refused = await queue.dispatch(FarRetryJob, {}, { delay: { days: 30_000 } }).catch((error: unknown) => error);
     });
@@ -201,6 +264,7 @@ describe('a wait above what a queue holds', () => {
   it('refuses a delay on QueueFake and records nothing', async () => {
     await using application = await app();
     const fake = new QueueFake(application.container);
+
     await expect(fake.dispatch(FarRetryJob, {}, { delay: MAX_DELAY_SECONDS + 1 })).rejects.toBeInstanceOf(QueueError);
     fake.assertNothingDispatched();
     expect(fake.pending()).toEqual([]);
@@ -217,7 +281,9 @@ describe('availableAtOf', () => {
 
 describe('a span of the queue above the longest wait', () => {
   it('refuses an exponentialBackoff() list whose waits reach more than the longest wait, at the definition', () => {
-    const reach = (last: number) => `exponentialBackoff(): the waits reach ${last} seconds, more than 2147483647 — give a shorter first wait, a smaller max or a smaller factor.`;
+    const reach = (last: number) =>
+      `exponentialBackoff(): the waits reach ${last} seconds, more than 2147483647 — give a shorter first wait, a smaller max or a smaller factor.`;
+
     expect(() => exponentialBackoff(MAX_DELAY_SECONDS + 1, { max: MAX_DELAY_SECONDS + 1 })).toThrow(reach(MAX_DELAY_SECONDS + 1));
     expect(() => exponentialBackoff({ days: 30_000 }, { max: { days: 30_001 } })).toThrow(QueueError);
     expect(() => exponentialBackoff(1, { max: MAX_DELAY_SECONDS + 1, factor: 1e6 })).toThrow(reach(MAX_DELAY_SECONDS + 1));
@@ -228,7 +294,9 @@ describe('a span of the queue above the longest wait', () => {
   it('accepts an exponentialBackoff() whose max is above the longest wait but never reached', () => {
     expect(exponentialBackoff(10, { factor: 1, max: { days: 30_000 } })).toHaveLength(32);
     expect(exponentialBackoff(10, { factor: 1, max: { days: 30_000 } }).every((wait) => wait === 10)).toBe(true);
-    expect(Math.max(...(exponentialBackoff(10, { factor: 1.5, max: { days: 36_500 } }) as number[]))).toBeLessThanOrEqual(MAX_DELAY_SECONDS);
+    expect(Math.max(...(exponentialBackoff(10, { factor: 1.5, max: { days: 36_500 } }) as number[]))).toBeLessThanOrEqual(
+      MAX_DELAY_SECONDS,
+    );
   });
 
   it.each([
@@ -237,13 +305,19 @@ describe('a span of the queue above the longest wait', () => {
   ])('refuses a unique dispatch whose uniqueFor is %s, and queues nothing', async (_label, uniqueFor) => {
     await using application = await app();
     const queue = application.container.make(Queue);
-    await expect(queue.dispatch(FineJob, {}, { unique: 'k', uniqueFor })).rejects.toThrow(`uniqueFor must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not`);
+
+    await expect(queue.dispatch(FineJob, {}, { unique: 'k', uniqueFor })).rejects.toThrow(
+      `uniqueFor must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not`,
+    );
     expect(await queue.size()).toBe(0);
-    expect(uniqueRecord(FineJob, { unique: 'k', uniqueFor: MAX_DELAY_SECONDS }, application.container.make(JobRegistry)).for).toBe(MAX_DELAY_SECONDS);
+    expect(
+      uniqueRecord(FineJob, { unique: 'k', uniqueFor: MAX_DELAY_SECONDS }, application.container.make(JobRegistry)).for,
+    ).toBe(MAX_DELAY_SECONDS);
   });
 
   it('refuses job.once({ for }) above the longest span before it touches the cache', async () => {
     const cache = () => Promise.reject(new Error('the cache must not be asked'));
+
     await expect(runOnce(cache, 'k', () => {}, { for: MAX_DELAY_SECONDS + 1, lockSeconds: 60 })).rejects.toThrow(
       `job.once(): { for } must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${MAX_DELAY_SECONDS + 1}.`,
     );

@@ -16,7 +16,11 @@ export class OfficeAccessServiceProvider implements ServiceProvider {
       return {
         roleOf: async (id) => {
           const user = await container.make(UserRepository).find(id);
-          return user !== undefined && (user as VerifiableUser).email_verified_at != null && admins.includes(user.email.toLowerCase()) ? 'editor' : undefined;
+          return user !== undefined &&
+            (user as VerifiableUser).email_verified_at != null &&
+            admins.includes(user.email.toLowerCase())
+            ? 'editor'
+            : undefined;
         },
       };
     });

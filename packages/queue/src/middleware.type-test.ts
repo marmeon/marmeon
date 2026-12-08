@@ -12,11 +12,17 @@ class Mail {
     rateLimited(Limit.perMinute(10)),
     rateLimited([Limit.perSecond(1), Limit.perDay(100)]),
     throttleExceptions({ allow: 5, decay: 60 }),
-    throttleExceptions<typeof Mail>({ allow: 3, decay: { minutes: 10 }, by: (payload) => String(payload.userId), when: (error) => !(error instanceof RangeError) }),
+    throttleExceptions<typeof Mail>({
+      allow: 3,
+      decay: { minutes: 10 },
+      by: (payload) => String(payload.userId),
+      when: (error) => !(error instanceof RangeError),
+    }),
     throttleExceptions({ allow: 1, decay: 60, by: 'smtp' }),
     skipIf<typeof Mail>((payload) => payload.muted),
     skipUnless<typeof Mail>(async (payload) => payload.userId > 0),
   ];
+
   handle(): void {}
 }
 void Mail;

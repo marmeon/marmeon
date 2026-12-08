@@ -36,7 +36,9 @@ export class LruMap<K, V> {
   /** The entry — counted as used. */
   get(key: K): V | undefined {
     const value = this.#entries.get(key);
+
     if (value) this.set(key, value);
+
     return value;
   }
 
@@ -51,13 +53,16 @@ export class LruMap<K, V> {
     // What is used with it is newer than it, so it goes after it.
     for (const along of this.#together?.(key) ?? []) {
       const entry = this.#entries.get(along);
+
       if (entry === undefined) continue;
       this.#entries.delete(along);
       this.#entries.set(along, entry);
     }
+
     if (this.#entries.size <= this.#size) return;
     // Never what is pinned — nor the entry just set (it may be going on screen).
     const pinned = this.#pinned?.();
+
     for (const oldest of [...this.#entries.keys()]) {
       if (this.#entries.size <= this.#size) break;
       if (!pinned?.has(oldest) && oldest !== key) this.delete(oldest);

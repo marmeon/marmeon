@@ -43,9 +43,22 @@ function setup(message: string, options?: { cause?: unknown }): SearchSetupError
   return new SearchSetupError(withCode('Q9', message), options);
 }
 
-const BUILT_IN_FACTORIES: Readonly<Record<(typeof BUILT_IN_SEARCH_DRIVERS)[number], SearchDriverFactory>> = { database: databaseDriver, meilisearch: meilisearchDriver };
+const BUILT_IN_FACTORIES: Readonly<Record<(typeof BUILT_IN_SEARCH_DRIVERS)[number], SearchDriverFactory>> = {
+  database: databaseDriver,
+  meilisearch: meilisearchDriver,
+};
 /** Every column of `search_rebuilds` that a rebuild and the job read or write. */
-const REBUILD_COLUMNS = ['index_name', 'run', 'phase', 'after', 'target', 'holder', 'held_until', 'started_at', 'fingerprint'] as const;
+const REBUILD_COLUMNS = [
+  'index_name',
+  'run',
+  'phase',
+  'after',
+  'target',
+  'holder',
+  'held_until',
+  'started_at',
+  'fingerprint',
+] as const;
 const WRITE_MODES: readonly unknown[] = ['transaction', 'queue', 'after-commit'];
 const REQUIRED_MEMBERS = ['upsert', 'delete', 'query', 'flush'] as const;
 const OPTIONAL_MEMBERS = ['boot', 'prepare', 'swap', 'discard', 'inspect', 'close'] as const;
@@ -53,17 +66,34 @@ const OPTIONAL_MEMBERS = ['boot', 'prepare', 'swap', 'discard', 'inspect', 'clos
 /** Checks what a factory returned against the driver contract; a broken driver stops the start (Q9). */
 function checkDriver(driver: unknown, name: string): SearchDriver {
   const record = (typeof driver === 'object' && driver !== null ? driver : undefined) as Record<string, unknown> | undefined;
-  if (record === undefined) throw setup(`The search driver "${name}" must return a SearchDriver object, got ${driver === null ? 'null' : typeof driver}.`);
-  if (!WRITE_MODES.includes(record['writes'])) throw setup(`The search driver "${name}" must declare writes as 'transaction', 'queue' or 'after-commit'.`);
+
+  if (record === undefined)
+    throw setup(
+      `The search driver "${name}" must return a SearchDriver object, got ${driver === null ? 'null' : typeof driver}.`,
+    );
+  if (!WRITE_MODES.includes(record['writes']))
+    throw setup(`The search driver "${name}" must declare writes as 'transaction', 'queue' or 'after-commit'.`);
   for (const member of REQUIRED_MEMBERS) {
-    if (typeof record[member] !== 'function') throw setup(`The search driver "${name}" has no ${member}() method: a SearchDriver has upsert(), delete(), query() and flush().`);
+    if (typeof record[member] !== 'function')
+      throw setup(
+        `The search driver "${name}" has no ${member}() method: a SearchDriver has upsert(), delete(), query() and flush().`,
+      );
   }
+
   for (const member of OPTIONAL_MEMBERS) {
-    if (record[member] !== undefined && typeof record[member] !== 'function') throw setup(`The search driver "${name}" has a ${member} that is no method: define ${member}() as a method, or leave it out.`);
+    if (record[member] !== undefined && typeof record[member] !== 'function')
+      throw setup(
+        `The search driver "${name}" has a ${member} that is no method: define ${member}() as a method, or leave it out.`,
+      );
   }
+
   // Only the queued job copies changes into a rebuild target: a driver that writes another way would lose every change made while a
   // rebuild runs, at the swap.
-  if (record['swap'] !== undefined && record['writes'] !== 'queue') throw setup(`The search driver "${name}" has swap() but writes '${String(record['writes'])}': a driver with swap() writes through the queue (writes: 'queue').`);
+  if (record['swap'] !== undefined && record['writes'] !== 'queue')
+    throw setup(
+      `The search driver "${name}" has swap() but writes '${String(record['writes'])}': a driver with swap() writes through the queue (writes: 'queue').`,
+    );
+
   return driver as SearchDriver;
 }
 
@@ -73,11 +103,17 @@ type QueueModule = typeof import('@marmeon/queue');
  * @internal @marmeon/queue is an optional peer: only a driver that writes through the queue needs it. `undefined` only when the package
  * itself is missing — the importer's path may name it in the error of another missing package. `load` is the import, replaceable by a test.
  */
-export async function importQueue(load: () => Promise<QueueModule> = () => import('@marmeon/queue')): Promise<QueueModule | undefined> {
+export async function importQueue(
+  load: () => Promise<QueueModule> = () => import('@marmeon/queue'),
+): Promise<QueueModule | undefined> {
   try {
     return await load();
   } catch (error) {
-    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && /Cannot find (?:package|module) '@marmeon\/queue'/.test(String((error as Error).message))) return undefined;
+    if (
+      (error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' &&
+      /Cannot find (?:package|module) '@marmeon\/queue'/.test(String((error as Error).message))
+    )
+      return undefined;
     throw error;
   }
 }
@@ -85,11 +121,14 @@ export async function importQueue(load: () => Promise<QueueModule> = () => impor
 /** The registry of every index of the modules and the providers, checked as it is filled. */
 function collectIndexes(app: Application): SearchIndexes {
   const indexes = new SearchIndexes();
+
   for (const module of app.modules) indexes.add(module.searchIndexes, `module ${module.name}`);
   for (const Provider of app.providers) {
     const { name } = Provider as { readonly name?: unknown };
+
     indexes.add(Provider.searchIndexes, `provider ${typeof name === 'string' && name !== '' ? name : '(unnamed)'}`);
   }
+
   return indexes;
 }
 
@@ -114,7 +153,12 @@ export class SearchServiceProvider implements ServiceProvider {
   /** The drivers other providers bring; a malformed name, a built-in name or a name twice stops the start. */
   #factories(container: Resolver): ReadonlyMap<string, SearchDriverFactory> {
     try {
-      return collectDrivers<SearchDriverFactory>(container.make(Application).providers, 'searchDrivers', BUILT_IN_SEARCH_DRIVERS, 'search driver');
+      return collectDrivers<SearchDriverFactory>(
+        container.make(Application).providers,
+        'searchDrivers',
+        BUILT_IN_SEARCH_DRIVERS,
+        'search driver',
+      );
     } catch (error) {
       // collectDrivers refuses a broken record with a TypeError; Q9 is the one code of every search setup error.
       if (error instanceof TypeError) throw setup(error.message, { cause: error });
@@ -123,30 +167,66 @@ export class SearchServiceProvider implements ServiceProvider {
   }
 
   #unknown(driver: string, container: Resolver): SearchSetupError {
-    return setup(`SEARCH_DRIVER=${driver} is not a search driver. Known: ${[...BUILT_IN_SEARCH_DRIVERS, ...this.#factories(container).keys()].join(', ')}.`);
+    return setup(
+      `SEARCH_DRIVER=${driver} is not a search driver. Known: ${[...BUILT_IN_SEARCH_DRIVERS, ...this.#factories(container).keys()].join(', ')}.`,
+    );
   }
 
   register(container: Container): void {
     container.singleton(SearchIndexes, (c) => collectIndexes(c.make(Application)));
     container.singleton(SearchDriver, (c) => {
       const name = c.make(SearchConfig).driver;
-      const factory = Object.hasOwn(BUILT_IN_FACTORIES, name) ? BUILT_IN_FACTORIES[name as keyof typeof BUILT_IN_FACTORIES] : this.#factories(c).get(name);
+      const factory = Object.hasOwn(BUILT_IN_FACTORIES, name)
+        ? BUILT_IN_FACTORIES[name as keyof typeof BUILT_IN_FACTORIES]
+        : this.#factories(c).get(name);
+
       if (factory === undefined) throw this.#unknown(name, c);
       this.#driver = checkDriver(factory({ name, container: c, logger: c.make(Logger).child({ channel: 'search' }) }), name);
+
       return this.#driver;
     });
     container.singleton(IndexReader, (c) => new IndexReader(c.make(SearchIndexes), c));
     const dispatch = async (payload: SyncPayload): Promise<unknown> => {
       const module = this.#queue;
+
       // boot() loads the queue for a queue driver or stops the start; unset means something dispatched before it.
-      if (module === undefined) throw setup('The search driver writes through the queue, but @marmeon/queue is not set up (add it to the app: marmeon add queue).');
+      if (module === undefined)
+        throw setup(
+          'The search driver writes through the queue, but @marmeon/queue is not set up (add it to the app: marmeon add queue).',
+        );
+
       return container.make(module.Queue).dispatch(SyncSearchDocuments, payload);
     };
-    container.singleton(Search, (c) => new Search({ indexes: c.make(SearchIndexes), reader: c.make(IndexReader), driver: () => c.make(SearchDriver), connections: () => c.make(Connections), dispatch }));
-    container.bind(SyncSearchDocuments, (c) => new SyncSearchDocuments(c.make(SearchIndexes), c.make(IndexReader), c.make(SearchDriver), c.make(Clock), (index) => rebuildTarget(c.make(Connections), index)));
+
+    container.singleton(
+      Search,
+      (c) =>
+        new Search({
+          indexes: c.make(SearchIndexes),
+          reader: c.make(IndexReader),
+          driver: () => c.make(SearchDriver),
+          connections: () => c.make(Connections),
+          dispatch,
+        }),
+    );
+    container.bind(
+      SyncSearchDocuments,
+      (c) =>
+        new SyncSearchDocuments(c.make(SearchIndexes), c.make(IndexReader), c.make(SearchDriver), c.make(Clock), (index) =>
+          rebuildTarget(c.make(Connections), index),
+        ),
+    );
     container.bind(
       Rebuilder,
-      (c) => new Rebuilder({ indexes: c.make(SearchIndexes), reader: c.make(IndexReader), driver: () => c.make(SearchDriver), connections: () => c.make(Connections), container: c, clock: c.make(Clock) }),
+      (c) =>
+        new Rebuilder({
+          indexes: c.make(SearchIndexes),
+          reader: c.make(IndexReader),
+          driver: () => c.make(SearchDriver),
+          connections: () => c.make(Connections),
+          container: c,
+          clock: c.make(Clock),
+        }),
     );
   }
 
@@ -156,19 +236,28 @@ export class SearchServiceProvider implements ServiceProvider {
     declareSearchSchema(app);
     const config = app.container.make(SearchConfig);
     const custom = this.#factories(app.container);
-    if (!(BUILT_IN_SEARCH_DRIVERS as readonly string[]).includes(config.driver) && !custom.has(config.driver)) throw this.#unknown(config.driver, app.container);
+
+    if (!(BUILT_IN_SEARCH_DRIVERS as readonly string[]).includes(config.driver) && !custom.has(config.driver))
+      throw this.#unknown(config.driver, app.container);
     // The selected driver is built now: a factory that fails, or a driver that breaks the contract, stops the start.
     const driver = app.container.make(SearchDriver);
     const queue = await importQueue();
+
     if (queue && app.container.has(queue.Queue) && app.container.has(queue.JobRegistry)) {
       this.#queue = queue;
       app.container.make(queue.JobRegistry).add([SyncSearchDocuments], '@marmeon/search', { framework: true });
     } else if (driver.writes === 'queue') {
-      throw setup(`The search driver "${config.driver}" writes through the queue, which needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>).`);
+      throw setup(
+        `The search driver "${config.driver}" writes through the queue, which needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>).`,
+      );
     }
+
     // A driver with swap() writes through the queued job, which looks up a rebuild target in search_rebuilds for every change:
     // without the table no change reaches the index, so /up/ready stays red until it is migrated.
-    if (driver.swap !== undefined && app.container.has(SchemaRequirements)) app.container.make(SchemaRequirements).require({ connection: 'default', table: 'search_rebuilds', columns: REBUILD_COLUMNS });
+    if (driver.swap !== undefined && app.container.has(SchemaRequirements))
+      app.container
+        .make(SchemaRequirements)
+        .require({ connection: 'default', table: 'search_rebuilds', columns: REBUILD_COLUMNS });
     await driver.boot?.(app);
   }
 

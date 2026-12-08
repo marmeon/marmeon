@@ -11,7 +11,9 @@ export function deprecated(id: string, message: string, removeIn: `${number}.${n
   if (warned.has(id)) return;
   warned.add(id);
   const text = `[marmeon] ${message} It is removed in ${removeIn}.`;
+
   // The browser has no `process.emitWarning`; Node's gives `--no-deprecation` and `--throw-deprecation` their say.
-  if (typeof globalThis.process?.emitWarning === 'function') globalThis.process.emitWarning(text, { type: 'DeprecationWarning', code: id });
+  if (typeof globalThis.process?.emitWarning === 'function')
+    globalThis.process.emitWarning(text, { type: 'DeprecationWarning', code: id });
   else console.warn(text);
 }

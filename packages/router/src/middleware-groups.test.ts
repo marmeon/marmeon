@@ -10,6 +10,7 @@ import { openRoutes } from './test-helpers/open-routes.ts';
 const tracer = (name: string, log: string[]) =>
   defineMiddleware(name, async (_ctx, next) => {
     log.push(name);
+
     return next();
   });
 
@@ -24,7 +25,12 @@ describe('MiddlewareGroups', () => {
       .append('web', cookies!, MiddlewarePriority.encryptCookies);
 
     expect(groups.get('web').map((m) => m.name)).toEqual(['cookies', 'session', 'app1', 'app2']);
-    expect(groups.remove('web', session!).get('web').map((m) => m.name)).toEqual(['cookies', 'app1', 'app2']);
+    expect(
+      groups
+        .remove('web', session!)
+        .get('web')
+        .map((m) => m.name),
+    ).toEqual(['cookies', 'app1', 'app2']);
     expect(groups.get('api')).toEqual([]);
   });
 });
@@ -34,22 +40,31 @@ describe('Router — groups, global middleware, terminate', () => {
     const log: string[] = [];
     const router = new Router();
     const group = tracer('group', log);
+
     router.middleware.append(GLOBAL, tracer('global', log)).append('web', group);
     router.load(
       { group: 'web' },
       openRoutes((Route) => {
-        Route.middleware(tracer('own', log)).get('/page', () => 'page').name('page');
+        Route.middleware(tracer('own', log))
+          .get('/page', () => 'page')
+          .name('page');
         Route.middleware(group).get('/twice', () => 'twice');
       }),
     );
-    router.load({ group: 'api', prefix: '/api' }, openRoutes((Route) => Route.get('/items', () => []).name('items')));
+    router.load(
+      { group: 'api', prefix: '/api' },
+      openRoutes((Route) => Route.get('/items', () => []).name('items')),
+    );
+
     return { router, log };
   }
+
   const request = (path: string) => ({ request: new Request(`http://app.test${path}`), params: {} });
 
   it('works the list out once per route — and again after a group changed, also after requests ran', async () => {
     const { router, log } = setup();
     const page = router.findByName('page')!;
+
     expect(router.middlewareFor(page)).toBe(router.middlewareFor(page)); // the same list, not sorted again per request
     expect(Object.isFrozen(router.middlewareFor(page))).toBe(true);
     await router.dispatch(page, request('/page'));
@@ -65,29 +80,36 @@ describe('Router — groups, global middleware, terminate', () => {
 
   it('runs global → group → route middleware, and a middleware listed twice only once', async () => {
     const { router, log } = setup();
+
     await router.dispatch(router.findByName('page')!, request('/page'));
     expect(log).toEqual(['global', 'group', 'own']);
 
     log.length = 0;
-    await router.dispatch(router.routes.find((route) => route.path === '/twice')!, request('/twice'));
+    await router.dispatch(
+      router.routes.find((route) => route.path === '/twice')!,
+      request('/twice'),
+    );
     expect(log).toEqual(['global', 'group']);
   });
 
   it('prefixes and groups loaded routes', () => {
     const { router } = setup();
     const items = router.findByName('items')!;
+
     expect([items.path, items.group]).toEqual(['/api/items', 'api']);
     expect(router.middlewareFor(items).map((m) => m.name)).toEqual(['global']);
   });
 
   it('runs global middleware for unmatched requests, then answers 404', async () => {
     const { router, log } = setup();
+
     await expect(router.dispatchNotFound(new Request('http://app.test/nope'))).rejects.toBeInstanceOf(HttpError);
     expect(log).toEqual(['global']);
   });
 
   it('refuses a route name used twice, naming both routes', () => {
     const router = new Router().load(openRoutes((Route) => Route.get('/a', () => 'a').name('home')));
+
     expect(() => router.load(openRoutes((Route) => Route.get('/b', () => 'b').name('home')))).toThrow(
       'Route name [home] is used twice: GET /a and GET /b.',
     );
@@ -95,10 +117,12 @@ describe('Router — groups, global middleware, terminate', () => {
 
   it('collects middleware with a terminate hook, with the context each one saw', async () => {
     const terminated: string[] = [];
+
     class Metrics {
       handle(ctx: HttpContext, next: Next<{ startedAt: number }>) {
         return next({ startedAt: 1 });
       }
+
       terminate(ctx: HttpContext, response: Response) {
         terminated.push(`${ctx.request.url} → ${response.status}`);
       }

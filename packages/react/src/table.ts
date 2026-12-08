@@ -23,10 +23,32 @@ import type {
   TableRunOutcome,
 } from '@marmeon/table/client';
 import type { SelectionKey } from '@marmeon/http/client';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type MouseEvent } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type MouseEvent,
+} from 'react';
 import { RegionOwnerContext, useRouterContext } from './app.tsx';
 
-export type { ActionOf, BulkOf, ColumnOf, ExportOf, FilterEntryOf, FilterOf, TableRowOf, SortableOf, TableRunOptions, TableRunOutcome, TableStatusInfo } from '@marmeon/table/client';
+export type {
+  ActionOf,
+  BulkOf,
+  ColumnOf,
+  ExportOf,
+  FilterEntryOf,
+  FilterOf,
+  TableRowOf,
+  SortableOf,
+  TableRunOptions,
+  TableRunOutcome,
+  TableStatusInfo,
+} from '@marmeon/table/client';
 
 /**
  * The words of a table — English by default, the app's through its translations: `labels: { column: (name) => t(`column.${name}`),
@@ -182,19 +204,37 @@ export function useTable<T extends AnyTableData>(data: T, options: UseTableOptio
   const navigator = router.navigator();
   const entry = useContext(RegionOwnerContext)?.entry;
   const latest = useRef(options);
+
   latest.current = options;
   const made = useRef<TableController<T> | null>(null);
+
   // In the browser, once the page has its history entry: before that (and on the server) nothing is selected.
   if (navigator && entry !== undefined && !made.current) {
-    made.current = new TableController(navigator, data, { ...(options.prop !== undefined ? { prop: options.prop } : {}), entry, ...(options.searchDebounceMs !== undefined ? { searchDebounceMs: options.searchDebounceMs } : {}) });
+    made.current = new TableController(navigator, data, {
+      ...(options.prop !== undefined ? { prop: options.prop } : {}),
+      entry,
+      ...(options.searchDebounceMs !== undefined ? { searchDebounceMs: options.searchDebounceMs } : {}),
+    });
   }
+
   const controller = made.current;
+
   controller?.update(data, entry === undefined ? {} : { entry });
-  if (controller) controller.confirmText = (action, rows) => latest.current.labels?.confirm?.(action as ActionOf<T>, rows) ?? `Run "${action}" for ${rows} ${rows === 1 ? 'row' : 'rows'}?`;
+  if (controller)
+    controller.confirmText = (action, rows) =>
+      latest.current.labels?.confirm?.(action as ActionOf<T>, rows) ??
+      `Run "${action}" for ${rows} ${rows === 1 ? 'row' : 'rows'}?`;
 
   // The selection of the entry on screen: re-rendered when it changes (another entry, another selection).
-  const subscribe = useCallback((listener: () => void) => (controller ? controller.selection.subscribe(listener) : noSubscription()), [controller, entry]);
-  const version = useSyncExternalStore(subscribe, () => controller?.selection.version ?? 0, () => 0);
+  const subscribe = useCallback(
+    (listener: () => void) => (controller ? controller.selection.subscribe(listener) : noSubscription()),
+    [controller, entry],
+  );
+  const version = useSyncExternalStore(
+    subscribe,
+    () => controller?.selection.version ?? 0,
+    () => 0,
+  );
   const [running, setRunning] = useState(0);
 
   useEffect(() => {
@@ -204,14 +244,18 @@ export function useTable<T extends AnyTableData>(data: T, options: UseTableOptio
   useEffect(() => () => made.current?.dispose(), []);
 
   const page = router.page;
+
   return useMemo(() => {
     const labels = options.labels ?? {};
     const browser = (): TableController<T> => {
       if (!controller) {
         throw new Error(
-          process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:R18] useTable(${data.name}): it changes something only in the browser — not while rendering on the server.` : `[marmeon:R18] ${data.name}`,
+          process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+            ? `[marmeon:R18] useTable(${data.name}): it changes something only in the browser — not while rendering on the server.`
+            : `[marmeon:R18] ${data.name}`,
         );
       }
+
       return controller;
     };
     const rowLabel = (row: TableRowOf<T>) => labels.row?.(row) ?? String(keyOf(data, row));
@@ -235,14 +279,25 @@ export function useTable<T extends AnyTableData>(data: T, options: UseTableOptio
         ...column,
         label: columnLabel(column),
         // aria-sort only where the table is sorted — never "none" on the others (WAI-ARIA APG, sortable table).
-        headerProps: column.sort === null ? { scope: 'col' } : { scope: 'col', 'aria-sort': column.sort === 'asc' ? 'ascending' : 'descending' },
+        headerProps:
+          column.sort === null
+            ? { scope: 'col' }
+            : { scope: 'col', 'aria-sort': column.sort === 'asc' ? 'ascending' : 'descending' },
         sortUrl: column.sortable ? sortUrl(data, column.name as SortableOf<T>, page) : undefined,
         sortLinkProps: column.sortable
           ? {
               href: sortUrl(data, column.name as SortableOf<T>, page),
               onClick: (event: MouseEvent<HTMLAnchorElement>) => {
                 // A click the browser should follow itself (a new tab, a download): the link.
-                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                if (
+                  event.defaultPrevented ||
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
                 event.preventDefault();
                 browser().sort(column.name as SortableOf<T>);
               },
@@ -257,7 +312,9 @@ export function useTable<T extends AnyTableData>(data: T, options: UseTableOptio
       filters: data.filters,
       // Reading a filter works while rendering on the server too; setting one is a visit, in the browser only.
       filter: ((name: FilterOf<T>, ...rest: [value?: string | null]) =>
-        rest.length === 0 ? data.filters.find((entry) => entry.name === name) : (browser().filter as (name: FilterOf<T>, value: string | null) => void)(name, rest[0] ?? null)) as Table<T>['filter'],
+        rest.length === 0
+          ? data.filters.find((entry) => entry.name === name)
+          : (browser().filter as (name: FilterOf<T>, value: string | null) => void)(name, rest[0] ?? null)) as Table<T>['filter'],
       filterBy: (values) => browser().filterBy(values),
       search: data.search,
       setSearch: (value) => browser().search(value),
@@ -293,7 +350,8 @@ export function useTable<T extends AnyTableData>(data: T, options: UseTableOptio
       actions: data.actions,
       bulk: data.bulk,
       exports: data.exports,
-      can: (action, row) => data.actions.some((entry) => entry.name === action) && (row.can as Record<string, boolean>)[action] === true,
+      can: (action, row) =>
+        data.actions.some((entry) => entry.name === action) && (row.can as Record<string, boolean>)[action] === true,
       run: (action, row, ...runOptions) => track(browser().run(action, row, ...runOptions)),
       runBulk: (name, ...runOptions) => track(browser().runBulk(name, ...runOptions)),
       actionLabel: (action, row) => labels.action?.(action, rowLabel(row)) ?? `${action}: ${rowLabel(row)}`,
@@ -302,6 +360,7 @@ export function useTable<T extends AnyTableData>(data: T, options: UseTableOptio
       status: labels.status?.(info) ?? tableStatus(info),
       statusProps: STATUS_PROPS,
     };
+
     return table;
 
     async function track<O extends TableRunOutcome<any, any, any>>(run: Promise<O>): Promise<O> {

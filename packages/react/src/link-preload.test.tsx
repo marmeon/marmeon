@@ -51,7 +51,11 @@ const Feature: PageComponent = () => <p>feature</p>;
 const Other: PageComponent = () => <p>other</p>;
 
 const modules = { Links, Feature, Other } as Record<string, PageComponent>;
-const resolveModules = resolveModulePages(Object.fromEntries(Object.entries(modules).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })])));
+const resolveModules = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(modules).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
+  ),
+);
 const resolve = vi.fn(resolveModules) as unknown as typeof resolveModules;
 const page = (name: string, url: string): PageObject => ({ component: `app/${name}`, props: {}, url, version: null });
 
@@ -69,17 +73,21 @@ beforeEach(() => {
   vi.mocked(resolve).mockClear();
   watching = new Set();
   let callback: (entries: { target: Element; isIntersecting: boolean; intersectionRatio: number }[]) => void = () => {};
+
   report = (element, ratio) => callback([{ target: element, isIntersecting: ratio > 0, intersectionRatio: ratio }]);
   (window as { IntersectionObserver?: unknown }).IntersectionObserver = class {
     constructor(next: typeof callback) {
       callback = next;
     }
+
     observe(element: Element) {
       watching.add(element);
     }
+
     unobserve(element: Element) {
       watching.delete(element);
     }
+
     disconnect() {
       watching.clear();
     }
@@ -96,8 +104,13 @@ afterEach(async () => {
 async function mount() {
   const initial = page('Links', '/a');
   const Component = await resolveModules(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (testId: string) => container.querySelector(`[data-testid="${testId}"]`)!;
@@ -107,6 +120,7 @@ const dwell = (ms: number) => act(async () => void (await new Promise((done) => 
 describe('<Link preload>', () => {
   it('says once in development that a link by href has nothing to preload (the first render of the file)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
     await mount();
     await until(() => expect(resolved('app/Feature')).toBe(1));
     await flush();

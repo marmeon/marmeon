@@ -22,22 +22,56 @@ describe('@marmeon/devtools/client is browser-safe', () => {
         lib: { entry: fileURLToPath(new URL('./index.ts', import.meta.url)), formats: ['es'], fileName: 'entry' },
         rolldownOptions: {
           external: (id, importer) => {
-            const bare = importer !== undefined && !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0') && !id.startsWith('@marmeon/');
+            const bare =
+              importer !== undefined &&
+              !id.startsWith('.') &&
+              !id.startsWith('/') &&
+              !id.startsWith('\0') &&
+              !id.startsWith('@marmeon/');
+
             if (bare || id.startsWith('node:')) {
               externals.add(id);
+
               return true;
             }
+
             return false;
           },
         },
       },
     })) as Rolldown.RolldownOutput[];
-    const modules = output.flatMap(({ output: chunks }) => chunks.flatMap((chunk) => (chunk.type === 'chunk' ? chunk.moduleIds.filter((id) => !id.startsWith('\0')).map((id) => relative(packages, id).replaceAll('\\', '/')) : [])));
+    const modules = output.flatMap(({ output: chunks }) =>
+      chunks.flatMap((chunk) =>
+        chunk.type === 'chunk'
+          ? chunk.moduleIds.filter((id) => !id.startsWith('\0')).map((id) => relative(packages, id).replaceAll('\\', '/'))
+          : [],
+      ),
+    );
+
     // A build replaces `import.meta.hot` with `undefined`: even this client, built, has no channel to report on.
-    expect(output.flatMap(({ output: chunks }) => chunks.map((chunk) => (chunk.type === 'chunk' ? chunk.code : ''))).join('\n')).not.toContain('marmeon:browser-log');
+    expect(
+      output.flatMap(({ output: chunks }) => chunks.map((chunk) => (chunk.type === 'chunk' ? chunk.code : ''))).join('\n'),
+    ).not.toContain('marmeon:browser-log');
     expect([...externals]).toEqual([]);
-    const shared = ['http/src/page.ts', 'http/src/protocol.ts', 'http/src/upload-header.ts', 'http/src/live-protocol.ts', 'router/src/url.ts'];
-    expect(modules.filter((id) => !id.startsWith('devtools/src/client/') && !id.startsWith('http/src/client/') && !shared.includes(id))).toEqual([]);
-    expect(modules).toEqual(expect.arrayContaining(['devtools/src/client/index.ts', 'devtools/src/client/bar.ts', 'http/src/client/features/devtools.ts']));
+    const shared = [
+      'http/src/page.ts',
+      'http/src/protocol.ts',
+      'http/src/upload-header.ts',
+      'http/src/live-protocol.ts',
+      'router/src/url.ts',
+    ];
+
+    expect(
+      modules.filter(
+        (id) => !id.startsWith('devtools/src/client/') && !id.startsWith('http/src/client/') && !shared.includes(id),
+      ),
+    ).toEqual([]);
+    expect(modules).toEqual(
+      expect.arrayContaining([
+        'devtools/src/client/index.ts',
+        'devtools/src/client/bar.ts',
+        'http/src/client/features/devtools.ts',
+      ]),
+    );
   }, 30_000);
 });

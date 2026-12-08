@@ -1,7 +1,30 @@
 import type { Translator } from '@marmeon/i18n';
-import { MjmlAll, MjmlAttributes, MjmlBody, MjmlButton, MjmlColumn, MjmlDocument, MjmlHead, MjmlPreview, MjmlSection, MjmlText } from '@marmeon/react/mail';
+import {
+  MjmlAll,
+  MjmlAttributes,
+  MjmlBody,
+  MjmlButton,
+  MjmlColumn,
+  MjmlDocument,
+  MjmlHead,
+  MjmlPreview,
+  MjmlSection,
+  MjmlText,
+} from '@marmeon/react/mail';
 
-export function SocialAccountLinkedView({ t, provider, account, at, appName }: { t: Translator; provider: string; account: string | null; at: Date; appName: string }) {
+export function SocialAccountLinkedView({
+  t,
+  provider,
+  account,
+  at,
+  appName,
+}: {
+  t: Translator;
+  provider: string;
+  account: string | null;
+  at: Date;
+  appName: string;
+}) {
   // The instant in UTC, named as such: the mail is read anywhere.
   const time = `${t.format.date(at, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC`;
   const who = account === null ? '' : t.get('oauth.mail.linked.who', { account });

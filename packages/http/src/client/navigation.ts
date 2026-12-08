@@ -8,23 +8,67 @@
  * No UI framework in here — an adapter (`<MarmeonApp>` of @marmeon/react) renders what the navigator hands it.
  */
 import type { DeferredResult, FlashKey, FlashMessage, ValidationErrors } from '../page.ts';
-import { ENTRY_HEADER, LOCATION_HEADER, protocolHeaders, REGION_HEADER, speaksProtocol, VERSION_HEADER, type PageObject } from '../protocol.ts';
+import {
+  ENTRY_HEADER,
+  LOCATION_HEADER,
+  protocolHeaders,
+  REGION_HEADER,
+  speaksProtocol,
+  VERSION_HEADER,
+  type PageObject,
+} from '../protocol.ts';
 import { pageInfo } from '../page-support.ts';
 import { DEFAULT_PAGE_CACHE_SIZE, LruMap, type CachedEntry } from './cache.ts';
-import { accepted, confirmRequest, DEFAULT_LEAVE_MESSAGE, nativeConfirm, type Confirm, type ConfirmHandler, type NativeDialogs } from './confirm.ts';
+import {
+  accepted,
+  confirmRequest,
+  DEFAULT_LEAVE_MESSAGE,
+  nativeConfirm,
+  type Confirm,
+  type ConfirmHandler,
+  type NativeDialogs,
+} from './confirm.ts';
 import type { DrawOptions, NavigatorCore, PlaceOptions, ReadOptions, SendInit } from './core.ts';
 import { PropLoader } from './deferred.ts';
 import { DocumentChange } from './document-change.ts';
-import { VisitEmitter, type Visit, type VisitCallbacks, type VisitEvent, type VisitEvents, type VisitProgress } from './events.ts';
+import {
+  VisitEmitter,
+  type Visit,
+  type VisitCallbacks,
+  type VisitEvent,
+  type VisitEvents,
+  type VisitProgress,
+} from './events.ts';
 import type { FeatureHandle } from './handle.ts';
-import { emptySlot, emptySlots, featureOf, type EntryStack, type Feature, type FeatureHook, type FeatureHooks, type PendingVisit, type Slot, type VisitPart } from './feature.ts';
+import {
+  emptySlot,
+  emptySlots,
+  featureOf,
+  type EntryStack,
+  type Feature,
+  type FeatureHook,
+  type FeatureHooks,
+  type PendingVisit,
+  type Slot,
+  type VisitPart,
+} from './feature.ts';
 import type { IgnoredGuard } from './features/guard.ts';
 import type { InstantVisit } from './features/instant.ts';
 import type { DevtoolsGlobal } from './features/devtools.ts';
 import type { LayerStack } from './features/layers.ts';
 import type { DeclaredRevalidation } from './features/revalidate-on-back.ts';
 import { FLASH, INBOX, takeFlash, type FlashListener } from './flash.ts';
-import { entry, HistoryWriter, isHistoryState, newKey, OWN, withPosition, type HistoryState, type NavigateEvent, type NavigationLike } from './history.ts';
+import {
+  entry,
+  HistoryWriter,
+  isHistoryState,
+  newKey,
+  OWN,
+  withPosition,
+  type HistoryState,
+  type NavigateEvent,
+  type NavigationLike,
+} from './history.ts';
 import type { Layer, LayerControl } from './layer.ts';
 import { loadLayers, loadViewTransitions } from './lazy.ts';
 import { mergePage, withQueryOf } from './merge.ts';
@@ -174,7 +218,11 @@ export interface NavigatorWindow {
     readonly readyState?: string;
     /** Whether the tab is shown — a live stream over HTTP/1.1 connects only while it is. */
     readonly visibilityState?: DocumentVisibilityState;
-    addEventListener?(type: 'DOMContentLoaded' | 'visibilitychange' | 'resume', listener: () => void, options?: AddEventListenerOptions): void;
+    addEventListener?(
+      type: 'DOMContentLoaded' | 'visibilitychange' | 'resume',
+      listener: () => void,
+      options?: AddEventListenerOptions,
+    ): void;
     removeEventListener?(type: 'visibilitychange' | 'resume', listener: () => void): void;
     /** View transitions — without them, a page changes without one. */
     startViewTransition?(options: { update: () => Promise<void>; types: string[] }): ViewTransitionLike;
@@ -191,7 +239,9 @@ export interface NavigatorWindow {
   readonly performance?: Pick<Performance, 'getEntriesByType'>;
   /** Links that prefetch when they scroll into view (`prefetch="viewport"`) — without it, they do nothing. */
   readonly IntersectionObserver?: new (
-    callback: (entries: readonly { readonly target: Element; readonly isIntersecting: boolean; readonly intersectionRatio: number }[]) => void,
+    callback: (
+      entries: readonly { readonly target: Element; readonly isIntersecting: boolean; readonly intersectionRatio: number }[],
+    ) => void,
     options: { threshold: number },
   ) => { observe(element: Element): void; unobserve(element: Element): void; disconnect(): void };
   /** For the upload progress of `FormData` visits — `fetch` cannot report it (over HTTP/1.1). */
@@ -288,6 +338,7 @@ type Hooks = { [K in FeatureHook]?: FeatureHooks[K][] };
 /** What `slots` keeps in `slot` — created on first use. */
 function held<T>(slots: Map<Slot<unknown>, unknown>, slot: Slot<T>): T {
   if (!slots.has(slot)) slots.set(slot, slot.create());
+
   return slots.get(slot) as T;
 }
 
@@ -337,6 +388,7 @@ export class Navigator {
 
   constructor(options: NavigatorOptions) {
     const { initialPage, render, window: win = globalThis.window, cacheSize = DEFAULT_PAGE_CACHE_SIZE, features = [] } = options;
+
     this.#render = render;
     const ask = options.confirm ?? nativeConfirm(win);
     const nav = this;
@@ -373,21 +425,28 @@ export class Navigator {
         // A new list each time: a hook loop under way (a visit waiting for its guard's answer) runs the hooks it started with.
         const hooks = (this.#hooks[name] ?? []) as object[];
         const order = this.#order;
+
         this.#orders.set(hook, order);
         let at = hooks.length;
+
         while (at > 0 && this.#orders.get(hooks[at - 1]!)! > order) at--;
         this.#hooks[name] = [...hooks.slice(0, at), hook, ...hooks.slice(at)] as never;
-        return () => void (this.#hooks[name] = (this.#hooks[name] as object[] | undefined)?.filter((other) => other !== hook) as never);
+
+        return () =>
+          void (this.#hooks[name] = (this.#hooks[name] as object[] | undefined)?.filter((other) => other !== hook) as never);
       },
       fire: (name, ...args) => void this.#all(name, ...args),
       entry: (slot, key = core.key!) => {
         let slots = this.#entries.get(key);
+
         if (!slots) this.#entries.set(key, (slots = new Map()));
+
         return held(slots, slot);
       },
       peek: (slot, key) => this.#entries.get(key)?.get(slot) as never,
       forget: (key, slot) => {
         const slots = this.#entries.get(key);
+
         if (slot) {
           if (slots?.has(slot)) emptySlot(slot, slots.get(slot) as never);
           slots?.delete(slot);
@@ -404,6 +463,7 @@ export class Navigator {
       mayLeave: async (leaving, ignore) => {
         if (ignore === true) return true;
         const blocking = core.blocking(leaving, ignore);
+
         return blocking.length === 0 || core.ask({ kind: 'leave', message: blocking[0]!.message ?? DEFAULT_LEAVE_MESSAGE });
       },
       ask: async (request) => {
@@ -432,6 +492,7 @@ export class Navigator {
       traverse: (state, own) => this.#traverse(state, own),
       own: () => this.#first('own') === true,
     } satisfies Partial<NavigatorCore> as Partial<Writable<NavigatorCore>> as Writable<NavigatorCore>;
+
     this.#core = core;
     core.version = initialPage.version ?? null;
     core.packageEntry = initialPage.entry ?? null;
@@ -446,14 +507,17 @@ export class Navigator {
           'Load it before the navigator is made and pass it with the features: features: [await loadHistoryFallback()] (createMarmeonApp does).',
       );
     }
+
     // The first page's flash messages fire once the app has started — never kept with the page.
     const { layers: _layers, ...withFlash } = initialPage;
     const page = this.#collect(withFlash);
+
     core.page = page;
     core.props = new PropLoader(core, page, initialPage.streamedProps ?? []);
     // Development only: the devtools' bar attaches to the navigator (`__MARMEON_DEVTOOLS_HOOK__`, set by its client,
     // which the Vite dev server alone serves) — a production build drops this line.
-    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.navigator?.(this);
+    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.navigator?.(this);
   }
 
   /**
@@ -462,8 +526,10 @@ export class Navigator {
    */
   use<API>(handle: FeatureHandle<API>): API {
     const feature = featureOf(handle);
+
     if (!this.#features.has(feature)) {
       const outer = this.#order;
+
       this.#order = feature.order ?? Infinity;
       try {
         this.#features.set(feature, feature.setup(this.#core));
@@ -471,6 +537,7 @@ export class Navigator {
         this.#order = outer;
       }
     }
+
     return this.#features.get(feature) as API;
   }
 
@@ -480,7 +547,9 @@ export class Navigator {
    */
   async load<API>(loader: () => Promise<Feature<API>>): Promise<API> {
     const feature = await loader();
+
     this.#loaded.set(loader, feature);
+
     return this.use(feature);
   }
 
@@ -490,6 +559,7 @@ export class Navigator {
    */
   loaded<API>(loader: () => Promise<Feature<API>>): API | undefined {
     const feature = this.#loaded.get(loader);
+
     return feature && this.use(feature as Feature<API>);
   }
 
@@ -501,6 +571,7 @@ export class Navigator {
   /** The layers on screen over the page, bottom first. */
   get layers(): readonly Layer[] {
     this.#adopt();
+
     return this.#core.layers;
   }
 
@@ -512,6 +583,7 @@ export class Navigator {
   /** Where the regions of the page on screen live — for the adapter's first page (later ones come with `render`). */
   get regionOwner(): RegionOwner {
     this.#adopt();
+
     return this.#core.owner;
   }
 
@@ -533,6 +605,7 @@ export class Navigator {
   start(): () => void {
     const core = this.#core;
     const restored = this.#adopt();
+
     // The navigator restores scroll positions itself — the browser's would apply before the page is rendered.
     if (core.window.history.scrollRestoration !== undefined) core.window.history.scrollRestoration = 'manual';
     // A reload or a session restore keeps the entry: back to where it was.
@@ -549,6 +622,7 @@ export class Navigator {
     core.started = true;
     this.#all('started');
     this.#flushFlash();
+
     return () => {
       core.started = false;
       core.window.navigation?.removeEventListener('navigate', this.#onNavigate);
@@ -565,6 +639,7 @@ export class Navigator {
    */
   subscribe(listener: (page: PageObject) => void): () => void {
     this.#pageListeners.add(listener);
+
     return () => void this.#pageListeners.delete(listener);
   }
 
@@ -574,6 +649,7 @@ export class Navigator {
    */
   on<E extends VisitEvent>(event: E, listener: VisitEvents[E]): () => void {
     if (event === 'flash') return this.#core.flash.listen(listener as FlashListener);
+
     return this.#events.on(event as Exclude<E, 'flash'>, listener as VisitEvents[Exclude<E, 'flash'>]);
   }
 
@@ -593,6 +669,7 @@ export class Navigator {
   /** Follows {@link visiting} — and {@link isPending}. Returns the function that stops it. */
   subscribeVisiting(listener: () => void): () => void {
     this.#visitingListeners.add(listener);
+
     return () => void this.#visitingListeners.delete(listener);
   }
 
@@ -625,7 +702,12 @@ export class Navigator {
    */
   reload(options: Omit<VisitOptions, 'method'> = {}): Promise<PageObject | undefined> {
     // The page's URL — not the window's: under a layer, the window shows the layer's.
-    return this.visit(atOrigin(this.#core.page.url, this.#core.window), { replace: true, preserveScroll: true, preserveState: true, ...options });
+    return this.visit(atOrigin(this.#core.page.url, this.#core.window), {
+      replace: true,
+      preserveScroll: true,
+      preserveState: true,
+      ...options,
+    });
   }
 
   /** Where a postponed new build loads — undefined while none is waiting. For "a new version is available". */
@@ -659,11 +741,16 @@ export class Navigator {
   }
 
   /** The first result of hook `name` that is not undefined — a pipeline hook's (the feature that takes it). */
-  #first<K extends FeatureHook>(name: K, ...args: Parameters<FeatureHooks[K]>): Exclude<ReturnType<FeatureHooks[K]>, void> | undefined {
+  #first<K extends FeatureHook>(
+    name: K,
+    ...args: Parameters<FeatureHooks[K]>
+  ): Exclude<ReturnType<FeatureHooks[K]>, void> | undefined {
     for (const hook of this.#hooks[name] ?? []) {
       const result = (hook as (...args: unknown[]) => unknown)(...args);
+
       if (result !== undefined) return result as Exclude<ReturnType<FeatureHooks[K]>, void>;
     }
+
     return undefined;
   }
 
@@ -682,11 +769,20 @@ export class Navigator {
   async #visit(from: LayerControl | undefined, url: string, options: VisitOptions): Promise<PageObject | undefined> {
     this.#adopt();
     const core = this.#core;
-    const { method = 'get', data, replace = false, preserveScroll = false, headers = {}, async: background = false, preserveUrl = false } = options;
+    const {
+      method = 'get',
+      data,
+      replace = false,
+      preserveScroll = false,
+      headers = {},
+      async: background = false,
+      preserveUrl = false,
+    } = options;
     const preserveState = options.preserveState ?? method !== 'get';
 
     // Nothing but http(s) is visited or loaded — a `javascript:` or `data:` address from a link, a redirect or app code does nothing.
     const target = navigable(url, core.window.location.href);
+
     if (!target) return undefined;
     const current = from ? from.layer.page : core.page;
     // A partial reload names the page (or layer) it reloads: the server sends only some props when it renders that one.
@@ -694,7 +790,8 @@ export class Navigator {
     // The levels it takes off the screen: the page and every layer — or, opening a layer, those over where it opens. A visit that
     // keeps what is on screen (in the background, a partial reload, "load more", a reload of the same page) takes none.
     const level = from ? from.layer.depth : 0;
-    const keeps = background || preserveUrl || partial !== undefined || (preserveState && target.pathname + target.search === current.url);
+    const keeps =
+      background || preserveUrl || partial !== undefined || (preserveState && target.pathname + target.search === current.url);
     const pending: PendingVisit = {
       options,
       method,
@@ -707,43 +804,54 @@ export class Navigator {
       partial: partial !== undefined,
       takes: false,
     };
+
     // Its own confirmation first — the core asks, whatever features are attached: a no sends nothing.
     if (options.confirm !== undefined && !(await core.ask(confirmRequest(options.confirm)))) return undefined;
     // A feature may stop it (unsaved changes) — asking only when one is concerned: otherwise it starts at once (in the
     // same task).
     for (const hook of this.#hooks.visit ?? []) {
       let go = hook(pending);
+
       if (go instanceof Promise) go = await go;
       if (go === false) return undefined;
     }
+
     // A view transition: its code before the visit starts — the first time (a chunk of its own; one that cannot load: none).
     if (options.viewTransition ?? core.options.viewTransition) await this.load(loadViewTransitions).catch(() => undefined);
     if (target.origin !== core.window.location.origin) {
       // Another site: the browser goes there. Visits only ever read answers of this one.
       this.#all('unload');
       this.#away(target.href);
+
       return undefined;
     }
+
     // A new build was postponed: the user's next visit (a GET — a form is never thrown away) loads its page fully. One
     // that would have kept the page (a partial reload) asks first when unsaved changes are on screen.
     if (core.documentChange.newVersion !== undefined && !background && method === 'get') {
       if (keeps && options.ignoreGuards !== true && !(await core.mayLeave(() => true, options.ignoreGuards))) return undefined;
       this.#all('unload');
       this.#away(target.href);
+
       return undefined;
     }
+
     // What a full load the server asks for (a new build) would lose that this visit was allowed to leave already.
-    const consented = options.ignoreGuards === true || (!keeps && level === 0 && options.layer !== true) ? true : options.ignoreGuards;
+    const consented =
+      options.ignoreGuards === true || (!keeps && level === 0 && options.layer !== true) ? true : options.ignoreGuards;
+
     // A write changes what pages fetched ahead show: none of them is used after it.
     if (method !== 'get') this.#all('write');
 
     const request = buildRequest(target, method, data);
+
     pending.url = request.url;
     // A layer's request: sent as one — and the layers' code, when it is not here yet, loads beside it.
     if (pending.layer) {
       request.headers[REGION_HEADER] = 'layer';
       void this.#layers(true);
     }
+
     // A plain GET visit — it may take a page fetched ahead (or wait for its request, still under way).
     pending.takes = method === 'get' && partial === undefined && Object.keys(headers).length === 0;
     // What the features add to it: a page fetched ahead, an instant visit's placeholder, a form's ghost row.
@@ -753,31 +861,54 @@ export class Navigator {
     const patched = applyPatches(listOf(options.optimistic));
     const prefetched = parts.find((part) => part.page)?.page;
     const named = options.name !== undefined ? { name: options.name } : {};
-    const visit: Visit = background ? { url: request.url, method, async: true, ...named } : { url: request.url, method, ...named };
+    const visit: Visit = background
+      ? { url: request.url, method, async: true, ...named }
+      : { url: request.url, method, ...named };
     // An async visit lands only on the page (or the layer) it started from.
     const fromKey = core.key;
     // Development only: a plain GET visit with nothing to show meanwhile — no placeholder, nothing fetched ahead — is timed.
-    const timed = (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && pending.takes && !keeps && !pending.layer && !options.instant && !prefetched;
+    const timed =
+      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+      pending.takes &&
+      !keeps &&
+      !pending.layer &&
+      !options.instant &&
+      !prefetched;
     const startedAt = timed ? performance.now() : 0;
+
     try {
       return await this.#request(visit, options, async (signal, onProgress) => {
         for (const part of parts) part.sending?.(signal);
         let page = prefetched ? await untilAborted(prefetched, signal) : undefined;
+
         if (!page) {
           if (signal.aborted) return undefined;
           const response = await this.#send(
             request.url,
-            { method, headers: { ...request.headers, ...Object.assign({}, ...parts.map((part) => part.headers)), ...(partial === undefined ? {} : partialReloadHeaders(partial, options.only, options.except)), ...headers }, body: request.body, signal },
+            {
+              method,
+              headers: {
+                ...request.headers,
+                ...Object.assign({}, ...parts.map((part) => part.headers)),
+                ...(partial === undefined ? {} : partialReloadHeaders(partial, options.only, options.except)),
+                ...headers,
+              },
+              body: request.body,
+              signal,
+            },
             onProgress,
           );
+
           // Left meanwhile (a 409 of a request in the background: signed out): the answer is not read — nothing of it is taken.
           if (signal.aborted) return undefined;
           // What answers a layer's request — a layer, its close — needs the layers' code.
           if (pending.layer && !(await this.#needLayers(signal, request.url))) return undefined;
           const answered = this.#first('response', response, pending, visit);
+
           if (answered) return answered;
           page = await this.#read(response, { replace, failed: true, consented }, visit, options);
         }
+
         if (!page || signal.aborted) return undefined;
         // The server answered with a layer (it may, to any visit) and nothing loaded the layers yet: their code
         // first — never shown as a page, never dropped.
@@ -788,12 +919,28 @@ export class Navigator {
         for (const part of parts) part.landed?.();
         for (const [target, ids] of patched) target.settle(ids, false, { quiet: true });
         // Some props of the same page (or layer): into the ones it has. (Another page — a redirect to the login — came in full.)
-        if (partial !== undefined && page.component === partial && current.component === partial) page = mergePage(current, page, options.reset);
+        if (partial !== undefined && page.component === partial && current.component === partial)
+          page = mergePage(current, page, options.reset);
         // The URL — and so the query state — stays the one of the page on screen.
         if (preserveUrl) page = withQueryOf({ ...page, url: current.url }, current);
-        const shown = await this.#place(from, page, { method, replace, preserveScroll, preserveState, preserveUrl, partial: partial !== undefined, hash: preserveUrl ? '' : target.hash }, signal);
+        const shown = await this.#place(
+          from,
+          page,
+          {
+            method,
+            replace,
+            preserveScroll,
+            preserveState,
+            preserveUrl,
+            partial: partial !== undefined,
+            hash: preserveUrl ? '' : target.hash,
+          },
+          signal,
+        );
+
         if (timed && shown && performance.now() - startedAt > SLOW_VISIT_MS) {
           const where = options.name ?? page.route ?? target.pathname;
+
           if (!this.#slowVisits.has(where)) {
             this.#slowVisits.add(where);
             console.warn(
@@ -801,11 +948,14 @@ export class Navigator {
             );
           }
         }
+
         if (shown) {
           const errors = validationErrors(shown);
+
           if (errors) this.#events.emit('error', options.onError, errors, visit);
           else this.#events.emit('success', options.onSuccess, pageInfo(shown), visit);
         }
+
         return shown;
       });
     } finally {
@@ -816,13 +966,20 @@ export class Navigator {
   }
 
   /** Where a visit's answer goes — see {@link Navigator.#visit}: a feature takes it (layers), anything else is the page. */
-  async #place(from: LayerControl | undefined, page: PageObject, options: PlaceOptions, signal: AbortSignal): Promise<PageObject | undefined> {
+  async #place(
+    from: LayerControl | undefined,
+    page: PageObject,
+    options: PlaceOptions,
+    signal: AbortSignal,
+  ): Promise<PageObject | undefined> {
     const placed = this.#first('place', from, page, options);
+
     if (placed) return placed;
     const { method, replace, preserveScroll, preserveState, preserveUrl, hash } = options;
     // Redirected back to the same URL (a failed form), or kept the URL ("load more"): replace, don't stack history entries.
     const sameUrl = page.url === this.#core.window.location.pathname + this.#core.window.location.search;
     const history = replace || preserveUrl || (method !== 'get' && sameUrl) ? 'replace' : 'push';
+
     return this.#show(page, history, { preserveScroll, preserveState, hash }, signal);
   }
 
@@ -832,6 +989,7 @@ export class Navigator {
    */
   #adopt(): HistoryState | undefined {
     const core = this.#core;
+
     if (core.key !== undefined) return undefined;
     const state: unknown = core.history.state;
     // A reload or session restore keeps the entry's key (and scroll); the page itself came fresh from the server.
@@ -840,18 +998,25 @@ export class Navigator {
     const position = restored ? core.scroll.of(restored) : TOP;
     // A deep link (a layer's URL): the layers take the entry — the page under them gets a key of its own, in memory only.
     const pageKey = this.#first('adopt', key, position) ?? key;
-    if ((process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && pageKey === key && core.initial?.layers?.length) {
+
+    if (
+      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+      pageKey === key &&
+      core.initial?.layers?.length
+    ) {
       console.warn(
         '[marmeon:C8] The document is a layer’s URL (a deep link, a reload), but the layers were not attached before the navigator took over the history — ' +
           'the page beneath shows without them. Attach them before the first render: await navigator.load(loadLayers) (createMarmeonApp does).',
       );
     }
+
     core.initial = undefined;
     core.key = pageKey;
     core.owner = core.ownerOf(pageKey);
     core.props.adopt(pageKey, core.page);
     core.cache.set(pageKey, { page: core.page });
     if (pageKey === key) core.history.replace(entry(core.page, key, position), core.window.location.href);
+
     return restored;
   }
 
@@ -864,6 +1029,7 @@ export class Navigator {
     const core = this.#core;
     const drawing = this.#startDrawing();
     const signal = visitSignal ? AbortSignal.any([visitSignal, drawing.signal]) : drawing.signal;
+
     // Back restores where the page being left was scrolled to.
     if (history === 'push') this.#save();
     core.scroll.cancelSave();
@@ -877,12 +1043,14 @@ export class Navigator {
     // sort link): replaced in place, they stay; pushed, the new entry starts with a copy. Any other page starts empty — an
     // entry replaced by it forgets what it kept.
     let owner = core.owner;
+
     if (history === 'push' || !keep || top !== core.key) {
       // Before the draw on purpose: the new owner must start without the slots the entry kept (a stale replace has dropped them already).
       if (history === 'replace') core.forget(key);
       owner = core.ownerOf(key);
       if (keep) this.#all('carry', core.owner, owner);
     }
+
     try {
       try {
         // In a view transition's update when one runs — the history entry and the scroll follow once it is in.
@@ -893,14 +1061,19 @@ export class Navigator {
         if (signal.aborted) return undefined;
         // The page's code could not be loaded (a chunk gone after a deployment, offline): the browser loads it.
         this.#away(page.url);
+
         return undefined;
       }
+
       // Its code came in after a newer visit, Back/Forward or leaving the document took over: nothing of this page is written.
       if (signal.aborted) {
         if (owner !== core.owner) owner.close();
+
         return undefined;
       }
+
       const arrived = preserveScroll ? core.scroll.current() : TOP;
+
       core.key = key;
       core.history[history](entry(page, key, arrived), page.url + hash);
       this.#all('page');
@@ -911,6 +1084,7 @@ export class Navigator {
       if (!preserveScroll) core.scroll.apply(TOP);
       if (hash) core.window.document?.getElementById(decodeURIComponent(hash.slice(1)))?.scrollIntoView();
       core.props.load();
+
       return page;
     } finally {
       this.#endDrawing(drawing);
@@ -920,6 +1094,7 @@ export class Navigator {
   /** A page render begins: the one under way (its answer is stale now) is aborted. */
   #startDrawing(): AbortController {
     this.#drawing?.abort();
+
     return (this.#drawing = new AbortController());
   }
 
@@ -940,6 +1115,7 @@ export class Navigator {
     const core = this.#core;
     const top = core.top();
     const leaving = this.#first('position') ?? core.scroll.current();
+
     core.scroll.set(top, leaving);
     core.history.replace(this.#first('state', top, leaving) ?? entry(core.page, top, leaving), core.window.location.href);
   }
@@ -953,12 +1129,24 @@ export class Navigator {
   readonly #onNavigate = (event: Event): void => {
     const navigate = event as unknown as NavigateEvent;
     const core = this.#core;
+
     if (navigate.info === OWN) return navigate.intercept(MANUAL);
     // WebKit leaves a traversal's destination without its state; the entry it goes to has it (same entry, same invariant).
-    const state: unknown = navigate.destination.getState() ?? (navigate.navigationType === 'traverse' ? core.history.entryState(navigate.destination.key) : undefined);
-    if (navigate.navigationType !== 'traverse' || !navigate.canIntercept || core.left || !isHistoryState(state) || state.key === core.top()) return;
+    const state: unknown =
+      navigate.destination.getState() ??
+      (navigate.navigationType === 'traverse' ? core.history.entryState(navigate.destination.key) : undefined);
+
+    if (
+      navigate.navigationType !== 'traverse' ||
+      !navigate.canIntercept ||
+      core.left ||
+      !isHistoryState(state) ||
+      state.key === core.top()
+    )
+      return;
     // A traversal a feature caused itself (a layer closing by going back): the visit under way is not cancelled by it.
     const own = this.#first('own') === true;
+
     // A feature takes it (the guard cancels it, or goes back when it cannot be cancelled).
     if (this.#first('navigate', navigate, state, own)) return;
     if (!core.transitioning) this.#save();
@@ -969,28 +1157,34 @@ export class Navigator {
   /** Back/Forward to an entry of this navigator — from the Navigation API (`navigate`) or the History fallback (`popstate`). */
   async #traverse(state: HistoryState, own: boolean): Promise<void> {
     const core = this.#core;
+
     if (state.layer) {
       const loading = this.#layers();
+
       if (loading !== true) {
         // A layer's entry, and the layers' code is not here (the document was loaded since): it loads first, then the
         // entry is followed — unless Back/Forward went on meanwhile. The visit under way is left, as by any Back.
         this.#inFlight?.abort();
         const loaded = await loading;
         const now: unknown = core.history.state;
+
         if (core.left || !isHistoryState(now) || now.key !== state.key) return;
         // Like a page's code that cannot load: the browser loads the entry.
         if (!loaded) return this.#away();
       }
     }
+
     // A feature takes it (a layer closing by going back, tab sync: an entry of another epoch); others follow it (an instant visit ends).
     if (this.#first('popState', state, own)) return;
     if (!own) {
       this.#inFlight?.abort();
       this.#drawing?.abort();
     }
+
     // A save still pending belongs to the entry just left; the browser already switched to the new one.
     core.scroll.cancelSave();
     const stack = this.#first('stack', state.key) ?? (core.cache.get(state.key) && { page: state.key });
+
     if (stack) return this.#arriveAt(state, stack, own);
     this.#all('popped');
     if (!this.#first('restore', state)) await this.#restore(state.url, state.key, core.scroll.of(state));
@@ -1003,16 +1197,21 @@ export class Navigator {
    */
   async #arriveAt(state: HistoryState, stack: EntryStack, own: boolean): Promise<void> {
     const core = this.#core;
+
     try {
       if (stack.page === core.key && !core.left) {
         await this.#first('rearrange', stack, own);
+
         return;
       }
+
       this.#all('page');
       const base = core.cache.peek(stack.page)!;
+
       core.key = stack.page;
       // The entry's islands come back with it, from memory — no request (but what their views declare reloads).
       const owner = core.ownerOf(stack.page, true);
+
       this.#switchOwner(owner);
       this.#setPage(base.page);
       this.#all('arrive', stack);
@@ -1028,6 +1227,7 @@ export class Navigator {
   async #arrive(page: PageObject, position: Scroll, owner: RegionOwner): Promise<void> {
     const core = this.#core;
     const drawing = this.#startDrawing();
+
     core.transitioning = true;
     try {
       await this.#draw(core.paint(core.key!, page), { preserveState: false, owner, signal: drawing.signal }, 'traverse');
@@ -1046,22 +1246,28 @@ export class Navigator {
   /** Back/Forward to an entry whose page is not in memory: the server decides what it shows now. */
   async #restore(url: string, key: string, position: Scroll): Promise<void> {
     const visit: Visit = { url, method: 'get' };
+
     await this.#request(visit, {}, async (signal) => {
       let response: Response;
+
       try {
         response = await this.#send(url, { method: 'get', headers: {}, signal });
       } catch (error) {
         if (signal.aborted) throw error;
         // The server cannot be asked (offline): let the browser load the entry itself.
         this.#away();
+
         return undefined;
       }
+
       if (signal.aborted) return undefined;
       // An error page is what this URL shows now — like a full load would.
       const page = await this.#read(response, { replace: true, failed: false }, visit, {});
+
       if (!page || signal.aborted) return undefined;
       // Signed out meanwhile? Then the server sent the login page — and the entry is the login page now.
       await this.#restorePage(page, key, position);
+
       return page;
     });
   }
@@ -1069,11 +1275,13 @@ export class Navigator {
   /** The entry `key` shows `page` now (the server's answer for an entry not in memory — a page where a layer was, too). */
   async #restorePage(page: PageObject, key: string, position: Scroll): Promise<void> {
     const core = this.#core;
+
     core.history.replace(entry(page, key, position), page.url);
     this.#all('page');
     core.key = key;
     core.forget(key);
     const owner = core.ownerOf(key);
+
     core.cache.set(key, { page });
     this.#switchOwner(owner);
     this.#setPage(page);
@@ -1088,14 +1296,17 @@ export class Navigator {
 
   readonly #onScroll = (): void => {
     const core = this.#core;
+
     if (core.transitioning || core.key === undefined) return;
     core.scroll.set(core.key, core.scroll.current());
     // Into the entry too, for a reload or a session restore — debounced: browsers throttle replaceState.
     core.scroll.saveLater(() => {
       const key = core.key;
       const state: unknown = core.history.state;
+
       if (core.transitioning || key === undefined || !isHistoryState(state) || state.key !== key) return;
       const position = core.scroll.get(key);
+
       if (position) core.history.replace(withPosition(state, position), core.window.location.href);
     });
   };
@@ -1114,6 +1325,7 @@ export class Navigator {
   ): Promise<PageObject | undefined> {
     const events = this.#events;
     const controller = new AbortController();
+
     if (visit.async) {
       this.#background.add(controller);
     } else {
@@ -1121,14 +1333,18 @@ export class Navigator {
       this.#inFlight = controller;
       this.#setVisiting(visit);
     }
+
     events.emit('start', callbacks.onStart, visit);
     try {
       const page = await task(controller.signal, (progress) => events.emit('progress', callbacks.onProgress, progress, visit));
+
       if (controller.signal.aborted) events.emit('cancel', callbacks.onCancel, visit);
+
       return page;
     } catch (cause) {
       if (controller.signal.aborted) events.emit('cancel', callbacks.onCancel, visit);
       else events.emit('exception', callbacks.onException, { type: 'network', visit, cause });
+
       return undefined;
     } finally {
       if (this.#inFlight === controller) this.#inFlight = undefined;
@@ -1146,42 +1362,77 @@ export class Navigator {
    * (409, a response to a read that is not a page), or the visit failed: a 5xx (when `failed`) or a write's answer that is
    * no page, reported as an `exception`.
    */
-  async #read(response: Response, { replace, failed, consented }: ReadOptions, visit: Visit, callbacks: VisitCallbacks): Promise<PageObject | undefined> {
+  async #read(
+    response: Response,
+    { replace, failed, consented }: ReadOptions,
+    visit: Visit,
+    callbacks: VisitCallbacks,
+  ): Promise<PageObject | undefined> {
     if (isForeign(response, this.#core.window)) {
       // A redirect led to another site: nothing of it is read as a page — the browser follows it with a full load.
       await response.body?.cancel();
       this.#away(response.url);
+
       return undefined;
     }
+
     if (response.status === 409 && response.headers.has(LOCATION_HEADER)) {
       // A new build, or signing in or out: load the page fully. The pages in memory go with this document.
       await this.#core.documentChange.change(response, replace ? 'replace' : 'assign', consented);
+
       return undefined;
     }
+
     const isPage = speaksProtocol(response.headers);
+
     if (failed && response.status >= 500) {
       // The page stays (and whatever was typed into it); the app shows the server's error as a fallback.
       const page = isPage ? this.#collect((await response.json()) as PageObject) : undefined;
       const html = isPage ? undefined : await response.text();
-      this.#events.emit('exception', callbacks.onException, { type: 'server', visit, status: response.status, page: page && pageInfo(page), html });
+
+      this.#events.emit('exception', callbacks.onException, {
+        type: 'server',
+        visit,
+        status: response.status,
+        page: page && pageInfo(page),
+        html,
+      });
+
       return undefined;
     }
+
     // The write's own answer, not a redirect's: a redirect names a GET target (a download, say) the server took the write for.
-    const redirected = response.redirected || (response.url !== '' && stripHash(response.url) !== stripHash(new URL(atOrigin(visit.url, this.#core.window), this.#core.window.location.href).href));
+    const redirected =
+      response.redirected ||
+      (response.url !== '' &&
+        stripHash(response.url) !==
+          stripHash(new URL(atOrigin(visit.url, this.#core.window), this.#core.window.location.href).href));
+
     if (!isPage && visit.method !== 'get' && !redirected) {
       // The answer to a write is no page (a proxy's 413 or 429, a JSON error): loading the URL with GET would lose what was typed.
       // The page stays, as after a 5xx.
       const isHtml = response.headers.get('content-type')?.includes('text/html');
       const html = isHtml ? await response.text() : undefined;
+
       if (!isHtml) await response.body?.cancel();
-      this.#events.emit('exception', callbacks.onException, { type: 'server', visit, status: response.status, page: undefined, html });
+      this.#events.emit('exception', callbacks.onException, {
+        type: 'server',
+        visit,
+        status: response.status,
+        page: undefined,
+        html,
+      });
+
       return undefined;
     }
+
     if (!isPage) {
       // Not a page (e.g. a 401 JSON or a file download): let the browser handle it.
       this.#away(response.url || visit.url);
+
       return undefined;
     }
+
     return this.#collect((await response.json()) as PageObject);
   }
 
@@ -1189,20 +1440,35 @@ export class Navigator {
    * Sends a request with the page headers — through XHR for `FormData` with a progress listener (upload progress): its code loads
    * with the first such upload (a chunk of its own); one that cannot load sends it with `fetch`, without progress.
    */
-  #send(url: string, { method, headers, body, signal }: SendInit, onProgress?: (progress: VisitProgress) => void): Promise<Response> {
+  #send(
+    url: string,
+    { method, headers, body, signal }: SendInit,
+    onProgress?: (progress: VisitProgress) => void,
+  ): Promise<Response> {
     const init = {
       method: method.toUpperCase(),
       // The once props held: the server does not compute them again.
-      headers: { ...protocolHeaders(), ...(this.#core.version ? { [VERSION_HEADER]: this.#core.version } : {}), ...(this.#core.packageEntry ? { [ENTRY_HEADER]: this.#core.packageEntry } : {}), ...this.#core.once.headers(), ...headers },
+      headers: {
+        ...protocolHeaders(),
+        ...(this.#core.version ? { [VERSION_HEADER]: this.#core.version } : {}),
+        ...(this.#core.packageEntry ? { [ENTRY_HEADER]: this.#core.packageEntry } : {}),
+        ...this.#core.once.headers(),
+        ...headers,
+      },
       body,
       signal,
     };
     const Xhr = this.#core.window.XMLHttpRequest;
     // Always at this origin: a path of `//host/x` would be another host's.
     const target = atOrigin(url, this.#core.window);
+
     if (body instanceof FormData && onProgress && Xhr) {
-      return import('./upload.ts').then(({ sendWithProgress }) => sendWithProgress(Xhr, target, init, onProgress), () => this.#core.window.fetch(target, init));
+      return import('./upload.ts').then(
+        ({ sendWithProgress }) => sendWithProgress(Xhr, target, init, onProgress),
+        () => this.#core.window.fetch(target, init),
+      );
     }
+
     return this.#core.window.fetch(target, init);
   }
 
@@ -1213,22 +1479,31 @@ export class Navigator {
   async #fetchPage(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<PageObject | undefined> {
     if (this.#core.left) return undefined;
     const controller = new AbortController();
+
     this.#background.add(controller);
     const combined = AbortSignal.any([signal, controller.signal]);
+
     try {
       const response = await this.#send(url, { method: 'get', headers, signal: combined });
+
       if (this.#core.left || combined.aborted || isForeign(response, this.#core.window)) {
         await response.body?.cancel();
+
         return undefined;
       }
+
       if (response.status === 409 && response.headers.has(LOCATION_HEADER)) {
         await this.#core.documentChange.change(response, 'assign');
+
         return undefined;
       }
+
       if (!response.ok || !speaksProtocol(response.headers)) {
         await response.body?.cancel();
+
         return undefined;
       }
+
       return this.#collect((await response.json()) as PageObject);
     } catch {
       return undefined;
@@ -1255,11 +1530,17 @@ export class Navigator {
   #collect(page: PageObject): PageObject {
     // It follows live channels: the core attaches the live feature — server-driven, like the layers; once there, it
     // follows the screen itself. A chunk that cannot load: no hints (the page works without them).
-    if (page.live) import('./features/live.ts').then((module) => this.use(module.live), () => {});
+    if (page.live)
+      import('./features/live.ts').then(
+        (module) => this.use(module.live),
+        () => {},
+      );
     // Not set yet while the navigator is made: the loader looks at its first page itself.
     this.#core.props?.expect(page);
     const { page: rest, flash } = takeFlash(page);
+
     if (flash.length > 0) this.#core.inbox.push(...flash);
+
     // Once props: kept when they came, put back when the server skipped them (they are held).
     return this.#core.once.receive(rest);
   }
@@ -1279,6 +1560,7 @@ export class Navigator {
   async #draw(page: PageObject, options: DrawOptions, how?: 'push' | 'replace' | 'traverse', keep = false): Promise<void> {
     this.#all('draw');
     const run = () => this.#render(page, { owner: this.#core.owner, layers: [], ...this.#extras(), ...options });
+
     await ((how && this.#first('swap', run, how, keep)) ?? run());
     // A render dropped as stale leaves the messages in the inbox: they fire with the page that lands.
     if (!options.signal?.aborted) this.#flushFlash();
@@ -1293,6 +1575,7 @@ export class Navigator {
   /** Whether a feature named `name` is attached — by name: a wrapped one (a test's) counts too. */
   #has(name: string): boolean {
     for (const feature of this.#features.keys()) if (feature.name === name) return true;
+
     return false;
   }
 
@@ -1303,6 +1586,7 @@ export class Navigator {
    */
   #layers(asked = false): true | Promise<boolean> {
     if (this.#has('layers')) return true;
+
     return (this.#layersLoading ??= this.#loadLayers(asked));
   }
 
@@ -1314,8 +1598,10 @@ export class Navigator {
           'Open layers with <Link layer> or visit(url, { layer: true }) to load them before.',
       );
     }
+
     try {
       await this.load(this.#core.options.loadLayers ?? loadLayers);
+
       return true;
     } catch {
       return false;
@@ -1331,11 +1617,13 @@ export class Navigator {
    */
   #needLayers(signal: AbortSignal, url: string): true | Promise<boolean> {
     const loading = this.#layers();
+
     return (
       loading === true ||
       loading.then((loaded) => {
         if (signal.aborted || this.#core.left) return false;
         if (!loaded) this.#away(url);
+
         return loaded;
       })
     );
@@ -1344,6 +1632,7 @@ export class Navigator {
   /** Leaves the document (see {@link #leave}): the browser loads `url` — or, without one, the entry it is on. */
   #away(url?: string): void {
     const target = url === undefined ? undefined : navigable(atOrigin(url, this.#core.window), this.#core.window.location.href);
+
     if (url !== undefined && !target) return;
     this.#leave();
     if (!target) this.#core.window.location.reload();
@@ -1357,6 +1646,7 @@ export class Navigator {
    */
   #leave(): void {
     const core = this.#core;
+
     core.left = true;
     for (const slots of this.#entries.values()) emptySlots(slots);
     this.#entries.clear();
@@ -1375,7 +1665,10 @@ export class Navigator {
 /** The validation errors a page carries (the shared `errors` prop), or undefined when there are none. */
 function validationErrors(page: PageObject): ValidationErrors | undefined {
   const errors = (page.props as { errors?: unknown }).errors;
-  return typeof errors === 'object' && errors !== null && Object.keys(errors).length > 0 ? (errors as ValidationErrors) : undefined;
+
+  return typeof errors === 'object' && errors !== null && Object.keys(errors).length > 0
+    ? (errors as ValidationErrors)
+    : undefined;
 }
 
 /** `url` without its fragment: a response's URL never has one. */

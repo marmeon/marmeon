@@ -32,19 +32,32 @@ export function upgradeGuide(text: string, from: Version, to: Version): GuideSec
   const headings = headingsOf(page);
   const last = releaseOf(to);
   const sections: GuideSection[] = [];
+
   headings.forEach((heading, index) => {
     if (heading.level !== 2) return;
     const match = SECTION.exec(lines[heading.line]!);
     const [version, previous] = [parseVersion(match?.[1] ?? ''), parseVersion(match?.[2] ?? '')];
+
     if (!version || !previous || compareVersions(version, from) <= 0 || compareVersions(version, last) > 0) return;
     const end = headings.slice(index + 1).find((next) => next.level <= 2)?.line ?? lines.length;
     const entries: GuideEntry[] = [];
+
     for (const entry of headings.slice(index + 1)) {
       if (entry.line >= end) break;
       const parts = entry.level === 4 ? ENTRY.exec(entry.text) : null;
-      if (parts) entries.push({ impact: parts[1]!.toLowerCase() as GuideEntry['impact'], title: parts[2]!, anchor: entry.anchor });
+
+      if (parts)
+        entries.push({ impact: parts[1]!.toLowerCase() as GuideEntry['impact'], title: parts[2]!, anchor: entry.anchor });
     }
-    sections.push({ version, from: previous, anchor: heading.anchor, entries, markdown: lines.slice(heading.line, end).join('\n').trimEnd() });
+
+    sections.push({
+      version,
+      from: previous,
+      anchor: heading.anchor,
+      entries,
+      markdown: lines.slice(heading.line, end).join('\n').trimEnd(),
+    });
   });
+
   return sections.sort((a, b) => compareVersions(a.version, b.version));
 }

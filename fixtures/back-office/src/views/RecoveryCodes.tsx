@@ -7,6 +7,7 @@ import { Head, Link, useLayer, useTranslation } from '@marmeon/react';
 export default function RecoveryCodes({ codes, signedOut }: { codes: string[]; signedOut: boolean }) {
   const t = useTranslation('office');
   const layer = useLayer();
+
   return (
     <section data-area="office">
       <Head title={t('codes.title')} />

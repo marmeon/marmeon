@@ -59,14 +59,19 @@ function flaw(entry: string, negated: boolean): string | undefined {
   if (entry.startsWith('/')) return 'it starts with "/" — globs are relative to the app root';
   if (entry.includes('\\')) return 'it uses "\\" — separate folders with "/"';
   if (/[{}]/.test(entry)) return 'it uses braces — list each alternative as its own entry';
-  if (/[?[\]]/.test(entry)) return 'it uses "?" or "[…]" — the build and the lint preset would read them differently; spell the names out or use "*"';
+  if (/[?[\]]/.test(entry))
+    return 'it uses "?" or "[…]" — the build and the lint preset would read them differently; spell the names out or use "*"';
   if (/[()|]/.test(entry)) return 'it uses "(", ")" or "|" (an extglob) — list each alternative as its own entry';
   if (entry.includes('!')) return 'it has "!" after its start — only a leading "!" takes files out';
   const segments = entry.split('/');
+
   if (segments.includes('')) return 'it has an empty segment (a doubled or a trailing "/")';
   if (segments.some((segment) => segment === '.' || segment === '..')) return 'it has a "." or ".." segment';
   const last = segments[segments.length - 1] as string;
-  if (!/[*.]/.test(last)) return `it names a folder, which matches no file — write ${JSON.stringify(`${negated ? '!' : ''}${entry}/**`)}`;
+
+  if (!/[*.]/.test(last))
+    return `it names a folder, which matches no file — write ${JSON.stringify(`${negated ? '!' : ''}${entry}/**`)}`;
+
   return undefined;
 }
 
@@ -79,41 +84,55 @@ function flaw(entry: string, negated: boolean): string | undefined {
  */
 export function declaredServerModules(root: string): readonly string[] {
   let text: string;
+
   try {
     text = readFileSync(join(root, 'package.json'), 'utf8');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
+
     if (code === 'ENOENT') return Object.freeze([]);
+
     return refuse(`cannot be read (${typeof code === 'string' ? code : 'unknown error'})`);
   }
+
   let json: unknown;
+
   try {
     json = JSON.parse(text);
   } catch {
     return refuse('is not valid JSON');
   }
+
   if (typeof json !== 'object' || json === null || Array.isArray(json)) return refuse('is not a JSON object');
   if (!Object.hasOwn(json, 'marmeon')) return Object.freeze([]);
   const field = (json as Record<string, unknown>).marmeon;
+
   if (typeof field !== 'object' || field === null || Array.isArray(field)) {
     return refuse(`"marmeon" is not an object (keys: ${MARMEON_KEYS.join(', ')})`);
   }
+
   for (const key of Object.keys(field)) {
     if (!(MARMEON_KEYS as readonly string[]).includes(key)) {
       return refuse(`"marmeon" has an unknown key ${JSON.stringify(key).slice(0, 80)} (known: ${MARMEON_KEYS.join(', ')})`);
     }
   }
+
   // Own properties only: a polluted Object.prototype must not supply a `serverModules` the file does not have.
   if (!Object.hasOwn(field, 'serverModules')) return Object.freeze([]);
   const list = (field as Record<string, unknown>).serverModules;
+
   if (!Array.isArray(list)) return refuse('"marmeon"."serverModules" is not a list of globs');
   const entries: string[] = [];
+
   list.forEach((entry: unknown, index: number) => {
     if (typeof entry !== 'string') return refuse(`"marmeon"."serverModules" entry ${index} is not a string`);
     const negated = entry.startsWith('!');
     const reason = flaw(negated ? entry.slice(1) : entry, negated);
-    if (reason !== undefined) return refuse(`"marmeon"."serverModules" entry ${index} (${JSON.stringify(entry).slice(0, 80)}): ${reason}`);
+
+    if (reason !== undefined)
+      return refuse(`"marmeon"."serverModules" entry ${index} (${JSON.stringify(entry).slice(0, 80)}): ${reason}`);
     entries.push(entry);
   });
+
   return Object.freeze(entries);
 }

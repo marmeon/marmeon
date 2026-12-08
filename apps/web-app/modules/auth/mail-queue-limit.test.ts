@@ -10,7 +10,9 @@ describe('the limit of the mail queue', () => {
     try {
       const connections = app.make(QueueConnections);
       expect(connections.options(connections.default).driver).toBe('database');
-      expect(() => connections.limit('mail', Limit.perMinute(10))).toThrow('The "mail" queue of the database connection has a limit already');
+      expect(() => connections.limit('mail', Limit.perMinute(10))).toThrow(
+        'The "mail" queue of the database connection has a limit already',
+      );
     } finally {
       await app.close();
     }

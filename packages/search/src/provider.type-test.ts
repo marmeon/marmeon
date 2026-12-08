@@ -27,6 +27,7 @@ describe('static searchDrivers', () => {
       static searchDrivers = { typesense: (port: number) => (port > 0 ? driver : driver) };
       boot(): void {}
     };
+
     void [fine, shape, value, context];
   });
 });

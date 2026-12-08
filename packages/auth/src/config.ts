@@ -26,7 +26,13 @@ export const AuthConfig = defineConfig('auth', {
      */
     AUTH_SESSION_MAX_HOURS: env.integer(HOURS).min(1, HOURS).max(720, HOURS).default(24),
     /** The remember-me cookie (encrypted, HttpOnly); over HTTPS its name gets the `__Host-` prefix. */
-    AUTH_REMEMBER_COOKIE: env.string().regex(/^(?!__(host|secure)-)[\w-]+$/i, 'Expected letters, digits, _ and -, without a __Host- or __Secure- prefix: the framework adds __Host- itself').default('marmeon_remember'),
+    AUTH_REMEMBER_COOKIE: env
+      .string()
+      .regex(
+        /^(?!__(host|secure)-)[\w-]+$/i,
+        'Expected letters, digits, _ and -, without a __Host- or __Secure- prefix: the framework adds __Host- itself',
+      )
+      .default('marmeon_remember'),
     /** How long a password confirmation counts for `confirmedPassword()` routes, in seconds (default 15 minutes). */
     AUTH_PASSWORD_TIMEOUT_SECONDS: whole(900, 1),
     /** How long a password reset link works, in minutes (1 to 1440: a link in a mail archive must not stay good for long). See `docs/passwords.md#configuration`. */
@@ -38,7 +44,10 @@ export const AuthConfig = defineConfig('auth', {
     /** Seconds an account must wait between two requests that send a link for a new address (private registration); a request inside the pause is answered as usual and sends nothing. */
     AUTH_EMAIL_CHANGE_THROTTLE_SECONDS: whole(60, 0),
     /** The prefix of API tokens (`marmeon_…`) — secret scanners recognize leaked tokens by it. */
-    AUTH_TOKEN_PREFIX: env.string().regex(/^(?:[a-z0-9_]{0,15}_)?$/, 'empty, or lower-case letters and digits ending in _ (16 at most)').default('marmeon_'),
+    AUTH_TOKEN_PREFIX: env
+      .string()
+      .regex(/^(?:[a-z0-9_]{0,15}_)?$/, 'empty, or lower-case letters and digits ending in _ (16 at most)')
+      .default('marmeon_'),
     /**
      * Private registration (the default): registration and the change of address never tell whether an address has an account —
      * the same answer in the same time, a note to the owner instead. `false` (or `0`) makes them say "taken"; outside development
@@ -81,30 +90,31 @@ export const AuthConfig = defineConfig('auth', {
     .renamed('AUTH_RESET_EXPIRE', 'AUTH_RESET_MINUTES')
     .renamed('AUTH_RESET_THROTTLE', 'AUTH_RESET_THROTTLE_SECONDS')
     .renamed('AUTH_EMAIL_CHANGE_THROTTLE', 'AUTH_EMAIL_CHANGE_THROTTLE_SECONDS'),
-  resolve: (e) => refuseOldKeys({
-    rememberDays: e.AUTH_REMEMBER_DAYS,
-    /** Whether "Keep me signed in" is on (`AUTH_REMEMBER_DAYS` above 0). */
-    remember: e.AUTH_REMEMBER_DAYS > 0,
-    sessionMaxSeconds: e.AUTH_SESSION_MAX_HOURS * 3600,
-    rememberCookie: e.AUTH_REMEMBER_COOKIE,
-    appName: e.APP_NAME,
-    /** The issuer a package guard shows for its second factor, in place of `appName`; `undefined` for the app. */
-    twoFactorIssuer: undefined as string | undefined,
-    loginAttemptsPerMinute: e.AUTH_LOGIN_ATTEMPTS_PER_MINUTE,
-    accountSignInsPerDay: e.AUTH_ACCOUNT_SIGN_INS_PER_DAY,
-    deviceCookieDays: e.AUTH_DEVICE_COOKIE_DAYS,
-    passwordTimeoutSeconds: e.AUTH_PASSWORD_TIMEOUT_SECONDS,
-    resetMinutes: e.AUTH_RESET_MINUTES,
-    resetThrottleSeconds: e.AUTH_RESET_THROTTLE_SECONDS,
-    emailChangeMinutes: e.AUTH_EMAIL_CHANGE_MINUTES,
-    emailChangeThrottleSeconds: e.AUTH_EMAIL_CHANGE_THROTTLE_SECONDS,
-    tokenPrefix: e.AUTH_TOKEN_PREFIX,
-    privateRegistration: e.AUTH_PRIVATE_REGISTRATION,
-    /** Days before `auth:prune-unverified` deletes an account without a confirmed address — 0: it deletes none. */
-    unverifiedDays: e.AUTH_UNVERIFIED_DAYS,
-    /** A new password revokes every API token of the account, in the transaction of the new hash. */
-    revokeTokensOnPasswordChange: e.AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE,
-  }),
+  resolve: (e) =>
+    refuseOldKeys({
+      rememberDays: e.AUTH_REMEMBER_DAYS,
+      /** Whether "Keep me signed in" is on (`AUTH_REMEMBER_DAYS` above 0). */
+      remember: e.AUTH_REMEMBER_DAYS > 0,
+      sessionMaxSeconds: e.AUTH_SESSION_MAX_HOURS * 3600,
+      rememberCookie: e.AUTH_REMEMBER_COOKIE,
+      appName: e.APP_NAME,
+      /** The issuer a package guard shows for its second factor, in place of `appName`; `undefined` for the app. */
+      twoFactorIssuer: undefined as string | undefined,
+      loginAttemptsPerMinute: e.AUTH_LOGIN_ATTEMPTS_PER_MINUTE,
+      accountSignInsPerDay: e.AUTH_ACCOUNT_SIGN_INS_PER_DAY,
+      deviceCookieDays: e.AUTH_DEVICE_COOKIE_DAYS,
+      passwordTimeoutSeconds: e.AUTH_PASSWORD_TIMEOUT_SECONDS,
+      resetMinutes: e.AUTH_RESET_MINUTES,
+      resetThrottleSeconds: e.AUTH_RESET_THROTTLE_SECONDS,
+      emailChangeMinutes: e.AUTH_EMAIL_CHANGE_MINUTES,
+      emailChangeThrottleSeconds: e.AUTH_EMAIL_CHANGE_THROTTLE_SECONDS,
+      tokenPrefix: e.AUTH_TOKEN_PREFIX,
+      privateRegistration: e.AUTH_PRIVATE_REGISTRATION,
+      /** Days before `auth:prune-unverified` deletes an account without a confirmed address — 0: it deletes none. */
+      unverifiedDays: e.AUTH_UNVERIFIED_DAYS,
+      /** A new password revokes every API token of the account, in the transaction of the new hash. */
+      revokeTokensOnPasswordChange: e.AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE,
+    }),
 });
 export type AuthConfig = ConfigOf<typeof AuthConfig>;
 
@@ -121,16 +131,20 @@ function refuseOldKeys<T extends object>(config: T): T {
     Object.defineProperty(config, old, {
       enumerable: false,
       get() {
-        throw new TypeError(`AuthConfig.${old} was renamed AuthConfig.${now} — the value is the same number, now with its unit in the name.`);
+        throw new TypeError(
+          `AuthConfig.${old} was renamed AuthConfig.${now} — the value is the same number, now with its unit in the name.`,
+        );
       },
     });
   }
+
   Object.defineProperty(config, 'protected', {
     enumerable: false,
     get() {
       throw new TypeError('AuthConfig.protected is gone: ask environment.isProtected().');
     },
   });
+
   return config;
 }
 

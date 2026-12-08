@@ -1,4 +1,15 @@
-import { defineConfig, defineSolutions, env, EnvironmentConfig, LogContextSources, Logger, Redactor, type Application, type ConfigOf, type ServiceProvider } from '@marmeon/core';
+import {
+  defineConfig,
+  defineSolutions,
+  env,
+  EnvironmentConfig,
+  LogContextSources,
+  Logger,
+  Redactor,
+  type Application,
+  type ConfigOf,
+  type ServiceProvider,
+} from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
 import { contextPropagates, flushSdk, loadOtelApi, OTEL_INSTALL, OtelSetupError, sdkRegistered, type OtelApi } from './api.ts';
 import { instrument } from './tracer.ts';
@@ -63,7 +74,7 @@ export class OtelServiceProvider implements ServiceProvider {
       for: OtelSetupError,
       solve: () => ({
         title: 'Install the OpenTelemetry API',
-        text: '@marmeon/otel records spans through @opentelemetry/api, an optional peer the app installs — the SDK and its exporter are the app\'s too.',
+        text: "@marmeon/otel records spans through @opentelemetry/api, an optional peer the app installs — the SDK and its exporter are the app's too.",
         command: OTEL_INSTALL,
         docs: 'docs/observability.md#installation',
       }),
@@ -77,19 +88,29 @@ export class OtelServiceProvider implements ServiceProvider {
   async boot(app: Application): Promise<void> {
     const config = app.container.make(OtelConfig);
     const logger = app.container.make(Logger).child({ channel: 'otel' });
+
     // The specification asks for a warning, and for the value to count as `false`.
     if (config.sdkDisabledUnrecognised) {
       logger.warn('OTEL_SDK_DISABLED is neither "true" nor "false": spans stay on. Only "true" disables them.');
     }
+
     if (config.disabled) return;
     const api = await loadOtelApi();
+
     if (!sdkRegistered(api)) {
-      logger.debug('No OpenTelemetry SDK is registered — no spans. Start one before the app boots (docs/observability.md#starting-the-sdk).');
+      logger.debug(
+        'No OpenTelemetry SDK is registered — no spans. Start one before the app boots (docs/observability.md#starting-the-sdk).',
+      );
+
       return;
     }
+
     if (!contextPropagates(api)) {
-      logger.warn('OpenTelemetry has no context manager: spans are recorded, but never nested (a query is not the child of its request). NodeSDK registers one; with a bare TracerProvider, register AsyncLocalStorageContextManager.');
+      logger.warn(
+        'OpenTelemetry has no context manager: spans are recorded, but never nested (a query is not the child of its request). NodeSDK registers one; with a bare TracerProvider, register AsyncLocalStorageContextManager.',
+      );
     }
+
     this.#api = api;
     this.#logger = logger;
     this.#off = instrument(app, api, {
@@ -107,15 +128,21 @@ export class OtelServiceProvider implements ServiceProvider {
     this.#off = undefined;
     const api = this.#api;
     const logger = this.#logger;
+
     this.#api = undefined;
     this.#logger = undefined;
     if (!api) return;
     // The SDK's provider (behind the API's proxy) exports what it still holds: the spans of the last requests and jobs.
     const outcome = await flushSdk(api, FLUSH_DEADLINE_MS);
+
     if (outcome === 'failed') {
       guardedLog(() => logger?.warn('The OpenTelemetry SDK failed to flush on shutdown: the last spans may be lost.'));
     } else if (outcome === 'timed-out') {
-      guardedLog(() => logger?.warn(`The OpenTelemetry SDK did not finish flushing within ${FLUSH_DEADLINE_MS} ms of the shutdown: the last spans may be lost.`));
+      guardedLog(() =>
+        logger?.warn(
+          `The OpenTelemetry SDK did not finish flushing within ${FLUSH_DEADLINE_MS} ms of the shutdown: the last spans may be lost.`,
+        ),
+      );
     }
   }
 }

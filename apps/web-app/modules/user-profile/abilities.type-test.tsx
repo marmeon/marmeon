@@ -17,7 +17,9 @@ const links = [{ id: 1, user_id: 1, label: 'Notes', url: 'https://example.com' }
 
 export async function Projections() {
   // One boolean per named ability — typed by the names, lazy until asked for (or awaited).
-  expectTypeOf(gate.abilities(profile, ProfilePolicy, ['update', 'viewEmail'])).toEqualTypeOf<Projection<{ update: boolean; viewEmail: boolean }>>();
+  expectTypeOf(gate.abilities(profile, ProfilePolicy, ['update', 'viewEmail'])).toEqualTypeOf<
+    Projection<{ update: boolean; viewEmail: boolean }>
+  >();
   expectTypeOf(await gate.abilities(profile, ProfilePolicy, ['update'])).toEqualTypeOf<{ update: boolean }>();
   // Abilities without a resource: no resource argument.
   expectTypeOf(await gate.abilities(DashboardPolicy, ['viewMembers'])).toEqualTypeOf<{ viewMembers: boolean }>();

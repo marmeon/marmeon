@@ -41,7 +41,9 @@ export class EditUserProfileController extends Controller {
         bio: user.bio,
         // The picture as it is now — the upload's own preview (blob:) shows over it while a new one is chosen.
         avatar: user.avatar_path ? this.#storage.disk('public').url(user.avatar_path) : null,
-        links: (await this.#gate.withAbilities(await this.#directory.links(user.id), ProfileLinkPolicy, ['delete'])).map(({ user_id: _owner, ...link }) => link),
+        links: (await this.#gate.withAbilities(await this.#directory.links(user.id), ProfileLinkPolicy, ['delete'])).map(
+          ({ user_id: _owner, ...link }) => link,
+        ),
       },
       // A failed submit without JavaScript comes back here: refill the fields from old().
       old: this.#session.old() as { name?: string; bio?: string },

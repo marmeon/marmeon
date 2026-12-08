@@ -60,23 +60,30 @@ const FRAME_OPTIONS = /^\s*(?:DENY|SAMEORIGIN)\s*$/i;
 /** Every comma-separated token is a known policy (browsers use the last one they know, so one unknown token must not pass). */
 function isReferrerPolicy(value: string): boolean {
   const tokens = value.split(',').map((token) => token.trim().toLowerCase());
+
   return tokens.every((token) => (REFERRER_POLICIES as readonly string[]).includes(token));
 }
 
 function compileHsts(hsts: HstsOptions): string {
   const { includeSubDomains = false, preload = false } = hsts;
   let maxAge: number;
+
   try {
     maxAge = durationToSeconds(hsts.maxAge);
   } catch (error) {
     throw new TypeError(`securityHeaders(): hsts.maxAge is no span of time: ${(error as Error).message}`, { cause: error });
   }
+
   if (!Number.isSafeInteger(maxAge) || maxAge < 0) {
-    throw new TypeError(`securityHeaders(): hsts.maxAge must be a whole number of seconds (0 withdraws HSTS), got ${String(maxAge)}.`);
+    throw new TypeError(
+      `securityHeaders(): hsts.maxAge must be a whole number of seconds (0 withdraws HSTS), got ${String(maxAge)}.`,
+    );
   }
+
   if (preload && (!includeSubDomains || maxAge < YEAR)) {
     throw new TypeError(`securityHeaders(): hsts.preload needs includeSubDomains and a maxAge of at least ${YEAR} (one year).`);
   }
+
   return `max-age=${maxAge}${includeSubDomains ? '; includeSubDomains' : ''}${preload ? '; preload' : ''}`;
 }
 
@@ -96,14 +103,19 @@ export function securityHeaders(options: SecurityHeadersOptions = {}): Middlewar
       // whose headers are immutable — Response.redirect).
       const secured = editableResponse(await next());
       const headers = secured.headers;
+
       headers.set('x-content-type-options', 'nosniff');
       // A route's own value stays when it is a valid one; an invalid one (passed through from an upstream answer, say) protects nothing.
-      if (referrerPolicy && !isReferrerPolicy(headers.get('referrer-policy') ?? '')) headers.set('referrer-policy', referrerPolicy);
+      if (referrerPolicy && !isReferrerPolicy(headers.get('referrer-policy') ?? ''))
+        headers.set('referrer-policy', referrerPolicy);
       if (frameOptions && !FRAME_OPTIONS.test(headers.get('x-frame-options') ?? '')) headers.set('x-frame-options', frameOptions);
       if (hstsValue && ctx.request.url.startsWith('https:')) headers.set('strict-transport-security', hstsValue);
+
       return secured;
     }
   };
+
   Object.defineProperty(SecurityHeaders, 'name', { value: 'SecurityHeaders' });
+
   return SecurityHeaders;
 }

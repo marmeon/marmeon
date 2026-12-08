@@ -1,4 +1,12 @@
-import { defineConfig, env, environment, type Application, type ConfigOf, type Container, type ServiceProvider } from '@marmeon/core';
+import {
+  defineConfig,
+  env,
+  environment,
+  type Application,
+  type ConfigOf,
+  type Container,
+  type ServiceProvider,
+} from '@marmeon/core';
 import { Router } from '@marmeon/router';
 import { DevDocument } from './dev-document.ts';
 import { DevRequestRecorder, type RequestRecorder } from './error-page/recorder-token.ts';
@@ -6,7 +14,8 @@ import { healthPathsOf } from './health.ts';
 import { isProxyEntry } from './proxies.ts';
 import { ServerTiming } from './server-timing.ts';
 
-const BODY_UNIT_CONVERSION = 'in whole MB now: `8m` → `8`, bytes ÷ 1,048,576; under 1 MB use `createHttpKernel({ maxBodyBytes })`';
+const BODY_UNIT_CONVERSION =
+  'in whole MB now: `8m` → `8`, bytes ÷ 1,048,576; under 1 MB use `createHttpKernel({ maxBodyBytes })`';
 
 /** The server's configuration: `PORT`, `HOST` and the `SERVER_*` variables. See docs/deployment.md#configuration. */
 export const ServerConfig = defineConfig('server', {
@@ -33,7 +42,8 @@ export const ServerConfig = defineConfig('server', {
       .list(env.string())
       .check(
         (entries) => entries.every(isProxyEntry),
-        (entries) => `Expected addresses or ranges like 10.0.0.0/8, or *: ${entries.filter((entry) => !isProxyEntry(entry)).join(', ')} is not one (use * if every peer is your proxy)`,
+        (entries) =>
+          `Expected addresses or ranges like 10.0.0.0/8, or *: ${entries.filter((entry) => !isProxyEntry(entry)).join(', ')} is not one (use * if every peer is your proxy)`,
       )
       .default([]),
     /** Overrides the asset version derived from the build — e.g. the git commit of the deployment. */
@@ -47,13 +57,20 @@ export const ServerConfig = defineConfig('server', {
      * Where the health endpoints answer: liveness at this path, readiness below it (`/up/ready`). `off`: neither —
      * e.g. when the app's own route needs `/up`.
      */
-    SERVER_HEALTH_PATH: env.string().regex(/^(?:off|\/[\w./-]*[\w-])$/, 'Expected a path like /up or /healthz (no trailing slash), or off').default('/up'),
+    SERVER_HEALTH_PATH: env
+      .string()
+      .regex(/^(?:off|\/[\w./-]*[\w-])$/, 'Expected a path like /up or /healthz (no trailing slash), or off')
+      .default('/up'),
     /**
      * Seconds the server keeps taking requests after SIGTERM: `/up/ready` answers 503 at once, so a load balancer stops
      * sending new ones, and only then the server closes and drains. Default 0 — set it (5 is typical) behind a load
      * balancer that learns about a stopping instance only from its probes (kamal-proxy, Traefik, a cloud load balancer).
      */
-    SERVER_SHUTDOWN_DELAY_SECONDS: env.number('Expected seconds, like 5 or 0.5').min(0, 'Expected seconds, like 5 or 0.5').max(300, 'Expected at most 300 seconds').default(0),
+    SERVER_SHUTDOWN_DELAY_SECONDS: env
+      .number('Expected seconds, like 5 or 0.5')
+      .min(0, 'Expected seconds, like 5 or 0.5')
+      .max(300, 'Expected at most 300 seconds')
+      .default(0),
     /**
      * Seconds an idle keep-alive connection stays open. Default 65 — longer than the proxy in front keeps its idle
      * connections to the app (nginx's upstream `keepalive_timeout` 60 s, an AWS load balancer's idle timeout 60 s): the side that
@@ -123,15 +140,18 @@ export class ServerServiceProvider implements ServiceProvider {
 
   async boot(app: Application): Promise<void> {
     const config = app.container.make(ServerConfig);
+
     // So `claimedBy()` knows where the health check answers in a command too, where no kernel starts.
     if (app.container.has(Router)) app.container.make(Router).bindHealthPaths(healthPathsOf(config.health));
     if (config.serverTiming) {
       this.#timing = new ServerTiming(app);
       app.container.instance(ServerTiming, this.#timing);
     }
+
     if (config.debug) {
       // Loaded only here: a production server never imports the error page's code.
       const { createRequestRecorder } = await import('./error-page/recorder.ts');
+
       this.#recorder = createRequestRecorder(app);
       app.container.instance(DevRequestRecorder, this.#recorder);
     }

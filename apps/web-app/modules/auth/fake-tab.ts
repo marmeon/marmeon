@@ -1,7 +1,14 @@
 import { PAGE_SCRIPT_ID, type PageObject } from '@marmeon/http/protocol';
 import type { ActionOptions, OptimisticUpdate, Reloading } from '@marmeon/http/client';
 import { actions, layers, optimistic } from '@marmeon/http/client/adapter';
-import { loadHistoryFallback, Navigator, prefetchWith, type NavigatorWindow, type PropsPatch, type ReloadSpec } from '@marmeon/http/client/adapter';
+import {
+  loadHistoryFallback,
+  Navigator,
+  prefetchWith,
+  type NavigatorWindow,
+  type PropsPatch,
+  type ReloadSpec,
+} from '@marmeon/http/client/adapter';
 import type { createHttpKernel } from '@marmeon/server';
 import { expect } from 'vitest';
 
@@ -101,7 +108,11 @@ export class FakeTab {
    */
   async submitElsewhere(method: string, path: string, form: Record<string, string>): Promise<void> {
     const cookie = [...this.#cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-    const response = await this.#kernel.request(path, { method, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', 'x-xsrf-token': this.xsrf() }, body: new URLSearchParams(form) });
+    const response = await this.#kernel.request(path, {
+      method,
+      headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', 'x-xsrf-token': this.xsrf() },
+      body: new URLSearchParams(form),
+    });
     expect(response.status).toBe(303);
   }
 
@@ -163,7 +174,8 @@ export class FakeTab {
     this.index++;
     const to = this.entries[this.index]!;
     const live = this.#docs.get(to.docState);
-    if (live && live === this.#current && to.docState === from.docState) this.#dispatch(live, 'popstate', { state: JSON.parse(to.state) });
+    if (live && live === this.#current && to.docState === from.docState)
+      this.#dispatch(live, 'popstate', { state: JSON.parse(to.state) });
     else await this.#load(to.url, 'traverse');
     await this.idle();
   }
@@ -204,7 +216,11 @@ export class FakeTab {
     } else {
       const entry = this.entries[this.index]!;
       // A redirect while loading the entry: it is that page now, its old state does not belong to it.
-      this.entries[this.index] = { url: finalUrl, state: finalUrl === entry.url ? entry.state : 'null', docState: mode === 'replace' ? this.#nextDocState++ : entry.docState };
+      this.entries[this.index] = {
+        url: finalUrl,
+        state: finalUrl === entry.url ? entry.state : 'null',
+        docState: mode === 'replace' ? this.#nextDocState++ : entry.docState,
+      };
     }
     this.#boot(page, this.entries[this.index]!.docState, noStore);
   }
@@ -260,7 +276,11 @@ export class FakeTab {
           tab.index++;
         },
         replaceState(state: unknown, _title: string, url?: string | URL | null) {
-          tab.entries[tab.index] = { ...entry(), url: new URL(url ?? entry().url, entry().url).href, state: JSON.stringify(state) };
+          tab.entries[tab.index] = {
+            ...entry(),
+            url: new URL(url ?? entry().url, entry().url).href,
+            state: JSON.stringify(state),
+          };
         },
         // Closing a layer goes back — a task later, like the browser's.
         go(delta: number) {
@@ -309,7 +329,11 @@ export class FakeTab {
     for (let hop = 0; hop < 10; hop++) {
       this.requests.push(`${method} ${target.pathname}${kind === 'visit' ? ' (visit)' : ''}`);
       const cookie = [...this.#cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-      const response = await this.#kernel.request(target.pathname + target.search, { method, headers: { ...headers, ...(cookie ? { cookie } : {}) }, body });
+      const response = await this.#kernel.request(target.pathname + target.search, {
+        method,
+        headers: { ...headers, ...(cookie ? { cookie } : {}) },
+        body,
+      });
       for (const line of response.headers.getSetCookie()) {
         const [pair, ...attributes] = line.split(';');
         const [name, value] = [pair!.slice(0, pair!.indexOf('=')), pair!.slice(pair!.indexOf('=') + 1)];

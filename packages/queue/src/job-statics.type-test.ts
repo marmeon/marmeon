@@ -39,4 +39,9 @@ export const numericConnection = queue.dispatch(NumericConnection, {});
 export const bulkSettingsObject = queue.bulk([[ListenerStyle, {}]]);
 
 // Every field of the dispatch options is carried over when the options are copied: a new option fails here until `COPIED_OPTION_KEYS` lists it.
-export const copiesEveryOption: Exclude<keyof DispatchOptions | keyof UniqueDispatchOptions, (typeof COPIED_OPTION_KEYS)[number] | 'queue' | 'connection'> extends never ? true : never = true;
+export const copiesEveryOption: Exclude<
+  keyof DispatchOptions | keyof UniqueDispatchOptions,
+  (typeof COPIED_OPTION_KEYS)[number] | 'queue' | 'connection'
+> extends never
+  ? true
+  : never = true;

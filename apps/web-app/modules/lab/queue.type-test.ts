@@ -25,7 +25,9 @@ export async function Results(queue: Queue, job: JobContext) {
 }
 
 export async function Composition(queue: Queue) {
-  const batch = await queue.batch([[CountWordsJob, { text: 'a b' }]], { then: [NotifyBatchDoneJob, { run: crypto.randomUUID() }] });
+  const batch = await queue.batch([[CountWordsJob, { text: 'a b' }]], {
+    then: [NotifyBatchDoneJob, { run: crypto.randomUUID() }],
+  });
   const ids: readonly string[] = batch.jobIds;
   const flow = await queue.flow(SummarizeJob, {}, [[CountWordsJob, { text: 'a b' }]]);
   const parent: string = flow.jobId;

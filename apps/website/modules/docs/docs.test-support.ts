@@ -22,7 +22,8 @@ export const SECTIONS = [
   'Package Development',
 ];
 
-const searched = (response: { page(): { props: unknown } | undefined }) => (response.page()!.props as { results: SearchResults }).results;
+const searched = (response: { page(): { props: unknown } | undefined }) =>
+  (response.page()!.props as { results: SearchResults }).results;
 /** The section hits of a search answer. */
 export const results = (response: { page(): { props: unknown } | undefined }) => [...searched(response).sections];
 /** The page hits of a search answer. */

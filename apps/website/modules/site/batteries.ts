@@ -46,7 +46,8 @@ export const VALIDATION = {
   field: 'title',
   label: 'Title',
   max: 120,
-  value: 'Groceries for the whole week, the weekend and the days after, with the list for the market, the bakery and the florist on top of it',
+  value:
+    'Groceries for the whole week, the weekend and the days after, with the list for the market, the bakery and the florist on top of it',
   error: 'The title field must not be longer than 120 characters.',
 } as const;
 

@@ -5,7 +5,10 @@ import type { useAbsoluteUrl } from './head.tsx';
 const organization: JsonLdNode = { '@type': 'Organization', '@id': 'https://example.com/#org', name: 'Shop' };
 
 export const node: JsonLd = { '@context': 'https://schema.org', '@type': 'Article', headline: 'Hello' };
-export const graph: JsonLd = { '@context': 'https://schema.org', '@graph': [organization, { '@type': ['WebSite'], publisher: { '@id': 'x' } }] };
+export const graph: JsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [organization, { '@type': ['WebSite'], publisher: { '@id': 'x' } }],
+};
 export const several: HeadFields = { jsonLd: [node, graph, organization] };
 
 // @ts-expect-error — `@graph` is a list of nodes

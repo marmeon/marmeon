@@ -10,6 +10,7 @@ describe('check:release — the tree-moving commands are found in linear time', 
     ['overlapping starts', `echo ${'git -! '.repeat(50_000)}`],
   ])('%s', (_name, text) => {
     const start = performance.now();
+
     movesTheTree(text);
     expect(performance.now() - start).toBeLessThan(200);
   });

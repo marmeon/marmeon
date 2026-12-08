@@ -39,9 +39,30 @@ export interface PasskeyTable {
 }
 
 /** The columns readiness waits for on `passkeys`. */
-export const PASSKEY_COLUMNS = ['id', 'user_id', 'user_handle', 'credential_id', 'public_key', 'algorithm', 'sign_count', 'transports', 'aaguid', 'backup_eligible', 'backed_up', 'name', 'last_used_at', 'suspended_at', 'created_at', 'updated_at'] as const satisfies readonly (keyof PasskeyTable)[];
+export const PASSKEY_COLUMNS = [
+  'id',
+  'user_id',
+  'user_handle',
+  'credential_id',
+  'public_key',
+  'algorithm',
+  'sign_count',
+  'transports',
+  'aaguid',
+  'backup_eligible',
+  'backed_up',
+  'name',
+  'last_used_at',
+  'suspended_at',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof PasskeyTable)[];
 
-type Tables = { [PASSKEYS_TABLE]: PasskeyTable; [RECOVERY_CODES_TABLE]: { user_id: number | string }; [TWO_FACTOR_TABLE]: { id: number; user_id: number | string; confirmed_at: string | Date | null } };
+type Tables = {
+  [PASSKEYS_TABLE]: PasskeyTable;
+  [RECOVERY_CODES_TABLE]: { user_id: number | string };
+  [TWO_FACTOR_TABLE]: { id: number; user_id: number | string; confirmed_at: string | Date | null };
+};
 
 /** The column of the hash shape: not in {@link PasskeyTable}, so an app without it is never asked for it. */
 const HASH_COLUMN = 'credential_id_hash';
@@ -109,6 +130,7 @@ const flag = (value: unknown) => value === true || value === 1 || value === '1' 
 
 function recordOf(row: RowOf<PasskeyTable>): PasskeyRecord {
   const transports = typeof row.transports === 'string' ? (JSON.parse(row.transports) as unknown) : row.transports;
+
   return {
     id: Number(row.id),
     userId: row.user_id as AuthUserId,
@@ -151,7 +173,9 @@ export class PasskeyStore extends TwoFactorState {
   constructor(
     connections: Connections,
     clock: Clock,
-    options: { readonly tables?: { readonly passkeys?: string; readonly twoFactor?: string; readonly recoveryCodes?: string } } = {},
+    options: {
+      readonly tables?: { readonly passkeys?: string; readonly twoFactor?: string; readonly recoveryCodes?: string };
+    } = {},
   ) {
     super();
     this.#connections = connections;
@@ -159,7 +183,10 @@ export class PasskeyStore extends TwoFactorState {
     // The statements are typed on the default names; the names given here are checked and reach them as identifiers only.
     this.#passkeys = assertTableName('PasskeyStore', options.tables?.passkeys ?? PASSKEYS_TABLE) as typeof PASSKEYS_TABLE;
     this.#twoFactor = assertTableName('PasskeyStore', options.tables?.twoFactor ?? TWO_FACTOR_TABLE) as typeof TWO_FACTOR_TABLE;
-    this.#recoveryCodes = assertTableName('PasskeyStore', options.tables?.recoveryCodes ?? RECOVERY_CODES_TABLE) as typeof RECOVERY_CODES_TABLE;
+    this.#recoveryCodes = assertTableName(
+      'PasskeyStore',
+      options.tables?.recoveryCodes ?? RECOVERY_CODES_TABLE,
+    ) as typeof RECOVERY_CODES_TABLE;
     this.#rows = rowsIn(this.#passkeys);
     this.#hashedRows = hashedRowsIn(this.#passkeys);
   }
@@ -167,12 +194,19 @@ export class PasskeyStore extends TwoFactorState {
   /** `['passkey']` when the account has at least one passkey. */
   async factors(userId: AuthUserId): Promise<readonly SecondFactor[]> {
     const row = await this.#db().selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).executeTakeFirst();
+
     return row === undefined ? [] : ['passkey'];
   }
 
   /** The registration of the account's oldest passkey. */
   async enabledSince(userId: AuthUserId): Promise<Date | undefined> {
-    const row = await this.#db().selectFrom(this.#passkeys).select('created_at').where('user_id', '=', userId).orderBy('created_at', 'asc').executeTakeFirst();
+    const row = await this.#db()
+      .selectFrom(this.#passkeys)
+      .select('created_at')
+      .where('user_id', '=', userId)
+      .orderBy('created_at', 'asc')
+      .executeTakeFirst();
+
     return row === undefined ? undefined : new Date(row.created_at);
   }
 
@@ -184,7 +218,12 @@ export class PasskeyStore extends TwoFactorState {
    * with another one could not sign in. An account may therefore end up with two handles after a race; that is harmless.
    */
   async userHandle(userId: AuthUserId): Promise<string> {
-    const row = await this.#db().selectFrom(this.#passkeys).select('user_handle').where('user_id', '=', userId).executeTakeFirst();
+    const row = await this.#db()
+      .selectFrom(this.#passkeys)
+      .select('user_handle')
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
+
     return row?.user_handle ?? randomBytes(32).toString('base64url');
   }
 
@@ -211,13 +250,25 @@ export class PasskeyStore extends TwoFactorState {
       created_at: now,
       updated_at: now,
     };
+
     if (await this.#hashed()) {
-      const hashed = await new this.#hashedRows(this.#connections).tryInsert({ ...values, [HASH_COLUMN]: credentialHash(passkey.credentialId) });
+      const hashed = await new this.#hashedRows(this.#connections).tryInsert({
+        ...values,
+        [HASH_COLUMN]: credentialHash(passkey.credentialId),
+      });
+
       if (hashed.ok) return ok(recordOf(hashed.value));
+
       // The unique index is on the hash; the caller knows the credential id.
-      return err(hashed.error.columns.length === 1 && hashed.error.columns[0] === HASH_COLUMN ? { ...hashed.error, columns: ['credential_id'] } : hashed.error);
+      return err(
+        hashed.error.columns.length === 1 && hashed.error.columns[0] === HASH_COLUMN
+          ? { ...hashed.error, columns: ['credential_id'] }
+          : hashed.error,
+      );
     }
+
     const result = await new this.#rows(this.#connections).tryInsert(values);
+
     return result.ok ? ok(recordOf(result.value)) : result;
   }
 
@@ -225,6 +276,7 @@ export class PasskeyStore extends TwoFactorState {
   async findByCredentialId(credentialId: string): Promise<PasskeyRecord | undefined> {
     textKey(this.#connections, credentialId, 'The credential id of a passkey');
     const db = this.#db();
+
     // A suspended passkey is not found: it signs nobody in until it is released.
     if (await this.#hashed()) {
       // The hash finds the row, the id decides.
@@ -234,15 +286,29 @@ export class PasskeyStore extends TwoFactorState {
         .where(HASH_COLUMN, '=', credentialHash(credentialId))
         .where('suspended_at', 'is', null)
         .executeTakeFirst();
+
       return found !== undefined && found.credential_id === credentialId ? recordOf(found) : undefined;
     }
-    const row = await db.selectFrom(this.#passkeys).selectAll().where('credential_id', '=', credentialId).where('suspended_at', 'is', null).executeTakeFirst();
+
+    const row = await db
+      .selectFrom(this.#passkeys)
+      .selectAll()
+      .where('credential_id', '=', credentialId)
+      .where('suspended_at', 'is', null)
+      .executeTakeFirst();
+
     return row === undefined ? undefined : recordOf(row);
   }
 
   /** The account's passkeys, oldest first. */
   async forUser(userId: AuthUserId): Promise<readonly PasskeyRecord[]> {
-    const rows = await this.#db().selectFrom(this.#passkeys).selectAll().where('user_id', '=', userId).orderBy('id', 'asc').execute();
+    const rows = await this.#db()
+      .selectFrom(this.#passkeys)
+      .selectAll()
+      .where('user_id', '=', userId)
+      .orderBy('id', 'asc')
+      .execute();
+
     return rows.map(recordOf);
   }
 
@@ -259,25 +325,45 @@ export class PasskeyStore extends TwoFactorState {
       .where('id', '=', id)
       .where('sign_count', '=', previous)
       .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
   /** @internal Suspends a passkey (a possible clone); `false` if it was already suspended or is gone. */
   async suspend(id: number): Promise<boolean> {
     const now = this.#now();
-    const result = await this.#db().updateTable(this.#passkeys).set({ suspended_at: now, updated_at: now }).where('id', '=', id).where('suspended_at', 'is', null).executeTakeFirst();
+    const result = await this.#db()
+      .updateTable(this.#passkeys)
+      .set({ suspended_at: now, updated_at: now })
+      .where('id', '=', id)
+      .where('suspended_at', 'is', null)
+      .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
   /** @internal Lets the account's suspended passkey sign in again; `false` when it has none that is suspended. The caller has checked the password. */
   async release(userId: AuthUserId, id: number): Promise<boolean> {
-    const result = await this.#db().updateTable(this.#passkeys).set({ suspended_at: null, updated_at: this.#now() }).where('id', '=', id).where('user_id', '=', userId).where('suspended_at', 'is not', null).executeTakeFirst();
+    const result = await this.#db()
+      .updateTable(this.#passkeys)
+      .set({ suspended_at: null, updated_at: this.#now() })
+      .where('id', '=', id)
+      .where('user_id', '=', userId)
+      .where('suspended_at', 'is not', null)
+      .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
   /** @internal Renames the account's passkey; `false` when it has none with this id. */
   async rename(userId: AuthUserId, id: number, name: string): Promise<boolean> {
-    const result = await this.#db().updateTable(this.#passkeys).set({ name, updated_at: this.#now() }).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+    const result = await this.#db()
+      .updateTable(this.#passkeys)
+      .set({ name, updated_at: this.#now() })
+      .where('id', '=', id)
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
@@ -289,24 +375,36 @@ export class PasskeyStore extends TwoFactorState {
    * cannot both see another factor still there. The recovery codes go with the last factor in the same transaction (they belong to
    * the account's factors, not to this one); a refusal changes nothing.
    */
-  async remove(userId: AuthUserId, id: number, { lastFactorAllowed }: { lastFactorAllowed: boolean }): Promise<Result<{ lastFactor: boolean }, { kind: 'not-found' } | { kind: 'last-factor' }>> {
+  async remove(
+    userId: AuthUserId,
+    id: number,
+    { lastFactorAllowed }: { lastFactorAllowed: boolean },
+  ): Promise<Result<{ lastFactor: boolean }, { kind: 'not-found' } | { kind: 'last-factor' }>> {
     const db = this.#db();
     const mysql = onMysql(this.#connections);
     const work = async () => {
       await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).forUpdate().execute();
       const result = await db.deleteFrom(this.#passkeys).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+
       if (result.numDeletedRows === 0n) return err({ kind: 'not-found' as const });
       // MySQL: both reads that decide are locking reads. A plain read sees the snapshot of the transaction's first plain read, which in a transaction of the
       // app can predate the lock, and the factor that was added since would not be seen. The share lock on the confirmed authenticator keeps its removal back until the commit.
       const others = db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId);
       const otherPasskey = await (mysql ? others.forShare() : others).executeTakeFirst();
-      const confirmed = db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).where('confirmed_at', 'is not', null);
+      const confirmed = db
+        .selectFrom(this.#twoFactor)
+        .select('id')
+        .where('user_id', '=', userId)
+        .where('confirmed_at', 'is not', null);
       const totp = await (mysql ? confirmed.forShare() : confirmed).executeTakeFirst();
       const lastFactor = otherPasskey === undefined && totp === undefined;
+
       if (lastFactor && !lastFactorAllowed) return err({ kind: 'last-factor' as const }); // an err rolls the delete back
       if (lastFactor) await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
+
       return ok({ lastFactor });
     };
+
     return mysql ? mysqlTransaction(this.#connections, work) : this.#connections.transaction(work);
   }
 
@@ -319,7 +417,9 @@ export class PasskeyStore extends TwoFactorState {
   async #hashed(): Promise<boolean> {
     if (this.#hashShape !== undefined) return this.#hashShape;
     const { found, keep } = await tableHasColumn(this.#connections, 'default', this.#passkeys, HASH_COLUMN);
+
     if (keep) this.#hashShape = found;
+
     return found;
   }
 

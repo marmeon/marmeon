@@ -9,6 +9,7 @@ import { importQueueInternal } from './optional.ts';
 async function checkDelay(delay: Duration | undefined): Promise<void> {
   if (delay === undefined) return;
   const queue = await importQueueInternal();
+
   queue?.delaySeconds(delay);
 }
 
@@ -45,6 +46,7 @@ export class MailFake implements Mailer {
    */
   failNext(error: Error = new Error('The fake mailer failed this send.'), times = 1): this {
     for (let i = 0; i < times; i++) this.#failures.push(error);
+
     return this;
   }
 
@@ -52,15 +54,20 @@ export class MailFake implements Mailer {
   async send(mailable: Mailable): Promise<SentMail> {
     const message = await traceMail(this.#app, mailable.constructor.name, 'send', async () => {
       const composed = await compose(mailable, this.#from);
+
       this.#fail();
+
       return composed;
     });
+
     this.#sent.push({ mailable, message });
+
     return { ...message, messageId: this.#nextId() };
   }
 
   #fail(): void {
     const error = this.#failures.shift();
+
     if (error) throw error;
   }
 
@@ -72,10 +79,14 @@ export class MailFake implements Mailer {
   async queue(mailable: Mailable, options: QueueMailOptions = {}): Promise<MailMessage> {
     const message = await traceMail(this.#app, mailable.constructor.name, 'queue', async () => {
       const composed = await compose(mailable, this.#from);
+
       await checkDelay(options.delay);
+
       return composed;
     });
+
     this.#queued.push({ mailable, message, options });
+
     return message;
   }
 
@@ -85,38 +96,68 @@ export class MailFake implements Mailer {
     filter: (mail: M, message: MailMessage, options: QueueMailOptions) => boolean = () => true,
   ): { mail: M; message: MailMessage; options: QueueMailOptions }[] {
     return this.#queued
-      .filter((entry): entry is { mailable: M; message: MailMessage; options: QueueMailOptions } => entry.mailable instanceof Class)
+      .filter(
+        (entry): entry is { mailable: M; message: MailMessage; options: QueueMailOptions } => entry.mailable instanceof Class,
+      )
       .filter((entry) => filter(entry.mailable, entry.message, entry.options))
       .map(({ mailable, message, options }) => ({ mail: mailable, message, options }));
   }
 
-  assertQueued<M extends Mailable>(Class: MailableClass<M>, filter?: (mail: M, message: MailMessage, options: QueueMailOptions) => boolean): this {
+  assertQueued<M extends Mailable>(
+    Class: MailableClass<M>,
+    filter?: (mail: M, message: MailMessage, options: QueueMailOptions) => boolean,
+  ): this {
     if (this.queued(Class, filter).length === 0) {
-      const queued = this.#queued.map((entry) => `${entry.mailable.constructor.name} to ${entry.message.to.map((to) => to.address).join(', ')}`);
+      const queued = this.#queued.map(
+        (entry) => `${entry.mailable.constructor.name} to ${entry.message.to.map((to) => to.address).join(', ')}`,
+      );
       const sent = this.sent(Class).length > 0 ? ` (${Class.name} was sent now, not queued — assertSent)` : '';
-      throw new AssertionError({ message: `Expected a ${Class.name}${filter ? ' matching the filter' : ''} to be queued${sent}. Queued: ${queued.join('; ') || 'nothing'}.` });
+
+      throw new AssertionError({
+        message: `Expected a ${Class.name}${filter ? ' matching the filter' : ''} to be queued${sent}. Queued: ${queued.join('; ') || 'nothing'}.`,
+      });
     }
+
     return this;
   }
 
   assertQueuedCount<M extends Mailable>(Class: MailableClass<M>, count: number): this {
     const actual = this.queued(Class).length;
-    if (actual !== count) throw new AssertionError({ message: `Expected ${count} queued × ${Class.name}, queued ${actual}.`, actual, expected: count });
+
+    if (actual !== count)
+      throw new AssertionError({
+        message: `Expected ${count} queued × ${Class.name}, queued ${actual}.`,
+        actual,
+        expected: count,
+      });
+
     return this;
   }
 
-  assertNotQueued<M extends Mailable>(Class: MailableClass<M>, filter?: (mail: M, message: MailMessage, options: QueueMailOptions) => boolean): this {
-    if (this.queued(Class, filter).length > 0) throw new AssertionError({ message: `Expected no ${Class.name}${filter ? ' matching the filter' : ''} to be queued.` });
+  assertNotQueued<M extends Mailable>(
+    Class: MailableClass<M>,
+    filter?: (mail: M, message: MailMessage, options: QueueMailOptions) => boolean,
+  ): this {
+    if (this.queued(Class, filter).length > 0)
+      throw new AssertionError({ message: `Expected no ${Class.name}${filter ? ' matching the filter' : ''} to be queued.` });
+
     return this;
   }
 
   assertNothingQueued(): this {
-    if (this.#queued.length > 0) throw new AssertionError({ message: `Expected no queued mail, queued ${this.#queued.map((entry) => entry.mailable.constructor.name).join(', ')}.` });
+    if (this.#queued.length > 0)
+      throw new AssertionError({
+        message: `Expected no queued mail, queued ${this.#queued.map((entry) => entry.mailable.constructor.name).join(', ')}.`,
+      });
+
     return this;
   }
 
   /** The sent mails of a class (with their composed messages), optionally filtered. */
-  sent<M extends Mailable>(Class: MailableClass<M>, filter: (mail: M, message: MailMessage) => boolean = () => true): { mail: M; message: MailMessage }[] {
+  sent<M extends Mailable>(
+    Class: MailableClass<M>,
+    filter: (mail: M, message: MailMessage) => boolean = () => true,
+  ): { mail: M; message: MailMessage }[] {
     return this.#sent
       .filter((entry): entry is { mailable: M; message: MailMessage } => entry.mailable instanceof Class)
       .filter((entry) => filter(entry.mailable, entry.message))
@@ -125,26 +166,41 @@ export class MailFake implements Mailer {
 
   assertSent<M extends Mailable>(Class: MailableClass<M>, filter?: (mail: M, message: MailMessage) => boolean): this {
     if (this.sent(Class, filter).length === 0) {
-      const sent = this.#sent.map((entry) => `${entry.mailable.constructor.name} to ${entry.message.to.map((to) => to.address).join(', ')}`);
+      const sent = this.#sent.map(
+        (entry) => `${entry.mailable.constructor.name} to ${entry.message.to.map((to) => to.address).join(', ')}`,
+      );
       const queued = this.queued(Class).length > 0 ? ` (${Class.name} was queued, not sent now — assertQueued)` : '';
-      throw new AssertionError({ message: `Expected a ${Class.name}${filter ? ' matching the filter' : ''} to be sent${queued}. Sent: ${sent.join('; ') || 'nothing'}.` });
+
+      throw new AssertionError({
+        message: `Expected a ${Class.name}${filter ? ' matching the filter' : ''} to be sent${queued}. Sent: ${sent.join('; ') || 'nothing'}.`,
+      });
     }
+
     return this;
   }
 
   assertSentCount<M extends Mailable>(Class: MailableClass<M>, count: number): this {
     const actual = this.sent(Class).length;
-    if (actual !== count) throw new AssertionError({ message: `Expected ${count} × ${Class.name}, sent ${actual}.`, actual, expected: count });
+
+    if (actual !== count)
+      throw new AssertionError({ message: `Expected ${count} × ${Class.name}, sent ${actual}.`, actual, expected: count });
+
     return this;
   }
 
   assertNotSent<M extends Mailable>(Class: MailableClass<M>, filter?: (mail: M, message: MailMessage) => boolean): this {
-    if (this.sent(Class, filter).length > 0) throw new AssertionError({ message: `Expected no ${Class.name}${filter ? ' matching the filter' : ''} to be sent.` });
+    if (this.sent(Class, filter).length > 0)
+      throw new AssertionError({ message: `Expected no ${Class.name}${filter ? ' matching the filter' : ''} to be sent.` });
+
     return this;
   }
 
   assertNothingSent(): this {
-    if (this.#sent.length > 0) throw new AssertionError({ message: `Expected no mail, sent ${this.#sent.map((entry) => entry.mailable.constructor.name).join(', ')}.` });
+    if (this.#sent.length > 0)
+      throw new AssertionError({
+        message: `Expected no mail, sent ${this.#sent.map((entry) => entry.mailable.constructor.name).join(', ')}.`,
+      });
+
     return this;
   }
 }

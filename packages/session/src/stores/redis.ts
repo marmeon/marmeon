@@ -47,21 +47,26 @@ export class RedisSessionStore extends SessionStore {
   async read(key: string): Promise<StoredSession | undefined> {
     const redis = await this.#connection();
     const [version, data] = await redis.command<[string | null, string | null]>(['HMGET', redis.key(`session:${key}`), 'v', 'd']);
+
     return version === null || data === null ? undefined : { data, version: Number(version) };
   }
 
   async write(key: string, data: string, { expectedVersion, lifetimeSeconds }: SessionWrite): Promise<SessionWriteResult> {
     const redis = await this.#connection();
     const name = redis.key(`session:${key}`);
+
     if (lifetimeSeconds <= 0) {
       await redis.command(['DEL', name]); // written already expired: gone
+
       return expectedVersion === undefined ? 'written' : 'gone';
     }
+
     return redis.run<SessionWriteResult>(WRITE, [name], [expectedVersion ?? '', data, Math.ceil(lifetimeSeconds)]);
   }
 
   async destroy(key: string): Promise<void> {
     const redis = await this.#connection();
+
     await redis.command(['DEL', redis.key(`session:${key}`)]);
   }
 

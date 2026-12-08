@@ -7,7 +7,8 @@ import { column, defineTable, type DataTableRow, type TableContext } from '@marm
 
 const Verified = defineTable({
   name: 'verified',
-  query: (db: Database<'members'>, _ctx: TableContext<Authenticated>) => db.selectFrom('users').where('users.email_verified_at', 'is not', null),
+  query: (db: Database<'members'>, _ctx: TableContext<Authenticated>) =>
+    db.selectFrom('users').where('users.email_verified_at', 'is not', null),
   key: 'users.id',
   columns: { name: column('users.name') },
 }); // fine — `users` is exposed by the auth module
@@ -16,8 +17,9 @@ export const row: VerifiedRow = { id: 1, name: 'Ada' };
 
 defineTable({
   name: 'linked',
-  // @ts-expect-error — `profile_links` belongs to user-profile and is not exposed: why MembersTable's `db` stays unannotated
-  query: (db: Database<'members'>, _ctx: TableContext<Authenticated>) => db.selectFrom('users').withCount('profile_links', { as: 'links' }),
+  query: (db: Database<'members'>, _ctx: TableContext<Authenticated>) =>
+    // @ts-expect-error — `profile_links` belongs to user-profile and is not exposed: why MembersTable's `db` stays unannotated
+    db.selectFrom('users').withCount('profile_links', { as: 'links' }),
   key: 'users.id',
   columns: { name: column('users.name') },
 });

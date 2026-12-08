@@ -34,10 +34,17 @@ export function isResponseStatus(status: unknown): status is number {
 /** The status rule of a result, checked where a result is made and again where the server takes its status: a result is plain data and can be changed after. */
 export function assertStatus(name: string, status: unknown, hasBody: boolean): asserts status is number {
   if (!isResponseStatus(status)) {
-    throw new TypeError(`${name}(): status is a whole number from 200 to 599, not ${typeof status === 'string' ? JSON.stringify(status) : typeof status === 'number' || typeof status === 'bigint' ? String(status) : typeof status}.`);
+    throw new TypeError(
+      `${name}(): status is a whole number from 200 to 599, not ${typeof status === 'string' ? JSON.stringify(status) : typeof status === 'number' || typeof status === 'bigint' ? String(status) : typeof status}.`,
+    );
   }
+
   if (hasBody && (status === 204 || status === 205 || status === 304)) {
-    throw new TypeError(name === 'json' ? `${name}(): status ${status} has no body — pass undefined as the data.` : `${name}(): status ${status} has no body, and a page always has one.`);
+    throw new TypeError(
+      name === 'json'
+        ? `${name}(): status ${status} has no body — pass undefined as the data.`
+        : `${name}(): status ${status} has no body, and a page always has one.`,
+    );
   }
 }
 
@@ -45,10 +52,16 @@ export function assertStatus(name: string, status: unknown, hasBody: boolean): a
  * The checked `{ status, headers }` of the options, each read once. A number where the options belong is the old positional
  * status — refused with the way out; so is a status no response can carry.
  */
-export function assertResultOptions(name: string, options: unknown, hasBody: boolean): { status: number; headers: Readonly<Record<string, string>> | undefined } {
+export function assertResultOptions(
+  name: string,
+  options: unknown,
+  hasBody: boolean,
+): { status: number; headers: Readonly<Record<string, string>> | undefined } {
   if (typeof options !== 'object' || options === null) throw new TypeError(`${name}(): pass the status as { status: 422 }`);
   const { status = 200, headers } = options as ResultOptions;
+
   assertStatus(name, status, hasBody);
+
   return { status, headers };
 }
 
@@ -69,7 +82,10 @@ export interface ViewResult<TProps extends ViewProps = ViewProps, TComponent ext
  * return this.view('user-profile/Edit', { profile }).layer({ base: 'user-profile.show', params: { user: profile.id } });
  * ```
  */
-export interface PageResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> extends ViewResult<TProps, TComponent> {
+export interface PageResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> extends ViewResult<
+  TProps,
+  TComponent
+> {
   /**
    * Shows the view as a layer (a modal, a slide-over) over whatever is on screen, with a history entry of its own — Back
    * closes it. `base` (with its `params`) is the page a deep link or a reload of its URL shows under it — checked against the
@@ -110,12 +126,17 @@ export function view<const V extends string, const TProps extends ViewProps>(
     ...(headers ? { headers } : {}),
     layer: (options) => toLayer(result, options),
     flash: ((key: string, data: unknown) => addFlash(result, key, data)) as PageResult<TProps, V>['flash'],
-    live: ((channel: string, options?: { only?: readonly string[] }) => addLive(result, channel, options)) as PageResult<TProps, V>['live'],
+    live: ((channel: string, options?: { only?: readonly string[] }) => addLive(result, channel, options)) as PageResult<
+      TProps,
+      V
+    >['live'],
   };
+
   // Not enumerable: a result is data (spread, compared in tests) — the methods are no part of it.
   Object.defineProperty(result, 'layer', { enumerable: false });
   Object.defineProperty(result, 'flash', { enumerable: false });
   Object.defineProperty(result, 'live', { enumerable: false });
+
   return result;
 }
 
@@ -165,10 +186,28 @@ type SerializeKnown<T> = T extends string | number | boolean | null
 type SerializeElement<E> = E extends Unserializable ? null : Serialize<E>;
 
 type SerializeObject<T> = Simplify<
-  { [K in keyof T as K extends symbol ? never : [T[K]] extends [never] ? K : undefined extends T[K] ? never : T[K] extends Unserializable ? never : K]: Serialize<T[K]> } & {
-    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : never]?: Serialize<
-      Exclude<T[K], undefined>
-    >;
+  {
+    [
+      K in keyof T as K extends symbol
+        ? never
+        : [T[K]] extends [never]
+          ? K
+          : undefined extends T[K]
+            ? never
+            : T[K] extends Unserializable
+              ? never
+              : K
+    ]: Serialize<T[K]>;
+  } & {
+    [
+      K in keyof T as K extends symbol
+        ? never
+        : undefined extends T[K]
+          ? [Exclude<T[K], undefined>] extends [never]
+            ? never
+            : K
+          : never
+    ]?: Serialize<Exclude<T[K], undefined>>;
   }
 >;
 

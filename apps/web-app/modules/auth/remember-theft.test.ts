@@ -11,7 +11,16 @@ import type { User } from './users.ts';
 import { WARM_UP_TIMEOUT, warmUp } from './warm-up.ts';
 
 /** How many sign-ins hold a remember-me token (the token hangs on the row of its sign-in). */
-const rememberTokens = async () => (await app.make(Connections).get<any>().selectFrom('sign_ins').select('id').where('remember_selector', 'is not', null).execute()).length;
+const rememberTokens = async () =>
+  (
+    await app
+      .make(Connections)
+      .get<any>()
+      .selectFrom('sign_ins')
+      .select('id')
+      .where('remember_selector', 'is not', null)
+      .execute()
+  ).length;
 
 // Cold starts in a hook with its own time, not in the first test's 5 s.
 beforeAll(warmUp, WARM_UP_TIMEOUT);
@@ -34,7 +43,8 @@ async function copiedCookie(user: User) {
   return cookie;
 }
 
-const replay = (cookie: string) => app.withCookie(REMEMBER, cookie).withHeaders({ 'user-agent': FIREFOX_ON_MAC }).get('/dashboard');
+const replay = (cookie: string) =>
+  app.withCookie(REMEMBER, cookie).withHeaders({ 'user-agent': FIREFOX_ON_MAC }).get('/dashboard');
 
 describe('the mail about a copied "keep me signed in" cookie', () => {
   it('tells the owner once, with the parsed browser and what happened to the sessions, never the raw user agent', async () => {
@@ -97,7 +107,9 @@ describe('the mail about a copied "keep me signed in" cookie', () => {
 
   it('does not promise that sessions ended when they could not be, and leaves out what it does not know', async () => {
     const ada = await app.factory(UserFactory).create();
-    await app.make(SignInNotices).send(ada.id, { kind: 'remember_reused', at: new Date().toISOString(), ip: null, userAgent: null, sessionsEnded: false });
+    await app
+      .make(SignInNotices)
+      .send(ada.id, { kind: 'remember_reused', at: new Date().toISOString(), ip: null, userAgent: null, sessionsEnded: false });
     await app.queue.work();
     const { text } = app.mail.queued(SignInMail).at(-1)!.message;
     expect(text).toContain('stay signed in until they sign out or their session runs out');

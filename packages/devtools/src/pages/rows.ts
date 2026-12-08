@@ -31,6 +31,7 @@ export function columnCount(type: EntryType | undefined): number {
 /** A list's table head. */
 export function tableHead(type: EntryType | undefined): Html {
   const headers = type ? HEADERS[type] : ['Time', 'Type', 'Entry', 'Origin'];
+
   return html`<thead><tr>${headers.map((header) => html`<th>${header}</th>`)}</tr></thead>`;
 }
 
@@ -38,7 +39,10 @@ export function tableHead(type: EntryType | undefined): Html {
 export function row(entry: AnyEntry, mixed = false): Html {
   const link = entryHref(entry);
   const at = html`<td class="time"><a class="row" href="${link}">${time(entry.at)}</a></td>`;
-  if (mixed) return html`<tr>${at}<td>${badge(entry.type)}</td><td><a class="row" href="${link}">${summary(entry)}</a></td><td>${origin(entry)}</td></tr>`;
+
+  if (mixed)
+    return html`<tr>${at}<td>${badge(entry.type)}</td><td><a class="row" href="${link}">${summary(entry)}</a></td><td>${origin(entry)}</td></tr>`;
+
   return html`<tr>${at}${cells(entry, link)}</tr>`;
 }
 
@@ -46,50 +50,73 @@ function cells(entry: AnyEntry, link: string): Html {
   switch (entry.type) {
     case 'request': {
       const c = entry.content;
+
       return html`<td class="mono">${c.method}</td><td class="mono"><a class="row" href="${link}">${readableUrl(c.url)}</a>${requestBadges(c)}</td><td>${statusBadge(c)}</td><td class="num">${duration(c.durationMs)}</td><td class="mono">${c.route ?? ''}</td><td class="mono">${c.page ? `${c.page.component}` : ''}</td>`;
     }
+
     case 'query': {
       const c = entry.content;
+
       return html`<td><a class="row sql" href="${link}">${c.sql}</a></td><td class="num">${duration(c.durationMs)}</td><td>${c.slow ? badge('slow', 'warn') : ''}${c.sensitive ? badge('secret columns', 'info', 'Parameters hidden: a table with secret columns, or the schema was not loaded yet') : ''}${c.error ? badge('failed', 'bad') : ''}</td><td>${origin(entry)}</td>`;
     }
+
     case 'job': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.name}</a></td><td>${jobStatus(c.status)}</td><td class="mono">${c.connection}/${c.queue}</td><td class="num">${c.attempt ?? ''}</td><td class="num">${duration(c.durationMs)}</td><td>${origin(entry)}</td>`;
     }
+
     case 'mail': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.mailable}</a></td><td>${c.subject ?? ''}</td><td>${c.to.join(', ')}</td><td>${badge(c.mode)}${c.error ? badge('failed', 'bad') : ''}</td><td>${origin(entry)}</td>`;
     }
+
     case 'notification': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.notification}</a></td><td class="mono">${c.recipient.type}#${String(c.recipient.id)}</td><td>${c.queued ? badge('queued') : (c.channels ?? []).map((channel) => badge(channel))}</td><td>${c.error ? badge('failed', 'bad') : c.outcome ? badge(c.outcome, c.outcome === 'delivered' ? 'ok' : '') : ''}</td><td>${origin(entry)}</td>`;
     }
+
     case 'log': {
       const c = entry.content;
+
       return html`<td>${levelBadge(c.level)}</td><td><a class="row" href="${link}">${firstLine(c.message, 240)}</a></td><td>${origin(entry)}</td>`;
     }
+
     case 'exception': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.class}</a></td><td>${firstLine(c.message, 200)}</td><td>${c.in}${c.status ? html` ${badge(String(c.status), c.status >= 500 ? 'bad' : 'warn')}` : ''}${c.path ? html` <span class="mono">${c.path}</span>` : ''}</td><td>${origin(entry)}</td>`;
     }
+
     case 'schedule': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.task}</a></td><td>${c.outcome ? badge(c.outcome === 'skipped' && c.skipped ? `skipped: ${c.skipped}` : c.outcome, c.outcome === 'ran' ? 'ok' : c.outcome === 'failed' ? 'bad' : '') : ''}</td><td>${c.reason}</td><td class="num">${duration(c.durationMs)}</td>`;
     }
+
     case 'live': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.channel}</a></td><td>${c.only === null ? html`<span class="muted">all followed</span>` : c.only.join(', ')}</td><td>${origin(entry)}</td>`;
     }
+
     case 'event': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">${c.name}</a></td><td>${c.listeners.length === 0 ? html`<span class="muted">none</span>` : c.listeners.join(', ')}</td><td>${origin(entry)}</td>`;
     }
+
     case 'browser': {
       const c = entry.content;
+
       return html`<td>${levelBadge(c.level)} ${badge(c.kind)}</td><td><a class="row" href="${link}">${firstLine(c.message, 240)}</a></td><td class="mono">${c.page}</td><td>${origin(entry)}</td>`;
     }
+
     case 'command': {
       const c = entry.content;
+
       return html`<td class="mono"><a class="row" href="${link}">marmeon ${c.command} ${c.args.join(' ')}</a></td><td>${c.exitCode === undefined ? '' : badge(String(c.exitCode), c.exitCode === 0 ? 'ok' : 'bad')}</td><td class="num">${duration(c.durationMs)}</td>`;
     }
   }
@@ -128,6 +155,7 @@ export function summary(entry: AnyEntry): Html {
 /** A URL as a person reads it: percent-escapes of characters decoded (`<` shows as `<` — and is escaped like all text), the origin left out. */
 export function readableUrl(url: string): string {
   const path = url.replace(/^[a-z][\w+.-]*:\/\/[^/]+/i, '') || '/';
+
   try {
     return decodeURI(path);
   } catch {
@@ -137,8 +165,11 @@ export function readableUrl(url: string): string {
 
 /** What an entry came from: its request (also for a worker's job), else its job. */
 export function origin(entry: AnyEntry): Html {
-  if (entry.type !== 'request' && entry.requestId) return html`<a class="mono muted" href="${href('/requests', { requestId: entry.requestId })}" title="The request it belongs to">request ${entry.requestId.slice(0, 8)}</a>`;
-  if (entry.jobId && entry.type !== 'job') return html`<a class="mono muted" href="${href('/jobs', { jobId: entry.jobId })}">job ${entry.jobId.slice(0, 8)}</a>`;
+  if (entry.type !== 'request' && entry.requestId)
+    return html`<a class="mono muted" href="${href('/requests', { requestId: entry.requestId })}" title="The request it belongs to">request ${entry.requestId.slice(0, 8)}</a>`;
+  if (entry.jobId && entry.type !== 'job')
+    return html`<a class="mono muted" href="${href('/jobs', { jobId: entry.jobId })}">job ${entry.jobId.slice(0, 8)}</a>`;
+
   return html``;
 }
 
@@ -148,10 +179,17 @@ export function origin(entry: AnyEntry): Html {
  */
 export function statusBadge(content: RequestEntryContent): Html {
   const status = content.status ?? 0;
+
   if (status === 409 && content.location) {
-    return badge(`409 reload${content.reload ? ` (${content.reload})` : ''}`, 'info', `The protocol's full reload to ${content.location} — ${content.reload === 'version' ? 'a new build' : 'the page crossed the sign-in boundary'}; no failure`);
+    return badge(
+      `409 reload${content.reload ? ` (${content.reload})` : ''}`,
+      'info',
+      `The protocol's full reload to ${content.location} — ${content.reload === 'version' ? 'a new build' : 'the page crossed the sign-in boundary'}; no failure`,
+    );
   }
+
   const kind = status >= 500 ? 'bad' : status >= 400 ? 'warn' : status >= 300 ? 'accent' : status >= 200 ? 'ok' : '';
+
   return badge(status === 0 ? '—' : String(status), kind, content.location ? `→ ${content.location}` : undefined);
 }
 
@@ -159,6 +197,7 @@ export function statusBadge(content: RequestEntryContent): Html {
 export function requestBadges(content: RequestEntryContent): Html {
   const headers = content.headers;
   const badges: Html[] = [];
+
   if (content.region) badges.push(badge(content.region, 'info'));
   if (content.inProcess) badges.push(badge('in-process', '', 'Resolved in-process while its page rendered'));
   if (headers['x-marmeon-validate']) badges.push(badge('live validation', '', 'Checks fields, changes nothing'));
@@ -168,6 +207,7 @@ export function requestBadges(content: RequestEntryContent): Html {
   else if (headers['x-marmeon'] && !content.region) badges.push(badge('visit'));
   if (headers.purpose === 'prefetch' || headers['sec-purpose']?.includes('prefetch')) badges.push(badge('prefetch'));
   if (headers.accept?.includes('text/event-stream')) badges.push(badge('stream'));
+
   return badges.length > 0 ? html` ${badges}` : html``;
 }
 

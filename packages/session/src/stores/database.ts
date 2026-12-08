@@ -59,37 +59,55 @@ export class DatabaseSessionStore extends SessionStore {
 
   async read(key: string): Promise<StoredSession | undefined> {
     const { db, sql } = await this.#use();
-    const { rows } = await sql<{ payload: string; version: number | string }>`select payload, version from sessions where id = ${key} and last_activity > ${this.#oldest()}`.execute(db);
+    const { rows } = await sql<{
+      payload: string;
+      version: number | string;
+    }>`select payload, version from sessions where id = ${key} and last_activity > ${this.#oldest()}`.execute(db);
+
     return rows[0] ? { data: rows[0].payload, version: Number(rows[0].version) } : undefined;
   }
 
   async write(key: string, data: string, { expectedVersion, userId = null }: SessionWrite): Promise<SessionWriteResult> {
     const { db, sql, driver, isUniqueViolation } = await this.#use();
     const now = this.#clock.now();
+
     if (expectedVersion === undefined && driver === 'mysql') {
       try {
-        await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)`.execute(db);
+        await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)`.execute(
+          db,
+        );
+
         return 'written';
       } catch (error) {
         if (isUniqueViolation(error)) return 'conflict';
         throw error;
       }
     }
+
     if (expectedVersion === undefined) {
-      const inserted = await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)
+      const inserted =
+        await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)
         on conflict (id) do nothing`.execute(db);
+
       return inserted.numAffectedRows === 1n ? 'written' : 'conflict';
     }
-    const updated = await sql`update sessions set user_id = ${userId}, payload = ${data}, last_activity = ${now}, version = version + 1
+
+    const updated =
+      await sql`update sessions set user_id = ${userId}, payload = ${data}, last_activity = ${now}, version = version + 1
       where id = ${key} and version = ${expectedVersion} and last_activity > ${this.#oldest()}`.execute(db);
+
     if (updated.numAffectedRows === 1n) return 'written';
     // Nothing matched: written by another request since (conflict) — or destroyed, or expired (gone).
-    const { rows } = await sql`select 1 as found from sessions where id = ${key} and last_activity > ${this.#oldest()}`.execute(db);
+    const { rows } = await sql`select 1 as found from sessions where id = ${key} and last_activity > ${this.#oldest()}`.execute(
+      db,
+    );
+
     return rows.length > 0 ? 'conflict' : 'gone';
   }
 
   async destroy(key: string): Promise<void> {
     const { db, sql } = await this.#use();
+
     await sql`delete from sessions where id = ${key}`.execute(db);
   }
 
@@ -97,12 +115,16 @@ export class DatabaseSessionStore extends SessionStore {
   override async destroyUser(userId: string): Promise<number> {
     const { db, sql } = await this.#use();
     const result = await sql`delete from sessions where user_id = ${userId}`.execute(db);
+
     return Number(result.numAffectedRows ?? 0n);
   }
 
   async gc(lifetimeSeconds: number): Promise<number> {
     const { db, sql } = await this.#use();
-    const result = await sql`delete from sessions where last_activity <= ${this.#clock.now() - lifetimeSeconds * 1000}`.execute(db);
+    const result = await sql`delete from sessions where last_activity <= ${this.#clock.now() - lifetimeSeconds * 1000}`.execute(
+      db,
+    );
+
     return Number(result.numAffectedRows ?? 0n);
   }
 
@@ -111,27 +133,36 @@ export class DatabaseSessionStore extends SessionStore {
     return this.#clock.now() - this.#lifetime * 1000;
   }
 
-  async #use(): Promise<{ db: Connection<any>; driver: (typeof DATABASE_SESSION_DRIVERS)[number]; sql: Sql; isUniqueViolation: Database['isUniqueViolation'] }> {
+  async #use(): Promise<{
+    db: Connection<any>;
+    driver: (typeof DATABASE_SESSION_DRIVERS)[number];
+    sql: Sql;
+    isUniqueViolation: Database['isUniqueViolation'];
+  }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of the session.
     this.#database ??= import('@marmeon/database');
     const [connection, database] = await Promise.all([this.#connection(), this.#database]);
+
     // Before any statement: on MySQL an id or a user id is the same one only in a table of exactly the shape the migration creates.
     if (connection.driver === 'mysql') await this.#requireShape(connection.db);
+
     return { db: connection.db, driver: connection.driver, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */
   #requireShape(db: Connection<any>): Promise<void> {
     this.#shapeChecked ??= import('@marmeon/database/internal')
-      .then(({ requireMysqlTables }) => requireMysqlTables(db, SESSION_TABLE_SHAPES, { what: 'SESSION_DRIVER=database', command: 'marmeon make:session-table' }))
+      .then(({ requireMysqlTables }) =>
+        requireMysqlTables(db, SESSION_TABLE_SHAPES, { what: 'SESSION_DRIVER=database', command: 'marmeon make:session-table' }),
+      )
       .catch((error: unknown) => {
         this.#shapeChecked = undefined;
         throw error;
       });
+
     return this.#shapeChecked;
   }
 }
-
 
 /**
  * The table as the migration of `marmeon make:session-table` creates it on MySQL. The store refuses a table that differs, on first use

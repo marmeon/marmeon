@@ -30,7 +30,9 @@ describe('redactText: the password of a URL', () => {
   });
 
   it('masks two URLs in a line, each on its own', () => {
-    expect(redactText('db postgres://a:p@ss/w0rd@h1/x and cache redis://:q/r@h2:6379')).toBe('db postgres://a:***@h1/x and cache redis://:***@h2:6379');
+    expect(redactText('db postgres://a:p@ss/w0rd@h1/x and cache redis://:q/r@h2:6379')).toBe(
+      'db postgres://a:***@h1/x and cache redis://:***@h2:6379',
+    );
   });
 
   it('stops at the query string: an address behind the host stays', () => {
@@ -39,7 +41,14 @@ describe('redactText: the password of a URL', () => {
   });
 
   it('leaves a URL without a password as it is', () => {
-    for (const text of ['postgres://host:5432/db', 'postgres://user@host/db', 'postgres://host', 'mailto:user@host', 'user@host', 'ssh://git@example.com/org/repo']) {
+    for (const text of [
+      'postgres://host:5432/db',
+      'postgres://user@host/db',
+      'postgres://host',
+      'mailto:user@host',
+      'user@host',
+      'ssh://git@example.com/org/repo',
+    ]) {
       expect(redactText(text)).toBe(text);
     }
   });
@@ -53,7 +62,13 @@ describe('redactText: the password of a URL', () => {
   });
 
   it('is applied by Redactor.log under any key and in errors', () => {
-    const shown = JSON.stringify(new Redactor().log({ target: 'postgres://app:p@ss/w0rd@db/app', error: new Error('connect postgres://app:p@ss/w0rd@db/app failed') }));
+    const shown = JSON.stringify(
+      new Redactor().log({
+        target: 'postgres://app:p@ss/w0rd@db/app',
+        error: new Error('connect postgres://app:p@ss/w0rd@db/app failed'),
+      }),
+    );
+
     expect(shown).not.toMatch(/p@ss|w0rd/);
     expect(shown).toContain('app:***@db/app');
   });
@@ -80,7 +95,8 @@ describe('redactText', () => {
 });
 
 describe('redactText: tokens without a key in front', () => {
-  const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+  const jwt =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
   // Token-shaped test values are joined at run time, so no literal in the source looks like a real key to a secret scanner.
   const github = ['ghp', 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5'].join('_');
   const stripe = ['sk', 'live', '4eC39HqLyjWDarjtT1zdp7dc'].join('_');
@@ -90,7 +106,9 @@ describe('redactText: tokens without a key in front', () => {
 
   it('masks a JWT, and keeps a dotted name that only starts alike', () => {
     expect(redactText(`bad token ${jwt}.`)).toBe('bad token [redacted].');
-    expect(redactText('eyJ.short.parts and eyJhbGciOiJIUzI1NiJ9 without dots')).toBe('eyJ.short.parts and eyJhbGciOiJIUzI1NiJ9 without dots');
+    expect(redactText('eyJ.short.parts and eyJhbGciOiJIUzI1NiJ9 without dots')).toBe(
+      'eyJ.short.parts and eyJhbGciOiJIUzI1NiJ9 without dots',
+    );
   });
 
   it.each([
@@ -124,22 +142,29 @@ describe('redactText: tokens without a key in front', () => {
       'optimizeDepsDisabledBackwardCompatibility',
       'warnAboutUpdateOnNotYetMountedFiberInDEV',
     ];
+
     for (const text of kept) expect(redactText(`got ${text} here`), text).toBe(`got ${text} here`);
     // Stack frames and module names stay readable.
-    const react = '    at recursivelyTraverseReconnectPassiveEffects (file:///app/node_modules/react-dom/cjs/react-dom-client.development.js:1:1)';
+    const react =
+      '    at recursivelyTraverseReconnectPassiveEffects (file:///app/node_modules/react-dom/cjs/react-dom-client.development.js:1:1)';
+
     expect(redactText(react)).toBe(react);
-    const frame = '    at handler (file:///app/node_modules/.pnpm/some-package@1.2.3/node_modules/some-package/dist/index.js:12:3)';
+    const frame =
+      '    at handler (file:///app/node_modules/.pnpm/some-package@1.2.3/node_modules/some-package/dist/index.js:12:3)';
+
     expect(redactText(frame)).toBe(frame);
   });
 
   it('masks the values of APP_KEY and APP_PREVIOUS_KEYS by their names', () => {
     const key = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
+
     expect(redactText(`APP_PREVIOUS_KEYS=${key},${key}`)).toBe('APP_PREVIOUS_KEYS=[redacted],[redacted]');
     expect(new Redactor().isSensitive('APP_PREVIOUS_KEYS')).toBe(true);
   });
 
   it('masks the secrets that foreign error messages quote', () => {
     const redactor = new Redactor();
+
     for (const [message, expected] of [
       [`Headers.append: "${stripe}" is an invalid header value.`, 'Headers.append: "[redacted]" is an invalid header value.'],
       [`Unexpected token 'e', "${jwt}" is not valid JSON`, `Unexpected token 'e', "[redacted]" is not valid JSON`],
@@ -160,15 +185,22 @@ describe('Redactor', () => {
       email: 'ada@example.com',
       password: 'hunter2',
       _token: 'csrf-1',
-      nested: { headers: { 'set-cookie': 'a=b', 'x-xsrf-token': 'x', authorization: 'Bearer abc' }, list: [{ new_password: 'p' }] },
+      nested: {
+        headers: { 'set-cookie': 'a=b', 'x-xsrf-token': 'x', authorization: 'Bearer abc' },
+        list: [{ new_password: 'p' }],
+      },
       marmeon_session: 's3ss10n',
       note: `marmeon_session=s3ss10n; theme=dark`,
     });
+
     expect(value).toEqual({
       email: 'ada@example.com',
       password: REDACTED,
       _token: REDACTED,
-      nested: { headers: { 'set-cookie': REDACTED, 'x-xsrf-token': REDACTED, authorization: REDACTED }, list: [{ new_password: REDACTED }] },
+      nested: {
+        headers: { 'set-cookie': REDACTED, 'x-xsrf-token': REDACTED, authorization: REDACTED },
+        list: [{ new_password: REDACTED }],
+      },
       marmeon_session: REDACTED,
       note: 'marmeon_session=[redacted]; theme=dark',
     });
@@ -184,22 +216,33 @@ describe('Redactor', () => {
       failure: new Error(`login failed with password=hunter2 for ${TOKEN}`),
       big: 10n,
     }) as Record<string, unknown>;
+
     expect(shown.avatar).toBe('[file me.png, 5 bytes, image/png]');
     expect(shown.bytes).toBe('[3 bytes]');
     expect(shown.when).toBe('2026-10-03T12:00:00.000Z');
-    expect(shown.failure).toMatchObject({ name: 'Error', message: 'login failed with password=[redacted] for marmeon_[redacted]' });
+    expect(shown.failure).toMatchObject({
+      name: 'Error',
+      message: 'login failed with password=[redacted] for marmeon_[redacted]',
+    });
     expect(shown.big).toBe('10');
   });
 
   it('redacts headers by name and statements touching secret columns completely', () => {
     const redactor = new Redactor().addKeys('marmeon_session');
-    expect(redactor.headers(new Headers({ cookie: 'marmeon_session=abc', authorization: 'Basic eDp5', accept: 'text/html', 'x-xsrf-token': 't' }))).toEqual({
+
+    expect(
+      redactor.headers(
+        new Headers({ cookie: 'marmeon_session=abc', authorization: 'Basic eDp5', accept: 'text/html', 'x-xsrf-token': 't' }),
+      ),
+    ).toEqual({
       accept: 'text/html',
       authorization: REDACTED,
       cookie: REDACTED,
       'x-xsrf-token': REDACTED,
     });
-    expect(redactor.query({ sql: 'select * from users where email = ?', parameters: ['ada@example.com'], secret: false })).toEqual({
+    expect(
+      redactor.query({ sql: 'select * from users where email = ?', parameters: ['ada@example.com'], secret: false }),
+    ).toEqual({
       sql: 'select * from users where email = ?',
       parameters: ['ada@example.com'],
     });
@@ -208,11 +251,15 @@ describe('Redactor', () => {
       parameters: [REDACTED, REDACTED],
     });
     // Without `secret`, a hash or a token among the parameters is still masked.
-    expect(redactor.query({ sql: 'insert into log (line) values (?)', parameters: [`token ${TOKEN}`, HASH], secret: false }).parameters).toEqual(['token marmeon_[redacted]', REDACTED]);
+    expect(
+      redactor.query({ sql: 'insert into log (line) values (?)', parameters: [`token ${TOKEN}`, HASH], secret: false })
+        .parameters,
+    ).toEqual(['token marmeon_[redacted]', REDACTED]);
   });
 
   it('cuts every string at 64 KB', () => {
     const shown = new Redactor().text('x'.repeat(MAX_ENTRY_BYTES + 10));
+
     expect(shown.length).toBeLessThan(MAX_ENTRY_BYTES + 60);
     expect(shown).toMatch(/… \[cut: 10 more characters\]$/);
   });
@@ -222,11 +269,18 @@ describe('Redactor — what the devtools record', () => {
   const token = 'Xq3v9Lr2_pK8sT1uW4yZ6bN0cM5dF7gH-jA2eR9tY1u';
 
   it('masks token-like path segments — a reset link in a mail, a log line, a Referer — but not slugs, words or ids', () => {
-    expect(redactText(`Reset: http://localhost/reset-password/${token}?email=ada%40example.com`)).toBe('Reset: http://localhost/reset-password/[redacted]?email=ada%40example.com');
+    expect(redactText(`Reset: http://localhost/reset-password/${token}?email=ada%40example.com`)).toBe(
+      'Reset: http://localhost/reset-password/[redacted]?email=ada%40example.com',
+    );
     expect(redactText(`GET /reset-password/${token} 200`)).toBe('GET /reset-password/[redacted] 200');
     // A hash in a signed link's path (hex).
     expect(redactText('/verify-email/7/2f9a6b1c0d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a')).toBe('/verify-email/7/[redacted]');
-    for (const kept of ['/posts/my-very-long-article-title-about-redaction-2026', '/notifications/550e8400-e29b-41d4-a716-446655440000', '/users/7/profile', '/assets/index-BQx7aN2c.js']) {
+    for (const kept of [
+      '/posts/my-very-long-article-title-about-redaction-2026',
+      '/notifications/550e8400-e29b-41d4-a716-446655440000',
+      '/users/7/profile',
+      '/assets/index-BQx7aN2c.js',
+    ]) {
       expect(redactText(kept)).toBe(kept);
     }
   });
@@ -235,44 +289,65 @@ describe('Redactor — what the devtools record', () => {
     // Two reset tokens (32 random bytes, base64url) that a test for a digit and few separators lets through.
     const noDigit = 'xcTSGsRRdFsBwbUDGMbH_yNyUBMgdklqlolrXjzXiiI';
     const separators = '-RHB_4z_ytbJPF7qzYPGUQq_an-dByze2Kb-EN8Rp_o';
+
     for (const secret of [noDigit, separators]) {
-      expect(redactText(`Reset: http://localhost/reset-password/${secret}?email=ada%40example.com`), secret).toBe('Reset: http://localhost/reset-password/[redacted]?email=ada%40example.com');
+      expect(redactText(`Reset: http://localhost/reset-password/${secret}?email=ada%40example.com`), secret).toBe(
+        'Reset: http://localhost/reset-password/[redacted]?email=ada%40example.com',
+      );
       expect(new Redactor().path(`/email/change/7/${secret}`), secret).toBe('/email/change/7/[redacted]');
     }
+
     // Every random token of a thousand: the length alone decides, not luck.
     for (let i = 0; i < 1000; i++) {
       const random = randomBytes(32).toString('base64url');
+
       expect(redactText(`/reset-password/${random}`), random).toBe('/reset-password/[redacted]');
     }
+
     // What stays: slugs (lower case, also with many separators), words and shorter names in both cases.
-    for (const kept of ['/posts/a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v-w', '/posts/my_long_article_title_about_redaction_twenty', '/wiki/TheQuickBrownFoxJumpsOverTheLazyDog']) {
+    for (const kept of [
+      '/posts/a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v-w',
+      '/posts/my_long_article_title_about_redaction_twenty',
+      '/wiki/TheQuickBrownFoxJumpsOverTheLazyDog',
+    ]) {
       expect(redactText(kept), kept).toBe(kept);
     }
   });
 
   it('shows encrypted payloads only as [encrypted]', () => {
     const redactor = new Redactor();
+
     expect(redactor.payload({ code: 'secret-code', password: 'x' }, true)).toBe(ENCRYPTED);
     expect(redactor.payload({ userId: 7, password: 'x' }, false)).toEqual({ userId: 7, password: REDACTED });
   });
 
   it('redacts sensitive route parameters by the route pattern, and query values by key', () => {
     const redactor = new Redactor();
+
     expect(redactor.path('/reset/abc', '/reset/:token')).toBe('/reset/[redacted]');
     expect(redactor.path('/users/7', '/users/:user')).toBe('/users/7');
     expect(redactor.path(`/reset-password/${token}`)).toBe('/reset-password/[redacted]');
-    expect(redactor.url('http://localhost/reset/abc?email=a%40b.c&token=t0k3n&page=2', '/reset/:token')).toBe('http://localhost/reset/[redacted]?email=a%40b.c&token=[redacted]&page=2');
+    expect(redactor.url('http://localhost/reset/abc?email=a%40b.c&token=t0k3n&page=2', '/reset/:token')).toBe(
+      'http://localhost/reset/[redacted]?email=a%40b.c&token=[redacted]&page=2',
+    );
     expect(redactor.url('/search?q=hello')).toBe('/search?q=hello');
   });
 
   it('fits a value into 64 KB of JSON — long strings and lists first, a preview at last', () => {
     const redactor = new Redactor();
     const small = { a: 1, b: 'two' };
+
     expect(redactor.fit(small)).toBe(small);
-    const fitted = redactor.fit({ html: 'h'.repeat(100_000), text: 't'.repeat(100_000), rows: Array.from({ length: 5000 }, (_, i) => i) });
+    const fitted = redactor.fit({
+      html: 'h'.repeat(100_000),
+      text: 't'.repeat(100_000),
+      rows: Array.from({ length: 5000 }, (_, i) => i),
+    });
+
     expect(Buffer.byteLength(JSON.stringify(fitted))).toBeLessThanOrEqual(MAX_ENTRY_BYTES);
     expect((fitted as { html: string }).html).toMatch(/^h{8192}… \[cut: 91808 more characters\]$/);
     const huge = redactor.fit(Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`key${i}`, i])));
+
     expect(Buffer.byteLength(JSON.stringify(huge))).toBeLessThanOrEqual(MAX_ENTRY_BYTES);
     expect(huge).toMatchObject({ cut: expect.stringMatching(/bytes$/) });
   });
@@ -282,10 +357,14 @@ describe('Redactor.log — the log path', () => {
   it('redacts inside lists, nested lists, maps and sets', () => {
     const shown = new Redactor().log({
       users: [{ email: 'ada@example.com', password: 'hunter2' }, [{ api_key: 'k-1' }]],
-      sessions: new Map<string, unknown>([['token', 't0k3n'], ['owner', { remember_web: 'sel.val' }]]),
+      sessions: new Map<string, unknown>([
+        ['token', 't0k3n'],
+        ['owner', { remember_web: 'sel.val' }],
+      ]),
       tags: new Set([{ secret: 's' }, 'plain']),
       when: new Date('2026-10-04T12:00:00Z'),
     });
+
     expect(shown).toEqual({
       users: [{ email: 'ada@example.com', password: REDACTED }, [{ api_key: REDACTED }]],
       sessions: { token: REDACTED, owner: { remember_web: REDACTED } },
@@ -305,19 +384,29 @@ describe('Redactor.log — the log path', () => {
       response: { data: [{ access_token: 'a-1' }] },
     });
     const aggregate = new AggregateError([new Error('one secret=s1')], 'two failed');
-    const shown = new Redactor().log({ err: error, failure: { last: error }, aggregate }) as Record<string, Record<string, unknown>>;
+    const shown = new Redactor().log({ err: error, failure: { last: error }, aggregate }) as Record<
+      string,
+      Record<string, unknown>
+    >;
     const written = {
       type: 'HttpError',
       message: 'auth failed for password=[redacted]: socket token=[redacted]',
-      stack: expect.stringMatching(/^HttpError: auth failed for password=\[redacted\]\n {4}at [^]*\ncaused by: Error: socket token=\[redacted\]\n {4}at /),
+      stack: expect.stringMatching(
+        /^HttpError: auth failed for password=\[redacted\]\n {4}at [^]*\ncaused by: Error: socket token=\[redacted\]\n {4}at /,
+      ),
       // A class field is an own field.
       name: 'HttpError',
       code: 'EAUTH',
       response: { data: [{ access_token: REDACTED }] },
     };
+
     expect(shown.err).toEqual(written);
     expect(shown.failure).toEqual({ last: written });
-    expect(shown.aggregate).toMatchObject({ type: 'AggregateError', message: 'two failed', aggregateErrors: [{ type: 'Error', message: 'one secret=[redacted]' }] });
+    expect(shown.aggregate).toMatchObject({
+      type: 'AggregateError',
+      message: 'two failed',
+      aggregateErrors: [{ type: 'Error', message: 'one secret=[redacted]' }],
+    });
     // The original is untouched.
     expect(error.message).toBe('auth failed for password=x');
     // Plain data: JSON writes all of it, and no secret.
@@ -327,15 +416,26 @@ describe('Redactor.log — the log path', () => {
 
   it("redacts the names an app's Redactor adds, by key and in an error's text", () => {
     const redactor = new Redactor({ keys: ['marmeon_session'] });
-    const shown = redactor.log({ MARMEON_SESSION: 's1', nested: [{ marmeon_session: 's2' }], err: new Error('rejected marmeon_session=s3') });
-    expect(shown).toMatchObject({ MARMEON_SESSION: REDACTED, nested: [{ marmeon_session: REDACTED }], err: { message: 'rejected marmeon_session=[redacted]' } });
+    const shown = redactor.log({
+      MARMEON_SESSION: 's1',
+      nested: [{ marmeon_session: 's2' }],
+      err: new Error('rejected marmeon_session=s3'),
+    });
+
+    expect(shown).toMatchObject({
+      MARMEON_SESSION: REDACTED,
+      nested: [{ marmeon_session: REDACTED }],
+      err: { message: 'rejected marmeon_session=[redacted]' },
+    });
     expect(JSON.stringify(new Redactor().log({ marmeon_session: 's1' }))).toContain('s1');
   });
 
   it('survives cycles and leaves out what is nested deeper than six levels', () => {
     const error = new Error('loop') as Error & { self?: unknown };
+
     error.cause = error;
     const deep = { a: { b: { c: { d: { e: { f: { g: { h: { note: 'deep' } } } } } } } } };
+
     expect(() => new Redactor().log({ error })).not.toThrow();
     expect(JSON.stringify(new Redactor().log(deep as Record<string, unknown>))).not.toContain('deep');
   });
@@ -347,9 +447,11 @@ describe('Redactor.log — the log path', () => {
       error: new Error('failed', { cause: leak }),
       aggregate: new AggregateError([leak, new Error('one'), 'plain'], 'two failed'),
     }) as Record<string, Record<string, unknown>>;
+
     expect(JSON.stringify(shown)).not.toContain('s3ss10nvalue');
     expect(String(shown.error?.cause)).toContain(REDACTED);
     const items = shown.aggregate?.aggregateErrors as unknown[];
+
     expect(String(items[0])).toContain(REDACTED);
     expect(items[2]).toBe('plain');
     // Cut at the same length as a message.
@@ -358,8 +460,10 @@ describe('Redactor.log — the log path', () => {
       error: new Error('failed', { cause: long }),
       aggregate: new AggregateError([long], 'two failed'),
     }) as Record<string, Record<string, unknown>>;
+
     expect(String(bounded.error?.cause)).toMatch(/… \[cut: 10 more characters\]$/);
     const boundedItems = bounded.aggregate?.aggregateErrors as unknown[];
+
     expect(String(boundedItems[0])).toMatch(/… \[cut: 10 more characters\]$/);
     // A plain string under another key is not an error's message: it stays as it is.
     expect(redactor.log({ note: leak })).toEqual({ note: leak });
@@ -369,12 +473,14 @@ describe('Redactor.log — the log path', () => {
     const leak = 'Cookie: a=1; marmeon_session=s3ss10nvalue';
     const error = Object.assign(new Error('failed'), { errors: [leak] });
     const shown = new Redactor().addKeys('marmeon_session').log({ error }) as Record<string, Record<string, unknown>>;
+
     expect(JSON.stringify(shown)).not.toContain('s3ss10nvalue');
     expect(shown.error).not.toHaveProperty('errors');
   });
 
   it('describes a non-error cause or a thrown object redacted by key, also inside lists', () => {
     const text = describeError(new Error('failed', { cause: { attempts: [{ token: 'abc' }] } }), new Redactor());
+
     expect(text).toContain('Caused by: {"attempts":[{"token":"[redacted]"}]}');
     expect(describeError({ users: [{ password: 'hunter2' }] }, new Redactor())).not.toContain('hunter2');
   });
@@ -385,15 +491,29 @@ describe('Redactor.text — the shortcut for text without anything to mask', () 
     const redactor = new Redactor({ keys: ['marmeon_session'] });
     const token = 'Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z';
     const texts = [
-      '/users/7/edit', '/people', '/lab/errors/table', '/docs/packages/core', '/a-slug-of-thirty-one-characters',
-      `/reset-password/${token}`, `/files/${'a'.repeat(31)}b`, '/x?password=hunter2', '/x;password:hunter2',
-      'Bearer abc', '$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA', 'marmeon_' + token + 'Zq9Xw3Vb0123abcd', 'postgres://u:secret@host/db',
-      'marmeon_session=abc', 'a b',
+      '/users/7/edit',
+      '/people',
+      '/lab/errors/table',
+      '/docs/packages/core',
+      '/a-slug-of-thirty-one-characters',
+      `/reset-password/${token}`,
+      `/files/${'a'.repeat(31)}b`,
+      '/x?password=hunter2',
+      '/x;password:hunter2',
+      'Bearer abc',
+      '$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA',
+      'marmeon_' + token + 'Zq9Xw3Vb0123abcd',
+      'postgres://u:secret@host/db',
+      'marmeon_session=abc',
+      'a b',
     ];
+
     for (const text of texts) {
       const expected = redactText(text).replace(/(\bmarmeon_session)(\s*[:=]\s*"?)([^\s"'&,;}]+)/gi, '$1$2[redacted]');
+
       expect(redactor.text(text), text).toBe(expected);
     }
+
     expect(redactor.text('/users/7/edit')).toBe('/users/7/edit');
     expect(redactor.text(`/reset-password/${token}`)).toBe('/reset-password/[redacted]');
     expect(redactor.path(`/reset-password/${token}`)).toBe('/reset-password/[redacted]');
@@ -406,12 +526,12 @@ describe('Redactor: a value in quotes, for the names of the core and the added o
 
   it('masks an added name in JSON, with spaces in the value', () => {
     expect(iban.text('Error: 422 {"iban":"DE89 3704 0044 0532 0130 00","x":1}')).toBe('Error: 422 {"iban":"[redacted]","x":1}');
-    expect(iban.text('{ iban: \'DE89 3704\', other: 1 }')).toBe("{ iban: '[redacted]', other: 1 }");
+    expect(iban.text("{ iban: 'DE89 3704', other: 1 }")).toBe("{ iban: '[redacted]', other: 1 }");
     expect(iban.text('iban=DE89')).toBe('iban=[redacted]');
     expect(iban.text('iban: DE89,')).toBe('iban: [redacted],');
   });
 
-  it('masks a value of the core\'s names in quotes up to the closing quote', () => {
+  it("masks a value of the core's names in quotes up to the closing quote", () => {
     expect(redactText('{"password":"correct horse battery","user":"ada"}')).toBe('{"password":"[redacted]","user":"ada"}');
     expect(redactText("{ password: 'correct horse', user: 'ada' }")).toBe("{ password: '[redacted]', user: 'ada' }");
     expect(redactText('password = "a b c" and more')).toBe('password = "[redacted]" and more');
@@ -444,8 +564,11 @@ describe('Redactor: a value in quotes, for the names of the core and the added o
 
   it('masks a name inside a JSON string that holds JSON', () => {
     const line = '{"error":"{\\"password\\":\\"x y\\",\\"user\\":\\"ada\\"}","n":1}';
+
     expect(redactText(line)).toBe('{"error":"{\\"password\\":\\"[redacted]\\",\\"user\\":\\"ada\\"}","n":1}');
-    expect(iban.text('{"e":"{\\"iban\\":\\"DE89 37\\\\\\"04\\",\\"k\\":1}"}')).toBe('{"e":"{\\"iban\\":\\"[redacted]\\",\\"k\\":1}"}');
+    expect(iban.text('{"e":"{\\"iban\\":\\"DE89 37\\\\\\"04\\",\\"k\\":1}"}')).toBe(
+      '{"e":"{\\"iban\\":\\"[redacted]\\",\\"k\\":1}"}',
+    );
     expect(redactText('{"error":"{\\"password\\":\\"[redacted]\\"}"}')).toBe('{"error":"{\\"password\\":\\"[redacted]\\"}"}');
     expect(redactText(redactText(line))).toBe(redactText(line));
   });
@@ -453,9 +576,11 @@ describe('Redactor: a value in quotes, for the names of the core and the added o
   it('masks the whole value of a stringified name that holds escapes of the outer JSON', () => {
     const q = '\\"';
     const nest = (value: string) => `{"e":"{${q}password${q}:${q}${value}${q},${q}user${q}:${q}ada${q}}"}`;
+
     for (const value of ['caf\\u00e9 x y', '\\u00e9abc def', 'a\\/b c', 'tab\\there x', 'a\\\\\\/b c', 'abc\\ndef ghi']) {
       expect(redactText(nest(value)), value).toBe(nest('[redacted]'));
     }
+
     expect(redactText(`{"e":"{${q}password${q}:${q}abc\\ndef ghi`)).toBe(`{"e":"{${q}password${q}:${q}[redacted]`);
   });
 
@@ -467,18 +592,28 @@ describe('Redactor: a value in quotes, for the names of the core and the added o
   it('keeps an unquoted placeholder only when it is the whole value', () => {
     expect(redactText('password=?secret')).toBe('password=[redacted]');
     expect(redactText('password=$1secret')).toBe('password=[redacted]');
-    for (const text of ['password = ?', 'password = $1', 'password = $12, x', 'insert (password) values (password=?)', 'password=? and x', 'password=$1&b=2']) expect(redactText(text), text).toBe(text);
+    for (const text of [
+      'password = ?',
+      'password = $1',
+      'password = $12, x',
+      'insert (password) values (password=?)',
+      'password=? and x',
+      'password=$1&b=2',
+    ])
+      expect(redactText(text), text).toBe(text);
   });
 
   it('masks auth and x-auth as whole names only', () => {
     expect(redactText('x-auth: abc123')).toBe('x-auth: [redacted]');
     expect(redactText('Auth=abc123&a=1')).toBe('Auth=[redacted]&a=1');
     expect(redactText('{"x-auth":"abc 123"}')).toBe('{"x-auth":"[redacted]"}');
-    for (const text of ['author: Ada', 'oauth_state=xyz', 'authority=example.org', 'my-auth: x', 'x-author: Ada']) expect(redactText(text), text).toBe(text);
+    for (const text of ['author: Ada', 'oauth_state=xyz', 'authority=example.org', 'my-auth: x', 'x-author: Ada'])
+      expect(redactText(text), text).toBe(text);
   });
 
   it('masks an added name that starts with punctuation, but not inside a longer name', () => {
     const redactor = new Redactor({ keys: ['.iban', '$token', 'iban'] });
+
     expect(redactor.text('{".iban":"DE89 3704 0044"}')).toBe('{".iban":"[redacted]"}');
     expect(redactor.text('$token=abc')).toBe('$token=[redacted]');
     expect(redactor.text('xiban: DE89')).toBe('xiban: DE89');
@@ -490,6 +625,7 @@ describe('Redactor: a value in quotes, for the names of the core and the added o
 
   it('answers with [redacted] instead of throwing when a value is too long for the regex engine', () => {
     const huge = `{"token":"${'a b '.repeat(2_800_000)}"}`;
+
     expect(() => redactText(huge)).not.toThrow();
     expect(() => iban.text(huge)).not.toThrow();
     expect(`${redactText(huge)}${iban.text(huge)}`).not.toContain('a b a b');
@@ -497,22 +633,37 @@ describe('Redactor: a value in quotes, for the names of the core and the added o
 
   it('answers with [redacted] when a text overflows the regex engine', () => {
     const word = 'a'.repeat(32 * 1024 * 1024);
+
     expect(redactText(word)).toBe('[redacted]');
     expect(iban.text(word)).toBe('[redacted]');
   });
 
   it('leaves placeholders, masked values and empty strings as they are', () => {
-    for (const text of ['where password = ?', 'password=$1', '{"password":"[redacted]"}', "{ password: '[redacted]' }", 'password: ""', '{"password":"?"}']) {
+    for (const text of [
+      'where password = ?',
+      'password=$1',
+      '{"password":"[redacted]"}',
+      "{ password: '[redacted]' }",
+      'password: ""',
+      '{"password":"?"}',
+    ]) {
       expect(redactText(text)).toBe(text);
       expect(redactText(redactText(text))).toBe(redactText(text));
     }
+
     expect(iban.text('{"iban":"[redacted]"}')).toBe('{"iban":"[redacted]"}');
   });
 });
 
 describe('Redactor.headers — a header given more than once', () => {
   it('redacts set-cookie as a list and joins other lists', () => {
-    const shown = new Redactor().headers({ 'set-cookie': ['a=1', 'b=2'], 'x-forwarded-for': ['1.2.3.4', '5.6.7.8'], accept: 'text/html', missing: undefined });
+    const shown = new Redactor().headers({
+      'set-cookie': ['a=1', 'b=2'],
+      'x-forwarded-for': ['1.2.3.4', '5.6.7.8'],
+      accept: 'text/html',
+      missing: undefined,
+    });
+
     expect(shown).toEqual({ 'set-cookie': REDACTED, 'x-forwarded-for': '1.2.3.4, 5.6.7.8', accept: 'text/html' });
   });
 });
@@ -520,7 +671,11 @@ describe('Redactor.headers — a header given more than once', () => {
 describe('Redactor.headers — URL headers by a route pattern', () => {
   it('masks the listed header by its pattern, others as text, and the code in a query', () => {
     const redactor = new Redactor();
-    const shown = redactor.headers({ referer: 'http://localhost/invite/483920?code=abc', 'x-other': 'http://localhost/invite/483920?code=abc' }, { referer: '/invite/:code' });
+    const shown = redactor.headers(
+      { referer: 'http://localhost/invite/483920?code=abc', 'x-other': 'http://localhost/invite/483920?code=abc' },
+      { referer: '/invite/:code' },
+    );
+
     expect(shown.referer).toBe('http://localhost/invite/[redacted]?code=[redacted]');
     expect(shown['x-other']).not.toContain('abc');
     expect(shown['x-other']).toContain('483920');
@@ -529,17 +684,28 @@ describe('Redactor.headers — URL headers by a route pattern', () => {
 
   it('url() masks code= in the query, with or without a pattern', () => {
     const redactor = new Redactor();
+
     expect(redactor.url('/cb?code=abc')).not.toContain('abc');
     expect(redactor.url('/cb?code=abc', '/cb')).not.toContain('abc');
   });
 
   it('url() keeps the host of a URL that leaves the app, however it is written, and never the userinfo', () => {
     const redactor = new Redactor();
+
     expect(redactor.url('//evil.example/a')).toBe('//evil.example/a');
-    for (const written of ['/\\evil.example/a', '\\\\evil.example\\a', '\\/evil.example/a', ' //evil.example/a', '\t//evil.example/a', '/\t/evil.example/a']) {
+    for (const written of [
+      '/\\evil.example/a',
+      '\\\\evil.example\\a',
+      '\\/evil.example/a',
+      ' //evil.example/a',
+      '\t//evil.example/a',
+      '/\t/evil.example/a',
+    ]) {
       expect(redactor.url(written), written).toBe('//evil.example/a');
     }
+
     const shown = redactor.url('https://user:pw@evil.example:8443/a?code=1&page=2#frag');
+
     expect(shown).toBe('https://evil.example:8443/a?code=[redacted]&page=2');
     expect(shown).not.toMatch(/user|pw|frag/);
     expect(redactor.url('//user:pw@evil.example/a')).toBe('//evil.example/a');
@@ -560,18 +726,31 @@ describe('URL objects', () => {
 
   it('are masked like text on the log path — a query token and a token-like path segment never pass as the object', () => {
     const link = new URL(`https://example.com/reset-password/${RESET}?email=ada%40example.com&token=t0k3n-abc&page=2`);
-    const shown = new Redactor().log({ link, nested: { at: [new URL('https://example.com/callback?signature=s1gn3d')] }, query: new URLSearchParams('token=t0k3n-abc&page=2') });
-    expect(shown.link, String(shown.link)).toBe('https://example.com/reset-password/[redacted]?email=ada%40example.com&token=[redacted]&page=2');
+    const shown = new Redactor().log({
+      link,
+      nested: { at: [new URL('https://example.com/callback?signature=s1gn3d')] },
+      query: new URLSearchParams('token=t0k3n-abc&page=2'),
+    });
+
+    expect(shown.link, String(shown.link)).toBe(
+      'https://example.com/reset-password/[redacted]?email=ada%40example.com&token=[redacted]&page=2',
+    );
     expect(shown.nested).toEqual({ at: ['https://example.com/callback?signature=[redacted]'] });
     expect(shown.query).toBe('token=[redacted]&page=2');
     expect(JSON.stringify(shown)).not.toMatch(/t0k3n|s1gn3d|Q7mZ2xLk9/);
     // A URL without anything to hide stays readable.
-    expect(new Redactor().log({ link: new URL('https://example.com/users/7?page=2') }).link).toBe('https://example.com/users/7?page=2');
+    expect(new Redactor().log({ link: new URL('https://example.com/users/7?page=2') }).link).toBe(
+      'https://example.com/users/7?page=2',
+    );
   });
 
   it('are masked by the Redactor too (devtools, error page, spans) — its URL rules, not an empty object', () => {
     const redactor = new Redactor();
-    const shown = redactor.value({ link: new URL(`https://example.com/reset-password/${RESET}?token=t0k3n-abc`), query: new URLSearchParams('signature=s1gn3d') }) as Record<string, unknown>;
+    const shown = redactor.value({
+      link: new URL(`https://example.com/reset-password/${RESET}?token=t0k3n-abc`),
+      query: new URLSearchParams('signature=s1gn3d'),
+    }) as Record<string, unknown>;
+
     expect(shown.link).toBe('https://example.com/reset-password/[redacted]?token=[redacted]');
     expect(shown.query).toBe('signature=[redacted]');
   });
@@ -580,9 +759,48 @@ describe('URL objects', () => {
 describe('the secret names the logging page promises', () => {
   const redactor = new Redactor();
   const names = [
-    'password', 'new_password', 'secret', 'client_secret', 'token', 'authorization', 'cookie', 'remember', 'apikey', 'api-key', 'api_key', 'signature',
-    'credentials', 'credential', 'privateKey', 'private_key', 'APP_KEY', 'appKey', 'otp', 'totp_code', 'otpCode', 'user_otp', 'userOtp', 'mfaCode', 'mfa_code',
-    'recovery_code', 'recoveryCodes', 'recoveryCode', 'auth', 'x-auth', 'encryption_key', 'encryptionKey', 'cvv', 'cvc', 'card_number', 'cardNumber', 'code', 'session_id', 'sessionId', 'jwt', 'dsn', 'SENTRY_DSN',
+    'password',
+    'new_password',
+    'secret',
+    'client_secret',
+    'token',
+    'authorization',
+    'cookie',
+    'remember',
+    'apikey',
+    'api-key',
+    'api_key',
+    'signature',
+    'credentials',
+    'credential',
+    'privateKey',
+    'private_key',
+    'APP_KEY',
+    'appKey',
+    'otp',
+    'totp_code',
+    'otpCode',
+    'user_otp',
+    'userOtp',
+    'mfaCode',
+    'mfa_code',
+    'recovery_code',
+    'recoveryCodes',
+    'recoveryCode',
+    'auth',
+    'x-auth',
+    'encryption_key',
+    'encryptionKey',
+    'cvv',
+    'cvc',
+    'card_number',
+    'cardNumber',
+    'code',
+    'session_id',
+    'sessionId',
+    'jwt',
+    'dsn',
+    'SENTRY_DSN',
   ];
 
   it.each(names)('hides the value under %s', (name) => {
@@ -592,34 +810,48 @@ describe('the secret names the logging page promises', () => {
   });
 
   it('keeps harmless names, `code` inside a longer name and the own `code` of an error', () => {
-    for (const name of ['footprint', 'postcode', 'status_code', 'email', 'codes', 'author']) expect(redactor.log({ [name]: 'ok' })).toEqual({ [name]: 'ok' });
+    for (const name of ['footprint', 'postcode', 'status_code', 'email', 'codes', 'author'])
+      expect(redactor.log({ [name]: 'ok' })).toEqual({ [name]: 'ok' });
     const failure = Object.assign(new Error('refused'), { code: 'ECONNREFUSED', otp: '123456' });
+
     expect(redactor.log({ err: failure }).err).toMatchObject({ code: 'ECONNREFUSED', otp: REDACTED });
   });
 
   it('masks the names as text, too', () => {
-    const masked = redactText('APP_KEY=base64:abc credentials=u:p private_key: "-----BEGIN" otp=123456 user_otp=654321 session_id=s3ss sentry_dsn=https://k@o.ingest/1 jwt=a.b.c recovery_code=rec0v cvv=987 card_number=4111');
+    const masked = redactText(
+      'APP_KEY=base64:abc credentials=u:p private_key: "-----BEGIN" otp=123456 user_otp=654321 session_id=s3ss sentry_dsn=https://k@o.ingest/1 jwt=a.b.c recovery_code=rec0v cvv=987 card_number=4111',
+    );
+
     expect(masked).not.toMatch(/base64:abc|u:p|BEGIN|123456|654321|s3ss|ingest|a\.b\.c|rec0v|987|4111/);
     expect(redactText('footprint=big')).toBe('footprint=big');
   });
 
   it('masks `code` in text only as a query parameter or a JSON key, and a private key in PEM form entirely', () => {
     expect(redactText('GET /cb?state=s&code=999111&x=1')).toBe('GET /cb?state=[redacted]&code=[redacted]&x=1');
-    expect(redactText('body {"code":"999111","n":1} and {"code": 42}')).toBe('body {"code":"[redacted]","n":1} and {"code": "[redacted]"}');
+    expect(redactText('body {"code":"999111","n":1} and {"code": 42}')).toBe(
+      'body {"code":"[redacted]","n":1} and {"code": "[redacted]"}',
+    );
     expect(redactText('the postcode=1234 and status code stay')).toBe('the postcode=1234 and status code stay');
     const pem = 'before -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nabc123\n-----END RSA PRIVATE KEY----- after';
+
     expect(redactText(pem)).toBe('before [redacted] after');
     expect(redactText('cut -----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN')).toBe('cut [redacted]');
   });
 
   it('masks state= in a query string, alone and after other parameters', () => {
     expect(redactText('GET /cb?state=abc123')).toBe('GET /cb?state=[redacted]');
-    expect(redactText('GET /authorize?client_id=x&state=abc123&scope=a')).toBe('GET /authorize?client_id=x&state=[redacted]&scope=a');
+    expect(redactText('GET /authorize?client_id=x&state=abc123&scope=a')).toBe(
+      'GET /authorize?client_id=x&state=[redacted]&scope=a',
+    );
     expect(redactText('GET /cb?STATE=abc123')).toBe('GET /cb?STATE=[redacted]');
   });
 
   it('masks state= in a Referer and a Location header', () => {
-    const shown = new Redactor().headers({ referer: 'http://localhost/cb?code=c&state=abc123', location: 'https://idp.example/authorize?client_id=x&state=abc123' });
+    const shown = new Redactor().headers({
+      referer: 'http://localhost/cb?code=c&state=abc123',
+      location: 'https://idp.example/authorize?client_id=x&state=abc123',
+    });
+
     expect(shown.referer).toBe('http://localhost/cb?code=[redacted]&state=[redacted]');
     expect(shown.location).toBe('https://idp.example/authorize?client_id=x&state=[redacted]');
     expect(new Redactor().url('/cb?state=abc123&page=2')).toBe('/cb?state=[redacted]&page=2');
@@ -639,7 +871,9 @@ describe('the secret names the logging page promises', () => {
   it('masks state= and code= after # and ;, and so after the ; of an HTML &amp;', () => {
     expect(redactText('GET /cb#state=abc123&code=c0de')).toBe('GET /cb#state=[redacted]&code=[redacted]');
     expect(redactText('GET /cb?x=1;state=abc123;code=c0de')).toBe('GET /cb?x=1;state=[redacted]');
-    expect(redactText('<a href="/cb?x=1&amp;state=abc123&amp;code=c0de">')).toBe('<a href="/cb?x=1&amp;state=[redacted]&amp;code=[redacted]">');
+    expect(redactText('<a href="/cb?x=1&amp;state=abc123&amp;code=c0de">')).toBe(
+      '<a href="/cb?x=1&amp;state=[redacted]&amp;code=[redacted]">',
+    );
   });
 
   it('masks a value to the end of the parameter: a comma, a semicolon and a brace belong to it', () => {
@@ -650,6 +884,7 @@ describe('the secret names the logging page promises', () => {
 
   it('masks the first parameter of a URLSearchParams, as a log field and as a value', () => {
     const redactor = new Redactor();
+
     expect(redactor.log({ params: new URLSearchParams('state=abc123&page=2') })).toEqual({ params: 'state=[redacted]&page=2' });
     expect(redactor.log({ params: new URLSearchParams('code=c0de&page=2') })).toEqual({ params: 'code=[redacted]&page=2' });
     expect(redactor.value(new URLSearchParams('state=abc123&page=2'))).toBe('state=[redacted]&page=2');
@@ -659,6 +894,7 @@ describe('the secret names the logging page promises', () => {
   it('lets a pattern of the app that is anchored to the start match the first parameter of a query', () => {
     const redactor = new Redactor({ patterns: [/^email=[^&]+/] });
     const params = new URLSearchParams('email=ada@example.com&page=2');
+
     expect(redactor.value(params)).toBe('[redacted]&page=2');
     expect(redactor.log({ params })).toEqual({ params: '[redacted]&page=2' });
     expect(redactor.queryText('email=ada%40example.com&page=2')).toBe('[redacted]&page=2');
@@ -667,12 +903,18 @@ describe('the secret names the logging page promises', () => {
 
   it('masks state= in a URL under a harmless log field, and in a Referer by its route pattern', () => {
     const redactor = new Redactor();
-    expect(redactor.log({ target: 'https://idp.example/cb?state=abc123' })).toEqual({ target: 'https://idp.example/cb?state=[redacted]' });
-    expect(redactor.headers({ referer: 'http://localhost/cb?state=abc123&page=2' }, { referer: '/cb' }).referer).toBe('http://localhost/cb?state=[redacted]&page=2');
+
+    expect(redactor.log({ target: 'https://idp.example/cb?state=abc123' })).toEqual({
+      target: 'https://idp.example/cb?state=[redacted]',
+    });
+    expect(redactor.headers({ referer: 'http://localhost/cb?state=abc123&page=2' }, { referer: '/cb' }).referer).toBe(
+      'http://localhost/cb?state=[redacted]&page=2',
+    );
   });
 
   it('names code and state, in any case, as sensitive query names beside the sensitive keys', () => {
     const redactor = new Redactor();
+
     for (const name of ['state', 'STATE', 'code', 'Code', 'token']) expect(redactor.isSensitiveQueryName(name)).toBe(true);
     for (const name of ['prestate', 'states', 'page']) expect(redactor.isSensitiveQueryName(name)).toBe(false);
     expect(redactor.isSensitive('state')).toBe(false);
@@ -681,6 +923,7 @@ describe('the secret names the logging page promises', () => {
   it('keeps the own code of an error in the text of a stored error although `"code"` is masked in text', () => {
     const failure = Object.assign(new Error('refused'), { code: 'ECONNREFUSED', otp: '1' });
     const text = describeError(failure, new Redactor());
+
     expect(text).toContain('"code":"ECONNREFUSED"');
     expect(text).toContain('"otp":"[redacted]"');
   });
@@ -694,11 +937,17 @@ describe('the secret names the logging page promises', () => {
 
   it('masks a URL in the middle of a string, too', () => {
     const shown = redactor.log({ note: 'connecting to postgres://u:pw0rd@h/db failed' });
+
     expect(JSON.stringify(shown)).not.toContain('pw0rd');
   });
 
   it('masks a URL under a harmless key: the password of its userinfo and the sensitive values of its query', () => {
-    const shown = redactor.log({ target: 'postgres://u:p4ss@h/db?password=x9&sslmode=require', note: 'plain text', other: { url: 'https://h/cb?token=t0k&page=2' } });
+    const shown = redactor.log({
+      target: 'postgres://u:p4ss@h/db?password=x9&sslmode=require',
+      note: 'plain text',
+      other: { url: 'https://h/cb?token=t0k&page=2' },
+    });
+
     expect(JSON.stringify(shown)).not.toMatch(/p4ss|x9|t0k/);
     expect(shown).toMatchObject({ note: 'plain text' });
     expect(String(shown.target)).toContain('sslmode=require');
@@ -712,13 +961,22 @@ describe('Redactor: the patterns of an app', () => {
 
   it('masks a match in text(), value(), headers(), describeError() and a log context', () => {
     const redactor = new Redactor({ patterns: [PARTNER] });
+
     expect(redactor.text(`partner said ${partnerKey}.`)).toBe('partner said [redacted].');
-    expect(redactor.value({ note: `key ${partnerKey}`, list: [partnerKey] })).toEqual({ note: 'key [redacted]', list: ['[redacted]'] });
+    expect(redactor.value({ note: `key ${partnerKey}`, list: [partnerKey] })).toEqual({
+      note: 'key [redacted]',
+      list: ['[redacted]'],
+    });
     expect(redactor.headers({ 'x-partner': `k ${partnerKey}` })).toEqual({ 'x-partner': 'k [redacted]' });
     expect(describeError(new Error(`rejected ${partnerKey}`), redactor)).not.toContain(partnerKey);
-    expect(redactor.log({ note: `key ${partnerKey}`, nested: { list: [partnerKey] } })).toEqual({ note: 'key [redacted]', nested: { list: ['[redacted]'] } });
+    expect(redactor.log({ note: `key ${partnerKey}`, nested: { list: [partnerKey] } })).toEqual({
+      note: 'key [redacted]',
+      nested: { list: ['[redacted]'] },
+    });
     // An error's text and an own field of it pass as well.
-    expect(JSON.stringify(redactor.log({ err: Object.assign(new Error(`bad ${partnerKey}`), { detail: partnerKey }) }))).not.toContain(partnerKey);
+    expect(
+      JSON.stringify(redactor.log({ err: Object.assign(new Error(`bad ${partnerKey}`), { detail: partnerKey }) })),
+    ).not.toContain(partnerKey);
   });
 
   it('leaves a string of a log context as it is without a pattern (the core masks a URL there, not other text)', () => {
@@ -727,21 +985,25 @@ describe('Redactor: the patterns of an app', () => {
 
   it('masks what the core has no character for: an IBAN has no `:`, no `=` and no space', () => {
     const iban = 'DE89370400440532013000';
+
     expect(new Redactor().text(iban)).toBe(iban);
     expect(new Redactor({ patterns: [/\bDE\d{20}\b/] }).text(iban)).toBe('[redacted]');
   });
 
   it('adds to the core and never takes from it', () => {
     const redactor = new Redactor({ patterns: [PARTNER] });
+
     expect(redactor.text('password=hunter2')).toBe('password=[redacted]');
     expect(redactor.text(`Authorization: Bearer abc ${TOKEN}`)).not.toContain(TOKEN);
   });
 
   it("is not moved by the lastIndex of the app's object, and gives the same twice", () => {
     const pattern = new RegExp(PARTNER.source, 'g');
+
     pattern.lastIndex = 5;
     const redactor = new Redactor({ patterns: [pattern] });
     const text = `${partnerKey} and ${partnerKey}`;
+
     expect(redactor.text(text)).toBe('[redacted] and [redacted]');
     expect(redactor.text(text)).toBe('[redacted] and [redacted]');
     expect(pattern.lastIndex).toBe(5);
@@ -749,12 +1011,14 @@ describe('Redactor: the patterns of an app', () => {
 
   it('ignores a match of length 0 (a lookaround)', () => {
     const redactor = new Redactor({ patterns: [/(?<=zz)(?=yy)/] });
+
     expect(redactor.text('zzyy is fine')).toBe('zzyy is fine');
     expect(redactor.log({ note: 'zzyy' })).toEqual({ note: 'zzyy' });
   });
 
   it('adds patterns later, from a package', () => {
     const redactor = new Redactor();
+
     expect(redactor.addPatterns(PARTNER)).toBe(redactor);
     expect(redactor.text(partnerKey)).toBe('[redacted]');
   });
@@ -781,23 +1045,35 @@ describe('Redactor: the patterns of an app', () => {
 
   it('refuses a group that repeats and may match nothing (`(?:\\w+\\s?)*$`), and keeps none of the patterns when one is refused', () => {
     const redactor = new Redactor();
+
     expect(() => redactor.addPatterns(PARTNER, /(?:\w+\s?)*$/)).toThrow(/\[marmeon:K15\]/);
     expect(redactor.text(partnerKey)).toBe(partnerKey);
   });
 
   it('shortens a long pattern in the message', () => {
     const long = new RegExp(`(?:${'abcdefghij'.repeat(20)})*`);
+
     expect(() => new Redactor().addPatterns(long)).toThrow(/…/);
     expect(() => new Redactor().addPatterns(long)).not.toThrow(/abcdefghij(?:abcdefghij){9}/);
   });
 
-  it.each([/(ab)+/, /[a+]+/, /\(a+\)+/, /(a{2})+/, /(?:ab|cd)+x/, /a+b*c?/, /(?<![\w-])AKX[0-9]{8,}/, /\bacme_(?:live|test)_[A-Za-z0-9]{32}\b/])('accepts %s', (pattern) => {
+  it.each([
+    /(ab)+/,
+    /[a+]+/,
+    /\(a+\)+/,
+    /(a{2})+/,
+    /(?:ab|cd)+x/,
+    /a+b*c?/,
+    /(?<![\w-])AKX[0-9]{8,}/,
+    /\bacme_(?:live|test)_[A-Za-z0-9]{32}\b/,
+  ])('accepts %s', (pattern) => {
     expect(() => new Redactor({ patterns: [pattern] })).not.toThrow();
   });
 
   it('runs an accepted pattern in linear time on a long hostile input', () => {
     const redactor = new Redactor({ patterns: [PARTNER] });
     const started = performance.now();
+
     redactor.text('wa_live_ '.repeat(20_000));
     expect(performance.now() - started).toBeLessThan(1500);
   });
@@ -816,12 +1092,15 @@ describe('redactText: where an unquoted value ends', () => {
 
   it('keeps a closing tag after a signed link written as visible text (the href and the text copy)', () => {
     const out = redactText(`<a href="${URL}&amp;signature=abc123">${URL}&amp;signature=abc123${TAIL}`);
+
     expect(out).toBe(`<a href="${URL}&amp;signature=[redacted]">${URL}&amp;signature=[redacted]${TAIL}`);
   });
 
   it('keeps the closing parenthesis of `label (href)` at the end of a line, of the text or before a tag', () => {
     expect(redactText(`Open the note (${URL}&signature=abc123)`)).toBe(`Open the note (${URL}&signature=[redacted])`);
-    expect(redactText(`Open (${URL}&signature=abc123)\n\nSent by Notes`)).toBe(`Open (${URL}&signature=[redacted])\n\nSent by Notes`);
+    expect(redactText(`Open (${URL}&signature=abc123)\n\nSent by Notes`)).toBe(
+      `Open (${URL}&signature=[redacted])\n\nSent by Notes`,
+    );
     expect(redactText(`<p>Open (${URL}&amp;signature=abc123)</p>`)).toBe(`<p>Open (${URL}&amp;signature=[redacted])</p>`);
   });
 
@@ -833,7 +1112,9 @@ describe('redactText: where an unquoted value ends', () => {
   it('over-redacts a link followed directly by punctuation or text, never leaving a tail', () => {
     expect(redactText(`(${URL}&signature=x).`)).toBe(`(${URL}&signature=[redacted]`);
     expect(redactText(`Verify (${URL}&signature=x)Sent by`)).toBe(`Verify (${URL}&signature=[redacted] by`);
-    expect(redactText('callback (https://app.test/cb?code=ab)cd&state=s1)')).toBe('callback (https://app.test/cb?code=[redacted]&state=[redacted])');
+    expect(redactText('callback (https://app.test/cb?code=ab)cd&state=s1)')).toBe(
+      'callback (https://app.test/cb?code=[redacted]&state=[redacted])',
+    );
     expect(redactText('(https://app.test/cb?code=ab)cd')).toBe('(https://app.test/cb?code=[redacted]');
   });
 
@@ -891,6 +1172,7 @@ describe('redactText: where an unquoted value ends', () => {
 
   it('masks an added key in a URL query like a core name, also behind a shape pattern', () => {
     const token = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+
     expect(added.text('<a>http://h/cb?pin=abc</a>')).toBe('<a>http://h/cb?pin=[redacted]</a>');
     expect(added.text('(https://h/?pin=ab)')).toBe('(https://h/?pin=[redacted])');
     expect(added.text(`?pin=${token}.tail2`)).toBe('?pin=[redacted]');
@@ -900,6 +1182,7 @@ describe('redactText: where an unquoted value ends', () => {
     expect(added.queryText(`pin=${token}.t2&x=1`)).toBe('pin=[redacted]&x=1');
     expect(redactText('?token=[redacted]tail')).toBe('?token=[redacted]');
     const once = added.text(`?pin=${token}.tail2&token=x</a>`);
+
     expect(added.text(once)).toBe(once);
   });
 

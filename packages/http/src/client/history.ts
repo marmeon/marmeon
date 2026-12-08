@@ -38,7 +38,10 @@ export interface HistoryState {
 export function isHistoryState(value: unknown): value is HistoryState {
   if (typeof value !== 'object' || value === null) return false;
   const state = value as Record<string, unknown>;
-  return typeof state.key === 'string' && typeof state.url === 'string' && typeof state.component === 'string' && !('props' in state);
+
+  return (
+    typeof state.key === 'string' && typeof state.url === 'string' && typeof state.component === 'string' && !('props' in state)
+  );
 }
 
 /** The history state of a page's entry: where it is — never what it shows. */
@@ -49,6 +52,7 @@ export function entry(page: PageObject, key: string, position: Scroll): HistoryS
 /** The state with the position — `scrollRegions` only when the page has any. */
 export function withPosition(state: HistoryState, { scroll, scrollRegions }: Scroll): HistoryState {
   const { scrollRegions: _old, ...rest } = state;
+
   return scrollRegions.length > 0 ? { ...rest, scroll, scrollRegions } : { ...rest, scroll };
 }
 
@@ -64,7 +68,12 @@ export function newKey(): string {
  */
 export type PositionCheck = (value: unknown) => boolean;
 
-const isPosition: PositionCheck = (value) => typeof value === 'object' && value !== null && Object.keys(value).length === 2 && typeof (value as ScrollPosition).x === 'number' && typeof (value as ScrollPosition).y === 'number';
+const isPosition: PositionCheck = (value) =>
+  typeof value === 'object' &&
+  value !== null &&
+  Object.keys(value).length === 2 &&
+  typeof (value as ScrollPosition).x === 'number' &&
+  typeof (value as ScrollPosition).y === 'number';
 const isString: PositionCheck = (value) => typeof value === 'string';
 
 /** The fields of an entry the core writes itself — features register theirs (`field`). */
@@ -132,6 +141,7 @@ export class HistoryWriter {
    */
   commit: Commit = (state, url, how) => {
     const { navigation, location, history } = this.#window;
+
     // At this origin: an entry for a page at `//host/x` must not read as another host's address.
     url = atOrigin(url, this.#window);
     if (!navigation) history[how === 'push' ? 'pushState' : 'replaceState'](state, '', url);
@@ -146,13 +156,17 @@ export class HistoryWriter {
   /** The state of the current entry — positions only. */
   get state(): unknown {
     const { navigation, history } = this.#window;
+
     // Without the Navigation API the History fallback writes its entries with `pushState`, so `history.state` is the entry.
     return navigation ? navigation.currentEntry?.getState() : history.state;
   }
 
   /** The state of the Navigation API entry with `key` — undefined without the API or the entry. */
   entryState(key: string): unknown {
-    return this.#window.navigation?.entries().find((entry) => entry.key === key)?.getState();
+    return this.#window.navigation
+      ?.entries()
+      .find((entry) => entry.key === key)
+      ?.getState();
   }
 
   /**
@@ -174,10 +188,11 @@ export class HistoryWriter {
     this.commit(this.#positions(state), url, 'replace');
   }
 
-/** The state with only its positions — never anything else. */
+  /** The state with only its positions — never anything else. */
   #positions(state: HistoryState): HistoryState {
     const kept: Record<string, unknown> = {};
     const all: Record<string, unknown> = { ...state };
+
     for (const [name, value] of this.#values) all[name] = value(state);
     for (const [name, value] of Object.entries(all)) {
       if (value === undefined) continue;
@@ -190,6 +205,7 @@ export class HistoryWriter {
         );
       }
     }
+
     return kept as unknown as HistoryState;
   }
 }

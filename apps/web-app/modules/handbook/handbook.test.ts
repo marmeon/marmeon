@@ -76,9 +76,15 @@ describe('the handbook search', { timeout: 30_000 }, () => {
     expect(after.meta?.total).toBe(0);
   });
 
-  it('shows a guest the public questions only, and a member the members\' questions as well', async () => {
+  it("shows a guest the public questions only, and a member the members' questions as well", async () => {
     await handbook().saveFaq(faq({ question: 'How are the rates set?', answer: 'The rates follow the season.' }));
-    await handbook().saveFaq(faq({ question: 'Where are the member rates?', answer: 'Signed in, the rates show on every booking.', audience: 'members' }));
+    await handbook().saveFaq(
+      faq({
+        question: 'Where are the member rates?',
+        answer: 'Signed in, the rates show on every booking.',
+        audience: 'members',
+      }),
+    );
 
     const guest = await search('rates');
     expect(guest.unavailable).toBe(false);
@@ -132,7 +138,8 @@ describe('the handbook search', { timeout: 30_000 }, () => {
   });
 
   it('pages through the hits, ten to a page', async () => {
-    for (let i = 1; i <= 12; i++) await handbook().saveArticle(article({ title: `Guide ${i}`, summary: 'A guide.', body: 'A guide to the handbook.' }));
+    for (let i = 1; i <= 12; i++)
+      await handbook().saveArticle(article({ title: `Guide ${i}`, summary: 'A guide.', body: 'A guide to the handbook.' }));
     const first = await search('guide');
     const second = await search('guide', { page: 2 });
     expect(first.entries).toHaveLength(10);
@@ -163,7 +170,12 @@ describe('the handbook search', { timeout: 30_000 }, () => {
     // And the other way round: each table drops a row by each of its two conditions.
     const otherArticleId = await handbook().saveArticle(article({ title: 'Moving van' }));
     const otherFaqId = await handbook().saveFaq(faq({ question: 'Moving day?' }));
-    await app.make(Database).updateTable('handbook_articles').set({ published_at: null }).where('id', '=', otherArticleId!).execute();
+    await app
+      .make(Database)
+      .updateTable('handbook_articles')
+      .set({ published_at: null })
+      .where('id', '=', otherArticleId!)
+      .execute();
     await app.make(Database).updateTable('handbook_faqs').set({ audience: 'members' }).where('id', '=', otherFaqId!).execute();
     const page = await search('moving');
     expect(page.meta?.total).toBe(4);
@@ -182,7 +194,9 @@ describe('the handbook search', { timeout: 30_000 }, () => {
   it('finds articles and questions in one list, in the language of the request', async () => {
     await handbook().saveArticle(article({ title: 'Moving house', body: 'Update your address before you move.' }));
     await handbook().saveFaq(faq({ question: 'How do I change my address?' }));
-    await handbook().saveArticle(article({ locale: 'de', title: 'Umzug', summary: 'Was du änderst.', body: 'Ändere deine address vor dem Umzug.' }));
+    await handbook().saveArticle(
+      article({ locale: 'de', title: 'Umzug', summary: 'Was du änderst.', body: 'Ändere deine address vor dem Umzug.' }),
+    );
 
     const english = await search('address');
     expect(english.entries.map((entry) => [entry.kind, entry.title]).sort()).toEqual([
@@ -193,7 +207,14 @@ describe('the handbook search', { timeout: 30_000 }, () => {
   });
 
   it.runIf(postgres)('finds „Häuser“ for „Haus“ in a German article (Postgres stems the words)', async () => {
-    await handbook().saveArticle(article({ locale: 'de', title: 'Umzug', summary: 'Was du im Konto änderst.', body: 'Ändere deine Adresse, bevor die Häuser den Besitzer wechseln.' }));
+    await handbook().saveArticle(
+      article({
+        locale: 'de',
+        title: 'Umzug',
+        summary: 'Was du im Konto änderst.',
+        body: 'Ändere deine Adresse, bevor die Häuser den Besitzer wechseln.',
+      }),
+    );
     expect(titles(await search('Haus', { locale: 'de' }))).toEqual(['Umzug']);
   });
 });
@@ -208,8 +229,12 @@ describe('the handbook search page as the browser gets it', { timeout: 30_000 },
   it('renders an excerpt as text, its matches in <mark>', async () => {
     await app.close();
     app = await createTestApp(application, { database: 'refresh', ssr: true, ssrServer: server });
-    await handbook().saveArticle(article({ title: 'Moving <script>alert(1)</script>', summary: 'Plain.', body: 'A tag for moving.' }));
-    const html = (await app.get('/handbook/search?q=moving', { headers: { accept: 'text/html', 'accept-language': 'en' } }).assertOk()).body;
+    await handbook().saveArticle(
+      article({ title: 'Moving <script>alert(1)</script>', summary: 'Plain.', body: 'A tag for moving.' }),
+    );
+    const html = (
+      await app.get('/handbook/search?q=moving', { headers: { accept: 'text/html', 'accept-language': 'en' } }).assertOk()
+    ).body;
     expect(html).toMatch(/<mark>moving<\/mark>/i);
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<script>alert(1)</script>');

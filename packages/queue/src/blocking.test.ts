@@ -13,6 +13,7 @@ class WaitingDriver extends ProbeDriver {
   queuesCalls = 0;
   override async queues(): Promise<string[]> {
     this.queuesCalls++;
+
     return super.queues();
   }
 
@@ -34,22 +35,28 @@ class WaitingDriver extends ProbeDriver {
     if (this.failWith) throw this.failWith;
     if (this.deaf) return new Promise(() => {});
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        clearTimeout(timer);
-        if (!this.lingering) signal?.removeEventListener('abort', onAbort);
-        resolve();
-      }, seconds * 1000 + this.lateByMs);
+      const timer = setTimeout(
+        () => {
+          clearTimeout(timer);
+          if (!this.lingering) signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        seconds * 1000 + this.lateByMs,
+      );
+
       function done() {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         resolve();
       }
+
       const onAbort = () => {
         if (!rejects) return done();
         clearTimeout(timer);
         reject(new Error('aborted'));
       };
       const rejects = this.rejectOnAbort;
+
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) return onAbort();
       this.#wakers.add(done);
@@ -71,6 +78,7 @@ class WaitingDriver extends ProbeDriver {
 function spyLogger() {
   const warn = vi.fn();
   const logger: Logger = { debug() {}, info() {}, warn, error() {}, child: () => logger };
+
   return { logger, warn };
 }
 
@@ -81,6 +89,7 @@ describe('a worker with block', () => {
     const { worker, push } = setup(application, driver);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 30, sleep: 3600, signal: stop.signal });
+
     await driver.waited(1);
     expect(driver.waits[0]).toMatchObject({ queues: ['default'], seconds: 30 });
     await push('cc.hold', { label: 'a', free: true });
@@ -98,11 +107,13 @@ describe('a worker with block', () => {
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     const first = worker.run({ block: 30, signal: stop.signal });
+
     await driver.waited(1);
     stop.abort();
     await first;
     const again = new AbortController();
     const second = setup(application, driver).worker.run({ queues: ['mail', '*'], block: 30, signal: again.signal });
+
     await driver.waited(2);
     again.abort();
     await second;
@@ -115,6 +126,7 @@ describe('a worker with block', () => {
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 3600, signal: stop.signal });
+
     await driver.waited(1);
     stop.abort();
     expect(await run).toMatchObject({ processed: 0, reason: 'stopped' });
@@ -125,9 +137,11 @@ describe('a worker with block', () => {
     await using application = await app();
     const driver = new WaitingDriver();
     const { worker, push } = setup(application, driver);
+
     await push('cc.hold', { label: 'a' });
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 3600, concurrency: 2, signal: stop.signal });
+
     await gate.reached(1);
     await driver.waited(1);
     gate.release('a');
@@ -144,6 +158,7 @@ describe('a worker with block', () => {
     const cache = { get: async (key: string) => values.get(key) } as unknown as Cache;
     const { worker } = setup(application, driver, { cache: async () => cache });
     const run = worker.run({ queues: ['default'], block: 3600, stopOnRestart: true });
+
     await driver.waited(1);
     values.set('queue:restart', Date.now());
     expect(await run).toMatchObject({ processed: 0, reason: 'restart' });
@@ -153,11 +168,13 @@ describe('a worker with block', () => {
   it('warns once when wait throws and sleeps instead; the worker goes on and takes a job pushed later', async () => {
     await using application = await app();
     const driver = new WaitingDriver();
+
     driver.failWith = new Error('wait down');
     const logs = spyLogger();
     const { worker, push } = setup(application, driver, { logger: logs.logger });
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 30, sleep: 0.01, signal: stop.signal });
+
     await driver.waited(4);
     expect(logs.warn).toHaveBeenCalledTimes(1);
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('wait down'));
@@ -172,15 +189,19 @@ describe('a worker with block', () => {
     await using application = await app();
     const driver = new ProbeDriver();
     const { worker, push } = setup(application, driver);
+
     await push('cc.hold', { label: 'a', free: true });
     await expect(worker.run({ queues: ['default'], block: 5, stopWhenEmpty: true })).rejects.toThrow(QueueError);
-    await expect(worker.run({ queues: ['default'], block: 5, stopWhenEmpty: true })).rejects.toThrow('block needs a queue driver that can wait for a push, such as redis');
+    await expect(worker.run({ queues: ['default'], block: 5, stopWhenEmpty: true })).rejects.toThrow(
+      'block needs a queue driver that can wait for a push, such as redis',
+    );
     expect(driver.calls, 'no claim was made').toBe(0);
   });
 
   it.each([0, -1, Number.NaN, 'soon'])('refuses block %j', async (block) => {
     await using application = await app();
     const { worker } = setup(application, new WaitingDriver());
+
     await expect(worker.run({ block: block as never, stopWhenEmpty: true })).rejects.toThrow(QueueError);
   });
 
@@ -189,6 +210,7 @@ describe('a worker with block', () => {
     const driver = new WaitingDriver();
     const { worker } = setup(application, driver);
     const run = worker.run({ queues: ['default'], block: 30, maxTime: 0.3 });
+
     expect(await run).toMatchObject({ processed: 0, reason: 'max-time' });
     expect(driver.waits[0]!.seconds).toBeLessThanOrEqual(0.3);
     expect(driver.waits[0]!.seconds).toBeGreaterThan(0);
@@ -198,6 +220,7 @@ describe('a worker with block', () => {
     await using application = await app();
     const driver = new WaitingDriver();
     const { worker } = setup(application, driver);
+
     expect(await worker.run({ queues: ['default'], block: 30, stopWhenEmpty: true })).toMatchObject({ reason: 'empty' });
     expect(driver.waits).toEqual([]);
   });
@@ -207,10 +230,12 @@ describe('a worker with block, the loop around the wait', () => {
   it('does not abort the signal of a wait that ran out its time (a blocked pop would be unblocked for nothing)', async () => {
     await using application = await app();
     const driver = new WaitingDriver();
+
     driver.lingering = true;
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 0.05, signal: stop.signal });
+
     await driver.waited(3);
     expect(driver.waits[0]!.signal!.aborted, 'the first round ended by its time').toBe(false);
     expect(driver.waits[1]!.signal!.aborted).toBe(false);
@@ -224,8 +249,10 @@ describe('a worker with block, the loop around the wait', () => {
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     let turned = false;
+
     setImmediate(() => (turned = true));
     let turnedAtLimit: boolean | undefined;
+
     driver.wait = async (queues, options) => {
       driver.waits.push({ queues, seconds: options.seconds, signal: options.signal });
       // A worker that spins on microtasks never lets the timer phase run: `turned` is still false when the limit is reached.
@@ -234,6 +261,7 @@ describe('a worker with block, the loop around the wait', () => {
         stop.abort();
       }
     };
+
     expect(await worker.run({ queues: ['default'], block: 30, signal: stop.signal })).toMatchObject({ reason: 'stopped' });
     expect(turnedAtLimit).toBe(true);
   });
@@ -241,11 +269,13 @@ describe('a worker with block, the loop around the wait', () => {
   it('takes a driver that rejects because its signal aborted as no failure: no warning, "stopped"', async () => {
     await using application = await app();
     const driver = new WaitingDriver();
+
     driver.rejectOnAbort = true;
     const logs = spyLogger();
     const { worker } = setup(application, driver, { logger: logs.logger });
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 3600, signal: stop.signal });
+
     await driver.waited(1);
     stop.abort();
     expect(await run).toMatchObject({ reason: 'stopped' });
@@ -256,10 +286,12 @@ describe('a worker with block, the loop around the wait', () => {
   it('ends on a stop request although the driver ignores its signal and never settles', async () => {
     await using application = await app();
     const driver = new WaitingDriver();
+
     driver.deaf = true;
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 3600, signal: stop.signal });
+
     await driver.waited(1);
     stop.abort();
     expect(await run).toMatchObject({ processed: 0, reason: 'stopped' });
@@ -269,9 +301,11 @@ describe('a worker with block, the loop around the wait', () => {
     await using application = await app();
     const driver = new WaitingDriver();
     const rss = vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(10 * 1024 * 1024);
+
     try {
       const { worker } = setup(application, driver);
       const run = worker.run({ queues: ['default'], block: 3600, memory: 100 });
+
       await driver.waited(1);
       rss.mockReturnValue(10 * 1024 * 1024 * 1024);
       expect(await run).toMatchObject({ processed: 0, reason: 'memory' });
@@ -284,10 +318,12 @@ describe('a worker with block, the loop around the wait', () => {
   it('sleeps --sleep for the round after a failing wait: no second wait before it is over', async () => {
     await using application = await app();
     const driver = new WaitingDriver();
+
     driver.failWith = new Error('wait down');
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], block: 30, sleep: 3600, signal: stop.signal });
+
     await driver.waited(1);
     for (let tick = 0; tick < 20; tick++) await new Promise((resolve) => setImmediate(resolve));
     expect(driver.waits).toHaveLength(1);
@@ -300,9 +336,11 @@ describe('a worker with block, the loop around the wait', () => {
     onTestFinished(() => void vi.useRealTimers());
     await using application = await app();
     const driver = new WaitingDriver();
+
     driver.queuesGate = Promise.withResolvers<void>();
     const { worker } = setup(application, driver);
     const run = worker.run({ queues: ['default'], block: 30, maxTime: 0.2, watchOtherQueues: 1 });
+
     // The look at the other queues hangs on the gate while the clock passes `maxTime`.
     await vi.waitFor(() => expect(driver.queuesCalls).toBe(1));
     vi.advanceTimersByTime(350);
@@ -315,11 +353,13 @@ describe('a worker with block, the loop around the wait', () => {
     it('gives up on it after a second more, aborts it once, warns once, sleeps, and takes a job pushed meanwhile', async () => {
       await using application = await app();
       const driver = new WaitingDriver();
+
       driver.deaf = true;
       const logs = spyLogger();
       const { worker, push } = setup(application, driver, { logger: logs.logger });
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], block: 0.05, sleep: 0.01, signal: stop.signal });
+
       await driver.waited(1);
       await push('cc.hold', { label: 'late', free: true });
       await gate.reached(1);
@@ -336,11 +376,13 @@ describe('a worker with block, the loop around the wait', () => {
     it('sleeps --sleep for the round it gave up on: no second wait meanwhile', async () => {
       await using application = await app();
       const driver = new WaitingDriver();
+
       driver.deaf = true;
       const logs = spyLogger();
       const { worker } = setup(application, driver, { logger: logs.logger });
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], block: 0.05, sleep: 3600, signal: stop.signal });
+
       await vi.waitFor(() => expect(logs.warn).toHaveBeenCalledTimes(1), { timeout: 5000 });
       for (let tick = 0; tick < 20; tick++) await new Promise((resolve) => setImmediate(resolve));
       expect(driver.waits).toHaveLength(1);
@@ -351,12 +393,14 @@ describe('a worker with block, the loop around the wait', () => {
     it('allows a second past its time: a wait that is 200 ms late is no failure and is not aborted', async () => {
       await using application = await app();
       const driver = new WaitingDriver();
+
       driver.lateByMs = 200;
       driver.lingering = true;
       const logs = spyLogger();
       const { worker } = setup(application, driver, { logger: logs.logger });
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], block: 0.05, signal: stop.signal });
+
       await driver.waited(2);
       expect(logs.warn).not.toHaveBeenCalled();
       expect(driver.waits[0]!.signal!.aborted).toBe(false);
@@ -367,11 +411,13 @@ describe('a worker with block, the loop around the wait', () => {
     it('counts the seconds of the wait into its limit: a wait that ends at its time is not given up on', async () => {
       await using application = await app();
       const driver = new WaitingDriver();
+
       driver.lingering = true;
       const logs = spyLogger();
       const { worker } = setup(application, driver, { logger: logs.logger });
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], block: 1.5, signal: stop.signal });
+
       await vi.waitFor(() => expect(driver.waits.length).toBeGreaterThanOrEqual(2), { timeout: 5000 });
       expect(logs.warn).not.toHaveBeenCalled();
       expect(driver.waits[0]!.signal!.aborted).toBe(false);
@@ -382,10 +428,15 @@ describe('a worker with block, the loop around the wait', () => {
     it('still ends with "max-time"', async () => {
       await using application = await app();
       const driver = new WaitingDriver();
+
       driver.deaf = true;
       const logs = spyLogger();
       const { worker } = setup(application, driver, { logger: logs.logger });
-      expect(await worker.run({ queues: ['default'], block: 30, maxTime: 0.2, sleep: 0.01 })).toMatchObject({ processed: 0, reason: 'max-time' });
+
+      expect(await worker.run({ queues: ['default'], block: 30, maxTime: 0.2, sleep: 0.01 })).toMatchObject({
+        processed: 0,
+        reason: 'max-time',
+      });
       expect(logs.warn).toHaveBeenCalledTimes(1);
     });
   });

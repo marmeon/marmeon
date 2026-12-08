@@ -17,7 +17,7 @@ class PingMail implements Mailable {
 }
 
 describe('MAIL_DRIVER=resend', () => {
-  it('sends the mail through the app\'s HttpClient and returns the id Resend gave', async () => {
+  it("sends the mail through the app's HttpClient and returns the id Resend gave", async () => {
     const app = await createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'resend', MAIL_RESEND_API_KEY: KEY } });
     onTestFinished(() => app.close());
     app.http.respond(ENDPOINT, Response.json({ id: '49a3999c-0ce1-4ea6-ab68-afcd6dc2e794' }));
@@ -26,20 +26,32 @@ describe('MAIL_DRIVER=resend', () => {
     app.http.assertSent(ENDPOINT).assertSentCount(1);
     const request = app.http.requests[0]!;
     expect(request.headers.get('authorization')).toBe(`Bearer ${KEY}`);
-    expect(await request.clone().json()).toMatchObject({ to: ['"Ada Lovelace" <ada@example.com>'], subject: 'Ping', text: 'Ping' });
+    expect(await request.clone().json()).toMatchObject({
+      to: ['"Ada Lovelace" <ada@example.com>'],
+      subject: 'Ping',
+      text: 'Ping',
+    });
   });
 
   it('a refused key is a MailDeliveryError that does not hold the key', async () => {
     const app = await createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'resend', MAIL_RESEND_API_KEY: KEY } });
     onTestFinished(() => app.close());
-    app.http.respond(ENDPOINT, Response.json({ statusCode: 401, name: 'validation_error', message: `API key is invalid: ${KEY}` }, { status: 401 }));
-    const error = await app.make(Mailer).send(new PingMail()).catch((caught: unknown) => caught);
+    app.http.respond(
+      ENDPOINT,
+      Response.json({ statusCode: 401, name: 'validation_error', message: `API key is invalid: ${KEY}` }, { status: 401 }),
+    );
+    const error = await app
+      .make(Mailer)
+      .send(new PingMail())
+      .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(MailDeliveryError);
     expect((error as MailDeliveryError).reason).toBe('unauthorized');
     expect(String(error)).not.toContain(KEY);
   });
 
   it('stops the start without MAIL_RESEND_API_KEY', async () => {
-    await expect(createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'resend' } })).rejects.toThrow(/MAIL_DRIVER=resend needs MAIL_RESEND_API_KEY/);
+    await expect(createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'resend' } })).rejects.toThrow(
+      /MAIL_DRIVER=resend needs MAIL_RESEND_API_KEY/,
+    );
   });
 });

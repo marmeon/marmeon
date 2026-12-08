@@ -2,9 +2,26 @@ import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Application, defineConfig, env, Logger, token, type ConfigOf, type Container, type ServiceProvider } from '@marmeon/core';
+import {
+  Application,
+  defineConfig,
+  env,
+  Logger,
+  token,
+  type ConfigOf,
+  type Container,
+  type ServiceProvider,
+} from '@marmeon/core';
 import { canonicalTimeZone, packageTexts, PreferredLocale } from '@marmeon/core/internal';
-import { editableResponse, HttpError, MiddlewarePriority, Router, translatable, type HttpContext, type Next } from '@marmeon/router';
+import {
+  editableResponse,
+  HttpError,
+  MiddlewarePriority,
+  Router,
+  translatable,
+  type HttpContext,
+  type Next,
+} from '@marmeon/router';
 import { localeAddress, PageAlternates, UrlLocales, type PageAlternatesSource } from '@marmeon/router/internal';
 import { Session } from '@marmeon/session';
 import { Catalog, MessageError } from './catalog.ts';
@@ -17,7 +34,21 @@ import { createTranslator, CurrentLocale, Translator } from './translator.ts';
 import type { CheckTranslationKey, MessageOf, MessageParamsOf, TranslationKey } from './types.ts';
 
 export { Catalog, createMessageLoader, MessageError, MessageSyntaxError } from './messages.ts';
-export type { CheckMessageKey, Formatter, LangFiles, MessageAt, MessageKeyOf, MessageLoader, MessageParamsOf, MessagesOf, MessageTree, Namespace, Translate, TranslateArgs, Translations } from './messages.ts';
+export type {
+  CheckMessageKey,
+  Formatter,
+  LangFiles,
+  MessageAt,
+  MessageKeyOf,
+  MessageLoader,
+  MessageParamsOf,
+  MessagesOf,
+  MessageTree,
+  Namespace,
+  Translate,
+  TranslateArgs,
+  Translations,
+} from './messages.ts';
 export { Translator } from './translator.ts';
 export type { CheckTranslationKey, MessageOf, TranslationKey } from './types.ts';
 
@@ -55,6 +86,7 @@ export const I18nConfig = defineConfig('i18n', {
         (locales) => twoSpellings(locales) === undefined,
         (locales) => {
           const [first, second] = twoSpellings(locales)!;
+
           return `${first} and ${second} are one locale: name it once, in the spelling its URLs should have`;
         },
       )
@@ -65,10 +97,17 @@ export const I18nConfig = defineConfig('i18n', {
      */
     APP_TIMEZONE: env
       .string()
-      .check((value) => canonicalTimeZone(value) !== undefined, (value) => `"${value}" is not an IANA time zone — e.g. Europe/Berlin or UTC`)
+      .check(
+        (value) => canonicalTimeZone(value) !== undefined,
+        (value) => `"${value}" is not an IANA time zone — e.g. Europe/Berlin or UTC`,
+      )
       .optional(),
   })
-    .check((e) => e.APP_LOCALES.length === 0 || supportedLocale(e.APP_LOCALE, e.APP_LOCALES) !== undefined, 'APP_LOCALE must be one of APP_LOCALES', 'APP_LOCALE')
+    .check(
+      (e) => e.APP_LOCALES.length === 0 || supportedLocale(e.APP_LOCALE, e.APP_LOCALES) !== undefined,
+      'APP_LOCALE must be one of APP_LOCALES',
+      'APP_LOCALE',
+    )
     .check(
       (e) => e.APP_LOCALES.length === 0 || supportedLocale(e.APP_FALLBACK_LOCALE, e.APP_LOCALES) !== undefined,
       'APP_FALLBACK_LOCALE must be one of APP_LOCALES',
@@ -79,8 +118,17 @@ export const I18nConfig = defineConfig('i18n', {
     // In the spelling of the list, when there is one.
     const spell = (locale: string) => (explicit ? supportedLocale(locale, explicit)! : locale);
     // Without a list the default's spelling also serves the fallback when both name one locale.
-    const fallback = explicit ? spell(e.APP_FALLBACK_LOCALE) : (supportedLocale(e.APP_FALLBACK_LOCALE, [e.APP_LOCALE]) ?? e.APP_FALLBACK_LOCALE);
-    return { locale: spell(e.APP_LOCALE), fallback, locales: explicit, prefixDefault: e.APP_LOCALE_PREFIX, timeZone: e.APP_TIMEZONE === undefined ? undefined : canonicalTimeZone(e.APP_TIMEZONE) };
+    const fallback = explicit
+      ? spell(e.APP_FALLBACK_LOCALE)
+      : (supportedLocale(e.APP_FALLBACK_LOCALE, [e.APP_LOCALE]) ?? e.APP_FALLBACK_LOCALE);
+
+    return {
+      locale: spell(e.APP_LOCALE),
+      fallback,
+      locales: explicit,
+      prefixDefault: e.APP_LOCALE_PREFIX,
+      timeZone: e.APP_TIMEZONE === undefined ? undefined : canonicalTimeZone(e.APP_TIMEZONE),
+    };
   },
 });
 export type I18nConfig = ConfigOf<typeof I18nConfig>;
@@ -127,8 +175,10 @@ export class Locales {
       if (!isLanguageTag(locale)) return undefined;
       if (locales.explicit) return locales.find(locale);
       const known = locales.find(locale);
+
       if (known) return known;
       locales.#supported = Object.freeze([...locales.#supported, locale]);
+
       return locale;
     };
   }
@@ -157,10 +207,15 @@ export class Translators {
   for(locale: string | null | undefined): Translator {
     const fixed = this.#locales.find(locale) ?? this.#locales.default;
     let translator = this.#cache.get(fixed);
+
     if (!translator) {
-      translator = createTranslator(this.#catalog, () => fixed, { locales: () => this.#locales.supported, timeZone: this.#timeZone });
+      translator = createTranslator(this.#catalog, () => fixed, {
+        locales: () => this.#locales.supported,
+        timeZone: this.#timeZone,
+      });
       this.#cache.set(fixed, translator);
     }
+
     return translator;
   }
 
@@ -223,7 +278,13 @@ export class SetLocale {
   readonly #alternates: (paths: Readonly<Record<string, string>> | undefined, source: PageAlternatesSource) => void;
 
   /** Built by the container: `SetLocale` is attached to a group as a class, never constructed by an app. @internal */
-  constructor(current: CurrentLocale, session: () => Session, preference: LocalePreference, locales: Locales, alternates: (paths: Readonly<Record<string, string>> | undefined, source: PageAlternatesSource) => void) {
+  constructor(
+    current: CurrentLocale,
+    session: () => Session,
+    preference: LocalePreference,
+    locales: Locales,
+    alternates: (paths: Readonly<Record<string, string>> | undefined, source: PageAlternatesSource) => void,
+  ) {
     this.#current = current;
     this.#session = session;
     this.#preference = preference;
@@ -237,12 +298,14 @@ export class SetLocale {
    */
   async #preferred(ctx: HttpContext): Promise<string> {
     const locales = this.#locales;
+
     // One supported locale: every answer is in it — nothing to choose, and nothing caches must keep apart.
     if (locales.supported.length <= 1) return locales.default;
     const session = this.#session();
     const chosen = session.started
       ? (locales.find(session.get('locale')) ?? locales.find(await this.#preference.preferredLocale()))
       : undefined;
+
     return chosen ?? negotiateLocale(ctx.request.headers.get('accept-language'), locales.supported) ?? locales.default;
   }
 
@@ -253,8 +316,10 @@ export class SetLocale {
     // A route that is localized has its locale in `params.locale` — from the URL (its constraint admits only supported ones — this is the
     // guard), or, for the address of the default locale without a prefix, set by the router.
     const fromUrl = localized ? locales.find((ctx.params as Record<string, unknown>).locale) : undefined;
+
     if (localized && fromUrl === undefined) throw new HttpError(404);
     let locale: string;
+
     if (fromUrl !== undefined && !this.#session().started) {
       // Nothing of the visitor decides: the page is one for every cache, and so has no epoch — one that followed the browser's
       // languages would come out of a shared cache with the wrong visitor's.
@@ -262,24 +327,43 @@ export class SetLocale {
       locale = fromUrl;
     } else {
       const preferred = await this.#preferred(ctx);
+
       preferredOf.set(ctx.request, preferred);
       // The epoch follows this: moving between `/de/…` and `/en/…` must not reload the visitor's other tabs.
       epochLocaleOf.set(this.#current, preferred);
       locale = fromUrl ?? preferred;
     }
+
     this.#current.set(locale);
     this.#current.localized = localized;
     // Also when no path can be derived: a controller may still name the versions itself (`PageAlternates.replace()`).
-    if (fromUrl !== undefined) this.#alternates(alternatesOf(ctx, locales), { name: ctx.route.routeName ?? ctx.route.path, pattern: ctx.route.path, search: new URL(ctx.request.url).search, locales: locales.supported, unprefixed: locales.unprefixed });
+    if (fromUrl !== undefined)
+      this.#alternates(alternatesOf(ctx, locales), {
+        name: ctx.route.routeName ?? ctx.route.path,
+        pattern: ctx.route.path,
+        search: new URL(ctx.request.url).search,
+        locales: locales.supported,
+        unprefixed: locales.unprefixed,
+      });
 
     const response = editableResponse(await next());
+
     // Read again: `RequestLocale` may have changed it since.
     response.headers.set('content-language', this.#current.value);
     // The URL decides on a localized route, and with one locale nothing is negotiated.
     if (localized || locales.supported.length <= 1) return response;
     // The answer depends on the browser's languages (for visitors without a choice): caches must keep them apart.
     const vary = response.headers.get('vary');
-    if (!vary?.toLowerCase().split(',').map((token) => token.trim()).includes('accept-language')) response.headers.set('vary', vary ? `${vary}, accept-language` : 'accept-language');
+
+    if (
+      !vary
+        ?.toLowerCase()
+        .split(',')
+        .map((token) => token.trim())
+        .includes('accept-language')
+    )
+      response.headers.set('vary', vary ? `${vary}, accept-language` : 'accept-language');
+
     return response;
   }
 }
@@ -309,8 +393,10 @@ export class RequestLocale {
   use(locale: string | null | undefined): boolean {
     if (this.#current.localized) throw new Error('RequestLocale.use(): this route is localized — its URL names the locale.');
     const supported = this.#locales.find(locale);
+
     if (supported === undefined) return false;
     this.#current.set(supported);
+
     return true;
   }
 }
@@ -324,12 +410,16 @@ function alternatesOf(ctx: HttpContext, locales: Locales): Record<string, string
   const search = new URL(ctx.request.url).search;
   const name = ctx.route.routeName ?? ctx.route.path;
   const params = ctx.params as Record<string, string>;
+
   try {
     const alternates: Record<string, string> = {};
     // By the pattern and `supported`, so the default locale's version has no prefix in the mode — and keeps it where the address without one would start with a locale.
-    const addressOf = (locale: string | undefined) => localeAddress(name, ctx.route.path, params, locale, locales.unprefixed, locales.supported).path + search;
+    const addressOf = (locale: string | undefined) =>
+      localeAddress(name, ctx.route.path, params, locale, locales.unprefixed, locales.supported).path + search;
+
     for (const locale of locales.supported) alternates[locale] = addressOf(locale);
     alternates['x-default'] = addressOf(undefined);
+
     return alternates;
   } catch {
     return undefined;
@@ -355,27 +445,38 @@ export function trans<K extends TranslationKey | (string & {})>(
  * import is not kept.
  */
 const langModules = new Map<string, Promise<unknown>>();
+
 function importLangFile(url: string): Promise<unknown> {
   let module = langModules.get(url);
+
   if (!module) {
     module = import(url);
     langModules.set(url, module);
     module.catch(() => langModules.delete(url));
   }
+
   return module;
 }
 
 /** Where an app keeps its language files: `lang/<locale>.ts` (namespace `app`) and `modules/<module>/lang/<locale>.ts`. */
 async function langFiles(root: string): Promise<string[]> {
   const files: string[] = [];
-  const list = async (dir: string) => (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile()).map((entry) => join(dir, entry.name));
+  const list = async (dir: string) =>
+    (await readdir(dir, { withFileTypes: true }).catch(() => []))
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(dir, entry.name));
   // By name, so the spelling a locale gets from the first file it has does not depend on the file system's order.
   const sorted = (paths: string[]) => paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
   files.push(...sorted(await list(join(root, 'lang'))));
   const modules = await readdir(join(root, 'modules'), { withFileTypes: true }).catch(() => []);
-  for (const module of modules.filter((entry) => entry.isDirectory()).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+
+  for (const module of modules
+    .filter((entry) => entry.isDirectory())
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     files.push(...sorted(await list(join(root, 'modules', module.name, 'lang'))));
   }
+
   return files;
 }
 
@@ -387,7 +488,9 @@ const frameworkTexts = new Map<string, Tree>([
 /** Loads the module of a language file, which must export an object of messages. */
 async function importTexts(path: string): Promise<Tree> {
   const module = (await importLangFile(pathToFileURL(path).href)) as { default?: unknown };
+
   if (!isTree(module.default)) throw new MessageError(`${path} must export an object of messages (strings, nested in objects).`);
+
   return module.default;
 }
 
@@ -399,6 +502,7 @@ type PackageText = ReturnType<typeof packageTexts>[number];
  */
 function packagesWithTexts(root: string): readonly PackageText[] {
   if (!existsSync(join(root, 'package.json'))) return [];
+
   return packageTexts({ root });
 }
 
@@ -407,49 +511,75 @@ function packagesWithTexts(root: string): readonly PackageText[] {
  * key by key. An override of a locale the package has is checked against the package's English texts (S6), or, when the package has no English one, its keys against all its files and its placeholders against the file of that locale. An override of a locale the package lacks is the app's own translation: its keys
  * must exist in one of the package's files, its placeholders are the app's.
  */
-async function loadPackageTexts(root: string, surface: PackageText, catalog: Catalog, locales: Locales, loaded: string[], skipped: string[]): Promise<void> {
+async function loadPackageTexts(
+  root: string,
+  surface: PackageText,
+  catalog: Catalog,
+  locales: Locales,
+  loaded: string[],
+  skipped: string[],
+): Promise<void> {
   const owner = packageOwner(surface.package, surface.namespace);
   const overrides = new Map<string, { path: string; tree: Tree }>();
+
   for (const { path, locale: tag } of await overrideFiles(root, surface.namespace)) {
     const locale = addLocale(locales, tag);
+
     if (!locale) {
       skipped.push(path);
       continue;
     }
-    if (overrides.has(locale)) throw new MessageError(`The ${surface.namespace} messages in ${locale} are reworded twice (${path}).`);
+
+    if (overrides.has(locale))
+      throw new MessageError(`The ${surface.namespace} messages in ${locale} are reworded twice (${path}).`);
     const tree = await importTexts(path);
+
     overrides.set(locale, { path, tree });
   }
+
   const packageLocales = new Set<string>();
   const accepted = new Map<string, string>(); // accepted spelling → tag in the package
+
   for (const [tag, path] of Object.entries(surface.lang)) {
     const locale = addLocale(locales, tag);
+
     if (!locale) {
       skipped.push(path);
       continue;
     }
+
     const earlier = accepted.get(locale);
-    if (earlier !== undefined) throw new MessageError(`${surface.package} has two language files for one locale: ${surface.lang[earlier]} and ${path}. Keep one file per locale.`);
+
+    if (earlier !== undefined)
+      throw new MessageError(
+        `${surface.package} has two language files for one locale: ${surface.lang[earlier]} and ${path}. Keep one file per locale.`,
+      );
     packageLocales.add(locale);
     accepted.set(locale, tag);
   }
+
   const english = Object.keys(surface.lang).find((tag) => localeKey(tag) === 'en');
   const allFiles = (): Promise<Tree[]> => Promise.all(Object.values(surface.lang).map(importTexts));
+
   for (const [locale, tag] of accepted) {
     const path = surface.lang[tag]!;
     const base = await importTexts(path);
     const override = overrides.get(locale);
+
     if (override === undefined) {
       catalog.add(locale, surface.namespace, base, path);
       loaded.push(path);
       continue;
     }
+
     if (english === undefined) checkOverride(override.path, root, override.tree, await allFiles(), owner, base);
     else checkOverride(override.path, root, override.tree, await importTexts(surface.lang[english]!), owner);
     catalog.add(locale, surface.namespace, mergeTexts(base, override.tree), `${path} + ${override.path}`);
     loaded.push(path, override.path);
   }
+
   let union: Tree[] | undefined;
+
   for (const [locale, { path, tree }] of overrides) {
     if (packageLocales.has(locale)) continue;
     union ??= await allFiles();
@@ -469,9 +599,11 @@ async function loadLangFiles(root: string, catalog: Catalog, locales: Locales): 
   const skipped: string[] = [];
   const files = (await langFiles(root)).flatMap((path) => {
     const file = langFileOf(path.slice(root.length));
+
     return !file || /\.(test|type-test)\.[jt]s$/.test(path) || path.endsWith('.d.ts') ? [] : [{ path, ...file }];
   });
   const packages = packagesWithTexts(root);
+
   // Exactly when both have texts: a namespace one package and one module of the app both fill would have to be merged by guesswork.
   for (const surface of packages) {
     if (files.some((file) => file.namespace === surface.namespace)) {
@@ -480,35 +612,48 @@ async function loadLangFiles(root: string, catalog: Catalog, locales: Locales): 
       );
     }
   }
+
   for (const { path, ...file } of files) {
-    if (file.namespace === 'marmeon') throw new Error(`${path}: the namespace "marmeon" belongs to the framework — rename the module.`);
+    if (file.namespace === 'marmeon')
+      throw new Error(`${path}: the namespace "marmeon" belongs to the framework — rename the module.`);
     const locale = addLocale(locales, file.locale);
+
     if (!locale) {
       skipped.push(path);
       continue;
     }
+
     const module = (await importLangFile(pathToFileURL(path).href)) as { default?: unknown };
+
     catalog.add(locale, file.namespace, module.default, path);
     loaded.push(path);
   }
+
   const reworded = new Set<string>();
+
   for (const { path, locale: tag } of await overrideFiles(root, FRAMEWORK.namespace)) {
     const locale = addLocale(locales, tag);
+
     if (!locale) {
       skipped.push(path);
       continue;
     }
+
     if (reworded.has(locale)) throw new MessageError(`The marmeon messages in ${locale} are defined twice (${path}).`);
     reworded.add(locale);
     const tree = await importTexts(path);
+
     checkOverride(path, root, tree, frameworkEn, FRAMEWORK);
     const own = frameworkTexts.get(localeKey(locale));
+
     catalog.replace(locale, 'marmeon', mergeTexts(own ?? {}, tree), `${own ? `@marmeon/i18n (${locale}) + ` : ''}${path}`);
     loaded.push(path);
   }
+
   for (const surface of packages) await loadPackageTexts(root, surface, catalog, locales, loaded, skipped);
   // The framework's texts were added before the app's spelling was known.
   for (const locale of locales.supported) catalog.spell(locale);
+
   return { loaded, skipped };
 }
 
@@ -524,7 +669,10 @@ export class I18nServiceProvider implements ServiceProvider {
   register(container: Container): void {
     const config = container.make(I18nConfig);
     const locales = new Locales(config);
-    const catalog = new Catalog({ fallback: locales.fallback }).add(locales.find('en') ?? 'en', 'marmeon', frameworkEn, '@marmeon/i18n (en)').add(locales.find('de') ?? 'de', 'marmeon', frameworkDe, '@marmeon/i18n (de)');
+    const catalog = new Catalog({ fallback: locales.fallback })
+      .add(locales.find('en') ?? 'en', 'marmeon', frameworkEn, '@marmeon/i18n (en)')
+      .add(locales.find('de') ?? 'de', 'marmeon', frameworkDe, '@marmeon/i18n (de)');
+
     container.instance(Locales, locales);
     container.instance(Catalog, catalog);
     container.instance(Translators, new Translators(catalog, locales, config.timeZone));
@@ -532,6 +680,7 @@ export class I18nServiceProvider implements ServiceProvider {
     container.scoped(CurrentLocale, () => new CurrentLocale(locales.default));
     container.scoped(Translator, (c) => {
       const current = c.make(CurrentLocale);
+
       return createTranslator(catalog, () => current.value, { locales: () => locales.supported, timeZone: config.timeZone });
     });
     container.scoped(RequestLocale, (c) => new RequestLocale(c.make(CurrentLocale), locales));
@@ -543,7 +692,17 @@ export class I18nServiceProvider implements ServiceProvider {
     }));
     container.scoped(PageAlternates);
     // Resolved when the chain needs it: a localized route in a group without a session never touches one.
-    container.scoped(SetLocale, (c) => new SetLocale(c.make(CurrentLocale), () => c.make(Session), c.make(LocalePreference), locales, (paths, source) => c.make(PageAlternates).set(paths, source)));
+    container.scoped(
+      SetLocale,
+      (c) =>
+        new SetLocale(
+          c.make(CurrentLocale),
+          () => c.make(Session),
+          c.make(LocalePreference),
+          locales,
+          (paths, source) => c.make(PageAlternates).set(paths, source),
+        ),
+    );
     // What `Route.localized()` needs: the locales a URL can name, and where the URL without one leads.
     container.instance(UrlLocales, {
       get supported() {
@@ -553,17 +712,27 @@ export class I18nServiceProvider implements ServiceProvider {
         return locales.unprefixed;
       },
       // `SetLocale` ran in the route's group and chose; a group without it falls back to the browser's languages.
-      preferred: async (ctx) => preferredOf.get(ctx.request) ?? negotiateLocale(ctx.request.headers.get('accept-language'), locales.supported) ?? locales.default,
+      preferred: async (ctx) =>
+        preferredOf.get(ctx.request) ??
+        negotiateLocale(ctx.request.headers.get('accept-language'), locales.supported) ??
+        locales.default,
     });
   }
 
   async boot(app: Application): Promise<void> {
     const locales = app.container.make(Locales);
     const { skipped } = await loadLangFiles(app.root, app.container.make(Catalog), locales);
+
     if (skipped.length > 0) {
-      app.container.make(Logger).debug(`Language files of locales not in APP_LOCALES (${locales.supported.join(', ')}) are not loaded`, { files: skipped });
+      app.container
+        .make(Logger)
+        .debug(`Language files of locales not in APP_LOCALES (${locales.supported.join(', ')}) are not loaded`, {
+          files: skipped,
+        });
     }
+
     const router = app.container.make(Router);
+
     router.middleware.append('web', SetLocale, MiddlewarePriority.setLocale);
     // `claimedBy()` answers by the locales the app has, in a command as in a request.
     router.bindUrlLocales(app.container.make(UrlLocales));

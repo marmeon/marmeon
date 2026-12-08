@@ -25,24 +25,32 @@ export async function overrideMethod(request: Request): Promise<Request> {
   if (request.method !== 'POST' || request.body === null) return request;
   const contentType = request.headers.get('content-type') ?? '';
   const type = contentType.split(';')[0]?.trim().toLowerCase();
+
   if (type !== 'application/x-www-form-urlencoded' && type !== 'multipart/form-data') return request;
 
   const reader = request.body.getReader();
   const head: Uint8Array[] = [];
   let size = 0;
   let done = false;
+
   while (size < METHOD_FIELD_WINDOW) {
     const chunk = await reader.read();
+
     if (chunk.done) {
       done = true;
       break;
     }
+
     head.push(chunk.value);
     size += chunk.value.byteLength;
   }
+
   const bytes = concat(head, Math.min(size, METHOD_FIELD_WINDOW));
   const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-  const value = type === 'application/x-www-form-urlencoded' ? fromUrlEncoded(text, done && size <= METHOD_FIELD_WINDOW) : fromMultipart(text, contentType);
+  const value =
+    type === 'application/x-www-form-urlencoded'
+      ? fromUrlEncoded(text, done && size <= METHOD_FIELD_WINDOW)
+      : fromMultipart(text, contentType);
   const method = value?.trim().toUpperCase();
 
   // What was read goes first, then the rest of the stream — as it came.
@@ -53,11 +61,13 @@ export async function overrideMethod(request: Request): Promise<Request> {
     },
     async pull(controller) {
       const chunk = await reader.read();
+
       if (chunk.done) controller.close();
       else controller.enqueue(chunk.value);
     },
     cancel: (reason) => reader.cancel(reason),
   });
+
   return new Request(request.url, {
     method: method && OVERRIDES.has(method) ? method : request.method,
     headers: request.headers,
@@ -70,17 +80,20 @@ export async function overrideMethod(request: Request): Promise<Request> {
 function concat(chunks: readonly Uint8Array[], length: number): Uint8Array {
   const bytes = new Uint8Array(length);
   let offset = 0;
+
   for (const chunk of chunks) {
     if (offset >= length) break;
     bytes.set(chunk.subarray(0, length - offset), offset);
     offset += chunk.byteLength;
   }
+
   return bytes;
 }
 
 /** `_method` among the complete `name=value` pairs of the start of a urlencoded body (`whole`: the body ends there). */
 function fromUrlEncoded(text: string, whole: boolean): string | undefined {
   const complete = whole ? text : text.slice(0, Math.max(0, text.lastIndexOf('&')));
+
   try {
     return new URLSearchParams(complete).get(METHOD_FIELD) ?? undefined;
   } catch {
@@ -95,20 +108,28 @@ function fromUrlEncoded(text: string, whole: boolean): string | undefined {
 function fromMultipart(text: string, contentType: string): string | undefined {
   const boundary = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
   const delimiter = `--${(boundary?.[1] ?? boundary?.[2] ?? '').trim()}`;
+
   if (delimiter === '--') return undefined;
   let at = text.indexOf(delimiter);
+
   while (at !== -1) {
     const start = at + delimiter.length;
+
     if (text.startsWith('--', start)) return undefined; // the end of the body
     const headersEnd = text.indexOf('\r\n\r\n', start);
+
     if (headersEnd === -1) return undefined;
     const headers = text.slice(start, headersEnd);
+
     if (/filename\*?=/i.test(headers)) return undefined; // a file: nothing after it is looked at
     const next = text.indexOf(`\r\n${delimiter}`, headersEnd + 4);
+
     if (next === -1) return undefined; // a field that goes on past what was read
     const name = /name="([^"]*)"/i.exec(headers)?.[1];
+
     if (name === METHOD_FIELD) return text.slice(headersEnd + 4, next);
     at = next + 2;
   }
+
   return undefined;
 }

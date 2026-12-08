@@ -38,16 +38,25 @@ export class ShareErrorsFromSession {
     const { request } = ctx;
     const document = request.headers.get(DOCUMENT_HEADER) ?? undefined;
     const submit = request.headers.get(SUBMIT_HEADER) ?? undefined;
+
     // A submit that is not the one a record waits for ends it: what a form was sent back with never lands on the page of another form.
     // (The controller of this very submit may queue a new one afterwards.)
-    if (submit !== undefined && request.method !== 'GET' && request.method !== 'HEAD') this.#session.dropSentBack(document, submit);
+    if (submit !== undefined && request.method !== 'GET' && request.method !== 'HEAD')
+      this.#session.dropSentBack(document, submit);
     // The page the user is shown takes the record: not a prefetch or an island (they stay unseen), only the document — and, with the
     // client, the submit — that sent the form (a poll, a partial reload or another tab leaves it waiting).
     if (!isPrefetch(request) && regionOf(request) !== 'island') this.#session.expectSentBack(document, submit);
     // The errors this request shows come from the record it took, else from the plain flash data where no record governs.
-    this.#shared.share('errors', always(() => this.#session.shownErrors()));
+    this.#shared.share(
+      'errors',
+      always(() => this.#session.shownErrors()),
+    );
     // `null`, not absent: a partial reload keeps a prop the answer leaves out.
-    this.#shared.share('_conflict', always(() => this.#session.sentBack()?.conflict ?? null));
+    this.#shared.share(
+      '_conflict',
+      always(() => this.#session.sentBack()?.conflict ?? null),
+    );
+
     return next();
   }
 }

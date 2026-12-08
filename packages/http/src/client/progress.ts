@@ -41,7 +41,11 @@ export function progressBar(options: ProgressOptions = {}): ProgressIndicator {
 }
 
 /** Shows a progress bar while the navigator's requests run. Returns the function that removes it. */
-export function showProgress(navigator: ProgressSource, { delayMs = DEFAULT_PROGRESS_DELAY_MS, color = '#4f46e5' }: ProgressOptions = {}, doc: Document = document): () => void {
+export function showProgress(
+  navigator: ProgressSource,
+  { delayMs = DEFAULT_PROGRESS_DELAY_MS, color = '#4f46e5' }: ProgressOptions = {},
+  doc: Document = document,
+): () => void {
   let running = 0;
   let element: HTMLElement | undefined;
   /** The bar of the last visit, fading out. */
@@ -63,6 +67,7 @@ export function showProgress(navigator: ProgressSource, { delayMs = DEFAULT_PROG
     element.setAttribute(PROGRESS_ATTRIBUTE, '');
     element.setAttribute('aria-hidden', 'true');
     const style = element.style;
+
     style.position = 'fixed';
     style.top = '0';
     style.left = '0';
@@ -86,6 +91,7 @@ export function showProgress(navigator: ProgressSource, { delayMs = DEFAULT_PROG
     clearInterval(trickleTimer);
     if (!element) return;
     const finished = element;
+
     fading = finished;
     element = undefined;
     finished.style.transform = 'scaleX(1)';

@@ -36,6 +36,7 @@ export const LiveConfig = defineConfig('live', {
       maxStreamSeconds: e.LIVE_MAX_STREAM_SECONDS,
       maxChannels: e.LIVE_MAX_CHANNELS,
     };
+
     // Not enumerable: copying or printing the config does not read it. Reading it warns once, in development and tests.
     return Object.defineProperty(resolved, 'redisConnection', {
       enumerable: false,
@@ -45,7 +46,12 @@ export const LiveConfig = defineConfig('live', {
         Object.defineProperty(resolved, 'redisConnection', { value, writable: true, enumerable: false, configurable: true });
       },
       get() {
-        deprecated('live.redis-connection', 'LiveConfig.redisConnection is deprecated, use LiveConfig.connection instead.', '2.0');
+        deprecated(
+          'live.redis-connection',
+          'LiveConfig.redisConnection is deprecated, use LiveConfig.connection instead.',
+          '2.0',
+        );
+
         return e.LIVE_CONNECTION;
       },
     });

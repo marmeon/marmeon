@@ -68,11 +68,14 @@ const minted = new WeakMap<RegionOwner, object>();
 /** @internal The navigator's way to make an owner for an entry it shows. */
 export function mintOwner(entry: string | undefined, back: boolean | undefined, navigator: object): RegionOwner {
   const owner = new RegionOwner(entry, back);
+
   minted.set(owner, navigator);
   const owners = made.get(navigator) ?? new Set<RegionOwner>();
+
   made.set(navigator, owners);
   owners.add(owner);
   owner.signal.addEventListener('abort', () => owners.delete(owner), { once: true });
+
   return owner;
 }
 
@@ -82,12 +85,15 @@ const made = new WeakMap<object, Set<RegionOwner>>();
 /** @internal Whether `navigator` shows history entry `key` now: an owner it made for it is not closed. */
 export function showsEntry(navigator: object, key: string): boolean {
   const owners = made.get(navigator);
+
   if (!owners) return false;
   let shown = false;
+
   for (const owner of owners) {
     if (owner.closed) owners.delete(owner);
     else if (owner.entry === key) shown = true;
   }
+
   return shown;
 }
 
@@ -102,9 +108,13 @@ export function isMintedOwner(owner: unknown, navigator: object): owner is Regio
  */
 export function isHeld(host: FeatureHost, key: string): boolean {
   const held = showsEntry(host.navigator, key);
+
   // Development only: a bundler replaces `process.env.NODE_ENV`, and a production bundle drops the message.
   if (!held && (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')) {
-    console.warn(`[marmeon] The history entry ${JSON.stringify(key)} is not on screen: what is kept for it is detached and lost. Take the key from the owner of the page or the layer (RegionOwner.entry).`);
+    console.warn(
+      `[marmeon] The history entry ${JSON.stringify(key)} is not on screen: what is kept for it is detached and lost. Take the key from the owner of the page or the layer (RegionOwner.entry).`,
+    );
   }
+
   return held;
 }

@@ -8,7 +8,13 @@ type Limits = Limit | readonly Limit[];
 
 /** What a value is, for a message: its kind only, never the value (it may hold personal data). */
 function kindOf(value: unknown): string {
-  return Array.isArray(value) ? 'a list' : value === null ? 'null' : value === undefined ? 'undefined' : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
+  return Array.isArray(value)
+    ? 'a list'
+    : value === null
+      ? 'null'
+      : value === undefined
+        ? 'undefined'
+        : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
 }
 
 /**
@@ -33,52 +39,88 @@ export function rateLimited<J extends { readonly schema: StandardSchemaV1 } = { 
       const given = typeof limit === 'function' ? await limit(context.payload) : limit;
       const cache = await context.cache();
       const { limitsOf } = await import('@marmeon/cache/internal');
-      const limits = limitsOf(given, (reason) => new QueueError(`rateLimited() of ${context.job.name} ${reason}.`)).map((found) => {
-        // Fewer than one attempt can never be met: the job would wait for ever with its attempts untouched.
-        if (found.maxAttempts < 1) throw new QueueError(`rateLimited() of ${context.job.name}: a limit allows at least 1 attempt per window, not ${found.maxAttempts}.`);
-        if (found.decaySeconds > MAX_DELAY_SECONDS) throw new QueueError(`rateLimited() of ${context.job.name}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`);
-        return found;
-      });
+      const limits = limitsOf(given, (reason) => new QueueError(`rateLimited() of ${context.job.name} ${reason}.`)).map(
+        (found) => {
+          // Fewer than one attempt can never be met: the job would wait for ever with its attempts untouched.
+          if (found.maxAttempts < 1)
+            throw new QueueError(
+              `rateLimited() of ${context.job.name}: a limit allows at least 1 attempt per window, not ${found.maxAttempts}.`,
+            );
+          if (found.decaySeconds > MAX_DELAY_SECONDS)
+            throw new QueueError(
+              `rateLimited() of ${context.job.name}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`,
+            );
+
+          return found;
+        },
+      );
       // A limit without an end (`Limit.none()`) neither counts nor stops. Limits of one window and key share a counter, in the place of the first of
       // them: it counts at most once per attempt, against the strictest of their maximums. The rest, shortest window first (equal windows keep their order).
       const byCounter = new Map<string, { maxAttempts: number; decaySeconds: number; key: string }>();
+
       for (const found of limits) {
         if (found.maxAttempts === Number.POSITIVE_INFINITY) continue;
         const shared = byCounter.get(`${found.decaySeconds}/${found.key}`);
+
         if (shared === undefined) byCounter.set(`${found.decaySeconds}/${found.key}`, { ...found });
         else shared.maxAttempts = Math.min(shared.maxAttempts, found.maxAttempts);
       }
+
       const finite = [...byCounter.values()].sort((a, b) => a.decaySeconds - b.decaySeconds);
       // A job name has no `/` and the window is a number, so the key of one job never reads as the key of another.
-      const counterOf = ({ decaySeconds, key }: { decaySeconds: number; key: string }) => `queue:rate:${context.job.name}/${decaySeconds}/${key}`;
-      const remaining = async (counter: string, decaySeconds: number) => Math.min(decaySeconds, (await cache.ttlSeconds(counter)) ?? 0);
+      const counterOf = ({ decaySeconds, key }: { decaySeconds: number; key: string }) =>
+        `queue:rate:${context.job.name}/${decaySeconds}/${key}`;
+      const remaining = async (counter: string, decaySeconds: number) =>
+        Math.min(decaySeconds, (await cache.ttlSeconds(counter)) ?? 0);
       const stopped = await firstUsedUp(cache, finite, counterOf);
+
       if (stopped === undefined) {
         await next();
+
         return;
       }
+
       let wait = await remaining(counterOf(finite[stopped]!), finite[stopped]!.decaySeconds);
+
       // The longer limits were not counted, but one that is used up already says how long the job has to wait: read, never count.
       for (const longer of finite.slice(stopped + 1)) {
         const counter = counterOf(longer);
         const count = await cache.get<unknown>(counter);
-        if (typeof count === 'number' && count >= longer.maxAttempts) wait = Math.max(wait, await remaining(counter, longer.decaySeconds));
+
+        if (typeof count === 'number' && count >= longer.maxAttempts)
+          wait = Math.max(wait, await remaining(counter, longer.decaySeconds));
       }
-      const release = (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]?: (delay: number, reason: 'rate-limited') => void })[JOB_RELEASE_UNCOUNTED];
-      if (typeof release !== 'function') throw new QueueError(`rateLimited() of ${context.job.name} found no way to give the attempt back: it runs only inside a worker or the sync connection of the same @marmeon/queue.`);
+
+      const release = (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]?: (delay: number, reason: 'rate-limited') => void })[
+        JOB_RELEASE_UNCOUNTED
+      ];
+
+      if (typeof release !== 'function')
+        throw new QueueError(
+          `rateLimited() of ${context.job.name} found no way to give the attempt back: it runs only inside a worker or the sync connection of the same @marmeon/queue.`,
+        );
       release(Math.max(1, wait), 'rate-limited');
     },
   };
 }
 
 /** Counts the limits in order and stops at the first one over its maximum: its index, or `undefined` when all let the attempt through. */
-async function firstUsedUp(cache: Cache, limits: readonly { maxAttempts: number; decaySeconds: number; key: string }[], counterOf: (limit: { decaySeconds: number; key: string }) => string): Promise<number | undefined> {
+async function firstUsedUp(
+  cache: Cache,
+  limits: readonly { maxAttempts: number; decaySeconds: number; key: string }[],
+  counterOf: (limit: { decaySeconds: number; key: string }) => string,
+): Promise<number | undefined> {
   for (const [index, limit] of limits.entries()) {
     const count: unknown = await cache.increment(counterOf(limit), 1, limit.decaySeconds);
+
     // Fails closed: a store that answers anything but a count after adding one (a custom store's `undefined`, `NaN`, a text, a 0 of a dropped write) would otherwise compare as "not over".
-    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1) throw new QueueError(`The cache did not answer the counter of rateLimited() with a count of 1 or more, but with ${typeof count === 'number' ? (Number.isSafeInteger(count) ? 'a number below 1' : 'a number that is not a whole one') : count === null ? 'null' : `a ${typeof count}`}.`);
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1)
+      throw new QueueError(
+        `The cache did not answer the counter of rateLimited() with a count of 1 or more, but with ${typeof count === 'number' ? (Number.isSafeInteger(count) ? 'a number below 1' : 'a number that is not a whole one') : count === null ? 'null' : `a ${typeof count}`}.`,
+      );
     if (count > limit.maxAttempts) return index;
   }
+
   return undefined;
 }
 
@@ -104,45 +146,74 @@ const counted = new WeakMap<object, Set<string>>();
 export function throttleExceptions<J extends { readonly schema: StandardSchemaV1 } = { readonly schema: StandardSchemaV1 }>(
   options: ThrottleExceptionsOptions<SchemaOutput<J['schema']>>,
 ): JobMiddleware<SchemaOutput<J['schema']>> {
-  if (typeof options !== 'object' || options === null) throw new QueueError(`throttleExceptions() takes an options object ({ allow, decay }), not ${kindOf(options)}.`);
+  if (typeof options !== 'object' || options === null)
+    throw new QueueError(`throttleExceptions() takes an options object ({ allow, decay }), not ${kindOf(options)}.`);
   const { allow, by, when } = options;
-  if (typeof allow !== 'number' || !Number.isSafeInteger(allow) || allow < 1) throw new QueueError(`throttleExceptions(): allow is a whole number of errors, 1 or more, not ${kindOf(allow)}.`);
+
+  if (typeof allow !== 'number' || !Number.isSafeInteger(allow) || allow < 1)
+    throw new QueueError(`throttleExceptions(): allow is a whole number of errors, 1 or more, not ${kindOf(allow)}.`);
   const raw = spanSeconds(options.decay);
   // A duration in fractions of a minute or hour (`{ minutes: 4.1 }`) is a float a hair off its whole seconds: rounded to the millisecond first.
   const decay = raw === undefined ? undefined : Math.round(raw * 1000) / 1000;
-  if (decay === undefined || !Number.isSafeInteger(decay) || decay < 1 || decay > MAX_DELAY_SECONDS) throw new QueueError(`throttleExceptions(): decay is whole seconds from 1 to ${MAX_DELAY_SECONDS} (or a duration of them).`);
-  if (by !== undefined && typeof by !== 'function' && (typeof by !== 'string' || by === '')) throw new QueueError(`throttleExceptions(): by is a text that is not empty, or a function of the payload that returns one, not ${kindOf(by)}.`);
-  if (when !== undefined && typeof when !== 'function') throw new QueueError(`throttleExceptions(): when is a function of the error that returns a boolean, not ${kindOf(when)}.`);
+
+  if (decay === undefined || !Number.isSafeInteger(decay) || decay < 1 || decay > MAX_DELAY_SECONDS)
+    throw new QueueError(`throttleExceptions(): decay is whole seconds from 1 to ${MAX_DELAY_SECONDS} (or a duration of them).`);
+  if (by !== undefined && typeof by !== 'function' && (typeof by !== 'string' || by === ''))
+    throw new QueueError(
+      `throttleExceptions(): by is a text that is not empty, or a function of the payload that returns one, not ${kindOf(by)}.`,
+    );
+  if (when !== undefined && typeof when !== 'function')
+    throw new QueueError(`throttleExceptions(): when is a function of the error that returns a boolean, not ${kindOf(when)}.`);
+
   return {
     async handle(context, next) {
       const name = context.job.name;
       const given: unknown = typeof by === 'function' ? by(context.payload) : by;
+
       // Only a `by` that is missing from the options means one counter for the job: a function that answers nothing never falls back to it.
-      if (by !== undefined && (typeof given !== 'string' || given === '')) throw new QueueError(`The by of throttleExceptions() for ${name} must give a text that is not empty, not ${kindOf(given)}.`);
+      if (by !== undefined && (typeof given !== 'string' || given === ''))
+        throw new QueueError(
+          `The by of throttleExceptions() for ${name} must give a text that is not empty, not ${kindOf(given)}.`,
+        );
       const state = (context.job as unknown as { [JOB_ATTEMPT_STATE]?: AttemptState })[JOB_ATTEMPT_STATE];
       // A job name has no `/` and the window is a number, so the key of one job never reads as the key of another.
       const counter = `queue:exceptions:${name}/${decay}/${given ?? ''}`;
       const cache = await context.cache();
       // Read, run, then add: not one atomic step, so workers that look at the same moment may add more than `allow` errors before it opens.
       const count: unknown = await cache.get<unknown>(counter);
+
       // Fails closed: an answer that is no count would compare as "not open" and let the job run past a breaker that was not read.
-      if (count !== undefined && count !== null && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)) throw new QueueError(`The cache did not answer the counter of throttleExceptions() with a count, but with ${kindOf(count)}.`);
+      if (count !== undefined && count !== null && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0))
+        throw new QueueError(
+          `The cache did not answer the counter of throttleExceptions() with a count, but with ${kindOf(count)}.`,
+        );
       if (typeof count === 'number' && count >= allow) {
-        const release = (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]?: (delay: number, reason: 'throttled') => void })[JOB_RELEASE_UNCOUNTED];
-        if (typeof release !== 'function') throw new QueueError(`throttleExceptions() of ${name} found no way to give the attempt back: it runs only inside a worker or the sync connection of the same @marmeon/queue.`);
+        const release = (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]?: (delay: number, reason: 'throttled') => void })[
+          JOB_RELEASE_UNCOUNTED
+        ];
+
+        if (typeof release !== 'function')
+          throw new QueueError(
+            `throttleExceptions() of ${name} found no way to give the attempt back: it runs only inside a worker or the sync connection of the same @marmeon/queue.`,
+          );
         const left: unknown = await cache.ttlSeconds(counter);
         // No time left is known for a key that has no expiry, and for one that ended since the read: the first waits the whole window, the second a second.
         const known = typeof left === 'number' && Number.isFinite(left) && left > 0;
+
         release(known ? Math.max(1, Math.min(decay, left)) : (await cache.has(counter)) ? decay : 1, 'throttled');
+
         return;
       }
+
       try {
         await next();
       } catch (thrown) {
         // No error of the job: a busy `job.once()` gives the attempt back, and a lost claim or a stopping worker ends it. The state of the attempt says so, never the value thrown (it may be wrapped).
-        if (!(thrown instanceof JobOnceBusyError) && state?.interrupted() !== true) await countError(cache, counter, decay, state, context.job, thrown, when);
+        if (!(thrown instanceof JobOnceBusyError) && state?.interrupted() !== true)
+          await countError(cache, counter, decay, state, context.job, thrown, when);
         throw thrown;
       }
+
       // Only a `handle()` that ran and ended without asking for a release, discard or failure is a success: an inner middleware's halt clears nothing.
       if (state?.ranClean() === true) {
         // The job has run: a cache that cannot forget must not make it run again. The counter ends with its window, the cautious way.
@@ -153,9 +224,18 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
 }
 
 /** Adds one error to the counter, once per attempt and counter. Never throws: the error being counted is the one that must reach the worker. */
-async function countError(cache: Cache, counter: string, decay: number, state: AttemptState | undefined, job: object, thrown: unknown, when: ((error: Error) => boolean) | undefined): Promise<void> {
+async function countError(
+  cache: Cache,
+  counter: string,
+  decay: number,
+  state: AttemptState | undefined,
+  job: object,
+  thrown: unknown,
+  when: ((error: Error) => boolean) | undefined,
+): Promise<void> {
   try {
     let counts = true;
+
     if (when !== undefined) {
       // A filter that throws counts the error: the breaker errs towards opening.
       try {
@@ -164,14 +244,20 @@ async function countError(cache: Cache, counter: string, decay: number, state: A
         counts = true;
       }
     }
+
     if (!counts) return;
     const attempt = state?.token ?? job;
     const keys = counted.get(attempt) ?? new Set<string>();
+
     counted.set(attempt, keys);
     if (keys.has(counter)) return;
     keys.add(counter);
     const total: unknown = await cache.increment(counter, 1, decay);
-    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 1) throw new QueueError(`The cache did not answer the counter of throttleExceptions() with a count of 1 or more, but with ${kindOf(total)}.`);
+
+    if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 1)
+      throw new QueueError(
+        `The cache did not answer the counter of throttleExceptions() with a count of 1 or more, but with ${kindOf(total)}.`,
+      );
   } catch (failure) {
     // The job's own error stays untouched; the failure of the cache goes to the worker's log.
     try {
@@ -197,16 +283,22 @@ export function skipUnless<J extends { readonly schema: StandardSchemaV1 } = { r
 }
 
 function skipping<P>(name: string, condition: (payload: P) => boolean | Promise<boolean>, skipWhen: boolean): JobMiddleware<P> {
-  if (typeof condition !== 'function') throw new QueueError(`${name} takes a function of the payload that returns a boolean, not ${kindOf(condition)}.`);
+  if (typeof condition !== 'function')
+    throw new QueueError(`${name} takes a function of the payload that returns a boolean, not ${kindOf(condition)}.`);
+
   return {
     async handle(context, next) {
       const met: unknown = await condition(context.payload);
+
       // Fails closed: a condition that answers `undefined` (a forgotten return) neither skips nor lets the job run.
-      if (typeof met !== 'boolean') throw new QueueError(`The condition of ${name} for ${context.job.name} must return true or false, not ${kindOf(met)}.`);
+      if (typeof met !== 'boolean')
+        throw new QueueError(`The condition of ${name} for ${context.job.name} must return true or false, not ${kindOf(met)}.`);
       if (met === skipWhen) {
         context.job.discard(`skipped by ${name}`);
+
         return;
       }
+
       await next();
     },
   };

@@ -16,6 +16,7 @@ const log: string[] = [];
 class Events implements RouteBinder<Event> {
   resolveRouteBinding(value: string) {
     log.push('bind');
+
     return value === '1' ? { id: 1, questions: ['diet', 'shirt'] } : undefined;
   }
 }
@@ -27,15 +28,21 @@ class Answers {
       log.push('schema');
       await Promise.resolve();
       const questions = ctx.params.event?.questions ?? [];
-      return v.object({ answers: v.object(Object.fromEntries(questions.map((key) => [key, v.pipe(v.string(), v.minLength(2, 'Too short.'))]))) });
+
+      return v.object({
+        answers: v.object(Object.fromEntries(questions.map((key) => [key, v.pipe(v.string(), v.minLength(2, 'Too short.'))]))),
+      });
     },
     authorize: () => {
       log.push('authorize');
+
       return true;
     },
   });
+
   handle(ctx: HttpContext<{ body: { answers: Record<string, string> } }>) {
     log.push('handle');
+
     return JSON.stringify(ctx.body.answers);
   }
 }
@@ -44,12 +51,15 @@ class Refused {
   static request = defineRequest({
     schema: () => {
       log.push('schema');
+
       return v.object({});
     },
     authorize: () => false,
   });
+
   handle() {
     log.push('handle');
+
     return 'handled';
   }
 }
@@ -61,8 +71,10 @@ class Broken {
       throw new HttpError(503, 'Questions are unavailable.');
     },
   });
+
   handle() {
     log.push('handle');
+
     return 'handled';
   }
 }
@@ -74,8 +86,10 @@ class Crashing {
       throw new Error('database is down');
     },
   });
+
   handle() {
     log.push('handle');
+
     return 'handled';
   }
 }
@@ -86,8 +100,10 @@ function load(register: RouteDefinitions['register']): Router {
 
 async function call(router: Router, path: string, init: RequestInit = {}, params: Record<string, string> = {}) {
   const route = router.routes.find((candidate) => candidate.path === path)!;
+
   try {
     const response = await router.dispatch(route, { request: new Request(`http://app.test${path}`, init), params });
+
     return { status: response.status, body: await response.text() };
   } catch (error) {
     if (error instanceof HttpError) return { status: error.status, body: error.message };
@@ -104,6 +120,7 @@ const post = (answers: Record<string, string>, headers: Record<string, string> =
 describe('a schema built per request', () => {
   const router = load((Route) => {
     const open = Route.authorize(everyone);
+
     open.bind('event', Events).post('/events/:event', Answers);
     open.bind('event', Events).post('/refused/:event', Refused);
     Route.authorize(() => false).post('/checked', Refused);
@@ -119,6 +136,7 @@ describe('a schema built per request', () => {
   it('builds the schema from the bound record, asynchronously, after the binder and authorize', async () => {
     log.length = 0;
     const response = await call(router, '/events/:event', post({ diet: 'vegan', shirt: 'M!' }), { event: '1' });
+
     expect(response).toEqual({ status: 200, body: '{"diet":"vegan","shirt":"M!"}' });
     expect(log).toEqual(['bind', 'authorize', 'schema', 'handle']);
   });
@@ -126,6 +144,7 @@ describe('a schema built per request', () => {
   it('reports a failing answer under answers.<key>, and the controller does not run', async () => {
     log.length = 0;
     const response = await call(router, '/events/:event', post({ diet: 'v', shirt: 'M!' }), { event: '1' });
+
     expect(response.status).toBe(422);
     expect(response.body).toContain('Too short.');
     expect(log).toEqual(['bind', 'authorize', 'schema']);
@@ -154,6 +173,7 @@ describe('a schema built per request', () => {
     log.length = 0;
     const live = { 'x-marmeon-validate': 'answers.diet' };
     const ok = await call(router, '/events/:event', post({ diet: 'vegan', shirt: 'M' }, live), { event: '1' });
+
     // Fail-closed: the schema is Valibot's, not `rules`, and the request does not say `live`.
     expect(ok.status).toBe(204);
     expect(log).toEqual(['bind', 'authorize', 'schema']);

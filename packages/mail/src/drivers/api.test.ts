@@ -5,7 +5,9 @@ import { checkHeaders, formatAddress, importFetch, messageIdOf, postJson } from 
 
 describe('formatAddress', () => {
   it('quotes a display name, so that it cannot add a recipient to a comma-separated list', () => {
-    expect(formatAddress({ address: 'ada@example.com', name: 'Evil, x@attacker.example' })).toBe('"Evil, x@attacker.example" <ada@example.com>');
+    expect(formatAddress({ address: 'ada@example.com', name: 'Evil, x@attacker.example' })).toBe(
+      '"Evil, x@attacker.example" <ada@example.com>',
+    );
     expect(formatAddress({ address: 'ada@example.com', name: 'Ada Lovelace' })).toBe('"Ada Lovelace" <ada@example.com>');
   });
 
@@ -17,14 +19,19 @@ describe('formatAddress', () => {
     expect(formatAddress({ address: 'zoe@example.com', name: 'Zoë' })).toBe('=?UTF-8?B?Wm/Dqw==?= <zoe@example.com>');
     const long = formatAddress({ address: 'zoe@example.com', name: 'ë'.repeat(60) });
     const words = long.slice(0, long.lastIndexOf(' <')).split(' ');
+
     expect(words.length).toBeGreaterThan(1);
     for (const word of words) expect(word.length).toBeLessThanOrEqual(75);
     // a word never cuts a character in half
-    expect(words.map((word) => Buffer.from(word.slice('=?UTF-8?B?'.length, -2), 'base64').toString('utf8')).join('')).toBe('ë'.repeat(60));
+    expect(words.map((word) => Buffer.from(word.slice('=?UTF-8?B?'.length, -2), 'base64').toString('utf8')).join('')).toBe(
+      'ë'.repeat(60),
+    );
   });
 
   it('keeps a name with a line break out of the header text: it is encoded', () => {
-    expect(formatAddress({ address: 'ada@example.com', name: 'A\r\nBcc: x@attacker.example' })).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <ada@example\.com>$/);
+    expect(formatAddress({ address: 'ada@example.com', name: 'A\r\nBcc: x@attacker.example' })).toMatch(
+      /^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <ada@example\.com>$/,
+    );
   });
 
   it('gives the bare address without a name, and for an empty one', () => {
@@ -41,6 +48,7 @@ describe('formatAddress', () => {
           return caught;
         }
       })();
+
       expect(error, address).toBeInstanceOf(MailDeliveryError);
       expect((error as MailDeliveryError).reason).toBe('refused');
       expect(String(error)).not.toContain(address);
@@ -58,8 +66,24 @@ describe('checkHeaders', () => {
   };
 
   it('refuses the headers that address the mail or shape it, in any case', () => {
-    for (const name of ['bcc', 'BCC', 'Reply-To', 'To', 'cc', 'From', 'Sender', 'Subject', 'Date', 'Message-ID', 'Return-Path', 'MIME-Version', 'Content-Type', 'content-transfer-encoding']) {
+    for (const name of [
+      'bcc',
+      'BCC',
+      'Reply-To',
+      'To',
+      'cc',
+      'From',
+      'Sender',
+      'Subject',
+      'Date',
+      'Message-ID',
+      'Return-Path',
+      'MIME-Version',
+      'Content-Type',
+      'content-transfer-encoding',
+    ]) {
       const error = reason({ [name]: 'x@attacker.example' });
+
       expect(error, name).toBeInstanceOf(MailDeliveryError);
       expect((error as MailDeliveryError).reason, name).toBe('refused');
       expect((error as MailDeliveryError).permanent, name).toBe(true);
@@ -89,7 +113,8 @@ describe('messageIdOf', () => {
   it('takes printable text up to 256 characters and nothing else', () => {
     expect(messageIdOf('0a129aa4-d3a8-4f39-b6c5-a7f0e3d3c3b2')).toBe('0a129aa4-d3a8-4f39-b6c5-a7f0e3d3c3b2');
     expect(messageIdOf('a'.repeat(256))).toBe('a'.repeat(256));
-    for (const value of ['a'.repeat(257), '', 'has space', 'line\nbreak', 'é', 12, null, undefined, {}]) expect(messageIdOf(value), String(value)).toBeUndefined();
+    for (const value of ['a'.repeat(257), '', 'has space', 'line\nbreak', 'é', 12, null, undefined, {}])
+      expect(messageIdOf(value), String(value)).toBeUndefined();
   });
 });
 
@@ -97,16 +122,35 @@ describe('importFetch', () => {
   const error = (message: string, code?: string) => Object.assign(new Error(message), code === undefined ? {} : { code });
 
   it('is undefined only when @marmeon/fetch itself is missing', async () => {
-    expect(await importFetch(() => Promise.reject(error("Cannot find package '@marmeon/fetch' imported from x", 'ERR_MODULE_NOT_FOUND')))).toBeUndefined();
-    expect(await importFetch(() => Promise.reject(error("Cannot find module '@marmeon/fetch' imported from x", 'ERR_MODULE_NOT_FOUND')))).toBeUndefined();
+    expect(
+      await importFetch(() =>
+        Promise.reject(error("Cannot find package '@marmeon/fetch' imported from x", 'ERR_MODULE_NOT_FOUND')),
+      ),
+    ).toBeUndefined();
+    expect(
+      await importFetch(() =>
+        Promise.reject(error("Cannot find module '@marmeon/fetch' imported from x", 'ERR_MODULE_NOT_FOUND')),
+      ),
+    ).toBeUndefined();
   });
 
   it('rethrows every other failure', async () => {
     await expect(importFetch(() => Promise.reject(error('boom while loading')))).rejects.toThrow('boom while loading');
-    await expect(importFetch(() => Promise.reject(error("Cannot find package 'something-else' imported from x", 'ERR_MODULE_NOT_FOUND')))).rejects.toThrow('something-else');
-    await expect(importFetch(() => Promise.reject(error('mentions @marmeon/fetch but has no code')))).rejects.toThrow('has no code');
     await expect(
-      importFetch(() => Promise.reject(error("Cannot find package 'missing-dependency' imported from /app/node_modules/@marmeon/fetch/dist/index.js", 'ERR_MODULE_NOT_FOUND'))),
+      importFetch(() => Promise.reject(error("Cannot find package 'something-else' imported from x", 'ERR_MODULE_NOT_FOUND'))),
+    ).rejects.toThrow('something-else');
+    await expect(importFetch(() => Promise.reject(error('mentions @marmeon/fetch but has no code')))).rejects.toThrow(
+      'has no code',
+    );
+    await expect(
+      importFetch(() =>
+        Promise.reject(
+          error(
+            "Cannot find package 'missing-dependency' imported from /app/node_modules/@marmeon/fetch/dist/index.js",
+            'ERR_MODULE_NOT_FOUND',
+          ),
+        ),
+      ),
     ).rejects.toThrow('missing-dependency');
   });
 });
@@ -115,16 +159,19 @@ describe('postJson reads an answer up to 64 KiB only', () => {
   /** An answer whose body never ends: 16 KiB a pull, counted, and a record of the cancel; no read-ahead, so a pull is a read. */
   const endless = (status: number) => {
     const seen = { pulls: 0, cancelled: false };
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        // a regression that reads without a limit errors here instead of hanging the run
-        if (++seen.pulls > 50) return controller.error(new Error('read past the limit'));
-        controller.enqueue(new Uint8Array(16 * 1024));
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          // a regression that reads without a limit errors here instead of hanging the run
+          if (++seen.pulls > 50) return controller.error(new Error('read past the limit'));
+          controller.enqueue(new Uint8Array(16 * 1024));
+        },
+        cancel() {
+          seen.cancelled = true;
+        },
       },
-      cancel() {
-        seen.cancelled = true;
-      },
-    }, { highWaterMark: 0 });
+      { highWaterMark: 0 },
+    );
     const run = () =>
       postJson({
         http: () => ({ fetch: async () => new Response(body, { status }) }) as never,
@@ -137,11 +184,13 @@ describe('postJson reads an answer up to 64 KiB only', () => {
         json: {},
         codeOf: () => undefined,
       });
+
     return { seen, run };
   };
 
   it('resolves an accepted mail without reading on, and cancels the stream', async () => {
     const { seen, run } = endless(200);
+
     expect(await run()).toBeUndefined();
     expect(seen.pulls).toBeLessThanOrEqual(5);
     expect(seen.cancelled).toBe(true);
@@ -150,6 +199,7 @@ describe('postJson reads an answer up to 64 KiB only', () => {
   it('fails a 500 as unavailable without reading on, and cancels the stream', async () => {
     const { seen, run } = endless(500);
     const error = await run().catch((caught: unknown) => caught);
+
     expect(error).toBeInstanceOf(MailDeliveryError);
     expect((error as MailDeliveryError).reason).toBe('unavailable');
     expect(seen.pulls).toBeLessThanOrEqual(5);

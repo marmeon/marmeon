@@ -2,7 +2,20 @@ import { withCode } from '@marmeon/core/internal';
 import { buildWithNew } from './default-resolver.ts';
 import type { AnyMiddleware, ClassResolver, EmptyObject, Middleware, MiddlewareClass, MiddlewareHandler } from './types.ts';
 
-const RESERVED = ['request', 'params', 'route', 'query', 'input', 'inputRead', 'cookies', 'ip', 'nonce', 'expectsJson', 'body', 'pageQuery'] as const;
+const RESERVED = [
+  'request',
+  'params',
+  'route',
+  'query',
+  'input',
+  'inputRead',
+  'cookies',
+  'ip',
+  'nonce',
+  'expectsJson',
+  'body',
+  'pageQuery',
+] as const;
 
 /**
  * The keys of the request context that belong to the framework: no middleware may pass one to `next()`. A package that
@@ -48,11 +61,13 @@ export interface DefineMiddlewareOptions<TAdds extends object = object> {
  */
 export function addsOf(middleware: AnyMiddleware): readonly string[] {
   let declared: unknown;
+
   try {
     declared = (middleware as { adds?: unknown } | null | undefined)?.adds;
   } catch {
     return [];
   }
+
   return Array.isArray(declared) ? declared.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
@@ -67,13 +82,16 @@ export interface AddsConflict {
 export function addsConflicts(pipeline: readonly AnyMiddleware[]): AddsConflict[] {
   const owners = new Map<string, AnyMiddleware>();
   const conflicts: AddsConflict[] = [];
+
   for (const layer of new Set(pipeline)) {
     for (const key of new Set(addsOf(layer))) {
       const first = owners.get(key);
+
       if (first) conflicts.push({ key, first, second: layer });
       else owners.set(key, layer);
     }
   }
+
   return conflicts;
 }
 
@@ -82,8 +100,10 @@ function refusal(key: string | symbol, current: object): string | undefined {
   if (typeof key === 'string' && RESERVED_SET.has(key)) return 'it belongs to the framework';
   // `then` makes a context a thenable that `await` unwraps, `toJSON` changes how it serializes, `constructor` and the like are
   // what every object inherits.
-  if (typeof key === 'string' && (key in Object.prototype || key === 'then' || key === 'toJSON')) return 'it is a name with a meaning of its own on every object';
+  if (typeof key === 'string' && (key in Object.prototype || key === 'then' || key === 'toJSON'))
+    return 'it is a name with a meaning of its own on every object';
   if (Object.hasOwn(current, key)) return 'an earlier middleware or the framework set it already';
+
   return undefined;
 }
 
@@ -114,6 +134,7 @@ export function runPipeline<TCtx extends object>(
   const guard = (run: () => Response | Promise<Response>, current: TCtx): Promise<Response> => {
     // Wrapping in a promise turns synchronous throws into rejections (including from constructors).
     const response = Promise.resolve().then(run);
+
     return onError ? response.catch((error: unknown) => onError(error, current)) : response;
   };
 
@@ -121,20 +142,28 @@ export function runPipeline<TCtx extends object>(
     if (index >= middleware.length) return guard(() => destination(current), current);
     // A hole in the list (an `undefined` entry) fails the request; ending the pipeline there would skip every later layer.
     const layer = middleware[index]!;
-    if (!isMiddleware(layer)) return Promise.reject(new TypeError(`The middleware at position ${index} of the pipeline is ${describe(layer)}, not a middleware.`));
+
+    if (!isMiddleware(layer))
+      return Promise.reject(
+        new TypeError(`The middleware at position ${index} of the pipeline is ${describe(layer)}, not a middleware.`),
+      );
 
     let nextCalled = false;
     const next = (extension?: object): Promise<Response> => {
       if (nextCalled) {
         return Promise.reject(new Error(`Middleware "${layer.name}" called next() more than once.`));
       }
+
       // One snapshot is checked and merged, so an extension (a Proxy, a getter) cannot show other keys the second time.
       const added = extension ? { ...extension } : undefined;
+
       if (added) {
         for (const key of Reflect.ownKeys(added)) {
           const why = refusal(key, current);
+
           if (why === undefined) continue;
           const name = typeof key === 'symbol' ? key.toString() : `"${key}"`;
+
           return Promise.reject(
             new TypeError(
               withCode(
@@ -146,13 +175,17 @@ export function runPipeline<TCtx extends object>(
           );
         }
       }
+
       nextCalled = true;
+
       return dispatch(index + 1, added ? Object.freeze({ ...current, ...added }) : current);
     };
 
     return guard(() => {
       const handler: MiddlewareHandler<any, any> = isMiddlewareClass(layer) ? resolve(layer) : layer;
+
       if (handler.terminate) onTerminable?.(handler, current);
+
       return handler.handle(current, next);
     }, current);
   };
@@ -165,10 +198,14 @@ export function isMiddlewareClass(layer: AnyMiddleware): layer is MiddlewareClas
   return typeof layer === 'function';
 }
 
-const describe = (value: unknown): string => (value === null ? 'null' : typeof value === 'object' ? 'an object without handle()' : `of type ${typeof value}`);
+const describe = (value: unknown): string =>
+  value === null ? 'null' : typeof value === 'object' ? 'an object without handle()' : `of type ${typeof value}`;
 
 function isMiddleware(value: unknown): boolean {
-  return typeof value === 'function' || (typeof value === 'object' && value !== null && typeof (value as { handle?: unknown }).handle === 'function');
+  return (
+    typeof value === 'function' ||
+    (typeof value === 'object' && value !== null && typeof (value as { handle?: unknown }).handle === 'function')
+  );
 }
 
 /**
@@ -178,5 +215,8 @@ function isMiddleware(value: unknown): boolean {
  * @internal
  */
 export function assertMiddleware(value: unknown, where: string): void {
-  if (!isMiddleware(value)) throw new TypeError(`${where} takes a middleware (a class, or an object with handle()) — got ${value === undefined ? 'undefined' : describe(value)}.`);
+  if (!isMiddleware(value))
+    throw new TypeError(
+      `${where} takes a middleware (a class, or an object with handle()) — got ${value === undefined ? 'undefined' : describe(value)}.`,
+    );
 }

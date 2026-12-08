@@ -18,7 +18,20 @@ export { isSensitiveRememberField } from './remember.ts';
 export type { Confirm, ConfirmAnswer, ConfirmOptions, ConfirmRequest } from './confirm.ts';
 export type { ProgressIndicator, ProgressOptions, ProgressSource } from './progress.ts';
 export type { Poll, PollOptions, PollDocument } from './poll.ts';
-export type { PrefetchOptions, ViewTransitionOption, Visit, VisitCallbacks, VisitError, VisitEvent, VisitEvents, VisitMethod, VisitOptions, VisitProgress, InstantVisit, VersionChange } from './navigation.ts';
+export type {
+  PrefetchOptions,
+  ViewTransitionOption,
+  Visit,
+  VisitCallbacks,
+  VisitError,
+  VisitEvent,
+  VisitEvents,
+  VisitMethod,
+  VisitOptions,
+  VisitProgress,
+  InstantVisit,
+  VersionChange,
+} from './navigation.ts';
 export type { PrefetchTrigger } from './links.ts';
 export type { TitleTemplate } from './title.ts';
 export type { LayerCloseOptions } from './layer.ts';

@@ -22,13 +22,19 @@ export class DownloadMemberTemplateController extends Controller {
   }
 
   handle() {
-    return new Response(writeCsv([['name', 'email'], ['Ada Lovelace', 'ada@example.com']]), {
-      headers: {
-        'content-type': 'text/csv; charset=utf-8',
-        'content-disposition': contentDisposition('attachment', this.#translator.get('members.template_file')),
-        'cache-control': 'private, no-store',
-        'x-content-type-options': 'nosniff',
+    return new Response(
+      writeCsv([
+        ['name', 'email'],
+        ['Ada Lovelace', 'ada@example.com'],
+      ]),
+      {
+        headers: {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': contentDisposition('attachment', this.#translator.get('members.template_file')),
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+        },
       },
-    });
+    );
   }
 }

@@ -9,6 +9,7 @@ describe('exitAfterShutdown', () => {
     vi.useFakeTimers();
     const app = { shuttingDown: true, stuckProviders: [] } as unknown as Application;
     const exit = vi.fn();
+
     exitAfterShutdown(app, 0, 2000, exit);
     await vi.advanceTimersByTimeAsync(5000);
     expect(exit).not.toHaveBeenCalled();
@@ -20,6 +21,7 @@ describe('exitAfterShutdown', () => {
   it('ends with 1, not 0, when a provider was left behind', async () => {
     vi.useFakeTimers();
     const exit = vi.fn();
+
     exitAfterShutdown({ shuttingDown: false, stuckProviders: ['Stuck'] } as unknown as Application, 0, 2000, exit);
     await vi.advanceTimersByTimeAsync(2000);
     expect(exit).toHaveBeenCalledWith(1);
@@ -28,6 +30,7 @@ describe('exitAfterShutdown', () => {
   it('exits at the delay when the shutdown is over', async () => {
     vi.useFakeTimers();
     const exit = vi.fn();
+
     exitAfterShutdown({ shuttingDown: false, stuckProviders: [] } as unknown as Application, 0, 2000, exit);
     await vi.advanceTimersByTimeAsync(1999);
     expect(exit).not.toHaveBeenCalled();

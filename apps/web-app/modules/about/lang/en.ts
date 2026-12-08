@@ -5,8 +5,14 @@ const en = {
   updated: 'Updated {date}',
   reviewed: 'Reviewed at {at, time, short}',
   features: {
-    'typed-routes': { title: 'Typed routes', summary: 'Route names and parameters are checked by the compiler, in controllers and views alike.' },
-    'instant-visits': { title: 'Instant visits', summary: 'A page shows its placeholder at once while the answer is on its way.' },
+    'typed-routes': {
+      title: 'Typed routes',
+      summary: 'Route names and parameters are checked by the compiler, in controllers and views alike.',
+    },
+    'instant-visits': {
+      title: 'Instant visits',
+      summary: 'A page shows its placeholder at once while the answer is on its way.',
+    },
     'server-rendering': { title: 'Server rendering', summary: 'Every page arrives as markup and hydrates in the browser.' },
     translations: { title: 'Translations', summary: 'Texts live in language files per module, in the request’s language.' },
   },

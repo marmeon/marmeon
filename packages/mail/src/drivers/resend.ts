@@ -20,6 +20,7 @@ export interface ResendOptions {
 function codeOf(body: unknown): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const { name } = body as { name?: unknown };
+
   return typeof name === 'string' && /^[a-z_]{1,64}$/.test(name) ? name : undefined;
 }
 
@@ -46,11 +47,13 @@ export class ResendTransport implements MailTransport {
     const headers = checkHeaders(message.headers, 'resend');
     const attachments = checkAttachments(message.attachments);
     const key = options?.idempotencyKey;
+
     // Headers throws on a value it cannot hold, which would read as a failure to retry; a key of 1 to 256 printable characters is what
     // Resend takes. `typeof`: a JS caller's `null` or number would pass the pattern as its text.
     if (key !== undefined && (typeof key !== 'string' || !/^[\x21-\x7e]{1,256}$/.test(key))) {
       throw new MailDeliveryError('refused', 'The mail was refused: the idempotency key is not 1 to 256 printable characters.');
     }
+
     const list = (recipients: MailMessage['to']) => recipients.map(formatAddress);
     const json = {
       from: formatAddress(message.from),
@@ -87,6 +90,7 @@ export class ResendTransport implements MailTransport {
       reasonOf: (status, code) => (status === 409 && code === 'invalid_idempotent_request' ? 'rejected' : undefined),
     });
     const { id } = typeof body === 'object' && body !== null ? (body as { id?: unknown }) : {};
+
     return { messageId: messageIdOf(id) };
   }
 }

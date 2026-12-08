@@ -26,9 +26,13 @@ function spanOf(value: Duration): number {
 
 function seconds(value: Duration, what: string): number {
   const result = spanOf(value);
+
   if (!Number.isFinite(result) || result <= 0 || result > MAX_DELAY_SECONDS) {
-    throw new QueueError(`${what} must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${JSON.stringify(value)}.`);
+    throw new QueueError(
+      `${what} must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${JSON.stringify(value)}.`,
+    );
   }
+
   return result;
 }
 
@@ -37,10 +41,16 @@ function seconds(value: Duration, what: string): number {
  * is named by the job's name and the key, so `reports` with `daily:7` and `reports:daily` with `7` are one lock. The key
  * must go past `daily:`, because an empty key of the longer job is refused anyway.
  */
-export function keyLockConflict(registry: JobRegistry, job: string, key: string, kind: JobKeyLockError['kind']): JobKeyLockError | undefined {
+export function keyLockConflict(
+  registry: JobRegistry,
+  job: string,
+  key: string,
+  kind: JobKeyLockError['kind'],
+): JobKeyLockError | undefined {
   for (const other of registry.all()) {
     if (typeof other.job !== 'string' || !other.job.startsWith(`${job}:`)) continue;
     const rest = other.job.slice(job.length + 1);
+
     if (key.startsWith(`${rest}:`) && key.length > rest.length + 1) {
       return new JobKeyLockError(
         `A key of the job "${job}" that continues past "${rest}:" names the same lock as a key of the job "${other.job}". Rename one of the jobs so it does not begin with the other's name and a colon, or build the key so it does not start with "${rest}:". See docs/queues.md#unique-jobs.`,
@@ -51,6 +61,7 @@ export function keyLockConflict(registry: JobRegistry, job: string, key: string,
       );
     }
   }
+
   return undefined;
 }
 
@@ -106,11 +117,13 @@ export class AttemptLocks {
   /** Renews `lock` from now on; the returned function removes it — call it before `lock.release()`. */
   add(lock: Lock): () => Promise<void> {
     this.#locks.add(lock);
+
     return async () => {
       this.#locks.delete(lock);
       // A renewal in flight could take the lock again after the release: wait for it. When the claim is lost nothing waits (the renewal may
       // hang), and the lock is freed once the renewal comes back — a release by its owner is idempotent and undoes a late retake.
       const pending = this.#renewing;
+
       if (!pending) return;
       const settled = pending.then(
         () => undefined,
@@ -121,8 +134,11 @@ export class AttemptLocks {
         ? true
         : await Promise.race([
             settled.then(() => false),
-            new Promise<boolean>((resolve) => this.#lost.addEventListener('abort', () => resolve(true), { once: true, signal: off.signal })),
+            new Promise<boolean>((resolve) =>
+              this.#lost.addEventListener('abort', () => resolve(true), { once: true, signal: off.signal }),
+            ),
           ]);
+
       off.abort();
       if (lostFirst) void settled.then(() => lock.release()).catch(() => {});
     };
@@ -134,6 +150,7 @@ export class AttemptLocks {
    */
   async renew(): Promise<boolean> {
     const pass = Promise.all([...this.#locks].map((lock) => lock.get()));
+
     this.#renewing = pass;
     try {
       return (await pass).every(Boolean);
@@ -150,12 +167,20 @@ export interface UniqueDispatch extends Omit<UniqueRecord, 'until'> {
 
 /** What a unique dispatch takes: the lock's name and span, and when a worker frees it. */
 export function uniqueRecord(job: JobStatics, options: UniqueDispatchOptions, registry: JobRegistry): UniqueDispatch {
-  if (typeof options.unique !== 'string' || options.unique === '') throw new QueueError(`unique must be a non-empty key, like \`stats:\${userId}\` (dispatching ${job.job}).`);
+  if (typeof options.unique !== 'string' || options.unique === '')
+    throw new QueueError(`unique must be a non-empty key, like \`stats:\${userId}\` (dispatching ${job.job}).`);
   const until = options.uniqueUntil ?? 'done';
-  if (until !== 'processing' && until !== 'done' && until !== 'expiry') throw new QueueError(`uniqueUntil is 'processing', 'done' or 'expiry', not ${JSON.stringify(until)}.`);
-  if (until === 'expiry' && options.uniqueFor === undefined) throw new QueueError(`uniqueUntil: 'expiry' needs uniqueFor, the window in which at most one ${job.job} job with the key is queued, like \`uniqueFor: { minutes: 10 }\`.`);
+
+  if (until !== 'processing' && until !== 'done' && until !== 'expiry')
+    throw new QueueError(`uniqueUntil is 'processing', 'done' or 'expiry', not ${JSON.stringify(until)}.`);
+  if (until === 'expiry' && options.uniqueFor === undefined)
+    throw new QueueError(
+      `uniqueUntil: 'expiry' needs uniqueFor, the window in which at most one ${job.job} job with the key is queued, like \`uniqueFor: { minutes: 10 }\`.`,
+    );
   const conflict = keyLockConflict(registry, job.job, options.unique, 'unique');
+
   if (conflict) throw conflict;
+
   return {
     lock: `queue:unique:${job.job}:${options.unique}`,
     key: options.unique,
@@ -170,7 +195,9 @@ export function uniqueRecord(job: JobStatics, options: UniqueDispatchOptions, re
  */
 export function refuseDelayedExpiry(unique: UniqueDispatch, job: string, delay: number): void {
   if (unique.until === 'expiry' && delay >= unique.for) {
-    throw new QueueError(`uniqueUntil: 'expiry' needs a delay shorter than uniqueFor: ${job} would be due after ${delay}s, but its lock holds for ${unique.for}s, so more jobs with the key could be queued meanwhile. Give a shorter delay or a longer uniqueFor.`);
+    throw new QueueError(
+      `uniqueUntil: 'expiry' needs a delay shorter than uniqueFor: ${job} would be due after ${delay}s, but its lock holds for ${unique.for}s, so more jobs with the key could be queued meanwhile. Give a shorter delay or a longer uniqueFor.`,
+    );
   }
 }
 
@@ -188,7 +215,11 @@ export function uniqueLock(cache: Cache, unique: Pick<UniqueRecord, 'lock' | 'fo
 }
 
 /** Frees the unique lock of a job (if it has one and still holds it) — when it starts (`processing`) or ends (`done`). */
-export async function releaseUnique(cache: CacheSource, record: JobRecord | undefined, moment: 'processing' | 'done'): Promise<void> {
+export async function releaseUnique(
+  cache: CacheSource,
+  record: JobRecord | undefined,
+  moment: 'processing' | 'done',
+): Promise<void> {
   if (!record?.unique) return;
   // A job unique until it is done keeps its lock while it starts (and while it retries).
   if (moment === 'processing' && record.unique.until !== 'processing') return;
@@ -207,21 +238,30 @@ export class JobOnceBusyError extends Error {
 }
 
 /** `job.once(key, fn)`: `fn` only without a marker for `key`; the marker after `fn` succeeded (see `JobContext.once`). */
-export async function runOnce(cache: CacheSource, key: string, fn: () => unknown, options: { for?: Duration; lockSeconds: number; locks?: AttemptLocks }): Promise<boolean> {
+export async function runOnce(
+  cache: CacheSource,
+  key: string,
+  fn: () => unknown,
+  options: { for?: Duration; lockSeconds: number; locks?: AttemptLocks },
+): Promise<boolean> {
   if (typeof key !== 'string' || key === '') throw new QueueError('job.once() needs a key, like `welcome-mail:${user.id}`.');
   const ttl = options.for === undefined ? DEFAULT_ONCE_FOR : seconds(options.for, 'job.once(): { for }');
   const store = await cache();
   const marker = `queue:once:${key}`;
+
   if (await store.has(marker)) return false;
   // Two attempts with the same key at once (a claim that expired while its worker still ran): only one runs `fn`.
   const lock = store.lock(`queue:once-lock:${key}`, options.lockSeconds);
+
   if (!(await lock.get())) throw new JobOnceBusyError(`job.once('${key}') is running in another attempt right now.`);
   const forget = options.locks?.add(lock);
+
   try {
     if (await store.has(marker)) return false;
     await fn();
     // The gap `once` admits: a crash right here — after `fn`, before the marker — runs `fn` again on the next attempt.
     await store.put(marker, 1, ttl);
+
     return true;
   } finally {
     await forget?.();
@@ -254,31 +294,49 @@ export function withoutOverlapping<J extends { readonly schema: StandardSchemaV1
   options: WithoutOverlappingOptions = {},
 ): JobMiddleware<SchemaOutput<J['schema']>> {
   const releaseAfter = options.releaseAfter === undefined ? 5 : spanOf(options.releaseAfter);
-  if (!(releaseAfter >= 0 && releaseAfter <= MAX_DELAY_SECONDS)) throw new QueueError(`withoutOverlapping(): releaseAfter must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${JSON.stringify(options.releaseAfter)}.`);
-  const expiresAfter = options.expiresAfter === undefined ? undefined : seconds(options.expiresAfter, 'withoutOverlapping(): expiresAfter');
+
+  if (!(releaseAfter >= 0 && releaseAfter <= MAX_DELAY_SECONDS))
+    throw new QueueError(
+      `withoutOverlapping(): releaseAfter must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${JSON.stringify(options.releaseAfter)}.`,
+    );
+  const expiresAfter =
+    options.expiresAfter === undefined ? undefined : seconds(options.expiresAfter, 'withoutOverlapping(): expiresAfter');
+
   return {
     async handle(context, next) {
       const name = typeof key === 'string' ? key : key(context.payload);
-      if (typeof name !== 'string' || name === '') throw new QueueError(`withoutOverlapping() of ${context.job.name} needs a key, not ${JSON.stringify(name)}.`);
+
+      if (typeof name !== 'string' || name === '')
+        throw new QueueError(`withoutOverlapping() of ${context.job.name} needs a key, not ${JSON.stringify(name)}.`);
       if (!options.shared) {
         const registry = (context.job as { [JOB_REGISTRY]?: JobRegistry })[JOB_REGISTRY];
         const conflict = registry && keyLockConflict(registry, context.job.name, name, 'overlap');
+
         if (conflict) {
           // The same key conflicts on every attempt: the job fails now instead of using up its tries.
           context.job.fail(conflict);
+
           return;
         }
       }
+
       const lockName = options.shared ? `queue:overlap:${name}` : `queue:overlap:${context.job.name}:${name}`;
       // The span of a claim: with renewals of claims the worker takes the lock again with each one, so it ends a moment after the claim after a crash.
       // An `expiresAfter` you give is yours and is not renewed.
-      const lock = (await context.cache()).lock(lockName, expiresAfter ?? context.retryAfterSeconds ?? context.timeoutSeconds + 60);
+      const lock = (await context.cache()).lock(
+        lockName,
+        expiresAfter ?? context.retryAfterSeconds ?? context.timeoutSeconds + 60,
+      );
+
       if (!(await lock.get())) {
         context.job.release(releaseAfter);
+
         return;
       }
+
       const locks = expiresAfter === undefined ? (context.job as { [JOB_LOCKS]?: AttemptLocks })[JOB_LOCKS] : undefined;
       const forget = locks?.add(lock);
+
       try {
         await next();
       } finally {

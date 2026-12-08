@@ -9,8 +9,11 @@ const counts = { accounts: 1, resetTokens: 2, accessTokens: 3, signIns: 4 };
 
 /** Runs the middleware `abilities()` makes against a token with these abilities. */
 async function through(middleware: ReturnType<typeof abilities>, granted: string[]): Promise<number> {
-  const handler = new (middleware as unknown as new () => { handle(ctx: unknown, next: () => Response): Promise<Response> | Response })();
+  const handler = new (middleware as unknown as new () => {
+    handle(ctx: unknown, next: () => Response): Promise<Response> | Response;
+  })();
   const response = await handler.handle({ token: { abilities: granted } }, () => new Response(null, { status: 204 }));
+
   return response.status;
 }
 
@@ -25,6 +28,7 @@ describe('abilities()', () => {
 
   it('lets a token with the ability through and refuses one without', async () => {
     const check = abilities('users:read');
+
     expect(await through(check, ['users:read'])).toBe(204);
     expect(await through(check, ['users:write'])).toBe(403);
     expect(await through(check, [])).toBe(403);
@@ -35,6 +39,7 @@ describe('abilities()', () => {
 describe('EverySessionEnded', () => {
   it('takes the counts first and the time last', () => {
     const at = new Date('2030-01-01T00:00:00Z');
+
     expect(new EverySessionEnded(counts, at)).toMatchObject({ ...counts, at });
     expect(new EverySessionEnded(counts).at).toBeInstanceOf(Date);
     // @ts-expect-error — the counts come first
@@ -52,7 +57,11 @@ describe('the entry points', () => {
 describe('the sign-in keys of the session', () => {
   it('are written and read through their own typed access', () => {
     const stored = new Map<string, unknown>();
-    const session = { get: (key: string) => stored.get(key), put: (key: string, value: unknown) => void stored.set(key, value) } as unknown as Session;
+    const session = {
+      get: (key: string) => stored.get(key),
+      put: (key: string, value: unknown) => void stored.set(key, value),
+    } as unknown as Session;
+
     writeAuth(session, 'confirmedAt', 1700000000);
     expect(stored.get('_auth_confirmed_at')).toBe(1700000000);
     expect(readAuth(session, 'confirmedAt')).toBe(1700000000);

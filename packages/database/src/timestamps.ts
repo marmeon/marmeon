@@ -7,12 +7,18 @@ import { metadataOf, nowOf } from './schema-resolver.ts';
  * `app.travel()` does not move. Every row of one call gets the same time. A connection without Marmeon's plugins does not know the
  * table's marks: its rows stay as they are.
  */
-export async function stampTimestamps(db: Kysely<any>, table: string, rows: readonly Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
+export async function stampTimestamps(
+  db: Kysely<any>,
+  table: string,
+  rows: readonly Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
   const metadata = metadataOf(db);
+
   if (!metadata) return [...rows];
   if (!metadata.fresh) await sql`select 1`.execute(db);
   if (!metadata.timestamps.has(table)) return [...rows];
   const now = new Date(nowOf(db));
+
   return rows.map((row) => ({
     ...row,
     ...(row.created_at === undefined ? { created_at: now } : {}),

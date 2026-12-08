@@ -59,7 +59,10 @@ function send(page: string, previous: string | undefined, tries = 40): void {
   if (!fathom) return tag?.addEventListener('load', () => send(page, previous, tries), { once: true });
   const verdict = decide(page, location, true);
   if (verdict === 'send') {
-    fathom.trackPageview({ url: absolute(page, location.origin), ...(previous === undefined ? {} : { referrer: absolute(previous, location.origin) }) });
+    fathom.trackPageview({
+      url: absolute(page, location.origin),
+      ...(previous === undefined ? {} : { referrer: absolute(previous, location.origin) }),
+    });
   } else if (verdict === 'wait' && tries > 0) setTimeout(() => send(page, previous, tries - 1), 50);
 }
 

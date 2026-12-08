@@ -53,6 +53,7 @@ export class DigestMail implements Mailable {
   envelope() {
     return { to: 'ada@example.com', subject: 'Digest' };
   }
+
   content() {
     return toMjml(View, { name: 'Ada', items: ['a'] });
   }

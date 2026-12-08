@@ -19,6 +19,12 @@ export class NotifyAboutRememberTokenReused {
   }
 
   async handle(payload: EventPayload<typeof RememberTokenReused>): Promise<void> {
-    await this.#notices.send(payload.userId, { kind: 'remember_reused', at: payload.at, ip: payload.ip, userAgent: payload.userAgent, sessionsEnded: payload.sessionsEnded });
+    await this.#notices.send(payload.userId, {
+      kind: 'remember_reused',
+      at: payload.at,
+      ip: payload.ip,
+      userAgent: payload.userAgent,
+      sessionsEnded: payload.sessionsEnded,
+    });
   }
 }

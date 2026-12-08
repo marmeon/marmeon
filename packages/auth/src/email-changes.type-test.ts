@@ -7,19 +7,24 @@ export class CompleteChanges extends EmailChangeStore {
   async create() {
     return 'token';
   }
+
   async pending() {
     return undefined;
   }
+
   async waiting() {
     return undefined;
   }
+
   async claim() {
     return undefined;
   }
+
   async forget() {}
   async prune() {
     return 0;
   }
+
   async forgetEveryone() {
     return 0;
   }
@@ -29,15 +34,19 @@ export class ChangesWithoutForgetEveryone extends EmailChangeStore {
   async create() {
     return 'token';
   }
+
   async pending() {
     return undefined;
   }
+
   async waiting() {
     return undefined;
   }
+
   async claim() {
     return undefined;
   }
+
   async forget() {}
   async prune() {
     return 0;
@@ -48,16 +57,20 @@ export class ChangesWithoutClaim extends EmailChangeStore {
   async create() {
     return 'token';
   }
+
   async pending() {
     return undefined;
   }
+
   async waiting() {
     return undefined;
   }
+
   async forget() {}
   async prune() {
     return 0;
   }
+
   async forgetEveryone() {
     return 0;
   }
@@ -67,19 +80,24 @@ export class ChangesByImplements implements EmailChangeStore {
   async create() {
     return 'token';
   }
+
   async pending() {
     return undefined;
   }
+
   async waiting() {
     return undefined;
   }
+
   async claim() {
     return undefined;
   }
+
   async forget() {}
   async prune() {
     return 0;
   }
+
   async forgetEveryone() {
     return 0;
   }

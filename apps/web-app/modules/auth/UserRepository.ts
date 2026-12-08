@@ -33,7 +33,12 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
    * `password: null` makes an account without a password: no password signs it in, and a reset link gives it one
    * (docs/authentication.md#accounts-without-a-password).
    */
-  register(values: { name: string; email: string; password: PasswordHash | null; locale: string }): Promise<Result<User, { kind: 'duplicate' }>> {
+  register(values: {
+    name: string;
+    email: string;
+    password: PasswordHash | null;
+    locale: string;
+  }): Promise<Result<User, { kind: 'duplicate' }>> {
     // A key from the start: an account whose key is NULL has no row to lock when a factor is added (docs/authentication.md#the-user-type-and-where-users-come-from).
     return this.tryInsert({ ...values, session_key: randomBytes(32).toString('base64url') });
   }
@@ -57,15 +62,29 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
    * Writes `email` as the account's address, confirmed `verifiedAt` (`null`: not yet) — what `EmailChange` hands its `apply` handlers. The
    * unique index decides whether another account has the address (`duplicate`); `missing` when this account is gone.
    */
-  async applyEmailChange(id: number, email: string, verifiedAt: Date | null): Promise<Result<User, { kind: 'duplicate' } | { kind: 'missing' }>> {
+  async applyEmailChange(
+    id: number,
+    email: string,
+    verifiedAt: Date | null,
+  ): Promise<Result<User, { kind: 'duplicate' } | { kind: 'missing' }>> {
     // A confirmed account stays one: what confirmed it — its link, or `email_verified_at` alone (an import, a seeder, an
     // admin) — is kept in `first_verified_at` before a new address clears `email_verified_at`, so the prune of unconfirmed accounts never takes it.
     // (A taken address changes nothing else: the account was confirmed all the same.)
-    await this.db.updateTable('users').set({ first_verified_at: sql<Date>`coalesce(first_verified_at, email_verified_at)` }).where('id', '=', id).execute();
+    await this.db
+      .updateTable('users')
+      .set({ first_verified_at: sql<Date>`coalesce(first_verified_at, email_verified_at)` })
+      .where('id', '=', id)
+      .execute();
     const changed = await this.tryUpdate(id, { email, email_verified_at: verifiedAt });
     if (!changed.ok) return err(changed.error);
     // A confirmed address — the first one, if the account had none before (kept for good).
-    if (verifiedAt) await this.db.updateTable('users').set({ first_verified_at: verifiedAt }).where('id', '=', id).where('first_verified_at', 'is', null).execute();
+    if (verifiedAt)
+      await this.db
+        .updateTable('users')
+        .set({ first_verified_at: verifiedAt })
+        .where('id', '=', id)
+        .where('first_verified_at', 'is', null)
+        .execute();
     return ok(changed.value);
   }
 
@@ -77,12 +96,13 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
    */
   async unconfirmedSince(since: Date, limit: number, except: readonly number[] = []): Promise<number[]> {
     // The date is bound as a Date (`sql`), not as ISO text: MySQL refuses the `T…Z` form as a datetime.
-    let query = this.query().select('id').where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', sql<string>`${since}`);
+    let query = this.query()
+      .select('id')
+      .where('email_verified_at', 'is', null)
+      .where('first_verified_at', 'is', null)
+      .where('created_at', '<=', sql<string>`${since}`);
     if (except.length > 0) query = query.where('id', 'not in', [...except]);
-    const rows = await query
-      .orderBy('id')
-      .limit(limit)
-      .execute();
+    const rows = await query.orderBy('id').limit(limit).execute();
     return rows.map((row) => row.id);
   }
 
@@ -91,9 +111,16 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
    * `AccountDeleting` must not lock other accounts' rows here: lock your own table's rows (see `docs/verification.md#unconfirmed-accounts`).
    */
   async lockAccounts(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<User[]> {
-    let query = this.db.selectFrom('users').selectAll().where('id', 'in', [...ids]).orderBy('id');
+    let query = this.db
+      .selectFrom('users')
+      .selectAll()
+      .where('id', 'in', [...ids])
+      .orderBy('id');
     if (only) {
-      query = query.where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', sql<string>`${only.unconfirmedSince}`);
+      query = query
+        .where('email_verified_at', 'is', null)
+        .where('first_verified_at', 'is', null)
+        .where('created_at', '<=', sql<string>`${only.unconfirmedSince}`);
     }
     return (await query.forUpdate().execute()) as User[];
   }
@@ -109,9 +136,16 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
     return this.transaction(async (users) => {
       const accounts = await users.lockAccounts(ids, only);
       if (accounts.length === 0) return accounts;
-      let query = users.db.deleteFrom('users').where('id', 'in', accounts.map((account) => account.id));
+      let query = users.db.deleteFrom('users').where(
+        'id',
+        'in',
+        accounts.map((account) => account.id),
+      );
       if (only) {
-        query = query.where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', sql<string>`${only.unconfirmedSince}`);
+        query = query
+          .where('email_verified_at', 'is', null)
+          .where('first_verified_at', 'is', null)
+          .where('created_at', '<=', sql<string>`${only.unconfirmedSince}`);
       }
       await query.execute();
       return accounts;
@@ -125,7 +159,11 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
    * `expectedSessionKey` as well (`null`: none), only where the stored key still is that one — a session that was ended since it was
    * checked (`AccountSessions.end()` replaced the key) must not be brought back by a password change.
    */
-  updatePasswordHash(id: number, hash: PasswordHash, options?: { expected?: PasswordHash; sessionKey?: string; expectedSessionKey?: string | null }): Promise<boolean> {
+  updatePasswordHash(
+    id: number,
+    hash: PasswordHash,
+    options?: { expected?: PasswordHash; sessionKey?: string; expectedSessionKey?: string | null },
+  ): Promise<boolean> {
     return this.#credentialWriter().updatePasswordHash(id, hash, options);
   }
 

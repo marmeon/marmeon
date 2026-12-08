@@ -4,7 +4,15 @@ import { describe, expect, it } from 'vitest';
 import { createApplication } from './application.ts';
 import { ConfigError } from './config/config.ts';
 import { EventFake } from './events-fake.ts';
-import { EventDispatcher, EventRegistry, listen, ListenerQueue, type EventClass, type EventPayload, type QueuedListenerClass } from './events.ts';
+import {
+  EventDispatcher,
+  EventRegistry,
+  listen,
+  ListenerQueue,
+  type EventClass,
+  type EventPayload,
+  type QueuedListenerClass,
+} from './events.ts';
 
 // --- Events are plain classes; the class is their identity. `#event` makes them nominal.
 class OrderPlaced {
@@ -51,6 +59,7 @@ export class SendConfirmation {
   constructor(journal: Journal) {
     this.#journal = journal;
   }
+
   handle(event: OrderPlaced) {
     this.#journal.entries.push(`confirmation for ${event.orderId}`);
   }
@@ -61,6 +70,7 @@ export class NotifyWarehouse {
   constructor(journal: Journal) {
     this.#journal = journal;
   }
+
   async handle(event: ExpressOrderPlaced) {
     await Promise.resolve();
     this.#journal.entries.push(`express pick for ${event.orderId}`);
@@ -74,6 +84,7 @@ export class SendShippingMail {
   constructor(journal: Journal) {
     this.#journal = journal;
   }
+
   async handle(payload: EventPayload<typeof OrderShipped>) {
     this.#journal.entries.push(`mail for ${payload.orderId}`);
   }
@@ -93,6 +104,7 @@ export class OnPlaced {
     this.#audit = audit;
     this.#journal = journal;
   }
+
   handle(event: OrderPlaced) {
     this.#journal.entries.push(`audited ${event.orderId} with ${this.#audit.dispatcher.constructor.name}`);
   }
@@ -106,7 +118,9 @@ export class Checkout {
 
 async function app(listeners: Parameters<typeof createApplication>[0]['listeners']) {
   const application = await createApplication({ root: tmpdir(), discover: false, listeners }, { env: {} });
+
   application.container.scoped(Journal);
+
   return application;
 }
 
@@ -174,55 +188,89 @@ describe('events', () => {
   it('queues a queued listener at its place in the order, with the class it was registered for', async () => {
     const queued: string[] = [];
     const order: string[] = [];
-    const application = await createApplication({
-      root: tmpdir(),
-      discover: false,
-      listeners: [listen(OrderShipped, () => void order.push('first')), listen(OrderShipped, SendShippingMail), listen(OrderShipped, () => void order.push('last'))],
-    }, {
-      env: {},
-      override: (c) =>
-        c.instance(ListenerQueue, {
-          queue: async (event: object, registeredFor: EventClass, listener: QueuedListenerClass) => {
-            order.push('queued');
-            queued.push(`${(registeredFor as unknown as { event: string }).event} → ${listener.name} (${(event as OrderShipped).orderId})`);
-          },
-        }),
-    });
+    const application = await createApplication(
+      {
+        root: tmpdir(),
+        discover: false,
+        listeners: [
+          listen(OrderShipped, () => void order.push('first')),
+          listen(OrderShipped, SendShippingMail),
+          listen(OrderShipped, () => void order.push('last')),
+        ],
+      },
+      {
+        env: {},
+        override: (c) =>
+          c.instance(ListenerQueue, {
+            queue: async (event: object, registeredFor: EventClass, listener: QueuedListenerClass) => {
+              order.push('queued');
+              queued.push(
+                `${(registeredFor as unknown as { event: string }).event} → ${listener.name} (${(event as OrderShipped).orderId})`,
+              );
+            },
+          }),
+      },
+    );
+
     await application.container.createScope().make(EventDispatcher).dispatch(new OrderShipped('o-9'));
     expect(order).toEqual(['first', 'queued', 'last']);
     expect(queued).toEqual(['shop.order-shipped → SendShippingMail (o-9)']);
   });
 
   it('fails the start when a queued listener has no queue to go to', async () => {
-    const start = createApplication({ root: tmpdir(), discover: false, listeners: [listen(OrderShipped, SendShippingMail)] }, { env: {} });
+    const start = createApplication(
+      { root: tmpdir(), discover: false, listeners: [listen(OrderShipped, SendShippingMail)] },
+      { env: {} },
+    );
+
     await expect(start).rejects.toThrow(ConfigError);
-    await expect(createApplication({ root: tmpdir(), discover: false, listeners: [listen(OrderShipped, SendShippingMail)] }, { env: {} })).rejects.toThrow(
+    await expect(
+      createApplication({ root: tmpdir(), discover: false, listeners: [listen(OrderShipped, SendShippingMail)] }, { env: {} }),
+    ).rejects.toThrow(
       'SendShippingMail is a queued listener (static queue), but this app has no queue — install and register @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>), or remove static queue to run it at the dispatch.',
     );
   });
 
   it('records every event in an EventFake, and holds back the listeners of the faked ones only', async () => {
     const ran: string[] = [];
-    const application = await createApplication({
-      root: tmpdir(),
-      discover: false,
-      listeners: [listen(OrderPlaced, (event) => void ran.push(`placed ${event.orderId}`)), listen(InvoiceSent, () => void ran.push('invoice'))],
-    }, { env: {}, override: (c) => c.instance(EventFake, new EventFake(c.make(EventRegistry), [OrderPlaced])) });
+    const application = await createApplication(
+      {
+        root: tmpdir(),
+        discover: false,
+        listeners: [
+          listen(OrderPlaced, (event) => void ran.push(`placed ${event.orderId}`)),
+          listen(InvoiceSent, () => void ran.push('invoice')),
+        ],
+      },
+      { env: {}, override: (c) => c.instance(EventFake, new EventFake(c.make(EventRegistry), [OrderPlaced])) },
+    );
     const events = application.container.make(EventDispatcher);
+
     await events.dispatch(new ExpressOrderPlaced('o-1'));
     await events.dispatch(new InvoiceSent());
     expect(ran).toEqual(['invoice']);
 
     const fake = application.container.make(EventFake);
-    fake.assertDispatched(OrderPlaced, { orderId: 'o-1' }).assertDispatched(ExpressOrderPlaced).assertDispatchedTimes(InvoiceSent, 1);
-    fake.assertNotDispatched(OrderPlaced, (event) => event.orderId === 'o-2').assertListening(InvoiceSent, application.container.make(EventRegistry).all()[1]!.listener);
-    expect(() => fake.assertDispatched(OrderShipped)).toThrow('Expected OrderShipped to be dispatched. Dispatched: ExpressOrderPlaced, InvoiceSent.');
+
+    fake
+      .assertDispatched(OrderPlaced, { orderId: 'o-1' })
+      .assertDispatched(ExpressOrderPlaced)
+      .assertDispatchedTimes(InvoiceSent, 1);
+    fake
+      .assertNotDispatched(OrderPlaced, (event) => event.orderId === 'o-2')
+      .assertListening(InvoiceSent, application.container.make(EventRegistry).all()[1]!.listener);
+    expect(() => fake.assertDispatched(OrderShipped)).toThrow(
+      'Expected OrderShipped to be dispatched. Dispatched: ExpressOrderPlaced, InvoiceSent.',
+    );
     expect(() => fake.assertNothingDispatched()).toThrow('Expected no event to be dispatched');
-    expect(() => fake.assertListening(OrderPlaced, SendConfirmation)).toThrow('Expected SendConfirmation to listen to OrderPlaced. Its listeners: a closure.');
+    expect(() => fake.assertListening(OrderPlaced, SendConfirmation)).toThrow(
+      'Expected SendConfirmation to listen to OrderPlaced. Its listeners: a closure.',
+    );
   });
 
   it('ignores events nobody listens to', async () => {
     const application = await app([]);
+
     await expect(application.container.make(EventDispatcher).dispatch(new InvoiceSent())).resolves.toBeUndefined();
   });
 });

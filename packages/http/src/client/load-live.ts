@@ -14,5 +14,9 @@ export const loadLive = (): Promise<Feature<LiveFeature>> => import('./features/
  * makes it look at the screen again. A chunk that cannot load follows nothing (the page still works, without hints).
  */
 export function follow(navigator: Pick<Navigator, 'load'>, object: { readonly live?: unknown } | undefined): void {
-  if (object?.live) navigator.load(loadLive).then((feature) => feature.sync(), () => {});
+  if (object?.live)
+    navigator.load(loadLive).then(
+      (feature) => feature.sync(),
+      () => {},
+    );
 }

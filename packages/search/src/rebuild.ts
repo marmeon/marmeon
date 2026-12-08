@@ -8,7 +8,18 @@ import type { SearchDriver, SearchKey } from './driver.ts';
 import { DatabaseSearchDriver } from './drivers/database/index.ts';
 import { DocumentsTooLongError } from './errors.ts';
 import { WEIGHT_LEVELS, type IndexInfo, type SearchIndexes } from './registry.ts';
-import { BATCH_SIZE, checkKey, keyId, lockDocuments, lockStyle, ownLevel, readsSnapshot, write, type IndexReader, type ReadResult } from './search.ts';
+import {
+  BATCH_SIZE,
+  checkKey,
+  keyId,
+  lockDocuments,
+  lockStyle,
+  ownLevel,
+  readsSnapshot,
+  write,
+  type IndexReader,
+  type ReadResult,
+} from './search.ts';
 import { MAX_WRITES, reconcile } from './reconcile.ts';
 import type { SearchIndex, SearchIndexClass } from './search-index.ts';
 
@@ -83,6 +94,7 @@ class LockLost extends Error {
 /** A timestamp as the database returned it, as ISO text: Postgres drivers may hand out a `Date`. */
 function iso(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
+
   return String(value);
 }
 
@@ -102,7 +114,9 @@ const SEARCH_REBUILDS: InfrastructureUsage = {
  * transaction (REPEATABLE READ) would see the state of the transaction's first read, and miss a rebuild that started since.
  */
 function stateConnection(connections: Connections): Connection<any> {
-  return connections.options('default').driver === 'mysql' ? connections.infrastructure('default', SEARCH_REBUILDS) : connections.get('default');
+  return connections.options('default').driver === 'mysql'
+    ? connections.infrastructure('default', SEARCH_REBUILDS)
+    : connections.get('default');
 }
 
 /**
@@ -110,7 +124,10 @@ function stateConnection(connections: Connections): Connection<any> {
  * `marmeon.search.sync` of a driver with `swap()`, which writes to the target too.
  */
 export async function rebuildTarget(connections: Connections, index: string): Promise<string | undefined> {
-  const { rows } = await sql<{ target: string | null }>`select target from search_rebuilds where index_name = ${index}`.execute(stateConnection(connections));
+  const { rows } = await sql<{ target: string | null }>`select target from search_rebuilds where index_name = ${index}`.execute(
+    stateConnection(connections),
+  );
+
   return rows[0]?.target ?? undefined;
 }
 
@@ -121,9 +138,12 @@ export async function hasRebuildsTable(connections: Connections): Promise<boolea
     driver === 'pgsql'
       ? sql<{ present: unknown }>`select 1 as present where pg_catalog.to_regclass('search_rebuilds') is not null`
       : driver === 'mysql'
-        ? sql<{ present: unknown }>`select 1 as present from information_schema.tables where table_schema = database() and table_name = 'search_rebuilds'`
+        ? sql<{
+            present: unknown;
+          }>`select 1 as present from information_schema.tables where table_schema = database() and table_name = 'search_rebuilds'`
         : sql<{ present: unknown }>`select 1 as present from sqlite_master where type = 'table' and name = 'search_rebuilds'`;
   const { rows } = await query.execute(stateConnection(connections));
+
   return rows.length > 0;
 }
 
@@ -139,7 +159,12 @@ function targetOf(index: string, run: string): string {
  */
 export async function rebuildTargets(connections: Connections): Promise<ReadonlyMap<string, string> | undefined> {
   if (!(await hasRebuildsTable(connections))) return undefined;
-  const { rows } = await sql<{ index_name: string; run: string; target: string | null }>`select index_name, run, target from search_rebuilds`.execute(stateConnection(connections));
+  const { rows } = await sql<{
+    index_name: string;
+    run: string;
+    target: string | null;
+  }>`select index_name, run, target from search_rebuilds`.execute(stateConnection(connections));
+
   return new Map(rows.map((row) => [row.index_name, row.target ?? targetOf(row.index_name, row.run)]));
 }
 
@@ -165,19 +190,23 @@ export class Rebuilder {
     const { name } = info;
     const driver = this.#parts.driver();
     const started = this.#parts.clock.now();
+
     await this.#refuseTransaction();
     await this.#requireTable();
     const fingerprint = this.#fingerprint(info);
     const me = randomUUID();
     const claim = await this.#claim(name, me, fingerprint);
+
     if (claim.held !== undefined) return { status: 'held', until: claim.held };
     let row = claim.row;
+
     try {
       if (!claim.created) {
         // A swap that started may have happened: swapping again would put the old documents live, so that run cannot go on.
         const swapStarted = driver.swap !== undefined && row.phase === 'sweep';
         // The batches of a run under another definition or language map hold documents of the old one.
         const changed = row.fingerprint !== fingerprint;
+
         if (options.fresh || swapStarted || changed) {
           options.report(
             swapStarted
@@ -187,14 +216,18 @@ export class Rebuilder {
                 : `${name}: --fresh discards the unfinished run started at ${row.started}.`,
           );
           const leftover = row.target === null ? undefined : await this.#discard(driver, info, row.target);
+
           if (leftover !== undefined) options.report(leftover);
           row = await this.#restart(name, me, fingerprint);
         } else {
-          options.report(`${name}: resuming the unfinished run started at ${row.started}. It keeps the batches it wrote; after a change to the code of the index class, or to rows behind the back of search, run it with --fresh.`);
+          options.report(
+            `${name}: resuming the unfinished run started at ${row.started}. It keeps the batches it wrote; after a change to the code of the index class, or to rows behind the back of search, run it with --fresh.`,
+          );
         }
       }
 
       let target: string | undefined;
+
       if (driver.swap !== undefined) {
         // A resumed run keeps its target; prepare() runs again without harm.
         target = row.target ?? targetOf(name, row.run);
@@ -206,6 +239,7 @@ export class Rebuilder {
       } else {
         await driver.prepare?.(info);
       }
+
       const into: IndexInfo = target === undefined ? info : { ...info, name: target };
       const counts = { indexed: 0, removed: 0, failed: [] as SearchKey[] };
 
@@ -216,17 +250,30 @@ export class Rebuilder {
         await driver.swap!(info, target);
       } else if (driver instanceof DatabaseSearchDriver) {
         const after = row.phase === 'sweep' && row.after !== null ? Number(row.after) : 0;
+
         await this.#sweep(Index, info, driver, me, after, options, counts);
       }
+
       await sql`delete from search_rebuilds where index_name = ${name} and holder = ${me}`.execute(this.#db);
       const failed = counts.failed.length === 0 ? '' : `, ${counts.failed.length} failed`;
-      options.report(`${name}: done in ${duration(this.#parts.clock.now() - started)}, ${counts.indexed} indexed, ${counts.removed} removed${failed}.`);
-      return { status: 'done', indexed: counts.indexed, removed: counts.removed, ...(counts.failed.length === 0 ? {} : { failed: counts.failed }) };
+
+      options.report(
+        `${name}: done in ${duration(this.#parts.clock.now() - started)}, ${counts.indexed} indexed, ${counts.removed} removed${failed}.`,
+      );
+
+      return {
+        status: 'done',
+        indexed: counts.indexed,
+        removed: counts.removed,
+        ...(counts.failed.length === 0 ? {} : { failed: counts.failed }),
+      };
     } catch (error) {
       if (error instanceof LockLost) return { status: 'lost' };
       // Released so that a resume need not wait for the lock to run out. A release that fails too leaves the lock to expire; the
       // error of the run is the one that matters.
-      await sql`update search_rebuilds set holder = null, held_until = null where index_name = ${name} and holder = ${me}`.execute(this.#db).catch(() => undefined);
+      await sql`update search_rebuilds set holder = null, held_until = null where index_name = ${name} and holder = ${me}`
+        .execute(this.#db)
+        .catch(() => undefined);
       throw error;
     }
   }
@@ -238,19 +285,27 @@ export class Rebuilder {
    */
   async #refuseTransaction(): Promise<void> {
     const connections = this.#parts.connections();
+
     if (connections.options('default').driver === 'mysql' && connections.inTransaction()) {
-      throw new Error('A rebuild or a flush of a search index keeps its lock in the table search_rebuilds, which must commit at once on MySQL: run it outside a transaction.');
+      throw new Error(
+        'A rebuild or a flush of a search index keeps its lock in the table search_rebuilds, which must commit at once on MySQL: run it outside a transaction.',
+      );
     }
+
     // On Postgres a transaction at REPEATABLE READ or SERIALIZABLE reads from the snapshot of its first statement: the claim and the batches would miss what committed since.
     if (await readsSnapshot(connections)) {
-      throw new Error('A rebuild or a flush of a search index must see every row that has committed, which a transaction at REPEATABLE READ or SERIALIZABLE does not: run it outside a transaction, or at READ COMMITTED.');
+      throw new Error(
+        'A rebuild or a flush of a search index must see every row that has committed, which a transaction at REPEATABLE READ or SERIALIZABLE does not: run it outside a transaction, or at READ COMMITTED.',
+      );
     }
   }
 
   /** Refuses with the commands that make it when the database has no table `search_rebuilds`. */
   async #requireTable(): Promise<void> {
     if (!(await this.#hasTable())) {
-      throw new Error('A rebuild keeps its lock and checkpoint in the table search_rebuilds, which the database does not have yet. Run pnpm marmeon publish @marmeon/search, then pnpm marmeon migrate.');
+      throw new Error(
+        'A rebuild keeps its lock and checkpoint in the table search_rebuilds, which the database does not have yet. Run pnpm marmeon publish @marmeon/search, then pnpm marmeon migrate.',
+      );
     }
   }
 
@@ -259,20 +314,27 @@ export class Rebuilder {
     return hasRebuildsTable(this.#parts.connections());
   }
 
-
   /**
    * Takes the lock of an index: a first run inserts the row, a later one takes it over when no run holds it or its lock ran out.
    * Only exactly one changed row counts as taken. On MySQL the insert is a plain one and the duplicate key error says that the row
    * exists: the answer never rests on the affected rows of an upsert. The affected rows of the updates are the matched ones (the
    * connection sets `CLIENT_FOUND_ROWS`), and the key of the row is unique, so they are 0 or 1.
    */
-  async #claim(name: string, me: string, fingerprint: string): Promise<{ readonly created: boolean; readonly row: RebuildRow; readonly held?: undefined } | { readonly held: string }> {
+  async #claim(
+    name: string,
+    me: string,
+    fingerprint: string,
+  ): Promise<{ readonly created: boolean; readonly row: RebuildRow; readonly held?: undefined } | { readonly held: string }> {
     const now = this.#parts.clock.now();
     const until = now + LOCK_MILLISECONDS;
     const run = randomUUID();
     const startedAt = new Date(now).toISOString();
     const mysql = this.#parts.connections().options('default').driver === 'mysql';
-    const created = { created: true, row: { run, phase: 'copy', after: null, target: null, started: startedAt, fingerprint } } as const;
+    const created = {
+      created: true,
+      row: { run, phase: 'copy', after: null, target: null, started: startedAt, fingerprint },
+    } as const;
+
     if (mysql) {
       try {
         // Two inserts that wait on a third run's row (its insert or its final delete) deadlock when it goes, and InnoDB rolls one back
@@ -281,18 +343,26 @@ export class Rebuilder {
           sql`insert into search_rebuilds (index_name, run, phase, after, target, holder, held_until, started_at, fingerprint)
             values (${name}, ${run}, 'copy', null, null, ${me}, ${until}, ${new Date(now)}, ${fingerprint})`.execute(this.#db),
         );
+
         return created;
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
       }
     } else {
-      const inserted = await sql`insert into search_rebuilds (index_name, run, phase, after, target, holder, held_until, started_at, fingerprint)
-        values (${name}, ${run}, 'copy', null, null, ${me}, ${until}, ${startedAt}, ${fingerprint}) on conflict (index_name) do nothing`.execute(this.#db);
+      const inserted =
+        await sql`insert into search_rebuilds (index_name, run, phase, after, target, holder, held_until, started_at, fingerprint)
+        values (${name}, ${run}, 'copy', null, null, ${me}, ${until}, ${startedAt}, ${fingerprint}) on conflict (index_name) do nothing`.execute(
+          this.#db,
+        );
+
       if (Number(inserted.numAffectedRows ?? 0n) === 1) return created;
     }
+
     const taken = await this.#take(name, me);
     const found = await this.#row(name);
+
     if (!taken || found === undefined) return { held: new Date(Number(found?.held_until ?? until)).toISOString() };
+
     return { created: false, row: found };
   }
 
@@ -301,23 +371,49 @@ export class Rebuilder {
     const now = this.#parts.clock.now();
     const taken = await sql`update search_rebuilds set holder = ${me}, held_until = ${now + LOCK_MILLISECONDS}
       where index_name = ${name} and (holder is null or held_until is null or held_until < ${now})`.execute(this.#db);
+
     return Number(taken.numAffectedRows ?? 0n) === 1;
   }
 
   /** The row of an index, if one. */
   async #row(name: string): Promise<(RebuildRow & { readonly held_until: string | number | null }) | undefined> {
-    const { rows } = await sql<{ run: string; phase: 'copy' | 'sweep'; after: string | null; target: string | null; started_at: unknown; held_until: string | number | null; fingerprint: string | null }>`select run, phase, after, target, started_at, held_until, fingerprint
+    const { rows } = await sql<{
+      run: string;
+      phase: 'copy' | 'sweep';
+      after: string | null;
+      target: string | null;
+      started_at: unknown;
+      held_until: string | number | null;
+      fingerprint: string | null;
+    }>`select run, phase, after, target, started_at, held_until, fingerprint
       from search_rebuilds where index_name = ${name}`.execute(this.#db);
     const found = rows[0];
+
     if (found === undefined) return undefined;
-    return { run: String(found.run), phase: found.phase, after: found.after, target: found.target, started: iso(found.started_at), fingerprint: found.fingerprint, held_until: found.held_until };
+
+    return {
+      run: String(found.run),
+      phase: found.phase,
+      after: found.after,
+      target: found.target,
+      started: iso(found.started_at),
+      fingerprint: found.fingerprint,
+      held_until: found.held_until,
+    };
   }
 
   /** SHA-256 of the index definition and the language map as canonical JSON: what the documents of a run were written with. */
   #fingerprint(info: IndexInfo): string {
     const languages = [...searchOptions(this.#parts.container).languages].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     // A weight by its tsvector letter: the level the documents were written with, not its public spelling.
-    const definition = [info.name, info.key, info.fields.map((field) => [field.name, WEIGHT_LEVELS[field.weight]]), info.filters, languages];
+    const definition = [
+      info.name,
+      info.key,
+      info.fields.map((field) => [field.name, WEIGHT_LEVELS[field.weight]]),
+      info.filters,
+      languages,
+    ];
+
     return createHash('sha256').update(JSON.stringify(definition), 'utf8').digest('hex');
   }
 
@@ -327,25 +423,37 @@ export class Rebuilder {
    * removes the row. Another run that holds the lock is `held`, and nothing is flushed; an app without the table has no rebuild.
    * @internal
    */
-  async flush(info: IndexInfo): Promise<{ readonly status: 'done'; readonly leftover?: string | undefined } | { readonly status: 'held'; readonly until: string }> {
+  async flush(
+    info: IndexInfo,
+  ): Promise<
+    { readonly status: 'done'; readonly leftover?: string | undefined } | { readonly status: 'held'; readonly until: string }
+  > {
     const driver = this.#parts.driver();
+
     await this.#refuseTransaction();
     if (!(await this.#hasTable())) {
       await driver.flush(info);
+
       return { status: 'done' };
     }
+
     const me = randomUUID();
     const claim = await this.#claim(info.name, me, this.#fingerprint(info));
+
     if (claim.held !== undefined) return { status: 'held', until: claim.held };
     let leftover: string | undefined;
+
     try {
       if (claim.row.target !== null) leftover = await this.#discard(driver, info, claim.row.target);
       await driver.flush(info);
       await sql`delete from search_rebuilds where index_name = ${info.name} and holder = ${me}`.execute(this.#db);
     } catch (error) {
-      await sql`update search_rebuilds set holder = null, held_until = null where index_name = ${info.name} and holder = ${me}`.execute(this.#db).catch(() => undefined);
+      await sql`update search_rebuilds set holder = null, held_until = null where index_name = ${info.name} and holder = ${me}`
+        .execute(this.#db)
+        .catch(() => undefined);
       throw error;
     }
+
     return { status: 'done', leftover };
   }
 
@@ -355,19 +463,30 @@ export class Rebuilder {
     const at = new Date(this.#parts.clock.now());
     const started = at.toISOString();
     const mysql = this.#parts.connections().options('default').driver === 'mysql';
-    const result = await sql`update search_rebuilds set run = ${run}, phase = 'copy', after = null, target = null, started_at = ${mysql ? at : started}, fingerprint = ${fingerprint}
+    const result =
+      await sql`update search_rebuilds set run = ${run}, phase = 'copy', after = null, target = null, started_at = ${mysql ? at : started}, fingerprint = ${fingerprint}
       where index_name = ${name} and holder = ${me}`.execute(this.#db);
+
     if (Number(result.numAffectedRows ?? 0n) !== 1) throw new LockLost();
+
     return { run, phase: 'copy', after: null, target: null, started, fingerprint };
   }
 
   /** The heartbeat after a batch: saves the checkpoint and holds the lock 60 seconds more; another holder stops the run. */
-  async #beat(name: string, me: string, changes: { readonly phase?: 'copy' | 'sweep'; readonly after?: string | null; readonly target?: string }): Promise<void> {
+  async #beat(
+    name: string,
+    me: string,
+    changes: { readonly phase?: 'copy' | 'sweep'; readonly after?: string | null; readonly target?: string },
+  ): Promise<void> {
     const sets = [sql`held_until = ${this.#parts.clock.now() + LOCK_MILLISECONDS}`];
+
     if (changes.phase !== undefined) sets.push(sql`phase = ${changes.phase}`);
     if (changes.after !== undefined) sets.push(sql`after = ${changes.after}`);
     if (changes.target !== undefined) sets.push(sql`target = ${changes.target}`);
-    const result = await sql`update search_rebuilds set ${sql.join(sets)} where index_name = ${name} and holder = ${me}`.execute(this.#db);
+    const result = await sql`update search_rebuilds set ${sql.join(sets)} where index_name = ${name} and holder = ${me}`.execute(
+      this.#db,
+    );
+
     if (Number(result.numAffectedRows ?? 0n) !== 1) throw new LockLost();
   }
 
@@ -377,11 +496,20 @@ export class Rebuilder {
    */
   async #renew(name: string, me: string): Promise<void> {
     const now = this.#parts.clock.now();
-    const result = await sql`update search_rebuilds set held_until = ${now + LOCK_MILLISECONDS} where index_name = ${name} and holder = ${me} and held_until > ${now}`.execute(this.#db);
+    const result =
+      await sql`update search_rebuilds set held_until = ${now + LOCK_MILLISECONDS} where index_name = ${name} and holder = ${me} and held_until > ${now}`.execute(
+        this.#db,
+      );
+
     if (Number(result.numAffectedRows ?? 0n) === 1) return;
-    const { rows } = await sql<{ holder: string | null }>`select holder from search_rebuilds where index_name = ${name}`.execute(this.#db);
+    const { rows } = await sql<{ holder: string | null }>`select holder from search_rebuilds where index_name = ${name}`.execute(
+      this.#db,
+    );
+
     if (rows[0]?.holder !== me) throw new LockLost();
-    throw new Error(`The lock of "${name}" ran out before the next try of a batch (on MySQL, innodb_lock_wait_timeout may be longer than the ${LOCK_MILLISECONDS / 1000} s of the lock); run marmeon search:rebuild ${name} again to resume.`);
+    throw new Error(
+      `The lock of "${name}" ran out before the next try of a batch (on MySQL, innodb_lock_wait_timeout may be longer than the ${LOCK_MILLISECONDS / 1000} s of the lock); run marmeon search:rebuild ${name} again to resume.`,
+    );
   }
 
   /** Deletes the target of a run that cannot go on, or empties it when the driver cannot delete one. */
@@ -389,10 +517,13 @@ export class Rebuilder {
   async #discard(driver: SearchDriver, info: IndexInfo, target: string): Promise<string | undefined> {
     if (driver.discard !== undefined) {
       await driver.discard(info, target);
+
       return undefined;
     }
+
     try {
       await driver.flush({ ...info, name: target });
+
       return undefined;
     } catch {
       // The target may be gone already, and a driver may throw for that. It is never swapped in again (a new run fills a target of
@@ -405,7 +536,9 @@ export class Rebuilder {
   async #nextKeys(Index: SearchIndexClass, info: IndexInfo, after: SearchKey | undefined, batch: number): Promise<SearchKey[]> {
     const index = this.#parts.container.make(Index) as SearchIndex<object>;
     const source = (index as unknown as { source?: unknown }).source;
-    if (typeof source !== 'function') throw new TypeError(`${Index.name} has no method source() on the instance the container built.`);
+
+    if (typeof source !== 'function')
+      throw new TypeError(`${Index.name} has no method source() on the instance the container built.`);
     type Select = {
       where(column: string, operator: '>', value: SearchKey): Select;
       orderBy(column: string): Select;
@@ -414,13 +547,24 @@ export class Rebuilder {
       execute(): Promise<unknown[]>;
     };
     const query = source.call(index, this.#parts.container.make(Database)) as Partial<Select> | null | undefined;
+
     if (typeof query?.where !== 'function' || typeof query.clearOrderBy !== 'function') {
       throw new TypeError(`${Index.name}.source() does not return a select of the query chain.`);
     }
+
     // An order of source() would come before the key and move the cursor past rows it never read: it is dropped.
     const select = (query as Select).clearOrderBy();
-    const rows = await (after === undefined ? select : select.where(info.key, '>', after)).orderBy(info.key).limit(batch).execute();
-    return rows.map((row) => checkKey(typeof row === 'object' && row !== null ? (row as Record<string, unknown>)[info.key] : undefined, `The column "${info.key}" of a row of ${Index.name}.source()`));
+    const rows = await (after === undefined ? select : select.where(info.key, '>', after))
+      .orderBy(info.key)
+      .limit(batch)
+      .execute();
+
+    return rows.map((row) =>
+      checkKey(
+        typeof row === 'object' && row !== null ? (row as Record<string, unknown>)[info.key] : undefined,
+        `The column "${info.key}" of a row of ${Index.name}.source()`,
+      ),
+    );
   }
 
   /** Copies the rows from the checkpoint on, one batch at a time, each with its checkpoint. */
@@ -436,16 +580,20 @@ export class Rebuilder {
   ): Promise<void> {
     const { reader } = this.#parts;
     let after = row.after === null ? undefined : (JSON.parse(row.after) as SearchKey);
+
     for (;;) {
       const keys = await this.#nextKeys(Index, info, after, options.batch);
+
       if (keys.length === 0) break;
       const last = keys[keys.length - 1]!;
       let found: ReadResult;
       let tooLong: DocumentsTooLongError | undefined;
+
       if (driver.writes === 'transaction') {
         ({ found, tooLong } = await this.#lockedBatch(info.name, me, keys, async () => {
           const read = await reader.read(Index, keys, { lock: lockStyle(this.#parts.connections()) === 'rows' });
           let failed: DocumentsTooLongError | undefined;
+
           try {
             await write(driver, into, read);
           } catch (error) {
@@ -453,7 +601,9 @@ export class Rebuilder {
             if (!(error instanceof DocumentsTooLongError)) throw error;
             failed = error;
           }
+
           await this.#beat(info.name, me, { after: keyId(last) });
+
           return { found: read, tooLong: failed };
         }));
       } else {
@@ -462,16 +612,21 @@ export class Rebuilder {
         found = await reconcile(await reader.read(Index, keys), {
           write: (read) => write(driver, into, read),
           read: () => reader.read(Index, keys),
-          exhausted: () => new Error(`The rows of a batch of "${info.name}" changed each of the ${MAX_WRITES} times the rebuild wrote them; run marmeon search:rebuild ${info.name} again to resume.`),
+          exhausted: () =>
+            new Error(
+              `The rows of a batch of "${info.name}" changed each of the ${MAX_WRITES} times the rebuild wrote them; run marmeon search:rebuild ${info.name} again to resume.`,
+            ),
         });
         await this.#beat(info.name, me, { after: keyId(last) });
       }
+
       counts.indexed += found.documents.length - (tooLong?.keys.length ?? 0);
       counts.removed += found.removed.length;
       if (tooLong !== undefined) {
         counts.failed.push(...tooLong.keys);
         options.report(`${info.name}: ${tooLong.message}`);
       }
+
       options.report(`${info.name}: ${counts.indexed} indexed, ${counts.removed} removed`);
       after = last;
       await this.#parts.hooks?.afterBatch?.('copy');
@@ -501,13 +656,16 @@ export class Rebuilder {
     const attempts = this.#parts.hooks?.lockAttempts ?? LOCK_ATTEMPTS;
     // Every try of the batch but the first, whether after giving way or after a deadlock, renews the lock first.
     let tries = 0;
+
     for (let attempt = 1; ; attempt++) {
       try {
         return await retryDeadlock(async () => {
           if (tries++ > 0) await this.#renew(index, me);
+
           return connections.transaction(
             async () => {
               if (!(await lockDocuments(connections, index, keys, { brief: true }))) throw new SlotsBusy();
+
               return work();
             },
             // The gap lock of a key without a row, which keeps an insert of it out, exists only at REPEATABLE READ: a server or session
@@ -519,8 +677,11 @@ export class Rebuilder {
       } catch (error) {
         if (!(error instanceof SlotsBusy) && !isLockUnavailable(error)) throw error;
         if (attempt >= attempts) {
-          throw new Error(`Other writes of search held ${lockStyle(connections) === 'rows' ? 'rows' : 'documents'} of a batch of "${index}" at each of ${attempts} tries; run marmeon search:rebuild ${index} again to resume.`);
+          throw new Error(
+            `Other writes of search held ${lockStyle(connections) === 'rows' ? 'rows' : 'documents'} of a batch of "${index}" at each of ${attempts} tries; run marmeon search:rebuild ${index} again to resume.`,
+          );
         }
+
         await this.#parts.hooks?.beforeRetry?.(attempt);
         await sleep(Math.min(50 * attempt, 1000));
       }
@@ -531,12 +692,22 @@ export class Rebuilder {
    * Removes the documents of the `database` driver whose rows are gone or no longer belong, in batches by row id. A document is removed
    * only with the revision it was read with, so one the app wrote again meanwhile stays.
    */
-  async #sweep(Index: SearchIndexClass, info: IndexInfo, driver: DatabaseSearchDriver, me: string, from: number, options: RebuildOptions, counts: { indexed: number; removed: number; failed: SearchKey[] }): Promise<void> {
+  async #sweep(
+    Index: SearchIndexClass,
+    info: IndexInfo,
+    driver: DatabaseSearchDriver,
+    me: string,
+    from: number,
+    options: RebuildOptions,
+    counts: { indexed: number; removed: number; failed: SearchKey[] },
+  ): Promise<void> {
     let after = from;
     let checked = 0;
+
     for (;;) {
       const result = await this.#parts.connections().transaction(async () => {
         const documents = await driver.documentsAfter(info, after, options.batch);
+
         if (documents.length === 0) return { read: 0, last: after, removed: 0 };
         // Tolerant: a row whose document cannot be built loses its document rather than keep an old one.
         const found = await this.#parts.reader.read(
@@ -548,16 +719,20 @@ export class Rebuilder {
         // document it removed by mistake would stay out of the index until the next write.
         const kept = new Set(found.documents.map((document) => keyId(document.key)));
         const gone = new Set(found.removed.map(keyId).filter((id) => !kept.has(id)));
+
         await this.#parts.hooks?.beforeSweepDelete?.();
         const removed = await driver.deleteUnchanged(
           info,
           documents.filter((document) => gone.has(keyId(document.key))),
         );
         const last = documents[documents.length - 1]!.id;
+
         await this.#beat(info.name, me, { phase: 'sweep', after: String(last) });
+
         return { read: documents.length, last, removed };
         // READ COMMITTED on Postgres: at another default, the delete of a document the app wrote again would raise a serialization failure.
       }, ownLevel(this.#parts.connections()));
+
       if (result.read === 0) break;
       checked += result.read;
       counts.removed += result.removed;

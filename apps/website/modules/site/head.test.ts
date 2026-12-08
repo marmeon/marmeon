@@ -39,8 +39,17 @@ beforeAll(async () => {
 afterAll(() => app?.close());
 
 describe('the head of a page', () => {
-  const docs = () => app.make(DocsRepository).pages().filter((page) => !page.pending);
-  const fixed = [['/', 'Marmeon — Full-stack TypeScript framework for Node.js', 'website'], ['/docs', 'Documentation', 'website'], ['/imprint', 'Site Notice', 'website'], ['/privacy', 'Privacy Policy', 'website']] as const;
+  const docs = () =>
+    app
+      .make(DocsRepository)
+      .pages()
+      .filter((page) => !page.pending);
+  const fixed = [
+    ['/', 'Marmeon — Full-stack TypeScript framework for Node.js', 'website'],
+    ['/docs', 'Documentation', 'website'],
+    ['/imprint', 'Site Notice', 'website'],
+    ['/privacy', 'Privacy Policy', 'website'],
+  ] as const;
 
   it.each(fixed)('%s names its description, canonical URL and Open Graph data', async (path, title, type) => {
     const body = (await app.get(path, html).assertOk().assertServerRendered()).body;
@@ -70,7 +79,14 @@ describe('the head of a page', () => {
         type: og(body, 'type'),
         text: og(body, 'description'),
       };
-      const expected = { description: [page.description], canonical: [`http://localhost${page.path}`], url: [`http://localhost${page.path}`], title: [page.title], type: ['article'], text: [page.description] };
+      const expected = {
+        description: [page.description],
+        canonical: [`http://localhost${page.path}`],
+        url: [`http://localhost${page.path}`],
+        title: [page.title],
+        type: ['article'],
+        text: [page.description],
+      };
       if (JSON.stringify(found) !== JSON.stringify(expected)) problems.push(`${page.path}: ${JSON.stringify(found)}`);
     }
     expect(problems, problems.join('\n')).toEqual([]);
@@ -97,7 +113,19 @@ describe('the head of a page', () => {
   });
 
   it('takes the origin from APP_URL, not from the request', async () => {
-    await expectOriginFromAppUrl('/docs/routing', (response) => canonicalOf(response.body)[0] ?? null, 'https://docs.example/docs/routing', html.headers, server);
-    await expectOriginFromAppUrl('/', (response) => canonicalOf(response.body)[0] ?? null, 'https://docs.example/', html.headers, server);
+    await expectOriginFromAppUrl(
+      '/docs/routing',
+      (response) => canonicalOf(response.body)[0] ?? null,
+      'https://docs.example/docs/routing',
+      html.headers,
+      server,
+    );
+    await expectOriginFromAppUrl(
+      '/',
+      (response) => canonicalOf(response.body)[0] ?? null,
+      'https://docs.example/',
+      html.headers,
+      server,
+    );
   });
 });

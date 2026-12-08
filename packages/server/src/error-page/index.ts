@@ -16,8 +16,15 @@ export type { OverlayError } from './overlay.ts';
 /** The error page as the response to a page request — never cached, never indexed. */
 export async function errorPageResponse(input: ReportInput, headers: Readonly<Record<string, string>> = {}): Promise<Response> {
   const html = renderErrorPage(await buildReport(input));
+
   return new Response(html, {
     status: input.status,
-    headers: { ...headers, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'content-security-policy': ERROR_PAGE_CSP },
+    headers: {
+      ...headers,
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-robots-tag': 'noindex',
+      'content-security-policy': ERROR_PAGE_CSP,
+    },
   });
 }

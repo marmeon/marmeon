@@ -1,7 +1,8 @@
 /** The texts of the members table — the source language. */
 const en = {
   title: 'Members',
-  intro: 'Everyone with a confirmed address. Administrators also see e-mail addresses, remove profile links and download the list.',
+  intro:
+    'Everyone with a confirmed address. Administrators also see e-mail addresses, remove profile links and download the list.',
   caption: 'Members — sortable by the links in the column headings',
   search: 'Search members',
   locale: 'Language',
@@ -16,11 +17,14 @@ const en = {
   reset: 'Reset',
   // The live region: read out after every change of the list.
   count: '{total, plural, =0 {No members match.} one {# member} other {# members}}',
-  sorted: '{total, plural, =0 {No members match.} one {# member} other {# members}}, sorted by {column} ({direction, select, asc {ascending} other {descending}})',
+  sorted:
+    '{total, plural, =0 {No members match.} one {# member} other {# members}}, sorted by {column} ({direction, select, asc {ascending} other {descending}})',
   page_of: ', page {page} of {lastPage}',
-  removed: '{done, plural, =0 {No links removed} one {Links of # member removed} other {Links of # members removed}}{skipped, plural, =0 {} other {, # left out}}.',
+  removed:
+    '{done, plural, =0 {No links removed} one {Links of # member removed} other {Links of # members removed}}{skipped, plural, =0 {} other {, # left out}}.',
   remove_failed: 'The links could not be removed — please try again.',
-  locale_set: '{done, plural, =0 {No language changed} one {Language of # member changed} other {Language of # members changed}}{skipped, plural, =0 {} other {, # left out}}.',
+  locale_set:
+    '{done, plural, =0 {No language changed} one {Language of # member changed} other {Language of # members changed}}{skipped, plural, =0 {} other {, # left out}}.',
   locale_set_failed: 'The language could not be changed — please try again.',
   set_locale_button: 'Set the language of the selected ({count}) to {locale, select, en {English} other {German}}',
   column: {

@@ -50,6 +50,7 @@ export class TransactionFrame {
           'they would share one connection and interleave their savepoints. Run them one after the other.',
       );
     }
+
     this.#child = child;
   }
 
@@ -70,8 +71,10 @@ export class TransactionFrame {
   finish(state: 'committed' | 'rolled back'): { readonly commit: (() => unknown)[]; readonly rollback: (() => unknown)[] } {
     this.#state = state;
     const work = { commit: this.#afterCommit, rollback: this.#afterRollback };
+
     this.#afterCommit = [];
     this.#afterRollback = [];
+
     return work;
   }
 }
@@ -90,11 +93,13 @@ export function bindTransaction(handle: object, frame: TransactionFrame): void {
  */
 export function followsTransaction(handle: object): boolean {
   const frame = bound.get(handle);
+
   if (!frame) return false;
   for (let current = currentTransaction(); current; current = current.parent) {
     if (current.owner !== frame.owner) return false;
     if (current === frame) return true;
   }
+
   return false;
 }
 
@@ -136,7 +141,9 @@ const storage = new AsyncLocalStorage<Context>();
  */
 export function currentTransaction(): TransactionFrame | undefined {
   const frame = storage.getStore()?.frame;
+
   if (frame && !frame.open) throw new TransactionFinishedError(frame);
+
   return frame;
 }
 
@@ -148,13 +155,16 @@ export function inTransaction(): boolean {
 /** @internal — the outermost open transaction of the current call chain: where after-commit work finally runs. `undefined` outside of one. */
 export function outermostTransaction(): TransactionFrame | undefined {
   let frame = currentTransaction();
+
   while (frame?.parent?.open) frame = frame.parent;
+
   return frame;
 }
 
 /** The innermost transaction of `owner` in the current call chain (throws like {@link currentTransaction}). */
 export function transactionOf(owner: object): TransactionFrame | undefined {
   for (let frame = currentTransaction(); frame; frame = frame.parent) if (frame.owner === owner) return frame;
+
   return undefined;
 }
 
@@ -164,14 +174,17 @@ export function transactionOf(owner: object): TransactionFrame | undefined {
  */
 export function anyTransactionOf(owner: object): TransactionFrame | undefined {
   for (let frame = storage.getStore()?.frame; frame; frame = frame.parent) if (frame.owner === owner) return frame;
+
   return undefined;
 }
 
 /** An open transaction of `owner` that {@link outsideTransaction} stepped out of — the call chain still waits for it. */
 export function leftTransactionOf(owner: object): TransactionFrame | undefined {
   for (const left of storage.getStore()?.left ?? []) {
-    for (let frame: TransactionFrame | undefined = left; frame; frame = frame.parent) if (frame.owner === owner && frame.open) return frame;
+    for (let frame: TransactionFrame | undefined = left; frame; frame = frame.parent)
+      if (frame.owner === owner && frame.open) return frame;
   }
+
   return undefined;
 }
 
@@ -182,10 +195,13 @@ export function leftTransactionOf(owner: object): TransactionFrame | undefined {
  */
 export function openTransactionOf(owner: object): TransactionFrame | undefined {
   const context = storage.getStore();
+
   if (!context) return undefined;
   for (const start of context.frame ? [context.frame, ...context.left] : context.left) {
-    for (let frame: TransactionFrame | undefined = start; frame; frame = frame.parent) if (frame.owner === owner && frame.open) return frame;
+    for (let frame: TransactionFrame | undefined = start; frame; frame = frame.parent)
+      if (frame.owner === owner && frame.open) return frame;
   }
+
   return undefined;
 }
 
@@ -212,48 +228,77 @@ export async function runTransaction<R>(
   turn: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
 ): Promise<R> {
   const settle = await turn(() => runInside(owner, label, body));
+
   return settle();
 }
 
 /** Runs the transaction and decides what is left to do after it: the work outside of any transaction, and the outcome to settle with. */
-async function runInside<R>(owner: object, label: string, body: (frame: TransactionFrame) => Promise<R>): Promise<() => Promise<R>> {
+async function runInside<R>(
+  owner: object,
+  label: string,
+  body: (frame: TransactionFrame) => Promise<R>,
+): Promise<() => Promise<R>> {
   const parent = currentTransaction();
   const frame = new TransactionFrame(owner, label, parent);
+
   // Nested on the same connection: a savepoint — and only one at a time.
   transactionOf(owner)?.enterChild(frame);
   const context = storage.getStore();
   let result: R;
+
   try {
     result = await storage.run({ frame, left: context?.left ?? [] }, () => body(frame));
   } catch (error) {
     // Rolled back: its after-commit work is dropped — it was for data that never existed — and its after-rollback work
     // runs now: what it cleans up after is gone, even if a transaction around this one still commits.
     const { rollback } = frame.finish('rolled back');
+
     return async () => {
       const failures = await runOutside(rollback);
+
       if (error instanceof RolledBackOnErr) {
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) {
-          throw new AggregateError(failures, `${failures.length} pieces of after-rollback work failed (the transaction on "${label}" returned an err and is rolled back).`);
+          throw new AggregateError(
+            failures,
+            `${failures.length} pieces of after-rollback work failed (the transaction on "${label}" returned an err and is rolled back).`,
+          );
         }
+
         return error.result as R;
       }
+
       if (failures.length === 0) throw error;
-      const cause = failures.length === 1 ? failures[0] : new AggregateError(failures, `${failures.length} pieces of after-rollback work failed.`);
-      throw new SuppressedError(cause, error, `After-rollback work failed (the transaction on "${label}" is rolled back): ${messageOf(cause)}`);
+      const cause =
+        failures.length === 1
+          ? failures[0]
+          : new AggregateError(failures, `${failures.length} pieces of after-rollback work failed.`);
+
+      throw new SuppressedError(
+        cause,
+        error,
+        `After-rollback work failed (the transaction on "${label}" is rolled back): ${messageOf(cause)}`,
+      );
     };
   }
+
   const { commit, rollback } = frame.finish('committed');
+
   // Committed into the transaction around it: both kinds of work wait for that one.
   if (parent?.open) {
     if (commit.length > 0) parent.addAfterCommit(commit);
     if (rollback.length > 0) parent.addAfterRollback(rollback);
+
     return async () => result;
   }
+
   return async () => {
     const failures = await runOutside(commit);
+
     if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} pieces of after-commit work failed (the transaction is committed).`);
+    if (failures.length > 1)
+      throw new AggregateError(failures, `${failures.length} pieces of after-commit work failed (the transaction is committed).`);
+
     return result;
   };
 }
@@ -275,9 +320,11 @@ class RolledBackOnErr extends Error {
  */
 export function rollBackOnErr<R>(result: R): R {
   const marked = resultMark(result);
+
   if (marked === 'err') throw new RolledBackOnErr(result as Err<unknown>);
   // Plain from here on: returned again from a transaction around this one, it rolls that one back.
   if (marked === 'commit') return withoutCommit(result as Err<unknown>) as R;
+
   return result;
 }
 
@@ -289,6 +336,7 @@ export function errOfRollback(error: unknown): Err<unknown> | undefined {
 /** Runs work one after the other, outside of any transaction; all of it runs. Returns the errors. */
 async function runOutside(work: readonly (() => unknown)[]): Promise<unknown[]> {
   const errors: unknown[] = [];
+
   for (const fn of work) {
     try {
       await outsideTransaction(fn);
@@ -296,6 +344,7 @@ async function runOutside(work: readonly (() => unknown)[]): Promise<unknown[]> 
       errors.push(error);
     }
   }
+
   return errors;
 }
 
@@ -310,10 +359,13 @@ function messageOf(error: unknown): string {
  */
 export async function afterCommit(fn: () => unknown): Promise<void> {
   const frame = currentTransaction();
+
   if (!frame) {
     await fn();
+
     return;
   }
+
   frame.addAfterCommit([fn]);
 }
 
@@ -334,7 +386,9 @@ export async function afterRollback(fn: () => unknown): Promise<void> {
  */
 export function outsideTransaction<R>(fn: () => R): R {
   const context = storage.getStore();
+
   if (!context) return fn();
   const left = context.frame ? [context.frame, ...context.left] : context.left;
+
   return storage.run({ frame: undefined, left }, fn);
 }

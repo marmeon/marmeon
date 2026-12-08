@@ -25,6 +25,7 @@ export function renderErrorPage(report: ErrorReport): string {
     ['environment', 'Environment'],
     ['markdown', 'Markdown'],
   ];
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -94,7 +95,9 @@ ${
                 query.parameters.length > 0 ? ` · <code>${escape(JSON.stringify(query.parameters))}</code>` : ''
               }${query.secret ? ' · <span class="badge" title="A table with secret columns, or the schema was not loaded yet">parameters hidden</span>' : ''}</p></li>`,
           )
-          .join('')}</ol>${report.droppedQueries > 0 ? `<p class="muted">… and ${report.droppedQueries} more (the first 100 are shown).</p>` : ''}`
+          .join(
+            '',
+          )}</ol>${report.droppedQueries > 0 ? `<p class="muted">… and ${report.droppedQueries} more (the first 100 are shown).</p>` : ''}`
   }
 </section>
 
@@ -104,7 +107,10 @@ ${
     report.logs.length === 0
       ? '<p class="muted">Nothing logged in this request.</p>'
       : `<ul class="logs">${report.logs
-          .map((entry) => `<li class="level-${escape(entry.level)}"><span class="badge">${escape(entry.level)}</span> ${escape(entry.message)}${isEmpty(entry.context) ? '' : `<pre><code>${escape(JSON.stringify(entry.context, null, 2))}</code></pre>`}</li>`)
+          .map(
+            (entry) =>
+              `<li class="level-${escape(entry.level)}"><span class="badge">${escape(entry.level)}</span> ${escape(entry.message)}${isEmpty(entry.context) ? '' : `<pre><code>${escape(JSON.stringify(entry.context, null, 2))}</code></pre>`}</li>`,
+          )
           .join('')}</ul>${report.droppedLogs > 0 ? `<p class="muted">… and ${report.droppedLogs} more.</p>` : ''}`
   }
 </section>
@@ -125,7 +131,11 @@ ${
     ['NODE_ENV', report.environment.nodeEnv ?? '(unset)'],
     ['Platform', report.environment.platform],
     ['App', report.environment.app ?? ''],
-    ['Marmeon', report.environment.packages.map((entry) => `${entry.name}${entry.version ? `@${entry.version}` : ''}`).join(', ') || '(no packages discovered)'],
+    [
+      'Marmeon',
+      report.environment.packages.map((entry) => `${entry.name}${entry.version ? `@${entry.version}` : ''}`).join(', ') ||
+        '(no packages discovered)',
+    ],
   ])}
 </section>
 
@@ -164,11 +174,13 @@ function stackHtml(frames: readonly StackFrame[], opened: StackFrame | undefined
     if (run.length === 0) return;
     // A run that holds the frame to show (no app frame at all) stays open.
     const open = opened !== undefined && run.includes(opened);
+
     out.push(
       `<details class="vendor-frames"${open ? ' open' : ''}><summary>${run.length} framework frame${run.length === 1 ? '' : 's'}</summary>${run.map((frame) => frameHtml(frame, frame === opened)).join('')}</details>`,
     );
     run = [];
   };
+
   for (const frame of frames) {
     if (frame.app) {
       flush();
@@ -177,23 +189,33 @@ function stackHtml(frames: readonly StackFrame[], opened: StackFrame | undefined
       run.push(frame);
     }
   }
+
   flush();
+
   return out.join('\n');
 }
 
 function frameHtml(frame: StackFrame, open: boolean): string {
   const label = `${frame.fn ? `<b>${escape(frame.fn)}</b> ` : ''}<span class="file">${escape(frame.display)}:${frame.line}:${frame.column}</span>`;
-  const editor = frame.internal ? '' : ` <a class="editor" href="${escape(editorLink(frame))}" target="marmeon-editor">open in editor</a>`;
+  const editor = frame.internal
+    ? ''
+    : ` <a class="editor" href="${escape(editorLink(frame))}" target="marmeon-editor">open in editor</a>`;
   const kind = frame.app ? 'app' : frame.internal ? 'internal' : 'vendor';
+
   if (!frame.snippet) return `<div class="frame ${kind}">${label}${editor}</div>`;
   const code = frame.snippet
-    .map((line) => `<span class="line${line.current ? ' current' : ''}"><span class="number">${line.number}</span>${escape(line.text) || ' '}</span>`)
+    .map(
+      (line) =>
+        `<span class="line${line.current ? ' current' : ''}"><span class="number">${line.number}</span>${escape(line.text) || ' '}</span>`,
+    )
     .join('');
+
   return `<details class="frame ${kind}"${open ? ' open' : ''}><summary>${label}${editor}</summary><pre class="snippet"><code>${code}</code></pre></details>`;
 }
 
 function table(rows: readonly (readonly [string, string])[]): string {
   if (rows.length === 0) return '<p class="muted">None.</p>';
+
   return `<table>${rows.map(([key, value]) => `<tr><th>${escape(key)}</th><td>${escape(value)}</td></tr>`).join('')}</table>`;
 }
 
@@ -217,6 +239,7 @@ function round(ms: number): number {
 export function escape(text: string): string {
   return text.replace(/[&<>"']/g, (char) => ESCAPES[char]!);
 }
+
 const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 // The copy button — the only script. In the visit dialog's sandboxed frame it does not run: the text field stays.

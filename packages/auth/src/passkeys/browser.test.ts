@@ -23,6 +23,7 @@ describe('the base64url converters of the browser code', () => {
     for (let length = 0; length < 40; length++) {
       const original = Uint8Array.from({ length }, (_, index) => (index * 37 + 11) % 256);
       const text = base64UrlFromBuffer(original.buffer);
+
       expect(text).not.toMatch(/[+/=]/);
       expect([...new Uint8Array(bufferFromBase64Url(text))]).toEqual([...original]);
     }
@@ -46,20 +47,32 @@ describe('@marmeon/auth/passkeys/browser is browser-safe', () => {
         lib: { entry: fileURLToPath(new URL('./browser.ts', import.meta.url)), formats: ['es'], fileName: 'entry' },
         rolldownOptions: {
           external: (id, importer) => {
-            const bare = importer !== undefined && !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0') && !id.startsWith('@marmeon/');
+            const bare =
+              importer !== undefined &&
+              !id.startsWith('.') &&
+              !id.startsWith('/') &&
+              !id.startsWith('\0') &&
+              !id.startsWith('@marmeon/');
+
             if (bare || id.startsWith('node:')) {
               externals.add(id);
+
               return true;
             }
+
             return false;
           },
         },
       },
     })) as Rolldown.RolldownOutput[];
     const modules = new Set<string>();
+
     for (const { output: chunks } of output) {
-      for (const chunk of chunks) if (chunk.type === 'chunk') for (const id of chunk.moduleIds) if (!id.startsWith('\0')) modules.add(relative(packages, id).replaceAll('\\', '/'));
+      for (const chunk of chunks)
+        if (chunk.type === 'chunk')
+          for (const id of chunk.moduleIds) if (!id.startsWith('\0')) modules.add(relative(packages, id).replaceAll('\\', '/'));
     }
+
     expect([...externals]).toEqual([]);
     expect([...modules]).toEqual(['auth/src/passkeys/browser.ts']);
   }, 30_000);

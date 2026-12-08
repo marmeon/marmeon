@@ -11,14 +11,21 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 async function appWith(env: Record<string, string>) {
   return createApplication(
     { root: tempDir('marmeon-cache-tables-'), discover: false, providers: [DatabaseServiceProvider, CacheServiceProvider] },
-    { env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
+    {
+      env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', ...env },
+      override: (container) => container.instance(Logger, silent),
+    },
   );
 }
 
 describe('the tables readiness waits for', () => {
   const required = async (env: Record<string, string>) => {
     await using application = await appWith(env);
-    return application.container.make(SchemaRequirements).all().map((requirement) => requirement.table);
+
+    return application.container
+      .make(SchemaRequirements)
+      .all()
+      .map((requirement) => requirement.table);
   };
 
   it('are both for the database cache', async () => {
@@ -37,8 +44,13 @@ describe('the migrations in the apps', () => {
     const filesOf = (dir: string) => readdirSync(new URL(dir, repo)).filter((file) => /cache_table/.test(file));
     const web = 'apps/web-app/modules/system/migrations/';
     const files = filesOf(web);
+
     expect(files).toEqual(['2026_10_02_195920_create_cache_table.ts']);
     expect(readFileSync(new URL(web + files[0], repo), 'utf8')).toBe(readFileSync(CACHE_MIGRATION, 'utf8'));
-    for (const dir of ['apps/blank-app/modules/system/migrations/', 'packages/create-marmeon/template/base/modules/system/migrations/']) expect(filesOf(dir), dir).toEqual([]);
+    for (const dir of [
+      'apps/blank-app/modules/system/migrations/',
+      'packages/create-marmeon/template/base/modules/system/migrations/',
+    ])
+      expect(filesOf(dir), dir).toEqual([]);
   });
 });

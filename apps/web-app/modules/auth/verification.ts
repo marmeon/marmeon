@@ -24,7 +24,11 @@ export class VerificationMailer {
 
   /** In the user's language (stored with the account) — not the request's; links from APP_URL, never from a Host header. */
   async send(user: User): Promise<void> {
-    const mail = new VerifyEmailMail(user, this.#verification.link(user, { base: this.#app.url }), this.#translators.for(user.locale));
+    const mail = new VerifyEmailMail(
+      user,
+      this.#verification.link(user, { base: this.#app.url }),
+      this.#translators.for(user.locale),
+    );
     await this.#mailer.queue(mail, { queue: 'mail' });
   }
 }

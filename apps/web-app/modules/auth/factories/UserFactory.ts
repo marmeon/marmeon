@@ -6,7 +6,8 @@ import { defineFactory } from '@marmeon/database';
  * a rehash in tests; hashing per row would make every `count(50)` cost 50 hashes. (The seeder
  * hashes with the configured costs instead.)
  */
-export const FACTORY_PASSWORD_HASH = '$argon2id$v=19$m=1024,t=1,p=1$4Xhubcoo37TNJTsjeD4YIg$tLK1IR1zuYLJNCVRYJaBxiXR+EuI6aAXP5Wt1Ha2xlQ';
+export const FACTORY_PASSWORD_HASH =
+  '$argon2id$v=19$m=1024,t=1,p=1$4Xhubcoo37TNJTsjeD4YIg$tLK1IR1zuYLJNCVRYJaBxiXR+EuI6aAXP5Wt1Ha2xlQ';
 
 export const UserFactory = defineFactory(
   'users',

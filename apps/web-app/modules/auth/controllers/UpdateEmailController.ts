@@ -12,8 +12,15 @@ import { VerificationMailer } from '../verification.ts';
 
 export const UpdateEmailRequest = defineRequest({
   // Nothing here asks the database — whether an address has an account is never told by the form.
-  schema: r.object({ email: r.string().trim().lowercase().required().max(255).email(), current_password: r.string().required().max(4096) }),
-  messages: { 'email.required': 'auth.validation.email_any', 'email.email': 'auth.validation.email_invalid', 'current_password.required': 'auth.validation.current_password_required' },
+  schema: r.object({
+    email: r.string().trim().lowercase().required().max(255).email(),
+    current_password: r.string().required().max(4096),
+  }),
+  messages: {
+    'email.required': 'auth.validation.email_any',
+    'email.email': 'auth.validation.email_invalid',
+    'current_password.required': 'auth.validation.current_password_required',
+  },
 });
 
 /**
@@ -33,7 +40,14 @@ export class UpdateEmailController extends Controller {
   readonly #verification: VerificationMailer;
   readonly #limiter: RateLimiter;
 
-  constructor(emailChange: EmailChange, users: UserRepository, queue: Queue, translator: Translator, verification: VerificationMailer, limiter: RateLimiter) {
+  constructor(
+    emailChange: EmailChange,
+    users: UserRepository,
+    queue: Queue,
+    translator: Translator,
+    verification: VerificationMailer,
+    limiter: RateLimiter,
+  ) {
     super();
     this.#emailChange = emailChange;
     this.#users = users;
@@ -53,19 +67,37 @@ export class UpdateEmailController extends Controller {
     const requested = await this.#emailChange.request(email, password, {
       // The job is composed by a worker, never here: a mail rendered for one kind of address only would show in the time.
       deliver: async (change) => {
-        await this.#queue.dispatch(SendEmailChangeMailJob, { user: ctx.user.id, email: change.email, token: change.token, locale: this.#translator.locale }, { queue: 'mail' });
+        await this.#queue.dispatch(
+          SendEmailChangeMailJob,
+          { user: ctx.user.id, email: change.email, token: change.token, locale: this.#translator.locale },
+          { queue: 'mail' },
+        );
       },
       apply: (id, address, verifiedAt) => this.#users.applyEmailChange(id, address, verifiedAt),
     });
     if (!requested.ok) {
-      if (requested.error.kind === 'duplicate') throw new ValidationError({ email: [this.#translator.get('auth.validation.email_taken')] }, { email });
+      if (requested.error.kind === 'duplicate')
+        throw new ValidationError({ email: [this.#translator.get('auth.validation.email_taken')] }, { email });
       throw new ValidationError({ current_password: [passwordCheckMessage(this.#translator, requested.error)] });
     }
     // The same answer for a free address and a taken one — and no address in it.
-    if (requested.value.pending) return this.back('/settings/security').flash('toast', { kind: 'success', message: this.#translator.get('auth.security.email_change_sent') });
+    if (requested.value.pending)
+      return this.back('/settings/security').flash('toast', {
+        kind: 'success',
+        message: this.#translator.get('auth.security.email_change_sent'),
+      });
     // Without private registration the address is written at once, so there is no pause between requests: at most one confirmation mail an
     // hour goes to an address, or an account could alternate two requests and fill a stranger's inbox. The address is changed all the same.
-    if (await this.#limiter.attempt(`email-change-verification:${createHash('sha256').update(email).digest('hex')}`, { maxAttempts: 1, decay: 3600 })) await this.#verification.send(requested.value.value);
-    return this.back('/settings/security').flash('toast', { kind: 'success', message: this.#translator.get('auth.security.email_changed') });
+    if (
+      await this.#limiter.attempt(`email-change-verification:${createHash('sha256').update(email).digest('hex')}`, {
+        maxAttempts: 1,
+        decay: 3600,
+      })
+    )
+      await this.#verification.send(requested.value.value);
+    return this.back('/settings/security').flash('toast', {
+      kind: 'success',
+      message: this.#translator.get('auth.security.email_changed'),
+    });
   }
 }

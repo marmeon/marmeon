@@ -19,7 +19,13 @@ export const SessionConfig = defineConfig('session', {
     SESSION_CONNECTION: env.string().default('default'),
     /** Minutes of inactivity until the session expires. */
     SESSION_LIFETIME_MINUTES: env.integer().min(1).default(120),
-    SESSION_COOKIE: env.string().regex(/^(?!__(host|secure)-)[\w-]+$/i, 'Expected letters, digits, _ and -, without a __Host- or __Secure- prefix: the framework adds __Host- itself').default('marmeon_session'),
+    SESSION_COOKIE: env
+      .string()
+      .regex(
+        /^(?!__(host|secure)-)[\w-]+$/i,
+        'Expected letters, digits, _ and -, without a __Host- or __Secure- prefix: the framework adds __Host- itself',
+      )
+      .default('marmeon_session'),
     /** Where the `file` driver keeps sessions, relative to the app root. */
     SESSION_FILES: env.string().default('storage/framework/sessions'),
     /**
@@ -41,24 +47,29 @@ export const SessionConfig = defineConfig('session', {
      * Chance that a request also cleans up expired sessions, after the response. `0/1` turns it off —
      * for apps that run `marmeon session:prune` from a scheduler or cron instead.
      */
-    SESSION_LOTTERY: env.string().regex(/^\d+\/[1-9]\d*$/, 'Expected a chance like 2/100').default('2/100'),
-  })
-    .renamed('SESSION_LIFETIME', 'SESSION_LIFETIME_MINUTES'),
-  resolve: (e) => refuseOldKeys({
-    driver: e.SESSION_DRIVER,
-    /** Where `secure` comes from: `SESSION_SECURE_COOKIE`, or `APP_URL`'s protocol. */
-    secureFrom: (e.SESSION_SECURE_COOKIE === undefined ? 'APP_URL' : 'SESSION_SECURE_COOKIE') as 'APP_URL' | 'SESSION_SECURE_COOKIE',
-    /** Protected environment (not development, not test) — cookies without `Secure` there are warned about at boot. */
-    protected: environment.isProtected(e),
-    connection: e.SESSION_CONNECTION,
-    lifetimeMinutes: e.SESSION_LIFETIME_MINUTES,
-    cookie: e.SESSION_COOKIE,
-    files: e.SESSION_FILES,
-    secure: e.SESSION_SECURE_COOKIE === undefined ? isHttps(e.APP_URL) : e.SESSION_SECURE_COOKIE,
-    sameSite: e.SESSION_SAME_SITE,
-    encrypt: e.SESSION_ENCRYPT,
-    lottery: chance(e.SESSION_LOTTERY),
-  }),
+    SESSION_LOTTERY: env
+      .string()
+      .regex(/^\d+\/[1-9]\d*$/, 'Expected a chance like 2/100')
+      .default('2/100'),
+  }).renamed('SESSION_LIFETIME', 'SESSION_LIFETIME_MINUTES'),
+  resolve: (e) =>
+    refuseOldKeys({
+      driver: e.SESSION_DRIVER,
+      /** Where `secure` comes from: `SESSION_SECURE_COOKIE`, or `APP_URL`'s protocol. */
+      secureFrom: (e.SESSION_SECURE_COOKIE === undefined ? 'APP_URL' : 'SESSION_SECURE_COOKIE') as
+        | 'APP_URL'
+        | 'SESSION_SECURE_COOKIE',
+      /** Protected environment (not development, not test) — cookies without `Secure` there are warned about at boot. */
+      protected: environment.isProtected(e),
+      connection: e.SESSION_CONNECTION,
+      lifetimeMinutes: e.SESSION_LIFETIME_MINUTES,
+      cookie: e.SESSION_COOKIE,
+      files: e.SESSION_FILES,
+      secure: e.SESSION_SECURE_COOKIE === undefined ? isHttps(e.APP_URL) : e.SESSION_SECURE_COOKIE,
+      sameSite: e.SESSION_SAME_SITE,
+      encrypt: e.SESSION_ENCRYPT,
+      lottery: chance(e.SESSION_LOTTERY),
+    }),
 });
 export type SessionConfig = ConfigOf<typeof SessionConfig>;
 
@@ -70,10 +81,13 @@ function refuseOldKeys<T extends object>(config: T): T {
     Object.defineProperty(config, old, {
       enumerable: false,
       get() {
-        throw new TypeError(`SessionConfig.${old} was renamed SessionConfig.${now} — the value is the same number, now with its unit in the name.`);
+        throw new TypeError(
+          `SessionConfig.${old} was renamed SessionConfig.${now} — the value is the same number, now with its unit in the name.`,
+        );
       },
     });
   }
+
   return config;
 }
 
@@ -88,6 +102,7 @@ export function sessionCookieName(config: Pick<SessionConfig, 'cookie' | 'secure
 /** `2/100` → 0.02. */
 function chance(lottery: string): number {
   const [hits, draws] = lottery.split('/').map(Number) as [number, number];
+
   return hits / draws;
 }
 

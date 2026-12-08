@@ -23,8 +23,15 @@ export class ShowLlmsController extends Controller {
   }
 
   handle() {
-    const header = llmsHeader({ version: this.#site.version, docsUrl: publicUrl(this.#app, '/docs'), fullUrl: publicUrl(this.#app, '/llms-full.txt') });
+    const header = llmsHeader({
+      version: this.#site.version,
+      docsUrl: publicUrl(this.#app, '/docs'),
+      fullUrl: publicUrl(this.#app, '/llms-full.txt'),
+    });
     const url = (path: string) => publicUrl(this.#app, path);
-    return textResponse(llmsIndex(header, [...llmsSections(this.#docs, url), ...releaseLinesSection(this.#lines.all(), url)]), 'text/plain; charset=utf-8');
+    return textResponse(
+      llmsIndex(header, [...llmsSections(this.#docs, url), ...releaseLinesSection(this.#lines.all(), url)]),
+      'text/plain; charset=utf-8',
+    );
   }
 }

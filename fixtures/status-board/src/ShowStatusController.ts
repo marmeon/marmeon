@@ -8,6 +8,7 @@ export class ShowStatusController extends Controller {
       { name: 'Web', state: 'up' },
       { name: 'Mail', state: 'degraded' },
     ];
+
     return this.view('status::Index', { services });
   }
 }

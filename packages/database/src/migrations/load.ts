@@ -23,6 +23,7 @@ const spent = new Map<string, number>();
  */
 export function spendImport(path: string, sha256: string): void {
   const key = `${path}\0${sha256}`;
+
   spent.set(key, (spent.get(key) ?? 0) + 1);
 }
 
@@ -33,9 +34,15 @@ export function spendImport(path: string, sha256: string): void {
 export async function loadMigration(file: MigrationSource): Promise<Migration> {
   const sha256 = file.sha256 ?? hash('sha256', readFileSync(file.path), 'hex');
   const again = spent.get(`${file.path}\0${sha256}`);
-  const module = (await import(`${pathToFileURL(file.path).href}?sha256=${sha256}${again ? `&n=${again}` : ''}`)) as { default?: Partial<Migration> };
+  const module = (await import(`${pathToFileURL(file.path).href}?sha256=${sha256}${again ? `&n=${again}` : ''}`)) as {
+    default?: Partial<Migration>;
+  };
+
   if (typeof module.default?.up !== 'function') {
-    throw new Error(withCode('D14', `Migration ${file.name} (module "${file.module}") must \`export default defineMigration({ up, down })\`.`));
+    throw new Error(
+      withCode('D14', `Migration ${file.name} (module "${file.module}") must \`export default defineMigration({ up, down })\`.`),
+    );
   }
+
   return module.default as Migration;
 }

@@ -16,16 +16,31 @@ class PingMail implements Mailable {
 type Entry = { level: string; message: string; context: LogContext };
 
 function recordingLogger(entries: Entry[], bindings: LogContext = {}): Logger {
-  const log = (level: string) => (message: string, context: LogContext = {}) => void entries.push({ level, message, context: { ...bindings, ...context } });
-  return { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error'), child: (more) => recordingLogger(entries, { ...bindings, ...more }) };
+  const log =
+    (level: string) =>
+    (message: string, context: LogContext = {}) =>
+      void entries.push({ level, message, context: { ...bindings, ...context } });
+  return {
+    debug: log('debug'),
+    info: log('info'),
+    warn: log('warn'),
+    error: log('error'),
+    child: (more) => recordingLogger(entries, { ...bindings, ...more }),
+  };
 }
 
 it('logs the mailable and the message id of a sent mail on the mail channel, without address or subject', async () => {
   const entries: Entry[] = [];
-  const app = await createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'scratch' }, override: (container) => container.instance(Logger, recordingLogger(entries)) });
+  const app = await createTestApp(application, {
+    mail: 'real',
+    env: { MAIL_DRIVER: 'scratch' },
+    override: (container) => container.instance(Logger, recordingLogger(entries)),
+  });
   const sent = await app.make(Mailer).send(new PingMail());
   const line = entries.find((entry) => entry.message.startsWith('Mail sent: '));
   expect(line).toMatchObject({ level: 'info', message: `Mail sent: PingMail (${sent.messageId})`, context: { channel: 'mail' } });
-  expect(JSON.stringify(entries.filter((entry) => entry.message.startsWith('Mail sent: ')))).not.toMatch(/ada@example\.com|names Ada/);
+  expect(JSON.stringify(entries.filter((entry) => entry.message.startsWith('Mail sent: ')))).not.toMatch(
+    /ada@example\.com|names Ada/,
+  );
   await app.close();
 });

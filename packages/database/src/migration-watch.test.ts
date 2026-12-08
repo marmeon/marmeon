@@ -23,7 +23,13 @@ const database = new URL('./index.ts', import.meta.url).href;
 
 /** A fixture migration copied into the app's directory, importing the package's source (a temporary directory has no node_modules). */
 const copy = (name: string, file: string, to: string) =>
-  writeFileSync(join(to, file), readFileSync(new URL(`./__fixtures__/migrations/${name}/${file}`, import.meta.url), 'utf8').replace("'../../../index.ts'", `'${database}'`));
+  writeFileSync(
+    join(to, file),
+    readFileSync(new URL(`./__fixtures__/migrations/${name}/${file}`, import.meta.url), 'utf8').replace(
+      "'../../../index.ts'",
+      `'${database}'`,
+    ),
+  );
 
 describe.each(drivers)('the migration watcher of the development server, on %s', (driver) => {
   let options: ConnectionOptions;
@@ -36,11 +42,14 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
   /** A process of the app: its connections read the migration files under `root`. */
   const processOf = () => {
     const connections = new Connections({ connections: { default: options }, root, logger: silent, app: appWith() });
+
     opened.push(connections);
     const app = appWith(connections);
+
     return { app, connections };
   };
-  const appWith = (connections?: Connections) => ({ modules: [module], root, container: { has: () => false, make: () => connections } }) as unknown as Application;
+  const appWith = (connections?: Connections) =>
+    ({ modules: [module], root, container: { has: () => false, make: () => connections } }) as unknown as Application;
   const select = (connections: Connections) => connections.get<any>().selectFrom('users').select('id').execute();
   const addAccounts = () => copy('accounts', ACCOUNTS, directory);
   /**
@@ -49,6 +58,7 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
    */
   const armed = async (connections: Connections) => {
     const reload = vi.spyOn(connections.metadata(), 'reload');
+
     await vi.waitFor(
       () => {
         writeFileSync(join(directory, 'probe.txt'), String(Date.now()));
@@ -60,13 +70,17 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
   };
   const migrate = async () => {
     const other = processOf();
+
     await new Migrator(other.app, other.connections).migrate();
   };
 
   beforeAll(async () => {
     ({ options, drop } =
       driver === 'sqlite'
-        ? { options: { driver: 'sqlite', database: join(tempDir('marmeon-migration-watch-db-'), 'app.sqlite') }, drop: async () => {} }
+        ? {
+            options: { driver: 'sqlite', database: join(tempDir('marmeon-migration-watch-db-'), 'app.sqlite') },
+            drop: async () => {},
+          }
         : await freshDatabase(driver));
   });
   beforeEach(async () => {
@@ -74,6 +88,7 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
     for (const file of readdirSync(directory)) rmSync(join(directory, file));
     copy('auth', USERS, directory);
     const scratch = new Connections({ connections: { default: options }, root, logger: silent });
+
     opened.push(scratch);
     await dropAllTables(inspectionConnection(scratch), driver);
     await migrate();
@@ -89,86 +104,115 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
   });
   afterAll(() => drop());
 
-  it('refuses queries when a migration file appears and answers again once migrate ran in another process, with no restart', { timeout: 15_000 }, async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const { app, connections } = processOf();
-    const watcher = watchMigrations(app);
-    try {
-      await expect(select(connections)).resolves.toEqual([]);
-      await armed(connections);
+  it(
+    'refuses queries when a migration file appears and answers again once migrate ran in another process, with no restart',
+    { timeout: 15_000 },
+    async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const { app, connections } = processOf();
+      const watcher = watchMigrations(app);
+
+      try {
+        await expect(select(connections)).resolves.toEqual([]);
+        await armed(connections);
+        addAccounts();
+        await vi.waitFor(
+          async () => expect(await select(connections).catch((e: unknown) => e)).toBeInstanceOf(MigrationStateError),
+          EVENT,
+        );
+        await expect(select(connections)).rejects.toMatchObject({ reason: 'pending', missing: [ACCOUNTS.replace('.ts', '')] });
+        await migrate();
+        // The refusal is looked at again within a second: the clock moves past that, no waiting.
+        vi.setSystemTime(Date.now() + 1_100);
+        await expect(select(connections)).resolves.toEqual([]);
+        expect(connections.metadata().kinds.has('accounts')).toBe(true);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
+
+  it(
+    'reads a migration file again when it is changed: the new plan is in memory and in .marmeon/schema.json, not the old one',
+    { timeout: 15_000 },
+    async () => {
+      const { app, connections } = processOf();
+      const watcher = watchMigrations(app);
+
+      try {
+        await expect(select(connections)).resolves.toEqual([]);
+        expect(connections.metadata().secrets.get('users')?.has('name') ?? false).toBe(false);
+        await armed(connections);
+        const path = join(directory, USERS);
+
+        writeFileSync(path, readFileSync(path, 'utf8').replace("table.string('name');", "table.string('name').secret();"));
+        await vi.waitFor(async () => {
+          await select(connections);
+          expect(connections.metadata().secrets.get('users')?.has('name')).toBe(true);
+        }, EVENT);
+        // What a restart would read.
+        const stored = readProjection(root, migrationFiles(app));
+
+        expect(stored?.tables.get('users')?.columns.find((column) => column.name === 'name')?.secret).toBe(true);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
+
+  it(
+    'knows a table the moment its migration file is removed and the database keeps it: the app runs on without it',
+    { timeout: 15_000 },
+    async () => {
       addAccounts();
-      await vi.waitFor(async () => expect(await select(connections).catch((e: unknown) => e)).toBeInstanceOf(MigrationStateError), EVENT);
-      await expect(select(connections)).rejects.toMatchObject({ reason: 'pending', missing: [ACCOUNTS.replace('.ts', '')] });
       await migrate();
-      // The refusal is looked at again within a second: the clock moves past that, no waiting.
-      vi.setSystemTime(Date.now() + 1_100);
-      await expect(select(connections)).resolves.toEqual([]);
-      expect(connections.metadata().kinds.has('accounts')).toBe(true);
-    } finally {
-      watcher.close();
-    }
-  });
+      const { app, connections } = processOf();
+      const watcher = watchMigrations(app);
 
-  it('reads a migration file again when it is changed: the new plan is in memory and in .marmeon/schema.json, not the old one', { timeout: 15_000 }, async () => {
-    const { app, connections } = processOf();
-    const watcher = watchMigrations(app);
-    try {
-      await expect(select(connections)).resolves.toEqual([]);
-      expect(connections.metadata().secrets.get('users')?.has('name') ?? false).toBe(false);
-      await armed(connections);
-      const path = join(directory, USERS);
-      writeFileSync(path, readFileSync(path, 'utf8').replace("table.string('name');", "table.string('name').secret();"));
-      await vi.waitFor(async () => {
-        await select(connections);
-        expect(connections.metadata().secrets.get('users')?.has('name')).toBe(true);
-      }, EVENT);
-      // What a restart would read.
-      const stored = readProjection(root, migrationFiles(app));
-      expect(stored?.tables.get('users')?.columns.find((column) => column.name === 'name')?.secret).toBe(true);
-    } finally {
-      watcher.close();
-    }
-  });
-
-  it('knows a table the moment its migration file is removed and the database keeps it: the app runs on without it', { timeout: 15_000 }, async () => {
-    addAccounts();
-    await migrate();
-    const { app, connections } = processOf();
-    const watcher = watchMigrations(app);
-    try {
-      await expect(select(connections)).resolves.toEqual([]);
-      expect(connections.metadata().kinds.has('accounts')).toBe(true);
-      await armed(connections);
-      rmSync(join(directory, ACCOUNTS));
-      await vi.waitFor(async () => {
-        await select(connections);
-        expect(connections.metadata().kinds.has('accounts')).toBe(false);
-      }, EVENT);
-    } finally {
-      watcher.close();
-    }
-  });
+      try {
+        await expect(select(connections)).resolves.toEqual([]);
+        expect(connections.metadata().kinds.has('accounts')).toBe(true);
+        await armed(connections);
+        rmSync(join(directory, ACCOUNTS));
+        await vi.waitFor(async () => {
+          await select(connections);
+          expect(connections.metadata().kinds.has('accounts')).toBe(false);
+        }, EVENT);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
 
   /** A watcher that is on, in its own process: once it has refused a query, the file event reached every watcher on that directory. */
   const control = async () => {
     vi.stubEnv('NODE_ENV', 'development');
     const other = processOf();
     const watcher = watchMigrations(other.app);
+
     await expect(select(other.connections)).resolves.toEqual([]);
+
     return {
       watcher,
       arm: () => armed(other.connections),
-      seen: () => vi.waitFor(async () => expect(await select(other.connections).catch((e: unknown) => e)).toBeInstanceOf(MigrationStateError), EVENT),
+      seen: () =>
+        vi.waitFor(
+          async () => expect(await select(other.connections).catch((e: unknown) => e)).toBeInstanceOf(MigrationStateError),
+          EVENT,
+        ),
     };
   };
 
   it('watches nothing outside development, and nothing once closed', { timeout: 15_000 }, async () => {
     const { app, connections } = processOf();
+
     await expect(select(connections)).resolves.toEqual([]);
     const first = await control();
+
     await first.arm();
     vi.stubEnv('NODE_ENV', 'production');
     const production = watchMigrations(app);
+
     addAccounts();
     // Without the control, a change that arrives late would pass for a watcher that does nothing.
     await first.seen();
@@ -177,6 +221,7 @@ describe.each(drivers)('the migration watcher of the development server, on %s',
     first.watcher.close();
     rmSync(join(directory, ACCOUNTS));
     const second = await control();
+
     watchMigrations(app).close();
     await second.arm();
     addAccounts();

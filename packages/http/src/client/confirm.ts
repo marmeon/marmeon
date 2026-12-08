@@ -63,6 +63,7 @@ export function confirmRequest(confirm: Confirm, kind: ConfirmRequest['kind'] = 
 /** Whether `answer` says yes to `request` — for a type-to-confirm question only the text, exactly. */
 export function accepted(request: ConfirmRequest, answer: ConfirmAnswer): boolean {
   if (request.prompt !== undefined && request.prompt !== '') return typeof answer === 'string' && answer === request.prompt;
+
   return answer === true;
 }
 
@@ -73,8 +74,10 @@ export function accepted(request: ConfirmRequest, answer: ConfirmAnswer): boolea
 export function nativeConfirm(dialogs: NativeDialogs | undefined): ConfirmHandler {
   return (request) => {
     const text = request.title && request.title !== request.message ? `${request.title}\n\n${request.message}` : request.message;
+
     if (request.prompt !== undefined && request.prompt !== '') return dialogs?.prompt?.(text, '') ?? false;
     if (dialogs?.confirm) return dialogs.confirm(text);
+
     return request.kind === 'leave';
   };
 }

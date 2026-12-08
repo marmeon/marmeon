@@ -39,7 +39,19 @@ class ValueJob {
 }
 
 // A batch resolves with the batch and the ids of its jobs.
-export const dispatched: Promise<DispatchedBatch> = queue.batch([[MemberJob, { id: 1 }], [MemberJob, { id: 2 }]], { then: [SummaryJob, { count: 2 }], catch: [NotifyJob, { reason: 'x' }], finally: [SummaryJob, { count: 0 }], name: 'import', allowFailures: true });
+export const dispatched: Promise<DispatchedBatch> = queue.batch(
+  [
+    [MemberJob, { id: 1 }],
+    [MemberJob, { id: 2 }],
+  ],
+  {
+    then: [SummaryJob, { count: 2 }],
+    catch: [NotifyJob, { reason: 'x' }],
+    finally: [SummaryJob, { count: 0 }],
+    name: 'import',
+    allowFailures: true,
+  },
+);
 export const withoutOptions: Promise<DispatchedBatch> = queue.batch([[MemberJob, { id: 1 }]]);
 export async function shape(): Promise<void> {
   const batch = await queue.batch([[MemberJob, { id: 1 }]]);
@@ -48,6 +60,7 @@ export async function shape(): Promise<void> {
   const progress: number = summary.progress;
   const cancelledAt: number | undefined = summary.cancelledAt;
   const found: Batch | undefined = await queue.findBatch(batch.id, { connection: 'redis' });
+
   void [ids, progress, cancelledAt, found];
 }
 
@@ -78,8 +91,11 @@ queue.batch([[MemberJob, { id: 1 }]], { then: [DateJob, { at: new Date() }] });
 queue.batch([[MemberJob, { id: 1 }]], { then: [ValueJob, {}] });
 
 // A job of the batch takes the payload of its own class.
-// @ts-expect-error -- the payload of the second job is the payload of MemberJob
-queue.batch([[MemberJob, { id: 1 }], [MemberJob, { count: 2 }]]);
+queue.batch([
+  [MemberJob, { id: 1 }],
+  // @ts-expect-error -- the payload of the second job is the payload of MemberJob
+  [MemberJob, { count: 2 }],
+]);
 // @ts-expect-error -- `id` is a number
 queue.batch([[MemberJob, { id: '1' }]]);
 // @ts-expect-error -- a job class is needed
@@ -111,13 +127,19 @@ queue.cancelBatch(5);
 queue.cancelBatch('id', { queue: 'default' });
 
 // A job of a batch adds jobs, each checked against its class, and gets their ids.
-export const added: Promise<string[]> | undefined = job.batch?.add([[MemberJob, { id: 1 }], [SummaryJob, { count: 2 }]]);
+export const added: Promise<string[]> | undefined = job.batch?.add([
+  [MemberJob, { id: 1 }],
+  [SummaryJob, { count: 2 }],
+]);
 // @ts-expect-error -- `batch` is not always there
 job.batch.add([[MemberJob, { id: 1 }]]);
 // @ts-expect-error -- `id` is a number
 job.batch?.add([[MemberJob, { id: '1' }]]);
-// @ts-expect-error -- the second job takes the payload of SummaryJob
-job.batch?.add([[MemberJob, { id: 1 }], [SummaryJob, { id: 2 }]]);
+job.batch?.add([
+  [MemberJob, { id: 1 }],
+  // @ts-expect-error -- the second job takes the payload of SummaryJob
+  [SummaryJob, { id: 2 }],
+]);
 // @ts-expect-error -- a job class is needed
 job.batch?.add([[{ job: 'x' }, {}]]);
 // @ts-expect-error -- a payload is JSON: no Date

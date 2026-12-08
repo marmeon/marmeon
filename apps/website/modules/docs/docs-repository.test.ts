@@ -75,11 +75,23 @@ describe('the repository and docs.config.ts', () => {
     const dir = copy();
     try {
       writeFileSync(join(dir, 'docs/routing.md'), '# Routing\n\nWritten.\n');
-      writeFileSync(join(dir, 'docs/middleware.md'), `# Middleware\n${PENDING_MARKER}\n\n> [!NOTE]\n> This page is being written.\n`);
+      writeFileSync(
+        join(dir, 'docs/middleware.md'),
+        `# Middleware\n${PENDING_MARKER}\n\n> [!NOTE]\n> This page is being written.\n`,
+      );
       const docs = await new DocsRepository({ source: dir }).load();
       const entries = docs.navigation().groups.flatMap((group) => group.pages);
-      expect(entries.find((entry) => entry.name === 'routing')).toEqual({ name: 'routing', label: 'Routing', path: '/docs/routing' });
-      expect(entries.find((entry) => entry.name === 'middleware')).toEqual({ name: 'middleware', label: 'Middleware', path: '/docs/middleware', pending: true });
+      expect(entries.find((entry) => entry.name === 'routing')).toEqual({
+        name: 'routing',
+        label: 'Routing',
+        path: '/docs/routing',
+      });
+      expect(entries.find((entry) => entry.name === 'middleware')).toEqual({
+        name: 'middleware',
+        label: 'Middleware',
+        path: '/docs/middleware',
+        pending: true,
+      });
       expect(docs.doc('routing')!.pending).toBe(false);
       expect(docs.doc('middleware')!.pending).toBe(true);
       expect(JSON.stringify(docs.doc('middleware')!.body)).not.toContain('docs:pending');
@@ -91,9 +103,15 @@ describe('the repository and docs.config.ts', () => {
   it('shows a page with the pending marker as "draft" in the rendered navigation', async () => {
     const dir = copy();
     try {
-      writeFileSync(join(dir, 'docs/middleware.md'), `# Middleware\n${PENDING_MARKER}\n\n> [!NOTE]\n> This page is being written.\n`);
+      writeFileSync(
+        join(dir, 'docs/middleware.md'),
+        `# Middleware\n${PENDING_MARKER}\n\n> [!NOTE]\n> This page is being written.\n`,
+      );
       const ssr = await createTestApp(application, { ssr: true, ssrServer: server, env: { DOCS_SOURCE: dir } });
-      const { body } = await ssr.get('/docs/routing', { headers: { accept: 'text/html' } }).assertOk().assertServerRendered();
+      const { body } = await ssr
+        .get('/docs/routing', { headers: { accept: 'text/html' } })
+        .assertOk()
+        .assertServerRendered();
       expect(body).toMatch(/>Middleware<span class="draft">draft<\/span>/);
       expect(body).not.toMatch(/>Routing<span class="draft">/);
     } finally {
@@ -116,9 +134,15 @@ describe('the repository and docs.config.ts', () => {
   it('shows raw HTML of a page as text — a <script> never reaches the page as markup (server-rendered)', async () => {
     const dir = copy();
     try {
-      appendFileSync(join(dir, 'docs/routing.md'), "\n<script>alert('page')</script>\n\nInline <img src=x onerror=alert(1)> too.\n");
+      appendFileSync(
+        join(dir, 'docs/routing.md'),
+        "\n<script>alert('page')</script>\n\nInline <img src=x onerror=alert(1)> too.\n",
+      );
       const ssr = await createTestApp(application, { ssr: true, ssrServer: server, env: { DOCS_SOURCE: dir } });
-      const response = await ssr.get('/docs/routing', { headers: { accept: 'text/html' } }).assertOk().assertServerRendered();
+      const response = await ssr
+        .get('/docs/routing', { headers: { accept: 'text/html' } })
+        .assertOk()
+        .assertServerRendered();
       const content = response.body.slice(response.body.indexOf('<div id="app">'));
       expect(content).toContain('&lt;script&gt;alert(&#x27;page&#x27;)&lt;/script&gt;');
       expect(content).toContain('&lt;img src=x onerror=alert(1)&gt;');
@@ -132,7 +156,9 @@ describe('the repository and docs.config.ts', () => {
     const dir = copy();
     try {
       rmSync(join(dir, 'docs/routing.md'));
-      await expect(createTestApp(application, { env: { DOCS_SOURCE: dir } })).rejects.toThrow(/docs\.config\.ts lists docs\/routing\.md, but it does not exist/);
+      await expect(createTestApp(application, { env: { DOCS_SOURCE: dir } })).rejects.toThrow(
+        /docs\.config\.ts lists docs\/routing\.md, but it does not exist/,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

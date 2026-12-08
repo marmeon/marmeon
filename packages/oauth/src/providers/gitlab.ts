@@ -13,12 +13,14 @@ export const gitlab: OAuthProviderFactory = (context) => {
   // `oidc()` refuses an issuer in both places, so the default is passed only when the variable is not set.
   const own = context.credentials.issuer !== undefined && context.credentials.issuer !== '';
   const issuer = own ? context.credentials.issuer : GITLAB_COM;
+
   return oidcWith(
     {
       label: 'GitLab',
       ...(own ? {} : { issuer: GITLAB_COM }),
       mapUser: (claims) => {
         const email = textOf(claims.email);
+
         return {
           id: `${claims.iss}|${claims.sub}`,
           email,

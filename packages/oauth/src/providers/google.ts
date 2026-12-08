@@ -15,6 +15,7 @@ export const google: OAuthProviderFactory = oidcWith(
     mapUser: (claims) => {
       const email = textOf(claims.email);
       const hosted = typeof claims.hd === 'string' && claims.hd !== '';
+
       return {
         id: claims.sub,
         email,

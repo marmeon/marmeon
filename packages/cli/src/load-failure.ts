@@ -10,13 +10,18 @@ const HEADER = /^(file:\/\/\/.+?|\/.+?|[A-Za-z]:[\\/].+?):(\d+)$/;
 /** `path` relative to the app, when it is a file of the app itself (not a package, not Node's own). */
 function insideApp(path: string, root: string): string | undefined {
   let absolute: string;
+
   try {
     absolute = path.startsWith('file://') ? fileURLToPath(path) : path;
   } catch {
     return undefined;
   }
+
   const inside = relative(root, absolute);
-  if (inside === '' || inside.startsWith('..') || isAbsolute(inside) || inside.split(sep).includes('node_modules')) return undefined;
+
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside) || inside.split(sep).includes('node_modules'))
+    return undefined;
+
   return inside.split(sep).join('/');
 }
 
@@ -30,8 +35,10 @@ const MAX_CHECKED_SOURCE = 4 * 1024 * 1024;
  * the first frame inside `node:internal/modules/esm/`.
  */
 export function isLoaderCompileError(error: unknown): error is Error {
-  if (!(error instanceof Error) || error.name !== 'SyntaxError' || HEADER.test((error.stack ?? '').split('\n')[0] ?? '')) return false;
+  if (!(error instanceof Error) || error.name !== 'SyntaxError' || HEADER.test((error.stack ?? '').split('\n')[0] ?? ''))
+    return false;
   const first = (error.stack ?? '').split('\n').find((line) => /^\s+at /.test(line));
+
   return first?.includes('node:internal/modules/esm/') === true;
 }
 
@@ -41,6 +48,7 @@ export function isLoaderCompileError(error: unknown): error is Error {
  */
 export function noteCompileFailure(error: Error, url: string, loaded?: { format?: string | null; source?: unknown }): void {
   const position = loaded ? compilePosition(loaded.source, loaded.format, error) : undefined;
+
   compileFailures.set(error, { url, ...position });
 }
 
@@ -66,6 +74,7 @@ export function compilePosition(
   if (typeof source !== 'string' && !(source instanceof Uint8Array)) return undefined;
   if ((typeof source === 'string' ? source.length : source.byteLength) > MAX_CHECKED_SOURCE) return undefined;
   let text = typeof source === 'string' ? source : new TextDecoder().decode(source);
+
   if (format === 'module-typescript') {
     try {
       text = strip(text);
@@ -73,6 +82,7 @@ export function compilePosition(
       return undefined;
     }
   }
+
   // A preload in NODE_OPTIONS (`--require`, `--import`) runs under `--check` too, which would run the app's code a second time.
   const env = withoutNodeOptions(process.env);
   const child = spawnSync(process.execPath, ['--check', '--input-type=module', '-'], {
@@ -84,14 +94,18 @@ export function compilePosition(
     encoding: 'utf8',
     stdio: ['pipe', 'ignore', 'pipe'],
   });
+
   if (child.error || child.signal || child.status === null || child.status === 0) return undefined;
   const lines = child.stderr.split('\n');
   const at = lines.findIndex((line) => /^\[stdin\]:\d+$/.test(line));
+
   if (at < 0) return undefined;
   const rest = lines.slice(at);
   const reported = rest.find((line) => line.startsWith(`${error.name}:`));
+
   if (reported !== `${error.name}: ${error.message}`) return undefined;
   const column = caretColumn(rest);
+
   return { line: Number(rest[0]!.slice('[stdin]:'.length)), ...(column > 0 && { column }) };
 }
 
@@ -101,6 +115,7 @@ function caretColumn(lines: string[]): number {
     if (/^\w*Error[\s:[]/.test(line)) return 0;
     if (/^\s*\^+\s*$/.test(line)) return line.indexOf('^') + 1;
   }
+
   return 0;
 }
 
@@ -116,23 +131,32 @@ export function appFrameOf(error: unknown, root: string): string | undefined {
     const lines = (current.stack ?? '').split('\n');
     const header = HEADER.exec(lines[0] ?? '');
     const head = header && insideApp(header[1]!, root);
+
     if (header && head) {
       const column = caretColumn(lines);
+
       return `${head}:${header[2]}${column > 0 ? `:${column}` : ''}`;
     }
+
     const first = lines.find((line) => /^\s+at /.test(line));
+
     if (current.name === 'SyntaxError' && first?.includes('node:internal/modules/')) {
       // Compiled by the loader: the file is known only when the load hook saw it, the line only when V8 gave it on a second parse.
       const noted = compileFailures.get(current);
       const file = noted && insideApp(noted.url, root);
-      if (file) return noted.line === undefined ? file : `${file}:${noted.line}${noted.column === undefined ? '' : `:${noted.column}`}`;
+
+      if (file)
+        return noted.line === undefined ? file : `${file}:${noted.line}${noted.column === undefined ? '' : `:${noted.column}`}`;
       continue;
     }
+
     for (const line of lines) {
       const frame = FRAME.exec(line);
       const file = frame && insideApp(frame[1]!, root);
+
       if (frame && file) return `${file}:${frame[2]}:${frame[3]}`;
     }
   }
+
   return undefined;
 }

@@ -56,14 +56,22 @@ export class FakeS3 {
           }
         },
       })[name]!;
-    const commands = Object.fromEntries(['HeadObject', 'GetObject', 'PutObject', 'CopyObject', 'DeleteObject', 'ListObjectsV2'].map((name) => [`${name}Command`, command(`${name}Command`)]));
+    const commands = Object.fromEntries(
+      ['HeadObject', 'GetObject', 'PutObject', 'CopyObject', 'DeleteObject', 'ListObjectsV2'].map((name) => [
+        `${name}Command`,
+        command(`${name}Command`),
+      ]),
+    );
+
     class S3Client {
       send(sent: { constructor: { name: string }; input: Record<string, unknown> }) {
         return fake.#answer(sent.constructor.name.replace(/Command$/, ''), sent.input);
       }
+
       destroy() {}
     }
     const modules = { client: { ...commands, S3Client }, presigner: {} } as unknown as S3Modules;
+
     this.load = async () => modules;
   }
 
@@ -78,7 +86,11 @@ export class FakeS3 {
 
   #write(id: string, bytes: Uint8Array, contentType: string): void {
     // Equal bytes written twice still get two ETags here; a real store gives the same one (and then nothing changed).
-    const etag = `"${createHash('md5').update(bytes).update(String(this.#writes++)).digest('hex')}"`;
+    const etag = `"${createHash('md5')
+      .update(bytes)
+      .update(String(this.#writes++))
+      .digest('hex')}"`;
+
     this.objects.set(id, { bytes, contentType, etag, modified: new Date() });
   }
 
@@ -89,31 +101,45 @@ export class FakeS3 {
 
   #find(id: string, ifMatch: unknown): StoredObject {
     const object = this.objects.get(id);
+
     if (!object) throw failure('NoSuchKey', 404);
     if (typeof ifMatch === 'string' && ifMatch !== object.etag) throw failure('PreconditionFailed', 412);
+
     return object;
   }
 
   async #answer(command: string, input: Record<string, unknown>): Promise<unknown> {
     this.calls.push({ command, input });
     const id = `${String(input.Bucket)}/${String(input.Key)}`;
+
     switch (command) {
       case 'HeadObject': {
         const object = this.#find(id, undefined);
-        return { ETag: this.headWithoutEtag ? undefined : object.etag, ContentLength: this.withoutLength ? undefined : object.bytes.byteLength, ContentType: object.contentType, LastModified: object.modified };
+
+        return {
+          ETag: this.headWithoutEtag ? undefined : object.etag,
+          ContentLength: this.withoutLength ? undefined : object.bytes.byteLength,
+          ContentType: object.contentType,
+          LastModified: object.modified,
+        };
       }
+
       case 'GetObject': {
         this.beforeGet?.();
         const object = this.#find(id, input.IfMatch);
+
         if (this.failNextGet) {
           const { name, status } = this.failNextGet;
+
           this.failNextGet = undefined;
           throw failure(name, status);
         }
+
         const total = object.bytes.byteLength;
         const asked = this.ignoreRange ? null : /^bytes=(?:(\d+)-(\d*)|-(\d+))$/.exec(String(input.Range ?? ''));
         let first = 0;
         let last = total - 1;
+
         if (asked) {
           if (asked[3] !== undefined) {
             if (total === 0 || Number(asked[3]) === 0) this.#invalidRange();
@@ -124,6 +150,7 @@ export class FakeS3 {
             if (asked[2] !== '') last = Math.min(last, Number(asked[2]));
           }
         }
+
         const bytes = asked ? (this.rangedBody ?? object.bytes.subarray(first, last + 1)) : object.bytes;
         const stream = () =>
           new ReadableStream<Uint8Array>({
@@ -135,39 +162,61 @@ export class FakeS3 {
               this.cancelled++;
             },
           });
+
         return {
           Body: { transformToWebStream: stream, transformToByteArray: async () => new Uint8Array(bytes) },
           ETag: object.etag,
-          ContentLength: this.withoutLength ? undefined : asked && this.contentLength !== undefined ? this.contentLength : bytes.byteLength,
+          ContentLength: this.withoutLength
+            ? undefined
+            : asked && this.contentLength !== undefined
+              ? this.contentLength
+              : bytes.byteLength,
           ContentType: object.contentType,
           LastModified: object.modified,
-          ...(asked ? { ContentRange: this.contentRange === undefined ? `bytes ${first}-${last}/${total}` : (this.contentRange ?? undefined) } : {}),
-          ...(asked && this.rangedStatus === null ? {} : { $metadata: { httpStatusCode: asked ? (this.rangedStatus ?? 206) : 200 } }),
+          ...(asked
+            ? {
+                ContentRange:
+                  this.contentRange === undefined ? `bytes ${first}-${last}/${total}` : (this.contentRange ?? undefined),
+              }
+            : {}),
+          ...(asked && this.rangedStatus === null
+            ? {}
+            : { $metadata: { httpStatusCode: asked ? (this.rangedStatus ?? 206) : 200 } }),
         };
       }
+
       case 'PutObject': {
         const body = input.Body;
         const chunks: Uint8Array[] = [];
+
         if (typeof body === 'string') chunks.push(new TextEncoder().encode(body));
         else if (body instanceof Uint8Array) chunks.push(body);
         else for await (const chunk of body as AsyncIterable<Uint8Array>) chunks.push(chunk);
         for (const chunk of chunks) this.biggestPutChunk = Math.max(this.biggestPutChunk, chunk.byteLength);
         const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
         let at = 0;
+
         for (const chunk of chunks) {
           bytes.set(chunk, at);
           at += chunk.byteLength;
         }
+
         this.#write(id, bytes, String(input.ContentType));
+
         return {};
       }
+
       case 'CopyObject': {
         const object = this.#find(decodeURIComponent(String(input.CopySource)), input.CopySourceIfMatch);
+
         this.#write(id, object.bytes, input.MetadataDirective === 'REPLACE' ? String(input.ContentType) : object.contentType);
+
         return {};
       }
+
       case 'DeleteObject':
         this.objects.delete(id);
+
         return {};
       default:
         throw new Error(`The fake store does not know ${command}.`);

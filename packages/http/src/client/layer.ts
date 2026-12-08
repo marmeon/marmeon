@@ -10,7 +10,15 @@ import { MAX_LAYER_DEPTH, type PageObject } from '../protocol.ts';
 import type { RegionOwner } from './owner.ts';
 import type { VisitOptions } from './navigation.ts';
 import { call } from './notify.ts';
-import { PatchQueue, Revalidations, type OptimisticUpdate, type PatchTarget, type PropsPatch, type Reloading, type ReloadSpec } from './optimistic.ts';
+import {
+  PatchQueue,
+  Revalidations,
+  type OptimisticUpdate,
+  type PatchTarget,
+  type PropsPatch,
+  type Reloading,
+  type ReloadSpec,
+} from './optimistic.ts';
 
 export { MAX_LAYER_DEPTH } from '../protocol.ts';
 
@@ -70,7 +78,9 @@ export class Layer {
   readonly #target: PatchTarget = {
     add: (patch) => {
       const id = this.#patches.add(patch);
+
       this.#emit();
+
       return id;
     },
     settle: (ids, commit, { quiet = false } = {}) => {
@@ -79,6 +89,7 @@ export class Layer {
         this.#page = this.#patches.fold(this.#page, ids);
         this.#host.layerChanged(this);
       }
+
       this.#patches.remove(ids);
       if (!quiet) this.#emit();
     },
@@ -103,9 +114,15 @@ export class Layer {
   /** @internal */
   static create(host: LayerHost, entry: string, depth: number, page: PageObject, owner: RegionOwner): LayerControl {
     if (depth < 1 || depth > MAX_LAYER_DEPTH) {
-      throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:C6] A layer's depth is 1 to ${MAX_LAYER_DEPTH}, got ${depth}.` : `[marmeon:C6] ${depth}`);
+      throw new Error(
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? `[marmeon:C6] A layer's depth is 1 to ${MAX_LAYER_DEPTH}, got ${depth}.`
+          : `[marmeon:C6] ${depth}`,
+      );
     }
+
     const layer = new Layer(host, entry, depth, page, owner);
+
     return {
       layer,
       update: (next, drop) => layer.#update(next, drop),
@@ -156,6 +173,7 @@ export class Layer {
   /** Follows `page`. Returns the function that stops it. */
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   };
 
@@ -181,6 +199,7 @@ export class Layer {
   close({ reload }: LayerCloseOptions = {}): Promise<void> {
     if (this.#closed || this.#closing) return Promise.resolve();
     this.#closing = true;
+
     // Still open afterwards (unsaved changes, and the user chose to stay): it may be closed again.
     return this.#host.closeLayer(this, { layers: 1, ...(reload === undefined ? {} : { reload }) }).finally(() => {
       if (!this.#closed) this.#closing = false;
@@ -195,11 +214,13 @@ export class Layer {
   /** Runs `listener` once the layer leaves the screen (closed, Back, a page visit). Returns the function that stops it. */
   onClose(listener: () => void): () => void {
     this.#closeListeners.add(listener);
+
     return () => void this.#closeListeners.delete(listener);
   }
 
   #update(page: PageObject, drop?: ReadonlySet<number>): void {
     const dropped = drop ? this.#patches.remove(drop) : false;
+
     if (page === this.#page && !dropped) return;
     this.#page = page;
     this.#emit();

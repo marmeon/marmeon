@@ -14,21 +14,28 @@ export function writeProjectFile(file: string, contents: string): void {
   mkdirSync(dirname(file), { recursive: true });
   if (!existsSync(file)) {
     writeFileSync(file, contents, { flag: 'wx' });
+
     return;
   }
+
   // O_TRUNC only after the checks: a hard link to a file elsewhere would lose its content before we looked.
   let fd: number;
+
   try {
     fd = openSync(file, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
       throw new Error('A link at the name of the file, and the command would write through it.', { cause: error });
     }
+
     throw error;
   }
+
   try {
     const entry = fstatSync(fd);
-    if (!entry.isFile() || entry.nlink > 1) throw new Error('A hard link or no regular file at the name of the file, and the command would write through it.');
+
+    if (!entry.isFile() || entry.nlink > 1)
+      throw new Error('A hard link or no regular file at the name of the file, and the command would write through it.');
     ftruncateSync(fd);
     writeFileSync(fd, contents); // writes to the end on the checked descriptor, also after a short write
   } finally {
@@ -42,9 +49,13 @@ export function writeProjectFile(file: string, contents: string): void {
  */
 export function refuseLeavingProject(root: string, file: string, action: 'written' | 'read'): void {
   const link = escapesRoot(root, file);
+
   if (link === undefined) return;
   const name = relative(root, file).split(/[\\/]/).join('/');
-  throw new ConfigError(`${link.split(/[\\/]/).join('/')} leads out of the project, and ${name} would be ${action} through it. Replace the link with a real file or directory.${action === 'written' ? ' Nothing was written.' : ''}`);
+
+  throw new ConfigError(
+    `${link.split(/[\\/]/).join('/')} leads out of the project, and ${name} would be ${action} through it. Replace the link with a real file or directory.${action === 'written' ? ' Nothing was written.' : ''}`,
+  );
 }
 
 /**
@@ -54,13 +65,22 @@ export function refuseLeavingProject(root: string, file: string, action: 'writte
  */
 export function writeGeneratedFile(root: string, file: string, contents: string): void {
   const name = relative(root, file).split(/[\\/]/).join('/');
+
   refuseLeavingProject(root, file, 'written');
   try {
     writeProjectFile(file, contents);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') throw new ConfigError(`${name} is a link to nothing, and writing it would create what it points at. Remove the link. Nothing was written.`, { cause: error });
-    if (code === undefined) throw new ConfigError(`${name}: ${(error as Error).message} Remove it, then run the command again. Nothing was written.`, { cause: error });
+
+    if (code === 'EEXIST')
+      throw new ConfigError(
+        `${name} is a link to nothing, and writing it would create what it points at. Remove the link. Nothing was written.`,
+        { cause: error },
+      );
+    if (code === undefined)
+      throw new ConfigError(`${name}: ${(error as Error).message} Remove it, then run the command again. Nothing was written.`, {
+        cause: error,
+      });
     throw error;
   }
 }

@@ -9,7 +9,12 @@ interface Tables {
 }
 
 const db = new Kysely<Tables>({
-  dialect: { createAdapter: () => new SqliteAdapter(), createDriver: () => new DummyDriver(), createIntrospector: (k) => new SqliteIntrospector(k), createQueryCompiler: () => new SqliteQueryCompiler() },
+  dialect: {
+    createAdapter: () => new SqliteAdapter(),
+    createDriver: () => new DummyDriver(),
+    createIntrospector: (k) => new SqliteIntrospector(k),
+    createQueryCompiler: () => new SqliteQueryCompiler(),
+  },
 });
 
 /** An accounts query with two values of its own (`posts`, `label`) and the secret `password`. */
@@ -26,12 +31,14 @@ const base = () =>
 describe('selectionsOf', () => {
   it('separates the values a query selects under an alias from its secret() selections', () => {
     const { selected, secret: secrets } = selectionsOf(base());
+
     expect([...selected].sort()).toEqual(['label', 'posts']);
     expect([...secrets]).toEqual(['password']);
   });
 
   it('knows nothing of a plain column', () => {
     const { selected, secret: secrets } = selectionsOf(db.selectFrom('accounts').select(['id', 'email']));
+
     expect(selected.size + secrets.size).toBe(0);
   });
 });
@@ -40,16 +47,24 @@ describe('selectedExpression', () => {
   /** What the query's expression compiles to inside another select, so the text says which node it is. */
   const compiled = (query: ReturnType<typeof base>, name: string) => {
     const found = selectedExpression(query, name);
-    return found === undefined ? undefined : db.selectFrom('accounts').select(db.fn.count('id').as('c')).orderBy(found).compile().sql;
+
+    return found === undefined
+      ? undefined
+      : db.selectFrom('accounts').select(db.fn.count('id').as('c')).orderBy(found).compile().sql;
   };
 
   it('gives the expression a query selects under an alias once, without the alias', () => {
     expect(compiled(base(), 'label')).toBe('select count("id") as "c" from "accounts" order by upper("accounts"."email")');
-    expect(compiled(base(), 'posts')).toBe('select count("id") as "c" from "accounts" order by (select count(*) as "n" from "posts" where "posts"."account_id" = "accounts"."id")');
+    expect(compiled(base(), 'posts')).toBe(
+      'select count("id") as "c" from "accounts" order by (select count(*) as "n" from "posts" where "posts"."account_id" = "accounts"."id")',
+    );
   });
 
   it('knows nothing of a name selected twice under an alias', () => {
-    const twice = db.selectFrom('accounts').select((eb) => [eb.fn('upper', ['accounts.email']).as('label'), eb.fn('lower', ['accounts.email']).as('label')]);
+    const twice = db
+      .selectFrom('accounts')
+      .select((eb) => [eb.fn('upper', ['accounts.email']).as('label'), eb.fn('lower', ['accounts.email']).as('label')]);
+
     expect(selectedExpression(twice, 'label')).toBeUndefined();
   });
 
@@ -64,6 +79,7 @@ describe('selectedExpression', () => {
 describe('leaveOutSelections', () => {
   it('removes the named aliases from the compiled SQL and keeps the others', () => {
     const text = leaveOutSelections(base(), new Set(['posts'])).compile().sql;
+
     expect(text).not.toContain('as "posts"');
     expect(text).toContain('as "label"');
     expect(text).toContain('"accounts"."id"');
@@ -72,12 +88,14 @@ describe('leaveOutSelections', () => {
   it('removes them when the query is a subquery of another', () => {
     const inner = leaveOutSelections(base(), new Set(['label'])).as('a');
     const text = db.selectFrom(inner).selectAll().compile().sql;
+
     expect(text).not.toContain('as "label"');
     expect(text).toContain('as "posts"');
   });
 
   it('gives the same query back for an empty set', () => {
     const query = base();
+
     expect(leaveOutSelections(query, new Set())).toBe(query);
   });
 });

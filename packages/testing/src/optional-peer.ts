@@ -5,16 +5,21 @@ import { fileURLToPath } from 'node:url';
 /** Whether `directory` or an ancestor of it has an entry `node_modules/<name>` — the walk Node's resolver does. Any entry counts, a dangling link too. */
 async function walk(name: string, start: string): Promise<boolean> {
   let directory = start;
+
   for (;;) {
     try {
       await lstat(join(directory, 'node_modules', name));
+
       return true;
     } catch (error) {
       // Only "there is nothing" says absent; a permission error or the like leaves it unknown, which counts as installed.
       const code = (error as { code?: unknown } | null)?.code;
+
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
     }
+
     const parent = dirname(directory);
+
     if (parent === directory) return false;
     directory = parent;
   }
@@ -25,6 +30,7 @@ async function installed(name: string, from: string): Promise<boolean> {
   try {
     const written = dirname(fileURLToPath(from));
     const real = await realpath(written);
+
     return (await walk(name, written)) || (real !== written && (await walk(name, real)));
   } catch {
     // Unsure where to look: treated as installed, so the original error is thrown.
@@ -67,8 +73,10 @@ export async function importOptional<T>(
     return await load();
   } catch (error) {
     const { code } = (error ?? {}) as { code?: unknown };
+
     if (code !== 'ERR_MODULE_NOT_FOUND') throw error;
     const key = `${from}\0${name}`;
+
     if (absent.has(key)) return undefined;
     try {
       resolve(name);
@@ -76,14 +84,17 @@ export async function importOptional<T>(
     } catch (resolveError) {
       if (resolveError === error || (resolveError as { code?: unknown } | null)?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
     }
+
     try {
       await probe(name);
     } catch (probeError) {
       if ((probeError as { code?: unknown } | null)?.code === 'ERR_MODULE_NOT_FOUND' && !(await installed(name, from))) {
         absent.add(key);
+
         return undefined;
       }
     }
+
     throw error;
   }
 }

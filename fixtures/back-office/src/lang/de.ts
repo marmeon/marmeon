@@ -115,19 +115,41 @@ export default {
   },
   codes: {
     title: 'Deine Wiederherstellungscodes',
-    intro: 'Bewahre diese Codes an einem Ort auf, den nur du findest. Jeder gilt einmal, und sie werden nicht noch einmal gezeigt.',
+    intro:
+      'Bewahre diese Codes an einem Ort auf, den nur du findest. Jeder gilt einmal, und sie werden nicht noch einmal gezeigt.',
     signedOut: 'Deine anderen Browser wurden abgemeldet.',
     done: 'Fertig',
   },
   mail: {
     hello: 'Hallo {name},',
     ignore: 'Warst du das nicht, sag der Person Bescheid, die das Back Office betreibt.',
-    signedIn: { subject: 'Neue Anmeldung im Back Office', body: 'Jemand hat sich am {at} mit deinem Konto im Back Office angemeldet.' },
-    twoFactorEnabled: { subject: 'Zwei-Faktor-Anmeldung ist eingeschaltet', body: 'Für dein Konto im Back Office wurde ein zweiter Faktor eingeschaltet.' },
-    twoFactorDisabled: { subject: 'Zwei-Faktor-Anmeldung ist ausgeschaltet', body: 'Der zweite Faktor deines Kontos im Back Office wurde ausgeschaltet.' },
-    authenticatorRemoved: { subject: 'Die Authenticator-App wurde entfernt', body: 'Die Authenticator-App wurde von deinem Konto im Back Office entfernt. Deine Passkeys schützen es weiterhin.' },
-    twoFactorDisabledByOperator: { subject: 'Die Zwei-Faktor-Anmeldung wurde von einem Operator entfernt', body: 'Ein Operator hat die Authenticator-App, die Passkeys und die Wiederherstellungscodes deines Kontos im Back Office entfernt.' },
-    twoFactorDisabledByReset: { subject: 'Die Zwei-Faktor-Anmeldung wurde zurückgesetzt', body: 'Die zweiten Faktoren deines Kontos im Back Office wurden zurückgesetzt.' },
-    passkeyAdded: { subject: 'Ein Passkey wurde hinzugefügt', body: 'Deinem Konto im Back Office wurde ein Passkey hinzugefügt.' },
+    signedIn: {
+      subject: 'Neue Anmeldung im Back Office',
+      body: 'Jemand hat sich am {at} mit deinem Konto im Back Office angemeldet.',
+    },
+    twoFactorEnabled: {
+      subject: 'Zwei-Faktor-Anmeldung ist eingeschaltet',
+      body: 'Für dein Konto im Back Office wurde ein zweiter Faktor eingeschaltet.',
+    },
+    twoFactorDisabled: {
+      subject: 'Zwei-Faktor-Anmeldung ist ausgeschaltet',
+      body: 'Der zweite Faktor deines Kontos im Back Office wurde ausgeschaltet.',
+    },
+    authenticatorRemoved: {
+      subject: 'Die Authenticator-App wurde entfernt',
+      body: 'Die Authenticator-App wurde von deinem Konto im Back Office entfernt. Deine Passkeys schützen es weiterhin.',
+    },
+    twoFactorDisabledByOperator: {
+      subject: 'Die Zwei-Faktor-Anmeldung wurde von einem Operator entfernt',
+      body: 'Ein Operator hat die Authenticator-App, die Passkeys und die Wiederherstellungscodes deines Kontos im Back Office entfernt.',
+    },
+    twoFactorDisabledByReset: {
+      subject: 'Die Zwei-Faktor-Anmeldung wurde zurückgesetzt',
+      body: 'Die zweiten Faktoren deines Kontos im Back Office wurden zurückgesetzt.',
+    },
+    passkeyAdded: {
+      subject: 'Ein Passkey wurde hinzugefügt',
+      body: 'Deinem Konto im Back Office wurde ein Passkey hinzugefügt.',
+    },
   },
 } satisfies Messages<typeof en>;

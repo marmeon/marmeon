@@ -64,7 +64,13 @@ type NotJson<T, Depth extends unknown[] = []> = Depth['length'] extends 8
       : T extends readonly (infer Item)[]
         ? NotJson<Item, [...Depth, 0]>
         : T extends object
-          ? { [P in keyof T]-?: {} extends Pick<T, P> ? NotJson<Exclude<T[P], undefined>, [...Depth, 0]> : undefined extends T[P] ? T[P] : NotJson<T[P], [...Depth, 0]> }[keyof T]
+          ? {
+              [P in keyof T]-?: {} extends Pick<T, P>
+                ? NotJson<Exclude<T[P], undefined>, [...Depth, 0]>
+                : undefined extends T[P]
+                  ? T[P]
+                  : NotJson<T[P], [...Depth, 0]>;
+            }[keyof T]
           : T;
 
 /** What a JSON column reads as: the type `JsonTypes` declares for key `K`, `Json` without one, a message where the declared type is no JSON. */
@@ -104,7 +110,9 @@ export type OwnedTables<All, Owners, M extends string> = {
 };
 /** Other modules' exposed tables — readable, never writable. */
 export type ExposedToOthers<All, Owners, Exposed, M extends string> = {
-  [T in keyof All as T extends keyof Exposed ? (T extends keyof Owners ? (Owners[T] extends M ? never : T) : never) : never]: ReadOnlyTable<All[T]>;
+  [
+    T in keyof All as T extends keyof Exposed ? (T extends keyof Owners ? (Owners[T] extends M ? never : T) : never) : never
+  ]: ReadOnlyTable<All[T]>;
 };
 /**
  * `unknown` for a table name `withTables` may declare, `never` for one it may not: a name that is not one literal (an index signature,
@@ -112,16 +120,24 @@ export type ExposedToOthers<All, Owners, Exposed, M extends string> = {
  * or equals a known table in any letter case (SQLite matches names without regard to case).
  */
 type UnknownName<All, K> = K extends string
-  ? {} extends Record<K, 1> ? never
-    : K extends `${string}.${string}` | `${string} as ${string}` ? never
-    : [Extract<Lowercase<keyof All & string>, Lowercase<K>>] extends [never] ? unknown : never
+  ? {} extends Record<K, 1>
+    ? never
+    : K extends `${string}.${string}` | `${string} as ${string}`
+      ? never
+      : [Extract<Lowercase<keyof All & string>, Lowercase<K>>] extends [never]
+        ? unknown
+        : never
   : never;
 
 /** The arguments `withTables` takes: none — and, for `never` and `any`, which would name every table, one that cannot be given. */
 type DeclaredTables<T> = 0 extends 1 & T ? [never] : [T] extends [never] ? [never] : [];
 
 /** Tables Marmeon does not know, declared with `withTables<…>()` on a module's database — readable, never writable. */
-export type ForeignTables<Foreign> = 0 extends 1 & Foreign ? {} : [Foreign] extends [never] ? {} : { [T in keyof Foreign]: ReadOnlyTable<Foreign[T]> };
+export type ForeignTables<Foreign> = 0 extends 1 & Foreign
+  ? {}
+  : [Foreign] extends [never]
+    ? {}
+    : { [T in keyof Foreign]: ReadOnlyTable<Foreign[T]> };
 /**
  * The tables a module's database sees: its own, other modules' `exposes` tables (for reading) and `Foreign` ones (for
  * reading).
@@ -144,9 +160,28 @@ export const READ_METHODS = ['selectFrom', 'selectNoFrom', 'fn', 'case', 'dynami
  * `$omitTables`, `$pickTables`, which hand back a plain `Kysely` without the module's own `insertInto`.
  */
 export const WRITE_METHODS = [
-  'insertInto', 'replaceInto', 'updateTable', 'deleteFrom', 'mergeInto', 'transaction', 'startTransaction', 'connection',
-  'with', 'withRecursive', 'withSchema', 'withTables', 'withPlugin', 'withoutPlugins',
-  'schema', 'introspection', 'executeQuery', 'getExecutor', 'destroy', '$extendTables', '$omitTables', '$pickTables',
+  'insertInto',
+  'replaceInto',
+  'updateTable',
+  'deleteFrom',
+  'mergeInto',
+  'transaction',
+  'startTransaction',
+  'connection',
+  'with',
+  'withRecursive',
+  'withSchema',
+  'withTables',
+  'withPlugin',
+  'withoutPlugins',
+  'schema',
+  'introspection',
+  'executeQuery',
+  'getExecutor',
+  'destroy',
+  '$extendTables',
+  '$omitTables',
+  '$pickTables',
 ] as const;
 
 type ReadMethods = (typeof READ_METHODS)[number];
@@ -156,15 +191,26 @@ type ReadMethods = (typeof READ_METHODS)[number];
  * for reading and joins. Writes take only an own table as target — insert, update and delete
  * (restricting the columns alone would not stop `insert` or `delete`).
  */
-export type ModuleDatabase<All, Owners, Exposed, M extends string, Foreign = {}> = Pick<Kysely<ModuleTables<All, Owners, Exposed, M, Foreign>>, ReadMethods> & {
-  insertInto<T extends keyof OwnedTables<All, Owners, M> & string>(table: T): InsertQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, InsertResult>;
-  updateTable<T extends keyof OwnedTables<All, Owners, M> & string>(table: T): UpdateQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, T, UpdateResult>;
-  deleteFrom<T extends keyof OwnedTables<All, Owners, M> & string>(table: T): DeleteQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, DeleteResult>;
+export type ModuleDatabase<All, Owners, Exposed, M extends string, Foreign = {}> = Pick<
+  Kysely<ModuleTables<All, Owners, Exposed, M, Foreign>>,
+  ReadMethods
+> & {
+  insertInto<T extends keyof OwnedTables<All, Owners, M> & string>(
+    table: T,
+  ): InsertQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, InsertResult>;
+  updateTable<T extends keyof OwnedTables<All, Owners, M> & string>(
+    table: T,
+  ): UpdateQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, T, UpdateResult>;
+  deleteFrom<T extends keyof OwnedTables<All, Owners, M> & string>(
+    table: T,
+  ): DeleteQueryBuilder<ModuleTables<All, Owners, Exposed, M, Foreign>, T, DeleteResult>;
   transaction(): { execute<R>(callback: (trx: ModuleDatabase<All, Owners, Exposed, M, Foreign>) => Promise<R>): Promise<R> };
   /**
    * Types tables Marmeon does not know (made with `schema.raw()` or by another tool) for reading and joins: `db.withTables<{ legacy_orders: { id: number } }>()`.
    * Never for writing, and never under the name of a table the schema knows — that would reach another module's table that is not exposed.
    * At runtime it returns the same connection. See `docs/queries.md#module-boundaries`.
    */
-  withTables<T extends Record<string, Record<string, unknown>> & { [K in keyof T]: UnknownName<All, K> }>(...unnamed: DeclaredTables<T>): ModuleDatabase<All, Owners, Exposed, M, Foreign & T>;
+  withTables<T extends Record<string, Record<string, unknown>> & { [K in keyof T]: UnknownName<All, K> }>(
+    ...unnamed: DeclaredTables<T>
+  ): ModuleDatabase<All, Owners, Exposed, M, Foreign & T>;
 };

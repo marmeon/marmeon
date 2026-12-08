@@ -32,7 +32,10 @@ export async function warmUp(): Promise<void> {
   });
   try {
     await real.post('/register', { form }).assertRedirect('/register/sent');
-    await real.make(QueueConnections).worker('database', 10).run({ queues: ['*'], stopWhenEmpty: true });
+    await real
+      .make(QueueConnections)
+      .worker('database', 10)
+      .run({ queues: ['*'], stopWhenEmpty: true });
   } finally {
     await real.close();
   }

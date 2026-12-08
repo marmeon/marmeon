@@ -6,7 +6,9 @@ import { OfficePasskeys } from './guard.ts';
 
 export const PasskeyConfirmRequest = defineRequest({
   schema: r.object({
-    response: r.value<AuthenticationResponseJSON>((value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.challenge.failed')),
+    response: r.value<AuthenticationResponseJSON>((value) =>
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.challenge.failed',
+    ),
   }),
 });
 
@@ -29,8 +31,14 @@ export class OfficePasskeyConfirmController extends Controller {
 
   async handle(ctx: ContextOf<typeof PasskeyConfirmRequest>) {
     const done = await this.#passkeys.confirm(ctx.body.response);
+
     if (done.ok) return this.redirect().intended().route('office.secure');
-    if (done.error.kind === 'throttled') return this.json({ error: this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds }) }, { status: 429 });
+    if (done.error.kind === 'throttled')
+      return this.json(
+        { error: this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds }) },
+        { status: 429 },
+      );
+
     return this.json({ error: this.#translator.get('office.challenge.failed') }, { status: 422 });
   }
 }

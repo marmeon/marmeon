@@ -20,6 +20,7 @@ class Texted {
   via() {
     return ['database', 'sms'] as const;
   }
+
   toDatabase(data: NotificationData<typeof Texted>) {
     return { code: data.code };
   }
@@ -33,6 +34,7 @@ class Leaky {
   via() {
     return ['database'] as const;
   }
+
   toDatabase(data: NotificationData<typeof Leaky>) {
     return { code: data.code, secret: data.secret };
   }
@@ -72,6 +74,7 @@ class TeamNews {
   via(_team: { readonly id: string; readonly name: string }) {
     return ['database'] as const;
   }
+
   toDatabase() {
     return {};
   }
@@ -90,6 +93,7 @@ export async function sends(): Promise<void> {
   // Fine: a member, a registered shape, the data its schema takes.
   const id: string = await notifications.send(ada, OrderShipped, { orderId: 'o-1' });
   const ids: string[] = await notifications.send([ada, { type: 'member', id: 2 }], Welcome, { code: 'x' });
+
   await notifications.sendNow(ada, Welcome, { code: 'x' });
   await notifications.send({ type: 'team', id: 'core' }, TeamNews, {});
   void id;
@@ -136,6 +140,7 @@ export class Checked implements Notification<'member'> {
   via(member: Member) {
     return member.verified ? (['database', 'mail'] as const) : (['database'] as const);
   }
+
   // An annotated return checks the fields where they are written.
   toDatabase(data: NotificationData<typeof Checked>): DatabaseInput<typeof Checked> {
     // @ts-expect-error — not in static database

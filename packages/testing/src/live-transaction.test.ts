@@ -22,14 +22,17 @@ class PinNotesController extends Controller {
     this.#connections = connections;
     this.#broadcast = broadcast;
   }
+
   async handle() {
     const db = this.#connections.get<NotesTables>();
+
     await this.#connections.transaction(async () => {
       for (const title of ['a', 'b', 'c']) {
         await db.insertInto('notes').values({ title, pinned: true }).execute();
         await this.#broadcast.refresh('board.1', { only: ['notes'] });
       }
     });
+
     return new Response(null, { status: 204 });
   }
 }
@@ -37,7 +40,13 @@ class PinNotesController extends Controller {
 const definition: ApplicationDefinition = {
   root: workspaceTempDir('marmeon-testing-live-transaction-'),
   discover: false,
-  providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, DatabaseServiceProvider, LiveServiceProvider],
+  providers: [
+    EncryptionServiceProvider,
+    HttpServiceProvider,
+    SessionServiceProvider,
+    DatabaseServiceProvider,
+    LiveServiceProvider,
+  ],
   modules: [
     defineModule({
       name: 'notes',
@@ -50,6 +59,7 @@ const env = { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', DB_DRIVER: 'sqli
 
 describe.each(['refresh', 'isolated'] as const)('a bulk change in one transaction, database: %s', (database) => {
   let app: TestApp | undefined;
+
   afterEach(async () => {
     await app?.close();
     app = undefined;

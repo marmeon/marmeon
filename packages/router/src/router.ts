@@ -1,19 +1,43 @@
 import { Html, Redactor, type ErrorCode } from '@marmeon/core';
 import { ISLAND_CONTROLLER, withCode } from '@marmeon/core/internal';
-import { formatAccessProblems, isEveryone, isScoped, openBindings, RouteAccessError, routeAccess, type AccessProblem } from './access.ts';
+import {
+  formatAccessProblems,
+  isEveryone,
+  isScoped,
+  openBindings,
+  RouteAccessError,
+  routeAccess,
+  type AccessProblem,
+} from './access.ts';
 import { buildWithNew } from './default-resolver.ts';
 import { HttpError } from './errors.ts';
 import { addsConflicts, addsOf, runPipeline, type AddsConflict } from './middleware.ts';
 import { GLOBAL, MiddlewareGroups } from './middleware-groups.ts';
 import { createRequestState, lowerBodyLimit, type RequestState } from './request.ts';
 import { isLiveValidation, liveValidationFields, VALIDATED_HEADER } from './live-validation.ts';
-import { authorizeRequest, nothingToValidate, unauthorized, validateRequest, ValidationError, type RequestDefinition, type ValidationHook } from './request-definition.ts';
+import {
+  authorizeRequest,
+  nothingToValidate,
+  unauthorized,
+  validateRequest,
+  ValidationError,
+  type RequestDefinition,
+  type ValidationHook,
+} from './request-definition.ts';
 import { isResponse } from './response.ts';
 import { isFallbackDefinition, Route, type RegistrarAudit } from './route.ts';
 import { RouteDefinition } from './route-definition.ts';
 import type { UrlLocales } from './url-locales.ts';
 import type { CheckRouteName, RouteArgs, RouteNameInput } from './routes.ts';
-import type { AnyAction, AnyMiddleware, ClassResolver, ControllerClass, HttpContext, HttpMethod, MiddlewareHandler } from './types.ts';
+import type {
+  AnyAction,
+  AnyMiddleware,
+  ClassResolver,
+  ControllerClass,
+  HttpContext,
+  HttpMethod,
+  MiddlewareHandler,
+} from './types.ts';
 import { localLocation } from './local-location.ts';
 import { matchParams, restSegmentProblem, tokenizePattern } from './pattern.ts';
 import { restParam, restShape } from './rest-path.ts';
@@ -110,6 +134,7 @@ const RESERVED_PREFIX = '/_marmeon';
 function seenByServer(path: string): string | undefined {
   if (!path.startsWith('/')) return undefined;
   const segments = path === '/' ? [] : path.slice(1).split('/');
+
   if (segments.some((segment) => restSegmentProblem(segment) !== undefined)) return undefined;
   try {
     return decodeURI(`/${segments.map(encodeURIComponent).join('/')}`.replace(/%25/g, '%2525'));
@@ -136,13 +161,19 @@ export const namesOtherLocale = (params: Readonly<Record<string, string>>, suppo
  */
 function unprefixedOf(urlLocales: UrlLocales | undefined): string | undefined {
   const value = urlLocales?.unprefixed;
+
   if (value === undefined) return undefined;
-  if (!urlLocales!.supported.includes(value)) throw new Error(`The locale without a prefix [${value}] is none of the supported ones (${urlLocales!.supported.join(', ')}).`);
+  if (!urlLocales!.supported.includes(value))
+    throw new Error(
+      `The locale without a prefix [${value}] is none of the supported ones (${urlLocales!.supported.join(', ')}).`,
+    );
+
   return value;
 }
 
 const isReserved = (path: string): boolean => {
   const lower = path.toLowerCase();
+
   return lower === RESERVED_PREFIX || lower.startsWith(`${RESERVED_PREFIX}/`);
 };
 
@@ -161,7 +192,9 @@ export const defaultToResponse: ResponseFactory = (result) => {
   if (result === undefined || result === null) return new Response(null, { status: 204 });
   // A string is text, never markup: a route that echoes input must not become reflected XSS. Markup is an `Html`.
   if (typeof result === 'string') return new Response(result, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-  if (result instanceof Html) return new Response(Html.prototype.toString.call(result), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  if (result instanceof Html)
+    return new Response(Html.prototype.toString.call(result), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+
   return Response.json(result);
 };
 
@@ -213,7 +246,11 @@ export interface RouteConflict {
  */
 export function routeShape(path: string): string {
   return tokenizePattern(path)
-    .map((token) => ('text' in token ? token.text : `/:${token.constraint === undefined ? '' : `{${token.constraint}}`}${token.optional ? '?' : ''}${token.rest ? '*' : ''}`))
+    .map((token) =>
+      'text' in token
+        ? token.text
+        : `/:${token.constraint === undefined ? '' : `{${token.constraint}}`}${token.optional ? '?' : ''}${token.rest ? '*' : ''}`,
+    )
     .join('');
 }
 
@@ -223,7 +260,10 @@ export function routeShape(path: string): string {
  *
  * @internal
  */
-export function describeRouteConflict({ first, second, methods, kind }: RouteConflict, path: (route: RouteDefinition) => string = showPath): string {
+export function describeRouteConflict(
+  { first, second, methods, kind }: RouteConflict,
+  path: (route: RouteDefinition) => string = showPath,
+): string {
   const where = (route: RouteDefinition) => (route.site ? ` (${route.site})` : '');
   const own = second.methods.join('|');
   const shown = second.generatedFrom
@@ -233,12 +273,17 @@ export function describeRouteConflict({ first, second, methods, kind }: RouteCon
   const dead = methods.length === reached.size && methods.every((method) => reached.has(method));
   const which = dead ? 'never answers' : `never answers for ${methods.join('|')}`;
   const why = kind === 'rest' ? 'takes the rest of that path' : 'has the same path';
+
   return `${shown} ${which}: ${first.methods.join('|')} ${path(first)}${where(first)} ${why} and is registered first — change the path of one of them${dead ? '' : ' (or the methods of one of them)'}. See docs/routing.md#route-order.`;
 }
 
 /** One line per conflict: the route, the key and both layers; `path` lets a caller redact the path. @internal */
-export function describeMiddlewareProblem({ route, key, first, second }: MiddlewareProblem, path: (route: RouteDefinition) => string = showPath): string {
+export function describeMiddlewareProblem(
+  { route, key, first, second }: MiddlewareProblem,
+  path: (route: RouteDefinition) => string = showPath,
+): string {
   const named = (layer: MiddlewareProblem['first']) => `"${layer.name}"`;
+
   return (
     `${route.methods.join('|')} ${path(route)}: ${named(first)} and ${named(second)} both add "${key}" to the context. ` +
     'Remove one of them: two calls of authenticate() are two middleware, and a route runs both. See docs/middleware.md#listed-twice.'
@@ -307,13 +352,18 @@ export class Router {
    */
   get registrationOrder(): readonly RouteDefinition[] {
     const routes = this.#routes.filter((route) => !isFallbackDefinition(route));
+
     if (this.#unprefixedLocale !== undefined) {
       // The address of the unprefixed locale is a page like the others: it sits right behind its route, so the order of the route files holds for it too.
-      const placed = (list: readonly RouteDefinition[]) => list.flatMap((route) => [route, ...(this.#defaultAddresses.has(route) ? [this.#defaultAddresses.get(route)!] : [])]);
+      const placed = (list: readonly RouteDefinition[]) =>
+        list.flatMap((route) => [route, ...(this.#defaultAddresses.has(route) ? [this.#defaultAddresses.get(route)!] : [])]);
+
       return [...placed(routes.filter((route) => route.reserved)), ...placed(routes.filter((route) => !route.reserved))];
     }
+
     // The routes without a locale come last: a route of the app always wins, and they answer only what would be a 404 otherwise.
     const variants = [...this.#unprefixed.values()].filter((variant) => !this.#fallbackVariants.has(variant));
+
     return [...routes.filter((route) => route.reserved), ...routes.filter((route) => !route.reserved), ...variants];
   }
 
@@ -325,9 +375,11 @@ export class Router {
    * @internal
    */
   get fallbacks(): readonly RouteDefinition[] {
-    const addresses = this.#unprefixedLocale === undefined
-      ? [...this.#unprefixed.values()].filter((variant) => this.#fallbackVariants.has(variant))
-      : [...this.#defaultAddresses.values()].filter((address) => this.#fallbackDefaults.has(address));
+    const addresses =
+      this.#unprefixedLocale === undefined
+        ? [...this.#unprefixed.values()].filter((variant) => this.#fallbackVariants.has(variant))
+        : [...this.#defaultAddresses.values()].filter((address) => this.#fallbackDefaults.has(address));
+
     return [...this.#routes.filter(isFallbackDefinition), ...addresses].sort(fallbackOrder);
   }
 
@@ -345,22 +397,27 @@ export class Router {
     // A value that is no string (a JavaScript caller's `undefined`) is no path anyone could take: refused, not free.
     if (typeof path !== 'string' || !path.startsWith('/')) return { by: 'invalid' };
     const seen = seenByServer(path);
+
     if (seen === undefined) return { by: 'invalid' };
     if (isReserved(path)) return { by: 'framework', reason: 'reserved' };
     if (path === '/assets' || path.startsWith('/assets/')) return { by: 'framework', reason: 'assets' };
-    if ((path === '/sitemap.xml' || path === '/robots.txt') && this.#routes.some((route) => route.inSitemap)) return { by: 'framework', reason: 'sitemap' };
+    if ((path === '/sitemap.xml' || path === '/robots.txt') && this.#routes.some((route) => route.inSitemap))
+      return { by: 'framework', reason: 'sitemap' };
     // The server answers these before any route; a path of its own (a moved health check) counts like the default.
     if (this.#healthPaths.includes(path)) return { by: 'framework', reason: 'health' };
     for (const route of this.registrationOrder) {
       if (!route.methods.includes('GET')) continue;
       const params = matchParams(route.path, seen);
+
       if (!params) continue;
       // Not bound (an app without `@marmeon/i18n`): any first segment may be a locale, so the route claims it.
       if (route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) continue;
       // A path that starts with a locale is that locale's, never the address of the unprefixed one.
       if (this.#isDefaultAddress(route) && this.#namesLocale(seen)) continue;
+
       return { by: 'route', route: route.generatedFrom ?? route };
     }
+
     return undefined;
   }
 
@@ -372,11 +429,18 @@ export class Router {
    */
   fallbackFor(path: string): RouteDefinition | undefined {
     const seen = typeof path === 'string' ? seenByServer(path) : undefined;
+
     if (seen === undefined) return undefined;
+
     // The server limits a localized fallback to the app's locales: `/fr/x` is for the address without a locale (or a fallback of the root), not for it.
     return this.fallbacks.find((route) => {
       const params = matchParams(route.path, seen);
-      return params !== undefined && !(route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) && !(this.#isDefaultAddress(route) && this.#namesLocale(seen));
+
+      return (
+        params !== undefined &&
+        !(route.localized && namesOtherLocale(params, this.#urlLocales?.supported)) &&
+        !(this.#isDefaultAddress(route) && this.#namesLocale(seen))
+      );
     });
   }
 
@@ -414,12 +478,17 @@ export class Router {
 
   /** Whether `route` is the address a localized route has for the unprefixed locale (not the redirecting one of the other mode). */
   #isDefaultAddress(route: RouteDefinition): boolean {
-    return this.#unprefixedLocale !== undefined && route.generatedFrom !== undefined && this.#defaultAddresses.get(route.generatedFrom) === route;
+    return (
+      this.#unprefixedLocale !== undefined &&
+      route.generatedFrom !== undefined &&
+      this.#defaultAddresses.get(route.generatedFrom) === route
+    );
   }
 
   /** Whether the path's first segment is a locale of the app; unbound (no locales known) it is not asked, the router stays conservative. */
   #namesLocale(path: string): boolean {
     const supported = this.#urlLocales?.supported;
+
     return supported !== undefined && namesLocaleSegment(path, supported);
   }
 
@@ -453,10 +522,18 @@ export class Router {
     // The route without its locale decides nothing: it only redirects to the localized route, which answers for itself.
     if (this.#framework.has(route) || route.generatedFrom) return [];
     const checks = routeAccess(route);
+
     if (checks.length === 0) return [{ kind: 'undecided', route }];
     if (!checks.every(isEveryone)) return [];
     const write = !route.methods.every((method) => method === 'GET' || method === 'HEAD');
-    return openBindings(route).map((binding) => ({ kind: 'open-binding', route, param: binding.param, binder: binding.binder.name, write }));
+
+    return openBindings(route).map((binding) => ({
+      kind: 'open-binding',
+      route,
+      param: binding.param,
+      binder: binding.binder.name,
+      write,
+    }));
   }
 
   load(...definitions: RouteDefinitions[]): this;
@@ -468,59 +545,86 @@ export class Router {
 
     const audit: RegistrarAudit[] = [];
     let sealed = false;
-    const root = new Route((route) => {
-      // A route added once the files have run (a stored registrar, an async register function) would have skipped every check made at load.
-      if (sealed) throw new Error(`A route was registered after its routes were loaded${route.site ? ` (${route.site})` : ''}: register routes synchronously, inside the defineRoutes() callback.`);
-      this.#routes.push(route);
-      this.#snapshot = undefined;
-    }, {
-      prefix: options.prefix ?? '/',
-      namePrefix: '',
-      middleware: [],
-      group: options.group,
-      audit,
-    });
+    const root = new Route(
+      (route) => {
+        // A route added once the files have run (a stored registrar, an async register function) would have skipped every check made at load.
+        if (sealed)
+          throw new Error(
+            `A route was registered after its routes were loaded${route.site ? ` (${route.site})` : ''}: register routes synchronously, inside the defineRoutes() callback.`,
+          );
+        this.#routes.push(route);
+        this.#snapshot = undefined;
+      },
+      {
+        prefix: options.prefix ?? '/',
+        namePrefix: '',
+        middleware: [],
+        group: options.group,
+        audit,
+      },
+    );
     const before = this.#routes.length;
+
     try {
       for (const definition of definitions) {
         const returned: unknown = definition.register(root);
+
         if (typeof (returned as { then?: unknown } | undefined)?.then === 'function') {
-          throw new Error('defineRoutes() takes a synchronous function: routes registered after its first await would escape the checks made at load.');
+          throw new Error(
+            'defineRoutes() takes a synchronous function: routes registered after its first await would escape the checks made at load.',
+          );
         }
       }
     } finally {
       sealed = true;
     }
+
     const dropped = audit.find((entry) => !entry.used);
+
     if (dropped) {
       if (dropped.method === 'afterAuthorize') {
-        throw new Error(`Route.afterAuthorize() at ${dropped.site ?? 'a route file'} made a registrar that never registered a route: its hook applies only to routes registered through the registrar it returns — keep it in a constant (const shared = Route.afterAuthorize(…)) and register through that.`);
+        throw new Error(
+          `Route.afterAuthorize() at ${dropped.site ?? 'a route file'} made a registrar that never registered a route: its hook applies only to routes registered through the registrar it returns — keep it in a constant (const shared = Route.afterAuthorize(…)) and register through that.`,
+        );
       }
-      throw new Error(`Route.authorize() at ${dropped.site ?? 'a route file'} made a registrar that never registered a route: its check applies only to routes registered through the registrar it returns — keep it in a constant (const admin = Route.authorize(…)) and register through that. A condition belongs around the whole \`Route.authorize(…)…\` call, not around the routes after it.`);
+
+      throw new Error(
+        `Route.authorize() at ${dropped.site ?? 'a route file'} made a registrar that never registered a route: its check applies only to routes registered through the registrar it returns — keep it in a constant (const admin = Route.authorize(…)) and register through that. A condition belongs around the whole \`Route.authorize(…)…\` call, not around the routes after it.`,
+      );
     }
+
     if (options.framework === FRAMEWORK_ROUTES) {
       // The exemption is for the framework's own paths alone: a marker in the wrong hands cannot open `/admin`.
       for (const route of this.#routes.slice(before)) {
         if (!isReserved(route.path)) {
-          throw new Error(`${route.methods.join('|')} ${showPath(route)}: only routes under /_marmeon/ load as the framework's own — give this one a decision with Route.authorize(…).`);
+          throw new Error(
+            `${route.methods.join('|')} ${showPath(route)}: only routes under /_marmeon/ load as the framework's own — give this one a decision with Route.authorize(…).`,
+          );
         }
+
         route.reserved = true;
         this.#framework.add(route);
       }
     }
+
     // Compared lowercase and against the marker itself, not truthiness: a path that looks like the framework's must fail closed.
     if (options.framework !== FRAMEWORK_ROUTES) {
       for (const route of this.#routes.slice(before)) {
         if (isReserved(route.path)) {
-          throw new Error(`${route.methods.join('|')} ${route.path}: paths under /_marmeon/ belong to the framework — give the routes of an app or a package a prefix of their own. See docs/routing.md#the-frameworks-paths.`);
+          throw new Error(
+            `${route.methods.join('|')} ${route.path}: paths under /_marmeon/ belong to the framework — give the routes of an app or a package a prefix of their own. See docs/routing.md#the-frameworks-paths.`,
+          );
         }
       }
     }
+
     // A binder that ignores `binding.scope` would find a record of another parent; untyped code gets past the type that refuses it.
     for (const route of this.#routes.slice(before)) {
       const unscoped = unscopedBinder(route);
+
       if (unscoped) throw unscoped;
     }
+
     // Nothing a request does (`ctx.route`) may change a route for the requests after it.
     for (const route of this.#routes.slice(before)) route.seal();
     for (const route of this.#routes.slice(before)) {
@@ -536,6 +640,7 @@ export class Router {
         site: route.site,
         generatedFrom: route,
       });
+
       address.seal();
       this.#defaultAddresses.set(route, address);
       if (isFallbackDefinition(route)) this.#fallbackDefaults.add(address);
@@ -550,14 +655,17 @@ export class Router {
         site: route.site,
         generatedFrom: route,
       });
+
       variant.seal();
       this.#unprefixed.set(route, variant);
       if (isFallbackDefinition(route)) this.#fallbackVariants.add(variant);
     }
+
     this.#checkFallbacks(this.#routes.slice(before));
     for (const route of this.#routes.slice(before)) if (route.inSitemap) checkSitemapRoute(route);
     this.#indexNames();
     for (const route of this.#routes.slice(before)) for (const check of this.#routeChecks) check(route, this.#resolve);
+
     return this;
   }
 
@@ -570,6 +678,7 @@ export class Router {
   checkRoutes(check: RouteCheck): this {
     this.#routeChecks.push(check);
     for (const route of this.#routes) check(route, this.#resolve);
+
     return this;
   }
 
@@ -581,6 +690,7 @@ export class Router {
    */
   beforeMiddleware(hook: RouteStartHook): this {
     this.#startHooks.push(hook);
+
     return this;
   }
 
@@ -592,6 +702,7 @@ export class Router {
    */
   checkPipelines(check: PipelineCheck): this {
     this.#pipelineChecks.push(check);
+
     return this;
   }
 
@@ -603,6 +714,7 @@ export class Router {
    */
   checkStart(check: () => readonly PipelineFinding[]): this {
     this.#startChecks.push(check);
+
     return this;
   }
 
@@ -617,12 +729,14 @@ export class Router {
    */
   beforeValidation(hook: ValidationHook): this {
     this.#validationHooks.push(hook);
+
     return this;
   }
 
   /** Answers requests an interceptor claims in the route's place (see {@link RouteInterceptor}). For packages, while booting. */
   intercept(interceptor: RouteInterceptor): this {
     this.#interceptors.push(interceptor);
+
     return this;
   }
 
@@ -638,9 +752,12 @@ export class Router {
   middlewareFor(route: RouteDefinition): readonly AnyMiddleware[] {
     // Worked out once per route (every request of it needs the same list) — again only after a group changed.
     const cached = this.#middlewareOf.get(route);
+
     if (cached?.version === this.middleware.version) return cached.list;
     const list = this.#pipelineOf(route);
+
     this.#middlewareOf.set(route, { version: this.middleware.version, list });
+
     return list;
   }
 
@@ -648,7 +765,10 @@ export class Router {
    * The list a route runs, layer by layer: the router's global, then `declared.global`, the router's group, `declared[group]`, the
    * route's own. As at boot, where the app's definition is appended after the framework's own. Deduplicated at the first place.
    */
-  #pipelineOf(route: RouteDefinition, declared: Partial<Record<string, readonly AnyMiddleware[]>> = {}): readonly AnyMiddleware[] {
+  #pipelineOf(
+    route: RouteDefinition,
+    declared: Partial<Record<string, readonly AnyMiddleware[]>> = {},
+  ): readonly AnyMiddleware[] {
     const group = route.group;
     const all = [
       ...this.middleware.get(GLOBAL),
@@ -657,6 +777,7 @@ export class Router {
       ...(group ? (declared[group] ?? []) : []),
       ...route.middleware,
     ];
+
     return Object.freeze([...new Set(all)]);
   }
 
@@ -679,10 +800,13 @@ export class Router {
    */
   pipelineProblems(declared: Partial<Record<string, readonly AnyMiddleware[]>> = {}): PipelineProblem[] {
     if (this.#pipelineChecks.length === 0) return [];
+
     return this.#routes.flatMap((route) => {
       const pipeline = Object.keys(declared).length === 0 ? this.middlewareFor(route) : this.#pipelineOf(route, declared);
+
       return this.#pipelineChecks.flatMap((check) => {
         const finding = check(route, pipeline);
+
         return finding === undefined ? [] : [{ route, ...finding }];
       });
     });
@@ -701,24 +825,35 @@ export class Router {
     const before: { readonly route: RouteDefinition; readonly shape: string; readonly prefix: string | undefined }[] = [];
     // Hono answers HEAD through the GET routes: a route of HEAD alone never matches, so it keeps nothing from a later route.
     const answered = (first: RouteDefinition): readonly HttpMethod[] => first.methods.filter((method) => method !== 'HEAD');
+
     for (const route of this.registrationOrder) {
       if (this.#framework.has(route)) continue;
       // A localized route answers only the app's locales, so its first segment is no free parameter: it clashes with another localized route alone.
       const shape = route.localized ? `/:{locale}${routeShape(route.path.replace(/^\/:locale/, ''))}` : routeShape(route.path);
       const open = new Set<HttpMethod>(route.methods.map((method) => (method === 'HEAD' ? 'GET' : method)));
+
       // In registration order, so each report names the earliest route that takes the methods; an earlier rest route answers its own prefix and every path below it.
       for (const { route: first, shape: firstShape, prefix } of before) {
         if (open.size === 0) break;
-        const kind = firstShape === shape ? 'same-path' : prefix !== undefined && (shape === prefix || shape.startsWith(`${prefix}/`)) ? 'rest' : undefined;
+        const kind =
+          firstShape === shape
+            ? 'same-path'
+            : prefix !== undefined && (shape === prefix || shape.startsWith(`${prefix}/`))
+              ? 'rest'
+              : undefined;
+
         // The routes without a locale of two localized routes clash because the routes themselves do, which is reported once.
         if (kind === undefined || (route.generatedFrom && first.generatedFrom)) continue;
         const shared = [...open].filter((method) => answered(first).includes(method));
+
         if (shared.length === 0) continue;
         conflicts.push({ first, second: route, methods: shared, kind });
         for (const method of shared) open.delete(method);
       }
+
       before.push({ route, shape, prefix: shape.endsWith('/:*') ? shape.slice(0, -3) : undefined });
     }
+
     return conflicts;
   }
 
@@ -743,37 +878,53 @@ export class Router {
   dispatch(route: RouteDefinition, given: DispatchInput, options: DispatchOptions = {}): Promise<Response> {
     let input = given;
     const rest = restShape(route.path);
+
     if (rest) {
       // Security invariant: the value is worked out from the raw path, never from the server's match (`%2F` and `//host` would
       // reach the controller as paths of this site), and it replaces whatever a caller passed under that name.
       const url = new URL(given.request.url);
       const found = restParam(route.path, url.pathname, given.request.method, url.search, given.params);
+
       if (found.kind === 'refused') return this.dispatchGlobal(given.request, () => Promise.reject(new HttpError(404)), options);
       if (found.kind === 'redirect') {
-        return this.dispatchGlobal(given.request, () => new Response(null, { status: 301, headers: { location: found.location } }), options);
+        return this.dispatchGlobal(
+          given.request,
+          () => new Response(null, { status: 301, headers: { location: found.location } }),
+          options,
+        );
       }
+
       input = { request: given.request, params: { ...given.params, [rest.name]: found.value } };
     }
+
     // Read at every request from what the owner of the locales holds (the options' wins, also with none): nothing about the mode is kept here.
     const urlLocales = options.urlLocales ?? this.#urlLocales;
     let unprefixed: string | undefined;
+
     try {
       unprefixed = options.urlLocales !== undefined ? unprefixedOf(options.urlLocales) : this.#unprefixedLocale;
     } catch (error) {
       return Promise.reject(error);
     }
+
     const from = route.generatedFrom;
     const isAddress = from !== undefined && this.#defaultAddresses.get(from) === route;
+
     // In the mode the redirecting variant answers like the address does: a kernel that registered it before the mode was bound must not send a visitor round in a loop.
     if (from !== undefined && (isAddress || this.#unprefixed.get(from) === route) && unprefixed !== undefined) {
       // A path that starts with a locale is that locale's own, never this address's: a page of the route is no answer to it.
-      if (namesLocaleSegment(new URL(input.request.url).pathname, urlLocales!.supported)) return this.dispatchGlobal(input.request, () => Promise.reject(new HttpError(404)), options);
+      if (namesLocaleSegment(new URL(input.request.url).pathname, urlLocales!.supported))
+        return this.dispatchGlobal(input.request, () => Promise.reject(new HttpError(404)), options);
+
       // The address of the unprefixed locale is the route itself: it answers as the route does, in that locale.
       return this.#dispatchMatched(from, { request: input.request, params: { ...input.params, locale: unprefixed } }, options);
     }
+
     // The address has no answer of its own without the mode.
     if (isAddress) return this.dispatchGlobal(input.request, () => Promise.reject(new HttpError(404)), options);
-    if (route.localized && unprefixed !== undefined && input.params.locale === unprefixed) return this.#redirectToDefaultAddress(route, input, options, urlLocales!.supported);
+    if (route.localized && unprefixed !== undefined && input.params.locale === unprefixed)
+      return this.#redirectToDefaultAddress(route, input, options, urlLocales!.supported);
+
     return this.#dispatchMatched(route, input, options);
   }
 
@@ -785,21 +936,37 @@ export class Router {
    * back would turn into a loop. Where the address would start with a locale (`/de/EN` for a user named `EN` → `/EN`), the prefix is
    * its address: the page answers itself, for any method.
    */
-  #redirectToDefaultAddress(route: RouteDefinition, input: DispatchInput, options: DispatchOptions, supported: readonly string[]): Promise<Response> {
+  #redirectToDefaultAddress(
+    route: RouteDefinition,
+    input: DispatchInput,
+    options: DispatchOptions,
+    supported: readonly string[],
+  ): Promise<Response> {
     const method = input.request.method.toUpperCase();
     const { locale: _locale, ...values } = input.params;
     let path: string | undefined;
+
     try {
       path = fillPath(route.routeName ?? route.path, withoutLocale(route.path), values).path;
     } catch {
       // Hono decodes the path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
       path = undefined;
     }
+
     if (path !== undefined && namesLocaleSegment(path, supported)) return this.#dispatchMatched(route, input, options);
-    return this.dispatchGlobal(input.request, () => {
-      if (path === undefined || (method !== 'GET' && method !== 'HEAD')) throw new HttpError(404);
-      return new Response(null, { status: 301, headers: { location: localLocation(path, new URL(input.request.url).search), 'cache-control': 'max-age=3600' } });
-    }, options);
+
+    return this.dispatchGlobal(
+      input.request,
+      () => {
+        if (path === undefined || (method !== 'GET' && method !== 'HEAD')) throw new HttpError(404);
+
+        return new Response(null, {
+          status: 301,
+          headers: { location: localLocation(path, new URL(input.request.url).search), 'cache-control': 'max-age=3600' },
+        });
+      },
+      options,
+    );
   }
 
   /** What `dispatch` does once the rest of the path is read: the route's bindings, checks and action behind its middleware. */
@@ -807,101 +974,151 @@ export class Router {
     const state = options.state ?? createRequestState(input.request);
     // Whoever calls dispatch directly (a custom server) gets no way around the rules the kernel enforces at start.
     const unscoped = unscopedBinder(route);
+
     if (unscoped) return Promise.reject(unscoped);
     // Judged once per route: a route's checks and bindings are frozen when it is registered.
     let problems = this.#judged.get(route);
+
     if (problems === undefined) this.#judged.set(route, (problems = this.#problemsOf(route)));
     if (problems.length > 0) return Promise.reject(new RouteAccessError(formatAccessProblems(problems, { path: showPath })));
     // Frozen, flat: a layer extends the context with next({…}) and cannot assign to it (deep values stay as they are).
-    const ctx: HttpContext = Object.freeze({ ...state, request: input.request, params: Object.freeze({ ...input.params }), route });
+    const ctx: HttpContext = Object.freeze({
+      ...state,
+      request: input.request,
+      params: Object.freeze({ ...input.params }),
+      route,
+    });
     // Before any middleware: the CSRF check reads a form's body, so the limit has to hold already.
     const tooLarge = route.bodyLimit === undefined ? undefined : lowerBodyLimit(input.request, route.bodyLimit);
     const toResponse = options.toResponse ?? defaultToResponse;
     const resolve = options.resolve ?? this.#resolve;
 
-    const run = () => runPipeline(
-      ctx,
-      this.middlewareFor(route),
-      async (afterMiddleware) => {
-        // No bindings, checks or interceptor for the route without its locale: it answers with the redirect and nothing else.
-        if (route.generatedFrom) return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales);
-        // Bindings after the middleware (authentication answers before a 404 could tell what exists),
-        // before `authorize` (which may look at the bound record).
-        const finalCtx: HttpContext = route.bindings.length
-          ? Object.freeze({ ...afterMiddleware, params: Object.freeze(await bindParams(route, afterMiddleware, resolve)) })
-          : afterMiddleware;
-        const { action } = route;
-        // The registrar's checks come first and answer before anything else does — interceptor, live validation and handler
-        // alike — so there is no second way into a route that skips them.
-        for (const check of route.checks) {
-          if ((await check(finalCtx, resolve)) !== true) throw unauthorized();
-        }
-        // The request's own `authorize` is the last decision. Only then do the hooks run: what they share about a bound record
-        // never reaches an answer to somebody who may not see it, whichever of the paths below answers.
-        const request = isControllerClass(action) ? action.request : undefined;
-        if (request) await authorizeRequest(request, finalCtx, resolve);
-        for (const hook of route.afterAuthorize) await hook(finalCtx, resolve);
-        // An interceptor or a live validation: the controller is never built, `handle` never runs.
-        const interceptor = this.#interceptors.find((candidate) => candidate.claims(finalCtx.request));
-        if (interceptor) {
-          // The middleware took this request for a live validation — `throttle()` holds one to the route's limit without
-          // counting it — so no interceptor may answer it: an upload target would get past the route's limit.
-          if (isLiveValidation(finalCtx.request)) throw new HttpError(400, 'A live validation (x-marmeon-validate) is answered by its route’s validation, never by an interceptor such as an upload target.');
-          return interceptor.answer(finalCtx, request, resolve);
-        }
-        const live = liveValidationFields(finalCtx.request);
-        if (live) {
-          const method = finalCtx.request.method;
-          if (!isControllerClass(action) || !action.request || method === 'GET' || method === 'HEAD' || live.length === 0) throw nothingToValidate();
-          await validateRequest(action.request, finalCtx, resolve, { only: live, hooks: this.#validationHooks, authorized: true });
-          return new Response(null, { status: 204, headers: { [VALIDATED_HEADER]: live.join(','), 'cache-control': 'no-store' } });
-        }
-        let result: unknown;
-        let pageQuery: PageQuery | undefined;
-        if (isControllerClass(action)) {
-          // REPR: authorize and validate before the controller is even built.
-          let handlerCtx: HttpContext = finalCtx;
-          if (action.request) {
-            const { body, query } = await validateRequest(action.request, finalCtx, resolve, { hooks: this.#validationHooks, authorized: true });
-            if (query) {
-              const method = finalCtx.request.method;
-              // A URL with an invalid or unknown field may go to its canonical form instead (GET only).
-              if (query.dropped.length > 0 && action.request.queryOptions?.onInvalid === 'redirect' && (method === 'GET' || method === 'HEAD')) {
-                return canonicalRedirect(finalCtx.request, query.canonical);
-              }
-              pageQuery = { values: query.canonical, defaults: query.defaults };
-            }
-            handlerCtx = Object.freeze({
-              ...finalCtx,
-              ...(action.request.schema ? { body } : {}),
-              ...(query ? { query: query.value as unknown as URLSearchParams } : {}),
+    const run = () =>
+      runPipeline(
+        ctx,
+        this.middlewareFor(route),
+        async (afterMiddleware) => {
+          // No bindings, checks or interceptor for the route without its locale: it answers with the redirect and nothing else.
+          if (route.generatedFrom) return redirectToLocale(route.generatedFrom, afterMiddleware, options.urlLocales);
+          // Bindings after the middleware (authentication answers before a 404 could tell what exists),
+          // before `authorize` (which may look at the bound record).
+          const finalCtx: HttpContext = route.bindings.length
+            ? Object.freeze({ ...afterMiddleware, params: Object.freeze(await bindParams(route, afterMiddleware, resolve)) })
+            : afterMiddleware;
+          const { action } = route;
+
+          // The registrar's checks come first and answer before anything else does — interceptor, live validation and handler
+          // alike — so there is no second way into a route that skips them.
+          for (const check of route.checks) {
+            if ((await check(finalCtx, resolve)) !== true) throw unauthorized();
+          }
+
+          // The request's own `authorize` is the last decision. Only then do the hooks run: what they share about a bound record
+          // never reaches an answer to somebody who may not see it, whichever of the paths below answers.
+          const request = isControllerClass(action) ? action.request : undefined;
+
+          if (request) await authorizeRequest(request, finalCtx, resolve);
+          for (const hook of route.afterAuthorize) await hook(finalCtx, resolve);
+          // An interceptor or a live validation: the controller is never built, `handle` never runs.
+          const interceptor = this.#interceptors.find((candidate) => candidate.claims(finalCtx.request));
+
+          if (interceptor) {
+            // The middleware took this request for a live validation — `throttle()` holds one to the route's limit without
+            // counting it — so no interceptor may answer it: an upload target would get past the route's limit.
+            if (isLiveValidation(finalCtx.request))
+              throw new HttpError(
+                400,
+                'A live validation (x-marmeon-validate) is answered by its route’s validation, never by an interceptor such as an upload target.',
+              );
+
+            return interceptor.answer(finalCtx, request, resolve);
+          }
+
+          const live = liveValidationFields(finalCtx.request);
+
+          if (live) {
+            const method = finalCtx.request.method;
+
+            if (!isControllerClass(action) || !action.request || method === 'GET' || method === 'HEAD' || live.length === 0)
+              throw nothingToValidate();
+            await validateRequest(action.request, finalCtx, resolve, {
+              only: live,
+              hooks: this.#validationHooks,
+              authorized: true,
+            });
+
+            return new Response(null, {
+              status: 204,
+              headers: { [VALIDATED_HEADER]: live.join(','), 'cache-control': 'no-store' },
             });
           }
-          try {
-            result = await (resolve(action) as unknown as { handle: (ctx: HttpContext) => unknown }).handle(handlerCtx);
-          } catch (error) {
-            // A ValidationError of the handler (`failOnDuplicate()`'s 422) gets the request's `messages` and `attributes` too.
-            throw action.request ? withRequestLabels(error, action.request) : error;
+
+          let result: unknown;
+          let pageQuery: PageQuery | undefined;
+
+          if (isControllerClass(action)) {
+            // REPR: authorize and validate before the controller is even built.
+            let handlerCtx: HttpContext = finalCtx;
+
+            if (action.request) {
+              const { body, query } = await validateRequest(action.request, finalCtx, resolve, {
+                hooks: this.#validationHooks,
+                authorized: true,
+              });
+
+              if (query) {
+                const method = finalCtx.request.method;
+
+                // A URL with an invalid or unknown field may go to its canonical form instead (GET only).
+                if (
+                  query.dropped.length > 0 &&
+                  action.request.queryOptions?.onInvalid === 'redirect' &&
+                  (method === 'GET' || method === 'HEAD')
+                ) {
+                  return canonicalRedirect(finalCtx.request, query.canonical);
+                }
+
+                pageQuery = { values: query.canonical, defaults: query.defaults };
+              }
+
+              handlerCtx = Object.freeze({
+                ...finalCtx,
+                ...(action.request.schema ? { body } : {}),
+                ...(query ? { query: query.value as unknown as URLSearchParams } : {}),
+              });
+            }
+
+            try {
+              result = await (resolve(action) as unknown as { handle: (ctx: HttpContext) => unknown }).handle(handlerCtx);
+            } catch (error) {
+              // A ValidationError of the handler (`failOnDuplicate()`'s 422) gets the request's `messages` and `attributes` too.
+              throw action.request ? withRequestLabels(error, action.request) : error;
+            }
+          } else {
+            result = await action(finalCtx);
           }
-        } else {
-          result = await action(finalCtx);
-        }
-        return toResponse(result, pageQuery ? Object.freeze({ ...finalCtx, pageQuery }) : finalCtx);
-      },
-      { resolve, onTerminable: options.onTerminable, onError: options.onError },
-    );
+
+          return toResponse(result, pageQuery ? Object.freeze({ ...finalCtx, pageQuery }) : finalCtx);
+        },
+        { resolve, onTerminable: options.onTerminable, onError: options.onError },
+      );
     // Before the first middleware, so whatever a package decides about the route holds for the global middleware too.
     const start = () => {
       const pipeline = this.middlewareFor(route);
+
       try {
         for (const hook of this.#startHooks) hook(route, pipeline, resolve);
       } catch (error) {
         return options.onError ? Promise.resolve(options.onError(error, ctx)) : Promise.reject(error);
       }
+
       return run();
     };
+
     // A declared length over the limit, or a body read before the match that is over it, ends the request with the 413 before any middleware.
-    return tooLarge ? tooLarge.then(start, (error: unknown) => (options.onError ? options.onError(error, ctx) : Promise.reject(error))) : start();
+    return tooLarge
+      ? tooLarge.then(start, (error: unknown) => (options.onError ? options.onError(error, ctx) : Promise.reject(error)))
+      : start();
   }
 
   /**
@@ -919,9 +1136,14 @@ export class Router {
    *
    * @internal
    */
-  dispatchGlobal(request: Request, answer: (ctx: HttpContext) => Response | Promise<Response>, options: Omit<DispatchOptions, 'toResponse'> = {}): Promise<Response> {
+  dispatchGlobal(
+    request: Request,
+    answer: (ctx: HttpContext) => Response | Promise<Response>,
+    options: Omit<DispatchOptions, 'toResponse'> = {},
+  ): Promise<Response> {
     const state = options.state ?? createRequestState(request);
     const ctx = Object.freeze({ ...state, request, params: Object.freeze({}) }) as unknown as HttpContext;
+
     return runPipeline(ctx, this.middleware.get(GLOBAL), async (afterMiddleware) => answer(afterMiddleware), {
       resolve: options.resolve ?? this.#resolve,
       onTerminable: options.onTerminable,
@@ -938,44 +1160,101 @@ export class Router {
       if (!isFallbackDefinition(route)) continue;
       // Fail closed: a route loaded without a group (a package's `boot()` may do that) runs without the web group's middleware.
       if (route.group !== 'web') {
-        throw new Error(withCode('H15', `Route.fallback() at ${route.site ?? 'a route file'} is ${route.group === undefined ? 'in no group' : `in the ${route.group} group`}: a fallback answers pages, so it belongs in the web group — load it with { group: 'web' }. See docs/routing.md#the-fallback-route.`));
+        throw new Error(
+          withCode(
+            'H15',
+            `Route.fallback() at ${route.site ?? 'a route file'} is ${route.group === undefined ? 'in no group' : `in the ${route.group} group`}: a fallback answers pages, so it belongs in the web group — load it with { group: 'web' }. See docs/routing.md#the-fallback-route.`,
+          ),
+        );
       }
+
       // The server answers `/assets` and everything below it with a 404 before any fallback; compared in the case Hono matches.
       const under = slotPrefix(route);
+
       if (under === '/assets' || under.startsWith('/assets/')) {
-        throw new Error(withCode('H15', `Route.fallback() at ${route.site ?? 'a route file'} sits under ${under}, which belongs to the build's files: the server answers every path there with a 404 before a fallback, so this one would never answer. Give it another prefix. See docs/routing.md#the-fallback-route.`));
+        throw new Error(
+          withCode(
+            'H15',
+            `Route.fallback() at ${route.site ?? 'a route file'} sits under ${under}, which belongs to the build's files: the server answers every path there with a 404 before a fallback, so this one would never answer. Give it another prefix. See docs/routing.md#the-fallback-route.`,
+          ),
+        );
       }
+
       // A localized fallback's address without a locale is `/_marmeon/…` then, which the server hands to the framework first.
       if (route.localized && isReserved(under)) {
-        throw new Error(withCode('H15', `Route.fallback() at ${route.site ?? 'a route file'} sits under ${under}, which belongs to the framework: its address without a locale could never answer. Give it another prefix. See docs/routing.md#the-fallback-route.`));
+        throw new Error(
+          withCode(
+            'H15',
+            `Route.fallback() at ${route.site ?? 'a route file'} sits under ${under}, which belongs to the framework: its address without a locale could never answer. Give it another prefix. See docs/routing.md#the-fallback-route.`,
+          ),
+        );
       }
+
       const slots = fallbackSlots(route);
+
       for (const slot of slots) {
         const held = this.#fallbackSlots.get(slot);
+
         if (!held) continue;
         // A localized fallback also takes the address without its locale, which is where a fallback without a locale sits.
-        const mixed = held.localized !== route.localized ? ' A fallback under a locale also takes the address without one, so the two cannot share a prefix.' : '';
-        throw new Error(withCode('H15', `Two fallbacks answer ${showSlotPrefix(route)}: ${atSite(held)} and ${atSite(route)}. A fallback takes every path no route takes under its prefix, so only one fits.${mixed} Move one under another prefix with Route.prefix(…). See docs/routing.md#the-fallback-route.`));
+        const mixed =
+          held.localized !== route.localized
+            ? ' A fallback under a locale also takes the address without one, so the two cannot share a prefix.'
+            : '';
+
+        throw new Error(
+          withCode(
+            'H15',
+            `Two fallbacks answer ${showSlotPrefix(route)}: ${atSite(held)} and ${atSite(route)}. A fallback takes every path no route takes under its prefix, so only one fits.${mixed} Move one under another prefix with Route.prefix(…). See docs/routing.md#the-fallback-route.`,
+          ),
+        );
       }
+
       for (const slot of slots) this.#fallbackSlots.set(slot, route);
     }
+
     // The address without a locale of a localized route redirects every path it matches, so it takes part like a route of its own.
     const every = [...this.#routes, ...this.#unprefixed.values()];
     const addedEvery = [...added, ...added.flatMap((route) => this.#unprefixed.get(route) ?? [])];
     const isFallback = (route: RouteDefinition): boolean => isFallbackDefinition(route) || this.#fallbackVariants.has(route);
+
     for (const route of addedEvery) {
       for (const other of every) {
         if (route === other) continue;
         const fallback = isFallback(route) ? route : other;
         const plain = fallback === route ? other : route;
-        if (!isFallback(fallback) || isFallback(plain) || this.#framework.has(plain) || plain.localized || !plain.methods.includes('GET')) continue;
-        const named = plain.generatedFrom ? `${atSite(plain)}, the address without a locale of ${atSite(plain.generatedFrom)},` : atSite(plain);
-        const which = fallback.generatedFrom ? `the address without a locale of the fallback ${atSite(fallback.generatedFrom)}` : `the fallback ${atSite(fallback)}`;
+
+        if (
+          !isFallback(fallback) ||
+          isFallback(plain) ||
+          this.#framework.has(plain) ||
+          plain.localized ||
+          !plain.methods.includes('GET')
+        )
+          continue;
+        const named = plain.generatedFrom
+          ? `${atSite(plain)}, the address without a locale of ${atSite(plain.generatedFrom)},`
+          : atSite(plain);
+        const which = fallback.generatedFrom
+          ? `the address without a locale of the fallback ${atSite(fallback.generatedFrom)}`
+          : `the fallback ${atSite(fallback)}`;
+
         if (routeShape(plain.path) === routeShape(fallback.path)) {
-          throw new Error(withCode('H15', `GET ${named} has the form of ${which}: it takes every path under ${showFallbackPrefix(fallback)} before the fallback is asked, so the fallback would never answer there. Use Route.fallback() for it, or give the route a path of its own. See docs/routing.md#the-fallback-route.`));
+          throw new Error(
+            withCode(
+              'H15',
+              `GET ${named} has the form of ${which}: it takes every path under ${showFallbackPrefix(fallback)} before the fallback is asked, so the fallback would never answer there. Use Route.fallback() for it, or give the route a path of its own. See docs/routing.md#the-fallback-route.`,
+            ),
+          );
         }
+
         if (coversPrefix(plain, fallbackPrefix(fallback))) {
-          throw new Error(withCode('H15', `GET ${named} takes the rest of the path and covers ${which}: it answers everything under ${showFallbackPrefix(fallback)} first, so the fallback would never answer. Make it a Route.fallback() or give it a longer prefix. See docs/routing.md#the-fallback-route.`));
+          throw new Error(
+            withCode(
+              'H15',
+              `GET ${named} takes the rest of the path and covers ${which}: it answers everything under ${showFallbackPrefix(fallback)} first, so the fallback would never answer. Make it a Route.fallback() or give it a longer prefix. See docs/routing.md#the-fallback-route.`,
+            ),
+          );
         }
       }
     }
@@ -984,17 +1263,22 @@ export class Router {
   /** Names are an API (redirects, links): a name used twice is a boot error, not a silent overwrite. */
   #indexNames(): void {
     const byName = new Map<string, RouteDefinition>();
+
     for (const route of this.#routes) {
       const name = route.routeName;
+
       if (name === undefined) continue;
       const taken = byName.get(name);
+
       if (taken) {
         throw new Error(
           `Route name [${name}] is used twice: ${taken.methods.join('|')} ${taken.path} and ${route.methods.join('|')} ${route.path}.`,
         );
       }
+
       byName.set(name, route);
     }
+
     this.#byName = byName;
   }
 }
@@ -1006,14 +1290,16 @@ const FALLBACK_TAIL = '/:path*';
 const fallbackPrefix = (route: RouteDefinition): string => route.path.slice(0, -FALLBACK_TAIL.length);
 
 /** The prefix a fallback sits under without the locale a localized one starts with: where its address without a locale is. */
-const slotPrefix = (route: RouteDefinition): string => (route.localized ? fallbackPrefix(route).replace(/^\/:locale/, '') : fallbackPrefix(route));
+const slotPrefix = (route: RouteDefinition): string =>
+  route.localized ? fallbackPrefix(route).replace(/^\/:locale/, '') : fallbackPrefix(route);
 
 /**
  * The keys of the slots a fallback takes, each written with its kind so another kind can be added next to them: `path:` is the
  * paths under a prefix as written, `locale:` the same prefix under each locale. A localized fallback takes both, since its address
  * without a locale redirects every path a fallback of that prefix would answer. Two fallbacks sharing a key cannot both answer.
  */
-const fallbackSlots = (route: RouteDefinition): string[] => (route.localized ? [`locale:${slotPrefix(route)}`, `path:${slotPrefix(route)}`] : [`path:${slotPrefix(route)}`]);
+const fallbackSlots = (route: RouteDefinition): string[] =>
+  route.localized ? [`locale:${slotPrefix(route)}`, `path:${slotPrefix(route)}`] : [`path:${slotPrefix(route)}`];
 
 const prefixSegments = (prefix: string): string[] => prefix.split('/').filter(Boolean);
 
@@ -1023,11 +1309,17 @@ const prefixSegments = (prefix: string): string[] => prefix.split('/').filter(Bo
  * order only has to be the same every time.
  */
 function fallbackOrder(a: RouteDefinition, b: RouteDefinition): number {
-  return prefixSegments(fallbackPrefix(b)).length - prefixSegments(fallbackPrefix(a)).length || Number(a.localized) - Number(b.localized) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  return (
+    prefixSegments(fallbackPrefix(b)).length - prefixSegments(fallbackPrefix(a)).length ||
+    Number(a.localized) - Number(b.localized) ||
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  );
 }
 
-const showSlotPrefix = (route: RouteDefinition): string => (slotPrefix(route) === '' ? 'the root' : shown.path(slotPrefix(route), slotPrefix(route)));
-const showFallbackPrefix = (route: RouteDefinition): string => (fallbackPrefix(route) === '' ? 'the root' : shown.path(fallbackPrefix(route), fallbackPrefix(route)));
+const showSlotPrefix = (route: RouteDefinition): string =>
+  slotPrefix(route) === '' ? 'the root' : shown.path(slotPrefix(route), slotPrefix(route));
+const showFallbackPrefix = (route: RouteDefinition): string =>
+  fallbackPrefix(route) === '' ? 'the root' : shown.path(fallbackPrefix(route), fallbackPrefix(route));
 const atSite = (route: RouteDefinition): string => `${showPath(route)}${route.site ? ` (${route.site})` : ''}`;
 
 /** The constraint as the server anchors it, or `undefined` when it is no regular expression (refused elsewhere). */
@@ -1055,20 +1347,32 @@ const TAKES_ANYTHING = /^(?:\((?:\?:)(?:\.[*+]|\[\\s\\S\][*+]|\[\^\][*+])\)|\.[*
 function coversPrefix(route: RouteDefinition, prefix: string): boolean {
   const tokens = tokenizePattern(route.path);
   const last = tokens.at(-1);
-  if (!last || !('name' in last) || !(last.rest || (last.constraint !== undefined && TAKES_ANYTHING.test(last.constraint.trim())))) return false;
+
+  if (
+    !last ||
+    !('name' in last) ||
+    !(last.rest || (last.constraint !== undefined && TAKES_ANYTHING.test(last.constraint.trim())))
+  )
+    return false;
   const slots: ({ readonly literal: string } | { readonly constraint: string | undefined })[] = [];
+
   // Only the last parameter of a pattern may be optional (H13), so none of these is.
   for (const token of tokens.slice(0, -1)) {
     if ('text' in token) slots.push(...prefixSegments(token.text).map((literal) => ({ literal })));
     else slots.push({ constraint: token.constraint });
   }
+
   const fallback = prefixSegments(prefix);
+
   if (slots.length > fallback.length) return false;
   const fits = slots.every((slot, index) => {
     if ('literal' in slot) return slot.literal === fallback[index];
+
     return slot.constraint === undefined || (anchored(slot.constraint)?.test(fallback[index]!) ?? false);
   });
+
   if (!fits) return false;
+
   return true;
 }
 
@@ -1081,15 +1385,24 @@ function checkSitemapRoute(route: RouteDefinition): void {
   const refuse = (reason: string): never => {
     throw new TypeError(withCode('H10', `sitemap() on ${at}: ${reason}. See docs/seo.md#sitemap-and-robotstxt.`));
   };
+
   if (route.methods.length !== 1 || route.methods[0] !== 'GET') refuse('a sitemap lists GET pages only');
   if (route.isInternal) refuse('an internal() route is not a public page');
   if (route.group === 'api') refuse('an API route is not a page');
-  if (route.middleware.some((middleware) => addsOf(middleware).includes('user'))) refuse('a sitemap lists pages anyone can open, and this route sits behind a signed-in user');
+  if (route.middleware.some((middleware) => addsOf(middleware).includes('user')))
+    refuse('a sitemap lists pages anyone can open, and this route sits behind a signed-in user');
   // Everyone, and said so: a check that asks who the visitor is (a policy, a role, a login middleware without `adds`) is no public page.
   const checks = routeAccess(route);
-  if (checks.length === 0 || !checks.every(isEveryone)) refuse('a sitemap lists pages anyone can open, and this route asks who may call it (authorize(everyone) says that anyone may)');
+
+  if (checks.length === 0 || !checks.every(isEveryone))
+    refuse(
+      'a sitemap lists pages anyone can open, and this route asks who may call it (authorize(everyone) says that anyone may)',
+    );
   // The `/:locale` of a localized route is not one of its parameters: the sitemap fills it for every language.
-  if (tokenizePattern(route.localized ? route.path.replace(/^\/:locale/, '') : route.path).some((token) => 'name' in token) && !(isControllerClass(route.action) && typeof route.action.prototype.sitemap === 'function')) {
+  if (
+    tokenizePattern(route.localized ? route.path.replace(/^\/:locale/, '') : route.path).some((token) => 'name' in token) &&
+    !(isControllerClass(route.action) && typeof route.action.prototype.sitemap === 'function')
+  ) {
     refuse('the path has parameters, so its controller needs a sitemap() method that returns the entries (a closure cannot)');
   }
 }
@@ -1105,16 +1418,28 @@ const unprefixedAction: AnyAction = () => {
  * never the path the request used, so no `//host` or `/\\host` can become the `Location`. The answer depends on the cookie and
  * the language header, so no shared cache keeps it.
  */
-async function redirectToLocale(target: RouteDefinition, ctx: HttpContext, urlLocales: UrlLocales | undefined): Promise<Response> {
-  if (!urlLocales) throw new Error(`${target.path} is a localized route: the locales it can name are missing — @marmeon/i18n binds them.`);
+async function redirectToLocale(
+  target: RouteDefinition,
+  ctx: HttpContext,
+  urlLocales: UrlLocales | undefined,
+): Promise<Response> {
+  if (!urlLocales)
+    throw new Error(`${target.path} is a localized route: the locales it can name are missing — @marmeon/i18n binds them.`);
   // Hono decodes the path: `%2E%2E` arrives as `..`, which `fillPath` refuses — such a URL is no page.
   if (Object.values(ctx.params).some((value) => value === '.' || value === '..')) throw new HttpError(404);
   const locale = await urlLocales.preferred(ctx);
-  if (!urlLocales.supported.includes(locale)) throw new Error(`The preferred locale [${locale}] is none of the supported ones (${urlLocales.supported.join(', ')}).`);
+
+  if (!urlLocales.supported.includes(locale))
+    throw new Error(`The preferred locale [${locale}] is none of the supported ones (${urlLocales.supported.join(', ')}).`);
   const { path } = fillPath(target.routeName ?? target.path, target.path, { ...(ctx.params as Record<string, string>), locale });
+
   return new Response(null, {
     status: 302,
-    headers: { location: path + new URL(ctx.request.url).search, 'cache-control': 'private, no-store', vary: 'accept-language, cookie' },
+    headers: {
+      location: path + new URL(ctx.request.url).search,
+      'cache-control': 'private, no-store',
+      vary: 'accept-language, cookie',
+    },
   });
 }
 
@@ -1122,6 +1447,7 @@ async function redirectToLocale(target: RouteDefinition, ctx: HttpContext, urlLo
 function canonicalRedirect(request: Request, canonical: Readonly<Record<string, unknown>>): Response {
   const search = toSearchParams(canonical as Query).toString();
   const { pathname } = new URL(request.url);
+
   return new Response(null, { status: 302, headers: { location: localLocation(pathname, search ? `?${search}` : '') } });
 }
 
@@ -1137,24 +1463,33 @@ function unscopedBinder(route: RouteDefinition): Error | undefined {
       );
     }
   }
+
   return undefined;
 }
 
 /** Resolves the route's bound parameters in order — a scoped one within its already resolved parent. */
 async function bindParams(route: RouteDefinition, ctx: HttpContext, resolve: ClassResolver): Promise<Record<string, unknown>> {
   const params: Record<string, unknown> = { ...(ctx.params as Record<string, string>) };
+
   for (const binding of route.bindings) {
     const value = params[binding.param];
+
     if (value === undefined) continue; // an optional parameter that is absent stays absent
     // Without the parent there is nothing to look within: the binder is not asked.
     if (isScoped(binding) && params[binding.scopedBy] === undefined) throw new HttpError(404);
     const scope = isScoped(binding)
       ? { param: binding.scopedBy, parent: params[binding.scopedBy], column: binding.column ?? `${binding.scopedBy}_id` }
       : undefined;
-    const bound = await resolve(binding.binder).resolveRouteBinding(String(value), { ctx, ...(scope ? { scope } : {}), ...(binding.with ? { with: binding.with } : {}) });
+    const bound = await resolve(binding.binder).resolveRouteBinding(String(value), {
+      ctx,
+      ...(scope ? { scope } : {}),
+      ...(binding.with ? { with: binding.with } : {}),
+    });
+
     if (bound === undefined || bound === null) throw new HttpError(404);
     params[binding.param] = bound;
   }
+
   return params;
 }
 
@@ -1179,5 +1514,6 @@ export function isIslandAction(action: AnyAction): boolean {
 function withRequestLabels(error: unknown, request: RequestDefinition): unknown {
   if (!(error instanceof ValidationError) || error.labels !== undefined || !error.issues) return error;
   if (request.messages === undefined && request.attributes === undefined) return error;
+
   return ValidationError.fromIssues(error.issues, error.input, { messages: request.messages, attributes: request.attributes });
 }

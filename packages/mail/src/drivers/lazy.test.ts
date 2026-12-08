@@ -3,13 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { MailServiceProvider } from '../index.ts';
 
 const loads = vi.hoisted(() => ({ count: 0 }));
+
 vi.mock('@marmeon/fetch', async (original) => {
   loads.count++;
+
   return original();
 });
 
 const boot = (env: Record<string, string>) =>
-  createApplication({ root: import.meta.dirname, discover: false, providers: [MailServiceProvider] }, { env: { LOG_LEVEL: 'silent', ...env } });
+  createApplication(
+    { root: import.meta.dirname, discover: false, providers: [MailServiceProvider] },
+    { env: { LOG_LEVEL: 'silent', ...env } },
+  );
 
 // Any load of the package fires the factory, a static import of a driver file as well as the lazy one.
 describe('@marmeon/fetch is loaded for an API driver only', () => {

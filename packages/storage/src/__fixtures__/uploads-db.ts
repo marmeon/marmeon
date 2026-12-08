@@ -11,7 +11,11 @@ const silent = Object.assign(new ConsoleLogger(), { debug() {}, info() {}, warn(
 const PGSQL_URL = process.env[`MARMEON_TEST_${'PGSQL_URL'}`];
 
 /** The drivers a suite of the uploads table runs on here: SQLite always, Postgres and MySQL when their URL is set. */
-export const uploadDrivers: readonly UploadDriver[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export const uploadDrivers: readonly UploadDriver[] = [
+  'sqlite',
+  ...(PGSQL_URL ? (['pgsql'] as const) : []),
+  ...(MYSQL_URL ? (['mysql'] as const) : []),
+];
 
 /** A database with the uploads table, and what the service takes as its `db` option. */
 export interface UploadsDatabase {
@@ -32,14 +36,23 @@ const TABLE = sql`
 /** A fresh database for `driver`: a SQLite file in `directory`, a new Postgres database, or a MySQL database made by the stub migration. */
 export async function uploadsDatabase(driver: UploadDriver, directory: string): Promise<UploadsDatabase> {
   if (driver === 'sqlite') {
-    const connections = new Connections({ connections: { default: { driver: 'sqlite', database: join(directory, 'uploads.sqlite'), managed: false } }, root: directory, logger: silent });
+    const connections = new Connections({
+      connections: { default: { driver: 'sqlite', database: join(directory, 'uploads.sqlite'), managed: false } },
+      root: directory,
+      logger: silent,
+    });
+
     await TABLE.execute(connections.get());
+
     return { connections, db: () => ({ db: connections.get(), driver }), close: () => connections.destroy() };
   }
+
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_uploads_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+
   if (driver === 'mysql') {
     const fresh = await freshMysql();
     const connections = mysqlConnections(fresh.url);
+
     return {
       connections,
       db: () => ({ db: connections.infrastructure('default', UPLOADS_INFRASTRUCTURE), driver }),
@@ -49,12 +62,21 @@ export async function uploadsDatabase(driver: UploadDriver, directory: string): 
       },
     };
   }
+
   const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: silent });
+
   await sql`create database ${sql.id(name)}`.execute(admin.get());
   const url = new URL(PGSQL_URL!);
+
   url.pathname = `/${name}`;
-  const connections = new Connections({ connections: { default: { driver: 'pgsql', url: url.href, poolMax: 3, managed: false } }, root: '/', logger: silent });
+  const connections = new Connections({
+    connections: { default: { driver: 'pgsql', url: url.href, poolMax: 3, managed: false } },
+    root: '/',
+    logger: silent,
+  });
+
   await TABLE.execute(connections.get());
+
   return {
     connections,
     db: () => ({ db: connections.infrastructure('default', UPLOADS_INFRASTRUCTURE), driver }),

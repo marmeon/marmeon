@@ -24,12 +24,21 @@ const logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => logg
 describe('a test app whose connection is not the worker database', () => {
   for (const database of ['refresh', 'isolated'] as const) {
     it(`is refused with database: '${database}', and the other database is left alone`, async () => {
-      const foreign = new Connections({ connections: { default: { driver: 'sqlite', database: join(root, `other-${database}.sqlite`) } }, root, logger });
+      const foreign = new Connections({
+        connections: { default: { driver: 'sqlite', database: join(root, `other-${database}.sqlite`) } },
+        root,
+        logger,
+      });
+
       try {
         await sql`create table precious (id integer primary key)`.execute(foreign.get());
         await sql`insert into precious (id) values (1)`.execute(foreign.get());
         await expect(
-          createTestApp(definition, { env, database, override: (container) => container.instance(DatabaseConfig, { default: foreign.options() }) }),
+          createTestApp(definition, {
+            env,
+            database,
+            override: (container) => container.instance(DatabaseConfig, { default: foreign.options() }),
+          }),
         ).rejects.toThrow("must use the worker's own test database");
         expect((await sql`select id from precious`.execute(foreign.get())).rows).toHaveLength(1);
       } finally {

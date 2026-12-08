@@ -1,5 +1,16 @@
 import type { Translator } from '@marmeon/i18n';
-import { MjmlAll, MjmlAttributes, MjmlBody, MjmlButton, MjmlColumn, MjmlDocument, MjmlHead, MjmlPreview, MjmlSection, MjmlText } from '@marmeon/react/mail';
+import {
+  MjmlAll,
+  MjmlAttributes,
+  MjmlBody,
+  MjmlButton,
+  MjmlColumn,
+  MjmlDocument,
+  MjmlHead,
+  MjmlPreview,
+  MjmlSection,
+  MjmlText,
+} from '@marmeon/react/mail';
 import type { ReactNode } from 'react';
 
 /**

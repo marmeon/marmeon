@@ -11,6 +11,8 @@ it('limits every route that anyone may POST to', { timeout: 60_000 }, () => {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('VITEST') || key === 'TEST') delete env[key];
   const result = spawnSync(process.execPath, [cli, 'check', '--only=throttle', '--json'], { cwd: app, env, encoding: 'utf8' });
-  expect(JSON.parse(result.stdout)).toMatchObject({ checks: [{ name: 'throttle', status: 'passed', problems: [], silenced: [] }] });
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    checks: [{ name: 'throttle', status: 'passed', problems: [], silenced: [] }],
+  });
   expect(result.status).toBe(0);
 });

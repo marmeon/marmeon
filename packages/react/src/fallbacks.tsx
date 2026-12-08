@@ -68,7 +68,11 @@ function NetworkNotice({ onDismiss }: { onDismiss: () => void }) {
 }
 
 /** When the failure chunk cannot load: the notice for a visit, nothing for a page that threw — never an error of its own. */
-const unloaded = { RenderErrorFallback: () => null, LayoutErrorFallback: () => null, ServerFailure: NetworkNotice } as unknown as typeof import('./failure.tsx');
+const unloaded = {
+  RenderErrorFallback: () => null,
+  LayoutErrorFallback: () => null,
+  ServerFailure: NetworkNotice,
+} as unknown as typeof import('./failure.tsx');
 
 // The rest of what a failure shows is a chunk of its own (like the layers): the server's error page in a dialog and the
 // app's error page for a page that threw — loaded when it happens.
@@ -104,9 +108,18 @@ export function Rethrow({ error }: { error: unknown }): never {
  * What a failed visit shows, over the page (which stays, with whatever was typed into it): the server could not be reached — a
  * notice; a 5xx — the server's error page in a dialog (`failure.tsx`).
  */
-export function VisitFailure({ failure, resolve, onDismiss }: { failure: VisitError | null; resolve: ResolvePage; onDismiss: () => void }) {
+export function VisitFailure({
+  failure,
+  resolve,
+  onDismiss,
+}: {
+  failure: VisitError | null;
+  resolve: ResolvePage;
+  onDismiss: () => void;
+}) {
   if (!failure) return null;
   if (failure.type === 'network') return <NetworkNotice onDismiss={onDismiss} />;
+
   return (
     <Suspense fallback={null}>
       <LazyServerFailure failure={failure satisfies ServerFailure} resolve={resolve} onDismiss={onDismiss} />

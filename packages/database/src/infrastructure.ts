@@ -29,7 +29,7 @@ export class InfrastructureTransactionError extends TransactionError {
     super(
       `${usage.system} cannot work inside the open transaction on the database connection "${connection}": ` +
         (isolated
-          ? "in a test, the connection is isolated — one physical connection, which that transaction holds — "
+          ? 'in a test, the connection is isolated — one physical connection, which that transaction holds — '
           : 'it is a SQLite file, and that transaction holds its only connection — ') +
         'its writes would either join the transaction (and be rolled back with it) or wait for it forever. ' +
         `${usage.remedy} Outside of transactions the shared connection works.`,
@@ -75,27 +75,36 @@ export class InfrastructureDriver implements Driver {
   async acquireConnection(): Promise<DatabaseConnection> {
     if (this.#pool && !this.#main.sharesOneConnection) {
       const pool = this.#pool();
+
       await pool.init();
       const connection = await pool.acquireConnection();
+
       this.#own.set(connection, pool);
+
       return connection;
     }
+
     // One physical connection for everyone: never while a transaction of this call chain holds it.
     for (const driver of this.#peers()) {
       // (A Postgres connection that shares one physical connection is a test's isolated one.)
       if (openTransactionOf(driver)) throw new InfrastructureTransactionError(driver.name, this.#usage, this.#pool !== undefined);
     }
+
     await this.#main.init();
+
     return this.#main.acquireDetached();
   }
 
   async releaseConnection(connection: DatabaseConnection): Promise<void> {
     const pool = this.#own.get(connection);
+
     if (pool) {
       this.#own.delete(connection);
       await pool.releaseConnection(connection);
+
       return;
     }
+
     await this.#main.releaseDetached(connection);
   }
 

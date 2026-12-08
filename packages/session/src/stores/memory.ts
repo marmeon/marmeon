@@ -22,16 +22,19 @@ export class MemorySessionStore extends SessionStore {
 
   async read(key: string): Promise<StoredSession | undefined> {
     const entry = this.#alive(key);
+
     return entry ? { data: entry.data, version: entry.version } : undefined;
   }
 
   async write(key: string, data: string, { expectedVersion, lifetimeSeconds }: SessionWrite): Promise<SessionWriteResult> {
     const current = this.#alive(key);
+
     if (expectedVersion === undefined) {
       if (current) return 'conflict';
     } else if (!current) return 'gone';
     else if (current.version !== expectedVersion) return 'conflict';
     this.#sessions.set(key, { data, version: (current?.version ?? 0) + 1, expires: this.#clock.now() + lifetimeSeconds * 1000 });
+
     return 'written';
   }
 
@@ -42,14 +45,17 @@ export class MemorySessionStore extends SessionStore {
   async gc(): Promise<number> {
     let removed = 0;
     const now = this.#clock.now();
+
     for (const [key, { expires }] of this.#sessions) {
       if (expires <= now) removed += Number(this.#sessions.delete(key));
     }
+
     return removed;
   }
 
   #alive(key: string): Entry | undefined {
     const entry = this.#sessions.get(key);
+
     return entry && entry.expires > this.#clock.now() ? entry : undefined;
   }
 }

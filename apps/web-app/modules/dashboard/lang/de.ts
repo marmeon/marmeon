@@ -3,7 +3,8 @@ import type en from './en.ts';
 
 export default {
   title: 'Übersicht',
-  intro: 'Jedes Feld ist eine Island: eine eigene Route mit eigenen Berechtigungen — mit der Seite gestreamt, das langsame zuletzt.',
+  intro:
+    'Jedes Feld ist eine Island: eine eigene Route mit eigenen Berechtigungen — mit der Seite gestreamt, das langsame zuletzt.',
   loading: 'Wird geladen …',
   sign_ins: {
     title: 'Letzte Anmeldungen',
@@ -26,7 +27,8 @@ export default {
   },
   panels: {
     title: 'Felder',
-    intro: 'Der Server hat diese Felder gewählt und jeweils die URL geschickt. Die Seite lädt sie mit Island href, und die Route jeder Island entscheidet, wer sie sieht.',
+    intro:
+      'Der Server hat diese Felder gewählt und jeweils die URL geschickt. Die Seite lädt sie mit Island href, und die Route jeder Island entscheidet, wer sie sieht.',
   },
   people: 'Alle Personen',
   status_area: 'Statusbereich öffnen',

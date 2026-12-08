@@ -26,6 +26,7 @@ export class NotificationRegistry {
     for (const notification of notifications) {
       const name = checkNotificationClass(notification, source);
       const existing = this.#classes.get(name);
+
       if (existing && existing.notification !== notification) {
         throw new NotificationSetupError(
           withCode(
@@ -34,8 +35,10 @@ export class NotificationRegistry {
           ),
         );
       }
+
       this.#classes.set(name, { notification, source });
     }
+
     return this;
   }
 
@@ -56,7 +59,9 @@ export class NotificationRegistry {
 /** The notification's name, after checking the class has what a notification needs. */
 export function checkNotificationClass(notification: NotificationClass, source: string): string {
   const label = typeof notification === 'function' && notification.name ? notification.name : String(notification);
-  if (typeof notification !== 'function') throw new NotificationSetupError(withCode('Q6', `${source} lists ${label} as a notification, but it is not a class.`));
+
+  if (typeof notification !== 'function')
+    throw new NotificationSetupError(withCode('Q6', `${source} lists ${label} as a notification, but it is not a class.`));
   if (typeof notification.notification !== 'string' || !NAME.test(notification.notification)) {
     throw new NotificationSetupError(
       withCode(
@@ -66,8 +71,10 @@ export function checkNotificationClass(notification: NotificationClass, source: 
       ),
     );
   }
+
   for (const key of ['schema', 'database'] as const) {
     const schema = notification[key];
+
     if ((key === 'schema' || schema !== undefined) && typeof schema?.['~standard']?.validate !== 'function') {
       throw new NotificationSetupError(
         withCode(
@@ -79,24 +86,57 @@ export function checkNotificationClass(notification: NotificationClass, source: 
       );
     }
   }
-  if (typeof notification.prototype?.via !== 'function') throw new NotificationSetupError(withCode('Q6', `${label} (${notification.notification}, ${source}) needs a via(recipient, data) method that returns its channels.`));
+
+  if (typeof notification.prototype?.via !== 'function')
+    throw new NotificationSetupError(
+      withCode(
+        'Q6',
+        `${label} (${notification.notification}, ${source}) needs a via(recipient, data) method that returns its channels.`,
+      ),
+    );
   const options = notification.queue as Record<string, unknown> | undefined;
+
   if (options !== undefined) {
-    if (typeof options !== 'object' || options === null) throw new NotificationSetupError(withCode('Q6', `${label}: static queue must be an object — { queue, connection, delay, tries, backoff }.`));
+    if (typeof options !== 'object' || options === null)
+      throw new NotificationSetupError(
+        withCode('Q6', `${label}: static queue must be an object — { queue, connection, delay, tries, backoff }.`),
+      );
     for (const key of Object.keys(options)) {
       if (!['queue', 'connection', 'delay', 'tries', 'backoff'].includes(key)) {
-        throw new NotificationSetupError(withCode('Q6', `${label} (static queue): unknown setting "${key}" — it takes queue, connection, delay, tries and backoff.`));
+        throw new NotificationSetupError(
+          withCode(
+            'Q6',
+            `${label} (static queue): unknown setting "${key}" — it takes queue, connection, delay, tries and backoff.`,
+          ),
+        );
       }
     }
+
     const { tries, backoff, delay } = options;
+
     if (delay !== undefined && !isSpan(delay)) {
-      throw new NotificationSetupError(withCode('Q6', `${label} (static queue): delay must be seconds ≥ 0 and at most ${LONGEST_WAIT} — a number or a duration like { minutes: 5 }.`));
+      throw new NotificationSetupError(
+        withCode(
+          'Q6',
+          `${label} (static queue): delay must be seconds ≥ 0 and at most ${LONGEST_WAIT} — a number or a duration like { minutes: 5 }.`,
+        ),
+      );
     }
-    if (tries !== undefined && (!Number.isInteger(tries) || (tries as number) < 1)) throw new NotificationSetupError(withCode('Q6', `${label} (static queue): tries must be a whole number ≥ 1, not ${String(tries)}.`));
+
+    if (tries !== undefined && (!Number.isInteger(tries) || (tries as number) < 1))
+      throw new NotificationSetupError(
+        withCode('Q6', `${label} (static queue): tries must be a whole number ≥ 1, not ${String(tries)}.`),
+      );
     if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
-      throw new NotificationSetupError(withCode('Q6', `${label} (static queue): backoff must be seconds ≥ 0 and at most ${LONGEST_WAIT} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
+      throw new NotificationSetupError(
+        withCode(
+          'Q6',
+          `${label} (static queue): backoff must be seconds ≥ 0 and at most ${LONGEST_WAIT} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`,
+        ),
+      );
     }
   }
+
   return notification.notification;
 }
 
@@ -110,16 +150,33 @@ export class RecipientRegistry {
   add(resolvers: Readonly<Record<string, AnyRecipientResolverClass | undefined>>, source: string): this {
     for (const [type, resolver] of Object.entries(resolvers)) {
       if (resolver === undefined) continue;
-      if (!NAME.test(type)) throw new NotificationSetupError(withCode('Q6', `${source} names a kind of recipient "${type}" — use a name like user or team (lower case).`));
+      if (!NAME.test(type))
+        throw new NotificationSetupError(
+          withCode('Q6', `${source} names a kind of recipient "${type}" — use a name like user or team (lower case).`),
+        );
       if (typeof resolver !== 'function' || typeof resolver.prototype?.find !== 'function') {
-        throw new NotificationSetupError(withCode('Q6', `${source}: the resolver of "${type}" recipients must be a class with find(id) — the recipient's record, or undefined when it is gone.`));
+        throw new NotificationSetupError(
+          withCode(
+            'Q6',
+            `${source}: the resolver of "${type}" recipients must be a class with find(id) — the recipient's record, or undefined when it is gone.`,
+          ),
+        );
       }
+
       const existing = this.#resolvers.get(type);
+
       if (existing && existing.resolver !== resolver) {
-        throw new NotificationSetupError(withCode('Q6', `Two resolvers find "${type}" recipients: ${existing.resolver.name} (${existing.source}) and ${resolver.name} (${source}) — one kind, one resolver.`));
+        throw new NotificationSetupError(
+          withCode(
+            'Q6',
+            `Two resolvers find "${type}" recipients: ${existing.resolver.name} (${existing.source}) and ${resolver.name} (${source}) — one kind, one resolver.`,
+          ),
+        );
       }
+
       this.#resolvers.set(type, { resolver, source });
     }
+
     return this;
   }
 
@@ -139,6 +196,7 @@ const LONGEST_WAIT = 2_147_483_647;
 function isSpan(value: unknown): boolean {
   try {
     const seconds = durationToSeconds(value as Duration);
+
     return Number.isFinite(seconds) && seconds >= 0 && seconds <= LONGEST_WAIT;
   } catch {
     return false;
@@ -148,8 +206,10 @@ function isSpan(value: unknown): boolean {
 /** The seconds before each retry, or `undefined` when `backoff` is not a duration or a list of them (or one is negative or above 2147483647). */
 export function backoffSeconds(backoff: unknown): number[] | undefined {
   const list: unknown[] = Array.isArray(backoff) ? backoff : [backoff];
+
   try {
     const seconds = list.map((delay) => durationToSeconds(delay as Duration));
+
     return seconds.every((value) => Number.isFinite(value) && value >= 0 && value <= LONGEST_WAIT) ? seconds : undefined;
   } catch {
     return undefined;

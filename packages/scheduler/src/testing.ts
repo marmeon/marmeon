@@ -15,9 +15,13 @@ function toEpoch(time: ScheduleTime): number {
   if (typeof time === 'string') {
     if (time.includes('[')) return Temporal.ZonedDateTime.from(time).epochMilliseconds;
     const parsed = Date.parse(time);
-    if (Number.isNaN(parsed)) throw new TypeError(`"${time}" is not a point in time — use an ISO string like 2026-10-04T03:10:00+02:00.`);
+
+    if (Number.isNaN(parsed))
+      throw new TypeError(`"${time}" is not a point in time — use an ISO string like 2026-10-04T03:10:00+02:00.`);
+
     return parsed;
   }
+
   return time.epochMilliseconds;
 }
 
@@ -59,6 +63,7 @@ export class ScheduleTester {
   async run(time?: ScheduleTime): Promise<TaskResult[]> {
     if (time !== undefined) this.#travelTo(toEpoch(time));
     const runs = await this.#scheduler.tick(minuteOf(this.#now()));
+
     return Promise.all(runs.map((run) => run.done));
   }
 

@@ -11,14 +11,18 @@ import en from '../../lang/en.ts';
 
 const catalog = new Catalog({ fallback: 'en' }).add('en', 'app', en).add('de', 'app', de);
 const ask = (locale: string, request: ConfirmRequest) =>
-  renderToStaticMarkup(createElement(I18nContext.Provider, { value: { locale, catalog } }, createElement(Confirm, { request, answer: () => {} })));
+  renderToStaticMarkup(
+    createElement(I18nContext.Provider, { value: { locale, catalog } }, createElement(Confirm, { request, answer: () => {} })),
+  );
 
 describe('the app’s dialog', () => {
   it('asks in the page’s language — unsaved changes, and another tab that signed in or out', () => {
     const leave = ask('de', { kind: 'leave', message: 'Ungespeicherte Änderungen.' });
+
     expect(leave).toContain('>Bleiben<');
     expect(leave).toContain('>Verlassen<');
     const session = ask('de', { kind: 'leave', reason: 'session', message: 'You signed in or out …' });
+
     expect(session).toContain('Du hast dich in einem anderen Tab an- oder abgemeldet');
     expect(session).toContain('>Neu laden<');
     expect(session).not.toContain('You signed in or out');
@@ -26,7 +30,10 @@ describe('the app’s dialog', () => {
   });
 
   it('is the framework’s dialog with the app’s words', () => {
-    const plain = renderToStaticMarkup(createElement(ConfirmDialog, { request: { kind: 'confirm', message: 'Sure?' }, answer: () => {} }));
+    const plain = renderToStaticMarkup(
+      createElement(ConfirmDialog, { request: { kind: 'confirm', message: 'Sure?' }, answer: () => {} }),
+    );
+
     expect(ask('de', { kind: 'confirm', message: 'Sure?' })).toBe(plain.replace('>Cancel<', '>Abbrechen<'));
   });
 });

@@ -15,7 +15,10 @@ describe('health in the web app', () => {
     expect(up.headers.getSetCookie()).toEqual([]);
     expect(up.headers.has('x-request-id')).toBe(false);
     // The control: a request of the `web` group that writes the session (a guest's failed sign-in) sets its cookies.
-    const login = await app.post('/login', { form: { email: 'nobody@example.com', password: 'x' }, headers: { 'sec-fetch-site': 'same-origin' } });
+    const login = await app.post('/login', {
+      form: { email: 'nobody@example.com', password: 'x' },
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
     expect(login.headers.getSetCookie().length).toBeGreaterThan(0);
     expect(login.headers.has('x-request-id')).toBe(true);
     await app.close();

@@ -11,5 +11,6 @@ const root = join(import.meta.dirname, '..', '..');
 
 export default async function setup(): Promise<void> {
   const target = join(root, 'packages/cli');
+
   if (!existsSync(join(target, 'docs/index.json'))) await shipDocs(root, target);
 }

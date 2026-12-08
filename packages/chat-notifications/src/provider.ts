@@ -33,7 +33,9 @@ async function importOptional<T>(load: () => Promise<T>, name: string): Promise<
     return await load();
   } catch (error) {
     const missing = new RegExp(`Cannot find (?:package|module) '${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}'`);
-    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && missing.test(String((error as Error).message))) return undefined;
+
+    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && missing.test(String((error as Error).message)))
+      return undefined;
     throw error;
   }
 }
@@ -44,7 +46,9 @@ export function importQueue(load: () => Promise<QueueModule> = () => import('@ma
 }
 
 /** @marmeon/notifications is an optional peer: only the `chat` channel needs it. `load` is the import, replaceable by a test. @internal */
-export function importNotifications(load: () => Promise<NotificationsModule> = () => import('@marmeon/notifications')): Promise<NotificationsModule | undefined> {
+export function importNotifications(
+  load: () => Promise<NotificationsModule> = () => import('@marmeon/notifications'),
+): Promise<NotificationsModule | undefined> {
   return importOptional(load, '@marmeon/notifications');
 }
 
@@ -78,63 +82,87 @@ export class ChatServiceProvider implements ServiceProvider {
 
   register(container: Container): void {
     const config = container.make(ChatConfig);
-    container.singleton(ChatTargets, (c) =>
-      new ChatTargets({
-        driver: config.driver,
-        webhooks: parseWebhooks(config.webhooks),
-        custom: () => this.#factories(c),
-        context: (name) => ({ name, container: c, logger: c.make(Logger).child({ channel: 'chat' }) }),
-      }),
+
+    container.singleton(
+      ChatTargets,
+      (c) =>
+        new ChatTargets({
+          driver: config.driver,
+          webhooks: parseWebhooks(config.webhooks),
+          custom: () => this.#factories(c),
+          context: (name) => ({ name, container: c, logger: c.make(Logger).child({ channel: 'chat' }) }),
+        }),
     );
-    container.singleton(ChatPoster, (c) =>
-      new ChatPoster({
-        targets: c.make(ChatTargets),
-        http: () => c.make(HttpClient),
-        logger: c.make(Logger).child({ channel: 'chat' }),
-        clock: c.make(Clock),
-        protected: config.protected,
-      }),
+    container.singleton(
+      ChatPoster,
+      (c) =>
+        new ChatPoster({
+          targets: c.make(ChatTargets),
+          http: () => c.make(HttpClient),
+          logger: c.make(Logger).child({ channel: 'chat' }),
+          clock: c.make(Clock),
+          protected: config.protected,
+        }),
     );
     const available = async (): Promise<QueueModule> => {
       const module = await importQueue();
+
       if (!module || !container.has(module.Queue)) {
-        throw new ChatError('chat.queue() needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or post now: chat.send().');
+        throw new ChatError(
+          'chat.queue() needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or post now: chat.send().',
+        );
       }
+
       return module;
     };
     const queue: ChatQueue = Object.assign(
       async (payload: QueuedChatPayload, options: QueueChatOptions) => {
         const module = await available();
+
         // `JobInput` of a payload that holds `ChatJson` is too deep for the compiler; the schema checks the payload at the dispatch.
         return container.make(module.Queue).dispatch(SendQueuedChatMessage as never, payload as never, options);
       },
       { ready: async () => void (await available()) },
     );
+
     container.singleton(ChatNotifier, (c) => new WebhookChatNotifier(c.make(ChatTargets), c.make(ChatPoster), queue));
     container.bind(SendQueuedChatMessage, (c) => new SendQueuedChatMessage(c.make(ChatPoster), c.make(ChatTargets)));
   }
 
   /** The drivers other providers bring; a built-in name or a name twice stops the start with a `TypeError`. */
   #factories(container: Resolver): ReadonlyMap<string, ChatDriverFactory> {
-    this.#custom ??= collectDrivers<ChatDriverFactory>(container.make(Application).providers, 'chatDrivers', BUILT_IN_CHAT_DRIVERS, 'chat driver');
+    this.#custom ??= collectDrivers<ChatDriverFactory>(
+      container.make(Application).providers,
+      'chatDrivers',
+      BUILT_IN_CHAT_DRIVERS,
+      'chat driver',
+    );
+
     return this.#custom;
   }
 
   async boot(app: Application): Promise<void> {
     const { container } = app;
     const config = container.make(ChatConfig);
+
     if (!container.has(HttpClient)) {
       throw setup('Chat messages need the FetchServiceProvider of @marmeon/fetch (add it to the app: marmeon add fetch).');
     }
+
     const custom = this.#factories(container);
     const builtIn = BUILT_IN_CHAT_DRIVERS as readonly string[];
+
     if (!builtIn.includes(config.driver) && !custom.has(config.driver)) {
-      throw setup(`CHAT_DRIVER=${config.driver} is not a chat driver. Known: ${[...BUILT_IN_CHAT_DRIVERS, ...custom.keys()].join(', ')}.`);
+      throw setup(
+        `CHAT_DRIVER=${config.driver} is not a chat driver. Known: ${[...BUILT_IN_CHAT_DRIVERS, ...custom.keys()].join(', ')}.`,
+      );
     }
+
     const webhooks = parseWebhooks(config.webhooks);
     const targets = container.make(ChatTargets);
     // The driver `CHAT_DRIVER` selects is built here, so one that breaks its contract stops the start.
     let selected: ReturnType<ChatTargets['driver']> | undefined;
+
     if (config.driver !== 'log') {
       try {
         selected = targets.driver(config.driver);
@@ -143,24 +171,39 @@ export class ChatServiceProvider implements ServiceProvider {
         throw setup(error.message, error.cause === undefined ? undefined : { cause: error.cause });
       }
     }
+
     if (selected !== undefined) {
       for (const [name, url] of webhooks) {
         const checked = checkWebhook(url, selected, config.driver);
-        if (!checked.ok) throw setup(`CHAT_WEBHOOKS: the destination "${name}" is refused for CHAT_DRIVER=${config.driver}: ${checked.problem}`);
+
+        if (!checked.ok)
+          throw setup(`CHAT_WEBHOOKS: the destination "${name}" is refused for CHAT_DRIVER=${config.driver}: ${checked.problem}`);
       }
     }
+
     if (container.has(Redactor)) {
-      container.make(Redactor).addKeys('webhook', 'webhooks', 'webhook_url', 'webhookUrl', 'chat_webhooks').addPatterns(...WEBHOOK_PATTERNS);
+      container
+        .make(Redactor)
+        .addKeys('webhook', 'webhooks', 'webhook_url', 'webhookUrl', 'chat_webhooks')
+        .addPatterns(...WEBHOOK_PATTERNS);
     }
+
     const queue = await importQueue();
-    if (queue && container.has(queue.JobRegistry)) container.make(queue.JobRegistry).add([SendQueuedChatMessage], '@marmeon/chat-notifications', { framework: true });
+
+    if (queue && container.has(queue.JobRegistry))
+      container.make(queue.JobRegistry).add([SendQueuedChatMessage], '@marmeon/chat-notifications', { framework: true });
     const notifications = await importNotifications();
+
     if (notifications && container.has(notifications.NotificationChannels)) {
       // loaded only now: the channel imports @marmeon/notifications, which an app without notifications does not have
       const { ChatChannel } = await import('./notifications.ts');
+
       // `scope.make`: the delivery's scope builds the notifier, so an override of `ChatNotifier` in that scope applies
-      container.make(notifications.NotificationChannels).add('chat', (scope) => new ChatChannel(scope.make(ChatNotifier), scope.make(Logger).child({ channel: 'chat' })));
+      container
+        .make(notifications.NotificationChannels)
+        .add('chat', (scope) => new ChatChannel(scope.make(ChatNotifier), scope.make(Logger).child({ channel: 'chat' })));
     }
+
     if (config.protected && config.driver === 'log') container.make(Logger).warn(CHAT_LOG_WARNING, { driver: 'log' });
   }
 }

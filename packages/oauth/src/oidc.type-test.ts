@@ -5,15 +5,38 @@ import { oidc, type IdTokenClaims } from './oidc.ts';
 
 // The options that are allowed.
 void oidc();
-void oidc({ issuer: 'https://idp.example.com', label: 'Example', scopes: ['openid'], userinfo: true, clientAuth: 'client_secret_basic', authorizeParams: { hd: 'example.com' }, allowAddresses: ['10.0.0.0/8'] });
+void oidc({
+  issuer: 'https://idp.example.com',
+  label: 'Example',
+  scopes: ['openid'],
+  userinfo: true,
+  clientAuth: 'client_secret_basic',
+  authorizeParams: { hd: 'example.com' },
+  allowAddresses: ['10.0.0.0/8'],
+});
 void oidc({
   acceptedIssuers: (claims) => [String(claims.iss)],
-  mapUser: (claims) => ({ id: `${claims.iss}|${claims.sub}`, email: null, emailVerified: false, name: null, nickname: null, avatar: null }),
+  mapUser: (claims) => ({
+    id: `${claims.iss}|${claims.sub}`,
+    email: null,
+    emailVerified: false,
+    name: null,
+    nickname: null,
+    avatar: null,
+  }),
 });
 
 // @ts-expect-error a misspelt key is no option
 void oidc({ userInfo: true });
-const mapUser = (claims: IdTokenClaims) => ({ id: `${claims.iss}|${claims.sub}`, email: null, emailVerified: false, name: null, nickname: null, avatar: null });
+const mapUser = (claims: IdTokenClaims) => ({
+  id: `${claims.iss}|${claims.sub}`,
+  email: null,
+  emailVerified: false,
+  name: null,
+  nickname: null,
+  avatar: null,
+});
+
 // @ts-expect-error acceptedIssuers is a function, not a list
 void oidc({ acceptedIssuers: ['https://idp.example.com'], mapUser });
 // @ts-expect-error acceptedIssuers answers at once; a promise would be refused

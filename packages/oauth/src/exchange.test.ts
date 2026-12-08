@@ -8,6 +8,7 @@ const input = (answer: unknown | Error, sent: unknown[] = []): ExchangeInput => 
     json: async (url, init) => {
       sent.push({ url, init });
       if (answer instanceof Error) throw answer;
+
       return answer;
     },
   } satisfies OAuthHttp,
@@ -25,6 +26,7 @@ const input = (answer: unknown | Error, sent: unknown[] = []): ExchangeInput => 
 describe('exchanging the code', () => {
   it('asks for 256 KiB at most, with a POST form', async () => {
     const sent: unknown[] = [];
+
     await exchangeCode(input({ access_token: 'a', token_type: 'bearer' }, sent));
     expect(sent[0]).toMatchObject({ init: { method: 'POST', maxBytes: 262144 } });
   });
@@ -32,8 +34,10 @@ describe('exchanging the code', () => {
   it('reads an expiry given as a number or a number in a text, and no other', async () => {
     const expiry = async (expires_in: unknown) => {
       const result = await exchangeCode(input({ access_token: 'a', token_type: 'Bearer', expires_in }));
+
       return result.ok ? result.value.expiresAt : 'error';
     };
+
     expect(await expiry(60)).toBe(1_060_000);
     expect(await expiry('60')).toBe(1_060_000);
     for (const bad of [0, -5, 'soon', Number.NaN, 1e12, null, {}]) expect(await expiry(bad), String(bad)).toBeUndefined();
@@ -41,9 +45,14 @@ describe('exchanging the code', () => {
 
   it('reads the scopes the provider names, split at spaces and commas, and an empty answer as none', async () => {
     const scopes = async (scope: unknown, commaScopes?: boolean) => {
-      const result = await exchangeCode({ ...input({ access_token: 'a', token_type: 'bearer', scope }), ...(commaScopes === undefined ? {} : { commaScopes }) });
+      const result = await exchangeCode({
+        ...input({ access_token: 'a', token_type: 'bearer', scope }),
+        ...(commaScopes === undefined ? {} : { commaScopes }),
+      });
+
       return result.ok ? result.value.scopes : 'error';
     };
+
     expect(await scopes('a  b')).toEqual(['a', 'b']);
     // A comma belongs to a scope unless the provider answers with commas (GitHub).
     expect(await scopes('read,write')).toEqual(['read,write']);
@@ -60,6 +69,7 @@ describe('exchanging the code', () => {
 
   it('keeps tokens that are strings and drops the others', async () => {
     const result = await exchangeCode(input({ access_token: 'a', token_type: 'bearer', refresh_token: 7, id_token: '' }));
+
     expect(result).toEqual({ ok: true, value: { accessToken: 'a', scopes: ['profile'] } });
   });
 

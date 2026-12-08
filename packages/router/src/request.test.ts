@@ -20,6 +20,7 @@ async function rejection(promise: Promise<unknown>): Promise<HttpError> {
     if (error instanceof HttpError) return error;
     throw error;
   }
+
   throw new Error('expected an HttpError');
 }
 
@@ -29,6 +30,7 @@ describe('ctx.input()', () => {
       'content-type': 'application/json; charset=utf-8',
     });
     const state = createRequestState(request);
+
     expect(await state.input()).toEqual({ name: 'Ada', tags: ['a'], age: 36 });
     expect(state.query.get('page')).toBe('2');
   });
@@ -36,12 +38,14 @@ describe('ctx.input()', () => {
   it('a field missing from the body cannot come from the URL — JSON, forms and multipart alike', async () => {
     const url = '/register?password=geheim123&role=admin';
     const multipart = new FormData();
+
     multipart.set('name', 'Ada');
     const requests = [
       post(url, JSON.stringify({ name: 'Ada' }), { 'content-type': 'application/json' }),
       form('name=Ada', url),
       new Request(URL_BASE + url, { method: 'POST', body: multipart }),
     ];
+
     for (const request of requests) expect(await createRequestState(request).input()).toEqual({ name: 'Ada' });
   });
 
@@ -49,11 +53,13 @@ describe('ctx.input()', () => {
     const input = await createRequestState(
       form('user[name]=Ada&user[langs][]=en&user[langs][]=de&tags[0]=x&tags[1]=y&plain=1&plain=2'),
     ).input();
+
     expect(input).toEqual({ user: { name: 'Ada', langs: ['en', 'de'] }, tags: ['x', 'y'], plain: '2' });
   });
 
   it('parses multipart bodies with files and skips empty file fields', async () => {
     const body = new FormData();
+
     body.append('name', 'Ada');
     body.append('avatar', new File(['png-bytes'], 'ada.png', { type: 'image/png' }));
     body.append('docs[]', new File(['a'], 'a.txt'));
@@ -83,12 +89,14 @@ describe('ctx.input()', () => {
       '',
     ].join('\r\n');
     const request = post('/', body, { 'content-type': `multipart/form-data; boundary=${boundary}` });
+
     expect(await createRequestState(request).input()).toEqual({ name: 'Ada' });
   });
 
   it('parses the body once — later calls get the cached result', async () => {
     const state = createRequestState(form('a=1'));
     const first = state.input();
+
     expect(state.input()).toBe(first);
     expect(await first).toEqual({ a: '1' });
   });
@@ -101,6 +109,7 @@ describe('ctx.input()', () => {
   it('rejects bodies over the limit — by header and by actually counting', async () => {
     const big = 'x'.repeat(2048);
     const byHeader = await rejection(createRequestState(form(`a=${big}`), { maxBodyBytes: 1024 }).input());
+
     expect(byHeader.status).toBe(413);
 
     // A streamed body without Content-Length is counted while reading.
@@ -116,42 +125,56 @@ describe('ctx.input()', () => {
       duplex: 'half',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
     } as RequestInit);
+
     expect(streamed.headers.get('content-length')).toBeNull();
     expect((await rejection(createRequestState(streamed, { maxBodyBytes: 1024 }).input())).status).toBe(413);
   });
 
   it('answers malformed or non-object JSON with 400', async () => {
     const json = { 'content-type': 'application/json' };
+
     expect((await rejection(createRequestState(post('/', '{nope', json)).input())).message).toBe('Malformed JSON body.');
-    expect((await rejection(createRequestState(post('/', '[1,2]', json)).input())).message).toBe('The JSON body must be an object.');
+    expect((await rejection(createRequestState(post('/', '[1,2]', json)).input())).message).toBe(
+      'The JSON body must be an object.',
+    );
     expect(await createRequestState(post('/?a=1', '', json)).input()).toEqual({});
   });
 
   it('cannot be abused: no prototype pollution, no huge sparse arrays, limited depth', async () => {
-    const input: Input = await createRequestState(form('__proto__[admin]=1&a[__proto__][admin]=1&ids[99999999]=1&ids[0]=2')).input();
+    const input: Input = await createRequestState(
+      form('__proto__[admin]=1&a[__proto__][admin]=1&ids[99999999]=1&ids[0]=2'),
+    ).input();
+
     expect(({} as Record<string, unknown>).admin).toBeUndefined();
     expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
     expect(input.a).toEqual({});
     expect(input.ids).toEqual({ '0': '2', '99999999': '1' }); // not an array of 100 million slots
 
     const deep = `a${'[x]'.repeat(21)}=1`;
+
     expect((await rejection(createRequestState(form(deep)).input())).status).toBe(400);
     const atLimit = await createRequestState(form(`a${'[x]'.repeat(20)}=1`)).input();
+
     expect(JSON.stringify(atLimit)).toBe(`{"a":${'{"x":'.repeat(20)}"1"${'}'.repeat(21)}`);
     const levels = Math.floor((8 * 1024 * 1024 - 3) / 2); // as many `[]` as the body limit holds
     const absurd = await rejection(createRequestState(form(`a${'[]'.repeat(levels)}=1`)).input());
+
     expect([absurd.status, absurd.message]).toEqual([400, 'Input "a" is nested too deeply.']);
     // Not well-formed past the limit: the name stays literal, as it does below it.
     const unclosed = `a${'[]'.repeat(levels)}[=1`;
+
     expect(Object.keys(await createRequestState(form(unclosed)).input())).toEqual([unclosed.slice(0, unclosed.indexOf('='))]);
     const ragged = `a${'[x]'.repeat(25)}[y=1`;
+
     expect(Object.keys(await createRequestState(form(ragged)).input())).toEqual([ragged.slice(0, ragged.indexOf('='))]);
   });
 
   it('drops `__proto__` keys from JSON bodies at every depth', async () => {
     const json = { 'content-type': 'application/json' };
-    const body = '{"__proto__":{"admin":true},"a":{"__proto__":{"x":1},"b":2},"list":[{"__proto__":{"y":1},"c":3}],"constructor":{"k":1}}';
+    const body =
+      '{"__proto__":{"admin":true},"a":{"__proto__":{"x":1},"b":2},"list":[{"__proto__":{"y":1},"c":3}],"constructor":{"k":1}}';
     const input: Input = await createRequestState(post('/', body, json)).input();
+
     expect(Object.keys(input)).toEqual(['a', 'list', 'constructor']);
     expect(Object.assign({}, input).admin).toBeUndefined();
     expect(Object.getOwnPropertyNames(input.a as object)).toEqual(['b']);
@@ -162,16 +185,22 @@ describe('ctx.input()', () => {
   it('accepts JSON nested up to the limit and refuses deeper', async () => {
     const json = { 'content-type': 'application/json' };
     const nested = (levels: number) => `${'{"a":'.repeat(levels - 1)}{}${'}'.repeat(levels - 1)}`;
+
     expect(await createRequestState(post('/', nested(256), json)).input()).toHaveProperty('a');
-    expect((await rejection(createRequestState(post('/', nested(257), json)).input())).message).toBe('JSON body nested too deeply.');
+    expect((await rejection(createRequestState(post('/', nested(257), json)).input())).message).toBe(
+      'JSON body nested too deeply.',
+    );
     const absurd = '['.repeat(100_000) + ']'.repeat(100_000);
+
     expect((await rejection(createRequestState(post('/', `{"a":${absurd}}`, json)).input())).status).toBe(400);
   });
 
   it('numbers `a[]` after the highest index so far, explicit or implicit', async () => {
     expect(await createRequestState(form('a[]=x&a[3]=y&a[]=z')).input()).toEqual({ a: { '0': 'x', '3': 'y', '4': 'z' } });
     expect(await createRequestState(form('a[]=x&a[]=y&a[1]=z&a[]=w')).input()).toEqual({ a: ['x', 'z', 'w'] });
-    expect(await createRequestState(form('a[][x]=1&a[][y]=2&a[1][z]=3')).input()).toEqual({ a: [{ x: '1' }, { y: '2', z: '3' }] });
+    expect(await createRequestState(form('a[][x]=1&a[][y]=2&a[1][z]=3')).input()).toEqual({
+      a: [{ x: '1' }, { y: '2', z: '3' }],
+    });
     expect(await createRequestState(form('a[5][x]=1&a[][y]=2')).input()).toEqual({ a: { '5': { x: '1' }, '6': { y: '2' } } });
   });
 
@@ -179,10 +208,12 @@ describe('ctx.input()', () => {
     const count = 50_000;
     const expected = Array.from({ length: count }, (_, index) => `v${index}`);
     const multipart = new FormData();
+
     for (const value of expected) multipart.append('a[]', value);
 
     const urlencoded = await createRequestState(form(expected.map((value) => `a[]=${value}`).join('&'))).input();
     const multiparted = await createRequestState(post('/', multipart)).input();
+
     expect(urlencoded).toEqual({ a: expected });
     expect(multiparted).toEqual({ a: expected });
   });
@@ -218,7 +249,9 @@ describe('addVary', () => {
 
   it('appends to an existing Vary under any spelling of the key, without duplicates', () => {
     expect(addVary({ Vary: 'Origin' }, ['Accept'])).toEqual({ vary: 'Origin, Accept' });
-    expect(addVary({ vary: 'origin, ACCEPT' }, ['Accept', 'X-Requested-With'])).toEqual({ vary: 'origin, ACCEPT, X-Requested-With' });
+    expect(addVary({ vary: 'origin, ACCEPT' }, ['Accept', 'X-Requested-With'])).toEqual({
+      vary: 'origin, ACCEPT, X-Requested-With',
+    });
   });
 
   it('reads a list with blanks around the commas and empty entries', () => {
@@ -255,21 +288,24 @@ describe('clientIp', () => {
     expect(clientIp('::ffff:10.0.0.1', ' ::ffff:198.51.100.7 ', ['*'])).toBe('198.51.100.7');
   });
 
-  it('takes a check instead of a list (the server\'s, with CIDR ranges) — addresses reach it without ::ffff:', () => {
+  it("takes a check instead of a list (the server's, with CIDR ranges) — addresses reach it without ::ffff:", () => {
     const seen: string[] = [];
     const inTen = (address: string) => (seen.push(address), address.startsWith('10.'));
+
     expect(clientIp('::ffff:10.1.2.3', '6.6.6.6, 198.51.100.7, 10.9.9.9', inTen)).toBe('198.51.100.7');
     expect(seen).toEqual(['10.1.2.3', '10.9.9.9', '198.51.100.7']);
     expect(clientIp('203.0.113.9', '1.2.3.4', inTen)).toBe('203.0.113.9');
   });
 });
 
-describe('ctx.nonce() — the response\'s CSP nonce', () => {
+describe("ctx.nonce() — the response's CSP nonce", () => {
   it('is made on first use and stays the same for the response; another response gets another', () => {
     const holder = new RequestNonce();
     const state = createRequestState(new Request(URL_BASE), { nonce: holder });
+
     expect(holder.forDocument()).toBeUndefined(); // nobody asked: no nonce at all (a JSON visit never makes one)
     const nonce = state.nonce();
+
     expect(nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/); // 16 bytes, base64
     expect(state.nonce()).toBe(nonce);
     expect(holder.value).toBe(nonce);
@@ -279,13 +315,16 @@ describe('ctx.nonce() — the response\'s CSP nonce', () => {
 
   it('every nonce is new — also across the refills of the random pool (256 nonces per refill)', () => {
     const nonces = Array.from({ length: 600 }, () => new RequestNonce().value);
+
     expect(new Set(nonces).size).toBe(600);
   });
 
   it('wanted (the CSP middleware, before the route) — made only when a document asks for it', () => {
     const holder = new RequestNonce();
+
     holder.want();
     const made = holder.forDocument();
+
     expect(made).toBeDefined();
     expect(holder.value).toBe(made);
   });
@@ -294,9 +333,10 @@ describe('ctx.nonce() — the response\'s CSP nonce', () => {
 describe('requestBytes()', () => {
   const json = (body: string) => post('/', body, { 'content-type': 'application/json' });
 
-  it('gives the body\'s bytes — and input() parses those same bytes, the body being read once', async () => {
+  it("gives the body's bytes — and input() parses those same bytes, the body being read once", async () => {
     const request = json('{"name":"Ada"}');
     const state = createRequestState(request);
+
     expect(new TextDecoder().decode(await requestBytes(request))).toBe('{"name":"Ada"}');
     expect(await state.input()).toEqual({ name: 'Ada' });
     expect(await requestBytes(request)).toBe(await requestBytes(request));
@@ -305,21 +345,25 @@ describe('requestBytes()', () => {
   it('serves input() from the cache when the bytes were read first, and the bytes when input() came first', async () => {
     const first = json('{"a":1}');
     const state = createRequestState(first);
+
     await state.input();
     expect(new TextDecoder().decode(await requestBytes(first))).toBe('{"a":1}');
   });
 
-  it('is held to the state\'s maxBodyBytes: a body over it is a 413, however it is read', async () => {
+  it("is held to the state's maxBodyBytes: a body over it is a 413, however it is read", async () => {
     const request = json(JSON.stringify({ filler: 'x'.repeat(100) }));
     const state = createRequestState(request, { maxBodyBytes: 50 });
+
     expect((await rejection(requestBytes(request))).status).toBe(413);
     expect((await rejection(state.input())).status).toBe(413);
   });
 
-  it('does not keep a multipart body\'s bytes: an upload is held in memory once', async () => {
+  it("does not keep a multipart body's bytes: an upload is held in memory once", async () => {
     const data = new FormData();
+
     data.set('file', new File(['x'.repeat(100)], 'a.txt'));
     const request = new Request(`${URL_BASE}/`, { method: 'POST', body: data });
+
     await createRequestState(request).input();
     await expect(requestBytes(request)).rejects.toThrow();
   });

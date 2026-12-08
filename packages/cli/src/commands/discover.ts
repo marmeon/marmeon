@@ -14,6 +14,7 @@ export class DiscoverCommand {
 
   handle({ output, root }: CommandInput): void {
     const summary = writeManifest({ root });
+
     for (const name of summary.packages) output.line(`  ${name}`);
     output.success(
       `${summary.packages.length} packages, ${summary.providers} providers, ${summary.injectable} injectable classes` +
