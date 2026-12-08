@@ -1361,36 +1361,50 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
   });
 
   it('reserveAny claims through the index of the fair claim — no sort, no scan of every due job (EXPLAIN)', async () => {
-    await withQueue(kind, async ({ connections, driver }) => {
+    await withQueue(kind, async ({ connections, driver, clock }) => {
       if (kind === 'mysql') {
-        // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index.
-        await driver.pushMany!(
-          Array.from({ length: 300 }, (_, n) => ({
-            queue: n % 2 === 0 ? 'default' : 'mail',
-            payload: `job ${n}`,
-            delaySeconds: n % 3,
-          })),
-        );
-        await sql`analyze table jobs`.execute(connections!.get());
-        const statements = [
-          ...claimSelectStatements(sql, { now: 2_000_000, expired: 1_000_000, except: [] }),
-          ...claimSelectStatements(sql, { now: 2_000_000, expired: 1_000_000, except: ['mail'] }),
+        // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index. With a third of the rows delayed MySQL picks the
+        // index by itself; with every row due it plans a scan and a sort, which locks every matched row until the claim ends.
+        const seedings = [
+          { label: 'a third of 300 jobs delayed', jobs: 300, delayed: (n: number) => n % 3, due: 1_500, expired: false },
+          { label: 'every one of 100 jobs due', jobs: 100, delayed: () => 0, due: 1_000, expired: false },
+          { label: 'every one of 100 jobs expired', jobs: 100, delayed: () => 0, due: 1_000, expired: true },
         ];
 
-        expect(statements).toHaveLength(4);
-        for (const statement of statements) {
-          const { tables, sorts } = accesses(await explainRows(connections!, statement));
-          const plan = JSON.stringify(tables);
+        for (const { label, jobs, delayed, due, expired } of seedings) {
+          await sql`truncate table jobs`.execute(connections!.get());
+          clock.freeze();
+          await driver.pushMany!(
+            Array.from({ length: jobs }, (_, n) => ({
+              queue: n % 2 === 0 ? 'default' : 'mail',
+              payload: `job ${n}`,
+              delaySeconds: delayed(n),
+            })),
+          );
+          if (expired) await sql`update jobs set reserved_at = 1000 + id`.execute(connections!.get());
+          await sql`analyze table jobs`.execute(connections!.get());
+          // The reads' own time, in milliseconds after the push: the jobs the seeding delays are not due yet, and the rest are.
+          const now = clock.now() + due;
+          const statements = [
+            ...claimSelectStatements(sql, { now, expired: now - 90_000, except: [] }),
+            ...claimSelectStatements(sql, { now, expired: now - 90_000, except: ['mail'] }),
+          ];
 
-          expect(
-            tables.some(({ table, key }) => table === 'jobs' && key === FAIR_CLAIM_INDEX),
-            `walks ${FAIR_CLAIM_INDEX}: ${plan}`,
-          ).toBe(true);
-          expect(sorts, `no sort: ${plan}`).toBe(false);
-          expect(
-            tables.map(({ access }) => access),
-            `no full scan: ${plan}`,
-          ).not.toContain('ALL');
+          expect(statements).toHaveLength(4);
+          for (const statement of statements) {
+            const { tables, sorts } = accesses(await explainRows(connections!, statement));
+            const plan = JSON.stringify(tables);
+
+            expect(
+              tables.some(({ table, key }) => table === 'jobs' && key === FAIR_CLAIM_INDEX),
+              `${label}: walks ${FAIR_CLAIM_INDEX}: ${plan}`,
+            ).toBe(true);
+            expect(sorts, `${label}: no sort: ${plan}`).toBe(false);
+            expect(
+              tables.map(({ access }) => access),
+              `${label}: no full scan: ${plan}`,
+            ).not.toContain('ALL');
+          }
         }
 
         return;

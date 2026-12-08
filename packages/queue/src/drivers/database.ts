@@ -548,7 +548,11 @@ async function claimPicked(
   ).rows[0];
 }
 
-/** The locking reads of {@link claimOnMysql}: for `reserve` the one of a queue, for `reserveAny` the expired claims, then the due jobs. Exported for the EXPLAIN test. */
+/**
+ * The locking reads of {@link claimOnMysql}: for `reserve` the one of a queue, for `reserveAny` the expired claims, then the due jobs. Exported for the EXPLAIN test.
+ * Both reads of `reserveAny` name {@link FAIR_CLAIM_INDEX}: on a small table whose rows are all due MySQL would plan a scan and a sort, and the sort makes `for update skip locked`
+ * lock every row it matched until the claim ends, so every other claim in that time finds nothing.
+ */
 export function claimSelectStatements(sql: Sql, { now, expired, queue, except = [] }: MysqlClaim) {
   const columns = sql`id, queue, payload, attempts, reserved_at`;
 
@@ -565,12 +569,12 @@ export function claimSelectStatements(sql: Sql, { now, expired, queue, except = 
   return [
     sql<
       Claimed & { reserved_at: number | string | null }
-    >`select ${columns} from jobs where reserved_at <= ${asBigint(sql, 'mysql', expired)} ${others}
+    >`select ${columns} from jobs ${indexHint(sql, 'mysql', FAIR_CLAIM_INDEX)} where reserved_at <= ${asBigint(sql, 'mysql', expired)} ${others}
       order by reserved_at, available_at, id limit 1 ${skipLocked(sql, 'mysql')}`,
     // `reserved_at is null` is the same value for every row it matches: MySQL walks the index in order only when the order leaves that column out.
     sql<
       Claimed & { reserved_at: number | string | null }
-    >`select ${columns} from jobs where reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)} ${others}
+    >`select ${columns} from jobs ${indexHint(sql, 'mysql', FAIR_CLAIM_INDEX)} where reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)} ${others}
       order by available_at, id limit 1 ${skipLocked(sql, 'mysql')}`,
   ];
 }
@@ -683,7 +687,7 @@ export function expiredCandidateStatement(
     where b.available_at is not null`;
 }
 
-/** The expired claim `reserveAny` takes first: the oldest claim, then the job that became due first (a range of {@link FAIR_CLAIM_INDEX}). Exported for the EXPLAIN test. */
+/** The expired claim `reserveAny` takes first: the oldest claim, then the job that became due first. It takes no locks, so it carries no index hint. Exported for the tests. */
 export function expiredAnyStatement(
   sql: Sql,
   { expired, except, excluded = [] }: { expired: number; except: readonly string[]; excluded?: readonly number[] },
@@ -1037,8 +1041,11 @@ export const JOBS_TABLE_SHAPE: MysqlTableShape = {
     queueColumn('created_at', 'bigint'),
   ],
   unique: ['id'],
-  // The two indexes that statements hint by name carry it: the shape check refuses another name before any statement runs ({@link indexHint}).
-  indexes: [{ columns: ['queue', 'reserved_at', 'available_at'], name: QUEUE_DUE_INDEX }, ['reserved_at', 'available_at', 'id']],
+  // The indexes that statements hint by name carry it (the third is in `added`): the shape check refuses another name before any statement runs ({@link indexHint}).
+  indexes: [
+    { columns: ['queue', 'reserved_at', 'available_at'], name: QUEUE_DUE_INDEX },
+    { columns: ['reserved_at', 'available_at', 'id'], name: FAIR_CLAIM_INDEX },
+  ],
   added: {
     columns: [queueColumn('priority', 'int', { default: '0' })],
     indexes: [{ columns: ['queue', 'reserved_at', 'priority', 'available_at', 'id'], name: PRIORITY_HEAD_INDEX }],

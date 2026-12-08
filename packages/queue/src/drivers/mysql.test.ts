@@ -363,6 +363,62 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     }, 30_000);
   });
 
+  for (const expired of [false, true]) {
+    it(`a second reserveAny finds a job while the first claim holds its row, with ${expired ? 'every job expired' : 'every job due'}: a claim locks only the job it takes`, async () => {
+      await withQueue(async ({ target, connections, driver, clock }) => {
+        // Statistics that know the rows: without them the plan of the read depends on their state, and the test would prove something only some of the time.
+        await driver.pushMany!(
+          Array.from({ length: 100 }, (_, n) => ({
+            queue: n % 2 === 0 ? 'default' : 'mail',
+            payload: `job ${n}`,
+            delaySeconds: 0,
+          })),
+        );
+        if (expired) await sql`update jobs set reserved_at = 1000 + id`.execute(connections!.get());
+        await sql`analyze table jobs`.execute(connections!.get());
+        const holding = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const own = databaseConnections(connectionOptions(target, 2));
+
+        try {
+          const first = new DatabaseQueueDriver(
+            {
+              db: watched(connections!.get(), {
+                after: async (text) => {
+                  if (!claimUpdate.test(text)) return;
+                  holding.resolve();
+                  await release.promise;
+                },
+              }),
+              driver: 'mysql',
+            },
+            { retryAfterSeconds: 90, clock },
+          );
+          const second = new DatabaseQueueDriver({ db: own.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+          const claim = first.reserveAny();
+
+          try {
+            await holding.promise;
+            const { rows } =
+              await sql`select 1 from performance_schema.data_locks where object_schema = database() and object_name = 'jobs' and index_name = 'PRIMARY' and lock_type = 'RECORD'`.execute(
+                connections!.get(),
+              );
+            const other = await second.reserveAny();
+
+            expect(rows.length, 'the open claim holds one row of the primary key').toBe(1);
+            expect(other, 'the second claim found a job').toBeDefined();
+            release.resolve();
+            expect(other!.id).not.toBe((await claim)!.id);
+          } finally {
+            release.resolve();
+          }
+        } finally {
+          await own.destroy();
+        }
+      });
+    }, 30_000);
+  }
+
   it('holds a different row in each of several claims that are open at once: they do not wait for each other (skip locked)', async () => {
     await withQueue(async ({ target, driver, clock }) => {
       const workers = 5;
@@ -1190,6 +1246,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     // The statements of the queue name their indexes (`force index`): a table whose index has the right columns under another name is refused, and the statement printed fixes it.
     const HEAD = 'jobs_queue_reserved_at_priority_available_at_id_index';
     const DUE = 'jobs_queue_reserved_at_available_at_index';
+    const FAIR = 'jobs_reserved_at_available_at_id_index';
     const indexes: [label: string, statements: string[], message: string][] = [
       [
         'the priority index under the name the advice of the shape check used to give',
@@ -1211,6 +1268,17 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
         [`drop index ${DUE} on jobs`],
         `add index \`${DUE}\` (\`queue\`, \`reserved_at\`, \`available_at\`)`,
       ],
+      [
+        'the fair-claim index under another name',
+        [`alter table jobs rename index ${FAIR} to jobs_fair`],
+        `rename index \`jobs_fair\` to \`${FAIR}\``,
+      ],
+      [
+        'a missing fair-claim index',
+        [`drop index ${FAIR} on jobs`],
+        `add index \`${FAIR}\` (\`reserved_at\`, \`available_at\`, \`id\`)`,
+      ],
+      ['an invisible fair-claim index', [`alter table jobs alter index ${FAIR} invisible`], `alter index \`${FAIR}\` visible`],
       ['an invisible due index', [`alter table jobs alter index ${DUE} invisible`], `alter index \`${DUE}\` visible`],
       ['an invisible priority index', [`alter table jobs alter index ${HEAD} invisible`], `alter index \`${HEAD}\` visible`],
     ];
