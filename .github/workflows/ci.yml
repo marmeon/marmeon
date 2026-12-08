@@ -1,6 +1,7 @@
 # The same parts as `pnpm run ci` (scripts/ci.ts) — the tests in three shards, one job per suite that needs a database (Postgres in
 # two shards behind one check, test:pgsql), one for the tarballs, one for the image, one for zizmor (the action installs it, hash-checked),
-# so they run side by side on their own runners. The check job also runs the Chrome probe, and `format` (oxfmt --check) next to `lint`.
+# so they run side by side on their own runners. The check job also runs the Chrome probe, and `format` (oxfmt --check) next to `lint`. Its name does not list `format`:
+# the name is a required check, so it stays as it is.
 # Locally `pnpm run ci` runs them all, one after the other.
 name: CI
 

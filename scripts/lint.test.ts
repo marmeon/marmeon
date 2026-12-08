@@ -242,22 +242,145 @@ describe("lint — the repository's own rules", () => {
   });
 });
 
+/** The file as JSON: whole-line comments are dropped (both configs carry no other kind). */
+const readJsonc = (path: string) =>
+  JSON.parse(
+    readFileSync(join(repository, path), 'utf8')
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('//'))
+      .join('\n'),
+  ) as Record<string, any>;
+
 describe('lint — the blank lines that oxfmt leaves to lint', () => {
-  const STYLISTIC = '@stylistic(padding-line-between-statements)';
+  const PADDING = '@stylistic(padding-line-between-statements)';
+  const CLASS = '@stylistic(lines-between-class-members)';
+  const lines = (...text: string[]) => text.join('\n') + '\n';
+  const TIGHT = lines('export function f(a: number) {', '  const b = a + 1;', '  return b;', '}');
+  /** What a generator or a byte reference holds stays as written: one file per kind of path the override names. */
+  const KEPT = [
+    'packages/demo/stubs/tight.ts',
+    'apps/web-app/bootstrap/routes.ts',
+    'apps/web-app/bootstrap/database.d.ts',
+    'apps/web-app/modules/x/migrations/tight.ts',
+    'packages/create-marmeon/template/base/modules/system/migrations/tight.ts',
+    'packages/demo/src/__fixtures__/office-migrations/tight.ts',
+    'examples/notes/files/modules/notes/tight.ts',
+  ];
   const flagged = lint(
     {
-      'packages/demo/src/tight.ts': ['export function f(a: number) {', '  const b = a + 1;', '  return b;', '}', ''].join('\n'),
-      'packages/demo/src/spaced.ts': ['export function f(a: number) {', '  const b = a + 1;', '', '  return b;', '}', ''].join(
-        '\n',
+      'packages/demo/src/tight.ts': TIGHT,
+      'packages/demo/src/spaced.ts': lines('export function f(a: number) {', '  const b = a + 1;', '', '  return b;', '}'),
+      // A return after a statement that is no declaration (only the return rule can refuse it).
+      'packages/demo/src/ret.ts': lines('export function h(a: number) {', '  a++;', '  return a;', '}'),
+      // A block followed by a statement; the same with a blank line.
+      'packages/demo/src/block.ts': lines('export function g(a: number) {', '  if (a) {', '    a++;', '  }', '  a--;', '}'),
+      'packages/demo/src/block-spaced.ts': lines(
+        'export function g(a: number) {',
+        '  if (a) {',
+        '    a++;',
+        '  }',
+        '',
+        '  a--;',
+        '}',
       ),
-      // Out of scope: what a generator writes stays as it is.
-      'packages/demo/stubs/tight.ts': ['export function f(a: number) {', '  const b = a + 1;', '  return b;', '}', ''].join('\n'),
+      // A directive followed by a statement; the same with a blank line.
+      'packages/demo/src/directive.ts': lines("'use strict';", 'export const a = 1;'),
+      'packages/demo/src/directive-spaced.ts': lines("'use strict';", '', 'export const a = 1;'),
+      // Two members of several lines with no blank line between them; a run of one-line fields and methods is allowed.
+      'packages/demo/src/members.ts': lines(
+        'export class A {',
+        '  c() {',
+        '    return 1;',
+        '  }',
+        '  d() {',
+        '    return 2;',
+        '  }',
+        '}',
+      ),
+      'packages/demo/src/members-spaced.ts': lines(
+        'export class A {',
+        '  c() {',
+        '    return 1;',
+        '  }',
+        '',
+        '  d() {',
+        '    return 2;',
+        '  }',
+        '}',
+      ),
+      'packages/demo/src/fields.ts': lines('export class B {', '  a = 1;', '  b = 2;', '  c() {}', '  d() {}', '}'),
+      ...Object.fromEntries(KEPT.map((path) => [path, TIGHT])),
     },
     { blankLines: true },
   );
 
-  it('refuses a return that follows a declaration without a blank line, and only in a file the formatter owns', () => {
-    expect([...flagged.hits]).toEqual([`packages/demo/src/tight.ts:3:${STYLISTIC}`]);
+  it('refuses a return after a declaration, a statement after a block and one after a directive', () => {
+    const own = (file: string) => [...flagged.hits].filter((hit) => hit.startsWith(`packages/demo/src/${file}:`));
+
+    expect(own('tight.ts')).toEqual([`packages/demo/src/tight.ts:3:${PADDING}`]);
+    expect(own('ret.ts')).toEqual([`packages/demo/src/ret.ts:3:${PADDING}`]);
+    expect(own('block.ts')).toEqual([`packages/demo/src/block.ts:5:${PADDING}`]);
+    expect(own('directive.ts')).toEqual([`packages/demo/src/directive.ts:2:${PADDING}`]);
+  });
+
+  it('refuses a class member of several lines that follows another without a blank line, and allows one-line members in a run', () => {
+    const own = (file: string) => [...flagged.hits].filter((hit) => hit.startsWith(`packages/demo/src/${file}:`));
+
+    expect(own('members.ts')).toEqual([`packages/demo/src/members.ts:5:${CLASS}`]);
+    expect(own('fields.ts')).toEqual([]);
+  });
+
+  it('is content with the same code once the blank lines are there, and leaves what stays byte for byte alone', () => {
+    const kept = [...flagged.hits].filter(
+      (hit) => KEPT.some((path) => hit.startsWith(`${path}:`)) || hit.includes('-spaced.ts:'),
+    );
+
+    expect(kept).toEqual([]);
+    expect([...flagged.hits].sort()).toEqual(
+      [
+        `packages/demo/src/tight.ts:3:${PADDING}`,
+        `packages/demo/src/ret.ts:3:${PADDING}`,
+        `packages/demo/src/block.ts:5:${PADDING}`,
+        `packages/demo/src/directive.ts:2:${PADDING}`,
+        `packages/demo/src/members.ts:5:${CLASS}`,
+      ].sort(),
+    );
     expect(flagged.status).toBe(1);
+  });
+});
+
+describe('the formatter and the blank-line rules agree on what stays as written', () => {
+  // `.oxfmtrc.json` also ignores types of file oxfmt would format and oxlint never reads, and build output and scratch space.
+  const NOT_CODE = /^\*\*\/\*\.[a-z0-9]+$/;
+  const ONLY_FORMATTER = new Set(['**/dist/', '.tmp/']);
+  // The files of an app, which oxlint reads with the app's own config: there the rules do not exist, so nothing switches them off.
+  const OWN_CONFIG = new Set(['apps/web-app/modules/bookmarks/', 'apps/website/docs.config.js', 'apps/website/docs.config.d.ts']);
+  const patterns = (readJsonc('.oxfmtrc.json').ignorePatterns as string[]).filter(
+    (pattern) => !NOT_CODE.test(pattern) && !ONLY_FORMATTER.has(pattern) && !OWN_CONFIG.has(pattern),
+  );
+  const override = (readJsonc('.oxlintrc.json').overrides as { files: string[]; rules: Record<string, string> }[]).find(
+    (entry) => entry.rules['@stylistic/padding-line-between-statements'] === 'off',
+  );
+  /** A directory pattern of the formatter (`dir/`) is `dir/**` for oxlint. */
+  const asGlob = (pattern: string) => (pattern.endsWith('/') ? `${pattern}**` : pattern);
+
+  it("has one lint override that switches both rules off for exactly the formatter's paths of code", () => {
+    expect(override).toBeDefined();
+    expect(Object.keys(override!.rules).sort()).toEqual([
+      '@stylistic/lines-between-class-members',
+      '@stylistic/padding-line-between-statements',
+    ]);
+    expect([...override!.files].sort()).toEqual(patterns.map(asGlob).sort());
+  });
+
+  it('names no other difference than the types of file, the build output, the scratch directory and the own config of an app', () => {
+    const all = readJsonc('.oxfmtrc.json').ignorePatterns as string[];
+
+    expect(
+      all
+        .filter((pattern) => !patterns.includes(pattern))
+        .every((pattern) => NOT_CODE.test(pattern) || ONLY_FORMATTER.has(pattern) || OWN_CONFIG.has(pattern)),
+    ).toBe(true);
+    expect(patterns.length).toBeGreaterThan(5);
   });
 });

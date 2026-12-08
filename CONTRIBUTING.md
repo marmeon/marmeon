@@ -62,10 +62,10 @@ Optional: [zizmor](https://docs.zizmor.sh) (`brew install zizmor` or `uv tool in
 ## Before you open a pull request
 
 ```sh
-pnpm run ci            # every check CI runs: build, typecheck, lint, the test suites, sizes, types, docs, tarballs, image, release, workflows
+pnpm run ci            # every check CI runs: build, typecheck, lint, format, the test suites, sizes, types, docs, tarballs, image, release, workflows
 ```
 
-`pnpm ci` without `run` is pnpm's own clean install — it checks nothing. The run has 18 parts (`pnpm run ci --list`;
+`pnpm ci` without `run` is pnpm's own clean install — it checks nothing. The run has 19 parts (`pnpm run ci --list`;
 [The repository](#the-repository) names them); some of them: `pnpm run ci --only test,lint`. `pack:smoke` and `image` need the
 package store, the registry and Docker, `zizmor` needs [zizmor](#the-workflows-zizmor) — without them they are reported as skipped, which is not green.
 
@@ -97,7 +97,7 @@ apps/blank-app    an app without modules: what create-marmeon --minimal writes (
 examples/*        demos on the starter kit, each an overlay (files, edits, commands) that pack:smoke applies to its kit app and runs
 apps/website      the documentation as a Marmeon app: docs/*.md and the policies at the root (pnpm website:dev; apps/website/Dockerfile, deploy/website)
 docs              the documentation's pages, in the order apps/website/docs.config.ts lists them
-scripts/ci.ts     pnpm run ci — its 18 parts, from the build to the release rules (below)
+scripts/ci.ts     pnpm run ci — its 19 parts, from the build to the release rules (below)
 scripts/bench     pnpm bench — the start and the request path, measured (never a gate)
 scripts/test      the test suite's temporary directory per run, tempDir() and workspaceTempDir() — the repository's own, not exported by a package
                   (pnpm test fails when a test leaves an entry behind)
@@ -126,8 +126,8 @@ pnpm csp:probe --app apps/web-app --build --throwaway   # the CI check in headle
 probe an already running app. For the workspace web app, `--throwaway` pins the database settings to fresh SQLite files and seeds them
 in development mode before starting the built app in production mode. CI runs this command in the check job.
 
-`pnpm run ci` runs 18 parts one after the other, each with its exit code and time, and fails when one is red: `build`,
-`typecheck`, `lint`, `check:source` ([below](#rules-over-the-source-pnpm-checksource)), `test`, then `test:pgsql`, `test:redis`,
+`pnpm run ci` runs 19 parts one after the other, each with its exit code and time, and fails when one is red: `build`,
+`typecheck`, `lint`, `format`, `check:source` ([below](#rules-over-the-source-pnpm-checksource)), `test`, then `test:pgsql`, `test:redis`,
 `test:s3` and `test:mysql` against this repository's containers (`compose.yaml`, started as needed), `size` (the bundle sizes against the base commit —
 [The bundle sizes](#the-bundle-sizes)), `types:check` (the apps' generated route and table types are current), `api:check` (each package's `api.md` matches its built declarations — [The API snapshot](#the-api-snapshot)), `website:check`,
 `pack:check`, `pack:smoke`, `image` (the starter kit's image from `make:docker`, then the docs' image), `check-release` and `zizmor`
@@ -1017,19 +1017,26 @@ mixed fleet, [the deployment page](docs/deployment.md#what-else-a-mixed-fleet-do
 
 ### Formatting
 
-The code (`.ts`, `.tsx`, `.js`) is formatted by oxfmt, configured in `.oxfmtrc.json` (line width 130, single quotes, semicolons).
-`pnpm format` writes it; `pnpm format:check` is the `format` part of `pnpm run ci` and fails on a file that would change.
-Everything that is not code stays as written: markdown, JSON, YAML, CSS and HTML. So do the files a test or a check compares
-byte for byte, each with its reason in `ignorePatterns`: the generators' output (`bootstrap/routes.ts`, `bootstrap/database.d.ts`),
-the stubs `make:*` copies into an app, the `make:resource` reference in `apps/web-app/modules/bookmarks`, the example files that the
-docs pages show, and migrations (a migration that has run is history, its checksum is recorded). Formatting the stubs would change what the generators write, which is a change of its own.
+The code (`.ts`, `.tsx`, `.js`, and `.mts`, `.cts`, `.mjs`, `.cjs`, `.jsx`) is formatted by oxfmt, configured in `.oxfmtrc.json` (line
+width 130, single quotes, semicolons). `pnpm format` writes it; `pnpm format:check` is the `format` part of `pnpm run ci` and fails
+on a file that would change. Everything that is not code stays as written: markdown, JSON, YAML, CSS and HTML. So do the files a
+test or a check compares byte for byte, each with its reason in `ignorePatterns`: the generators' output (`bootstrap/routes.ts`,
+`bootstrap/database.d.ts`), the stubs `make:*` copies into an app, the `make:resource` reference in
+`apps/web-app/modules/bookmarks`, the example files that the docs pages show, the migrations of apps, the starter template and
+fixtures (a migration that has run is history, its checksum is recorded) and the tracked output of `tsc`. Formatting the stubs would
+change what the generators write, which is a change of its own.
 
-oxfmt adds and removes no blank lines. Those come from two rules of `@stylistic/eslint-plugin` in the root `.oxlintrc.json`, which
-`pnpm format` applies with `oxlint --fix` after oxfmt: a blank line before `return`, after a block, after a run of declarations
-and after a directive, and between class members unless the one before is a single line. The apps carry their own
-`.oxlintrc.json` (the preset of `marmeon make:lint-config`), so the rule does not reach them; the preset is an app's choice and
-stays as it is. In an editor, run `oxfmt --lsp` (or the Oxc extension) with the repository's config, and tell git to skip the
-formatting commit in `git blame` with `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+oxfmt adds no blank line; it removes one right after an opening brace and folds several into one. The blank lines it keeps are
+the author's, and the ones that must exist come from two rules of `@stylistic/eslint-plugin` in the root `.oxlintrc.json`: a
+blank line before `return`, after a block, after a run of declarations and after a directive, and between class members unless
+the one before is a single line. `pnpm format` runs oxfmt, then `oxlint --fix`, then oxfmt again, so one run leaves a tree on
+which `format:check` and `pnpm lint` are green. `format:check` does not look at blank lines: `pnpm lint` enforces them. And
+`oxlint --fix` applies every safe fix of the lint, not only the blank lines. The apps carry their own `.oxlintrc.json` (the preset of
+`marmeon make:lint-config`), so the rules do not reach them; the preset is an app's choice and stays as it is.
+
+A line break can part a comment from the line it governs: an `// oxlint-disable-next-line` or `// @ts-expect-error` then sits
+above the first line of a statement that now spans several, and `pnpm lint` or `pnpm typecheck` reports it. Move the comment to the
+line that is reported. In an editor, run `oxfmt --lsp` (or the Oxc extension) with the repository's config.
 
 ### Lint
 
@@ -1039,7 +1046,12 @@ brands such as `readonly #event = true`, deliberate copies before deleting while
 chain. The apps carry the preset of `marmeon make:lint-config` — `apps/web-app` with `--boundaries`, `apps/blank-app` without —
 which oxlint takes for their files instead: nested configs replace, they do not merge.
 
-Two rules of `eslint-plugin-regexp` (loaded as an oxlint JS plugin) refuse regular expressions that run in super-linear time:
+Two plugins load as oxlint JS plugins. `@stylistic/eslint-plugin` brings `padding-line-between-statements` and
+`lines-between-class-members` (see [Formatting](#formatting)); they are switched off for the files that stay byte for byte, the same
+set as `.oxfmtrc.json`'s `ignorePatterns` (apart from the files of other types and `dist/`, which oxlint does not read), and the
+`apps/*` preset does not carry them.
+
+Two rules of `eslint-plugin-regexp` (the other plugin) refuse regular expressions that run in super-linear time:
 `no-super-linear-backtracking` and `no-super-linear-move`, the latter catching trims such as `/^[. ]+|[. ]+$/g`, which restart at every
 character of a long run. They apply to `packages/*/{src,bin,stubs}` only — code an app runs, where text from a request or a user
 must not tie up the event loop — not to tests, fixtures, `scripts/` or the apps. Rewrite before allowing: `(?<!x)x+$` starts a
@@ -1065,7 +1077,8 @@ by hand. It applies to the repository only: the `apps/*` preset does not carry i
   cannot be compared whole, prove first that it is the right page, then allow the negative check with a reason.
 
 `scripts/lint.test.ts` copies the config and the plugin into a temporary directory and compares the exact hits of sample files,
-so a rule that loads but stops reporting turns that test red.
+so a rule that loads but stops reporting turns that test red. It does the same for the two blank-line rules, and it compares the
+paths of the formatter's ignore list with those of the lint override that switches them off.
 
 A lint-disable comment gives its reason after ` -- `; `check:source` refuses one without ([rule 13](#rules-over-the-source-pnpm-checksource)).
 

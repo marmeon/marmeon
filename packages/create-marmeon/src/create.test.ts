@@ -790,8 +790,9 @@ describe('the starter kit’s own files', () => {
     expect((await create(cwd, ['kit', '--no-install', '--no-git'])).code).toBe(0);
     const config = readFileSync(join(cwd, 'kit/vite.config.ts'), 'utf8');
 
-    expect(config).toContain(
-      "file: '@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2', family: 'IBM Plex Sans Variable', fallback: 'Arial'",
+    // One font entry with exactly these three keys in this order, however the formatter lays them out.
+    expect(config).toMatch(
+      /\{\s*file: '@fontsource-variable\/ibm-plex-sans\/files\/ibm-plex-sans-latin-wght-normal\.woff2',\s*family: 'IBM Plex Sans Variable',\s*fallback: 'Arial',?\s*\}/,
     );
     expect(readFileSync(join(cwd, 'kit/bootstrap/client.tsx'), 'utf8')).toContain("import 'virtual:marmeon/fonts.css';");
     expect(readFileSync(join(cwd, 'kit/styles/app.css'), 'utf8')).toContain(
@@ -848,9 +849,12 @@ describe('the starter kit’s own files', () => {
     const base = readFileSync(join(TEMPLATE, 'base/bootstrap/client.tsx'), 'utf8');
     const kit = readFileSync(join(TEMPLATE, 'kit/bootstrap/client.tsx'), 'utf8');
     const dialog =
-      /^import 'virtual:marmeon\/fonts\.css';.*\n|^\/\/ app\.css first: .*\n|^import '\.\.\/styles\/app\.css';.*\n|^import \{ Confirm \} from '\.\.\/layouts\/Confirm\.tsx';\n|^\/\/ `confirm`: .*\n(?:\/\/ .*\n)?|, confirm: Confirm/gm;
+      /^import 'virtual:marmeon\/fonts\.css';.*\n|^\/\/ app\.css first: .*\n|^import '\.\.\/styles\/app\.css';.*\n|^import \{ Confirm \} from '\.\.\/layouts\/Confirm\.tsx';\n|^\/\/ `confirm`: .*\n(?:\/\/ .*\n)?|, confirm: Confirm|^\s*confirm: Confirm,\n/gm;
 
     expect(kit).not.toBe(base);
-    expect(kit.replace(dialog, '')).toBe(base);
+    // The two files may lay the same call out differently (one line or several, with or without a trailing comma).
+    const layout = (text: string) => text.replace(/\s+/g, '').replace(/,([)\]}])/g, '$1');
+
+    expect(layout(kit.replace(dialog, ''))).toBe(layout(base));
   });
 });

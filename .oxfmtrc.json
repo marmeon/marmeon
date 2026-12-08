@@ -1,5 +1,6 @@
-// The repository's formatter: `pnpm format` (oxfmt, then oxlint --fix for the blank lines), `pnpm format:check` is part of `pnpm run ci`.
-// Code only (ts, tsx, js); the rest of the file types oxfmt knows is left alone, and so is everything a test compares byte for byte.
+// The repository's formatter: `pnpm format` (oxfmt, then oxlint --fix for the blank lines, then oxfmt again); `pnpm format:check`
+// is part of `pnpm run ci`. Code only (ts, tsx, js and mts, cts, mjs, cjs, jsx): the other file types oxfmt knows are left alone,
+// and so is everything a test compares byte for byte.
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "printWidth": 130,
@@ -7,7 +8,8 @@
   "semi": true,
   // The text inside css``, html`` and sql`` templates stays as written.
   "embeddedLanguageFormatting": "off",
-  // Off by default; named so that a later default cannot rewrite comments or reorder imports.
+  // `jsdoc` and `sortImports` are off by default, `sortPackageJson` is on (and moot: JSON is ignored below); all three are named so
+  // that no default can rewrite comments, reorder imports or sort a package.json.
   "jsdoc": false,
   "sortImports": false,
   "sortPackageJson": false,

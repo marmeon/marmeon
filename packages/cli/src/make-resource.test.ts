@@ -130,7 +130,7 @@ describe('make:resource', () => {
     const shownEntry = readFileSync(join(webApp, 'bootstrap/app.ts'), 'utf8');
 
     expect(shownEntry).toContain("import bookmarks from '#modules/bookmarks';");
-    expect(shownEntry).toMatch(/modules: \[[^\]]*, bookmarks[,\]]/);
+    expect(shownEntry).toMatch(/modules: \[[^\]]*[,\s]bookmarks[,\s\]]/);
     const text = lines.join('\n');
 
     expect(text).toContain('Created modules/bookmarks/controllers/ListBookmarksController.ts');
