@@ -13,13 +13,24 @@ function referenceTextFromHtml(markup: string): string {
     .replace(/<(div|span)\b[^>]*display:\s*none[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_match, href: string, label: string) => {
       const text = withoutTags(label).trim();
+
       return text && text !== href ? `${text} (${href})` : href;
     })
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/li>/gi, '\n')
     .replace(/<\/(p|div|h[1-6]|ul|ol|tr|table|blockquote|section|header|footer)>/gi, '\n\n')
     .replace(/<li\b[^>]*>/gi, '- ');
-  const text = withoutTags(marked).replace(/&(#\d+|\w+);/g, (match, entity: string) => ENTITIES[entity] ?? (entity.startsWith('#') ? (Number(entity.slice(1)) <= 0x10ffff ? String.fromCodePoint(Number(entity.slice(1))) : match) : match));
+  const text = withoutTags(marked).replace(
+    /&(#\d+|\w+);/g,
+    (match, entity: string) =>
+      ENTITIES[entity] ??
+      (entity.startsWith('#')
+        ? Number(entity.slice(1)) <= 0x10ffff
+          ? String.fromCodePoint(Number(entity.slice(1)))
+          : match
+        : match),
+  );
+
   return text
     .split('\n')
     .map((line) => line.replace(/^[ \t]+|[ \t]+$/g, ''))
@@ -33,24 +44,86 @@ function random(seed: number): () => number {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
 const TOKENS = [
-  '<!--', '-->', '<!-->', '<a href="', '<A HREF="', '<a ', '<a>', '<abbr>', '<a\nhref="x"', 'href="', 'href=\'', '"', '>', '<', '</a>', '</A>', '</a >',
-  '<style>', '<STYLE media="x">', '</style>', '</STYLE>', '<script>', '</script>', '<head>', '<header>', '</head>', '<title>', '</title>',
-  '<div style="display:none">', '<DIV style="DISPLAY: none">', '<span style="display:\n none;">', '<span class="display:none"', '<div>', '</div>', '</span>',
-  '<divider display:none>', '<li>', '<LI class="x">', '<li', '<link>', '</li>', '<ul>', '</ul>', '<p>', '</p>', '<br>', '<br />', 'display:none', 'display:', 'none',
-  'https://example.test/x?a=1&amp;b=2', 'text', ' ', '\n', '\t', '&amp;', '&#65;', '&#99999999;', 'İ', 'ſ', 'K', ' ', ' ',
+  '<!--',
+  '-->',
+  '<!-->',
+  '<a href="',
+  '<A HREF="',
+  '<a ',
+  '<a>',
+  '<abbr>',
+  '<a\nhref="x"',
+  'href="',
+  "href='",
+  '"',
+  '>',
+  '<',
+  '</a>',
+  '</A>',
+  '</a >',
+  '<style>',
+  '<STYLE media="x">',
+  '</style>',
+  '</STYLE>',
+  '<script>',
+  '</script>',
+  '<head>',
+  '<header>',
+  '</head>',
+  '<title>',
+  '</title>',
+  '<div style="display:none">',
+  '<DIV style="DISPLAY: none">',
+  '<span style="display:\n none;">',
+  '<span class="display:none"',
+  '<div>',
+  '</div>',
+  '</span>',
+  '<divider display:none>',
+  '<li>',
+  '<LI class="x">',
+  '<li',
+  '<link>',
+  '</li>',
+  '<ul>',
+  '</ul>',
+  '<p>',
+  '</p>',
+  '<br>',
+  '<br />',
+  'display:none',
+  'display:',
+  'none',
+  'https://example.test/x?a=1&amp;b=2',
+  'text',
+  ' ',
+  '\n',
+  '\t',
+  '&amp;',
+  '&#65;',
+  '&#99999999;',
+  'İ',
+  'ſ',
+  'K',
+  ' ',
+  ' ',
 ];
 
 describe('textFromHtml', () => {
   it('equals the regex version on generated markup', () => {
     const next = random(20240607);
+
     for (let n = 0; n < 40_000; n++) {
       let markup = '';
+
       for (let length = 1 + Math.floor(next() * 14); length > 0; length--) markup += TOKENS[Math.floor(next() * TOKENS.length)]!;
       expect(textFromHtml(markup), JSON.stringify(markup)).toBe(referenceTextFromHtml(markup));
     }
@@ -58,8 +131,10 @@ describe('textFromHtml', () => {
 
   it('equals the regex version on longer generated markup', () => {
     const next = random(7);
+
     for (let n = 0; n < 2_000; n++) {
       let markup = '';
+
       for (let length = 20 + Math.floor(next() * 80); length > 0; length--) markup += TOKENS[Math.floor(next() * TOKENS.length)]!;
       expect(textFromHtml(markup), JSON.stringify(markup)).toBe(referenceTextFromHtml(markup));
     }
@@ -80,6 +155,7 @@ describe('textFromHtml', () => {
         <mj-section><mj-column><mj-text align="center"><a href="https://app.test">https://app.test</a></mj-text></mj-column></mj-section>
       </mj-body>
     </mjml>`);
+
     expect(html).toContain('<!--[if mso');
     expect(textFromHtml(html)).toBe(referenceTextFromHtml(html));
     expect(textFromHtml(html)).toContain('Choose a new password (https://app.test/reset-password');

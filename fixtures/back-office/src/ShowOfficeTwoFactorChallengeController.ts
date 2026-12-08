@@ -14,8 +14,14 @@ export class ShowOfficeTwoFactorChallengeController extends Controller {
 
   handle() {
     const pending = this.#auth.pendingSecondFactor();
+
     if (pending === undefined) return this.redirect().route('office.login');
+
     // The page offers what the editor has: the authenticator app's code, a passkey, and always a recovery code.
-    return this.view('office::Challenge', { step: 'sign-in' as const, totp: pending.factors.includes('totp'), passkey: pending.factors.includes('passkey') });
+    return this.view('office::Challenge', {
+      step: 'sign-in' as const,
+      totp: pending.factors.includes('totp'),
+      passkey: pending.factors.includes('passkey'),
+    });
   }
 }

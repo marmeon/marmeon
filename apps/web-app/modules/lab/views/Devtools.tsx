@@ -18,7 +18,13 @@ export default function Devtools({ blocked, browserPage, mismatch }: PageProps<S
     <main>
       <Head title="Devtools lab" />
       <h1>Devtools lab</h1>
-      {mismatch ? <p data-rendered-by>Rendered by {typeof window === 'undefined' ? 'the server' : 'the browser'}.</p> : <p><a href="/lab/devtools?mismatch=1">A hydration mismatch on purpose</a></p>}
+      {mismatch ? (
+        <p data-rendered-by>Rendered by {typeof window === 'undefined' ? 'the server' : 'the browser'}.</p>
+      ) : (
+        <p>
+          <a href="/lab/devtools?mismatch=1">A hydration mismatch on purpose</a>
+        </p>
+      )}
       <BrowserErrors page={browserPage} />
       {mounted ? <Hooks blocked={blocked} /> : null}
     </main>
@@ -33,7 +39,14 @@ function BrowserErrors({ page }: { page: string }) {
         <button type="button" onClick={() => console.error('Lab: console.error', { from: 'the devtools lab' })}>
           console.error
         </button>{' '}
-        <button type="button" onClick={() => void setTimeout(() => { throw new Error('Lab: an uncaught error'); })}>
+        <button
+          type="button"
+          onClick={() =>
+            void setTimeout(() => {
+              throw new Error('Lab: an uncaught error');
+            })
+          }
+        >
           Throw
         </button>{' '}
         <button type="button" onClick={() => void Promise.reject(new Error('Lab: an unhandled rejection'))}>

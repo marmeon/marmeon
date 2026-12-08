@@ -17,18 +17,28 @@ describe.each(drivers)('credentialWriter on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const db = () => connections.get<any>();
-  const row = async (id: number) => (await sql<{ password: string; session_key: string | null }>`select password, session_key from accounts where id = ${id}`.execute(db())).rows[0]!;
+  const row = async (id: number) =>
+    (
+      await sql<{
+        password: string;
+        session_key: string | null;
+      }>`select password, session_key from accounts where id = ${id}`.execute(db())
+    ).rows[0]!;
   const writer = () => credentialWriter(db(), { table: 'accounts' });
   const clock = new TestClock();
   // The column is text: MySQL writes a date in UTC without a zone, which `Date` would read as local time.
   const stamped = async (id: number) => {
-    const { updated_at } = (await sql<{ updated_at: string }>`select updated_at from accounts where id = ${id}`.execute(db())).rows[0]!;
+    const { updated_at } = (await sql<{ updated_at: string }>`select updated_at from accounts where id = ${id}`.execute(db()))
+      .rows[0]!;
+
     return new Date(driver === 'mysql' ? `${updated_at.replace(' ', 'T')}Z` : updated_at).getTime();
   };
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, () => clock.now()));
-    await sql`create table accounts (id integer primary key, password text not null, session_key text, updated_at text)`.execute(db());
+    await sql`create table accounts (id integer primary key, password text not null, session_key text, updated_at text)`.execute(
+      db(),
+    );
   }, 120_000);
   afterAll(() => close(), 60_000);
   beforeEach(async () => {
@@ -86,9 +96,13 @@ describe.each(drivers)('credentialWriter on %s', (driver) => {
     });
 
     it('checks the hash and the key together', async () => {
-      expect(await writer().updatePasswordHash(1, NEW, { expected: OLD, sessionKey: NEXT_KEY, expectedSessionKey: OTHER_KEY })).toBe(false);
+      expect(
+        await writer().updatePasswordHash(1, NEW, { expected: OLD, sessionKey: NEXT_KEY, expectedSessionKey: OTHER_KEY }),
+      ).toBe(false);
       expect(await row(1)).toMatchObject({ password: OLD, session_key: KEY });
-      expect(await writer().updatePasswordHash(1, NEW, { expected: OLD, sessionKey: NEXT_KEY, expectedSessionKey: KEY })).toBe(true);
+      expect(await writer().updatePasswordHash(1, NEW, { expected: OLD, sessionKey: NEXT_KEY, expectedSessionKey: KEY })).toBe(
+        true,
+      );
     });
 
     it('refuses a session key of 31 characters and writes nothing, and takes one of 32', async () => {
@@ -127,6 +141,7 @@ describe.each(drivers)('credentialWriter on %s', (driver) => {
   describe('updateEverySessionKey', () => {
     it('writes every account and names one that holds the key', async () => {
       const result = await writer().updateEverySessionKey(NEXT_KEY);
+
       expect(result.accounts).toBe(2);
       expect([1, 2]).toContain(result.sampleId);
       expect((await row(1)).session_key).toBe(NEXT_KEY);
@@ -142,6 +157,7 @@ describe.each(drivers)('credentialWriter on %s', (driver) => {
       await sql`update accounts set updated_at = 'sentinel'`.execute(db());
       await writer().updateEverySessionKey(NEXT_KEY);
       const rows = (await sql<{ updated_at: string }>`select updated_at from accounts`.execute(db())).rows;
+
       expect(rows.map((r) => r.updated_at)).toEqual(['sentinel', 'sentinel']);
     });
 
@@ -195,6 +211,7 @@ describe.each(drivers)('credentialWriter on %s', (driver) => {
   it('joins the ambient transaction, so a write rolls back with it', async () => {
     const outside = writer();
     let wrote: boolean | undefined;
+
     await expect(
       connections.transaction(async () => {
         wrote = await outside.updatePasswordHash(1, NEW, { sessionKey: NEXT_KEY, expectedSessionKey: KEY });

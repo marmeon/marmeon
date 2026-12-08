@@ -1,4 +1,14 @@
-import { Clock, ConsoleLogger, createApplication, HealthChecks, Logger, type Application, type Container, type ModuleDefinition, type Logger as LoggerType } from '@marmeon/core';
+import {
+  Clock,
+  ConsoleLogger,
+  createApplication,
+  HealthChecks,
+  Logger,
+  type Application,
+  type Container,
+  type ModuleDefinition,
+  type Logger as LoggerType,
+} from '@marmeon/core';
 import { CacheServiceProvider } from '@marmeon/cache';
 import { Connections, DatabaseServiceProvider, Migrator, SchemaRequirements } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
@@ -11,7 +21,20 @@ import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { existingAppKit, newAppKit } from './__fixtures__/kit.ts';
 import { PASSKEY_COLUMNS, PASSKEYS_TABLE } from './passkeys/store.ts';
 import { PasskeyServiceProvider } from './passkeys/provider.ts';
-import { AuthServiceProvider, AccessTokenStore, combineFactors, DatabaseEmailChanges, DatabasePasswordResetTokens, DatabaseSignIns, EmailChangeStore, PasswordResetTokenStore, SignInStore, TwoFactorState, TwoFactorStore, UserProvider } from './index.ts';
+import {
+  AuthServiceProvider,
+  AccessTokenStore,
+  combineFactors,
+  DatabaseEmailChanges,
+  DatabasePasswordResetTokens,
+  DatabaseSignIns,
+  EmailChangeStore,
+  PasswordResetTokenStore,
+  SignInStore,
+  TwoFactorState,
+  TwoFactorStore,
+  UserProvider,
+} from './index.ts';
 import { factorSources, NoTwoFactorState } from './two-factor/state.ts';
 
 const silent: LoggerType = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
@@ -21,15 +44,37 @@ const LEGACY = new URL('./__fixtures__/legacy/', import.meta.url);
 /** The migrations of the starter kit as `make:auth` writes them into a new app, and as an app made earlier has them (the old passkeys migration); made in `beforeAll`. */
 let KIT: URL;
 let EXISTING_KIT: URL;
+
 beforeAll(() => {
   KIT = newAppKit();
   EXISTING_KIT = existingAppKit();
 });
 
 describe('a database that lacks the auth tables', () => {
-  const env = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory' };
-  const providers = [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, AuthServiceProvider];
-  const open = (more: Record<string, string> = {}, wire: (container: Container) => void = () => {}, extra: (typeof AuthServiceProvider | typeof PasskeyServiceProvider)[] = [], modules: ModuleDefinition[] = []) =>
+  const env = {
+    DB_DRIVER: 'sqlite',
+    DB_DATABASE: ':memory:',
+    NODE_ENV: 'test',
+    APP_KEY: generateKey(),
+    SESSION_DRIVER: 'memory',
+    LOG_LEVEL: 'silent',
+    CACHE_DRIVER: 'memory',
+  };
+  const providers = [
+    EncryptionServiceProvider,
+    HttpServiceProvider,
+    ServerServiceProvider,
+    SessionServiceProvider,
+    DatabaseServiceProvider,
+    CacheServiceProvider,
+    AuthServiceProvider,
+  ];
+  const open = (
+    more: Record<string, string> = {},
+    wire: (container: Container) => void = () => {},
+    extra: (typeof AuthServiceProvider | typeof PasskeyServiceProvider)[] = [],
+    modules: ModuleDefinition[] = [],
+  ) =>
     createApplication(
       { root: workspaceTempDir('marmeon-auth-tables-'), discover: false, providers: [...providers, ...extra], modules },
       {
@@ -41,7 +86,12 @@ describe('a database that lacks the auth tables', () => {
       },
     );
   const signedIn = (container: Container) => container.instance(UserProvider, {} as UserProvider);
-  const required = async (application: Application) => application.container.make(SchemaRequirements).all().map((requirement) => requirement.table).sort();
+  const required = async (application: Application) =>
+    application.container
+      .make(SchemaRequirements)
+      .all()
+      .map((requirement) => requirement.table)
+      .sort();
 
   it('makes /up/ready red until the migrations ran, and says what to run for each table the app uses', async () => {
     await using application = await open({}, (container) => {
@@ -50,13 +100,24 @@ describe('a database that lacks the auth tables', () => {
     });
     await application.container.make(Migrator).migrate();
     const report = await application.container.make(HealthChecks).run(application.container);
+
     expect(report.ok).toBe(false);
     const messages = report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : []));
+
     expect(messages.join('\n')).not.toContain('remember_tokens');
-    for (const table of ['password_reset_tokens', 'personal_access_tokens', 'sign_ins', 'two_factor_authentications', 'two_factor_recovery_codes']) {
+    for (const table of [
+      'password_reset_tokens',
+      'personal_access_tokens',
+      'sign_ins',
+      'two_factor_authentications',
+      'two_factor_recovery_codes',
+    ]) {
       expect(messages.join('\n'), table).toContain(`${table} is missing`);
     }
-    expect(messages.join('\n')).toMatch(/a migration is missing: marmeon publish writes the ones of your packages, then marmeon migrate$/);
+
+    expect(messages.join('\n')).toMatch(
+      /a migration is missing: marmeon publish writes the ones of your packages, then marmeon migrate$/,
+    );
   });
 
   it.each([
@@ -74,6 +135,7 @@ describe('a database that lacks the auth tables', () => {
     );
     await application.container.make(Migrator).migrate();
     const report = await application.container.make(HealthChecks).run(application.container);
+
     expect(report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : []))).toEqual([]);
   });
 
@@ -107,16 +169,29 @@ describe('a database that lacks the auth tables', () => {
       container.singleton(EmailChangeStore, DatabaseEmailChanges);
     });
     expect(await required(application)).toContain('email_changes');
-    expect(application.container.make(SchemaRequirements).all().find((requirement) => requirement.table === 'email_changes')?.secrets, 'the token hash is a secret column').toEqual(['session_key', 'token_hash']);
+    expect(
+      application.container
+        .make(SchemaRequirements)
+        .all()
+        .find((requirement) => requirement.table === 'email_changes')?.secrets,
+      'the token hash is a secret column',
+    ).toEqual(['session_key', 'token_hash']);
     await application.container.make(Migrator).migrate();
     const report = await application.container.make(HealthChecks).run(application.container);
-    expect(report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : [])).join('\n')).toContain('email_changes is missing');
+
+    expect(report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : [])).join('\n')).toContain(
+      'email_changes is missing',
+    );
   });
 
   it('leaves out the table of a store the app replaced, and keeps the sign-ins table although remember-me is off', async () => {
     class OwnSignIns {}
     await using own = await open({ AUTH_REMEMBER_DAYS: '0' }, signedIn);
-    expect(await required(own), 'a sign-in is a row whether or not it is remembered').toEqual(['password_reset_tokens', 'personal_access_tokens', 'sign_ins']);
+    expect(await required(own), 'a sign-in is a row whether or not it is remembered').toEqual([
+      'password_reset_tokens',
+      'personal_access_tokens',
+      'sign_ins',
+    ]);
     await using replaced = await open({}, (container) => {
       signedIn(container);
       container.singleton(SignInStore, OwnSignIns as never);
@@ -127,9 +202,21 @@ describe('a database that lacks the auth tables', () => {
   it('waits for the tables a database store was given, not for the default ones', async () => {
     await using application = await open({}, (container) => {
       signedIn(container);
-      container.singleton(SignInStore, (c) => new DatabaseSignIns(c.make(Connections), c.make(Clock), { table: 'office_sign_ins' }));
-      container.singleton(PasswordResetTokenStore, (c) => new DatabasePasswordResetTokens(c.make(Connections), c.make(Clock), { table: 'office_password_reset_tokens' }));
-      container.bind(TwoFactorState, (c) => combineFactors(new TwoFactorStore(c.make(Connections), c.make(Clock), { tables: { twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' } })));
+      container.singleton(
+        SignInStore,
+        (c) => new DatabaseSignIns(c.make(Connections), c.make(Clock), { table: 'office_sign_ins' }),
+      );
+      container.singleton(
+        PasswordResetTokenStore,
+        (c) => new DatabasePasswordResetTokens(c.make(Connections), c.make(Clock), { table: 'office_password_reset_tokens' }),
+      );
+      container.bind(TwoFactorState, (c) =>
+        combineFactors(
+          new TwoFactorStore(c.make(Connections), c.make(Clock), {
+            tables: { twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' },
+          }),
+        ),
+      );
     });
     expect(await required(application)).toEqual([
       'office_password_reset_tokens',
@@ -154,6 +241,7 @@ describe('a database that lacks the auth tables', () => {
     await using application = await open({ AUTH_REMEMBER_DAYS: '0' }, signedIn);
     await application.container.make(Migrator).migrate();
     const connections = application.container.make(Connections);
+
     await runMigration(connections, {
       up: (schema) => {
         schema.create('password_reset_tokens', (table) => {
@@ -175,8 +263,10 @@ describe('a database that lacks the auth tables', () => {
       },
     });
     const report = await application.container.make(HealthChecks).run(application.container);
+
     expect(report.ok).toBe(false);
     const messages = report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : [])).join('\n');
+
     expect(messages).toContain('password_reset_tokens has token_hash without the secret() mark');
     expect(messages).toContain('personal_access_tokens has token_hash without the secret() mark');
   });
@@ -185,8 +275,10 @@ describe('a database that lacks the auth tables', () => {
     await using application = await open({ AUTH_REMEMBER_DAYS: '0' }, signedIn, [], [{ name: 'legacy', migrations: LEGACY }]);
     await application.container.make(Migrator).migrate();
     const report = await application.container.make(HealthChecks).run(application.container);
+
     expect(report.ok).toBe(false);
     const messages = report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : [])).join('\n');
+
     expect(messages).toContain('sign_ins');
     expect(messages).toContain('remember_validator_hash');
     expect(messages).toContain('remember_fingerprint');
@@ -216,9 +308,13 @@ describe('a database that lacks the auth tables', () => {
       },
     });
     const report = await application.container.make(HealthChecks).run(application.container);
+
     expect(report.ok).toBe(false);
     const messages = report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : [])).join('\n');
-    expect(messages).toContain('sign_ins has remember_selector, remember_validator_hash, remember_previous_validator_hash without the secret() mark');
+
+    expect(messages).toContain(
+      'sign_ins has remember_selector, remember_validator_hash, remember_previous_validator_hash without the secret() mark',
+    );
   });
 
   it('makes /up/ready red while only the selector of sign_ins lacks its secret() mark: a table that took the columns of the remember-me token before the selector became a secret', async () => {
@@ -245,6 +341,7 @@ describe('a database that lacks the auth tables', () => {
     });
     const report = await application.container.make(HealthChecks).run(application.container);
     const messages = report.checks.flatMap((check) => (check.error instanceof Error ? [check.error.message] : [])).join('\n');
+
     expect(messages).toContain('sign_ins has remember_selector without the secret() mark');
     expect(messages).toContain('marmeon publish');
   });
@@ -261,6 +358,7 @@ describe('the sources of a second factor', () => {
     const a = new NoTwoFactorState();
     const b = new NoTwoFactorState();
     const c = new NoTwoFactorState();
+
     expect(factorSources(a)).toEqual([a]);
     expect(factorSources(combineFactors(a, combineFactors(b, c)))).toEqual([a, b, c]);
   });

@@ -1,6 +1,13 @@
 import { token } from '@marmeon/core';
 import { localLocation, type RouteLookup } from '@marmeon/router/internal';
-import { ownResponse, type CheckRouteName, type Param, type Query, type RedirectRouteArgs, type RouteNameInput } from '@marmeon/router';
+import {
+  ownResponse,
+  type CheckRouteName,
+  type Param,
+  type Query,
+  type RedirectRouteArgs,
+  type RouteNameInput,
+} from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { flashEntry, type FlashEntry } from './flash.ts';
 import type { CheckFlashKey, FlashValue } from './page.ts';
@@ -68,7 +75,12 @@ export type RedirectStatus = 301 | 302 | 303 | 307 | 308;
 
 type Target =
   | { readonly kind: 'url'; readonly url: string }
-  | { readonly kind: 'route'; readonly name: string; readonly params?: Readonly<Record<string, Param>> | undefined; readonly query?: Query | undefined }
+  | {
+      readonly kind: 'route';
+      readonly name: string;
+      readonly params?: Readonly<Record<string, Param>> | undefined;
+      readonly query?: Query | undefined;
+    }
   | { readonly kind: 'back'; readonly fallback: string };
 
 /**
@@ -102,12 +114,14 @@ export class RedirectResult {
    */
   route<const N extends RouteNameInput>(name: CheckRouteName<N>, ...[params, query]: RedirectRouteArgs<N>): this {
     this.#target = { kind: 'route', name, params, query: query as Query | undefined };
+
     return this;
   }
 
   /** Redirects to the previous page (the `Referer` of this site), or to `fallback`. */
   back(fallback = '/'): this {
     this.#target = { kind: 'back', fallback };
+
     return this;
   }
 
@@ -118,6 +132,7 @@ export class RedirectResult {
    */
   intended(): this {
     this.#intended = true;
+
     return this;
   }
 
@@ -128,11 +143,13 @@ export class RedirectResult {
    */
   status(status: RedirectStatus): this {
     this.#status = status;
+
     return this;
   }
 
   header(name: string, value: string): this {
     this.#headers.set(name, value);
+
     return this;
   }
 
@@ -143,7 +160,9 @@ export class RedirectResult {
   with(key: string, value: unknown): this;
   with(values: Record<string, unknown>): this;
   with(key: string | Record<string, unknown>, value?: unknown): this {
-    for (const [name, data] of typeof key === 'string' ? [[key, value] as const] : Object.entries(key)) this.#flash.set(name, data);
+    for (const [name, data] of typeof key === 'string' ? [[key, value] as const] : Object.entries(key))
+      this.#flash.set(name, data);
+
     return this;
   }
 
@@ -155,6 +174,7 @@ export class RedirectResult {
    */
   flash<const K extends string>(key: CheckFlashKey<K>, data: FlashValue<K>): this {
     this.#messages.push(flashEntry(key, data));
+
     return this;
   }
 
@@ -169,6 +189,7 @@ export class RedirectResult {
    */
   withConflict(conflict: { readonly message: string; readonly current: unknown }): this {
     this.#conflict = boundedConflict(conflict);
+
     return this;
   }
 
@@ -186,25 +207,41 @@ export class RedirectResult {
       sessionFor('redirect().with()', request, flasher);
       for (const [key, value] of this.#flash) flasher.flashData(key, value);
     }
+
     // Built from what this request flashed, whatever way it did: a controller's own `session.flashData('errors', …)` is part of it.
     const sentBack = this.#sentBack(flasher);
+
     if (this.#messages.length > 0 || sentBack !== undefined) {
       sessionFor(this.#messages.length > 0 ? 'redirect().flash()' : 'redirect().withErrors()', request, flasher);
       // Bound to the document whose request flashed them: another tab's request (a poll, a visit) never takes them —
       // this tab's next answer does, or the full page load that follows a 409.
       const document = request.headers.get(DOCUMENT_HEADER);
       const submit = request.headers.get(SUBMIT_HEADER);
+
       for (const message of this.#messages) flasher.queueFlash({ ...message, ...(document ? { document } : {}) });
       // What a refused form is sent back with waits for the page of this very submit: the id the client sent with it. The plain flash
       // data above is only a fallback — any next request ages it.
-      if (sentBack !== undefined) flasher.queueSentBack({ ...flashEntry(SENT_BACK_KEY, sentBack), ...(document ? { document } : {}), ...(submit ? { form: submit } : {}) });
+      if (sentBack !== undefined)
+        flasher.queueSentBack({
+          ...flashEntry(SENT_BACK_KEY, sentBack),
+          ...(document ? { document } : {}),
+          ...(submit ? { form: submit } : {}),
+        });
     }
+
     // Without a session nothing was stored: the fallback.
-    const key = this.#intended && flasher !== undefined && flasher.started !== false ? (typeof intendedKey === 'function' ? intendedKey() : intendedKey) : null;
+    const key =
+      this.#intended && flasher !== undefined && flasher.started !== false
+        ? typeof intendedKey === 'function'
+          ? intendedKey()
+          : intendedKey
+        : null;
     const intended = key === null ? undefined : flasher!.pull(key ?? INTENDED_KEY);
     const headers = new Headers(this.#headers);
+
     headers.set('location', isLocalPath(intended) ? intended : this.#location(request, routes, locale));
     const status = this.#status ?? (request.method === 'GET' || request.method === 'HEAD' ? 302 : 303);
+
     return ownResponse(new Response(null, { status, headers }));
   }
 
@@ -217,20 +254,33 @@ export class RedirectResult {
     const live = flasher !== undefined && flasher.started !== false ? flasher : undefined;
     const errors = errorsOf(live?.flashed(ERRORS_KEY));
     const given = live?.flashed(OLD_INPUT_KEY);
-    const input = typeof given === 'object' && given !== null && !Array.isArray(given) ? flashableInput(given as Record<string, unknown>) : undefined;
+    const input =
+      typeof given === 'object' && given !== null && !Array.isArray(given)
+        ? flashableInput(given as Record<string, unknown>)
+        : undefined;
+
     if (errors === undefined && input === undefined && this.#conflict === undefined) return undefined;
-    return { ...(errors !== undefined ? { errors } : {}), ...(input !== undefined ? { input } : {}), ...(this.#conflict !== undefined ? { conflict: this.#conflict } : {}) };
+
+    return {
+      ...(errors !== undefined ? { errors } : {}),
+      ...(input !== undefined ? { input } : {}),
+      ...(this.#conflict !== undefined ? { conflict: this.#conflict } : {}),
+    };
   }
 
   #location(request: Request, routes: RouteLookup, locale: string | undefined): string {
     const target = this.#target;
+
     if (!target) throw new Error('redirect() needs a target: redirect(url), redirect().route(name) or back().');
     if (target.kind === 'url') return target.url;
     if (target.kind === 'route') {
       // The request's locale is one of the app's own (the translator never speaks another).
-      const localized = locale !== undefined && target.params?.locale === undefined && routes.findByName(target.name)?.localized === true;
+      const localized =
+        locale !== undefined && target.params?.locale === undefined && routes.findByName(target.name)?.localized === true;
+
       return urlFor(routes, target.name, localized ? { ...target.params, locale } : target.params, target.query);
     }
+
     return previousUrl(request) ?? target.fallback;
   }
 }
@@ -239,7 +289,6 @@ export class RedirectResult {
 export const ERRORS_KEY = 'errors';
 /** The reserved key of what a form was sent back with: its own session key, apart from the flash messages; each entry holds a {@link SentBack}. */
 export const SENT_BACK_KEY = '_sent_back';
-
 
 /** @internal — what a form was sent back with: its validation errors, its input for `old()`, or the conflict of a stale save. */
 export interface SentBack {
@@ -257,10 +306,12 @@ export const IntendedKey = token<{ readonly key: string | null }>('IntendedKey')
 /** A path on this site (`/users/1?tab=links`) — not `//evil.example`, `/\\evil.example` or a full URL. */
 export function isLocalPath(value: unknown): value is string {
   // oxlint-disable-next-line no-control-regex -- control characters are exactly what it refuses
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f]/.test(value)) return false;
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f]/.test(value))
+    return false;
   try {
     // Dot segments are resolved away (`/a/..//evil.example` is `//evil.example`): what is left must not start with two slashes.
     const resolved = new URL(value, 'http://local.invalid');
+
     return resolved.host === 'local.invalid' && !resolved.pathname.startsWith('//');
   } catch {
     return false;
@@ -273,6 +324,7 @@ export function isLocalPath(value: unknown): value is string {
  */
 export function flashableInput(input: Record<string, unknown>): Record<string, unknown> {
   const result = stripInput(input);
+
   // A form refills from the session, it does not keep documents: over the cap nothing is kept (never a cut-off half that looks valid).
   return jsonBytes(result) > MAX_FLASHED_INPUT_BYTES ? {} : result;
 }
@@ -290,14 +342,17 @@ function boundedErrors(errors: Record<string, readonly string[]>): Record<string
   if (jsonBytes(errors) <= MAX_FLASHED_INPUT_BYTES) return errors;
   const kept: [string, readonly string[]][] = [];
   let size = 2;
+
   for (const [field, messages] of Object.entries(errors)) {
     const first = messages.slice(0, 1);
     // Key, value, quotes, colon and comma.
     const entry = jsonBytes(field) + jsonBytes(first) + 2;
+
     if (size + entry > MAX_FLASHED_INPUT_BYTES) break;
     kept.push([field, first]);
     size += entry;
   }
+
   return Object.fromEntries(kept); // not `result[field] =`: a field named `__proto__` is a key, not the prototype
 }
 
@@ -307,7 +362,10 @@ function boundedErrors(errors: Record<string, readonly string[]>): Record<string
  * (what is stored is what was measured, a `toJSON()` that answers differently the second time changes nothing); a `current` JSON
  * cannot hold (a cycle, a `BigInt`) is left out the same way.
  */
-function boundedConflict(conflict: { readonly message: string; readonly current: unknown }): { message: string; current?: unknown } {
+function boundedConflict(conflict: { readonly message: string; readonly current: unknown }): {
+  message: string;
+  current?: unknown;
+} {
   const serialize = (value: unknown): string | undefined => {
     try {
       return JSON.stringify(value);
@@ -315,22 +373,28 @@ function boundedConflict(conflict: { readonly message: string; readonly current:
       return undefined;
     }
   };
-  const fits = (json: string | undefined): json is string => json !== undefined && new TextEncoder().encode(json).byteLength <= MAX_FLASHED_INPUT_BYTES;
+  const fits = (json: string | undefined): json is string =>
+    json !== undefined && new TextEncoder().encode(json).byteLength <= MAX_FLASHED_INPUT_BYTES;
   // `current: undefined` drops out of the JSON: nothing to keep.
   const whole = serialize({ message: conflict.message, current: conflict.current });
+
   if (fits(whole)) return JSON.parse(whole) as { message: string; current?: unknown };
   const only = serialize({ message: conflict.message });
+
   if (fits(only)) return JSON.parse(only) as { message: string };
   // Cut at a character, never inside a surrogate pair, as long as the whole `{ message }` fits.
   const characters = Array.from(conflict.message);
   const shortened = (count: number) => serialize({ message: `${characters.slice(0, count).join('')}…` })!;
   let low = 0;
   let high = characters.length;
+
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
+
     if (fits(shortened(middle))) low = middle;
     else high = middle - 1;
   }
+
   return JSON.parse(shortened(low)) as { message: string };
 }
 
@@ -341,35 +405,49 @@ function boundedConflict(conflict: { readonly message: string; readonly current:
 function errorsOf(value: unknown): Record<string, string[]> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const lists: [string, string[]][] = [];
+
   for (const [field, messages] of Object.entries(value)) {
     const list = typeof messages === 'string' ? [messages] : messages;
+
     if (!Array.isArray(list) || !list.every((item) => typeof item === 'string')) return undefined;
     lists.push([field, [...(list as string[])]]);
   }
+
   const bounded = boundedErrors(Object.fromEntries(lists));
+
   return Object.fromEntries(Object.entries(bounded).map(([field, list]) => [field, [...list]]));
 }
 
 function stripInput(input: Record<string, unknown>): Record<string, unknown> {
   const clean = (given: unknown): unknown => {
     // What JSON would make of it: a verified upload is nothing — neither its token nor its file go into the session.
-    const value = typeof (given as { toJSON?: unknown } | null)?.toJSON === 'function' ? (given as { toJSON(): unknown }).toJSON() : given;
+    const value =
+      typeof (given as { toJSON?: unknown } | null)?.toJSON === 'function' ? (given as { toJSON(): unknown }).toJSON() : given;
+
     if (typeof value === 'string') {
       // UTF-16 units undercount UTF-8 JSON (`€` three bytes, a control character six): measure what could be too big.
-      return value.length > MAX_FLASHED_INPUT_BYTES || (value.length > 10_922 && jsonBytes(value) > MAX_FLASHED_INPUT_BYTES) ? undefined : value;
+      return value.length > MAX_FLASHED_INPUT_BYTES || (value.length > 10_922 && jsonBytes(value) > MAX_FLASHED_INPUT_BYTES)
+        ? undefined
+        : value;
     }
+
     if (typeof value === 'object' && value !== null && !(value instanceof File)) {
       if (Array.isArray(value)) return value.map(clean).filter((item) => item !== undefined);
+
       return stripInput(value as Record<string, unknown>);
     }
+
     return value instanceof File ? undefined : value;
   };
   const kept: [string, unknown][] = [];
+
   for (const [key, value] of Object.entries(input)) {
     if (isSensitiveField(key) || key === '_token' || key === '__proto__') continue; // `__proto__` is dropped like the form parser does
     const cleaned = clean(value);
+
     if (cleaned !== undefined) kept.push([key, cleaned]);
   }
+
   return Object.fromEntries(kept);
 }
 
@@ -383,10 +461,13 @@ export function isRedirectResult(value: unknown): value is RedirectResult {
  */
 function previousUrl(request: Request): string | undefined {
   const referer = request.headers.get('referer');
+
   if (!referer) return undefined;
   try {
     const previous = new URL(referer);
+
     if (previous.host !== new URL(request.url).host) return undefined;
+
     return localLocation(previous.pathname, previous.search);
   } catch {
     return undefined;

@@ -19,6 +19,10 @@ export class QueueLockoutMail {
 
   async handle(event: SignInLockedOut): Promise<void> {
     if (event.scope !== 'account') return; // the minute of one client is no reason to write to the owner
-    await this.#queue.dispatch(SendLockoutMailJob, { email: event.identifier, locale: this.#translator.locale }, { queue: 'mail' });
+    await this.#queue.dispatch(
+      SendLockoutMailJob,
+      { email: event.identifier, locale: this.#translator.locale },
+      { queue: 'mail' },
+    );
   }
 }

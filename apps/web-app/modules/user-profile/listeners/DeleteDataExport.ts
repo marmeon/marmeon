@@ -16,6 +16,11 @@ export class DeleteDataExport {
 
   async handle(event: AccountDeleted): Promise<void> {
     const key = dataExportKey(event.user.id);
-    await afterCommit(() => this.#storage.disk('local').delete(key).catch(() => false));
+    await afterCommit(() =>
+      this.#storage
+        .disk('local')
+        .delete(key)
+        .catch(() => false),
+    );
   }
 }

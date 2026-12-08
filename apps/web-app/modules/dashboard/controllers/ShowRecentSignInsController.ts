@@ -36,16 +36,22 @@ export class ShowRecentSignInsController extends Controller {
     const { range, limit } = ctx.query;
     const since = range === 'all' ? undefined : new Date(Date.now() - (range === '7d' ? 7 : 30) * DAY);
     const rows = await this.#directory.recentSignIns({ since, limit });
-    return this.island('dashboard/RecentSignIns', {
-      // The island's own projection: each entry with `can.update` — "Edit profile" next to your own name only.
-      // The integer id decides the ability here and goes no further: the page is addressed by `publicId`.
-      entries: (await this.#gate.withAbilities(rows.map((row) => ({ id: row.id, publicId: row.public_id, name: row.name, at: row.last_login_at })), ProfilePolicy, ['update'])).map(
-        ({ id: _id, ...entry }) => entry,
-      ),
-      // The server's clock for "5 minutes ago".
-      now: new Date(),
-    })
-      // Live: someone signs in — the island reloads on every open dashboard (and /people), no polling.
-      .live(SIGN_INS_CHANNEL);
+    return (
+      this.island('dashboard/RecentSignIns', {
+        // The island's own projection: each entry with `can.update` — "Edit profile" next to your own name only.
+        // The integer id decides the ability here and goes no further: the page is addressed by `publicId`.
+        entries: (
+          await this.#gate.withAbilities(
+            rows.map((row) => ({ id: row.id, publicId: row.public_id, name: row.name, at: row.last_login_at })),
+            ProfilePolicy,
+            ['update'],
+          )
+        ).map(({ id: _id, ...entry }) => entry),
+        // The server's clock for "5 minutes ago".
+        now: new Date(),
+      })
+        // Live: someone signs in — the island reloads on every open dashboard (and /people), no polling.
+        .live(SIGN_INS_CHANNEL)
+    );
   }
 }

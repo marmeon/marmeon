@@ -25,20 +25,36 @@ beforeEach(async () => {
   [eve, victor] = (await offices(app)) as [OfficeUser, OfficeUser];
 });
 
-const offices = (target: TestApp) => target.make(Connections).get().selectFrom('office_users').select(['id', 'name', 'email', 'role']).orderBy('id').execute() as Promise<OfficeUser[]>;
+const offices = (target: TestApp) =>
+  target
+    .make(Connections)
+    .get()
+    .selectFrom('office_users')
+    .select(['id', 'name', 'email', 'role'])
+    .orderBy('id')
+    .execute() as Promise<OfficeUser[]>;
 const browser = () => app.keepingCookies();
-const editorSignsIn = (as: TestApp, who: { email: string }, password = 'password') => as.post('/office/login', { form: { email: who.email, password } });
-const customerSignsIn = (as: TestApp, who: { email: string }) => as.post('/login', { form: { email: who.email, password: 'password' } });
-const entries = () => app.make(EditorSignInLog).entries().map((entry) => [entry.guard, entry.userId]);
+const editorSignsIn = (as: TestApp, who: { email: string }, password = 'password') =>
+  as.post('/office/login', { form: { email: who.email, password } });
+const customerSignsIn = (as: TestApp, who: { email: string }) =>
+  as.post('/login', { form: { email: who.email, password: 'password' } });
+const entries = () =>
+  app
+    .make(EditorSignInLog)
+    .entries()
+    .map((entry) => [entry.guard, entry.userId]);
 
 describe('a role the back office does not know', () => {
-  it.each(['suspended', '', 'Editor', ' editor'])('opens nothing for the editor whose role is %j: signed in, every page 403, and no sign-in recorded', async (role) => {
-    await app.make(Connections).get().updateTable('office_users').set({ role }).where('id', '=', eve.id).execute();
-    const editor = browser();
-    await editorSignsIn(editor, eve).assertRedirect('/office');
-    for (const path of ['/office', '/office/sessions', '/office/confirm-password']) await editor.get(path).assertForbidden();
-    expect(entries()).toEqual([]);
-  });
+  it.each(['suspended', '', 'Editor', ' editor'])(
+    'opens nothing for the editor whose role is %j: signed in, every page 403, and no sign-in recorded',
+    async (role) => {
+      await app.make(Connections).get().updateTable('office_users').set({ role }).where('id', '=', eve.id).execute();
+      const editor = browser();
+      await editorSignsIn(editor, eve).assertRedirect('/office');
+      for (const path of ['/office', '/office/sessions', '/office/confirm-password']) await editor.get(path).assertForbidden();
+      expect(entries()).toEqual([]);
+    },
+  );
 
   it('lets an editor whose role became unknown sign out: the sign-in ends and the next request goes to the sign-in page', async () => {
     const editor = browser();
@@ -52,7 +68,11 @@ describe('a role the back office does not know', () => {
   it('takes the stub’s default for the least role: an editor added without a role looks and does not publish', async () => {
     const db = app.make(Connections).get();
     await db.insertInto('office_users').values({ name: 'New', email: 'new@office.example.com', password: 'x' }).execute();
-    const row = await db.selectFrom('office_users').select('role').where('email', '=', 'new@office.example.com').executeTakeFirstOrThrow();
+    const row = await db
+      .selectFrom('office_users')
+      .select('role')
+      .where('email', '=', 'new@office.example.com')
+      .executeTakeFirstOrThrow();
     expect(row.role).toBe('viewer');
   });
 });
@@ -92,7 +112,10 @@ describe('the sudo mode', () => {
     app.travel({ minutes: 20 });
     const held = { password: /^Too many attempts\. Try again in \d+ seconds?\.$/ };
     // Five wrong passwords a minute are answered as wrong, the sixth is held up, and so is the right one while the count holds.
-    for (let attempt = 1; attempt <= 5; attempt++) await editor.post('/office/confirm-password', { form: { password: 'wrong' } }).assertInvalid({ password: 'The password is not correct.' });
+    for (let attempt = 1; attempt <= 5; attempt++)
+      await editor
+        .post('/office/confirm-password', { form: { password: 'wrong' } })
+        .assertInvalid({ password: 'The password is not correct.' });
     await editor.post('/office/confirm-password', { form: { password: 'wrong' } }).assertInvalid(held);
     await editor.post('/office/confirm-password', { form: { password: 'password' } }).assertInvalid(held);
     await editor.get('/office/secure').assertRedirect('/office/confirm-password');
@@ -172,7 +195,10 @@ describe('the back office moved to another path', () => {
     await app.get('/backend').assertRedirect('/backend/login');
     await app.get('/office').assertNotFound();
     const editor = browser();
-    await editor.post('/backend/login', { form: { email: eve.email, password: 'password' } }).assertRedirect('/backend').assertAuthenticated(eve, { guard: OfficeGuard });
+    await editor
+      .post('/backend/login', { form: { email: eve.email, password: 'password' } })
+      .assertRedirect('/backend')
+      .assertAuthenticated(eve, { guard: OfficeGuard });
     await editor.navigating().get('/backend').assertOk().assertPage('office::Overview', { name: 'Eve Editor' });
   });
 });
@@ -199,7 +225,9 @@ describe('the app’s shared props on routes of another guard, whatever their pa
     const probe = defineModule({
       name: 'office-wrapped-probe',
       routes: defineRoutes((Route) => {
-        Route.middleware(Wrapper as never).authorize(everyone).get('/probe/wrapped', Page);
+        Route.middleware(Wrapper as never)
+          .authorize(everyone)
+          .get('/probe/wrapped', Page);
         Route.middleware(authenticate()).authorize(everyone).get('/probe/app-live', Page);
       }),
     });
@@ -215,7 +243,8 @@ describe('the app’s shared props on routes of another guard, whatever their pa
     expect(page.page()!.props).toMatchObject({ auth: { user: null }, bell: null });
     // The same browser follows the customer's notification channel on a page of the app, so the absence below means something.
     const channel = notificationsChannel({ type: 'user', id: ada.id });
-    const followed = async (path: string) => ((await both.navigating().get(path)).assertOk().page()!.live ?? []).map((each) => each.channel);
+    const followed = async (path: string) =>
+      ((await both.navigating().get(path)).assertOk().page()!.live ?? []).map((each) => each.channel);
     expect(await followed('/probe/app-live')).toContain(channel);
     expect(await followed('/probe/wrapped')).not.toContain(channel);
     expect(page.body).not.toContain('Ada Lovelace');
@@ -227,7 +256,9 @@ describe('the app’s shared props on routes of another guard, whatever their pa
       routes: defineRoutes((Route) => {
         // The path says nothing: the guard of the route does.
         Route.middleware(authenticate()).authorize(everyone).get('/office/probe/app', Page);
-        Route.middleware(OfficeGuard.authenticate({ loginRoute: 'office.login' })).authorize(everyone).get('/probe/office', Page);
+        Route.middleware(OfficeGuard.authenticate({ loginRoute: 'office.login' }))
+          .authorize(everyone)
+          .get('/probe/office', Page);
         Route.authorize(everyone).get('/probe/public', Page);
       }),
     });

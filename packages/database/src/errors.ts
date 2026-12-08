@@ -11,7 +11,13 @@ import { isMysqlDuplicate, notedColumns } from './mysql-duplicates.ts';
 export function isUniqueViolation(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { code, errcode } = error as { code?: unknown; errcode?: unknown };
-  return isMysqlDuplicate(error) || code === '23505' || errcode === 2067 || (code === 'ERR_SQLITE_ERROR' && /UNIQUE constraint failed/.test(String((error as Error).message)));
+
+  return (
+    isMysqlDuplicate(error) ||
+    code === '23505' ||
+    errcode === 2067 ||
+    (code === 'ERR_SQLITE_ERROR' && /UNIQUE constraint failed/.test(String((error as Error).message)))
+  );
 }
 
 /**
@@ -21,12 +27,20 @@ export function isUniqueViolation(error: unknown): boolean {
  */
 export function missingTable(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
-  const { code, message, errno, sqlMessage } = error as { code?: unknown; message?: unknown; errno?: unknown; sqlMessage?: unknown };
-  if (errno === 1146 && typeof sqlMessage === 'string') return /^Table '(.+)' doesn't exist$/.exec(sqlMessage)?.[1]?.split('.').slice(1).join('.') || 'unknown';
+  const { code, message, errno, sqlMessage } = error as {
+    code?: unknown;
+    message?: unknown;
+    errno?: unknown;
+    sqlMessage?: unknown;
+  };
+
+  if (errno === 1146 && typeof sqlMessage === 'string')
+    return /^Table '(.+)' doesn't exist$/.exec(sqlMessage)?.[1]?.split('.').slice(1).join('.') || 'unknown';
   if (typeof message !== 'string') return undefined;
   if (code === '42P01') return /relation "([^"]+)" does not exist/.exec(message)?.[1] ?? 'unknown';
   // Only node:sqlite's own error: another driver's message can carry a caller's value, such as a MySQL duplicate's.
   if (code !== 'ERR_SQLITE_ERROR') return undefined;
+
   return /no such table: ([\w.]+)/.exec(message)?.[1];
 }
 
@@ -44,12 +58,16 @@ export function uniqueViolationColumns(error: unknown): string[] {
   const { detail, constraint, message } = error as { detail?: unknown; constraint?: unknown; message?: unknown };
   const words = (text: string) => text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
   const key = typeof detail === 'string' ? /^Key \((.+?)\)=\(/.exec(detail)?.[1] : undefined;
+
   if (key !== undefined) return words(key);
   const failed = typeof message === 'string' ? /UNIQUE constraint failed: (.+)$/m.exec(message)?.[1] : undefined;
+
   if (failed !== undefined) {
     const index = /^index '(.+)'$/.exec(failed.trim())?.[1];
+
     return index !== undefined ? index.split('_') : failed.split(',').map((column) => column.trim().split('.').pop()!);
   }
+
   return typeof constraint === 'string' ? constraint.split('_') : [];
 }
 
@@ -63,15 +81,24 @@ const DUPLICATE = 'The {attribute} has already been taken.';
  * index stays what it is (a 500 — a bug, not the user's input). `fields` maps columns to form fields when their names differ;
  * `input` goes back to the form for `old()`. See `docs/validation.md#the-unique-index-is-the-truth`.
  */
-export async function failOnDuplicate<T>(fields: string | readonly string[] | Readonly<Record<string, string>>, work: () => Promise<T>, input: Record<string, unknown> = {}): Promise<T> {
+export async function failOnDuplicate<T>(
+  fields: string | readonly string[] | Readonly<Record<string, string>>,
+  work: () => Promise<T>,
+  input: Record<string, unknown> = {},
+): Promise<T> {
   try {
     return await work();
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
     const byColumn: Readonly<Record<string, string>> =
-      typeof fields === 'string' ? { [fields]: fields } : Array.isArray(fields) ? Object.fromEntries(fields.map((field: string) => [field, field])) : (fields as Readonly<Record<string, string>>);
+      typeof fields === 'string'
+        ? { [fields]: fields }
+        : Array.isArray(fields)
+          ? Object.fromEntries(fields.map((field: string) => [field, field]))
+          : (fields as Readonly<Record<string, string>>);
     const columns = uniqueViolationColumns(error);
     const column = Object.keys(byColumn).find((name) => columns.includes(name));
+
     if (column === undefined) throw error;
     throw duplicate(byColumn[column]!, input);
   }
@@ -79,6 +106,8 @@ export async function failOnDuplicate<T>(fields: string | readonly string[] | Re
 
 function duplicate(field: string, input: Record<string, unknown>): ValidationError {
   const issue = { message: '', path: [field] };
+
   issue.message = translatable('marmeon.validation.unique', {}, DUPLICATE)(issue);
+
   return ValidationError.fromIssues([issue], input);
 }

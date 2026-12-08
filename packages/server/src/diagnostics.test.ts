@@ -17,9 +17,19 @@ class ShowUserController extends Controller {
   handle() {
     // A query while the request runs — as the database would report it (on the app's channel, in the request's context).
     const app = current;
+
     if (app && channels.tracing('db.query').hasSubscribers) {
-      publishEnded(channels.tracing('db.query'), { ...messageBase(app), connection: 'default', driver: 'sqlite', sql: 'select * from users where id = ?', parameters: [7], secret: true, durationMs: 2.5 });
+      publishEnded(channels.tracing('db.query'), {
+        ...messageBase(app),
+        connection: 'default',
+        driver: 'sqlite',
+        sql: 'select * from users where id = ?',
+        parameters: [7],
+        secret: true,
+        durationMs: 2.5,
+      });
     }
+
     return { id: 7 };
   }
 }
@@ -34,15 +44,20 @@ const routes = openRoutes((Route) => {
   Route.get('/forbidden', () => abort(403, 'Only admins.'));
   Route.get('/home', () => view('Home', { greeting: 'hi' }));
   Route.get('/away', () => Response.redirect('http://localhost/users/7?token=secret-value', 302));
-  Route.get('/reload', () => new Response(null, { status: 409, headers: { 'x-marmeon-location': '/users/me', 'x-marmeon-reload': 'history' } }));
+  Route.get(
+    '/reload',
+    () => new Response(null, { status: 409, headers: { 'x-marmeon-location': '/users/me', 'x-marmeon-reload': 'history' } }),
+  );
 });
 
 const lines: { message: string; context: LogContext }[] = [];
+
 class Lines implements Logger {
   debug() {}
   info(message: string, context: LogContext = {}) {
     lines.push({ message, context });
   }
+
   warn() {}
   error() {}
   child(): Logger {
@@ -51,13 +66,18 @@ class Lines implements Logger {
 }
 
 async function boot(env: Record<string, string> = {}) {
-  const application = await createApplication({
-    root: import.meta.dirname,
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
-    modules: [defineModule({ name: 'diagnostics', routes })],
-  }, { env: { APP_KEY: generateKey(), ...env }, override: (container) => container.instance(Logger, new Lines()) });
+  const application = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+      modules: [defineModule({ name: 'diagnostics', routes })],
+    },
+    { env: { APP_KEY: generateKey(), ...env }, override: (container) => container.instance(Logger, new Lines()) },
+  );
+
   current = application;
+
   return { application, kernel: createHttpKernel(application) };
 }
 
@@ -66,16 +86,29 @@ describe('the http.request channel', () => {
     const { application, kernel } = await boot();
     const ended: HttpRequestMessage[] = [];
     const off = channels.subscribe(application, 'http.request', { end: (message) => void ended.push(message) });
+
     try {
       const response = await kernel.request('/users/7', { headers: { 'x-request-id': 'req-42' } });
+
       expect(response.status).toBe(200);
       await kernel.request('/ping');
       await kernel.request('/nowhere');
     } finally {
       off();
     }
+
     expect(ended).toHaveLength(3);
-    expect(ended[0]).toMatchObject({ app: application, requestId: 'req-42', method: 'GET', path: '/users/7', route: 'users.show', routePath: '/users/:user', controller: 'ShowUserController', status: 200, inProcess: false });
+    expect(ended[0]).toMatchObject({
+      app: application,
+      requestId: 'req-42',
+      method: 'GET',
+      path: '/users/7',
+      route: 'users.show',
+      routePath: '/users/:user',
+      controller: 'ShowUserController',
+      status: 200,
+      inProcess: false,
+    });
     expect(ended[0]!.durationMs).toBeGreaterThan(0);
     // A closure has no controller, an unnamed route no name; an unknown path matched nothing.
     expect(ended[1]).toMatchObject({ path: '/ping', routePath: '/ping', status: 200 });
@@ -86,10 +119,11 @@ describe('the http.request channel', () => {
     await application.shutdown();
   });
 
-  it('says where a response sends the browser: a redirect\'s Location, the protocol\'s 409 reload with its reason', async () => {
+  it("says where a response sends the browser: a redirect's Location, the protocol's 409 reload with its reason", async () => {
     const { application, kernel } = await boot();
     const ended: HttpRequestMessage[] = [];
     const off = channels.subscribe(application, 'http.request', { end: (message) => void ended.push(message) });
+
     try {
       await kernel.request('/away');
       await kernel.request('/reload', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
@@ -97,6 +131,7 @@ describe('the http.request channel', () => {
     } finally {
       off();
     }
+
     expect(ended[0]).toMatchObject({ status: 302, location: 'http://localhost/users/7?token=secret-value' }); // raw: the recorder redacts
     expect(ended[0]!.reload).toBeUndefined();
     expect(ended[1]).toMatchObject({ status: 409, location: '/users/me', reload: 'history' });
@@ -105,13 +140,15 @@ describe('the http.request channel', () => {
 
   it('builds no message while nobody listens — not one, for any channel', async () => {
     const { application, kernel } = await boot();
+
     for (const path of ['/users/7', '/ping', '/boom', '/forbidden', '/nowhere']) await kernel.request(path);
     expect(channels.built(application)).toBe(0);
     await application.shutdown();
   });
 
-  it('writes the route name into the request\'s log line', async () => {
+  it("writes the route name into the request's log line", async () => {
     const { application, kernel } = await boot();
+
     lines.length = 0;
     await kernel.request('/users/7');
     await kernel.request('/ping');
@@ -124,9 +161,10 @@ describe('the http.request channel', () => {
   });
 });
 
-describe('the request\'s log line without secrets', () => {
+describe("the request's log line without secrets", () => {
   it('replaces sensitive route parameters and token-like segments of unmatched paths', async () => {
     const { application, kernel } = await boot();
+
     lines.length = 0;
     await kernel.request('/reset/abc');
     await kernel.request('/nowhere/Xq3v9Lr2pK8sT1uW4yZ6bN0cM5dF7gHjA2eR9tY1u');
@@ -142,6 +180,7 @@ describe('the render.ssr channel', () => {
     const renderer = {
       render: async () => {
         if (fail) throw new Error('window is not defined');
+
         return new ReadableStream<Uint8Array>();
       },
       shell: async () => '<!doctype html><div id="app"></div>',
@@ -149,6 +188,7 @@ describe('the render.ssr channel', () => {
     const kernel = createHttpKernel(application, { renderer });
     const ended: SsrRenderMessage[] = [];
     const off = channels.subscribe(application, 'render.ssr', { end: (message) => void ended.push(message) });
+
     try {
       await kernel.request('/home', { headers: { 'x-request-id': 'req-ssr' } });
       fail = true;
@@ -158,6 +198,7 @@ describe('the render.ssr channel', () => {
     } finally {
       off();
     }
+
     expect(ended.map(({ component, complete, streamed, requestId }) => ({ component, complete, streamed, requestId }))).toEqual([
       { component: 'Home', complete: false, streamed: true, requestId: 'req-ssr' },
       { component: 'Home', complete: false, streamed: undefined, requestId: expect.any(String) },
@@ -172,12 +213,14 @@ describe('the exception channel', () => {
     const { application, kernel } = await boot();
     const errors: ExceptionMessage[] = [];
     const off = channels.subscribe(application, 'exception', (message) => void errors.push(message));
+
     try {
       await kernel.request('/boom', { headers: { 'x-request-id': 'req-boom', accept: 'application/json' } });
       await kernel.request('/forbidden', { headers: { accept: 'application/json' } });
     } finally {
       off();
     }
+
     expect(errors.map(({ status, path, method }) => ({ status, path, method }))).toEqual([
       { status: 500, path: '/boom', method: 'GET' },
       { status: 403, path: '/forbidden', method: 'GET' },
@@ -192,29 +235,49 @@ describe('Server-Timing', () => {
   it('with NODE_ENV=development: app, db (time and count) — measured from the channels', async () => {
     const { application, kernel } = await boot({ NODE_ENV: 'development' });
     const response = await kernel.request('/users/7');
+
     expect(response.headers.get('server-timing')).toMatch(/^app;dur=[\d.]+;desc="App", db;dur=2\.5;desc="1 query"$/);
-    expect((await kernel.request('/ping')).headers.get('server-timing')).toMatch(/^app;dur=[\d.]+;desc="App", db;dur=0;desc="0 queries"$/);
+    expect((await kernel.request('/ping')).headers.get('server-timing')).toMatch(
+      /^app;dur=[\d.]+;desc="App", db;dur=0;desc="0 queries"$/,
+    );
     // A server-rendered document: the time until its shell.
-    const rendering = createHttpKernel(application, { renderer: { render: async () => '<!doctype html><p>hi</p>', shell: async () => '' } });
-    expect((await rendering.request('/home')).headers.get('server-timing')).toMatch(/^app;dur=[\d.]+;desc="App", db;dur=0;desc="0 queries", ssr;dur=[\d.]+;desc="SSR"$/);
+    const rendering = createHttpKernel(application, {
+      renderer: { render: async () => '<!doctype html><p>hi</p>', shell: async () => '' },
+    });
+
+    expect((await rendering.request('/home')).headers.get('server-timing')).toMatch(
+      /^app;dur=[\d.]+;desc="App", db;dur=0;desc="0 queries", ssr;dur=[\d.]+;desc="SSR"$/,
+    );
     await application.shutdown();
   });
 
-  it.each<Record<string, string>>([{ NODE_ENV: 'production' }, { NODE_ENV: 'test' }, { NODE_ENV: 'production', APP_ENV: 'local' }])('never with %j — development only, not "not production", whatever APP_ENV says', async (env) => {
+  it.each<Record<string, string>>([
+    { NODE_ENV: 'production' },
+    { NODE_ENV: 'test' },
+    { NODE_ENV: 'production', APP_ENV: 'local' },
+  ])('never with %j — development only, not "not production", whatever APP_ENV says', async (env) => {
     const { application, kernel } = await boot(env);
+
     expect((await kernel.request('/users/7')).headers.has('server-timing')).toBe(false);
     expect(channels.tracing('db.query').hasSubscribers).toBe(false);
     await application.shutdown();
   });
 
-  it.each([[{ NODE_ENV: 'development' }, true], [{ NODE_ENV: 'production' }, false], [{ NODE_ENV: 'test' }, false], [{ NODE_ENV: 'production', APP_ENV: 'local' }, false]])('binds the development document (DevDocument) with %j: %s', async (env, bound) => {
+  it.each([
+    [{ NODE_ENV: 'development' }, true],
+    [{ NODE_ENV: 'production' }, false],
+    [{ NODE_ENV: 'test' }, false],
+    [{ NODE_ENV: 'production', APP_ENV: 'local' }, false],
+  ])('binds the development document (DevDocument) with %j: %s', async (env, bound) => {
     const { application } = await boot(env);
+
     expect(application.container.has(DevDocument)).toBe(bound);
     await application.shutdown();
   });
 
-  it('its subscriptions end with the app (the provider\'s shutdown)', async () => {
+  it("its subscriptions end with the app (the provider's shutdown)", async () => {
     const { application } = await boot({ NODE_ENV: 'development' });
+
     expect(channels.tracing('db.query').hasSubscribers).toBe(true);
     expect(channels.tracing('render.ssr').hasSubscribers).toBe(true);
     await application.shutdown();
@@ -225,21 +288,35 @@ describe('Server-Timing', () => {
 
 describe('withDevBody', () => {
   it('puts development HTML before the last </body> — or at the end of a template without one; nothing for nothing', () => {
-    expect(withDevBody('<html><body><div id="app"></div></body></html>', '<a>x</a>')).toBe('<html><body><div id="app"></div><a>x</a>\n</body></html>');
+    expect(withDevBody('<html><body><div id="app"></div></body></html>', '<a>x</a>')).toBe(
+      '<html><body><div id="app"></div><a>x</a>\n</body></html>',
+    );
     expect(withDevBody('<div id="app"></div>', '<a>x</a>')).toBe('<div id="app"></div><a>x</a>');
     expect(withDevBody('<body></body>', '')).toBe('<body></body>');
   });
 
   it('puts development head HTML before </head> — before the app entry the body ends with', () => {
-    expect(withDevBody('<html><head><title>x</title></head><body><script type="module" src="/entry.ts"></script></body></html>', '', '<script src="/bar"></script>')).toBe(
+    expect(
+      withDevBody(
+        '<html><head><title>x</title></head><body><script type="module" src="/entry.ts"></script></body></html>',
+        '',
+        '<script src="/bar"></script>',
+      ),
+    ).toBe(
       '<html><head><title>x</title><script src="/bar"></script>\n</head><body><script type="module" src="/entry.ts"></script></body></html>',
     );
     expect(withDevBody('<div id="app"></div>', '<a>x</a>', '<meta>')).toBe('<meta><div id="app"></div><a>x</a>');
   });
 
   it('DevDocument: markup made per document gets the request it renders for (its id)', () => {
-    const document = new DevDocument().add(({ requestId }) => `<meta content="${requestId ?? 'none'}">`, { at: 'head' }).add('<a>x</a>');
-    expect(runWithRequest({ requestId: 'req-1' }, () => [document.head, document.body])).toEqual(['<meta content="req-1">', '<a>x</a>']);
+    const document = new DevDocument()
+      .add(({ requestId }) => `<meta content="${requestId ?? 'none'}">`, { at: 'head' })
+      .add('<a>x</a>');
+
+    expect(runWithRequest({ requestId: 'req-1' }, () => [document.head, document.body])).toEqual([
+      '<meta content="req-1">',
+      '<a>x</a>',
+    ]);
     expect(document.head).toBe('<meta content="none">');
   });
 });

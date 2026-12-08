@@ -23,6 +23,10 @@ it('loads its entry and checks job names in a process that cannot resolve @marme
     await warnJobNames([task], { container: { make: () => ({ environment: 'test' }), has: () => true } }, (text) => lines.push(text));
     process.stdout.write(JSON.stringify({ askedForCommands, askedTotal: asked.length, blocked, lines }));
   `;
-  const said = execFileSync(process.execPath, ['--conditions=@marmeon/source', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000 });
+  const said = execFileSync(process.execPath, ['--conditions=@marmeon/source', '--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+
   expect(JSON.parse(said)).toEqual({ askedForCommands: 0, askedTotal: 2, blocked: 'blocked', lines: [] });
 }, 30_000);

@@ -33,8 +33,10 @@ export class RouteListCommand {
         })),
         warnings: [],
       });
+
       return;
     }
+
     // Middleware in execution order: global, the route's group, its own.
     const rows = this.#routes().map((route) => [
       route.methods.join('|'),
@@ -45,6 +47,7 @@ export class RouteListCommand {
       this.#access(route),
       this.#action(route),
     ]);
+
     output.table(['METHOD', 'PATH', 'NAME', 'GROUP', 'MIDDLEWARE', 'ACCESS', 'ACTION'], rows);
     output.line();
     output.line(`${rows.length} routes`);
@@ -53,11 +56,15 @@ export class RouteListCommand {
   // The fallbacks last, the longest prefix first: the order the server registers them, after every other route. The address
   // without a locale of a localized fallback is no row, as it is none for any other localized route.
   #routes(): readonly RouteDefinition[] {
-    return [...this.#router.routes.filter((route) => !this.#router.isFallback(route)), ...this.#router.fallbacks.filter((route) => !route.generatedFrom)];
+    return [
+      ...this.#router.routes.filter((route) => !this.#router.isFallback(route)),
+      ...this.#router.fallbacks.filter((route) => !route.generatedFrom),
+    ];
   }
 
   #action(route: RouteDefinition): string {
     const marks = [...(this.#router.isFallback(route) ? ['fallback'] : []), ...(isIslandAction(route.action) ? ['island'] : [])];
+
     return marks.length === 0 ? actionName(route.action) : `${actionName(route.action)} (${marks.join(', ')})`;
   }
 
@@ -66,6 +73,7 @@ export class RouteListCommand {
   #accessList(route: RouteDefinition): string[] | 'framework' | 'none' {
     if (this.#router.isFrameworkRoute(route)) return 'framework';
     const checks = routeAccess(route);
+
     return checks.length === 0 ? 'none' : checks.map(accessLabel);
   }
 
@@ -74,6 +82,7 @@ export class RouteListCommand {
     const list = this.#accessList(route);
     const checks = typeof list === 'string' ? list : list.join(' + ');
     const open = publicBindings(route);
+
     return open.length === 0 ? checks : `${checks} (public: ${open.join(', ')})`;
   }
 }

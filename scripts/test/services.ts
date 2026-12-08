@@ -43,6 +43,7 @@ const NESTED_VITEST = /node_modules\/\.bin\/vitest/;
  */
 export function isTestOrHelper(path: string): boolean {
   const parts = path.split('/');
+
   return (
     /\.test\.tsx?$/.test(path) ||
     /\.test-support\.tsx?$/.test(path) ||
@@ -56,11 +57,14 @@ export function isTestOrHelper(path: string): boolean {
 /** The relative specifiers in `source`; throws on a package specifier that reaches into a `__fixtures__` directory. */
 function specifiers(source: string, file: string): string[] {
   const relativeOnes: string[] = [];
+
   for (const match of source.matchAll(SPECIFIER)) {
     const specifier = match[2]!;
+
     if (specifier.startsWith('./') || specifier.startsWith('../')) relativeOnes.push(specifier);
     else if (specifier.includes('__fixtures__')) throw new Error(`${file}: '${specifier}' — ${FIXTURE_ERROR}`);
   }
+
   return relativeOnes;
 }
 
@@ -70,22 +74,39 @@ const JS_TO_TS: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.
 /** Resolves a relative specifier the way TypeScript does; `undefined` for anything that is not a source file (JSON, CSS, …). */
 function resolveSource(from: string, specifier: string): string | undefined {
   const base = resolve(dirname(from), specifier);
-  const candidates = [base, ...(JS_TO_TS[extname(base)] ?? []).map((extension) => base.slice(0, -extname(base).length) + extension), `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')];
-  return candidates.find((candidate) => /\.[mc]?[jt]sx?$/.test(candidate) && existsSync(candidate) && statSync(candidate).isFile());
+  const candidates = [
+    base,
+    ...(JS_TO_TS[extname(base)] ?? []).map((extension) => base.slice(0, -extname(base).length) + extension),
+    `${base}.ts`,
+    `${base}.tsx`,
+    join(base, 'index.ts'),
+    join(base, 'index.tsx'),
+  ];
+
+  return candidates.find(
+    (candidate) => /\.[mc]?[jt]sx?$/.test(candidate) && existsSync(candidate) && statSync(candidate).isFile(),
+  );
 }
 
 /** Whether the `package.json` in `directory` depends on `@marmeon/database`. */
 function usesDatabase(directory: string, cache: Map<string, boolean>): boolean {
   let result = cache.get(directory);
+
   if (result === undefined) {
     try {
-      const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+      const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Record<
+        string,
+        Record<string, string> | undefined
+      >;
+
       result = Boolean(manifest.dependencies?.['@marmeon/database'] ?? manifest.devDependencies?.['@marmeon/database']);
     } catch {
       result = false;
     }
+
     cache.set(directory, result);
   }
+
   return result;
 }
 
@@ -111,21 +132,26 @@ export function serviceFiles(root: string, files: readonly string[]): Map<string
   const manifests = new Map<string, boolean>();
 
   const result = new Map<string, ReadonlySet<Service>>();
+
   for (const file of files) {
     const needed = new Set<Service>();
     const [top, app] = file.split('/');
     const inApp = top === 'apps';
+
     for (const absolute of graph.closure(file)) {
       const text = graph.read(absolute);
+
       for (const service of SERVICES) if (text.includes(SERVICE_VARIABLES[service])) needed.add(service);
       if (isTestOrHelper(graph.pathOf(absolute)) && (REFRESH.test(text) || NESTED_VITEST.test(text))) {
         needed.add('pgsql');
         if (!inApp) needed.add('mysql');
       }
     }
+
     if (inApp && app && usesDatabase(join(root, top, app), manifests)) needed.add('pgsql');
     result.set(file, needed);
   }
+
   return result;
 }
 
@@ -137,32 +163,40 @@ function importGraph(root: string) {
 
   const read = (absolute: string): string => {
     let text = texts.get(absolute);
+
     if (text === undefined) {
       text = readFileSync(absolute, 'utf8');
       texts.set(absolute, text);
     }
+
     return text;
   };
   const importsOf = (absolute: string): string[] => {
     let found = imports.get(absolute);
+
     if (found === undefined) {
       found = specifiers(read(absolute), pathOf(absolute)).flatMap((specifier) => resolveSource(absolute, specifier) ?? []);
       imports.set(absolute, found);
     }
+
     return found;
   };
   /** The file and every file its relative imports reach. */
   const closure = (file: string): Set<string> => {
     const reached = new Set<string>();
     const pending = [resolve(root, file)];
+
     while (pending.length > 0) {
       const next = pending.pop()!;
+
       if (reached.has(next)) continue;
       reached.add(next);
       pending.push(...importsOf(next));
     }
+
     return reached;
   };
+
   return { read, pathOf, closure };
 }
 
@@ -170,7 +204,8 @@ function importGraph(root: string) {
 const CHILD_PROCESS = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"])(?:node:)?child_process\1/;
 
 /** A value import of `vite`; `import type` does not load it. */
-const VITE_IMPORT = /(?:^|[;\n])\s*(?:import\s+(?!type\b)[^;'"]*?from\s*|export\s+(?!type\b)[^;'"]*?from\s*|import\s*\(\s*)(['"])vite\1/;
+const VITE_IMPORT =
+  /(?:^|[;\n])\s*(?:import\s+(?!type\b)[^;'"]*?from\s*|export\s+(?!type\b)[^;'"]*?from\s*|import\s*\(\s*)(['"])vite\1/;
 
 /** A test app that renders through Vite's SSR (the `ssr` option of `createTestApp`) or a server shared by several. */
 const SSR_APP = /\bssr:\s*(?:true\b|['"]stream['"])|\bstartSsrServer\s*\(/;
@@ -189,8 +224,10 @@ export function processFiles(root: string, files: readonly string[]): Set<string
   const starts = new Map<string, boolean>();
   const startsIn = (absolute: string): boolean => {
     let found = starts.get(absolute);
+
     if (found === undefined) {
       const text = graph.read(absolute);
+
       found =
         CHILD_PROCESS.test(text) ||
         NESTED_VITEST.test(text) ||
@@ -199,8 +236,10 @@ export function processFiles(root: string, files: readonly string[]): Set<string
         (isTestOrHelper(graph.pathOf(absolute)) && VITE_DEV.test(text));
       starts.set(absolute, found);
     }
+
     return found;
   };
+
   return new Set(files.filter((file) => [...graph.closure(file)].some(startsIn)));
 }
 
@@ -215,6 +254,7 @@ export function splitTiming(files: readonly string[]): { timing: string[]; other
 /** The name of a project: its services sorted and joined with `+`, or `plain`; `-process` for the tests that start processes. */
 export function projectName(services: ReadonlySet<Service>, process = false): string {
   const name = services.size === 0 ? 'plain' : [...services].sort().join('+');
+
   return process ? `${name}-process` : name;
 }
 
@@ -226,15 +266,21 @@ export interface ServiceGroup {
 }
 
 /** Groups test files by the set of services they need and whether they start processes, keyed by project name. */
-export function groupByServices(selection: ReadonlyMap<string, ReadonlySet<Service>>, processFiles: ReadonlySet<string> = new Set()): Map<string, ServiceGroup> {
+export function groupByServices(
+  selection: ReadonlyMap<string, ReadonlySet<Service>>,
+  processFiles: ReadonlySet<string> = new Set(),
+): Map<string, ServiceGroup> {
   const groups = new Map<string, ServiceGroup>();
+
   for (const [file, services] of [...selection].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const process = processFiles.has(file);
     const name = projectName(services, process);
     const group = groups.get(name) ?? { services, process, files: [] };
+
     group.files.push(file);
     groups.set(name, group);
   }
+
   return groups;
 }
 
@@ -246,13 +292,17 @@ export function groupByServices(selection: ReadonlyMap<string, ReadonlySet<Servi
  */
 export function tripwireEnv(services: ReadonlySet<Service>): Record<string, string> {
   const env: Record<string, string> = {};
+
   if (!services.has('pgsql')) {
     const url = 'postgres://tripwire@not-selected-for-test-pgsql.invalid/marmeon';
+
     Object.assign(env, { DB_DRIVER: 'pgsql', DB_URL: url, [SERVICE_VARIABLES.pgsql]: url });
   }
+
   if (!services.has('redis')) env[SERVICE_VARIABLES.redis] = 'redis://not-selected-for-test-redis.invalid:6379';
   if (!services.has('s3')) env[SERVICE_VARIABLES.s3] = 'http://not-selected-for-test-s3.invalid';
   if (!services.has('mysql')) env[SERVICE_VARIABLES.mysql] = 'mysql://x@not-selected-for-test-mysql.invalid/marmeon';
+
   return env;
 }
 
@@ -261,5 +311,9 @@ export function tripwireEnv(services: ReadonlySet<Service>): Record<string, stri
  * (the Postgres one as the variable only — the web app's tests need the driver to stay SQLite).
  */
 export function timingEnv(): Record<string, string> {
-  return { ...tripwireEnv(new Set<Service>(['pgsql'])), DB_DRIVER: 'sqlite', [SERVICE_VARIABLES.pgsql]: 'postgres://tripwire@not-selected-for-test-pgsql.invalid/marmeon' };
+  return {
+    ...tripwireEnv(new Set<Service>(['pgsql'])),
+    DB_DRIVER: 'sqlite',
+    [SERVICE_VARIABLES.pgsql]: 'postgres://tripwire@not-selected-for-test-pgsql.invalid/marmeon',
+  };
 }

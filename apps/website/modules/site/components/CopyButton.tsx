@@ -29,8 +29,22 @@ export function CopyButton({ text, source, label }: { text?: string; source?: Re
 
   return (
     <>
-      <button type="button" className="copy-button" data-copied={copied || undefined} aria-label={label} onClick={() => void copy()}>
-        <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={copied ? 1.8 : 1.4}>
+      <button
+        type="button"
+        className="copy-button"
+        data-copied={copied || undefined}
+        aria-label={label}
+        onClick={() => void copy()}
+      >
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={copied ? 1.8 : 1.4}
+        >
           {copied ? (
             <path d="M3 8.5l3 3 7-7" />
           ) : (

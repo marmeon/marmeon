@@ -3,7 +3,17 @@ import { Clock, durationToSeconds, type Duration } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { fillPath, localeAddress } from '@marmeon/router/internal';
 import { EncryptionConfig } from '@marmeon/encryption';
-import { HttpError, Router, toSearchParams, type CheckRouteName, type HttpContext, type Next, type Param, type ParamsOf, type RouteNameInput } from '@marmeon/router';
+import {
+  HttpError,
+  Router,
+  toSearchParams,
+  type CheckRouteName,
+  type HttpContext,
+  type Next,
+  type Param,
+  type ParamsOf,
+  type RouteNameInput,
+} from '@marmeon/router';
 
 /** The route's path parameters, plus any others — those are signed into the query. */
 export type SignedParams<N extends string> = ParamsOf<N> & Readonly<Record<string, Param>>;
@@ -76,12 +86,20 @@ export class UrlSigner {
    * A signed link to a named route that stops working after `expiresIn`. Parameters the path does not take go into the
    * query — and are signed with it (`{ id, hash, list: 'news' }`).
    */
-  signedRoute<const N extends RouteNameInput>(name: CheckRouteName<N>, params: SignedParams<N>, options: SignedRouteOptions): string {
+  signedRoute<const N extends RouteNameInput>(
+    name: CheckRouteName<N>,
+    params: SignedParams<N>,
+    options: SignedRouteOptions,
+  ): string {
     return this.#sign(this.#route(name, params), this.#expiry(options), options);
   }
 
   /** A signed link to a named route that never expires: for the rare link that must work for good, e.g. an unsubscribe. */
-  foreverSignedRoute<const N extends RouteNameInput>(name: CheckRouteName<N>, params: SignedParams<N>, options: ForeverSignedRouteOptions = {}): string {
+  foreverSignedRoute<const N extends RouteNameInput>(
+    name: CheckRouteName<N>,
+    params: SignedParams<N>,
+    options: ForeverSignedRouteOptions = {},
+  ): string {
     return this.#sign(this.#route(name, params), undefined, options);
   }
 
@@ -90,13 +108,16 @@ export class UrlSigner {
    * (`/_marmeon/storage/local/exports/7.json`). `path` is used as given: percent-encode its segments.
    */
   signedPath(path: string, options: SignedPathOptions): string {
-    if (!path.startsWith('/') || path.includes('?') || path.includes('#')) throw new Error(`signedPath() takes a path without query or fragment, not "${path}".`);
+    if (!path.startsWith('/') || path.includes('?') || path.includes('#'))
+      throw new Error(`signedPath() takes a path without query or fragment, not "${path}".`);
     const expires = this.#expiry(options);
     const query = new URLSearchParams();
+
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (key === 'signature' || key === 'expires') throw new Error(`"${key}" is reserved in signed URLs.`);
       query.set(key, value);
     }
+
     return this.#sign({ path, query }, expires, options);
   }
 
@@ -107,52 +128,76 @@ export class UrlSigner {
   hasValidSignature(url: string | URL, options: SignatureCheckOptions = {}): boolean {
     const parsed = new URL(url, 'http://signed.invalid');
     const signature = parsed.searchParams.get('signature');
+
     if (!signature || !/^[0-9a-f]{64}$/.test(signature)) return false;
     const expires = parsed.searchParams.get('expires');
+
     if (expires === null && options.forever !== true) return false;
-    if (expires !== null && (!/^\d{1,12}$/.test(expires) || Number(expires) <= Math.floor(this.#clock.now() / 1000))) return false;
+    if (expires !== null && (!/^\d{1,12}$/.test(expires) || Number(expires) <= Math.floor(this.#clock.now() / 1000)))
+      return false;
     const payload = canonical(parsed.pathname, parsed.searchParams);
     const given = Buffer.from(signature, 'hex');
     // Every key is tried, the comparison is constant-time: the time does not tell which key nearly matched.
     let valid = false;
+
     for (const key of this.#keys) valid = timingSafeEqual(createHmac('sha256', key).update(payload).digest(), given) || valid;
+
     return valid;
   }
 
   /** Seconds since the epoch, by the app's clock. */
   #expiry(options: { readonly expiresIn: Duration } | undefined): number {
     // Untyped callers get the same refusal as typed ones: no expiry given means no link, not a link that lives for ever.
-    if (options?.expiresIn === undefined) throw new TypeError('A signed link needs `expiresIn`, e.g. `{ expiresIn: { minutes: 60 } }`; for a named route that never expires, foreverSignedRoute().');
+    if (options?.expiresIn === undefined)
+      throw new TypeError(
+        'A signed link needs `expiresIn`, e.g. `{ expiresIn: { minutes: 60 } }`; for a named route that never expires, foreverSignedRoute().',
+      );
     const seconds = Math.floor(durationToSeconds(options.expiresIn));
+
     // A link that is dead when made is a mistake, not a short expiry.
     if (seconds < 1) throw new RangeError('A signed link needs an `expiresIn` of at least one second.');
+
     return Math.floor(this.#clock.now() / 1000) + seconds;
   }
 
   #route(name: string, params: Readonly<Record<string, Param>>): { path: string; query: URLSearchParams } {
     const route = this.#router.findByName(name);
+
     if (!route) throw new Error(withCode('H4', `Route [${name}] is not defined.`));
-    if (typeof params !== 'object' || params === null) throw new TypeError(`Route [${name}] needs its parameters: pass \`{}\` when it has none.`);
+    if (typeof params !== 'object' || params === null)
+      throw new TypeError(`Route [${name}] needs its parameters: pass \`{}\` when it has none.`);
     for (const key of ['signature', 'expires']) if (key in params) throw new Error(`"${key}" is reserved in signed URLs.`);
     // The same code path as `Router.url()`: path parameters into the path, the rest into the query. The page of the locale without a
     // prefix is signed at its address (`/x`): signed as `/de/x`, the link would be answered with a redirect, which the check refuses.
     const bare = route.localized && typeof params.locale === 'string' && params.locale === this.#router.unprefixedLocale;
-    const { path, rest } = bare ? localeAddress(name, route.path, params, params.locale as string, this.#router.unprefixedLocale, this.#router.locales) : fillPath(name, route.path, params);
+    const { path, rest } = bare
+      ? localeAddress(name, route.path, params, params.locale as string, this.#router.unprefixedLocale, this.#router.locales)
+      : fillPath(name, route.path, params);
+
     return { path, query: toSearchParams(rest) };
   }
 
-  #sign({ path, query }: { path: string; query: URLSearchParams }, expires: number | undefined, { base }: ForeverSignedRouteOptions): string {
+  #sign(
+    { path, query }: { path: string; query: URLSearchParams },
+    expires: number | undefined,
+    { base }: ForeverSignedRouteOptions,
+  ): string {
     if (expires !== undefined) query.set('expires', String(expires));
     const signature = createHmac('sha256', this.#keys[0]!).update(canonical(path, query)).digest('hex');
+
     query.set('signature', signature);
     const relative = `${path}?${query.toString()}`;
+
     return base === undefined ? relative : new URL(relative, base).href;
   }
 }
 
 /** Path plus the query without `signature`, sorted — the order of parameters changes nothing. */
 function canonical(path: string, query: URLSearchParams): string {
-  const pairs = [...query].filter(([key]) => key !== 'signature').sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1));
+  const pairs = [...query]
+    .filter(([key]) => key !== 'signature')
+    .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1));
+
   return `${path}?${new URLSearchParams(pairs).toString()}`;
 }
 
@@ -172,7 +217,9 @@ export class ValidateSignature {
   protected readonly forever: boolean = false;
 
   handle(ctx: HttpContext, next: Next<{}>) {
-    if (!this.#signer.hasValidSignature(ctx.request.url, { forever: this.forever })) throw new HttpError(403, 'Invalid signature.', {}, { key: 'marmeon.errors.signature' });
+    if (!this.#signer.hasValidSignature(ctx.request.url, { forever: this.forever }))
+      throw new HttpError(403, 'Invalid signature.', {}, { key: 'marmeon.errors.signature' });
+
     return next();
   }
 }
@@ -198,6 +245,7 @@ WITHOUT_CSRF.set(ForeverSignedWithoutCsrf, true);
  */
 export function withoutCsrfSignature(layer: unknown): { readonly forever: boolean } | undefined {
   if (typeof layer !== 'function' || !WITHOUT_CSRF.has(layer)) return undefined;
+
   return { forever: WITHOUT_CSRF.get(layer)! };
 }
 
@@ -209,6 +257,8 @@ export function withoutCsrfSignature(layer: unknown): { readonly forever: boolea
  */
 export function signed(options: SignedMiddlewareOptions = {}): typeof ValidateSignature {
   const forever = options.forever === true;
+
   if (options.withoutCsrf === true) return forever ? ForeverSignedWithoutCsrf : SignedWithoutCsrf;
+
   return forever ? ForeverValidateSignature : ValidateSignature;
 }

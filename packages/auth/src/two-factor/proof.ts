@@ -10,9 +10,16 @@ import { CLOCK_SKEW_SECONDS } from '../clock-skew.ts';
 export const FACTOR_CHANGE_MAX_AGE_SECONDS = 900;
 
 /** Whether this session proved a second factor of the guard `names` within the last `seconds`, counted up to `nowSeconds` (the app's clock). A missing or malformed time, or one more than the clock skew in the future, counts as not proven. */
-export function secondFactorProvenWithin(session: Session, seconds: number, nowSeconds: number, names: Pick<GuardNames, 'session'>): boolean {
+export function secondFactorProvenWithin(
+  session: Session,
+  seconds: number,
+  nowSeconds: number,
+  names: Pick<GuardNames, 'session'>,
+): boolean {
   const at = session.started ? readAuth(session, 'twoFactorAt', names) : undefined;
+
   if (typeof at !== 'number' || !Number.isFinite(at)) return false;
   const age = nowSeconds - at;
+
   return age >= -CLOCK_SKEW_SECONDS && age <= seconds;
 }

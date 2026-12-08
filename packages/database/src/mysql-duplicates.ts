@@ -12,6 +12,7 @@ export const ERRNO_DUP_ENTRY_WITH_KEY_NAME = 1586;
 export function isMysqlDuplicate(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
+
   return (errno === ERRNO_DUP_ENTRY || errno === ERRNO_DUP_ENTRY_WITH_KEY_NAME) && sqlState === '23000';
 }
 
@@ -23,11 +24,15 @@ export function mysqlDuplicateKey(error: unknown): { readonly table: string; rea
   if (!isMysqlDuplicate(error)) return undefined;
   const { sqlMessage, message } = error as { sqlMessage?: unknown; message?: unknown };
   const text = typeof sqlMessage === 'string' ? sqlMessage : message;
+
   if (typeof text !== 'string') return undefined;
   const key = / for key '([^']*)'$/.exec(text)?.[1];
+
   if (key === undefined) return undefined;
   const parts = key.split('.');
+
   if (parts.length !== 2 || parts[0] === '' || parts[1] === '') return undefined;
+
   return { table: parts[0]!, index: parts[1]! };
 }
 
@@ -37,7 +42,10 @@ export function mysqlDuplicateKey(error: unknown): { readonly table: string; rea
  */
 export function uniqueIndexColumns(metadata: SchemaMetadata, table: string, index: string): readonly string[] | undefined {
   if (index === 'PRIMARY') return metadata.primaryKeys.get(table);
-  const found = metadata.projection?.tables.get(table)?.indexes.find((candidate) => candidate.unique && candidate.where === undefined && candidate.name === index);
+  const found = metadata.projection?.tables
+    .get(table)
+    ?.indexes.find((candidate) => candidate.unique && candidate.where === undefined && candidate.name === index);
+
   return found?.columns;
 }
 
@@ -46,8 +54,10 @@ const noted = new WeakMap<object, readonly string[]>();
 /** @internal Remembers the columns of a MySQL duplicate-key error whose index is known, for {@link notedColumns}. Nothing is written onto the error. */
 export function noteMysqlDuplicate(error: unknown, metadata: SchemaMetadata): void {
   const key = mysqlDuplicateKey(error);
+
   if (!key) return;
   const columns = uniqueIndexColumns(metadata, key.table, key.index);
+
   if (columns) noted.set(error as object, columns);
 }
 

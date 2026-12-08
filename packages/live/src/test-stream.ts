@@ -70,18 +70,27 @@ export class LiveStreamReader {
   /** The `hello` the stream opened with. */
   async hello(timeout: Duration = { seconds: 2 }): Promise<LiveHello> {
     await this.waitFor(() => this.events.some((each) => each.event === 'hello'), { timeout, what: 'hello' });
+
     return this.events.find((each) => each.event === 'hello')!.data as LiveHello;
   }
 
   /** Waits until `until` hints came — or `until` holds — failing after `timeout` (default 2 seconds); `what` names the wait in the failure. */
-  async waitFor(until: number | (() => boolean), { timeout = { seconds: 2 }, what = typeof until === 'number' ? `${until} hints` : 'the condition' }: WaitForOptions = {}): Promise<void> {
+  async waitFor(
+    until: number | (() => boolean),
+    { timeout = { seconds: 2 }, what = typeof until === 'number' ? `${until} hints` : 'the condition' }: WaitForOptions = {},
+  ): Promise<void> {
     const timeoutMilliseconds = durationToMilliseconds(timeout);
     const holds = typeof until === 'number' ? () => this.hints.length >= until : until;
+
     if (holds()) return;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#waiters.delete(check);
-        reject(new Error(`The live stream did not get ${what} within ${timeoutMilliseconds} ms — events: ${JSON.stringify(this.events)}`));
+        reject(
+          new Error(
+            `The live stream did not get ${what} within ${timeoutMilliseconds} ms — events: ${JSON.stringify(this.events)}`,
+          ),
+        );
       }, timeoutMilliseconds);
       const check = () => {
         if (!holds() && !this.#ended) return;
@@ -90,6 +99,7 @@ export class LiveStreamReader {
         if (holds()) resolve();
         else reject(new Error(`The live stream ended before ${what} — events: ${JSON.stringify(this.events)}`));
       };
+
       this.#waiters.add(check);
     });
   }
@@ -102,27 +112,35 @@ export class LiveStreamReader {
 
   async #read(): Promise<void> {
     const reader = this.#reader;
+
     if (!reader) {
       this.#end();
+
       return;
     }
+
     const decoder = new TextDecoder();
     let buffer = '';
+
     try {
       for (;;) {
         const { done, value } = await reader.read();
+
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         let end: number;
+
         while ((end = buffer.indexOf('\n\n')) !== -1) {
           this.#parse(buffer.slice(0, end));
           buffer = buffer.slice(end + 2);
         }
+
         this.#notify();
       }
     } catch {
       // Cancelled.
     }
+
     this.#end();
   }
 
@@ -130,6 +148,7 @@ export class LiveStreamReader {
     let event = 'message';
     let id: string | undefined;
     const data: string[] = [];
+
     for (const line of block.split('\n')) {
       if (line.startsWith(':')) this.#heartbeats++;
       else if (line.startsWith('event: ')) event = line.slice(7);
@@ -137,6 +156,7 @@ export class LiveStreamReader {
       else if (line.startsWith('data: ')) data.push(line.slice(6));
       else if (line.startsWith('retry: ')) this.#retryMs = Number(line.slice(7));
     }
+
     if (data.length > 0) this.#events.push({ event, id, data: JSON.parse(data.join('\n')) });
   }
 

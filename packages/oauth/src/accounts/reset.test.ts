@@ -37,25 +37,38 @@ class Users {
   idForm: ((id: number) => number | string) | undefined;
 
   #credentials(account: Account | undefined) {
-    return account && { user: { id: this.idForm?.(account.id) ?? account.id, email: account.email, email_verified_at: account.email_verified_at }, passwordHash: account.hash, sessionKey: account.key };
+    return (
+      account && {
+        user: { id: this.idForm?.(account.id) ?? account.id, email: account.email, email_verified_at: account.email_verified_at },
+        passwordHash: account.hash,
+        sessionKey: account.key,
+      }
+    );
   }
+
   async findById(id: number) {
     return this.#credentials(this.accounts.get(Number(id)));
   }
+
   async findForSignIn(email: string) {
     return this.#credentials([...this.accounts.values()].find((account) => account.email === email));
   }
+
   async updatePasswordHash(id: number, hash: PasswordHash, options: { sessionKey?: string } = {}) {
     const account = this.accounts.get(Number(id));
+
     if (account === undefined) return false;
     account.hash = hash;
     if (options.sessionKey !== undefined) account.key = options.sessionKey;
     if (this.confirmOnWrite) account.email_verified_at = new Date();
+
     return true;
   }
+
   async updateSessionKey() {
     return false;
   }
+
   async updateEverySessionKey() {
     return { accounts: 0, sampleId: undefined };
   }
@@ -75,101 +88,153 @@ class TestAppProvider implements ServiceProvider {
   }
 }
 
-describe.each(drivers)('a password reset on a booted app on %s removes the linked provider accounts of an unconfirmed account', (driver) => {
-  let app: Application;
-  let dropDatabase = async () => {};
-  let store: SocialAccountStore;
-  const add = async (account: Partial<Account> & { id: number }) => {
-    const full: Account = { email: `user${account.id}@example.com`, email_verified_at: null, hash: null, key: null, ...account };
-    users.accounts.set(full.id, full);
-    await app.container.make(Connections).get<any>().insertInto('users').values({ id: full.id }).execute();
-    await store.create(full.id as AuthUserId, marked('link', { id: `gh-${full.id}`, email: full.email }));
-    return full;
-  };
-  const resetFor = async (account: Account) => {
-    const broker = app.container.createScope().make(PasswordBroker);
-    const created = await broker.createToken(account.email);
-    if (!created.ok) throw new Error('no token');
-    return broker.reset(account.email, created.value.token, 'a new password that is long enough');
-  };
-  const linked = async (id: number) => (await store.forUser(id as AuthUserId)).length;
-
-  beforeEach(async () => {
-    users.accounts.clear();
-    users.confirmOnWrite = false;
-    users.idForm = undefined;
-    hooks.later = undefined;
-    hooks.ran.length = 0;
-    // Postgres: a database of its own per run and the pool of the app, so the removal has to join the transaction of the reset to roll back with it.
-    let database: Record<string, string> = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
-    if (driver === 'pgsql') {
-      const name = `marmeon_oauth_reset_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
-      const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: new ConsoleLogger() });
-      await sql`create database ${sql.id(name)}`.execute(admin.get());
-      const url = new URL(PGSQL_URL!);
-      url.pathname = `/${name}`;
-      database = { DB_DRIVER: 'pgsql', DB_URL: url.href };
-      dropDatabase = async () => {
-        await sql`drop database ${sql.id(name)} with (force)`.execute(admin.get());
-        await admin.destroy();
+describe.each(drivers)(
+  'a password reset on a booted app on %s removes the linked provider accounts of an unconfirmed account',
+  (driver) => {
+    let app: Application;
+    let dropDatabase = async () => {};
+    let store: SocialAccountStore;
+    const add = async (account: Partial<Account> & { id: number }) => {
+      const full: Account = {
+        email: `user${account.id}@example.com`,
+        email_verified_at: null,
+        hash: null,
+        key: null,
+        ...account,
       };
-    }
-    app = await createApplication(
-      {
-        root: workspaceTempDir('marmeon-oauth-reset-'),
-        discover: false,
-        providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, AuthServiceProvider, SocialAccountsServiceProvider, TestAppProvider],
-        modules: [{ name: 'auth', migrations: AUTH_TABLES }],
-      },
-      { env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', ...database, HASH_ARGON_MEMORY_KB: '1024', HASH_ARGON_TIME: '1', CACHE_DRIVER: 'memory' } },
-    );
-    await app.container.make(Migrator).migrate();
-    // A second run: the stub's name sorts before the tables it points at, and Postgres checks the foreign key when the table is made.
-    await new Migrator({ modules: [{ name: 'oauth', migrations: STUB }], root: '/' } as unknown as Application, app.container.make(Connections)).migrate();
-    store = app.container.make(SocialAccountStore);
-  });
-  afterEach(async () => {
-    await app[Symbol.asyncDispose]();
-    await dropDatabase();
-    dropDatabase = async () => {};
-  });
 
-  it('removes the links when the address is not confirmed, in the reset of the public PasswordBroker', async () => {
-    const squatter = await add({ id: 1, email_verified_at: null });
-    expect(await linked(1)).toBe(1);
-    expect((await resetFor(squatter)).ok).toBe(true);
-    expect(await linked(1)).toBe(0);
-    expect(hooks.ran).toEqual(['later']);
-  });
+      users.accounts.set(full.id, full);
+      await app.container.make(Connections).get<any>().insertInto('users').values({ id: full.id }).execute();
+      await store.create(full.id as AuthUserId, marked('link', { id: `gh-${full.id}`, email: full.email }));
 
-  it('keeps the links when the address is confirmed', async () => {
-    const owner = await add({ id: 1, email_verified_at: new Date() });
-    expect((await resetFor(owner)).ok).toBe(true);
-    expect(await linked(1)).toBe(1);
-  });
-
-  it('removes the links when the write of the new password is what confirms the address', async () => {
-    users.confirmOnWrite = true;
-    const squatter = await add({ id: 1, email_verified_at: null });
-    expect((await resetFor(squatter)).ok).toBe(true);
-    expect(users.accounts.get(1)!.email_verified_at).not.toBeNull();
-    expect(await linked(1)).toBe(0);
-  });
-
-  it('fails the reset and keeps the links when a hook after the removal throws', async () => {
-    const squatter = await add({ id: 1, email_verified_at: null });
-    hooks.later = async () => {
-      throw new Error('second hook failed');
+      return full;
     };
-    await expect(resetFor(squatter)).rejects.toThrow('second hook failed');
-    // The removal ran first and was rolled back with the rest of the reset.
-    expect(await linked(1)).toBe(1);
-  });
+    const resetFor = async (account: Account) => {
+      const broker = app.container.createScope().make(PasswordBroker);
+      const created = await broker.createToken(account.email);
 
-  it('fails the reset and keeps the links when the id of the user is not in the form the column stores it (A10), rather than removing nothing and succeeding', async () => {
-    const squatter = await add({ id: 1, email_verified_at: null });
-    users.idForm = (id) => `0${id}`;
-    await expect(resetFor(squatter)).rejects.toThrow(/A10/);
-    expect(await linked(1)).toBe(1);
-  });
-});
+      if (!created.ok) throw new Error('no token');
+
+      return broker.reset(account.email, created.value.token, 'a new password that is long enough');
+    };
+    const linked = async (id: number) => (await store.forUser(id as AuthUserId)).length;
+
+    beforeEach(async () => {
+      users.accounts.clear();
+      users.confirmOnWrite = false;
+      users.idForm = undefined;
+      hooks.later = undefined;
+      hooks.ran.length = 0;
+      // Postgres: a database of its own per run and the pool of the app, so the removal has to join the transaction of the reset to roll back with it.
+      let database: Record<string, string> = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
+
+      if (driver === 'pgsql') {
+        const name = `marmeon_oauth_reset_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+        const admin = new Connections({
+          connections: { default: { driver: 'pgsql', url: PGSQL_URL! } },
+          root: '/',
+          logger: new ConsoleLogger(),
+        });
+
+        await sql`create database ${sql.id(name)}`.execute(admin.get());
+        const url = new URL(PGSQL_URL!);
+
+        url.pathname = `/${name}`;
+        database = { DB_DRIVER: 'pgsql', DB_URL: url.href };
+        dropDatabase = async () => {
+          await sql`drop database ${sql.id(name)} with (force)`.execute(admin.get());
+          await admin.destroy();
+        };
+      }
+
+      app = await createApplication(
+        {
+          root: workspaceTempDir('marmeon-oauth-reset-'),
+          discover: false,
+          providers: [
+            EncryptionServiceProvider,
+            HttpServiceProvider,
+            ServerServiceProvider,
+            SessionServiceProvider,
+            DatabaseServiceProvider,
+            CacheServiceProvider,
+            AuthServiceProvider,
+            SocialAccountsServiceProvider,
+            TestAppProvider,
+          ],
+          modules: [{ name: 'auth', migrations: AUTH_TABLES }],
+        },
+        {
+          env: {
+            NODE_ENV: 'test',
+            APP_KEY: generateKey(),
+            SESSION_DRIVER: 'memory',
+            SESSION_LOTTERY: '0/1',
+            LOG_LEVEL: 'silent',
+            ...database,
+            HASH_ARGON_MEMORY_KB: '1024',
+            HASH_ARGON_TIME: '1',
+            CACHE_DRIVER: 'memory',
+          },
+        },
+      );
+      await app.container.make(Migrator).migrate();
+      // A second run: the stub's name sorts before the tables it points at, and Postgres checks the foreign key when the table is made.
+      await new Migrator(
+        { modules: [{ name: 'oauth', migrations: STUB }], root: '/' } as unknown as Application,
+        app.container.make(Connections),
+      ).migrate();
+      store = app.container.make(SocialAccountStore);
+    });
+    afterEach(async () => {
+      await app[Symbol.asyncDispose]();
+      await dropDatabase();
+      dropDatabase = async () => {};
+    });
+
+    it('removes the links when the address is not confirmed, in the reset of the public PasswordBroker', async () => {
+      const squatter = await add({ id: 1, email_verified_at: null });
+
+      expect(await linked(1)).toBe(1);
+      expect((await resetFor(squatter)).ok).toBe(true);
+      expect(await linked(1)).toBe(0);
+      expect(hooks.ran).toEqual(['later']);
+    });
+
+    it('keeps the links when the address is confirmed', async () => {
+      const owner = await add({ id: 1, email_verified_at: new Date() });
+
+      expect((await resetFor(owner)).ok).toBe(true);
+      expect(await linked(1)).toBe(1);
+    });
+
+    it('removes the links when the write of the new password is what confirms the address', async () => {
+      users.confirmOnWrite = true;
+      const squatter = await add({ id: 1, email_verified_at: null });
+
+      expect((await resetFor(squatter)).ok).toBe(true);
+      expect(users.accounts.get(1)!.email_verified_at).not.toBeNull();
+      expect(await linked(1)).toBe(0);
+    });
+
+    it('fails the reset and keeps the links when a hook after the removal throws', async () => {
+      const squatter = await add({ id: 1, email_verified_at: null });
+
+      hooks.later = async () => {
+        throw new Error('second hook failed');
+      };
+
+      await expect(resetFor(squatter)).rejects.toThrow('second hook failed');
+      // The removal ran first and was rolled back with the rest of the reset.
+      expect(await linked(1)).toBe(1);
+    });
+
+    it('fails the reset and keeps the links when the id of the user is not in the form the column stores it (A10), rather than removing nothing and succeeding', async () => {
+      const squatter = await add({ id: 1, email_verified_at: null });
+
+      users.idForm = (id) => `0${id}`;
+      await expect(resetFor(squatter)).rejects.toThrow(/A10/);
+      expect(await linked(1)).toBe(1);
+    });
+  },
+);

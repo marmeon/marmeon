@@ -23,10 +23,13 @@ export interface MigrationFile {
  */
 function real(path: string): string {
   const resolved = resolve(path);
+
   if (lstatSync(resolved, { throwIfNoEntry: false }) === undefined) {
     const parent = dirname(resolved);
+
     return parent === resolved ? resolved : join(real(parent), basename(resolved));
   }
+
   try {
     return realpathSync.native(resolved);
   } catch {
@@ -55,10 +58,12 @@ function packageAbove(path: string): string | undefined {
   for (let dir = dirname(path); ; dir = dirname(dir)) {
     try {
       const { name } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
+
       if (typeof name === 'string') return printable(name);
     } catch {
       // none here, or none that parses: look further up
     }
+
     if (dirname(dir) === dir) return undefined;
   }
 }
@@ -71,26 +76,35 @@ function packageAbove(path: string): string | undefined {
 export function refusedSource(path: string, root: string, workspace: string): RefusedSource | undefined {
   const target = real(path);
   let counted: string | undefined;
+
   for (const base of [real(root), workspace]) {
     const inside = relative(base, target);
+
     if (below(inside)) {
       counted = inside;
       break;
     }
   }
+
   if (counted === undefined) return { kind: 'outside', pkg: packageAbove(target) };
   if (counted === '') return undefined;
   const segments = counted.split(/[\\/]/);
   const at = segments.findLastIndex((segment) => segment.toLowerCase() === 'node_modules');
+
   if (at < 0) return undefined;
   const [first, second] = segments.slice(at + 1);
-  return { kind: 'node_modules', pkg: first === undefined ? undefined : first.startsWith('@') && second ? `${first}/${second}` : first };
+
+  return {
+    kind: 'node_modules',
+    pkg: first === undefined ? undefined : first.startsWith('@') && second ? `${first}/${second}` : first,
+  };
 }
 
 /** D20: the migrations of a module lie in `node_modules`, or outside the app and its workspace, by their real path. */
 function refuse(module: string, why: RefusedSource, path: string): Error {
   const advice = `Move its migration files, with the same names, into a module of your app and point \`migrations\` at them — see docs/migrations.md#migrations-from-a-package.`;
   const pkg = why.pkg === undefined ? '' : JSON.stringify(why.pkg);
+
   if (why.kind === 'outside') {
     return new Error(
       withCode(
@@ -99,6 +113,7 @@ function refuse(module: string, why: RefusedSource, path: string): Error {
       ),
     );
   }
+
   return new Error(
     withCode(
       'D20',
@@ -122,29 +137,41 @@ function walk(module: string, directory: string, root: string, workspace: string
     visited.add(dir);
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (++entries > MAX_ENTRIES) {
-        throw new Error(withCode('D14', `More than ${MAX_ENTRIES} entries below the migrations directory of module "${module}": ${directory}`));
+        throw new Error(
+          withCode('D14', `More than ${MAX_ENTRIES} entries below the migrations directory of module "${module}": ${directory}`),
+        );
       }
+
       const path = join(dir, entry.name);
       const target = entry.isSymbolicLink() ? realOrUndefined(path) : path;
+
       if (target === undefined) continue;
       const why = refusedSource(target, root, workspace);
+
       if (why !== undefined) throw refuse(module, why, real(target));
       if (!lstatSync(target).isDirectory()) continue;
       const inner = real(target);
+
       if (!visited.has(inner)) enter(inner);
     }
   };
+
   enter(real(directory));
 }
 
 /** The migrations directory of every module that has one, as its real path. One in `node_modules` or outside the app and its workspace is refused (D20). */
 export function migrationDirectories(app: Pick<Application, 'root' | 'modules'>): { module: string; directory: string }[] {
   const workspace = workspaceRoot(app.root);
+
   return app.modules.flatMap((module) => {
     if (!module.migrations) return [];
-    const directory = real(module.migrations instanceof URL ? fileURLToPath(module.migrations) : resolve(app.root, module.migrations));
+    const directory = real(
+      module.migrations instanceof URL ? fileURLToPath(module.migrations) : resolve(app.root, module.migrations),
+    );
     const why = refusedSource(directory, app.root, workspace);
+
     if (why !== undefined) throw refuse(module.name, why, directory);
+
     return [{ module: module.name, directory }];
   });
 }
@@ -153,29 +180,46 @@ export function migrationDirectories(app: Pick<Application, 'root' | 'modules'>)
 export function migrationFiles(app: Pick<Application, 'root' | 'modules'>): MigrationFile[] {
   const files: MigrationFile[] = [];
   const workspace = workspaceRoot(app.root);
+
   for (const { module, directory } of migrationDirectories(app)) {
-    if (!existsSync(directory)) throw new Error(withCode('D14', `The migrations directory of module "${module}" does not exist: ${directory}`));
+    if (!existsSync(directory))
+      throw new Error(withCode('D14', `The migrations directory of module "${module}" does not exist: ${directory}`));
     walk(module, directory, app.root, workspace);
     for (const entry of readdirSync(directory)) {
       if (entry.endsWith('.d.ts') || /\.test\./.test(entry)) continue;
       if (!FILE.test(entry)) {
         if (/\.(ts|js|mts|mjs)$/.test(entry)) {
-          throw new Error(withCode('D14', `Migration file name "${entry}" (module "${module}") must look like 2026_10_01_120000_create_users_table.ts.`));
+          throw new Error(
+            withCode(
+              'D14',
+              `Migration file name "${entry}" (module "${module}") must look like 2026_10_01_120000_create_users_table.ts.`,
+            ),
+          );
         }
+
         continue;
       }
+
       // A file can be a symlink out of the directory; the real path is checked and is the one that gets imported.
       const path = real(join(directory, entry));
       const why = refusedSource(path, app.root, workspace);
+
       if (why !== undefined) throw refuse(module, why, path);
       files.push({ name: basename(entry, extname(entry)), module, path });
     }
   }
+
   files.sort((a, b) => byCodePoint(a.name, b.name));
   for (let i = 1; i < files.length; i++) {
     if (files[i]!.name === files[i - 1]!.name) {
-      throw new Error(withCode('D15', `Two migrations are named "${files[i]!.name}" (modules "${files[i - 1]!.module}" and "${files[i]!.module}").`));
+      throw new Error(
+        withCode(
+          'D15',
+          `Two migrations are named "${files[i]!.name}" (modules "${files[i - 1]!.module}" and "${files[i]!.module}").`,
+        ),
+      );
     }
   }
+
   return files;
 }

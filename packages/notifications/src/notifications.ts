@@ -4,7 +4,14 @@ import { channels, type NotificationSendMessage } from '@marmeon/core/diagnostic
 import { messageBase, trace } from '@marmeon/core/internal';
 import type { Connections } from '@marmeon/database';
 import type { NotificationChannels } from './channels.ts';
-import type { AnyRecipient, CheckNotification, NotificationClass, Recipients, RecipientTypeOf, SendResult } from './notification.ts';
+import type {
+  AnyRecipient,
+  CheckNotification,
+  NotificationClass,
+  Recipients,
+  RecipientTypeOf,
+  SendResult,
+} from './notification.ts';
 import { NotificationError, type NotificationRegistry, type RecipientRegistry } from './registry.ts';
 import type { NotificationStore } from './store.ts';
 import { toJson, validate } from './validate.ts';
@@ -117,34 +124,58 @@ export class NotificationDeliverer {
   /** Traced on `notification.send` while something listens: the channels `via()` chose, and the outcome. */
   deliver(container: Resolver, pending: PendingDelivery): Promise<DeliveryOutcome> {
     const { app } = this.#deps;
+
     if (!app || !sends.hasSubscribers) return this.#deliver(container, pending);
     const message = sendMessage(app, pending, false);
-    return trace(sends, message, () => this.#deliver(container, pending, message), (ended, outcome) => {
-      ended.outcome = outcome;
-    });
+
+    return trace(
+      sends,
+      message,
+      () => this.#deliver(container, pending, message),
+      (ended, outcome) => {
+        ended.outcome = outcome;
+      },
+    );
   }
 
   async #deliver(container: Resolver, pending: PendingDelivery, message?: NotificationSendMessage): Promise<DeliveryOutcome> {
     const { recipients, channels: registry, store, connections } = this.#deps;
     const { notification: Class, recipient, data, id } = pending;
     const Resolver = recipients.get(recipient.type);
-    if (!Resolver) throw new NotificationError(`No resolver finds "${recipient.type}" recipients — list one in a module: recipients: { ${recipient.type}: … }.`);
+
+    if (!Resolver)
+      throw new NotificationError(
+        `No resolver finds "${recipient.type}" recipients — list one in a module: recipients: { ${recipient.type}: … }.`,
+      );
     const resolver = container.make(Resolver);
     const record = await resolver.find(recipient.id as never);
+
     if (record === undefined || record === null) return 'gone';
 
     const notification = container.make(Class);
     const via = await notification.via(record, data);
+
     if (!Array.isArray(via) || via.some((channel) => typeof channel !== 'string')) {
-      throw new NotificationChannelError(`${Class.name} (${Class.notification}): via() must return a list of channel names, like ['database', 'mail'].`);
+      throw new NotificationChannelError(
+        `${Class.name} (${Class.notification}): via() must return a list of channel names, like ['database', 'mail'].`,
+      );
     }
+
     const names = [...new Set(via as readonly string[])];
+
     if (message) message.channels = names;
     const unknown = names.filter((name) => !registry.has(name));
+
     if (unknown.length > 0) {
-      const hint = unknown.includes('mail') ? " (the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app's providers)" : '';
-      throw new NotificationChannelError(`${Class.name} (${Class.notification}): via() returned ${unknown.map((name) => `"${name}"`).join(', ')}, which this app does not have${hint}. Channels: ${registry.names().join(', ')}.`);
+      const hint = unknown.includes('mail')
+        ? " (the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app's providers)"
+        : '';
+
+      throw new NotificationChannelError(
+        `${Class.name} (${Class.notification}): via() returned ${unknown.map((name) => `"${name}"`).join(', ')}, which this app does not have${hint}. Channels: ${registry.names().join(', ')}.`,
+      );
     }
+
     if (names.length === 0) return 'delivered';
     // The database channel first: its row is how a later attempt knows this one went through.
     const ordered = names.includes('database') ? ['database', ...names.filter((name) => name !== 'database')] : names;
@@ -168,6 +199,7 @@ export class NotificationDeliverer {
       async () => {
         if (ordered[0] === 'database' && (await store.exists(id))) return 'delivered-before';
         for (const channel of channels) await channel.deliver(delivery);
+
         return 'delivered';
       },
       { connection: store.connection },
@@ -176,21 +208,39 @@ export class NotificationDeliverer {
 }
 
 /** The data checked against the notification's schema — its output, ready for the channels (and as JSON for the queue). */
-export async function checkSend(registry: NotificationRegistry, recipients: RecipientRegistry, notification: NotificationClass, list: readonly AnyRecipient[], data: unknown): Promise<unknown> {
+export async function checkSend(
+  registry: NotificationRegistry,
+  recipients: RecipientRegistry,
+  notification: NotificationClass,
+  list: readonly AnyRecipient[],
+  data: unknown,
+): Promise<unknown> {
   if (!registry.has(notification)) {
     throw new NotificationError(
       `${notification.name} is not a registered notification — list it in its module: notifications: [${notification.name}] (a worker finds a notification by its name there).`,
     );
   }
+
   for (const recipient of list) {
     if (typeof recipient?.type !== 'string' || !(typeof recipient.id === 'string' || typeof recipient.id === 'number')) {
-      throw new NotificationError(`${notification.name}: a recipient is { type, id } — the kind of recipient and its id, e.g. { type: 'user', id: user.id }.`);
+      throw new NotificationError(
+        `${notification.name}: a recipient is { type, id } — the kind of recipient and its id, e.g. { type: 'user', id: user.id }.`,
+      );
     }
+
     if (!recipients.get(recipient.type)) {
-      throw new NotificationError(`${notification.name} is sent to a "${recipient.type}" recipient, but no module finds those — list a resolver: recipients: { ${recipient.type}: … }. Known: ${recipients.types().join(', ') || 'none'}.`);
+      throw new NotificationError(
+        `${notification.name} is sent to a "${recipient.type}" recipient, but no module finds those — list a resolver: recipients: { ${recipient.type}: … }. Known: ${recipients.types().join(', ') || 'none'}.`,
+      );
     }
   }
-  const value = await validate(notification.schema, data, `${notification.name} (${notification.notification}) cannot be sent: its static schema rejects the data`);
+
+  const value = await validate(
+    notification.schema,
+    data,
+    `${notification.name} (${notification.notification}) cannot be sent: its static schema rejects the data`,
+  );
+
   return toJson(value, `The data of ${notification.name}`);
 }
 
@@ -204,7 +254,14 @@ export class NotificationSender implements Notifications {
   readonly #app: Application | undefined;
 
   /** `app`: queued notifications are reported on its `notification.send` channel. */
-  constructor(container: Resolver, registry: NotificationRegistry, recipients: RecipientRegistry, deliverer: () => NotificationDeliverer, dispatch: QueueNotification, app?: Application) {
+  constructor(
+    container: Resolver,
+    registry: NotificationRegistry,
+    recipients: RecipientRegistry,
+    deliverer: () => NotificationDeliverer,
+    dispatch: QueueNotification,
+    app?: Application,
+  ) {
     this.#container = container;
     this.#registry = registry;
     this.#recipients = recipients;
@@ -218,12 +275,21 @@ export class NotificationSender implements Notifications {
     const list = toList(recipient);
     const json = await checkSend(this.#registry, this.#recipients, Class, list, data);
     const ids: string[] = [];
+
     for (const one of list) {
-      const pending: PendingDelivery = { id: randomUUID(), notification: Class, recipient: { type: one.type, id: one.id }, data: json };
-      if (this.#app && sends.hasSubscribers) await trace(sends, sendMessage(this.#app, pending, true), () => this.#dispatch(pending, options));
+      const pending: PendingDelivery = {
+        id: randomUUID(),
+        notification: Class,
+        recipient: { type: one.type, id: one.id },
+        data: json,
+      };
+
+      if (this.#app && sends.hasSubscribers)
+        await trace(sends, sendMessage(this.#app, pending, true), () => this.#dispatch(pending, options));
       else await this.#dispatch(pending, options);
       ids.push(pending.id);
     }
+
     return Array.isArray(recipient) ? ids : ids[0];
   }
 
@@ -234,11 +300,19 @@ export class NotificationSender implements Notifications {
     // Delivered from the data as the queue would carry it (JSON, checked again) — the same input as in a worker.
     const value = await validate(Class.schema, json, `${Class.name} (${Class.notification})`);
     const ids: string[] = [];
+
     for (const one of list) {
       const id = randomUUID();
-      await this.#deliverer().deliver(this.#container, { id, notification: Class, recipient: { type: one.type, id: one.id }, data: value });
+
+      await this.#deliverer().deliver(this.#container, {
+        id,
+        notification: Class,
+        recipient: { type: one.type, id: one.id },
+        data: value,
+      });
       ids.push(id);
     }
+
     return Array.isArray(recipient) ? ids : ids[0];
   }
 }

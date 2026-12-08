@@ -16,12 +16,23 @@ describe('restParam at the root', () => {
     expect(restParam('/:path*', pathname, 'GET')).toEqual(value(expected));
   });
 
-  it.each(['//evil.com/x', '/a//b', '/a%2Fb', '/a%2fb', '/a%5Cb', '/a%00b', '/a%0D%0Ab', '/a%7Fb', '/%ZZ', '/a/../b', '/a/%2e%2E/b', '/a/./b', '//'])(
-    'refuses %s',
-    (pathname) => {
-      expect(restParam('/:path*', pathname, 'GET')).toEqual(refused);
-    },
-  );
+  it.each([
+    '//evil.com/x',
+    '/a//b',
+    '/a%2Fb',
+    '/a%2fb',
+    '/a%5Cb',
+    '/a%00b',
+    '/a%0D%0Ab',
+    '/a%7Fb',
+    '/%ZZ',
+    '/a/../b',
+    '/a/%2e%2E/b',
+    '/a/./b',
+    '//',
+  ])('refuses %s', (pathname) => {
+    expect(restParam('/:path*', pathname, 'GET')).toEqual(refused);
+  });
 });
 
 describe('restParam after a prefix', () => {
@@ -62,9 +73,18 @@ describe('restParam after a prefix', () => {
 });
 
 describe('a parameter before the rest that spans a /', () => {
-  const router = new Router().load(defineRoutes((Route) => void Route.authorize(everyone).get('/plus/:a{.+}/:path*', (ctx: { params: { a: string; path: string } }) => `${ctx.params.a}|${ctx.params.path}`)));
+  const router = new Router().load(
+    defineRoutes(
+      (Route) =>
+        void Route.authorize(everyone).get(
+          '/plus/:a{.+}/:path*',
+          (ctx: { params: { a: string; path: string } }) => `${ctx.params.a}|${ctx.params.path}`,
+        ),
+    ),
+  );
   const route = router.routes[0]!;
-  const run = (url: string, params: Record<string, string>) => router.dispatch(route, { request: new Request(`http://localhost${url}`), params });
+  const run = (url: string, params: Record<string, string>) =>
+    router.dispatch(route, { request: new Request(`http://localhost${url}`), params });
 
   it('answers 404 when the server gave it more than one segment, since the rest would overlap it', async () => {
     await expect(run('/plus/x/y/z', { a: 'x/y/z' })).rejects.toMatchObject({ status: 404 });
@@ -76,9 +96,15 @@ describe('a parameter before the rest that spans a /', () => {
 });
 
 describe('Router.dispatch with a rest route', () => {
-  const router = new Router().load(defineRoutes((Route) => void Route.authorize(everyone).get('/files/:path*', (ctx: { params: { path: string } }) => `path=${ctx.params.path}`)));
+  const router = new Router().load(
+    defineRoutes(
+      (Route) =>
+        void Route.authorize(everyone).get('/files/:path*', (ctx: { params: { path: string } }) => `path=${ctx.params.path}`),
+    ),
+  );
   const route = router.routes[0]!;
-  const run = (url: string, params: Record<string, string> = {}, method = 'GET') => router.dispatch(route, { request: new Request(`http://localhost${url}`, { method }), params });
+  const run = (url: string, params: Record<string, string> = {}, method = 'GET') =>
+    router.dispatch(route, { request: new Request(`http://localhost${url}`, { method }), params });
 
   it('gives the controller the value it works out itself, over what the caller passes in', async () => {
     expect(await (await run('/files/a/b', { path: '/evil.com' })).text()).toBe('path=a/b');
@@ -94,6 +120,7 @@ describe('Router.dispatch with a rest route', () => {
 
   it('sends a trailing slash on GET with 301, and refuses it on POST', async () => {
     const response = await run('/files/a/?x=1');
+
     expect(response.status).toBe(301);
     expect(response.headers.get('location')).toBe('/files/a?x=1');
     await expect(run('/files/a/', {}, 'POST')).rejects.toMatchObject({ status: 404 });
@@ -101,21 +128,36 @@ describe('Router.dispatch with a rest route', () => {
 });
 
 describe('the variant without a locale of a localized rest route', () => {
-  const router = new Router().load(defineRoutes((Route) => void Route.localized().authorize(everyone).get('/:path*', () => 'page')));
+  const router = new Router().load(
+    defineRoutes(
+      (Route) =>
+        void Route.localized()
+          .authorize(everyone)
+          .get('/:path*', () => 'page'),
+    ),
+  );
   const variant = router.registrationOrder.find((route) => route.generatedFrom)!;
   const urlLocales = { supported: ['de', 'en'], preferred: async () => 'de' } as never;
-  const run = (url: string) => router.dispatch(variant, { request: new Request(`http://app.test${url}`), params: {} }, { urlLocales });
+  const run = (url: string) =>
+    router.dispatch(variant, { request: new Request(`http://app.test${url}`), params: {} }, { urlLocales });
 
   it('sends to the preferred locale with the path encoded segment by segment', async () => {
-    for (const [url, location] of [['/', '/de'], ['/leistungen', '/de/leistungen'], ['/a%20b/c%3Fd?x=1', '/de/a%20b/c%3Fd?x=1']] as const) {
+    for (const [url, location] of [
+      ['/', '/de'],
+      ['/leistungen', '/de/leistungen'],
+      ['/a%20b/c%3Fd?x=1', '/de/a%20b/c%3Fd?x=1'],
+    ] as const) {
       const response = await run(url);
+
       expect([url, response.status, response.headers.get('location')]).toEqual([url, 302, location]);
     }
   });
 
   it('answers 404 for a path that is none, and 301 for a trailing slash, before any language is chosen', async () => {
-    for (const url of ['//evil.com/x', '/a%2Fb', '/a//b', '/%ZZ']) await expect(run(url), url).rejects.toMatchObject({ status: 404 });
+    for (const url of ['//evil.com/x', '/a%2Fb', '/a//b', '/%ZZ'])
+      await expect(run(url), url).rejects.toMatchObject({ status: 404 });
     const slash = await run('/leistungen/');
+
     expect([slash.status, slash.headers.get('location')]).toEqual([301, '/leistungen']);
   });
 });

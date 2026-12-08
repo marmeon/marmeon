@@ -10,6 +10,7 @@ export default function Home({ appName }: Props) {
   const t = useTranslation('home');
   const { auth, home } = usePage().props;
   const user = auth?.user ?? null;
+
   return (
     <main className="app-main">
       <Head title={t('title')} />

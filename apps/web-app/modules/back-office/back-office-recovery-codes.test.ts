@@ -34,7 +34,10 @@ async function enable() {
   await tab.visit('/office/security');
   await tab.visit('/office/security/two-factor/setup', { method: 'post' });
   const { secret } = tab.visible.props.setup as { secret: string };
-  await tab.visit('/office/security/two-factor/confirm', { method: 'post', data: { code: twoFactorCode(secret), password: 'password' } });
+  await tab.visit('/office/security/two-factor/confirm', {
+    method: 'post',
+    data: { code: twoFactorCode(secret), password: 'password' },
+  });
   expect(tab.layers.map((layer) => layer.component)).toEqual(['office::RecoveryCodes']);
   const codes = tab.layers[0]!.props.codes as string[];
   expect(codes).toHaveLength(10);
@@ -58,7 +61,11 @@ describe('the recovery codes of an editor, in a tab', () => {
     // address answers a GET with a redirect to it), never the POST again.
     expect(tab.layers).toEqual([]);
     expect(reachable(codes)).toEqual([]);
-    expect(tab.requests.slice(asked)).toEqual(['GET /office/security (visit)', 'GET /office/security/two-factor/confirm (visit)', 'GET /office/security (visit)']);
+    expect(tab.requests.slice(asked)).toEqual([
+      'GET /office/security (visit)',
+      'GET /office/security/two-factor/confirm (visit)',
+      'GET /office/security (visit)',
+    ]);
     // The one request that carried them is the POST that answered with them, once.
     expect(tab.requests.filter((request) => request.startsWith('POST /office/security/two-factor/confirm'))).toHaveLength(1);
   });
@@ -108,6 +115,8 @@ describe('the recovery codes of an editor, in a tab', () => {
       expect(tab.layers, `Back to ${tab.entries[tab.index]!.url}`).toEqual([]);
     }
     // And nothing of the editor's rows moved: the codes were made once for the editor.
-    expect(await app.make(Connections).get<any>().selectFrom('office_two_factor_recovery_codes').select('id').execute()).toHaveLength(10);
+    expect(
+      await app.make(Connections).get<any>().selectFrom('office_two_factor_recovery_codes').select('id').execute(),
+    ).toHaveLength(10);
   });
 });

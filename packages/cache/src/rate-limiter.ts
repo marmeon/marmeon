@@ -1,4 +1,11 @@
-import { editableResponse, HttpError, type HttpContext, type MiddlewareClass, type Next, type RouteDefinition } from '@marmeon/router';
+import {
+  editableResponse,
+  HttpError,
+  type HttpContext,
+  type MiddlewareClass,
+  type Next,
+  type RouteDefinition,
+} from '@marmeon/router';
 import { isLiveValidation } from '@marmeon/router/internal';
 import { Clock, durationToSeconds, type Duration, type Resolver } from '@marmeon/core';
 import { isIP } from 'node:net';
@@ -20,12 +27,23 @@ export class Limit {
    */
   constructor(maxAttempts: number, decay: Duration, key = '') {
     if (maxAttempts !== Number.POSITIVE_INFINITY && !isAttemptCount(maxAttempts)) {
-      throw new TypeError(`A limit needs a positive finite number of attempts, not ${typeof maxAttempts === 'string' ? JSON.stringify(maxAttempts) : String(maxAttempts)}.`);
+      throw new TypeError(
+        `A limit needs a positive finite number of attempts, not ${typeof maxAttempts === 'string' ? JSON.stringify(maxAttempts) : String(maxAttempts)}.`,
+      );
     }
+
     const decaySeconds = durationToSeconds(decay);
-    if (!Number.isInteger(decaySeconds)) throw new RangeError(`A limit's window is a whole number of seconds (the key of its counter), not ${JSON.stringify(decay)}.`);
-    if (maxAttempts === Number.POSITIVE_INFINITY && decaySeconds !== 0) throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
-    if (decaySeconds <= 0 && Number.isFinite(maxAttempts)) throw new RangeError(`A limit with a finite number of attempts needs a window longer than 0 seconds, not ${JSON.stringify(decay)}.`);
+
+    if (!Number.isInteger(decaySeconds))
+      throw new RangeError(
+        `A limit's window is a whole number of seconds (the key of its counter), not ${JSON.stringify(decay)}.`,
+      );
+    if (maxAttempts === Number.POSITIVE_INFINITY && decaySeconds !== 0)
+      throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
+    if (decaySeconds <= 0 && Number.isFinite(maxAttempts))
+      throw new RangeError(
+        `A limit with a finite number of attempts needs a window longer than 0 seconds, not ${JSON.stringify(decay)}.`,
+      );
     this.maxAttempts = maxAttempts;
     this.decaySeconds = decaySeconds;
     this.key = key;
@@ -34,15 +52,19 @@ export class Limit {
   static perSecond(maxAttempts: number, seconds = 1): Limit {
     return new Limit(finiteAttempts(maxAttempts), seconds);
   }
+
   static perMinute(maxAttempts: number, minutes = 1): Limit {
     return new Limit(finiteAttempts(maxAttempts), 60 * minutes);
   }
+
   static perHour(maxAttempts: number, hours = 1): Limit {
     return new Limit(finiteAttempts(maxAttempts), 3600 * hours);
   }
+
   static perDay(maxAttempts: number, days = 1): Limit {
     return new Limit(finiteAttempts(maxAttempts), 86_400 * days);
   }
+
   /** No limit — e.g. for trusted users: `user.isAdmin ? Limit.none() : Limit.perMinute(60)`. */
   static none(): Limit {
     return new Limit(Number.POSITIVE_INFINITY, 0);
@@ -54,14 +76,18 @@ export class Limit {
    * (`''`, `'undefined'`) is one counter for all of them.
    */
   by(key: string): Limit {
-    if (typeof key !== 'string') throw new TypeError(`A limit's key is a string (\`.by(String(ctx.user?.id ?? clientKey(ctx.ip)))\`), not ${kindOf(key)}.`);
+    if (typeof key !== 'string')
+      throw new TypeError(`A limit's key is a string (\`.by(String(ctx.user?.id ?? clientKey(ctx.ip)))\`), not ${kindOf(key)}.`);
+
     return new Limit(this.maxAttempts, this.decaySeconds, key);
   }
 }
 
 /** The factories never make `Limit.none()`, whatever window they are given: Infinity is `none()`'s alone. */
 function finiteAttempts(maxAttempts: number): number {
-  if (maxAttempts === Number.POSITIVE_INFINITY) throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
+  if (maxAttempts === Number.POSITIVE_INFINITY)
+    throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
+
   return maxAttempts;
 }
 
@@ -81,9 +107,12 @@ export interface LimitNumbers {
 export function limitOf(value: unknown): LimitNumbers | undefined {
   if (!(value instanceof Limit)) return undefined;
   const { maxAttempts, decaySeconds, key } = value;
+
   if (typeof key !== 'string') return undefined;
   if (maxAttempts === Number.POSITIVE_INFINITY) return decaySeconds === 0 ? { maxAttempts, decaySeconds, key } : undefined;
-  if (!isAttemptCount(maxAttempts) || typeof decaySeconds !== 'number' || !Number.isInteger(decaySeconds) || decaySeconds <= 0) return undefined;
+  if (!isAttemptCount(maxAttempts) || typeof decaySeconds !== 'number' || !Number.isInteger(decaySeconds) || decaySeconds <= 0)
+    return undefined;
+
   return { maxAttempts, decaySeconds, key };
 }
 
@@ -93,21 +122,37 @@ export function limitOf(value: unknown): LimitNumbers | undefined {
  * `Limit.none()` included (the caller drops what has no end). Anything else throws what `refuse` makes of the reason; the reason names
  * the kind of a wrong value, never the value (a key may hold an email). `example` is the Limit the hint shows.
  */
-export function limitsOf(given: unknown, refuse: (reason: string) => Error, example = '`Limit.perMinute(5).by(key)`'): LimitNumbers[] {
+export function limitsOf(
+  given: unknown,
+  refuse: (reason: string) => Error,
+  example = '`Limit.perMinute(5).by(key)`',
+): LimitNumbers[] {
   const list = Array.isArray(given) ? Array.from(given as readonly unknown[]) : [given];
+
   // No limit at all is `Limit.none()`: an empty list is a mistake, and a hole in a list is not a limit.
   if (list.length === 0) throw refuse('needs at least one Limit; for no limit, use Limit.none()');
+
   return list.map((value) => {
     const found = limitOf(value);
+
     if (found) return found;
-    if (value instanceof Limit) throw refuse('needs a Limit as Limit.perMinute() and the other factories make it, not one whose numbers were changed into ones it could not have been made with');
+    if (value instanceof Limit)
+      throw refuse(
+        'needs a Limit as Limit.perMinute() and the other factories make it, not one whose numbers were changed into ones it could not have been made with',
+      );
     throw refuse(`needs a Limit of @marmeon/cache (${example}), not ${kindOf(value)}`);
   });
 }
 
 /** What a value is, for a message: its kind only, never the value (it may hold personal data). */
 function kindOf(value: unknown): string {
-  return Array.isArray(value) ? 'a list' : value === null ? 'null' : value === undefined ? 'undefined' : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
+  return Array.isArray(value)
+    ? 'a list'
+    : value === null
+      ? 'null'
+      : value === undefined
+        ? 'undefined'
+        : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
 }
 
 /** A number of attempts a limit can hold: positive and finite. The one rule of `Limit` and `RateLimiter.attempt()`. */
@@ -121,21 +166,32 @@ function isAttemptCount(value: unknown): value is number {
  */
 function checkedLimit(limit: unknown): { maxAttempts: number; decay: Duration } {
   const form = '`attempt(key, { maxAttempts: 5, decay: 60 })`';
+
   if (typeof limit !== 'object' || limit === null || Array.isArray(limit)) {
-    throw new TypeError(`RateLimiter.attempt() takes its numbers by name: ${form}, not ${Array.isArray(limit) ? 'a list' : limit === null ? 'null' : `a ${typeof limit}`}.`);
+    throw new TypeError(
+      `RateLimiter.attempt() takes its numbers by name: ${form}, not ${Array.isArray(limit) ? 'a list' : limit === null ? 'null' : `a ${typeof limit}`}.`,
+    );
   }
+
   const { maxAttempts, decay } = limit as { maxAttempts?: unknown; decay?: unknown };
+
   if (!isAttemptCount(maxAttempts)) {
     throw new TypeError(`RateLimiter.attempt() needs maxAttempts to be a positive finite number: ${form}.`);
   }
-  if (decay === undefined || decay === null) throw new TypeError(`RateLimiter.attempt() needs a decay, the length of the window: ${form}.`);
+
+  if (decay === undefined || decay === null)
+    throw new TypeError(`RateLimiter.attempt() needs a decay, the length of the window: ${form}.`);
   let seconds: number;
+
   try {
     seconds = durationToSeconds(decay as Duration);
   } catch {
     throw new TypeError(`RateLimiter.attempt() needs decay to be whole seconds or a duration such as { minutes: 1 }: ${form}.`);
   }
-  if (!Number.isFinite(seconds) || seconds <= 0) throw new TypeError(`RateLimiter.attempt() needs decay to be longer than 0 seconds: ${form}.`);
+
+  if (!Number.isFinite(seconds) || seconds <= 0)
+    throw new TypeError(`RateLimiter.attempt() needs decay to be longer than 0 seconds: ${form}.`);
+
   return { maxAttempts, decay: decay as Duration };
 }
 
@@ -149,22 +205,31 @@ function checkedLimit(limit: unknown): { maxAttempts: number; decay: Duration } 
  */
 export function clientKey(ip: string | undefined): string {
   const raw = (ip ?? '').trim();
+
   if (raw === '') return 'unknown';
   const bracketed = /^\[([^\]]+)\](?::\d{1,5})?$/.exec(raw);
   const withoutPort = bracketed ? bracketed[1]! : raw.replace(/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/, '$1');
   const zone = withoutPort.indexOf('%');
   const address = zone === -1 ? withoutPort : withoutPort.slice(0, zone);
   const family = isIP(address);
+
   if (family === 4) return address;
   if (family !== 6) {
     warnAboutUnreadableAddress();
+
     return `raw:${raw.slice(0, 200)}`;
   }
+
   const hextets = expandIPv6(address);
   const embedded = () => `${hextets[6]! >> 8}.${hextets[6]! & 0xff}.${hextets[7]! >> 8}.${hextets[7]! & 0xff}`;
+
   if (hextets.slice(0, 5).every((hextet) => hextet === 0) && hextets[5] === 0xffff) return embedded();
   if (hextets[0] === 0x64 && hextets[1] === 0xff9b && hextets.slice(2, 6).every((hextet) => hextet === 0)) return embedded();
-  return `${hextets.slice(0, 4).map((hextet) => hextet.toString(16)).join(':')}::/64`;
+
+  return `${hextets
+    .slice(0, 4)
+    .map((hextet) => hextet.toString(16))
+    .join(':')}::/64`;
 }
 
 let warnedAboutAddress = false;
@@ -173,7 +238,10 @@ let warnedAboutAddress = false;
 function warnAboutUnreadableAddress(): void {
   if (warnedAboutAddress) return;
   warnedAboutAddress = true;
-  process.emitWarning('ctx.ip is not an IP address (check what the proxy sends in X-Forwarded-For and SERVER_TRUSTED_PROXIES); rate limits count such a client by the text it sent.', 'MarmeonRateLimitWarning');
+  process.emitWarning(
+    'ctx.ip is not an IP address (check what the proxy sends in X-Forwarded-For and SERVER_TRUSTED_PROXIES); rate limits count such a client by the text it sent.',
+    'MarmeonRateLimitWarning',
+  );
 }
 
 /** The eight 16-bit groups of a valid IPv6 address, `::` filled up and a dotted IPv4 tail turned into two groups. */
@@ -184,10 +252,12 @@ function expandIPv6(address: string): number[] {
     parts.flatMap((part) => {
       if (!part.includes('.')) return [Number.parseInt(part, 16)];
       const [a, b, c, d] = part.split('.').map(Number) as [number, number, number, number];
+
       return [(a << 8) | b, (c << 8) | d];
     });
   const before = read(groups(head));
   const after = tail === undefined ? [] : read(groups(tail));
+
   return [...before, ...Array.from({ length: 8 - before.length - after.length }, () => 0), ...after];
 }
 
@@ -229,6 +299,7 @@ export class RateLimiter {
    */
   for(name: string, callback: LimiterCallback): this {
     this.#limiters.set(name, callback);
+
     return this;
   }
 
@@ -252,12 +323,14 @@ export class RateLimiter {
    */
   async attempt(key: string, limit: { maxAttempts: number; decay: Duration }): Promise<boolean> {
     const { maxAttempts, decay } = checkedLimit(limit);
+
     return (await this.hit(key, decay)) <= maxAttempts;
   }
 
   /** The count of the window; 0 when the key holds no count. */
   async attempts(key: string): Promise<number> {
     const count = await this.#cache.get(`limiter:${key}`);
+
     return Number.isSafeInteger(count) ? (count as number) : 0;
   }
 
@@ -295,7 +368,9 @@ export function throttle(name: string): MiddlewareClass<{}, {}> {
     /** Asked once when the server starts (the kernel's start check, an internal symbol): the limiter must be defined by then. */
     static [START_CHECK](container: Resolver, route: string): void {
       if (container.make(RateLimiter).limiter(name)) return;
-      throw new Error(`Rate limiter [${name}] is not defined, but ${route} uses throttle('${name}'). Define it in a provider's boot(): app.container.make(RateLimiter).for('${name}', …).`);
+      throw new Error(
+        `Rate limiter [${name}] is not defined, but ${route} uses throttle('${name}'). Define it in a provider's boot(): app.container.make(RateLimiter).for('${name}', …).`,
+      );
     }
 
     readonly #limiter: RateLimiter;
@@ -308,13 +383,18 @@ export function throttle(name: string): MiddlewareClass<{}, {}> {
 
     async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
       const callback = this.#limiter.limiter(name);
+
       if (!callback) throw new Error(`Rate limiter [${name}] is not defined. Define it with RateLimiter.for('${name}', …).`);
-      const limits = limitsOf(await callback(ctx as HttpContext & LimiterContext), (reason) => new TypeError(`Rate limiter [${name}] ${reason}.`)).filter((limit) => Number.isFinite(limit.maxAttempts));
+      const limits = limitsOf(
+        await callback(ctx as HttpContext & LimiterContext),
+        (reason) => new TypeError(`Rate limiter [${name}] ${reason}.`),
+      ).filter((limit) => Number.isFinite(limit.maxAttempts));
       const live = isLiveValidation(ctx.request);
 
       // The headers of the tightest limit: the fewest attempts left (the first of equals).
       let headers: Record<string, string> = {};
       let fewest = Number.POSITIVE_INFINITY;
+
       for (const limit of limits) {
         // The window is part of the counter's key: two limits with the same `by` (per minute and per
         // second) must not share one counter.
@@ -323,8 +403,10 @@ export function throttle(name: string): MiddlewareClass<{}, {}> {
         // form checked field by field must not use up the tries of sending it (it has its own limit: `LimitLiveValidation`).
         // Every other request counts and is decided on its own count, in one atomic step (`hit`).
         const attempts = live ? await this.#limiter.attempts(key) : await this.#limiter.hit(key, limit.decaySeconds);
+
         if (live ? attempts >= limit.maxAttempts : attempts > limit.maxAttempts) {
           const retryAfterSeconds = await this.#limiter.availableInSeconds(key);
+
           throw new HttpError(
             429,
             'Too Many Attempts.',
@@ -337,22 +419,29 @@ export function throttle(name: string): MiddlewareClass<{}, {}> {
             { key: 'marmeon.errors.throttled', params: { seconds: retryAfterSeconds } },
           );
         }
+
         if (live) continue;
         const remaining = Math.max(0, limit.maxAttempts - attempts);
+
         if (remaining >= fewest) continue;
         fewest = remaining;
         headers = { 'x-ratelimit-limit': String(limit.maxAttempts), 'x-ratelimit-remaining': String(remaining) };
       }
 
       const response = await next();
+
       if (limits.length === 0 || live) return response;
       const withHeaders = editableResponse(response);
+
       for (const [header, value] of Object.entries(headers)) withHeaders.headers.set(header, value);
+
       return withHeaders;
     }
   };
+
   // Readable in `route:list` and stack traces.
   Object.defineProperty(Throttle, 'name', { value: `throttle:${name}` });
+
   return Throttle;
 }
 
@@ -386,18 +475,30 @@ export class LimitLiveValidation {
   async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
     // No route (an unknown path — the global stack runs for it too): nothing to validate, the 404 follows.
     const route: RouteDefinition | undefined = ctx.route;
+
     if (!route || !isLiveValidation(ctx.request)) return next();
     const callback = this.#limiter.limiter(LIVE_VALIDATION_LIMITER);
     const chosen = callback ? await callback(ctx) : Limit.perMinute(DEFAULT_LIVE_VALIDATION_LIMIT).by(clientKey(ctx.ip));
-    const limits = limitsOf(chosen, (reason) => new TypeError(`Rate limiter [${LIVE_VALIDATION_LIMITER}] ${reason}.`)).filter((limit) => Number.isFinite(limit.maxAttempts));
+    const limits = limitsOf(chosen, (reason) => new TypeError(`Rate limiter [${LIVE_VALIDATION_LIMITER}] ${reason}.`)).filter(
+      (limit) => Number.isFinite(limit.maxAttempts),
+    );
     const name = route.routeName ?? `${ctx.request.method} ${route.path}`;
+
     for (const limit of limits) {
       const key = `${LIVE_VALIDATION_LIMITER}:${name}:${limit.decaySeconds}:${limit.key}`;
+
       if (!(await this.#limiter.attempt(key, { maxAttempts: limit.maxAttempts, decay: limit.decaySeconds }))) {
         const retryAfterSeconds = await this.#limiter.availableInSeconds(key);
-        throw new HttpError(429, 'Too Many Attempts.', { 'retry-after': String(retryAfterSeconds) }, { key: 'marmeon.errors.throttled', params: { seconds: retryAfterSeconds } });
+
+        throw new HttpError(
+          429,
+          'Too Many Attempts.',
+          { 'retry-after': String(retryAfterSeconds) },
+          { key: 'marmeon.errors.throttled', params: { seconds: retryAfterSeconds } },
+        );
       }
     }
+
     return next();
   }
 }

@@ -8,14 +8,21 @@ export type Child = Node | string | number | false | null | undefined | readonly
 type Attributes = Record<string, string | number | boolean | undefined | ((event: Event) => void)>;
 
 /** An element with attributes (`on…`: listeners, `true`: present) and children (strings as text). */
-export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Attributes = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attributes: Attributes = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
+
   for (const [name, value] of Object.entries(attributes)) {
     if (value === undefined || value === false) continue;
     if (typeof value === 'function') element.addEventListener(name.slice(2), value);
     else element.setAttribute(name, value === true ? '' : String(value));
   }
+
   append(element, children);
+
   return element;
 }
 
@@ -23,13 +30,17 @@ function append(element: HTMLElement, children: readonly Child[]): void {
   for (const child of children) {
     if (child === undefined || child === null || child === false) continue;
     if (Array.isArray(child)) append(element, child);
-    else element.append(typeof child === 'string' || typeof child === 'number' ? document.createTextNode(String(child)) : (child as Node));
+    else
+      element.append(
+        typeof child === 'string' || typeof child === 'number' ? document.createTextNode(String(child)) : (child as Node),
+      );
   }
 }
 
 /** Bytes of a value's JSON. */
 export function jsonBytes(value: unknown): number {
   const text = JSON.stringify(value);
+
   return text === undefined ? 0 : new TextEncoder().encode(text).length;
 }
 
@@ -41,11 +52,13 @@ export function size(bytes: number): string {
 /** A value as indented JSON, cut at `max` characters. */
 export function json(value: unknown, max = 20_000): string {
   let text: string;
+
   try {
     text = JSON.stringify(value, null, 2) ?? String(value);
   } catch {
     text = String(value);
   }
+
   return text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text;
 }
 

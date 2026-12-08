@@ -31,19 +31,25 @@ class SendResetLinkController {
   constructor(after: AfterResponse) {
     this.#after = after;
   }
+
   handle() {
     this.#after.defer(() => transport.send('reset link'));
+
     return { status: 'We have e-mailed your reset link.' };
   }
 }
 
-const app = await createApplication({
-  root: process.argv[2]!,
-  discover: false,
-  providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, TransportProvider],
-  modules: [defineModule({ name: 'reset', apiRoutes: openRoutes((Route) => Route.post('/reset', SendResetLinkController)) })],
-}, { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' } });
+const app = await createApplication(
+  {
+    root: process.argv[2]!,
+    discover: false,
+    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, TransportProvider],
+    modules: [defineModule({ name: 'reset', apiRoutes: openRoutes((Route) => Route.post('/reset', SendResetLinkController)) })],
+  },
+  { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' } },
+);
 const server = await startServer({ app, ssrEntry: 'ssr.ts', host: '127.0.0.1', port: 0, mode: 'development' });
+
 process.once('SIGTERM', async () => {
   await server.close();
   await app.shutdown();

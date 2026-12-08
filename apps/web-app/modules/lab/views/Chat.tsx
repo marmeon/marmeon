@@ -20,7 +20,13 @@ export default function Chat({ unavailable }: { unavailable: string | null }) {
         }}
       >
         <label htmlFor="message">Message</label>
-        <input id="message" name="message" type="text" value={form.data.message} onChange={(event) => form.set('message', event.target.value)} />
+        <input
+          id="message"
+          name="message"
+          type="text"
+          value={form.data.message}
+          onChange={(event) => form.set('message', event.target.value)}
+        />
         {form.errors.message && <small role="alert">{form.errors.message}</small>}
         <button type="submit" disabled={form.processing}>
           Post

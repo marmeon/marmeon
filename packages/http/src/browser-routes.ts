@@ -48,20 +48,32 @@ export interface ClientRoutesOptions {
  * Sorts the named routes into those the browser may learn and those it never does: `.internal()` routes first (nothing
  * brings them back), then `clientRoutes.except`, then everything outside the `web` group not in `clientRoutes.include`.
  */
-export function browserRoutes(routes: readonly RouteDefinition[], { include = [], except = [] }: ClientRoutesOptions = {}): BrowserRoutes {
+export function browserRoutes(
+  routes: readonly RouteDefinition[],
+  { include = [], except = [] }: ClientRoutesOptions = {},
+): BrowserRoutes {
   const named = routes
     .filter((route): route is RouteDefinition & { routeName: string } => route.routeName !== undefined)
     .sort((a, b) => (a.routeName < b.routeName ? -1 : 1));
   const allowed: Record<string, BrowserRoute> = {};
   const hidden: Record<string, HiddenReason> = {};
+
   for (const route of named) {
     const reason = hiddenReason(route, include, except);
+
     if (reason) hidden[route.routeName] = reason;
     else {
       const view = route.methods.includes('GET') ? staticView(route.action) : undefined;
-      allowed[route.routeName] = { method: route.methods[0]!.toLowerCase(), path: route.path, ...(view ? { view } : {}), ...(route.localized ? { localized: true as const } : {}) };
+
+      allowed[route.routeName] = {
+        method: route.methods[0]!.toLowerCase(),
+        path: route.path,
+        ...(view ? { view } : {}),
+        ...(route.localized ? { localized: true as const } : {}),
+      };
     }
   }
+
   return { version: 1, routes: allowed, hidden };
 }
 
@@ -75,17 +87,25 @@ const VIEW_CALL = /\bthis\.view\(\s*(['"`])([\w./-]+)\1/g;
  */
 export function staticView(action: unknown): string | undefined {
   const handle = typeof action === 'function' ? (action as { prototype?: { handle?: unknown } }).prototype?.handle : undefined;
+
   if (typeof handle !== 'function') return undefined;
   const source = Function.prototype.toString.call(handle);
+
   if (/\.layer\(|\bthis\.island\(/.test(source)) return undefined;
   const views = new Set([...source.matchAll(VIEW_CALL)].map((match) => match[2]!));
+
   return views.size === 1 ? [...views][0] : undefined;
 }
 
-function hiddenReason(route: RouteDefinition & { routeName: string }, include: readonly string[], except: readonly string[]): HiddenReason | undefined {
+function hiddenReason(
+  route: RouteDefinition & { routeName: string },
+  include: readonly string[],
+  except: readonly string[],
+): HiddenReason | undefined {
   if (route.isInternal) return 'internal';
   if (matchesRoutePatterns(route.routeName, except)) return 'except';
   if (route.group !== 'web' && !matchesRoutePatterns(route.routeName, include)) return 'api';
+
   return undefined;
 }
 
@@ -106,6 +126,7 @@ export function writeBrowserRoutes(root: string, routes: BrowserRoutes): boolean
   const path = join(root, BROWSER_ROUTES_FILE);
   const content = `${JSON.stringify(routes, null, 2)}\n`;
   const refused = unsafeGeneratedPath(root, path);
+
   if (refused !== undefined) throw new ConfigError(refused);
   try {
     // A file that is a link out of the app is not compared (it could be a device): the rename below replaces the link.
@@ -113,10 +134,13 @@ export function writeBrowserRoutes(root: string, routes: BrowserRoutes): boolean
   } catch {
     // not written yet
   }
+
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+
   writeFileSync(temporary, content);
   renameSync(temporary, path);
+
   return true;
 }
 

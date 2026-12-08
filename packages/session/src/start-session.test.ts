@@ -1,6 +1,13 @@
 import { CacheServiceProvider } from '@marmeon/cache';
 import { CliServiceProvider } from 'marmeon';
-import { createApplication, defineModule, Logger, type Container, type ModuleDefinition, type ServiceProviderClass } from '@marmeon/core';
+import {
+  createApplication,
+  defineModule,
+  Logger,
+  type Container,
+  type ModuleDefinition,
+  type ServiceProviderClass,
+} from '@marmeon/core';
 import { AesGcmEncrypter, Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { abort, cacheControl, Controller, HttpServiceProvider } from '@marmeon/http';
 import { defineSchedule, SchedulerServiceProvider } from '@marmeon/scheduler';
@@ -24,9 +31,12 @@ class CountVisitsController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     const visits = Number(this.#session.get('visits') ?? 0) + 1;
+
     this.#session.put('visits', visits);
+
     return { visits, status: this.#session.get('status') ?? null };
   }
 }
@@ -37,8 +47,10 @@ class RegenerateController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.regenerate();
+
     return { ok: true };
   }
 }
@@ -49,9 +61,11 @@ class InvalidateController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.invalidate();
     this.#session.put('visits', 0);
+
     return { ok: true };
   }
 }
@@ -68,6 +82,7 @@ class FailingController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.put('attempted', true);
     abort(422, 'Nope.');
@@ -81,10 +96,13 @@ class SlowCountController extends Controller {
     super();
     this.#session = session;
   }
+
   async handle() {
     const visits = Number(this.#session.get('visits') ?? 0);
+
     await sleep(15);
     this.#session.put('visits', visits + 1);
+
     return { visits: visits + 1 };
   }
 }
@@ -103,12 +121,14 @@ class RegenerateBoundController extends Controller {
     this.#session = session;
     this.#held = held;
   }
+
   handle(ctx: HttpContext) {
     this.#held.session = this.#session;
     this.#session.regenerate();
     this.#session.put('visits', 7);
     ctx.cookies.set('bound_one', 'v');
     this.#session.bindCookie('bound_one', {});
+
     return { ok: true };
   }
 }
@@ -120,6 +140,7 @@ class RegenerateBadBoundController extends Controller {
     super();
     this.#session = session;
   }
+
   handle(ctx: HttpContext) {
     this.#session.regenerate();
     this.#session.put('visits', 7);
@@ -127,6 +148,7 @@ class RegenerateBadBoundController extends Controller {
     this.#session.bindCookie('__Host-bad', {});
     ctx.cookies.set('bound_one', 'v');
     this.#session.bindCookie('bound_one', {});
+
     return { ok: true };
   }
 }
@@ -137,11 +159,13 @@ class InvalidateBoundController extends Controller {
     super();
     this.#session = session;
   }
+
   handle(ctx: HttpContext) {
     this.#session.invalidate();
     this.#session.put('visits', 0);
     ctx.cookies.set('bound_one', 'v');
     this.#session.bindCookie('bound_one', {});
+
     return { ok: true };
   }
 }
@@ -153,8 +177,10 @@ class BrokenGuestController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.put('_flash' as never, 'x' as never);
+
     return { ok: true };
   }
 }
@@ -179,11 +205,14 @@ class HeldCountController extends Controller {
     this.#session = session;
     this.#visit = visit;
   }
+
   async handle() {
     const visits = Number(this.#session.get('visits') ?? 0);
+
     this.#visit.read.resolve(visits);
     await this.#visit.release.promise;
     this.#session.put('visits', visits + 1);
+
     return { visits: visits + 1 };
   }
 }
@@ -212,42 +241,80 @@ const apiRoutes = openRoutes((Route) => {
   Route.post('/no-session', () => new SaveController().handle());
 });
 
-const sessionCookie = (response: Response) => response.headers.getSetCookie().find((header) => header.startsWith('marmeon_session='));
+const sessionCookie = (response: Response) =>
+  response.headers.getSetCookie().find((header) => header.startsWith('marmeon_session='));
 const sealedSession = (response: Response) => decodeURIComponent(sessionCookie(response)!.split(';')[0]!.split('=')[1]!);
 const oldKeyEncrypter = (key: string) => new AesGcmEncrypter(Buffer.from(key.slice('base64:'.length), 'base64'));
 
-async function boot(env: Record<string, string> = {}, kernelOptions: { assetVersion?: string } = {}, extra: { providers?: ServiceProviderClass[]; schedule?: ModuleDefinition['schedule']; middleware?: { global: (new (...args: never[]) => unknown)[] } } = {}) {
-  const application = await createApplication({
-    root: import.meta.dirname,
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, ...(extra.providers ?? [])],
-    ...(extra.middleware ? { middleware: extra.middleware as never } : {}),
-    modules: [defineModule({ name: 'visits', routes, apiRoutes, ...(extra.schedule ? { schedule: extra.schedule } : {}) })], // CSRF has its own tests
-  }, { env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', SESSION_LOTTERY: '0/1', CACHE_DRIVER: 'memory', ...env }, override: (container) => container.make(CsrfProtection).disable() });
+async function boot(
+  env: Record<string, string> = {},
+  kernelOptions: { assetVersion?: string } = {},
+  extra: {
+    providers?: ServiceProviderClass[];
+    schedule?: ModuleDefinition['schedule'];
+    middleware?: { global: (new (...args: never[]) => unknown)[] };
+  } = {},
+) {
+  const application = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, ...(extra.providers ?? [])],
+      ...(extra.middleware ? { middleware: extra.middleware as never } : {}),
+      modules: [defineModule({ name: 'visits', routes, apiRoutes, ...(extra.schedule ? { schedule: extra.schedule } : {}) })], // CSRF has its own tests
+    },
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        SESSION_DRIVER: 'memory',
+        SESSION_LOTTERY: '0/1',
+        CACHE_DRIVER: 'memory',
+        ...env,
+      },
+      override: (container) => container.make(CsrfProtection).disable(),
+    },
+  );
   const kernel = createHttpKernel(application, kernelOptions);
+
   Object.assign(application, { kernel });
   // A tiny browser: remembers the session cookie between requests.
   let cookie = '';
   const send = async (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) => {
     const response = await kernel.request(path, { ...init, headers: { cookie, accept: 'application/json', ...init.headers } });
     const set = response.headers.getSetCookie().find((header) => header.startsWith('marmeon_session='));
+
     if (set) cookie = set.split(';')[0]!;
+
     return response;
   };
+
   return { send, cookieHeader: () => cookie, application: application as typeof application & { kernel: typeof kernel } };
 }
 
 describe('StartSession and shared caches', () => {
   const capture = (warned: string[]): Logger => {
     const logger: Logger = { debug() {}, info() {}, warn: (message) => warned.push(message), error() {}, child: () => logger };
+
     return logger;
   };
   const bootCapturing = (warned: string[]) =>
-    boot({}, {}, { providers: [class { register = (container: Container) => container.instance(Logger, capture(warned)); }] });
+    boot(
+      {},
+      {},
+      {
+        providers: [
+          class {
+            register = (container: Container) => container.instance(Logger, capture(warned));
+          },
+        ],
+      },
+    );
 
   it('leaves a guest without a session its public answer, and sends no cookie', async () => {
     const { send } = await boot();
     const response = await send('/public');
+
     expect(response.headers.get('cache-control')).toBe('public, max-age=60');
     expect(response.headers.getSetCookie()).toEqual([]);
   });
@@ -256,11 +323,13 @@ describe('StartSession and shared caches', () => {
     const warned: string[] = [];
     const { send } = await bootCapturing(warned);
     const first = await send('/public/1');
+
     expect(first.headers.get('cache-control')).toBe('private, max-age=60');
     expect(sessionCookie(first)).toBeDefined();
 
     // The second request of the same session: no cookie to hand to a cache, and still not shareable.
     const second = await send('/public/2');
+
     expect(await second.json()).toMatchObject({ visits: 2 });
     expect(sessionCookie(second)).toBeUndefined();
     expect(second.headers.get('cache-control')).toBe('private, max-age=60');
@@ -273,16 +342,33 @@ describe('StartSession and shared caches', () => {
       async handle(_ctx: unknown, next: () => Promise<Response>) {
         const response = await next();
         const edited = new Response(response.body, response);
+
         edited.headers.set('cache-control', 'public, max-age=60');
+
         return edited;
       }
     }
     const warned: string[] = [];
-    const { send } = await boot({}, {}, { middleware: { global: [ForcePublic] }, providers: [class { register = (container: Container) => container.instance(Logger, capture(warned)); }] });
+    const { send } = await boot(
+      {},
+      {},
+      {
+        middleware: { global: [ForcePublic] },
+        providers: [
+          class {
+            register = (container: Container) => container.instance(Logger, capture(warned));
+          },
+        ],
+      },
+    );
     // The browser holds both cookies after the first request, so the second sets none.
     const first = await send('/count');
-    const jar = first.headers.getSetCookie().map((header) => header.split(';')[0]).join('; ');
+    const jar = first.headers
+      .getSetCookie()
+      .map((header) => header.split(';')[0])
+      .join('; ');
     const second = await send('/count', { headers: { cookie: jar } });
+
     expect(second.headers.getSetCookie()).toEqual([]);
     expect(second.headers.get('cache-control')).toBe('private, max-age=60');
     expect(warned.some((message) => message.includes('belongs to a session'))).toBe(true);
@@ -291,10 +377,15 @@ describe('StartSession and shared caches', () => {
   it('sends the error answer of an existing session as private when saving it fails', async () => {
     const { send, application } = await boot();
     const first = await send('/count');
-    const jar = first.headers.getSetCookie().map((header) => header.split(';')[0]).join('; ');
+    const jar = first.headers
+      .getSetCookie()
+      .map((header) => header.split(';')[0])
+      .join('; ');
     const write = vi.spyOn(application.container.make(SessionStore), 'write').mockRejectedValue(new Error('store down'));
+
     try {
       const failed = await send('/count', { headers: { cookie: jar } });
+
       expect(failed.status).toBe(500);
       expect(failed.headers.get('cache-control')).toContain('private');
       // A blip of the store signs nobody out: the session cookie stays as the browser holds it.
@@ -302,6 +393,7 @@ describe('StartSession and shared caches', () => {
     } finally {
       write.mockRestore();
     }
+
     expect(await (await send('/count', { headers: { cookie: jar } })).json()).toMatchObject({ visits: 2 });
   });
 
@@ -310,20 +402,35 @@ describe('StartSession and shared caches', () => {
     const { send, application } = await boot({ APP_PREVIOUS_KEYS: retired });
     const first = await send('/count');
     const current = sealedSession(first);
-    const id = await application.container.make(Encrypter).decrypt(current, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
-    const old = await oldKeyEncrypter(retired).encrypt(id, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
+    const id = await application.container
+      .make(Encrypter)
+      .decrypt(current, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
+    const old = await oldKeyEncrypter(retired).encrypt(
+      id,
+      `cookie:${sessionCookieName(application.container.make(SessionConfig))}`,
+    );
     const again = await send('/count', { headers: { cookie: `marmeon_session=${encodeURIComponent(old)}` } });
+
     expect(await again.json()).toMatchObject({ visits: 2 }); // the old cookie still works
     const fresh = sessionCookie(again);
+
     expect(fresh, 'the cookie sealed with the retired key is sent again').toBeDefined();
     // Under the current key now: a later request needs nothing more.
     const value = decodeURIComponent(fresh!.split(';')[0]!.split('=')[1]!);
-    expect(await application.container.make(Encrypter).decrypt(value, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`)).toBe(id);
-    expect(sessionCookie(await send('/count', { headers: { cookie: `marmeon_session=${encodeURIComponent(value)}` } }))).toBeUndefined();
+
+    expect(
+      await application.container
+        .make(Encrypter)
+        .decrypt(value, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`),
+    ).toBe(id);
+    expect(
+      sessionCookie(await send('/count', { headers: { cookie: `marmeon_session=${encodeURIComponent(value)}` } })),
+    ).toBeUndefined();
   });
 
   it('sends the cookie again when the session id changes', async () => {
     const { send } = await boot();
+
     await send('/count');
     expect(sessionCookie(await send('/count'))).toBeUndefined();
     expect(sessionCookie(await send('/regenerate', { method: 'POST' }))).toBeDefined();
@@ -333,24 +440,31 @@ describe('StartSession and shared caches', () => {
     const retired = generateKey();
     const { send, application, cookieHeader } = await boot({ APP_PREVIOUS_KEYS: retired });
     const visit = new HeldVisit();
+
     application.container.instance(HeldVisit, visit);
     try {
       const first = await send('/count');
+
       expect(await first.json()).toMatchObject({ visits: 1 });
       const encrypter = application.container.make(Encrypter);
       const cookieContext = 'cookie:marmeon_session';
       const id = await encrypter.decrypt(sealedSession(first), cookieContext);
       const stale = await oldKeyEncrypter(retired).encrypt(id, cookieContext);
       const late = send('/held-count', { headers: { cookie: `marmeon_session=${encodeURIComponent(stale)}` } });
+
       try {
-        expect(await Promise.race([visit.read.promise, late.then((response) => `response completed with ${response.status}`)])).toBe(1);
+        expect(
+          await Promise.race([visit.read.promise, late.then((response) => `response completed with ${response.status}`)]),
+        ).toBe(1);
         const ended = await send('/invalidate', { method: 'POST' });
+
         expect(ended.status).toBe(200);
         expect(await encrypter.decrypt(sealedSession(ended), cookieContext)).not.toBe(id);
         const replacement = cookieHeader();
 
         visit.release.resolve();
         const response = await late;
+
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ visits: 2 });
         expect(sessionCookie(response)).toBeUndefined();
@@ -369,6 +483,7 @@ describe('StartSession and shared caches', () => {
   it('keeps state across requests through an encrypted, HttpOnly session cookie', async () => {
     const { send } = await boot();
     const first = await send('/count');
+
     expect(await first.json()).toEqual({ visits: 1, status: null });
     expect(sessionCookie(first)).toMatch(/^marmeon_session=[\w-]{60,}; Path=\/; HttpOnly; SameSite=Lax$/);
     expect(await (await send('/count')).json()).toEqual({ visits: 2, status: null });
@@ -379,10 +494,12 @@ describe('StartSession and shared caches', () => {
     try {
       const { send } = await boot({ SESSION_LIFETIME_MINUTES: '30' });
       const first = await send('/count');
+
       expect(sessionCookie(first)).not.toMatch(/Max-Age|Expires/i);
       expect(await (await send('/count')).json()).toMatchObject({ visits: 2 });
       vi.setSystemTime(Date.now() + 31 * 60_000);
       const later = await send('/count');
+
       expect(await later.json()).toMatchObject({ visits: 1 });
       expect(sessionCookie(later)!.split(';')[0]).not.toBe(sessionCookie(first)!.split(';')[0]);
     } finally {
@@ -394,11 +511,13 @@ describe('StartSession and shared caches', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const alive = await boot({ SESSION_LIFETIME_MINUTES: '1' });
+
       await alive.send('/count');
       vi.setSystemTime(Date.now() + 59_000);
       expect(await (await alive.send('/count')).json()).toMatchObject({ visits: 2 });
 
       const gone = await boot({ SESSION_LIFETIME_MINUTES: '1' });
+
       await gone.send('/count');
       vi.setSystemTime(Date.now() + 61_000);
       expect(await (await gone.send('/count')).json()).toMatchObject({ visits: 1 });
@@ -410,6 +529,7 @@ describe('StartSession and shared caches', () => {
   it('flashes redirect().with() data for the next request only', async () => {
     const { send } = await boot();
     const saved = await send('/save', { method: 'POST' });
+
     expect(saved.status).toBe(303);
     expect(await (await send('/count')).json()).toMatchObject({ status: 'Saved.' });
     expect(await (await send('/count')).json()).toMatchObject({ status: null });
@@ -418,6 +538,7 @@ describe('StartSession and shared caches', () => {
   it('saves the session even when the route throws', async () => {
     const { send } = await boot();
     const failed = await send('/fail', { method: 'POST' });
+
     expect(failed.status).toBe(422);
     expect(sessionCookie(failed)).toMatch(/^marmeon_session=/);
   });
@@ -425,12 +546,14 @@ describe('StartSession and shared caches', () => {
   it('fails loudly (500) for redirect().with() on a route without a session', async () => {
     const { send } = await boot({ LOG_LEVEL: 'silent' });
     const response = await send('/api/no-session', { method: 'POST' });
+
     expect(response.status).toBe(500);
   });
 
   it('cleans up expired sessions after the response, by lottery (SESSION_LOTTERY)', async () => {
     const { send, application } = await boot({ SESSION_LOTTERY: '1/1' });
     const store = application.container.make(SessionStore);
+
     await store.write('e'.repeat(64), '{}', { expectedVersion: undefined, lifetimeSeconds: -1 });
     await send('/count');
     await application.kernel.settle();
@@ -441,6 +564,7 @@ describe('StartSession and shared caches', () => {
     const { send, application } = await boot({ SESSION_LOTTERY: '1/1', SESSION_LIFETIME_MINUTES: '7' });
     const store = application.container.make(SessionStore);
     const asked: number[] = [];
+
     store.gc = (lifetimeSeconds) => (asked.push(lifetimeSeconds), Promise.resolve(0));
     await send('/count');
     await application.kernel.settle();
@@ -449,27 +573,56 @@ describe('StartSession and shared caches', () => {
 
   it("logs a failed clean-up masked by the app's Redactor — this package's cookie an error quotes stays out of the log", async () => {
     const logged: string[] = [];
-    const capture: Logger = { debug() {}, info() {}, warn: (message, context) => logged.push(`${message}: ${String(context?.exception)}`), error() {}, child: () => capture };
-    const { send, application } = await boot({ SESSION_LOTTERY: '1/1' }, {}, { providers: [class { register = (container: Container) => container.instance(Logger, capture); }] });
+    const capture: Logger = {
+      debug() {},
+      info() {},
+      warn: (message, context) => logged.push(`${message}: ${String(context?.exception)}`),
+      error() {},
+      child: () => capture,
+    };
+    const { send, application } = await boot(
+      { SESSION_LOTTERY: '1/1' },
+      {},
+      {
+        providers: [
+          class {
+            register = (container: Container) => container.instance(Logger, capture);
+          },
+        ],
+      },
+    );
     const store = application.container.make(SessionStore);
+
     store.gc = () => Promise.reject(new Error('the store refused Cookie: a=1; marmeon_session=s3ss10nvalue'));
     await send('/count');
     await application.kernel.settle();
     expect(JSON.stringify(logged), JSON.stringify(logged)).not.toContain('s3ss10nvalue');
-    expect(logged).toContain('Session garbage collection failed: Error: the store refused Cookie: [redacted]; marmeon_session=[redacted]');
+    expect(logged).toContain(
+      'Session garbage collection failed: Error: the store refused Cookie: [redacted]; marmeon_session=[redacted]',
+    );
   });
 
   it('draws no lottery when the scheduler runs session:prune — then that is the one sweeper', async () => {
     const providers = [CliServiceProvider, CacheServiceProvider, SchedulerServiceProvider];
-    const scheduled = await boot({ SESSION_LOTTERY: '1/1' }, {}, { providers, schedule: defineSchedule((s) => void s.command('session:prune').everyFifteenMinutes()) });
+    const scheduled = await boot(
+      { SESSION_LOTTERY: '1/1' },
+      {},
+      { providers, schedule: defineSchedule((s) => void s.command('session:prune').everyFifteenMinutes()) },
+    );
     const store = scheduled.application.container.make(SessionStore);
+
     await store.write('e'.repeat(64), '{}', { expectedVersion: undefined, lifetimeSeconds: -1 });
     await scheduled.send('/count');
     await scheduled.application.kernel.settle();
     expect(await store.gc(0)).toBe(1); // still there for session:prune
     // A schedule without it: the lottery as configured.
-    const other = await boot({ SESSION_LOTTERY: '1/1' }, {}, { providers, schedule: defineSchedule((s) => void s.command('cache:prune').hourly()) });
+    const other = await boot(
+      { SESSION_LOTTERY: '1/1' },
+      {},
+      { providers, schedule: defineSchedule((s) => void s.command('cache:prune').hourly()) },
+    );
     const otherStore = other.application.container.make(SessionStore);
+
     await otherStore.write('e'.repeat(64), '{}', { expectedVersion: undefined, lifetimeSeconds: -1 });
     await other.send('/count');
     await other.application.kernel.settle();
@@ -478,22 +631,27 @@ describe('StartSession and shared caches', () => {
 
   it('keeps flash data through an asset-version reload (409)', async () => {
     const { send } = await boot({ SERVER_ASSET_VERSION: 'v2' }, { assetVersion: 'v2' });
+
     await send('/save', { method: 'POST' });
     const stale = await send('/count', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-version': 'v1' } });
+
     expect(stale.status).toBe(409);
     expect(await (await send('/count')).json()).toMatchObject({ status: 'Saved.' }); // still there after the reload
   });
 
   it('block(): requests of one session run one at a time — a read-modify-write keeps every increment', async () => {
     const { send } = await boot({}, {}, { providers: [CacheServiceProvider] });
+
     await send('/count'); // the session exists: visits 1
     const responses = await Promise.all(Array.from({ length: 5 }, () => send('/slow/blocked', { method: 'POST' })));
+
     expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
     expect(await (await send('/count')).json()).toMatchObject({ visits: 7 }); // 1 + 5 + this one
   });
 
   it('without block(): concurrent read-modify-writes of one key — the last write wins (the compare-and-set merges, it cannot add)', async () => {
     const { send } = await boot({}, {}, { providers: [CacheServiceProvider] });
+
     await send('/count');
     await Promise.all(Array.from({ length: 5 }, () => send('/slow', { method: 'POST' })));
     expect(((await (await send('/count')).json()) as { visits: number }).visits).toBeLessThan(7);
@@ -501,35 +659,55 @@ describe('StartSession and shared caches', () => {
 
   it('block(): busy longer than the route waits → 423 Locked; no cache → says what to install', async () => {
     const { send } = await boot({ LOG_LEVEL: 'silent' }, {}, { providers: [CacheServiceProvider] });
+
     await send('/count');
-    const [held, refused] = await Promise.all([send('/slow/blocked', { method: 'POST' }), sleep(2).then(() => send('/slow/impatient', { method: 'POST' }))]);
+    const [held, refused] = await Promise.all([
+      send('/slow/blocked', { method: 'POST' }),
+      sleep(2).then(() => send('/slow/impatient', { method: 'POST' })),
+    ]);
+
     expect(held.status).toBe(200);
     expect(refused.status).toBe(423);
     expect(refused.headers.get('retry-after')).toBe('2');
     // A page request gets the error page — the session readable, never written.
-    const [, page] = await Promise.all([send('/slow/blocked', { method: 'POST' }), sleep(2).then(() => send('/slow/impatient', { method: 'POST', headers: { accept: 'text/html' } }))]);
+    const [, page] = await Promise.all([
+      send('/slow/blocked', { method: 'POST' }),
+      sleep(2).then(() => send('/slow/impatient', { method: 'POST', headers: { accept: 'text/html' } })),
+    ]);
+
     expect(page.status).toBe(423);
     expect(page.headers.getSetCookie().filter((header) => header.startsWith('marmeon_session='))).toEqual([]);
     // Without a session cookie there is nothing to lock: a new session is nobody else's.
     const fresh = await boot({ LOG_LEVEL: 'silent' });
+
     expect((await fresh.send('/slow/blocked', { method: 'POST' })).status).toBe(200);
     const uncached = await boot({ LOG_LEVEL: 'silent' });
+
     await uncached.send('/count');
     const failed = await uncached.send('/slow/blocked', { method: 'POST' });
+
     expect(failed.status).toBe(500);
   });
 
   it('reads the cookie settings from the config', async () => {
-    const { send } = await boot({ SESSION_COOKIE: 'shop_session', SESSION_LIFETIME_MINUTES: '30', SESSION_SECURE_COOKIE: 'true', SESSION_SAME_SITE: 'strict' });
+    const { send } = await boot({
+      SESSION_COOKIE: 'shop_session',
+      SESSION_LIFETIME_MINUTES: '30',
+      SESSION_SECURE_COOKIE: 'true',
+      SESSION_SAME_SITE: 'strict',
+    });
     const cookie = (await send('/count')).headers.getSetCookie().find((header) => header.startsWith('__Host-shop_session='));
+
     expect(cookie).toMatch(/^__Host-shop_session=[\w-]+; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
   });
 
   it('names the cookie with __Host- when Secure — Path=/, no Domain — and reads that name only', async () => {
     const { send } = await boot({ SESSION_SECURE_COOKIE: 'true' });
     const cookies = (await send('/count')).headers.getSetCookie();
+
     expect(cookies.find((header) => header.startsWith('marmeon_session='))).toBeUndefined();
     const cookie = cookies.find((header) => header.startsWith('__Host-marmeon_session='));
+
     expect(cookie).toMatch(/^__Host-marmeon_session=[\w-]+; Path=\/; HttpOnly; Secure; SameSite=Lax$/);
     expect(cookie).not.toMatch(/Domain/i);
     expect(sessionCookieName({ cookie: 'marmeon_session', secure: true })).toBe('__Host-marmeon_session');
@@ -539,26 +717,31 @@ describe('StartSession and shared caches', () => {
   it('sets no __Host- name without Secure (plain HTTP)', async () => {
     const { send } = await boot({ SESSION_SECURE_COOKIE: 'false' });
     const cookies = (await send('/count')).headers.getSetCookie();
+
     expect(cookies.some((header) => header.startsWith('marmeon_session='))).toBe(true);
     expect(cookies.some((header) => header.startsWith('__Host-'))).toBe(false);
   });
 
   describe('a stored session of another format', () => {
     const NEW = { expectedVersion: undefined, lifetimeSeconds: 600 };
+
     /** A browser with a session, and the store key it is kept under (the last key a write used). */
     async function withSession() {
       const app = await boot();
       const store = app.application.container.make(SessionStore);
       const keys: string[] = [];
       const write = store.write.bind(store);
+
       store.write = (key, data, options) => (keys.push(key), write(key, data, options));
       await app.send('/count');
       const key = keys.at(-1)!;
       const replace = async (data: object) => {
         await store.destroy(key);
         await store.write(key, JSON.stringify(data), NEW);
+
         return (await store.read(key))!;
       };
+
       return { ...app, store, key, replace };
     }
 
@@ -566,12 +749,15 @@ describe('StartSession and shared caches', () => {
       const { send, store, key, replace } = await withSession();
       const before = await replace({ visits: 40, status: 'kept', _v: 3 });
       const read = await send('/count');
+
       expect(await read.json()).toEqual({ visits: 1, status: null });
       expect(sessionCookie(read)).toBeUndefined();
       const flashed = await send('/save', { method: 'POST' });
+
       expect(flashed.status).toBe(303);
       expect(sessionCookie(flashed)).toBeUndefined();
       const failed = await send('/fail', { method: 'POST' });
+
       expect(failed.status).toBe(422);
       expect(sessionCookie(failed)).toBeUndefined();
       expect(await store.read(key)).toEqual(before); // byte-equal, same version
@@ -582,6 +768,7 @@ describe('StartSession and shared caches', () => {
       const before = await replace({ visits: 40, _auth_id: 1, _auth_password: 'x' });
       const oldCookie = cookieHeader();
       const response = await send('/count');
+
       expect(await response.json()).toEqual({ visits: 1, status: null });
       expect(sessionCookie(response)).toBeDefined();
       expect(cookieHeader()).not.toBe(oldCookie);
@@ -593,6 +780,7 @@ describe('StartSession and shared caches', () => {
 describe('when the store fails while the session is settled', () => {
   const deleted = (response: Response, name: string) => {
     const headers = response.headers.getSetCookie().filter((header) => header.startsWith(`${name}=`));
+
     return headers.length === 1 && /^[^=]+=;/.test(headers[0]!) && /Max-Age=0/i.test(headers[0]!);
   };
 
@@ -609,27 +797,50 @@ describe('when the store fails while the session is settled', () => {
       error: (message) => void logged.push(`error ${message}`),
       child: () => logger,
     };
-    const booted = await boot(env, {}, { providers: [class { register = (container: Container) => container.instance(Logger, logger); }] });
+    const booted = await boot(
+      env,
+      {},
+      {
+        providers: [
+          class {
+            register = (container: Container) => container.instance(Logger, logger);
+          },
+        ],
+      },
+    );
     const { application } = booted;
     const held = new HeldSession();
+
     application.container.instance(HeldSession, held);
     const first = await booted.send('/count');
     const sealed = sealedSession(first);
     const id = await application.container.make(Encrypter).decrypt(sealed, 'cookie:marmeon_session');
     const heard: string[] = [];
+
     application.container.make(SessionEndings).listen((scope) => void heard.push(scope));
-    return { ...booted, logged, held, id, jar: `marmeon_session=${encodeURIComponent(sealed)}`, heard, store: application.container.make(SessionStore) };
+
+    return {
+      ...booted,
+      logged,
+      held,
+      id,
+      jar: `marmeon_session=${encodeURIComponent(sealed)}`,
+      heard,
+      store: application.container.make(SessionStore),
+    };
   }
 
   it('answers 500 for a failed sign-in, yet ends the old id: listeners hear it, the browser keeps no cookie, nothing revives', async () => {
     const { send, id, jar, heard, store, held } = await visitor();
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
     let failed: Response;
+
     try {
       failed = await send('/regenerate-bound', { method: 'POST', headers: { cookie: jar } });
     } finally {
       write.mockRestore();
     }
+
     expect(failed.status).toBe(500);
     expect(heard).toEqual([sessionScope(id)]);
     expect(await store.read(sessionKey(id))).toBeUndefined();
@@ -650,6 +861,7 @@ describe('when the store fails while the session is settled', () => {
     const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
     const write = vi.spyOn(store, 'write');
     let failed: Response;
+
     try {
       failed = await send('/regenerate-bound', { method: 'POST', headers: { cookie: jar } });
       expect(write).not.toHaveBeenCalled();
@@ -657,6 +869,7 @@ describe('when the store fails while the session is settled', () => {
       destroy.mockRestore();
       write.mockRestore();
     }
+
     expect(failed.status).toBe(500);
     expect(heard).toEqual([]);
     expect(await store.read(sessionKey(id))).toBeDefined();
@@ -667,59 +880,84 @@ describe('when the store fails while the session is settled', () => {
   it('answers with the store error when a 4xx came back from the route, and the old id still ends', async () => {
     const { send, id, jar, heard, store } = await visitor();
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
     try {
       const failed = await send('/regenerate-abort', { method: 'POST', headers: { cookie: jar } });
+
       expect(failed.status).toBe(500);
     } finally {
       write.mockRestore();
     }
+
     expect(heard).toEqual([sessionScope(id)]);
   });
 
-  it('closes the body of the route\'s answer when the session cannot be saved', async () => {
+  it("closes the body of the route's answer when the session cannot be saved", async () => {
     const { application, id, store } = await visitor();
     const cancelled = vi.fn();
     const scope = application.container.createScope();
     const session = scope.make(Session);
-    const ctx = { cookies: new CookieJar(`marmeon_session=${id}`), request: new Request('http://localhost/x'), route: undefined } as unknown as HttpContext;
+    const ctx = {
+      cookies: new CookieJar(`marmeon_session=${id}`),
+      request: new Request('http://localhost/x'),
+      route: undefined,
+    } as unknown as HttpContext;
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
     try {
       const outcome = scope.make(StartSession).handle(ctx, async () => {
         session.put('visits', 7);
+
         return new Response(new ReadableStream({ cancel: cancelled }));
       });
+
       await expect(outcome).rejects.toThrow('store down');
     } finally {
       write.mockRestore();
     }
+
     expect(cancelled).toHaveBeenCalledTimes(1);
   });
 
   /** The middleware called directly: the router turns every error of a layer into a response, so only a caller of `handle()` sees `next()` reject. */
-  async function callDirectly(application: Awaited<ReturnType<typeof boot>>['application'], id: string, route: (session: Session, ctx: HttpContext) => void, fails: unknown = new Error('route broke')) {
+  async function callDirectly(
+    application: Awaited<ReturnType<typeof boot>>['application'],
+    id: string,
+    route: (session: Session, ctx: HttpContext) => void,
+    fails: unknown = new Error('route broke'),
+  ) {
     const scope = application.container.createScope();
     const session = scope.make(Session);
-    const ctx = { cookies: new CookieJar(`marmeon_session=${id}`), request: new Request('http://localhost/x'), route: undefined } as unknown as HttpContext;
+    const ctx = {
+      cookies: new CookieJar(`marmeon_session=${id}`),
+      request: new Request('http://localhost/x'),
+      route: undefined,
+    } as unknown as HttpContext;
     const outcome = scope.make(StartSession).handle(ctx, async () => {
       route(session, ctx);
       if (fails !== undefined) throw fails;
+
       return new Response('ok');
     });
+
     return { session, outcome, ctx };
   }
 
   it('throws the store error when next() rejects as well, reports the route error, and the old id still ends', async () => {
     const { application, id, heard, store, logged } = await visitor();
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
     try {
       const { outcome } = await callDirectly(application, id, (session) => {
         session.regenerate();
         session.put('visits', 7);
       });
+
       await expect(outcome).rejects.toThrow('store down');
     } finally {
       write.mockRestore();
     }
+
     expect(logged).toContain('warn The route failed as well, after the session could not be saved');
     expect(heard).toEqual([sessionScope(id)]);
   });
@@ -730,6 +968,7 @@ describe('when the store fails while the session is settled', () => {
       held.regenerate();
       held.put('visits', 7);
     });
+
     await expect(outcome).rejects.toThrow('route broke');
     expect(await store.read(sessionKey(id))).toBeUndefined();
     expect(await store.read(sessionKey(session.id))).toBeDefined();
@@ -747,15 +986,19 @@ describe('when the store fails while the session is settled', () => {
   it('throws the store error and expires the cookies although the logger throws and the route error has no string form', async () => {
     const { application, id, store, heard } = await visitor({}, { warnThrows: true });
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+
     try {
       const { outcome, ctx } = await callDirectly(application, id, signIn, Object.create(null));
+
       await expect(outcome).rejects.toThrow('store down');
       const queued = await ctx.cookies.queued();
+
       expect(queued.some((header) => /^bound_one=;.*Max-Age=0/i.test(header))).toBe(true);
       expect(queued.some((header) => /^marmeon_session=;.*Max-Age=0/i.test(header))).toBe(true);
     } finally {
       write.mockRestore();
     }
+
     expect(heard).toEqual([sessionScope(id)]);
   });
 
@@ -765,18 +1008,23 @@ describe('when the store fails while the session is settled', () => {
     const original = CookieJar.prototype.set;
     const set = vi.spyOn(CookieJar.prototype, 'set').mockImplementation(function (this: CookieJar, name, value, options) {
       if (name === 'marmeon_session' && value === '') throw new TypeError('refused');
+
       return original.call(this, name, value, options);
     });
+
     try {
       const { outcome, ctx } = await callDirectly(application, id, signIn);
+
       await expect(outcome).rejects.toThrow('store down');
       const queued = await ctx.cookies.queued();
+
       expect(queued.some((header) => /^bound_one=;.*Max-Age=0/i.test(header))).toBe(true);
       expect(queued.some((header) => header.startsWith('marmeon_session='))).toBe(false);
     } finally {
       set.mockRestore();
       write.mockRestore();
     }
+
     expect(heard).toEqual([sessionScope(id)]);
   });
 
@@ -785,15 +1033,23 @@ describe('when the store fails while the session is settled', () => {
     const set = vi.spyOn(CookieJar.prototype, 'set').mockImplementation((name) => {
       if (name === 'marmeon_session') throw new TypeError('refused');
     });
+
     try {
-      const { outcome } = await callDirectly(application, id, (session) => {
-        session.regenerate();
-        session.put('visits', 7);
-      }, undefined);
+      const { outcome } = await callDirectly(
+        application,
+        id,
+        (session) => {
+          session.regenerate();
+          session.put('visits', 7);
+        },
+        undefined,
+      );
+
       await expect(outcome).rejects.toThrow('refused');
     } finally {
       set.mockRestore();
     }
+
     expect(heard).toEqual([sessionScope(id)]);
   });
 
@@ -801,11 +1057,13 @@ describe('when the store fails while the session is settled', () => {
     const { send, id, jar, heard, store, logged } = await visitor();
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
     let failed: Response;
+
     try {
       failed = await send('/regenerate-bad-bound', { method: 'POST', headers: { cookie: jar } });
     } finally {
       write.mockRestore();
     }
+
     expect(failed.status).toBe(500);
     expect(deleted(failed, 'bound_one')).toBe(true);
     expect(deleted(failed, 'marmeon_session')).toBe(true);
@@ -817,11 +1075,13 @@ describe('when the store fails while the session is settled', () => {
     const { send, id, jar, heard, store } = await visitor();
     const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
     let failed: Response;
+
     try {
       failed = await send('/invalidate-bound', { method: 'POST', headers: { cookie: jar } });
     } finally {
       write.mockRestore();
     }
+
     expect(failed.status).toBe(500);
     expect(deleted(failed, 'marmeon_session')).toBe(true);
     expect(deleted(failed, 'bound_one')).toBe(true);
@@ -832,6 +1092,7 @@ describe('when the store fails while the session is settled', () => {
   it('marks the error answer of a guest private when its settlement fails', async () => {
     const { send } = await visitor();
     const failed = await send('/broken-guest', { headers: { cookie: '' } });
+
     expect(failed.status).toBe(500);
     expect(failed.headers.get('cache-control')).toContain('private');
   });
@@ -839,8 +1100,10 @@ describe('when the store fails while the session is settled', () => {
   it('marks the answer of a guest private when settling itself throws', async () => {
     const { send } = await visitor();
     const settle = vi.spyOn(Session.prototype, 'settle').mockRejectedValue(new Error('bug'));
+
     try {
       const failed = await send('/broken-guest', { headers: { cookie: '' } });
+
       expect(failed.status).toBe(500);
       expect(failed.headers.get('cache-control')).toContain('private');
     } finally {
@@ -851,8 +1114,10 @@ describe('when the store fails while the session is settled', () => {
   it('expires the cookies when settling itself throws', async () => {
     const { send, jar, application } = await visitor();
     const settle = vi.spyOn(Session.prototype, 'settle').mockRejectedValue(new Error('bug'));
+
     try {
       const failed = await send('/regenerate-bound', { method: 'POST', headers: { cookie: jar } });
+
       expect(failed.status).toBe(500);
       expect(deleted(failed, 'marmeon_session')).toBe(true);
       expect(deleted(failed, 'bound_one')).toBe(true);

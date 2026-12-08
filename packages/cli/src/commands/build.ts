@@ -1,7 +1,14 @@
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Redactor } from '@marmeon/core';
-import { declaredServerModules, DISCOVERY_SAID, runtimeConditions, writeInjectionArtifacts, writeMailViewArtifacts, writeManifest } from '@marmeon/core/internal';
+import {
+  declaredServerModules,
+  DISCOVERY_SAID,
+  runtimeConditions,
+  writeInjectionArtifacts,
+  writeMailViewArtifacts,
+  writeManifest,
+} from '@marmeon/core/internal';
 import { ViteSetupError } from '@marmeon/server';
 import { marmeonEntries, explainConfigError, importVite } from '@marmeon/server/internal';
 import type { CommandInput } from '../command.ts';
@@ -30,29 +37,45 @@ export class BuildCommand {
       declaredServerModules(root);
     } catch (error) {
       output.error(`Not built: ${(error as Error).message}`);
+
       return 1;
     }
+
     if (existsSync(join(root, 'bootstrap', 'app.ts'))) {
       const injections = writeInjectionArtifacts({ root });
-      output.success(`Precomputed the injection lists of ${injections.modules} module${injections.modules === 1 ? '' : 's'} → ${relative(root, injections.path)}`);
+
+      output.success(
+        `Precomputed the injection lists of ${injections.modules} module${injections.modules === 1 ? '' : 's'} → ${relative(root, injections.path)}`,
+      );
       const views = writeMailViewArtifacts({ root });
-      if (views.views > 0) output.success(`Compiled ${views.views} mail view${views.views === 1 ? '' : 's'} → ${relative(root, views.path)}`);
+
+      if (views.views > 0)
+        output.success(`Compiled ${views.views} mail view${views.views === 1 ? '' : 's'} → ${relative(root, views.path)}`);
     }
+
     // A value left in the shell would silence the notice of the first step: only this build's own is honoured, and it sets it later.
     delete process.env[DISCOVERY_SAID];
     if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('route:types')) !== 0) {
-      output.error('Not built: marmeon route:types failed — see its error above (it registers the app without booting it, so a broken module or a command name used twice stops it too).');
+      output.error(
+        'Not built: marmeon route:types failed — see its error above (it registers the app without booting it, so a broken module or a command name used twice stops it too).',
+      );
+
       return 1;
     }
+
     // route:types said what discovery reports; the two commands after it, run as processes of their own, do not say it again.
     process.env[DISCOVERY_SAID] = String(process.pid);
     try {
       // The schema the migrations describe: a migration that cannot be projected (a table created twice, a change of a table raw SQL made)
       // stops the build here, not the deploy. A process of its own, like route:types.
       if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('schema:project')) !== 0) {
-        output.error('Not built: marmeon schema:project failed — see its error above (the migrations describe a schema that cannot be computed).');
+        output.error(
+          'Not built: marmeon schema:project failed — see its error above (the migrations describe a schema that cannot be computed).',
+        );
+
         return 1;
       }
+
       // Only a warning: job classes no module or app provider lists, notification classes no module lists. A process of its own, like route:types, so the app is not booted here.
       if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('modules:check')) !== 0) {
         output.warn('marmeon modules:check failed — the build goes on without the check for unlisted jobs and notifications.');
@@ -60,29 +83,44 @@ export class BuildCommand {
     } finally {
       delete process.env[DISCOVERY_SAID];
     }
+
     // Only a warning here: `marmeon check` is what fails on them.
     try {
       const internals = internalImports(root);
-      for (const problem of internals) output.warn(`${escapeControl(problem.file ?? '')}:${problem.line}:${problem.column} ${problem.message}`);
+
+      for (const problem of internals)
+        output.warn(`${escapeControl(problem.file ?? '')}:${problem.line}:${problem.column} ${problem.message}`);
       if (internals.length > 0) output.warn('marmeon check fails on these imports.');
     } catch (error) {
-      output.warn(`the scan for framework internals could not run: ${new Redactor().text(error instanceof Error ? error.message : String(error))}`);
+      output.warn(
+        `the scan for framework internals could not run: ${new Redactor().text(error instanceof Error ? error.message : String(error))}`,
+      );
     }
+
     if (options['no-typecheck'] !== true) {
       const checked = await typecheckApp(root);
+
       if (checked.status === 'missing') {
-        output.error('Not built: TypeScript is not installed in this app — pnpm add -D typescript (or build with --no-typecheck).');
+        output.error(
+          'Not built: TypeScript is not installed in this app — pnpm add -D typescript (or build with --no-typecheck).',
+        );
+
         return 1;
       }
+
       if (checked.status === 'failed') {
         process.stdout.write(terminalText(checked.output.endsWith('\n') ? checked.output : `${checked.output}\n`));
         const errors = `${checked.errors} type error${checked.errors === 1 ? '' : 's'}`;
         const files = checked.files > 0 ? ` in ${checked.files} file${checked.files === 1 ? '' : 's'}` : '';
+
         output.error(`Not built: ${errors}${files} (tsc --noEmit). Fix them — or build anyway with --no-typecheck.`);
+
         return 1;
       }
+
       if (checked.status === 'passed') output.success('Type-checked the app');
     }
+
     try {
       const vite = await importVite(root);
       const shared = { root, configLoader: 'native' as const, logLevel: 'warn' as const };
@@ -91,34 +129,54 @@ export class BuildCommand {
       const config = await vite.resolveConfig(shared, 'build', 'production', 'production').catch((error: unknown) => {
         throw explainConfigError(error);
       });
+
       marmeonEntries(config);
       await vite.build(shared);
       await vite.build({ ...shared, build: { ssr: true } });
     } catch (error) {
       const problems = pluginProblems(error);
+
       if (problems) {
         for (const line of [...problems.routes, ...problems.imports]) output.error(line);
         const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-        if (problems.routes.length > 0) output.error(`Not built: ${count(problems.routes.length, 'route name', 'route names')} the browser's route manifest cannot be built from.`);
-        if (problems.imports.length > 0) output.error(`Not built: ${count(problems.imports.length, 'import brings', 'imports bring')} server code into the browser.`);
+
+        if (problems.routes.length > 0)
+          output.error(
+            `Not built: ${count(problems.routes.length, 'route name', 'route names')} the browser's route manifest cannot be built from.`,
+          );
+        if (problems.imports.length > 0)
+          output.error(
+            `Not built: ${count(problems.imports.length, 'import brings', 'imports bring')} server code into the browser.`,
+          );
+
         return 1;
       }
+
       if (!(error instanceof ViteSetupError)) throw error;
       output.error(error.message);
+
       return 1;
     }
+
     output.success('Built dist/client and dist/server');
     // Compressed once, here: the server sends these by Accept-Encoding and never compresses per request (BREACH).
     const compressed = await precompressAssets(join(root, 'dist', 'client', 'assets'));
+
     if (compressed.files > 0) {
       const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
-      output.success(`Compressed ${compressed.files} asset${compressed.files === 1 ? '' : 's'} (.br, .gz): ${kb(compressed.bytes)} → ${kb(compressed.brotliBytes)} with Brotli`);
+
+      output.success(
+        `Compressed ${compressed.files} asset${compressed.files === 1 ? '' : 's'} (.br, .gz): ${kb(compressed.bytes)} → ${kb(compressed.brotliBytes)} with Brotli`,
+      );
     }
+
     // What `marmeon start` resolves with: Node's conditions and NODE_OPTIONS' — never this process's `@marmeon/source`.
     if (existsSync(join(root, 'package.json'))) {
       const manifest = writeManifest({ root, conditions: runtimeConditions([], process.env.NODE_OPTIONS ?? '') });
+
       output.success(`Discovered ${manifest.packages.length} packages → ${relative(root, manifest.path)}`);
     }
+
     return 0;
   }
 }
@@ -129,13 +187,21 @@ export class BuildCommand {
  */
 function pluginProblems(error: unknown): { routes: string[]; imports: string[] } | undefined {
   const errors = (error as { errors?: unknown } | null)?.errors;
+
   if (!Array.isArray(errors) || errors.length === 0) return undefined;
   const plugins = { 'marmeon:routes': 'routes', 'marmeon:server-imports': 'imports' } as const;
   const problems = { routes: [] as string[], imports: [] as string[] };
+
   for (const entry of errors as { plugin?: unknown; message?: unknown }[]) {
     const kind = plugins[entry.plugin as keyof typeof plugins];
+
     if (kind === undefined) return undefined;
-    problems[kind].push(...String(entry.message ?? '').split('\n').filter(Boolean));
+    problems[kind].push(
+      ...String(entry.message ?? '')
+        .split('\n')
+        .filter(Boolean),
+    );
   }
+
   return problems;
 }

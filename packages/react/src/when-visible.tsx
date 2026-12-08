@@ -26,10 +26,19 @@ export interface WhenVisibleProps<T = unknown> {
 export function WhenVisible<T = unknown>(props: WhenVisibleProps<T>) {
   // `params` means route parameters everywhere else: passed here untyped, it would load nothing it asked for.
   if (Object.hasOwn(props, 'params')) throw new TypeError('<WhenVisible params> is <WhenVisible reload>.');
+
   return WhenVisibleBody(props);
 }
 
-function WhenVisibleBody<T>({ data, reload, buffer = 0, always = false, as = 'div', fallback = null, children }: WhenVisibleProps<T>) {
+function WhenVisibleBody<T>({
+  data,
+  reload,
+  buffer = 0,
+  always = false,
+  as = 'div',
+  fallback = null,
+  children,
+}: WhenVisibleProps<T>) {
   const { props } = usePage<Record<string, unknown>>();
   const router = useRouterContext();
   const names: readonly string[] = data === undefined ? [] : typeof data === 'string' ? [data] : (data as readonly string[]);
@@ -38,6 +47,7 @@ function WhenVisibleBody<T>({ data, reload, buffer = 0, always = false, as = 'di
   const element = useRef<Element | null>(null);
   // Read when it comes into view: the reload of the latest render (the next cursor).
   const latest = useRef({ router, reload, names });
+
   latest.current = { router, reload, names };
   const done = ready && !always;
 
@@ -51,28 +61,31 @@ function WhenVisibleBody<T>({ data, reload, buffer = 0, always = false, as = 'di
       busy = true;
       setLoading(true);
       const { router, reload, names } = latest.current;
-      void router
-        .reload({
-          ...reload,
-          only: (reload?.only ?? names) as ReloadOptions<T>['only'],
-          async: true,
-          onFinish: (visit) => {
-            reload?.onFinish?.(visit);
-            busy = false;
-            if (stopped) return;
-            setLoading(false);
-            // Still in view (a short list)? Observing anew reports it again — and loads the next page.
-            if (always && observer && element.current) {
-              observer.unobserve(element.current);
-              observer.observe(element.current);
-            }
-          },
-        });
+
+      void router.reload({
+        ...reload,
+        only: (reload?.only ?? names) as ReloadOptions<T>['only'],
+        async: true,
+        onFinish: (visit) => {
+          reload?.onFinish?.(visit);
+          busy = false;
+          if (stopped) return;
+          setLoading(false);
+          // Still in view (a short list)? Observing anew reports it again — and loads the next page.
+          if (always && observer && element.current) {
+            observer.unobserve(element.current);
+            observer.observe(element.current);
+          }
+        },
+      });
     };
+
     if (typeof IntersectionObserver === 'undefined' || !element.current) {
       load();
+
       return () => void (stopped = true);
     }
+
     observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
@@ -82,6 +95,7 @@ function WhenVisibleBody<T>({ data, reload, buffer = 0, always = false, as = 'di
       { rootMargin: `${buffer}px` },
     );
     observer.observe(element.current);
+
     return () => {
       stopped = true;
       observer?.disconnect();
@@ -91,5 +105,6 @@ function WhenVisibleBody<T>({ data, reload, buffer = 0, always = false, as = 'di
   // Once: the fallback until the props are there. Always: the children stay, the fallback shows while loading.
   const shown = ready || (always && names.length === 0);
   const content = shown ? (typeof children === 'function' ? children() : children) : null;
+
   return createElement(as, { ref: element }, content, (always ? loading : !ready) ? fallback : null);
 }

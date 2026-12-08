@@ -22,7 +22,9 @@ export class RecordJob {
   }
 
   async handle(payload: JobPayload<typeof RecordJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done', ${Date.now()})`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done', ${Date.now()})`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -41,9 +43,14 @@ export class SlowJob {
   async handle(payload: JobPayload<typeof SlowJob>, job: JobContext): Promise<void> {
     const { rows } = await sql<{ n: unknown }>`select count(*) as n from handled where uuid = ${job.id}`.execute(this.#db);
     const again = Number(rows[0]!.n) > 0;
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(this.#db);
+
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(
+      this.#db,
+    );
     await sleep(again ? (payload.againMs ?? payload.ms) : payload.ms);
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -63,11 +70,16 @@ export class GateJob {
   }
 
   async handle(payload: JobPayload<typeof GateJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(
+      this.#db,
+    );
     const deadline = Date.now() + 600;
     const open = async () => (await sql`select 1 from handled where event = 'go'`.execute(this.#db)).rows.length > 0;
+
     while (Date.now() < deadline && !job.signal.aborted && !(await open())) await sleep(10);
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -84,10 +96,15 @@ export class HeldJob {
   }
 
   async handle(payload: JobPayload<typeof HeldJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(
+      this.#db,
+    );
     const open = async () => (await sql`select 1 from handled where event = 'release'`.execute(this.#db)).rows.length > 0;
+
     while (!(await open())) await sleep(20);
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -104,9 +121,13 @@ export class PatientJob {
   }
 
   async handle(payload: JobPayload<typeof PatientJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(
+      this.#db,
+    );
     await sleep(payload.ms);
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -125,11 +146,16 @@ export class StubbornJob {
 
   async handle(payload: JobPayload<typeof StubbornJob>, job: JobContext): Promise<void> {
     if (job.attempt === 1) {
-      await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(this.#db);
+      await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(
+        this.#db,
+      );
       // Never settles, whatever the signal says — and, like a hung socket, keeps the process busy.
       await new Promise(() => setInterval(() => {}, 1000));
     }
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -147,7 +173,9 @@ export class UserJob {
   }
 
   async handle(payload: JobPayload<typeof UserJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.userId}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.userId}, ${job.attempt}, ${process.pid}, 'done')`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -166,9 +194,13 @@ export class GuardedJob {
   }
 
   async handle(payload: JobPayload<typeof GuardedJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'start', ${Date.now()})`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'start', ${Date.now()})`.execute(
+      this.#db,
+    );
     await sleep(payload.ms);
-    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'end', ${Date.now()})`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'end', ${Date.now()})`.execute(
+      this.#db,
+    );
   }
 }
 
@@ -206,17 +238,34 @@ export class MailOnceJob {
   }
 
   async handle(payload: JobPayload<typeof MailOnceJob>, job: JobContext): Promise<void> {
-    const send = () => sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'mail')`.execute(this.#db);
+    const send = () =>
+      sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'mail')`.execute(
+        this.#db,
+      );
+
     if (payload.once) await job.once(`fixture-mail:${payload.n}`, send);
     else await send();
     if (job.attempt === 1) {
-      await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'hang')`.execute(this.#db);
+      await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'hang')`.execute(
+        this.#db,
+      );
       await new Promise(() => setInterval(() => {}, 1000));
     }
   }
 }
 
-export const fixtureJobs = [RecordJob, SlowJob, GateJob, HeldJob, StubbornJob, PatientJob, UserJob, GuardedJob, UnguardedJob, MailOnceJob];
+export const fixtureJobs = [
+  RecordJob,
+  SlowJob,
+  GateJob,
+  HeldJob,
+  StubbornJob,
+  PatientJob,
+  UserJob,
+  GuardedJob,
+  UnguardedJob,
+  MailOnceJob,
+];
 
 /**
  * `marmeon fixture:dispatch --count=20 [--unique=key] [--n=1]`: dispatches `fixture.record` jobs at once — after printing
@@ -236,15 +285,20 @@ export class DispatchCommand {
   async handle({ options, output }: CommandInput): Promise<number> {
     const count = Number(options.count ?? 1);
     const n = Number(options.n ?? process.pid);
+
     // Warm up (connections, script loading) on another queue, so the race starts with everything open.
     await this.#queue.size('warm-up');
     output.line('ready');
     for await (const line of createInterface({ input: process.stdin })) if (line === 'go') break;
     const unique = typeof options.unique === 'string' ? options.unique : undefined;
     const ids = await Promise.all(
-      Array.from({ length: count }, () => (unique ? this.#queue.dispatch(RecordJob, { n }, { unique }) : this.#queue.dispatch(RecordJob, { n }))),
+      Array.from({ length: count }, () =>
+        unique ? this.#queue.dispatch(RecordJob, { n }, { unique }) : this.#queue.dispatch(RecordJob, { n }),
+      ),
     );
+
     output.line(`queued ${ids.filter((id) => id !== undefined).length}`);
+
     return 0;
   }
 }

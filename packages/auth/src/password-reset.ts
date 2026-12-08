@@ -25,7 +25,11 @@ export interface PasswordResetTokenTable {
 }
 
 /** The columns readiness waits for on `password_reset_tokens`. */
-export const PASSWORD_RESET_COLUMNS = ['email', 'token_hash', 'created_at'] as const satisfies readonly (keyof PasswordResetTokenTable)[];
+export const PASSWORD_RESET_COLUMNS = [
+  'email',
+  'token_hash',
+  'created_at',
+] as const satisfies readonly (keyof PasswordResetTokenTable)[];
 
 /**
  * Reset tokens: one per e-mail, stored only as SHA-256 (256 random bits need no slow hash),
@@ -40,7 +44,14 @@ export abstract class PasswordResetTokenStore {
 
   /** Refuses to be built itself: the container builds an unbound abstract key as an empty object, which would fail much later. */
   constructor() {
-    if (new.target === PasswordResetTokenStore) throw new ContainerError(withCode('K1', `PasswordResetTokenStore is abstract: bind a store with container.singleton(PasswordResetTokenStore, YourStore).`), { reason: 'unbound', key: 'PasswordResetTokenStore', path: [] });
+    if (new.target === PasswordResetTokenStore)
+      throw new ContainerError(
+        withCode(
+          'K1',
+          `PasswordResetTokenStore is abstract: bind a store with container.singleton(PasswordResetTokenStore, YourStore).`,
+        ),
+        { reason: 'unbound', key: 'PasswordResetTokenStore', path: [] },
+      );
   }
 
   /** A new token for `email`, replacing an older one — an `err` of kind `throttled` while the last one is younger than `throttleSeconds`. */
@@ -50,7 +61,11 @@ export abstract class PasswordResetTokenStore {
    * — one kind for a malformed, unknown, wrong and expired token on purpose. Do the same work with and without a row. Compare the token before its age, so a wrong token writes
    * nothing; the deletion of an expired right token must commit even inside a transaction that returns the err (`commitAnyway`).
    */
-  abstract consume(email: string, token: string, maxAgeSeconds: number): Promise<Result<void, { readonly kind: 'invalid-token' }>>;
+  abstract consume(
+    email: string,
+    token: string,
+    maxAgeSeconds: number,
+  ): Promise<Result<void, { readonly kind: 'invalid-token' }>>;
   abstract forget(email: string): Promise<void>;
   /** Deletes every token older than `maxAgeSeconds` — expired ones nobody used (`marmeon auth:prune-tokens`). How many. */
   abstract prune(maxAgeSeconds: number): Promise<number>;
@@ -65,9 +80,11 @@ export abstract class PasswordResetTokenStore {
  */
 export async function forgetResetLinks(store: PasswordResetTokenStore, user: object): Promise<void> {
   const email = (user as { email?: unknown }).email;
+
   if (typeof email !== 'string' || email === '') return;
   await store.forget(email);
   const normalized = email.trim().toLowerCase();
+
   if (normalized !== email) await store.forget(normalized);
 }
 
@@ -85,7 +102,10 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
     this.#connections = connections;
     this.#clock = clock;
     // The statements are typed on the default name; the name given here is checked and reaches them as an identifier only.
-    this.#table = assertTableName('DatabasePasswordResetTokens', options.table ?? PASSWORD_RESET_TABLE) as typeof PASSWORD_RESET_TABLE;
+    this.#table = assertTableName(
+      'DatabasePasswordResetTokens',
+      options.table ?? PASSWORD_RESET_TABLE,
+    ) as typeof PASSWORD_RESET_TABLE;
   }
 
   /** @internal The table the tokens are in; the readiness check waits for it. */
@@ -95,39 +115,62 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
 
   async create(email: string, throttleSeconds: number): Promise<Result<string, { readonly kind: 'throttled' }>> {
     const db = this.#db();
+
     textKey(this.#connections, email, 'The e-mail address of a reset link');
     const existing = await db.selectFrom(this.#table).select('created_at').where('email', '=', email).executeTakeFirst();
-    if (existing && this.#clock.now() - new Date(existing.created_at).getTime() < throttleSeconds * 1000) return err({ kind: 'throttled' });
+
+    if (existing && this.#clock.now() - new Date(existing.created_at).getTime() < throttleSeconds * 1000)
+      return err({ kind: 'throttled' });
     const value = randomBytes(32).toString('base64url');
     // The ambient transaction: `db` joins it — and inside a caller's transaction this becomes a savepoint.
     const replace = async () => {
       await db.deleteFrom(this.#table).where('email', '=', email).execute();
-      await db.insertInto(this.#table).values({ email, token_hash: sha256(value), created_at: new Date(this.#clock.now()) }).execute();
+      await db
+        .insertInto(this.#table)
+        .values({ email, token_hash: sha256(value), created_at: new Date(this.#clock.now()) })
+        .execute();
     };
+
     // MySQL: read committed, so that two requests for one address do not lock the gap of a row neither has yet, and a deadlock runs again.
     await (onMysql(this.#connections) ? mysqlTransaction(this.#connections, replace) : this.#connections.transaction(replace));
+
     return ok(value);
   }
 
   async consume(email: string, value: string, maxAgeSeconds: number): Promise<Result<void, { readonly kind: 'invalid-token' }>> {
     if (!TOKEN.test(value)) return err({ kind: 'invalid-token' }); // malformed: no query
     const db = this.#db();
+
     textKey(this.#connections, email, 'The e-mail address of a reset link');
     const hash = sha256(value);
-    const row = await db.selectFrom(this.#table).select((eb) => [secret(eb, 'token_hash'), 'created_at']).where('email', '=', email).executeTakeFirst();
+    const row = await db
+      .selectFrom(this.#table)
+      .select((eb) => [secret(eb, 'token_hash'), 'created_at'])
+      .where('email', '=', email)
+      .executeTakeFirst();
+
     if (!row) {
       // The same hash and compare as with a row, so the work does not time whether the address has a link; the result is discarded.
       equal(hash, NO_ROW_HASH);
+
       return err({ kind: 'invalid-token' });
     }
+
     // The token before the age: a wrong token writes nothing, so an expired row's deletion cannot time whether the address has a link.
     if (!equal(hash, row.token_hash)) return err({ kind: 'invalid-token' });
     if (this.#clock.now() - new Date(row.created_at).getTime() >= maxAgeSeconds * 1000) {
       await this.forget(email);
+
       return commitAnyway(err({ kind: 'invalid-token' })); // the deletion stays when an ambient transaction would roll back an err
     }
+
     // Used up — conditionally, so two requests with the same token cannot both succeed.
-    const deleted = await db.deleteFrom(this.#table).where('email', '=', email).where((eb) => secretEquals(eb, 'token_hash', row.token_hash)).executeTakeFirst();
+    const deleted = await db
+      .deleteFrom(this.#table)
+      .where('email', '=', email)
+      .where((eb) => secretEquals(eb, 'token_hash', row.token_hash))
+      .executeTakeFirst();
+
     return deleted.numDeletedRows > 0n ? ok() : err({ kind: 'invalid-token' });
   }
 
@@ -145,6 +188,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
       .deleteFrom(this.#table)
       .where('created_at', '<=', new Date(this.#clock.now() - maxAgeSeconds * 1000))
       .executeTakeFirst();
+
     return Number(result.numDeletedRows);
   }
 
@@ -177,10 +221,13 @@ export class PasswordBroker {
    */
   async createToken(email: string): Promise<Result<{ user: AuthUser; token: string }, { readonly kind: 'unavailable' }>> {
     const users = this.#guard.users();
+
     assertSignInFinder(users);
     const found = await users.findForSignIn(email);
+
     if (!found) return err({ kind: 'unavailable' });
     const created = await this.#guard.passwordResets().create(email, this.#guard.settings.resetThrottleSeconds);
+
     return created.ok ? ok({ user: found.user, token: created.value }) : err({ kind: 'unavailable' });
   }
 
@@ -192,6 +239,7 @@ export class PasswordBroker {
    */
   async deviceCookie(user: AuthUser): Promise<DeviceCookie | undefined> {
     const credentials = await this.#guard.users().findById(idOf(user) as never);
+
     return credentials && this.#guard.signInThrottle.issueDevice(credentials);
   }
 
@@ -203,18 +251,25 @@ export class PasswordBroker {
    */
   async reset(email: string, value: string, password: string): Promise<Result<AuthUser, { readonly kind: 'invalid-token' }>> {
     const users = this.#guard.users();
+
     this.#guard.newPassword().assertReady(); // before the token is spent
     assertSignInFinder(users);
     assertHashable(password); // before the token is spent, for every request alike: a password that cannot be hashed must not use the link up
     const consumed = await this.#guard.passwordResets().consume(email, value, this.#guard.settings.resetMinutes * 60);
+
     if (!consumed.ok) return consumed; // as the store made it: an expired token's deletion keeps its commitAnyway
     const found = await users.findForSignIn(email);
+
     if (!found) return commitAnyway(err({ kind: 'invalid-token' })); // the token is used up for good
-    const { revoked, failure } = await this.#guard.newPassword().store(users, idOf(found.user), await this.#hasher.make(password), 'reset', found.user);
+    const { revoked, failure } = await this.#guard
+      .newPassword()
+      .store(users, idOf(found.user), await this.#hasher.make(password), 'reset', found.user);
+
     // The owner is back in: the account takes passwords again, if guesses had shut it (best effort: the reset already stands).
     await this.#guard.signInThrottle.clearAccount(idOf(found.user));
     if (failure !== undefined) throw failure.error; // a listener of the factors' removal threw: the reset stands, the caller is told
     await dispatchForGuard(this.#guard, this.#events, new PasswordReset(found.user, revoked));
+
     return ok(found.user);
   }
 }
@@ -229,5 +284,6 @@ function sha256(value: string): string {
 function equal(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
+
   return left.byteLength === right.byteLength && timingSafeEqual(left, right);
 }

@@ -43,7 +43,10 @@ export class StoreGuestLabController extends LabController {
 
   handle(ctx: ContextOf<typeof StoreGuestLabRequest>) {
     this.enabled();
-    return this.redirect('/lab/guests/new').flash('toast', { kind: 'success', message: `Added ${ctx.body.name} — nothing was saved.` });
+    return this.redirect('/lab/guests/new').flash('toast', {
+      kind: 'success',
+      message: `Added ${ctx.body.name} — nothing was saved.`,
+    });
   }
 }
 
@@ -53,6 +56,9 @@ export class UpdateGuestLabController extends LabController {
 
   handle(ctx: ContextOf<typeof UpdateGuestLabRequest>) {
     this.enabled();
-    return this.redirect('/lab/guests/edit').flash('toast', { kind: 'success', message: `Changed ${ctx.body.name} — nothing was saved.` });
+    return this.redirect('/lab/guests/edit').flash('toast', {
+      kind: 'success',
+      message: `Changed ${ctx.body.name} — nothing was saved.`,
+    });
   }
 }

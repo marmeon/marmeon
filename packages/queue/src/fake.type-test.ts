@@ -11,6 +11,7 @@ class Mailing {
 
 export function JobContextAssertions() {
   const job = fakeJobContext({ attempt: 2, queue: 'mail' });
+
   job.assertFailed().assertFailed('x').assertFailed(/x/).assertFailed(TypeError);
   job.assertReleased().assertReleased(30).assertReleased({ minutes: 5 });
   // @ts-expect-error — a reason is a string, a pattern or an error class
@@ -39,9 +40,16 @@ export function BatchAndFlowFakes(queue: QueueFake) {
   const batch = queue.batches()[0]!;
   const first: string | undefined = batch.jobs[0]?.job.job;
   const after: string | undefined = batch.then?.id;
+
   void [first, after];
-  queue.assertBatched().assertBatched((entry) => entry.allowFailures && entry.jobs.length > 1).assertBatchCount(2).assertNothingBatched();
-  queue.assertFlowDispatched(Mailing).assertFlowDispatched(Mailing, (flow) => flow.onChildFailure === 'continue' && flow.flows.length === 0);
+  queue
+    .assertBatched()
+    .assertBatched((entry) => entry.allowFailures && entry.jobs.length > 1)
+    .assertBatchCount(2)
+    .assertNothingBatched();
+  queue
+    .assertFlowDispatched(Mailing)
+    .assertFlowDispatched(Mailing, (flow) => flow.onChildFailure === 'continue' && flow.flows.length === 0);
   // @ts-expect-error — a count is a number
   queue.assertBatchCount('2');
   // @ts-expect-error — the match tests a batch, not a payload
@@ -60,8 +68,10 @@ export function JobContextBatchAndFlow() {
     children: [{ id: 'c', job: 'test.mailing', status: 'processed' }],
     results: [[Mailing, { id: 1 }]],
   });
+
   job.assertAdded(Mailing).assertAdded(Mailing, 2);
   const added: readonly { readonly job: unknown; readonly payload: unknown; readonly id: string }[] = job.added;
+
   void added;
   // @ts-expect-error — a batch needs its id
   fakeJobContext({ batch: { name: 'import' } });

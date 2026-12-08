@@ -23,7 +23,16 @@ export class PruneTokensCommand {
   static description = 'Delete expired password reset and API tokens, and sign-ins that are over';
   static usage = '[--hours=0] [--guard=<name>]';
   static options = { hours: { type: 'string' }, ...GUARD_OPTION } as const;
-  static inject = [PasswordResetTokenStore, AccessTokenStore, AuthConfig, SessionConfig, SignInStore, Container, Clock, OperatorGuards];
+  static inject = [
+    PasswordResetTokenStore,
+    AccessTokenStore,
+    AuthConfig,
+    SessionConfig,
+    SignInStore,
+    Container,
+    Clock,
+    OperatorGuards,
+  ];
 
   readonly #resets: PasswordResetTokenStore;
   readonly #access: AccessTokenStore;
@@ -34,7 +43,16 @@ export class PruneTokensCommand {
   readonly #container: Pick<Container, 'has' | 'make'> | undefined;
   readonly #guards: OperatorGuards | undefined;
 
-  constructor(resets: PasswordResetTokenStore, access: AccessTokenStore, config: AuthConfig, sessionConfig: SessionConfig, signIns: SignInStore, container?: Pick<Container, 'has' | 'make'>, clock: Clock = new SystemClock(), guards?: OperatorGuards) {
+  constructor(
+    resets: PasswordResetTokenStore,
+    access: AccessTokenStore,
+    config: AuthConfig,
+    sessionConfig: SessionConfig,
+    signIns: SignInStore,
+    container?: Pick<Container, 'has' | 'make'>,
+    clock: Clock = new SystemClock(),
+    guards?: OperatorGuards,
+  ) {
     this.#guards = guards;
     this.#clock = clock;
     this.#container = container;
@@ -47,45 +65,80 @@ export class PruneTokensCommand {
 
   async handle({ args, options, output }: CommandInput): Promise<number> {
     if (args.length > 0) {
-      throw new CommandArgumentsError(`auth:prune-tokens takes no arguments (got "${args.join(' ')}"). To prune one guard of a package, pass --guard=<name>.`);
+      throw new CommandArgumentsError(
+        `auth:prune-tokens takes no arguments (got "${args.join(' ')}"). To prune one guard of a package, pass --guard=<name>.`,
+      );
     }
+
     const hours = options.hours === undefined ? 0 : Number(options.hours);
+
     if (!Number.isFinite(hours) || hours < 0) {
-      throw new CommandArgumentsError(`--hours must be a number ≥ 0 (API tokens expired longer ago than that are deleted), not ${String(options.hours)}.`);
+      throw new CommandArgumentsError(
+        `--hours must be a number ≥ 0 (API tokens expired longer ago than that are deleted), not ${String(options.hours)}.`,
+      );
     }
+
     // Without the lookup (a command built by hand) no guard can be named, and the option is refused like an unknown name.
     const guards = this.#guards ?? new OperatorGuards({ make: () => undefined as never }, { has: () => false });
     const target = guards.resolve(options.guard);
+
     if (!target.ok) {
       output.error(target.error.message);
+
       return 1;
     }
+
     const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
     const named = target.value.name;
     // Named: that guard alone, or the app alone with `web`. Not named: every package guard, and the app when it has users of its own.
     const names = options.guard === undefined ? guards.names() : named === undefined ? [] : [named];
     // An app whose only users belong to package guards has no tables of its own to prune; an app without guards keeps what it always did.
-    const skipApp = options.guard === undefined && this.#container !== undefined && guards.names().length > 0 && !authenticationIsSetUp(this.#container);
+    const skipApp =
+      options.guard === undefined &&
+      this.#container !== undefined &&
+      guards.names().length > 0 &&
+      !authenticationIsSetUp(this.#container);
+
     if (named === undefined && !skipApp) {
       const resets = await this.#resets.prune(this.#config.resetMinutes * 60);
       const access = await this.#access.prune(hours * 3600);
-      const signIns = await this.#signIns.prune({ idleSeconds: this.#sessionConfig.lifetimeMinutes * 60, maxSeconds: this.#config.sessionMaxSeconds }, this.#config.rememberDays);
+      const signIns = await this.#signIns.prune(
+        { idleSeconds: this.#sessionConfig.lifetimeMinutes * 60, maxSeconds: this.#config.sessionMaxSeconds },
+        this.#config.rememberDays,
+      );
       // Opt-in: the store exists only where the app bound one.
-      const changes = this.#container?.has(EmailChangeStore) ? await this.#container.make(EmailChangeStore).prune(new Date(this.#clock.now())) : undefined;
-      const parts = [count(resets, 'password reset token'), count(access, 'API token'), count(signIns, 'sign-in'), ...(changes === undefined ? [] : [`${changes} change${changes === 1 ? '' : 's'} of address`])];
+      const changes = this.#container?.has(EmailChangeStore)
+        ? await this.#container.make(EmailChangeStore).prune(new Date(this.#clock.now()))
+        : undefined;
+      const parts = [
+        count(resets, 'password reset token'),
+        count(access, 'API token'),
+        count(signIns, 'sign-in'),
+        ...(changes === undefined ? [] : [`${changes} change${changes === 1 ? '' : 's'} of address`]),
+      ];
+
       output.success(`Pruned ${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}.`);
     } else if (named === undefined) {
       output.line('Skipped the app: it has no users of its own (no UserProvider is bound).');
     }
+
     for (const name of names) {
       // The guard's own stores and settings; only the idle lifetime is the app's, since the browser's session is shared (as in `Auth`).
       const found = guards.resolve(name);
+
       if (!found.ok) throw new Error(found.error.message);
       const context: GuardContext = found.value.context();
       const resets = await context.passwordResets().prune(context.settings.resetMinutes * 60);
-      const signIns = await context.signIns().prune({ idleSeconds: this.#sessionConfig.lifetimeMinutes * 60, maxSeconds: context.settings.sessionMaxSeconds }, context.settings.rememberDays);
+      const signIns = await context
+        .signIns()
+        .prune(
+          { idleSeconds: this.#sessionConfig.lifetimeMinutes * 60, maxSeconds: context.settings.sessionMaxSeconds },
+          context.settings.rememberDays,
+        );
+
       output.success(`Pruned ${count(resets, 'password reset token')} and ${count(signIns, 'sign-in')} of the guard '${name}'.`);
     }
+
     return 0;
   }
 }

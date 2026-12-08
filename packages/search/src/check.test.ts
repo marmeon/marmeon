@@ -46,18 +46,22 @@ const RESTORE =
   'The migration of @marmeon/search creates it, so it was changed or dropped after that migration ran: create it again in a migration of your app, with the statement of that migration.';
 
 const running: { close: () => Promise<void> }[] = [];
+
 afterEach(async () => {
   for (const app of running.splice(0)) await app.close();
 });
 
 async function started(driver: 'sqlite' | 'pgsql', config: Parameters<typeof migratedApp>[3] = []): Promise<Application> {
   const migrated = await migratedApp(driver, [PageIndex], {}, config);
+
   running.push(migrated);
+
   return migrated.app;
 }
 
 /** What `marmeon check` gets from the check of a booted app, built by the container as `marmeon check` builds it. */
-const check = async (app: Application): Promise<readonly CheckProblem[]> => app.container.createScope().make(SearchIndexesCheck).handle();
+const check = async (app: Application): Promise<readonly CheckProblem[]> =>
+  app.container.createScope().make(SearchIndexesCheck).handle();
 
 const run = async (app: Application, statement: string): Promise<void> => {
   await sql.raw(statement).execute(app.container.make(Connections).get());
@@ -70,7 +74,9 @@ const error = (message: string, fix?: string): CheckProblem => ({
   ...(fix === undefined ? {} : { fix }),
   docs: DOCS,
 });
-const missingUnique = error(`The table search_documents has no unique index search_documents_index_name_key_unique, so every write of a document fails. ${RESTORE}`);
+const missingUnique = error(
+  `The table search_documents has no unique index search_documents_index_name_key_unique, so every write of a document fails. ${RESTORE}`,
+);
 const otherUnique = error(
   `The index search_documents_index_name_key_unique is not the unique index on (index_name, key) the search migration makes, or a build of it failed and left it invalid. ${RESTORE}`,
 );
@@ -89,10 +95,12 @@ describe('SearchIndexesCheck', () => {
       writes: 'queue',
       inspect: async (_given: readonly IndexInfo[], context?: { signal?: AbortSignal }) => {
         signals.push(context?.signal);
+
         return 'nothing';
       },
     } as unknown as SearchDriver;
     const { signal } = new AbortController();
+
     await expect(new SearchIndexesCheck(indexes, driver).handle({ signal })).rejects.toThrow(
       new TypeError('inspect() of the search driver must return a list of SearchProblem objects.'),
     );
@@ -101,6 +109,7 @@ describe('SearchIndexesCheck', () => {
 
   it('passes without a line for a driver without inspect()', async () => {
     const driver = { writes: 'after-commit' } as unknown as SearchDriver;
+
     expect(await new SearchIndexesCheck(indexes, driver).handle()).toEqual([]);
   });
 
@@ -118,10 +127,15 @@ describe('SearchIndexesCheck', () => {
       writes: 'queue',
       inspect: async (given: readonly IndexInfo[]) => {
         seen.push(given);
+
         return found;
       },
     } as unknown as SearchDriver;
-    expect(await new SearchIndexesCheck(indexes, driver).handle()).toEqual([error('The server is down.'), error('pages: has no index yet.', 'marmeon search:rebuild pages')]);
+
+    expect(await new SearchIndexesCheck(indexes, driver).handle()).toEqual([
+      error('The server is down.'),
+      error('pages: has no index yet.', 'marmeon search:rebuild pages'),
+    ]);
     expect(seen).toEqual([[indexes.info(PageIndex)]]);
   });
 });
@@ -134,13 +148,17 @@ describe('the database driver in marmeon check on SQLite', () => {
   it('names each trigger that is missing', async () => {
     for (const trigger of ['search_documents_ai', 'search_documents_ad', 'search_documents_au']) {
       const app = await started('sqlite');
+
       await run(app, `drop trigger ${trigger}`);
-      expect(await check(app)).toEqual([error(`The default database has no trigger ${trigger}, which keeps search_documents_fts current. ${RESTORE}`)]);
+      expect(await check(app)).toEqual([
+        error(`The default database has no trigger ${trigger}, which keeps search_documents_fts current. ${RESTORE}`),
+      ]);
     }
   });
 
   it('names the unique index of the upserts when it is missing, not unique, partial or over other columns', async () => {
     const app = await started('sqlite');
+
     await run(app, 'drop index search_documents_index_name_key_unique');
     expect(await check(app)).toEqual([missingUnique]);
     for (const statement of [
@@ -153,12 +171,14 @@ describe('the database driver in marmeon check on SQLite', () => {
       expect(await check(app), statement).toEqual([otherUnique]);
       await run(app, 'drop index search_documents_index_name_key_unique');
     }
+
     await run(app, 'create unique index search_documents_index_name_key_unique on search_documents (index_name, key)');
     expect(await check(app)).toEqual([]);
   });
 
   it('takes no trigger of that name on another table, and names search_rebuilds next to another gap', async () => {
     const app = await started('sqlite');
+
     await run(app, 'drop trigger search_documents_ad');
     await run(app, 'create trigger search_documents_ad after delete on pages begin select 1; end');
     await run(app, 'drop table search_rebuilds');
@@ -170,9 +190,12 @@ describe('the database driver in marmeon check on SQLite', () => {
 
   it('takes no view for the table search_documents', async () => {
     const app = await started('sqlite');
+
     await run(app, 'alter table search_documents rename to search_documents_old');
     await run(app, 'create view search_documents as select * from search_documents_old');
-    expect(await check(app)).toEqual([error('The default database has no table search_documents, which SEARCH_DRIVER=database needs.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error('The default database has no table search_documents, which SEARCH_DRIVER=database needs.', MIGRATE),
+    ]);
   });
 
   it('is an error with D2 when the migration of the package is in the app but has not run', async () => {
@@ -181,60 +204,86 @@ describe('the database driver in marmeon check on SQLite', () => {
         root: workspaceTempDir('marmeon-search-check-'),
         discover: false,
         providers: [DatabaseServiceProvider, SearchServiceProvider],
-        modules: [defineModule({ name: 'pages', searchIndexes: [PageIndex] }), defineModule({ name: 'system', migrations: SearchServiceProvider.migrations.from })],
+        modules: [
+          defineModule({ name: 'pages', searchIndexes: [PageIndex] }),
+          defineModule({ name: 'system', migrations: SearchServiceProvider.migrations.from }),
+        ],
       },
       { env: { LOG_LEVEL: 'silent', NODE_ENV: 'test', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', SEARCH_DRIVER: 'database' } },
     );
+
     running.push({ close: () => app.shutdown() });
     await expect(check(app)).rejects.toThrow(/^\[marmeon:D2\] /);
   });
 
   it('names a missing FTS5 table, and a table of that name that is no FTS5 table', async () => {
     const app = await started('sqlite');
+
     await run(app, 'drop table search_documents_fts');
-    expect(await check(app)).toEqual([error(`The default database has no FTS5 table search_documents_fts, which every search reads. ${RESTORE}`)]);
+    expect(await check(app)).toEqual([
+      error(`The default database has no FTS5 table search_documents_fts, which every search reads. ${RESTORE}`),
+    ]);
     await run(app, 'create table search_documents_fts (a text, b text, c text, d text)');
     expect(await check(app)).toEqual([error(`The table search_documents_fts is no FTS5 table. ${RESTORE}`)]);
   });
 
   it('names a missing table search_rebuilds with the commands that make it', async () => {
     const app = await started('sqlite');
+
     await run(app, 'drop table search_rebuilds');
-    expect(await check(app)).toEqual([error('The default database has no table search_rebuilds, which SEARCH_DRIVER=database needs.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error('The default database has no table search_rebuilds, which SEARCH_DRIVER=database needs.', MIGRATE),
+    ]);
   });
 
   it('names only the missing table search_documents, not what hangs on it', async () => {
     const app = await started('sqlite');
+
     await run(app, 'drop table search_documents');
-    expect(await check(app)).toEqual([error('The default database has no table search_documents, which SEARCH_DRIVER=database needs.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error('The default database has no table search_documents, which SEARCH_DRIVER=database needs.', MIGRATE),
+    ]);
   });
 
   it('says once that the migration has not run when neither table is there', async () => {
     const app = await started('sqlite');
+
     for (const table of ['search_documents_fts', 'search_rebuilds', 'search_documents']) await run(app, `drop table ${table}`);
-    expect(await check(app)).toEqual([error('The default database has neither search_documents nor search_rebuilds: the migration of @marmeon/search has not run.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error(
+        'The default database has neither search_documents nor search_rebuilds: the migration of @marmeon/search has not run.',
+        MIGRATE,
+      ),
+    ]);
   });
 });
 
 describe.skipIf(!PGSQL_URL)('the database driver in marmeon check on Postgres', () => {
   it('passes when the migration ran, then names each GIN index and the vector column as they go missing or change', async () => {
     const app = await started('pgsql');
+
     expect(await check(app)).toEqual([]);
 
     await run(app, 'drop index search_documents_vector_index');
-    const noVectorIndex = error(`The table search_documents has no GIN index search_documents_vector_index, so a search reads every row. ${RESTORE}`);
+    const noVectorIndex = error(
+      `The table search_documents has no GIN index search_documents_vector_index, so a search reads every row. ${RESTORE}`,
+    );
+
     expect(await check(app)).toEqual([noVectorIndex]);
 
     await run(app, 'create index search_documents_vector_index on search_documents (index_name)');
     const otherVectorIndex = error(
       `The index search_documents_vector_index is not the GIN index the search migration makes, or a build of it failed and left it invalid. ${RESTORE}`,
     );
+
     expect(await check(app)).toEqual([otherVectorIndex]);
 
     await run(app, 'drop index search_documents_filters_index');
     expect(await check(app)).toEqual([
       otherVectorIndex,
-      error(`The table search_documents has no GIN index search_documents_filters_index, so a search reads every row. ${RESTORE}`),
+      error(
+        `The table search_documents has no GIN index search_documents_filters_index, so a search reads every row. ${RESTORE}`,
+      ),
     ]);
 
     await run(app, 'drop index search_documents_vector_index');
@@ -248,15 +297,22 @@ describe.skipIf(!PGSQL_URL)('the database driver in marmeon check on Postgres', 
 
     // A tsvector index cannot stay on a text column.
     await run(app, 'drop index search_documents_vector_index');
-    await run(app, 'alter table search_documents alter column vector drop default, alter column vector type text using vector::text');
+    await run(
+      app,
+      'alter table search_documents alter column vector drop default, alter column vector type text using vector::text',
+    );
     expect(await check(app)).toEqual([error(`The column search_documents.vector is no tsvector. ${RESTORE}`), noVectorIndex]);
 
     await run(app, 'alter table search_documents drop column vector');
-    expect(await check(app)).toEqual([error(`The table search_documents has no column vector (tsvector). ${RESTORE}`), noVectorIndex]);
+    expect(await check(app)).toEqual([
+      error(`The table search_documents has no column vector (tsvector). ${RESTORE}`),
+      noVectorIndex,
+    ]);
   });
 
   it('names the unique index of the upserts when it is missing, not unique, over other columns or invalid', async () => {
     const app = await started('pgsql');
+
     await run(app, 'drop index search_documents_index_name_key_unique');
     expect(await check(app)).toEqual([missingUnique]);
     for (const statement of [
@@ -268,18 +324,26 @@ describe.skipIf(!PGSQL_URL)('the database driver in marmeon check on Postgres', 
       expect(await check(app), statement).toEqual([otherUnique]);
       await run(app, 'drop index search_documents_index_name_key_unique');
     }
+
     // `on conflict` refuses a deferrable constraint as its arbiter, though its index reads like the migration's.
-    await run(app, 'alter table search_documents add constraint search_documents_index_name_key_unique unique (index_name, key) deferrable');
+    await run(
+      app,
+      'alter table search_documents add constraint search_documents_index_name_key_unique unique (index_name, key) deferrable',
+    );
     expect(await check(app)).toEqual([otherUnique]);
     await run(app, 'alter table search_documents drop constraint search_documents_index_name_key_unique');
     await run(app, 'create unique index search_documents_index_name_key_unique on search_documents (index_name, key)');
     expect(await check(app)).toEqual([]);
-    await run(app, "update pg_index set indisvalid = false where indexrelid = 'search_documents_index_name_key_unique'::regclass");
+    await run(
+      app,
+      "update pg_index set indisvalid = false where indexrelid = 'search_documents_index_name_key_unique'::regclass",
+    );
     expect(await check(app)).toEqual([otherUnique]);
   });
 
   it('names a configuration of the language map that the database does not have', async () => {
     const app = await started('pgsql', [defineSearch({ languages: { eo: 'esperanto_missing' } })]);
+
     expect(await check(app)).toEqual([
       error(
         'The search languages map to the text search configuration esperanto_missing, which the database does not have. Create it in a migration, or map the language to another one in defineSearch({ languages }).',
@@ -289,18 +353,29 @@ describe.skipIf(!PGSQL_URL)('the database driver in marmeon check on Postgres', 
 
   it('names the missing tables, and says once that the migration has not run when neither is there', async () => {
     const app = await started('pgsql');
+
     await run(app, 'drop table search_rebuilds');
-    expect(await check(app)).toEqual([error('The default database has no table search_rebuilds, which SEARCH_DRIVER=database needs.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error('The default database has no table search_rebuilds, which SEARCH_DRIVER=database needs.', MIGRATE),
+    ]);
     await run(app, 'drop table search_documents');
-    expect(await check(app)).toEqual([error('The default database has neither search_documents nor search_rebuilds: the migration of @marmeon/search has not run.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error(
+        'The default database has neither search_documents nor search_rebuilds: the migration of @marmeon/search has not run.',
+        MIGRATE,
+      ),
+    ]);
   });
 
   it('looks a table up through the search path, as the statements of the driver find it', async () => {
     const app = await started('pgsql');
+
     // A table of that name in a schema off the search path is not the one the driver reads.
     await run(app, 'create schema elsewhere');
     await run(app, 'alter table search_rebuilds set schema elsewhere');
-    expect(await check(app)).toEqual([error('The default database has no table search_rebuilds, which SEARCH_DRIVER=database needs.', MIGRATE)]);
+    expect(await check(app)).toEqual([
+      error('The default database has no table search_rebuilds, which SEARCH_DRIVER=database needs.', MIGRATE),
+    ]);
   });
 });
 
@@ -359,6 +434,7 @@ describe('the meilisearch driver in marmeon check', () => {
       lookup: async () => ['10.0.0.5'],
       sleep: async () => {},
     });
+
     return new MeilisearchDriver(client, logger, targets).inspect(indexes);
   }
 
@@ -367,6 +443,7 @@ describe('the meilisearch driver in marmeon check', () => {
 
   it('passes when the server is recent enough and each index has the settings of its class', async () => {
     const http = meili();
+
     expect(await inspect(http, noRebuilds)).toEqual([]);
     expect(http.requests.map((request) => `${request.method} ${request.url}`)).toEqual([
       `GET ${BASE}/version`,
@@ -385,18 +462,22 @@ describe('the meilisearch driver in marmeon check', () => {
       ['1.40.0-rc.1', undefined],
       ['2.0.0', undefined],
     ];
+
     for (const [version, message] of cases) {
       const found = await inspect(meili().respond(`${BASE}/version`, Response.json({ pkgVersion: version })), noRebuilds);
+
       expect(found).toEqual(message === undefined ? [] : [{ message }]);
     }
   });
 
   it('names an index the server does not have, with the rebuild that creates it, and asks nothing more of it', async () => {
     const http = meili([]).respond(`${BASE}/indexes/pages`, Response.json({ code: 'index_not_found' }, { status: 404 }));
+
     expect(await inspect(http, noRebuilds)).toEqual([
       {
         index: 'pages',
-        message: 'Meilisearch at meili.internal:7700 has no index "pages" yet: a search of it fails, and so does every job that writes to it.',
+        message:
+          'Meilisearch at meili.internal:7700 has no index "pages" yet: a search of it fails, and so does every job that writes to it.',
         fix: rebuild,
       },
     ]);
@@ -433,9 +514,14 @@ describe('the meilisearch driver in marmeon check', () => {
         'searchable attributes, filterable attributes, maxTotalHits',
       ],
     ];
+
     for (const [changed, differences] of cases) {
-      const http = meili().respond(`${BASE}/indexes/pages/settings`, Response.json({ ...meilisearchSettings(PAGES), ...changed }));
+      const http = meili().respond(
+        `${BASE}/indexes/pages/settings`,
+        Response.json({ ...meilisearchSettings(PAGES), ...changed }),
+      );
       const found = await inspect(http, noRebuilds);
+
       expect(found).toEqual(
         differences === undefined
           ? []
@@ -458,6 +544,7 @@ describe('the meilisearch driver in marmeon check', () => {
     ] as const) {
       const http = meili().respond(`${BASE}/version`, Response.json({ code: 'internal' }, { status }));
       const found = await inspect(http, noRebuilds);
+
       expect(found).toEqual([
         {
           message: `Meilisearch at meili.internal:7700 could not be asked: Meilisearch answered ${status} (internal).${extra}`,
@@ -466,10 +553,14 @@ describe('the meilisearch driver in marmeon check', () => {
       expect(JSON.stringify(found)).not.toContain(KEY);
       expect(http.requests).toHaveLength(1);
     }
+
     const unreachable = await inspect(
-      meili().respond(`${BASE}/indexes/pages/settings`, () => Promise.reject(new fetchModule.FetchError('network', 'connection refused'))),
+      meili().respond(`${BASE}/indexes/pages/settings`, () =>
+        Promise.reject(new fetchModule.FetchError('network', 'connection refused')),
+      ),
       noRebuilds,
     );
+
     expect(unreachable).toEqual([
       {
         message: 'Meilisearch at meili.internal:7700 could not be asked: The request to Meilisearch failed.',
@@ -490,6 +581,7 @@ describe('the meilisearch driver in marmeon check', () => {
       'xpages__rebuild_0123abcd',
     ];
     const underway: RebuildTargets = async () => new Map([['pages', 'pages__rebuild_89abcdef']]);
+
     expect(await inspect(meili(uids), underway)).toEqual([
       {
         index: 'pages',
@@ -504,6 +596,7 @@ describe('the meilisearch driver in marmeon check', () => {
     const http = meili(['pages', 'pages__rebuild_0123abcd'])
       .respond(`${BASE}/indexes/pages__rebuild_0123abcd`, Response.json({ uid: 'pages__rebuild_0123abcd' }))
       .respond(`${BASE}/indexes/pages__rebuild_0123abcd/settings`, Response.json(meilisearchSettings(target)));
+
     expect(await inspect(http, noRebuilds, [PAGES, target])).toEqual([]);
   });
 
@@ -517,6 +610,7 @@ describe('the meilisearch driver in marmeon check', () => {
       fetch: () => fetchModule,
       lookup: async () => ['10.0.0.5'],
     });
+
     await expect(new MeilisearchDriver(client, logger, noRebuilds).inspect([PAGES])).rejects.toThrow(new RangeError('a bug'));
   });
 
@@ -525,10 +619,20 @@ describe('the meilisearch driver in marmeon check', () => {
     // The check runs out of time while the first request is answered.
     const http = meili().respond(`${BASE}/version`, () => {
       controller.abort(new Error('the check ran out of time'));
+
       return Response.json({ pkgVersion: '1.34.3' });
     });
-    const client = new MeilisearchClient({ url: new URL(BASE), apiKey: KEY, http: () => http, fetch: () => fetchModule, lookup: async () => ['10.0.0.5'] });
-    await expect(new MeilisearchDriver(client, logger, noRebuilds).inspect([PAGES], { signal: controller.signal })).rejects.toThrow('the check ran out of time');
+    const client = new MeilisearchClient({
+      url: new URL(BASE),
+      apiKey: KEY,
+      http: () => http,
+      fetch: () => fetchModule,
+      lookup: async () => ['10.0.0.5'],
+    });
+
+    await expect(
+      new MeilisearchDriver(client, logger, noRebuilds).inspect([PAGES], { signal: controller.signal }),
+    ).rejects.toThrow('the check ran out of time');
     expect(http.requests.map((request) => request.url)).toEqual([`${BASE}/version`]);
   });
 
@@ -536,21 +640,37 @@ describe('the meilisearch driver in marmeon check', () => {
     const controller = new AbortController();
     const http = meili().respond(`${BASE}/indexes/pages/settings`, () => {
       controller.abort(new Error('the check ran out of time'));
+
       return new Promise<Response>(() => {});
     });
-    const client = new MeilisearchClient({ url: new URL(BASE), apiKey: KEY, http: () => http, fetch: () => fetchModule, lookup: async () => ['10.0.0.5'] });
-    await expect(new MeilisearchDriver(client, logger, noRebuilds).inspect([PAGES], { signal: controller.signal })).rejects.toThrow('the check ran out of time');
+    const client = new MeilisearchClient({
+      url: new URL(BASE),
+      apiKey: KEY,
+      http: () => http,
+      fetch: () => fetchModule,
+      lookup: async () => ['10.0.0.5'],
+    });
+
+    await expect(
+      new MeilisearchDriver(client, logger, noRebuilds).inspect([PAGES], { signal: controller.signal }),
+    ).rejects.toThrow('the check ran out of time');
     expect(http.requests).toHaveLength(3);
   });
 
   it('names a list of indexes it cannot read', async () => {
     const http = meili().respond(new RegExp(`^${BASE}/indexes\\?`), Response.json({ indexes: [] }));
-    const unreadable = { message: 'Meilisearch at meili.internal:7700 answered GET /indexes with a body that is no list of indexes.' };
+    const unreadable = {
+      message: 'Meilisearch at meili.internal:7700 answered GET /indexes with a body that is no list of indexes.',
+    };
+
     expect(await inspect(http, noRebuilds)).toEqual([unreadable]);
     // The missing table is still named: without it no change reaches Meilisearch.
     expect(await inspect(http, async () => undefined)).toEqual([
       unreadable,
-      { message: 'The default database has no table search_rebuilds, which the job marmeon.search.sync reads for every change.', fix: MIGRATE },
+      {
+        message: 'The default database has no table search_rebuilds, which the job marmeon.search.sync reads for every change.',
+        fix: MIGRATE,
+      },
     ]);
   });
 
@@ -558,16 +678,23 @@ describe('the meilisearch driver in marmeon check', () => {
     const total = 10_001;
     const http = meili().respond(new RegExp(`^${BASE}/indexes\\?`), (request) => {
       const offset = Number(new URL(request.url).searchParams.get('offset'));
-      const uids = Array.from({ length: Math.min(100, total - offset) }, (_, i) => (offset + i === total - 1 ? 'pages__rebuild_0123abcd' : `x${offset + i}`));
+      const uids = Array.from({ length: Math.min(100, total - offset) }, (_, i) =>
+        offset + i === total - 1 ? 'pages__rebuild_0123abcd' : `x${offset + i}`,
+      );
+
       return Response.json({ results: uids.map((uid) => ({ uid })), offset, limit: 100, total });
     });
     const found = await inspect(http, noRebuilds);
-    expect(found.map((problem) => problem.message)).toEqual([expect.stringContaining('"pages__rebuild_0123abcd" is the target of a rebuild that no row')]);
+
+    expect(found.map((problem) => problem.message)).toEqual([
+      expect.stringContaining('"pages__rebuild_0123abcd" is the target of a rebuild that no row'),
+    ]);
     expect(http.requests.filter((request) => request.url.includes('/indexes?'))).toHaveLength(101);
   });
 
   it('reports no rebuild target without a reader of search_rebuilds, since it cannot tell one from a live target', async () => {
     const http = meili(['pages', 'pages__rebuild_0123abcd']);
+
     expect(await inspect(http)).toEqual([]);
     expect(http.requests.some((request) => request.url.includes('/indexes?'))).toBe(false);
   });
@@ -608,7 +735,10 @@ describe('the meilisearch driver in marmeon check', () => {
         }),
       );
     const found = await inspect(http, noRebuilds);
-    expect(found.map((problem) => problem.message)).toEqual([expect.stringContaining('"pages__rebuild_0123abcd" is the target of a rebuild that no row')]);
+
+    expect(found.map((problem) => problem.message)).toEqual([
+      expect.stringContaining('"pages__rebuild_0123abcd" is the target of a rebuild that no row'),
+    ]);
     expect(http.requests.filter((request) => request.url.includes('/indexes?'))).toHaveLength(2);
   });
 
@@ -671,19 +801,26 @@ describe('the meilisearch driver in marmeon check', () => {
           override: (container) => container.instance(HttpClient, http),
         },
       );
+
       running.push({ close: () => app.shutdown() });
+
       return app;
     };
     const leftover = error(
       'pages: The Meilisearch index "pages__rebuild_0123abcd" is the target of a rebuild that no row of search_rebuilds names any more. Delete it, in the Meilisearch dashboard or with DELETE /indexes/pages__rebuild_0123abcd.',
     );
+
     // Before marmeon publish: the app has no migration of the package, so no table.
     expect(await check(await start(false))).toEqual([
-      error('The default database has no table search_rebuilds, which the job marmeon.search.sync reads for every change.', MIGRATE),
+      error(
+        'The default database has no table search_rebuilds, which the job marmeon.search.sync reads for every change.',
+        MIGRATE,
+      ),
       leftover,
     ]);
 
     const app = await start(true);
+
     // Published, not migrated: the database refuses every query, so the check is an error that says to migrate.
     await expect(check(app)).rejects.toThrow(/^\[marmeon:D2\] /);
     await app.container.make(Migrator).migrate();

@@ -1,4 +1,12 @@
-import { ConsoleLogger, createApplication, defineModule, Logger, type Container, type ErrorReport, type ErrorReporter } from '@marmeon/core';
+import {
+  ConsoleLogger,
+  createApplication,
+  defineModule,
+  Logger,
+  type Container,
+  type ErrorReport,
+  type ErrorReporter,
+} from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { AfterResponse, defer, HttpError, HttpServiceProvider, view, type HttpContext, type SsrRender } from '@marmeon/http';
 import type { Next } from '@marmeon/router';
@@ -18,20 +26,24 @@ const reports: ErrorReport[] = [];
 let flushed = 0;
 /** Set by a test: what the reporter does with each report, in its own context (it asks the app for another failing request). */
 let reaction: (() => Promise<unknown>) | undefined;
+
 class Collecting implements ErrorReporter {
   async report(report: ErrorReport): Promise<void> {
     reports.push(report);
     await reaction?.();
   }
+
   async flush(): Promise<void> {
     flushed++;
   }
 }
 const errorLines: string[] = [];
+
 class CountingLogger extends ConsoleLogger {
   override error(message: string): void {
     errorLines.push(message);
   }
+
   override child(): Logger {
     return this;
   }
@@ -52,10 +64,13 @@ const render: SsrRender = async (page, options = {}) => {
   const html = new ReadableStream<Uint8Array>({
     async start(controller) {
       controller.enqueue(encoder.encode('<main>shell</main>'));
-      await Promise.all(groups.map(async (group) => controller.enqueue(encoder.encode(JSON.stringify(await options.resolveDeferred?.(group))))));
+      await Promise.all(
+        groups.map(async (group) => controller.enqueue(encoder.encode(JSON.stringify(await options.resolveDeferred?.(group))))),
+      );
       controller.close();
     },
   });
+
   return { html, streamedProps: groups };
 };
 
@@ -64,10 +79,12 @@ class AfterResponseFails {
   constructor(after: AfterResponse) {
     this.#after = after;
   }
+
   handle() {
     this.#after.defer(() => {
       throw new Error(`mail transport refused postgres://app:${PASSWORD}@db.internal/shop`);
     });
+
     return 'accepted';
   }
 }
@@ -77,10 +94,12 @@ class Client404Deferred {
   constructor(after: AfterResponse) {
     this.#after = after;
   }
+
   handle() {
     this.#after.defer(() => {
       throw new HttpError(404);
     });
+
     return 'accepted';
   }
 }
@@ -90,8 +109,10 @@ class SameErrorTwice {
   constructor(after: AfterResponse) {
     this.#after = after;
   }
+
   async handle() {
     const failure = Promise.reject(new Error('shared failure'));
+
     failure.catch(() => {});
     this.#after.defer(() => failure);
     await failure;
@@ -99,6 +120,7 @@ class SameErrorTwice {
 }
 
 const SHARED = new Error('module-wide failure');
+
 class ThrowsShared {
   handle(): never {
     throw SHARED;
@@ -109,10 +131,12 @@ class ThrowsPrimitiveLate {
   constructor(after: AfterResponse) {
     this.#after = after;
   }
+
   handle() {
     this.#after.defer(() => {
       throw 'text';
     });
+
     return 'accepted';
   }
 }
@@ -126,8 +150,10 @@ class Terminating {
   handle(_ctx: HttpContext, next: Next<{}>) {
     return next();
   }
+
   terminate(ctx: HttpContext): void {
-    if (new URL(ctx.request.url).pathname === '/terminate') throw new Error(`terminate refused postgres://app:${PASSWORD}@db.internal/shop`);
+    if (new URL(ctx.request.url).pathname === '/terminate')
+      throw new Error(`terminate refused postgres://app:${PASSWORD}@db.internal/shop`);
   }
 }
 
@@ -148,11 +174,13 @@ const routes = openRoutes((Route) => {
   Route.get('/primitive', ThrowsPrimitive);
   Route.get('/twice', SameErrorTwice);
   Route.get('/terminate', () => 'ok');
-  Route.get('/looping', () => view('pages/Show', {
-    report: defer(() => {
-      throw new Error('looping group');
+  Route.get('/looping', () =>
+    view('pages/Show', {
+      report: defer(() => {
+        throw new Error('looping group');
+      }),
     }),
-  }));
+  );
 });
 
 async function boot() {
@@ -167,6 +195,7 @@ async function boot() {
     { env: { APP_KEY: generateKey() } },
   );
   const renderer = createDocumentRenderer({ template: () => FALLBACK_TEMPLATE, ssr: () => render });
+
   return { application, kernel: createHttpKernel(application, { renderer }) };
 }
 
@@ -177,6 +206,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
     reports.length = 0;
     const { kernel } = await boot();
     const response = await kernel.request('/page/tok3n-value', { headers: secretHeaders });
+
     expect(response.status).toBe(200);
     await response.text();
     await kernel.settle();
@@ -185,6 +215,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({ source: 'request', context: { method: 'GET', route: 'page.show', phase: 'deferred' } });
     const seen = JSON.stringify(reports[0]);
+
     for (const secret of [PASSWORD, COOKIE_SECRET, HEADER_SECRET]) expect(seen).not.toContain(secret);
     expect(Object.keys(reports[0]!.context).sort()).toEqual(['method', 'path', 'phase', 'route']);
   });
@@ -192,6 +223,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('reports no group that succeeds', async () => {
     reports.length = 0;
     const { kernel } = await boot();
+
     await (await kernel.request('/page-ok')).text();
     await kernel.settle();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -201,13 +233,18 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('reports afterResponse.defer() work that fails, masked', async () => {
     reports.length = 0;
     const { kernel } = await boot();
+
     await kernel.request('/after', { headers: secretHeaders });
     await kernel.settle();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({ source: 'request', context: { method: 'GET', route: 'after', path: '/after', phase: 'after-response' } });
+    expect(reports[0]).toMatchObject({
+      source: 'request',
+      context: { method: 'GET', route: 'after', path: '/after', phase: 'after-response' },
+    });
     const seen = JSON.stringify(reports[0]);
+
     for (const secret of [PASSWORD, COOKIE_SECRET, HEADER_SECRET]) expect(seen).not.toContain(secret);
     expect(Object.keys(reports[0]!.context).sort()).toEqual(['method', 'path', 'phase', 'route']);
   });
@@ -215,7 +252,12 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('keeps the request body out of the report of work after the response', async () => {
     reports.length = 0;
     const { kernel } = await boot();
-    await kernel.request('/after-body', { method: 'POST', headers: { 'content-type': 'application/json', ...secretHeaders }, body: JSON.stringify({ password: BODY_SECRET }) });
+
+    await kernel.request('/after-body', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...secretHeaders },
+      body: JSON.stringify({ password: BODY_SECRET }),
+    });
     await kernel.settle();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(reports).toHaveLength(1);
@@ -226,6 +268,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('does not report a client error of work after the response', async () => {
     reports.length = 0;
     const { kernel } = await boot();
+
     await kernel.request('/client-404');
     await kernel.settle();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -236,6 +279,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
     reports.length = 0;
     errorLines.length = 0;
     const { kernel } = await boot();
+
     await kernel.request('/after');
     await kernel.settle();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -253,6 +297,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
     reports.length = 0;
     flushed = 0;
     const { application, kernel } = await boot();
+
     await kernel.request('/terminate', { headers: secretHeaders });
     await kernel.settle();
     await application.shutdown();
@@ -260,6 +305,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({ source: 'request', context: { path: '/terminate', phase: 'terminate' } });
     const seen = JSON.stringify(reports[0]);
+
     for (const secret of [PASSWORD, COOKIE_SECRET, HEADER_SECRET]) expect(seen).not.toContain(secret);
     expect(Object.keys(reports[0]!.context).sort()).toEqual(['method', 'path', 'phase', 'route']);
     expect(flushed).toBe(1);
@@ -268,6 +314,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('reports a failure that recurs with the same error object in every request', async () => {
     reports.length = 0;
     const { kernel } = await boot();
+
     for (let i = 0; i < 2; i++) await kernel.request('/shared', { headers: { accept: 'application/json' } });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(reports).toHaveLength(2);
@@ -276,6 +323,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('reports a thrown primitive once, in a controller and in work after the response', async () => {
     reports.length = 0;
     const { kernel } = await boot();
+
     await kernel.request('/primitive', { headers: { accept: 'application/json' } });
     await kernel.request('/primitive-late');
     await kernel.settle();
@@ -287,11 +335,13 @@ describe('createHttpKernel — errors after the response goes to the error repor
   it('does not loop when a reporter makes the app fail after a response again', async () => {
     reports.length = 0;
     const { kernel } = await boot();
+
     // The reporter asks for a page whose deferred group fails: its error is the reporter's own, not reported again.
     reaction = async () => {
       await (await kernel.request('/looping')).text();
       await kernel.settle();
     };
+
     try {
       await (await kernel.request('/looping')).text();
       await kernel.settle();
@@ -299,6 +349,7 @@ describe('createHttpKernel — errors after the response goes to the error repor
     } finally {
       reaction = undefined;
     }
+
     expect(reports).toHaveLength(1);
   });
 });

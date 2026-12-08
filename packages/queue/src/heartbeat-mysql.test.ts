@@ -5,7 +5,16 @@ import { DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, freshTarget, openDriver, silent, targetEnv, type MysqlTarget, type SharedTarget } from './__fixtures__/targets.ts';
+import {
+  connectionOptions,
+  databaseConnections,
+  freshTarget,
+  openDriver,
+  silent,
+  targetEnv,
+  type MysqlTarget,
+  type SharedTarget,
+} from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { Queue, QueueServiceProvider, type JobPayload } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -33,19 +42,34 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('renewals of a 
     hold.release = Promise.withResolvers<void>();
     const { target, drop } = await freshTarget('mysql');
     const application = await createApplication(
-      { root: tempDir('marmeon-queue-heartbeat-mysql-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [WaitJob] }] },
-      { env: { APP_KEY: KEY, NODE_ENV: 'test', ...targetEnv(target as SharedTarget), QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3' }, override: (container) => container.instance(Logger, silent) },
+      {
+        root: tempDir('marmeon-queue-heartbeat-mysql-'),
+        discover: false,
+        providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
+        modules: [{ name: 'test', jobs: [WaitJob] }],
+      },
+      {
+        env: { APP_KEY: KEY, NODE_ENV: 'test', ...targetEnv(target as SharedTarget), QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3' },
+        override: (container) => container.instance(Logger, silent),
+      },
     );
     const other = databaseConnections(connectionOptions(target as MysqlTarget, 2));
+
     try {
       const queue = application.container.make(Queue);
       const queues = application.container.make(QueueConnections);
+
       await queue.dispatch(WaitJob, {});
       const second = openDriver(target as MysqlTarget, other, { retryAfterSeconds: 3 }).driver;
       const run = queues.worker(queues.default, 1).run({ queues: ['default'], stopWhenEmpty: true });
+
       await hold.entered.promise;
-      const claimedAt = async () => Number((await sql<{ reserved_at: number | string }>`select reserved_at from jobs`.execute(other.get())).rows[0]!.reserved_at);
+      const claimedAt = async () =>
+        Number(
+          (await sql<{ reserved_at: number | string }>`select reserved_at from jobs`.execute(other.get())).rows[0]!.reserved_at,
+        );
       const first = await claimedAt();
+
       // Past the span of a claim: without renewals the job would be claimed again by now.
       await sleep(3600);
       expect(await second.reserve(['default']), 'the claim is older than retryAfterSeconds and still held').toBeUndefined();

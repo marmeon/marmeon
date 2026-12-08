@@ -13,6 +13,7 @@ import { removeLinkById } from './store.ts';
 // The take-out of a link is a function of the module, not a method: wrapped so that a test can make it fail once.
 vi.mock('./store.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./store.ts')>();
+
   return { ...actual, removeLinkById: vi.fn(actual.removeLinkById) };
 });
 
@@ -22,9 +23,11 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
   let w: World;
   const fresh = (options: WorldOptions = {}) => {
     w = world(connections, options);
+
     return w;
   };
-  const providersOf = async (id: number) => (await w.store.forUser(id as AuthUserId)).map((record) => `${record.provider}:${record.providerId}`);
+  const providersOf = async (id: number) =>
+    (await w.store.forUser(id as AuthUserId)).map((record) => `${record.provider}:${record.providerId}`);
   const link = (id: string, provider = 'github', flowUserId = '1') => marked('link', { id, provider }, flowUserId);
 
   beforeAll(async () => {
@@ -45,6 +48,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     expect(w.state.events).toEqual([]);
     w.state.confirmed = true;
     const linked = await w.accounts.link(link('gh-1'));
+
     expect(linked).toMatchObject({ ok: true, value: { provider: 'github', email: 'ada@example.com', nickname: 'ada' } });
     expect(await providersOf(1)).toEqual(['github:gh-1']);
   });
@@ -81,6 +85,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     expect((await w.accounts.link(link('gh-1'))).ok).toBe(true);
     w.clock.freeze(new Date('2030-01-02T00:00:00Z'));
     const again = await w.accounts.link(marked('link', { id: 'gh-1', email: 'new@example.com', nickname: 'ada-new' }, '1'));
+
     expect(again).toMatchObject({ ok: true, value: { email: 'new@example.com', nickname: 'ada-new' } });
     expect(await providersOf(1)).toEqual(['github:gh-1']);
     expect(w.state.events).toHaveLength(1);
@@ -100,6 +105,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       w.state.confirmedAnswer = answer;
       expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
     }
+
     expect(await providersOf(1)).toEqual([]);
   });
 
@@ -107,7 +113,10 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     w.signInAs(await w.add({ id: 1 }));
     expect(await w.accounts.link(link('a'.repeat(256)))).toEqual({ ok: false, error: { kind: 'invalid-account' } });
     expect(await w.accounts.link(link('gh-\ud800'))).toEqual({ ok: false, error: { kind: 'invalid-account' } });
-    expect(await w.accounts.link(marked('link', { id: 'gh-1', email: 'a@example.com\r\nBcc: x' }, '1'))).toEqual({ ok: false, error: { kind: 'invalid-account' } });
+    expect(await w.accounts.link(marked('link', { id: 'gh-1', email: 'a@example.com\r\nBcc: x' }, '1'))).toEqual({
+      ok: false,
+      error: { kind: 'invalid-account' },
+    });
     expect(await providersOf(1)).toEqual([]);
   });
 
@@ -127,6 +136,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
         return reads++ === 0 ? 'gh-1' : 'gh-other';
       },
     } as SocialUser;
+
     markVerified(accessors, { intent: 'link', flowUserId: '1' });
     expect((await w.accounts.link(accessors)).ok).toBe(true);
     expect(await providersOf(1)).toEqual(['github:gh-1']);
@@ -152,6 +162,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     await w.accounts.link(link('gh-1'));
     await w.accounts.link(link('gl-1', 'gitlab'));
     const list = await w.accounts.list();
+
     expect(list.map((entry) => [entry.provider, entry.label])).toEqual([
       ['github', 'GITHUB'],
       ['gitlab', 'gitlab'],
@@ -216,6 +227,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
 
   it('dispatches SocialAccountLinked and SocialAccountUnlinked after the change only', async () => {
     const ada = await w.add({ id: 1 });
+
     w.signInAs(ada);
     await w.accounts.link(link('gh-1'));
     expect(w.state.events).toHaveLength(1);
@@ -247,6 +259,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       w.state.beforeClaim = async () => {
         w.state.claim = false;
       };
+
       w.state.stillClaimed = [false];
       expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'signed-out' } });
       expect(await providersOf(1)).toEqual([]);
@@ -270,6 +283,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
         w.users.set(1, { ...w.users.get(1)!, emailVerified: false });
         await w.store.removeAll(1 as AuthUserId);
       };
+
       expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
       expect(await providersOf(1)).toEqual([]);
       expect(w.state.events).toEqual([]);
@@ -280,6 +294,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       w.state.beforeClaim = async () => {
         w.users.delete(1);
       };
+
       w.state.stillClaimed = [false];
       expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'signed-out' } });
       expect(w.state.signedIn).toBeUndefined();
@@ -289,17 +304,21 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
 
     it('refuses to run inside a database transaction and writes nothing', async () => {
       w.signInAs(await w.add({ id: 1 }));
-      await expect(connections.transaction(() => w.accounts.link(link('gh-1')))).rejects.toThrow(/SocialAccounts\.link\(\) must run outside a database transaction/);
+      await expect(connections.transaction(() => w.accounts.link(link('gh-1')))).rejects.toThrow(
+        /SocialAccounts\.link\(\) must run outside a database transaction/,
+      );
       expect(await providersOf(1)).toEqual([]);
       expect(w.state.events).toEqual([]);
     });
 
     it('answers email-unconfirmed for an address that became unconfirmed between the first check and the claim', async () => {
       const ada = await w.add({ id: 1 });
+
       w.signInAs(ada);
       w.state.beforeClaim = async () => {
         w.users.set(1, { ...ada, emailVerified: false });
       };
+
       expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
       expect(await providersOf(1)).toEqual([]);
       expect(w.state.events).toEqual([]);
@@ -308,18 +327,27 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     // MySQL and Postgres: SQLite has one writer, and nothing can commit while the link's transaction holds it.
     // Models a `UserProvider` whose claim reads the account before it locks (the real one locks with an UPDATE first): that read fixes the snapshot of a
     // repeatable-read transaction, and an address unconfirmed after it and before the lock has to be seen by the reads under the claim.
-    it.runIf(driver !== 'sqlite')('sees an address that became unconfirmed after a read of the claim that came before its lock', async () => {
-      w.signInAs(await w.add({ id: 1 }));
-      w.state.confirmedInDatabase = true;
-      w.state.beforeClaim = async () => {
-        await connections.get<any>().selectFrom('users').select('email_verified').where('id', '=', 1).execute();
-        // Committed on a connection of its own: the infrastructure connection never joins the transaction of the link.
-        await connections.infrastructure<any>().updateTable('users').set({ email_verified: false }).where('id', '=', 1).execute();
-      };
-      expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
-      expect(await providersOf(1)).toEqual([]);
-      expect(w.state.events).toEqual([]);
-    });
+    it.runIf(driver !== 'sqlite')(
+      'sees an address that became unconfirmed after a read of the claim that came before its lock',
+      async () => {
+        w.signInAs(await w.add({ id: 1 }));
+        w.state.confirmedInDatabase = true;
+        w.state.beforeClaim = async () => {
+          await connections.get<any>().selectFrom('users').select('email_verified').where('id', '=', 1).execute();
+          // Committed on a connection of its own: the infrastructure connection never joins the transaction of the link.
+          await connections
+            .infrastructure<any>()
+            .updateTable('users')
+            .set({ email_verified: false })
+            .where('id', '=', 1)
+            .execute();
+        };
+
+        expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
+        expect(await providersOf(1)).toEqual([]);
+        expect(w.state.events).toEqual([]);
+      },
+    );
 
     it('takes the written link out again when the session ended right after the commit, with no event', async () => {
       w.signInAs(await w.add({ id: 1 }));
@@ -332,6 +360,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
 
     it('takes the link out for the user as the row stores it when auth.id() has another form: signed-out, no row left, no event', async () => {
       const ada = await w.add({ id: 1 });
+
       w.signInAs({ ...ada, id: '01' as unknown as number });
       w.state.stillClaimed = [false];
       expect(await w.accounts.link(link('gh-1', 'github', '01'))).toEqual({ ok: false, error: { kind: 'signed-out' } });
@@ -339,6 +368,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       expect(w.state.events).toEqual([]);
       // The stored form (the number the row holds), not the one of `auth.id()`.
       const lastCall = vi.mocked(removeLinkById).mock.calls.at(-1)!;
+
       expect(lastCall[1]).toBe(1);
     });
 
@@ -364,6 +394,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       w.signInAs(await w.add({ id: 1 }));
       w.state.stillClaimed = [false];
       const failure = new Error('database gone');
+
       vi.mocked(removeLinkById).mockRejectedValueOnce(failure);
       await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);
       expect(w.state.logs.filter((entry) => entry.level === 'error')).toHaveLength(1);
@@ -373,6 +404,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     it('takes the written link out when the check after the commit throws, and rethrows that error', async () => {
       w.signInAs(await w.add({ id: 1 }));
       const failure = new Error('read failed');
+
       w.state.stillClaimed = [failure];
       await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);
       expect(await providersOf(1)).toEqual([]);
@@ -384,6 +416,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       w.signInAs(await w.add({ id: 1 }));
       await w.accounts.link(link('gh-1'));
       const failure = new Error('read failed');
+
       w.state.stillClaimed = [failure];
       await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);
       expect(await providersOf(1)).toEqual(['github:gh-1']);
@@ -392,6 +425,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
     it('logs the failed take-out and still rethrows the error of the check, when both throw', async () => {
       w.signInAs(await w.add({ id: 1 }));
       const failure = new Error('read failed');
+
       w.state.stillClaimed = [failure];
       vi.mocked(removeLinkById).mockRejectedValueOnce(new Error('database gone'));
       await expect(w.accounts.link(link('gh-1'))).rejects.toBe(failure);

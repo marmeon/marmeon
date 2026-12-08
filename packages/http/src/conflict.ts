@@ -26,12 +26,17 @@ export interface ConflictResult<T = unknown> {
  * See docs/responses.md#conflict.
  */
 export function conflict<T>(current: T, options: { message?: string } = {}): ConflictResult<T> {
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) throw new TypeError("conflict(): the second argument is an object, { message: 'notes.stale' }");
+  if (typeof options !== 'object' || options === null || Array.isArray(options))
+    throw new TypeError("conflict(): the second argument is an object, { message: 'notes.stale' }");
   for (const key of Object.keys(options)) {
     if (key !== 'message') throw new TypeError(`conflict(): unknown option '${key}' — the only option is { message }`);
   }
+
   const { message } = options;
-  if (message !== undefined && typeof message !== 'string') throw new TypeError('conflict(): message is a text or a key of your language files');
+
+  if (message !== undefined && typeof message !== 'string')
+    throw new TypeError('conflict(): message is a text or a key of your language files');
+
   return { [CONFLICT_RESULT]: true, kind: 'conflict', current, ...(message !== undefined ? { message } : {}) };
 }
 

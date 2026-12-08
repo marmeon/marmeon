@@ -16,25 +16,41 @@ export class ProfileDirectory implements RouteBinder<Profile> {
 
   /** By the key the URL shows: the user's `public_id`. */
   profile(publicId: string) {
-    return this.#db
-      .selectFrom('users')
-      // The row as the migrations define it — its columns reach the view (the controller holds back the e-mail;
-      // the connection leaves out the secret password hash).
-      .selectAll('users')
-      .with('login_activity', { as: 'activity' }, (activity) => activity.select('last_login_at'))
-      .with('profile_links', { as: 'links' }, (links) => links.select(['id', 'user_id', 'label', 'url', 'featured', 'updated_at']).orderBy('featured', 'desc').orderBy('created_at').orderBy('id'))
-      .where('users.public_id', '=', publicId)
-      .executeTakeFirst();
+    return (
+      this.#db
+        .selectFrom('users')
+        // The row as the migrations define it — its columns reach the view (the controller holds back the e-mail;
+        // the connection leaves out the secret password hash).
+        .selectAll('users')
+        .with('login_activity', { as: 'activity' }, (activity) => activity.select('last_login_at'))
+        .with('profile_links', { as: 'links' }, (links) =>
+          links
+            .select(['id', 'user_id', 'label', 'url', 'featured', 'updated_at'])
+            .orderBy('featured', 'desc')
+            .orderBy('created_at')
+            .orderBy('id'),
+        )
+        .where('users.public_id', '=', publicId)
+        .executeTakeFirst()
+    );
   }
 
   /** `/users/:user` → the profile, or a 404 (a value that is no UUID is not looked up). */
   resolveRouteBinding(value: string) {
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? this.profile(value.toLowerCase()) : undefined;
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+      ? this.profile(value.toLowerCase())
+      : undefined;
   }
 
   /** A profile's links, oldest first — what the edit layer lists (and removes). */
   links(id: number) {
-    return this.#db.selectFrom('profile_links').select(['id', 'user_id', 'label', 'url']).where('user_id', '=', id).orderBy('created_at').orderBy('id').execute();
+    return this.#db
+      .selectFrom('profile_links')
+      .select(['id', 'user_id', 'label', 'url'])
+      .where('user_id', '=', id)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
   }
 
   /**
@@ -43,7 +59,11 @@ export class ProfileDirectory implements RouteBinder<Profile> {
    */
   async stats(id: number): Promise<{ links: number; memberNumber: number; members: number }> {
     const [links, rank] = await Promise.all([
-      this.#db.selectFrom('profile_links').select((eb) => eb.fn.countAll<number>().as('count')).where('user_id', '=', id).executeTakeFirstOrThrow(),
+      this.#db
+        .selectFrom('profile_links')
+        .select((eb) => eb.fn.countAll<number>().as('count'))
+        .where('user_id', '=', id)
+        .executeTakeFirstOrThrow(),
       this.#db
         .selectFrom('users')
         .select((eb) => [
@@ -72,16 +92,22 @@ export class ProfileDirectory implements RouteBinder<Profile> {
   }
 
   /** How many members there are, how many confirmed their address, and who joined last — the dashboard's "Members" island. */
-  async memberStats(): Promise<{ members: number; verified: number; newest: { public_id: string; name: string; created_at: string } | undefined }> {
+  async memberStats(): Promise<{
+    members: number;
+    verified: number;
+    newest: { public_id: string; name: string; created_at: string } | undefined;
+  }> {
     const [counts, newest] = await Promise.all([
       this.#db
         .selectFrom('users')
-        .select((eb) => [
-          eb.fn.countAll<number>().as('members'),
-          eb.fn.count<number>('users.email_verified_at').as('verified'),
-        ])
+        .select((eb) => [eb.fn.countAll<number>().as('members'), eb.fn.count<number>('users.email_verified_at').as('verified')])
         .executeTakeFirstOrThrow(),
-      this.#db.selectFrom('users').select(['users.public_id', 'users.name', 'users.created_at']).orderBy('users.id', 'desc').limit(1).executeTakeFirst(),
+      this.#db
+        .selectFrom('users')
+        .select(['users.public_id', 'users.name', 'users.created_at'])
+        .orderBy('users.id', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
     ]);
     return { members: Number(counts.members), verified: Number(counts.verified), newest };
   }
@@ -101,7 +127,9 @@ export class ProfileDirectory implements RouteBinder<Profile> {
       query = query.where(sql<boolean>`lower(users.name) like ${pattern} escape '!'`);
     }
     const direction = sort.startsWith('-') ? 'desc' : 'asc';
-    query = sort.endsWith('name') ? query.orderBy('users.name', direction).orderBy('users.id', direction) : query.orderBy('users.id', direction);
+    query = sort.endsWith('name')
+      ? query.orderBy('users.name', direction).orderBy('users.id', direction)
+      : query.orderBy('users.id', direction);
     return paginate(this.#db, query, { page, per_page });
   }
 }

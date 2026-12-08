@@ -8,7 +8,9 @@ import { QueueError } from './registry.ts';
 // bulk() must not cost work that grows with the square of its size.
 const time = (run: () => unknown): number => {
   const started = performance.now();
+
   run();
+
   return performance.now() - started;
 };
 
@@ -27,7 +29,9 @@ class RemoteJob {
 
 const many = (count: number, last?: PendingJob): PendingJob[] => {
   const jobs: PendingJob[] = Array.from({ length: count }, (_, n) => [PlainJob, { n }] as PendingJob);
+
   if (last) jobs.push(last);
+
   return jobs;
 };
 
@@ -35,6 +39,7 @@ describe('the time of finding the connection of a large bulk()', () => {
   it('takes linear time for 50,000 jobs of a class without statics', () => {
     const jobs = many(50_000);
     let shared: object | undefined;
+
     expect(time(() => (shared = withSharedConnection('bulk', jobs, {}, 'home-x')))).toBeLessThan(500);
     expect(shared).toEqual({});
   });
@@ -49,8 +54,11 @@ describe('the time of finding the connection of a large bulk()', () => {
         error = thrown;
       }
     });
+
     expect(took).toBeLessThan(500);
     expect(error).toBeInstanceOf(QueueError);
-    expect((error as Error).message).toBe('bulk() queues its jobs on one connection, but they name different ones: PlainJob on "home-x"; RemoteJob on "remote-x". Name one with the connection option, or queue them in separate calls.');
+    expect((error as Error).message).toBe(
+      'bulk() queues its jobs on one connection, but they name different ones: PlainJob on "home-x"; RemoteJob on "remote-x". Name one with the connection option, or queue them in separate calls.',
+    );
   });
 });

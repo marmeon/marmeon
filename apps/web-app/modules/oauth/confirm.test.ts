@@ -33,7 +33,9 @@ async function microsoftOnly() {
   const browser = app.keepingCookies();
   await browser.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me');
   const oauth = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' });
-  await browser.get(oauth.callbackUrl(await browser.post('/oauth/accounts/microsoft').assertStatus(303))).assertRedirect('/users/me');
+  await browser
+    .get(oauth.callbackUrl(await browser.post('/oauth/accounts/microsoft').assertStatus(303)))
+    .assertRedirect('/users/me');
   await db().updateTable('users').set({ password: null }).where('id', '=', ada.id).execute();
   return ada;
 }
@@ -41,15 +43,21 @@ async function microsoftOnly() {
 async function signInAtMicrosoft(): Promise<Browser> {
   const browser = app.keepingCookies();
   const oauth = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' });
-  await browser.get(oauth.callbackUrl(await browser.post('/auth/microsoft/redirect').assertStatus(303))).assertRedirect('/users/me').assertAuthenticated();
+  await browser
+    .get(oauth.callbackUrl(await browser.post('/auth/microsoft/redirect').assertStatus(303)))
+    .assertRedirect('/users/me')
+    .assertAuthenticated();
   return browser;
 }
 /** What the panel reports: whether the confirmation window is open, and whether the account has a password. */
 async function panel(browser: Browser) {
   let seen: { confirmed: boolean; hasPassword: boolean } | undefined;
-  await browser.islanding().get('/oauth/accounts').assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
-    seen = { confirmed: props.confirmed, hasPassword: props.hasPassword };
-  });
+  await browser
+    .islanding()
+    .get('/oauth/accounts')
+    .assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
+      seen = { confirmed: props.confirmed, hasPassword: props.hasPassword };
+    });
   return seen!;
 }
 const confirmed = async (browser: Browser) => (await panel(browser)).confirmed;
@@ -70,7 +78,10 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     // Without the window neither a link nor a removal goes through, and the account has no password to type.
     app.travel({ minutes: 16 });
     const oauthGithub = fakeOAuth(app).user('github', { id: '42', email: 'ada@example.com', emailVerified: true });
-    (await browser.get(oauthGithub.callbackUrl(await browser.post('/oauth/accounts/github').assertStatus(303)))).assertFlashed('toast', toast('error', 'Confirm it is you first, then connect the account again.'));
+    (await browser.get(oauthGithub.callbackUrl(await browser.post('/oauth/accounts/github').assertStatus(303)))).assertFlashed(
+      'toast',
+      toast('error', 'Confirm it is you first, then connect the account again.'),
+    );
     expect(await rows()).toHaveLength(1);
 
     // The panel offers Microsoft; the round trip opens the window, and the page the guard sent the person from is where they land.
@@ -80,12 +91,18 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     expect(await confirmed(browser)).toBe(true);
 
     const github = fakeOAuth(app).user('github', { id: '42', email: 'ada@example.com', emailVerified: true });
-    (await browser.get(github.callbackUrl(await browser.post('/oauth/accounts/github').assertStatus(303)))).assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is connected.'));
+    (await browser.get(github.callbackUrl(await browser.post('/oauth/accounts/github').assertStatus(303))))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('success', 'The account is connected.'));
     expect((await rows()).map((row: { provider: string }) => row.provider)).toEqual(['microsoft', 'github']);
-    (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is removed.'));
+    (await browser.post('/oauth/accounts/github/remove'))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('success', 'The account is removed.'));
     expect((await rows()).map((row: { provider: string }) => row.provider)).toEqual(['microsoft']);
     // Microsoft is the last way in now: it stays.
-    (await browser.post('/oauth/accounts/microsoft/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That is the only way you can sign in. Set a password or add another way first.'));
+    (await browser.post('/oauth/accounts/microsoft/remove'))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'That is the only way you can sign in. Set a password or add another way first.'));
     expect(await rows()).toHaveLength(1);
   });
 
@@ -94,7 +111,9 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     const browser = await signInAtMicrosoft();
     app.travel({ minutes: 16 });
     // The security page wants a recent confirmation and sends the person to the confirmation page, remembering where they were going.
-    await browser.get('/settings/security', { headers: { accept: 'text/html' } }).then((response) => response.assertRedirect('/confirm-password'));
+    await browser
+      .get('/settings/security', { headers: { accept: 'text/html' } })
+      .then((response) => response.assertRedirect('/confirm-password'));
     const oauth = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' }).reauthenticated('microsoft');
     (await browser.get(oauth.callbackUrl(await startConfirm(browser)))).assertRedirect('/settings/security');
   });
@@ -115,7 +134,9 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     const browser = await signInAtMicrosoft();
     app.travel({ minutes: 16 });
     // The person signed in at the provider an hour ago: the fresh sign-in the redirect asked for did not happen.
-    const oauth = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' }).staleAuthentication('microsoft', 3600);
+    const oauth = fakeOAuth(app)
+      .user('microsoft', { id: 'ms-ada', email: 'ada@example.com' })
+      .staleAuthentication('microsoft', 3600);
     const back = await browser.get(oauth.callbackUrl(await startConfirm(browser)));
     back.assertRedirect('/users/me').assertFlashed('toast', FAILED);
     expect(await confirmed(browser)).toBe(false);
@@ -133,9 +154,14 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     // A Microsoft account linked to another user opens nothing either.
     const bob = await app.factory(UserFactory).create({ email: 'bob@example.com' });
     const now = new Date().toISOString();
-    await db().insertInto('social_accounts').values({ user_id: bob.id, provider: 'microsoft', provider_id: 'ms-other', created_at: now, updated_at: now }).execute();
+    await db()
+      .insertInto('social_accounts')
+      .values({ user_id: bob.id, provider: 'microsoft', provider_id: 'ms-other', created_at: now, updated_at: now })
+      .execute();
     const again = fakeOAuth(app).user('microsoft', { id: 'ms-other', email: 'other@example.com' }).reauthenticated('microsoft');
-    (await browser.get(again.callbackUrl(await startConfirm(browser)))).assertRedirect('/users/me').assertFlashed('toast', FAILED);
+    (await browser.get(again.callbackUrl(await startConfirm(browser))))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', FAILED);
     expect(await confirmed(browser)).toBe(false);
   });
 
@@ -161,7 +187,12 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     const opened = await startConfirm(browser);
     // The provider's answer is fine; the account it vouches for is not linked to this user any more.
     await db().deleteFrom('social_accounts').execute();
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That is not an account connected to you. Confirm with one that is, or another way.'));
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/users/me')
+      .assertFlashed(
+        'toast',
+        toast('error', 'That is not an account connected to you. Confirm with one that is, or another way.'),
+      );
     expect(await confirmed(browser)).toBe(false);
   });
 
@@ -173,7 +204,10 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     await microsoftOnly();
     const browser = await signInAtMicrosoft();
     app.travel({ minutes: 16 });
-    const url = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' }).reauthenticated('microsoft').callbackUrl(await startConfirm(browser));
+    const url = fakeOAuth(app)
+      .user('microsoft', { id: 'ms-ada', email: 'ada@example.com' })
+      .reauthenticated('microsoft')
+      .callbackUrl(await startConfirm(browser));
     scripted(kind);
     (await browser.get(url)).assertRedirect('/users/me').assertFlashed('toast', toast('error', message));
   });
@@ -182,24 +216,39 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     await microsoftOnly();
     const browser = await signInAtMicrosoft();
     app.travel({ minutes: 16 });
-    const url = fakeOAuth(app).user('microsoft', { id: 'ms-ada', email: 'ada@example.com' }).reauthenticated('microsoft').callbackUrl(await startConfirm(browser));
+    const url = fakeOAuth(app)
+      .user('microsoft', { id: 'ms-ada', email: 'ada@example.com' })
+      .reauthenticated('microsoft')
+      .callbackUrl(await startConfirm(browser));
     scripted('signed-out');
-    (await browser.get(url)).assertRedirect('/login').assertFlashed('toast', toast('error', 'You were signed out meanwhile. Sign in and try again.'));
+    (await browser.get(url))
+      .assertRedirect('/login')
+      .assertFlashed('toast', toast('error', 'You were signed out meanwhile. Sign in and try again.'));
   });
 
   it('GitHub offers no confirmation', async () => {
     const ada = await app.factory(UserFactory).create();
     const now = new Date().toISOString();
-    await db().insertInto('social_accounts').values({ user_id: ada.id, provider: 'github', provider_id: '42', created_at: now, updated_at: now }).execute();
+    await db()
+      .insertInto('social_accounts')
+      .values({ user_id: ada.id, provider: 'github', provider_id: '42', created_at: now, updated_at: now })
+      .execute();
     fakeOAuth(app);
     const browser = app.keepingCookies();
     await browser.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me');
     // Back to the page with a message, and never to the provider.
     const start = await browser.post('/oauth/confirm/github');
-    start.assertRedirect('/users/me').assertFlashed('toast', toast('error', 'This provider cannot confirm that it is you. Confirm another way.'));
+    start
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'This provider cannot confirm that it is you. Confirm another way.'));
     // A provider the person has not linked is no start either, however capable it is.
     const other = await browser.post('/oauth/confirm/microsoft');
-    other.assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That is not an account connected to you. Confirm with one that is, or another way.'));
+    other
+      .assertRedirect('/users/me')
+      .assertFlashed(
+        'toast',
+        toast('error', 'That is not an account connected to you. Confirm with one that is, or another way.'),
+      );
   });
 
   it('says so when the provider cannot be reached to start a confirmation', async () => {
@@ -207,15 +256,27 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     const browser = await signInAtMicrosoft();
     fakeOAuth(app);
     app.http.failNext('network');
-    (await browser.post('/oauth/confirm/microsoft')).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That provider cannot be reached right now. Try again in a moment, or confirm another way.'));
+    (await browser.post('/oauth/confirm/microsoft'))
+      .assertRedirect('/users/me')
+      .assertFlashed(
+        'toast',
+        toast('error', 'That provider cannot be reached right now. Try again in a moment, or confirm another way.'),
+      );
     expect(await confirmed(browser)).toBe(false);
   });
 
   it('the confirm-options island lists confirmable providers only', async () => {
     const ada = await app.factory(UserFactory).create();
     const now = new Date().toISOString();
-    for (const [provider, id] of [['github', '42'], ['google', 'g-1'], ['microsoft', 'tenant|m-1']] as const) {
-      await db().insertInto('social_accounts').values({ user_id: ada.id, provider, provider_id: id, created_at: now, updated_at: now }).execute();
+    for (const [provider, id] of [
+      ['github', '42'],
+      ['google', 'g-1'],
+      ['microsoft', 'tenant|m-1'],
+    ] as const) {
+      await db()
+        .insertInto('social_accounts')
+        .values({ user_id: ada.id, provider, provider_id: id, created_at: now, updated_at: now })
+        .execute();
     }
     fakeOAuth(app, { only: ['github', 'google', 'microsoft'] });
     await app
@@ -235,7 +296,8 @@ describe('confirming with a provider', { timeout: 60_000 }, () => {
     const bob = await app.factory(UserFactory).create();
     fakeOAuth(app);
     const statuses: number[] = [];
-    for (let i = 0; i < 11; i++) statuses.push((await app.withIp('203.0.113.80').actingAs(ada).post('/oauth/confirm/github')).status);
+    for (let i = 0; i < 11; i++)
+      statuses.push((await app.withIp('203.0.113.80').actingAs(ada).post('/oauth/confirm/github')).status);
     // Each is answered with a refusal (the provider is not linked) until the eleventh.
     expect(statuses.slice(0, 10)).toEqual(Array(10).fill(303));
     expect(statuses[10]).toBe(429);

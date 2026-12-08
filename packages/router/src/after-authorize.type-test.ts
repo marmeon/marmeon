@@ -20,6 +20,7 @@ export default defineRoutes((Route) => {
       const typo = ctx.params.team.nam;
       // @ts-expect-error — `teem` is no bound parameter.
       const wrong = ctx.params.teem;
+
       void [name, typo, wrong];
     })
     .get('/teams/:team', () => 'x');
@@ -30,6 +31,7 @@ export default defineRoutes((Route) => {
 
 // A token is resolved in every place that takes `resolve`, and comes out as what it is bound to.
 const Label = token<{ text: string }>('Label');
+
 export const resolvesTokens = defineRoutes((Route) => {
   Route.authorize((_ctx, resolve) => resolve(Clock).now() > 0 && resolve(Label).text.length > 0)
     .afterAuthorize((_ctx, resolve) => {
@@ -39,6 +41,7 @@ export const resolvesTokens = defineRoutes((Route) => {
       const wrong: number = resolve(Label);
       // @ts-expect-error — a token is an object, not a name: `'Clock'` is no key.
       const byName = resolve('Clock');
+
       void [now, text, wrong, byName];
     })
     .get('/tokens', () => 'x');

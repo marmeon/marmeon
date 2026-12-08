@@ -22,6 +22,7 @@ const CONTROLS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029]/g;
 
 function cut(value: string, max: number): string {
   const text = value.replace(CONTROLS, '');
+
   return text.length > max ? text.slice(0, max) : text;
 }
 
@@ -37,15 +38,18 @@ function position(value: unknown): number | undefined {
 export function acceptBrowserLog(data: unknown): BrowserReport | undefined {
   if (!isRecord(data)) return undefined;
   const { kind, level, message, stack, source, page, requestId } = data;
+
   if (!KINDS.has(kind) || !LEVELS.has(level)) return undefined;
   if (typeof message !== 'string' || typeof page !== 'string') return undefined;
   if (stack !== undefined && typeof stack !== 'string') return undefined;
 
   let where: BrowserReport['source'];
+
   if (source !== undefined) {
     if (!isRecord(source) || typeof source.url !== 'string') return undefined;
     const line = position(source.line);
     const column = position(source.column);
+
     if (line === undefined || column === undefined) return undefined;
     where = { url: cut(source.url, URL_MAX), line, column };
   }
@@ -87,13 +91,17 @@ export class BrowserLogLimiter {
    * stays until {@link reported} says a report carried it.
    */
   take(now: number = performance.now()): { dropped: number } | undefined {
-    if (this.#last !== undefined) this.#tokens = Math.min(this.#burst, this.#tokens + (Math.max(0, now - this.#last) / 1000) * this.#perSecond);
+    if (this.#last !== undefined)
+      this.#tokens = Math.min(this.#burst, this.#tokens + (Math.max(0, now - this.#last) / 1000) * this.#perSecond);
     this.#last = now;
     if (this.#tokens < 1) {
       this.#held++;
+
       return undefined;
     }
+
     this.#tokens -= 1;
+
     return { dropped: this.#held };
   }
 

@@ -27,7 +27,8 @@ export interface LastErrorWriter {
  * machine by DNS rebinding could otherwise put text of its choice into a file an agent reads.
  */
 export function writeLastError(app: Application): LastErrorWriter {
-  if (!app.container.has(ServerConfig) || !app.container.make(ServerConfig).debug) return { close: () => {}, idle: () => Promise.resolve() };
+  if (!app.container.has(ServerConfig) || !app.container.make(ServerConfig).debug)
+    return { close: () => {}, idle: () => Promise.resolve() };
   const hosts = devHosts(app.container.make(ServerConfig).appUrl);
   const logger = app.container.make(Logger).child({ channel: 'http' });
   const redactor = app.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
@@ -38,7 +39,10 @@ export function writeLastError(app: Application): LastErrorWriter {
   let latest: ExceptionMessage | undefined;
   let draining: Promise<void> | undefined;
 
-  const warn = (failure: unknown) => logger.warn(`Writing ${LAST_ERROR_FILE} failed`, { exception: redactor.text(failure instanceof Error ? failure.message : String(failure)) });
+  const warn = (failure: unknown) =>
+    logger.warn(`Writing ${LAST_ERROR_FILE} failed`, {
+      exception: redactor.text(failure instanceof Error ? failure.message : String(failure)),
+    });
 
   // `.marmeon` must be a real directory: a link there would lead the file (and the removal) out of the app.
   const ensureDir = async (create: boolean): Promise<boolean> => {
@@ -73,8 +77,10 @@ export function writeLastError(app: Application): LastErrorWriter {
         '',
         reportMarkdown(report, { fenced: true }),
       ].join('\n');
+
       if (!(await ensureDir(true))) throw new Error('.marmeon is not a directory');
       const temporary = `${file}.${randomUUID()}.tmp`;
+
       // `wx` never follows a link; the rename replaces whatever is at the target.
       await writeFile(temporary, text, { mode: 0o600, flag: 'wx' });
       try {
@@ -83,6 +89,7 @@ export function writeLastError(app: Application): LastErrorWriter {
         await rm(temporary, { force: true }).catch(() => undefined);
         throw failure;
       }
+
       if (!announced) {
         announced = true;
         logger.info(`The error report is in ${LAST_ERROR_FILE}`);
@@ -105,20 +112,28 @@ export function writeLastError(app: Application): LastErrorWriter {
     await cleared;
     while (latest) {
       const next = latest;
+
       latest = undefined;
       await write(next);
     }
+
     draining = undefined;
   };
+
   draining = drain();
 
   const off = channels.subscribe(app, 'exception', (message) => {
     // No host counts as a foreign one.
     if (message.host === undefined || !hostNameAllowed(message.host, hosts)) return;
     // Listed, not excluded: `same-site` is another local port, a page of another app on this machine.
-    if (message.status < 500 || !(message.fetchSite === undefined || message.fetchSite === 'same-origin' || message.fetchSite === 'none')) return;
+    if (
+      message.status < 500 ||
+      !(message.fetchSite === undefined || message.fetchSite === 'same-origin' || message.fetchSite === 'none')
+    )
+      return;
     latest = message;
     draining ??= drain();
   });
+
   return { close: off, idle: async () => void (await draining) };
 }

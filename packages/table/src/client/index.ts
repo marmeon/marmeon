@@ -59,7 +59,13 @@ interface DateRangeFilter<N extends string = string> {
 }
 
 /** The entry of a filter called `N` of the kind `K`. */
-type FilterEntry<N extends string, K> = K extends 'select' ? SelectFilter<N> : K extends 'has' ? HasFilter<N> : K extends 'dateRange' ? DateRangeFilter<N> : never;
+type FilterEntry<N extends string, K> = K extends 'select'
+  ? SelectFilter<N>
+  : K extends 'has'
+    ? HasFilter<N>
+    : K extends 'dateRange'
+      ? DateRangeFilter<N>
+      : never;
 
 /**
  * A filter the user may use. The kinds are open: a new `type` arrives in a minor release, so a renderer that branches on `type`

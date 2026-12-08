@@ -13,8 +13,10 @@ import { dirname, join, matchesGlob, relative, sep } from 'node:path';
 /** The nearest `pnpm-workspace.yaml` above `dir` lists `dir` among its `packages`. */
 export function inWorkspace(dir) {
   const pkg = realpathSync.native(dir);
+
   for (let parent = dirname(pkg); ; parent = dirname(parent)) {
     const file = join(parent, 'pnpm-workspace.yaml');
+
     if (existsSync(file)) return listedIn(readFileSync(file, 'utf8'), relative(parent, pkg).split(sep).join('/'));
     if (dirname(parent) === parent) return false;
   }
@@ -25,14 +27,28 @@ export function listedIn(yaml, path) {
   if (path === '' || path.split('/').includes('node_modules')) return false;
   const globs = [];
   let list = false;
+
   for (const line of yaml.split(/\r?\n/)) {
     if (/^packages\s*:/.test(line)) list = true;
-    // oxlint-disable-next-line regexp/no-super-linear-move -- the line comes from the app's pnpm-workspace.yaml
-    else if (list && /^\s*-\s/.test(line)) globs.push(unquote(line.replace(/^\s*-\s+/, '').replace(/\s+#.*$/, '').trim()));
+    else if (list && /^\s*-\s/.test(line))
+      globs.push(
+        unquote(
+          line
+            .replace(/^\s*-\s+/, '')
+            // oxlint-disable-next-line regexp/no-super-linear-move -- the line comes from the app's pnpm-workspace.yaml
+            .replace(/\s+#.*$/, '')
+            .trim(),
+        ),
+      );
     else if (list && /^[^\s#]/.test(line)) list = false;
   }
+
   const matches = (glob) => matchesGlob(path, glob.replace(/(?<!\/)\/+$/, ''));
-  return globs.some((glob) => !glob.startsWith('!') && matches(glob)) && !globs.some((glob) => glob.startsWith('!') && matches(glob.slice(1)));
+
+  return (
+    globs.some((glob) => !glob.startsWith('!') && matches(glob)) &&
+    !globs.some((glob) => glob.startsWith('!') && matches(glob.slice(1)))
+  );
 }
 
 function unquote(value) {

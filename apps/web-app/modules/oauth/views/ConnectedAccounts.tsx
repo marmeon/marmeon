@@ -6,7 +6,14 @@ import type { ShowConnectedAccountsController } from '../controllers/ShowConnect
  * The accounts the person signs in with, and what they can do about them: connect another provider, remove one, and confirm it is them
  * (connecting and removing ask for that). Each action is a form, so it works without JavaScript too. Text and classes only: the look is your app's.
  */
-export default function ConnectedAccounts({ accounts, providers, confirmed, hasPassword, hasPasskey, confirmUrl }: IslandProps<ShowConnectedAccountsController>) {
+export default function ConnectedAccounts({
+  accounts,
+  providers,
+  confirmed,
+  hasPassword,
+  hasPasskey,
+  confirmUrl,
+}: IslandProps<ShowConnectedAccountsController>) {
   const t = useTranslation('oauth');
   const day = (iso: string) => t.format.date(iso, { dateStyle: 'medium', timeZone: 'UTC' });
   const linked = new Set(accounts.map((account) => account.provider));
@@ -26,8 +33,13 @@ export default function ConnectedAccounts({ accounts, providers, confirmed, hasP
           {accounts.map((account) => (
             <li key={account.provider}>
               <strong>{account.label}</strong>
-              {account.nickname ?? account.email ? ` · ${account.nickname ?? account.email}` : ''} · {t('accounts.connected_since', { date: day(account.createdAt) })}
-              <Form route="oauth.unlink" params={{ provider: account.provider }} confirm={t('accounts.removing', { provider: account.label })}>
+              {(account.nickname ?? account.email) ? ` · ${account.nickname ?? account.email}` : ''} ·{' '}
+              {t('accounts.connected_since', { date: day(account.createdAt) })}
+              <Form
+                route="oauth.unlink"
+                params={{ provider: account.provider }}
+                confirm={t('accounts.removing', { provider: account.label })}
+              >
                 <button type="submit" className="button-secondary">
                   {t('accounts.remove')}
                 </button>

@@ -6,14 +6,17 @@ import { INSTALLED_MESSAGE, internalImports } from './internal-imports.ts';
 
 function scan(files: Record<string, string>) {
   const root = tempDir('marmeon-check-');
+
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), text);
   }
+
   return internalImports(root);
 }
 
 const unreadable: string[] = [];
+
 afterEach(() => {
   for (const path of unreadable.splice(0)) chmodSync(path, 0o755);
 });
@@ -44,6 +47,7 @@ describe('internalImports', () => {
     ['a JSX file', "import { x } from '@marmeon/react/internal';\nexport const a = <div />;"],
   ])('finds %s', (_name, source) => {
     const found = scan({ 'src/a.tsx': source });
+
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ severity: 'error', file: 'src/a.tsx', line: 1, rule: 'marmeon(no-internal-imports)' });
   });
@@ -51,18 +55,24 @@ describe('internalImports', () => {
   it.each(['a.ts', 'a.mts', 'a.cts', 'a.js', 'a.jsx', 'a.mjs', 'a.cjs'])('reads %s', (name) => {
     // A `.cjs` file is a script to the parser, which refuses an `import` statement there.
     const source = name.endsWith('.cjs') ? "require('@marmeon/core/internal');" : "import '@marmeon/core/internal';";
+
     expect(scan({ [name]: source })).toHaveLength(1);
   });
 
   it('reports the line and column of the string', () => {
-    expect(scan({ 'a.ts': "import { y } from 'y';\n\nimport { x } from '@marmeon/core/internal';" })[0]).toMatchObject({ line: 3, column: 19 });
+    expect(scan({ 'a.ts': "import { y } from 'y';\n\nimport { x } from '@marmeon/core/internal';" })[0]).toMatchObject({
+      line: 3,
+      column: 19,
+    });
   });
 
   it('finds tsconfig paths, keys and values, with comments in the file', () => {
     const found = scan({
-      'tsconfig.json': '{\n  // comment\n  "compilerOptions": { "paths": { "@x/*": ["@marmeon/core/internal"], "marmeon/internal": ["./a.ts"], }, },\n}',
+      'tsconfig.json':
+        '{\n  // comment\n  "compilerOptions": { "paths": { "@x/*": ["@marmeon/core/internal"], "marmeon/internal": ["./a.ts"], }, },\n}',
       'tsconfig.app.json': '{ "compilerOptions": { "paths": { "@x": ["../node_modules/@marmeon/core/dist/x.js"] } } }',
     });
+
     expect(found.map((problem) => [problem.file, problem.line])).toEqual([
       ['tsconfig.app.json', 1],
       ['tsconfig.json', 3],
@@ -71,19 +81,31 @@ describe('internalImports', () => {
   });
 
   it('finds package.json imports, and only those', () => {
-    const found = scan({ 'package.json': '{\n  "imports": { "#core": "@marmeon/core/internal" },\n  "scripts": { "x": "@marmeon/core/internal" }\n}' });
+    const found = scan({
+      'package.json': '{\n  "imports": { "#core": "@marmeon/core/internal" },\n  "scripts": { "x": "@marmeon/core/internal" }\n}',
+    });
+
     expect(found.map((problem) => [problem.file, problem.line])).toEqual([['package.json', 2]]);
   });
 
   it('keeps to the imports field of a package.json written on one line', () => {
-    const text = '{ "overrides": { "a": "link:../node_modules/@marmeon/core" }, "imports": { "#c": "@marmeon/core/internal" }, "x": "@marmeon/http/internal" }';
+    const text =
+      '{ "overrides": { "a": "link:../node_modules/@marmeon/core" }, "imports": { "#c": "@marmeon/core/internal" }, "x": "@marmeon/http/internal" }';
+
     expect(scan({ 'package.json': text })).toHaveLength(1);
   });
 
   it('has no false alarms', () => {
     expect(
       scan({
-        'a.ts': ["import '@marmeon/core/internals';", "import '@marmeon/core';", "import 'marmeon';", "import '@marmeon/core/testing';", "import 'marmeon/internals';", "import '@other/marmeon/internal';"].join('\n'),
+        'a.ts': [
+          "import '@marmeon/core/internals';",
+          "import '@marmeon/core';",
+          "import 'marmeon';",
+          "import '@marmeon/core/testing';",
+          "import 'marmeon/internals';",
+          "import '@other/marmeon/internal';",
+        ].join('\n'),
         'b.ts': "// import '@marmeon/core/internal'\n/* '@marmeon/core/internal' */\nconst a = `@marmeon/core/${'internal'}`;",
         'node_modules/pkg/index.ts': "import '@marmeon/core/internal';",
         'dist/index.js': "import '@marmeon/core/internal';",
@@ -114,6 +136,7 @@ describe('internalImports', () => {
 
   it('finishes on a long run of node_modules segments', () => {
     const long = '/node_modules/'.repeat(50_000);
+
     expect(scan({ 'a.ts': `import '${long}x.js';` })).toEqual([]);
   });
 
@@ -123,13 +146,17 @@ describe('internalImports', () => {
   });
 
   it('reads a directory called storage, dist or coverage below the root', () => {
-    expect(scan({ 'modules/storage/a.ts': "import '@marmeon/core/internal';", 'storage/b.ts': "import '@marmeon/core/internal';" }).map((problem) => problem.file)).toEqual([
-      'modules/storage/a.ts',
-    ]);
+    expect(
+      scan({
+        'modules/storage/a.ts': "import '@marmeon/core/internal';",
+        'storage/b.ts': "import '@marmeon/core/internal';",
+      }).map((problem) => problem.file),
+    ).toEqual(['modules/storage/a.ts']);
   });
 
   it('skips a directory it cannot read and still reports the rest', () => {
     const root = tempDir('marmeon-check-');
+
     mkdirSync(join(root, 'locked'));
     mkdirSync(join(root, 'open'));
     writeFileSync(join(root, 'open/a.ts'), "import '@marmeon/core/internal';");

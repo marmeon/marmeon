@@ -32,7 +32,20 @@ const textOf = (markup: string) =>
 const repo = resolve(import.meta.dirname, '../../../..');
 const document = { headers: { accept: 'text/html' } };
 /** The landing's sections in their order, the hero first: the order test and the h2 count read this one list. */
-const SECTIONS = ['hero', 'batteries', 'audience', 'chain', 'devtools', 'agents', 'secure', 'testing', 'islands', 'principles', 'packages', 'start'];
+const SECTIONS = [
+  'hero',
+  'batteries',
+  'audience',
+  'chain',
+  'devtools',
+  'agents',
+  'secure',
+  'testing',
+  'islands',
+  'principles',
+  'packages',
+  'start',
+];
 const coreVersion = (JSON.parse(readFileSync(join(repo, 'packages/core/package.json'), 'utf8')) as { version: string }).version;
 
 let app: TestApp;
@@ -45,9 +58,15 @@ describe('the landing page', () => {
   it('answers / rendered on the server, with one h1, two buttons and the install line', async () => {
     const response = await app.get('/', document).assertOk().assertServerRendered().assertHydrates();
     expect(response.body.match(/<h1[ >]/g)).toHaveLength(1);
-    expect(response.body).toContain('<span class="hero-line">The modern <span class="nowrap">full-stack</span> framework</span> <span class="hero-line serif-accent">for TypeScript.</span>');
-    expect(response.body).toMatch(/<a [^>]*class="button button--sand"[^>]*href="\/docs\/installation"|<a [^>]*href="\/docs\/installation"[^>]*class="button button--sand"/);
-    expect(response.body).toMatch(/<a [^>]*href="\/docs"[^>]*class="button button--ghost"|<a [^>]*class="button button--ghost"[^>]*href="\/docs"/);
+    expect(response.body).toContain(
+      '<span class="hero-line">The modern <span class="nowrap">full-stack</span> framework</span> <span class="hero-line serif-accent">for TypeScript.</span>',
+    );
+    expect(response.body).toMatch(
+      /<a [^>]*class="button button--sand"[^>]*href="\/docs\/installation"|<a [^>]*href="\/docs\/installation"[^>]*class="button button--sand"/,
+    );
+    expect(response.body).toMatch(
+      /<a [^>]*href="\/docs"[^>]*class="button button--ghost"|<a [^>]*class="button button--ghost"[^>]*href="\/docs"/,
+    );
   });
 
   it('shows the release link, the install line, the new framing, the five layers and the eight chips in the hero, with nothing that needs JavaScript', async () => {
@@ -58,11 +77,17 @@ describe('the landing page', () => {
     expect(end).toBeGreaterThan(start);
     const hero = body.slice(start, end);
     const escaped = coreVersion.replaceAll(/[.*+?^${}()|[\]\\-]/g, '\\$&');
-    expect(hero).toMatch(new RegExp(`<a class="hero-release" href="https://github\\.com/marmeon/marmeon/releases/tag/v${escaped}" rel="noopener"><span class="hero-release-version">${escaped}</span>`));
+    expect(hero).toMatch(
+      new RegExp(
+        `<a class="hero-release" href="https://github\\.com/marmeon/marmeon/releases/tag/v${escaped}" rel="noopener"><span class="hero-release-version">${escaped}</span>`,
+      ),
+    );
     expect(hero).toContain('<code>pnpm create marmeon my-app</code>');
     expect(hero).toMatch(/<p class="hero-facts">[^<]*MIT licence[^<]*<\/p>/);
     expect(hero).not.toContain('release in preparation');
-    expect(textOf(hero.slice(hero.indexOf('<h1'), hero.indexOf('</h1>')))).toBe('The modern full-stack framework for TypeScript.');
+    expect(textOf(hero.slice(hero.indexOf('<h1'), hero.indexOf('</h1>')))).toBe(
+      'The modern full-stack framework for TypeScript.',
+    );
     expect(textOf(hero.slice(hero.indexOf('<p class="lead">'), hero.indexOf('</p>', hero.indexOf('<p class="lead">'))))).toBe(
       'Routes, database, auth, queues, mail and pages in one TypeScript framework. One type runs from the column to the form, and every page renders on the server first.',
     );
@@ -73,7 +98,11 @@ describe('the landing page', () => {
     expect(diagram).toContain('aria-label="The layers of a Marmeon app"');
     expect(diagram).not.toContain('aria-hidden');
     const layers = diagram.slice(diagram.indexOf('<ol class="hero-layer-list"'), diagram.indexOf('</ol>'));
-    expect([...layers.matchAll(/<a href="([^"]+)" class="hero-layer"><span class="hero-layer-title">([^<]*)<\/span>/g)].map((match) => [match[2], match[1]])).toEqual([
+    expect(
+      [...layers.matchAll(/<a href="([^"]+)" class="hero-layer"><span class="hero-layer-title">([^<]*)<\/span>/g)].map(
+        (match) => [match[2], match[1]],
+      ),
+    ).toEqual([
       ['Forms', '/docs/forms'],
       ['Pages', '/docs/pages'],
       ['Controllers', '/docs/controllers'],
@@ -118,9 +147,20 @@ describe('the landing page', () => {
     const body = (await app.get('/', document).assertOk()).body;
     expect(body.match(/<li class="principle"/g)).toHaveLength(7);
     expect(body).toContain('<h2 id="principles-title"');
-    expect(textOf(body.slice(body.indexOf('<h2 id="principles-title"'), body.indexOf('</h2>', body.indexOf('<h2 id="principles-title"'))))).toBe('What Marmeon stands for.');
-    const principles = body.slice(body.indexOf('<ol class="principle-list"'), body.indexOf('</ol>', body.indexOf('<ol class="principle-list"')));
-    expect([...principles.matchAll(/<span class="principle-numeral" aria-hidden="true">([^<]*)<\/span><h3>([^<]*)<\/h3>/g)].map((match) => [match[1], match[2]])).toEqual([
+    expect(
+      textOf(
+        body.slice(body.indexOf('<h2 id="principles-title"'), body.indexOf('</h2>', body.indexOf('<h2 id="principles-title"'))),
+      ),
+    ).toBe('What Marmeon stands for.');
+    const principles = body.slice(
+      body.indexOf('<ol class="principle-list"'),
+      body.indexOf('</ol>', body.indexOf('<ol class="principle-list"')),
+    );
+    expect(
+      [...principles.matchAll(/<span class="principle-numeral" aria-hidden="true">([^<]*)<\/span><h3>([^<]*)<\/h3>/g)].map(
+        (match) => [match[1], match[2]],
+      ),
+    ).toEqual([
       ['I', 'Typed end to end'],
       ['II', 'No global state'],
       ['III', 'TypeScript runs natively on Node'],
@@ -142,18 +182,38 @@ describe('the landing page', () => {
     }
     const headings = [...section.matchAll(/<h3 class="tabs-heading">(.*?)<\/h3>/g)].map((match) => textOf(match[1]!));
     expect(headings).toEqual(CHAIN.map((step, index) => `${index + 1} / ${CHAIN.length} ${step.title}`));
-    for (const href of ['/docs/migrations', '/docs/queries#table-types', '/docs/queries', '/docs/routing#route-model-binding', '/docs/routing', '/docs/pages', '/docs/forms']) expect(section, href).toContain(`href="${href}"`);
+    for (const href of [
+      '/docs/migrations',
+      '/docs/queries#table-types',
+      '/docs/queries',
+      '/docs/routing#route-model-binding',
+      '/docs/routing',
+      '/docs/pages',
+      '/docs/forms',
+    ])
+      expect(section, href).toContain(`href="${href}"`);
     expect(section.match(/This does not compile/g)).toHaveLength(CHAIN.length);
     // Each step reads on its own without JavaScript: its file name, a line of its code, its mistake and its docs link.
     const steps = section.split('<li class="chain-step"').slice(1);
     expect(steps).toHaveLength(CHAIN.length);
-    const docs = ['/docs/migrations', '/docs/queries#table-types', '/docs/queries', '/docs/routing#route-model-binding', '/docs/routing', '/docs/pages', '/docs/forms'];
+    const docs = [
+      '/docs/migrations',
+      '/docs/queries#table-types',
+      '/docs/queries',
+      '/docs/routing#route-model-binding',
+      '/docs/routing',
+      '/docs/pages',
+      '/docs/forms',
+    ];
     CHAIN.forEach((step, index) => {
       const snippet = SNIPPETS[step.snippet] as { file?: string; source: { app?: string; repo?: string }; code: string };
       const file = snippet.file ?? snippet.source.app ?? snippet.source.repo;
       const markup = steps[index]!;
       expect(markup, step.id).toContain(`<h4 class="editor-name">${file}</h4>`);
-      const line = snippet.code.split('\n').find((candidate) => candidate.trim() !== '')!.trim();
+      const line = snippet.code
+        .split('\n')
+        .find((candidate) => candidate.trim() !== '')!
+        .trim();
       expect(textOf(markup), step.id).toContain(line);
       expect(markup, step.id).toContain(`href="${docs[index]}"`);
       expect(markup, step.id).toContain('This does not compile');
@@ -181,7 +241,9 @@ describe('the landing page', () => {
     const body = (await app.get('/', document).assertOk()).body;
     expect(body).toContain('<section class="audience landing-light" aria-labelledby="audience-title"');
     expect(body).toContain('<h2 id="audience-title"');
-    const [batteries, audience, chain] = ['batteries-title', 'audience-title', 'chain-title'].map((id) => body.indexOf(`id="${id}"`)) as [number, number, number];
+    const [batteries, audience, chain] = ['batteries-title', 'audience-title', 'chain-title'].map((id) =>
+      body.indexOf(`id="${id}"`),
+    ) as [number, number, number];
     expect(batteries).toBeGreaterThan(-1);
     expect(batteries).toBeLessThan(audience);
     expect(audience).toBeLessThan(chain);
@@ -190,7 +252,13 @@ describe('the landing page', () => {
     expect(section.match(/<dt class="visually-hidden">You know this<\/dt>/g)).toHaveLength(4);
     expect(section.match(/With Marmeon<\/dt>/g)).toHaveLength(4);
     expect(section.match(/<h3>/g)).toHaveLength(4);
-    for (const href of ['/docs/installation#running-the-app', '/docs/structure', '/docs/authorization', '/docs/authorization#every-route-decides']) expect(section, href).toContain(`href="${href}"`);
+    for (const href of [
+      '/docs/installation#running-the-app',
+      '/docs/structure',
+      '/docs/authorization',
+      '/docs/authorization#every-route-decides',
+    ])
+      expect(section, href).toContain(`href="${href}"`);
     expect(section).toContain('Not the right fit');
   });
 
@@ -207,14 +275,19 @@ describe('the landing page', () => {
     expect(body.indexOf('id="islands-title"')).toBeLessThan(body.indexOf('id="start-title"'));
     const section = body.slice(body.indexOf('<section class="islands '), body.indexOf('<section class="principles'));
     expect(section).toContain('<div class="island-frame" data-island="site.render-clock"');
-    expect(section).toContain('With JavaScript, the browser loads an island here: a part of the page the server renders on its own.');
+    expect(section).toContain(
+      'With JavaScript, the browser loads an island here: a part of the page the server renders on its own.',
+    );
     expect(section).toContain('<h3 class="tabs-heading">ShowRenderClockController.ts</h3>');
     expect(section).toContain('<h3 class="tabs-heading">IslandSection.tsx</h3>');
     expect(section.indexOf('island-stage')).toBeGreaterThan(section.indexOf('<h3 class="tabs-heading">IslandSection.tsx</h3>'));
     expect(section).not.toContain('<h4');
     expect(section).toContain('IslandSection.tsx');
     // `load="visible"`: the server renders the fallback only, never the island's answer.
-    const frame = section.slice(section.indexOf('data-island="site.render-clock"'), section.indexOf('</div></div>', section.indexOf('data-island="site.render-clock"')));
+    const frame = section.slice(
+      section.indexOf('data-island="site.render-clock"'),
+      section.indexOf('</div></div>', section.indexOf('data-island="site.render-clock"')),
+    );
     expect(frame).toContain('island-fallback');
     expect(frame).not.toContain('<time');
     expect(frame).not.toContain('Rendered on the server');
@@ -224,7 +297,10 @@ describe('the landing page', () => {
     const body = (await app.get('/', document).assertOk()).body;
     const ids = SECTIONS.map((name) => `${name}-title`);
     const positions = ids.map((id) => body.indexOf(`id="${id}"`));
-    expect(positions.every((position) => position > -1), ids.join()).toBe(true);
+    expect(
+      positions.every((position) => position > -1),
+      ids.join(),
+    ).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(new Set(positions).size).toBe(ids.length);
   });
@@ -276,8 +352,16 @@ describe('the landing page', () => {
       'Devtools only in development',
     ]);
     const hrefs = items.map((item) => /<a href="([^"]*)"/.exec(item)?.[1]);
-    expect(hrefs).toEqual(['/docs/security#the-environment-decides-and-fails-closed', '/docs/csrf', '/docs/csp', '/docs/authentication#signed-in-pages-are-never-cached', '/docs/navigation#what-the-history-holds', '/docs/security#development-routes']);
-    for (const item of items) expect(item).toMatch(/<span class="protection-icon" aria-hidden="true"><svg[^>]*><path d="[^"]+"><\/path><\/svg><\/span>/);
+    expect(hrefs).toEqual([
+      '/docs/security#the-environment-decides-and-fails-closed',
+      '/docs/csrf',
+      '/docs/csp',
+      '/docs/authentication#signed-in-pages-are-never-cached',
+      '/docs/navigation#what-the-history-holds',
+      '/docs/security#development-routes',
+    ]);
+    for (const item of items)
+      expect(item).toMatch(/<span class="protection-icon" aria-hidden="true"><svg[^>]*><path d="[^"]+"><\/path><\/svg><\/span>/);
     expect(section).not.toMatch(/\sstyle=/);
   });
 
@@ -307,13 +391,23 @@ describe('the landing page', () => {
     const start = body.indexOf('<section class="start stage stage--veins-band"');
     expect(start).toBeGreaterThan(body.indexOf('id="packages-title"'));
     const section = body.slice(start, body.indexOf('</section>', start));
-    expect(section).toMatch(/<a [^>]*class="button button--sand"[^>]*href="\/docs\/installation"|<a [^>]*href="\/docs\/installation"[^>]*class="button button--sand"/);
+    expect(section).toMatch(
+      /<a [^>]*class="button button--sand"[^>]*href="\/docs\/installation"|<a [^>]*href="\/docs\/installation"[^>]*class="button button--sand"/,
+    );
     expect(section).toContain('Read the installation guide');
     expect(section).toContain(`<a class="button button--ghost" href="${GITHUB_URL}" rel="noopener">Star on GitHub</a>`);
-    expect([...section.matchAll(/<span class="terminal-line">.*?<\/span>([^<]*)</g)].map((match) => match[1]!.trim())).toEqual(['pnpm create marmeon my-app', 'cd my-app', 'pnpm dev']);
+    expect([...section.matchAll(/<span class="terminal-line">.*?<\/span>([^<]*)</g)].map((match) => match[1]!.trim())).toEqual([
+      'pnpm create marmeon my-app',
+      'cd my-app',
+      'pnpm dev',
+    ]);
     expect(section).not.toContain('Ready on');
     const nav = section.slice(section.indexOf('<nav aria-label="Start reading">'));
-    expect([...nav.matchAll(/<a [^>]*href="([^"]*)"/g)].map((match) => match[1])).toEqual(['/docs/installation', '/docs/structure', '/docs/routing']);
+    expect([...nav.matchAll(/<a [^>]*href="([^"]*)"/g)].map((match) => match[1])).toEqual([
+      '/docs/installation',
+      '/docs/structure',
+      '/docs/routing',
+    ]);
     expect(section).not.toMatch(/\sstyle=/);
   });
 
@@ -324,11 +418,28 @@ describe('the landing page', () => {
     expect(section).toContain('aria-labelledby="batteries-title"');
     expect(section).not.toContain('tabs-heading');
     const titles = [...section.matchAll(/<h3>([^<]*)<\/h3>/g)].map((match) => match[1]);
-    expect(titles).toEqual(['Auth and policies', 'Database and migrations', 'Queue', 'Mail', 'Validation', 'Live', 'Scheduler', 'Modules', 'Storage', 'Cache', 'Notifications', 'Localization']);
+    expect(titles).toEqual([
+      'Auth and policies',
+      'Database and migrations',
+      'Queue',
+      'Mail',
+      'Validation',
+      'Live',
+      'Scheduler',
+      'Modules',
+      'Storage',
+      'Cache',
+      'Notifications',
+      'Localization',
+    ]);
     expect(section.match(/<article class="card battery/g)).toHaveLength(12);
     // The Auth card is the wide one and holds the section's only code: one window, with the policy's file as its h4.
     // Three wide cards (Auth, Live, Notifications) and nine single ones fill fifteen cells: five rows of three.
-    expect([...section.matchAll(/<article class="card battery( battery--wide)?"><div class="battery-head"><h3>([^<]*)/g)].filter((match) => match[1]).map((match) => match[2])).toEqual(['Auth and policies', 'Live', 'Notifications']);
+    expect(
+      [...section.matchAll(/<article class="card battery( battery--wide)?"><div class="battery-head"><h3>([^<]*)/g)]
+        .filter((match) => match[1])
+        .map((match) => match[2]),
+    ).toEqual(['Auth and policies', 'Live', 'Notifications']);
     expect(section.match(/<div role="group"[^>]*class="editor /g)).toHaveLength(1);
     expect(section.match(/class="code-block"/g)).toHaveLength(1);
     expect(section.indexOf('class="code-block"')).toBeLessThan(section.indexOf('<h3>Database and migrations</h3>'));
@@ -336,14 +447,38 @@ describe('the landing page', () => {
     expect(section).toMatch(/<article class="card battery battery--wide">.*?class="editor battery-editor"/);
     // h2 > h3 (the card) > h4 (the policy's file, in the first card only): no level is skipped.
     expect([...section.matchAll(/<h([1-6])[ >]/g)].map((match) => match[1]).join('')).toBe(`234${'3'.repeat(11)}`);
-    expect([...section.matchAll(/<h4 class="editor-name">([^<]*)<\/h4>/g)].map((match) => match[1])).toEqual([SNIPPETS.batteryAuth.file]);
+    expect([...section.matchAll(/<h4 class="editor-name">([^<]*)<\/h4>/g)].map((match) => match[1])).toEqual([
+      SNIPPETS.batteryAuth.file,
+    ]);
     const packages = [...section.matchAll(/<p class="battery-foot"><code>([^<]*)<\/code>/g)].map((match) => match[1]!);
-    expect(packages).toEqual(['@marmeon/auth', '@marmeon/database', '@marmeon/queue', '@marmeon/mail', '@marmeon/validation', '@marmeon/live', '@marmeon/scheduler', '@marmeon/core', '@marmeon/storage', '@marmeon/cache', '@marmeon/notifications', '@marmeon/i18n']);
-    for (const name of packages) expect(PACKAGES.map((entry) => entry.name), name).toContain(name);
+    expect(packages).toEqual([
+      '@marmeon/auth',
+      '@marmeon/database',
+      '@marmeon/queue',
+      '@marmeon/mail',
+      '@marmeon/validation',
+      '@marmeon/live',
+      '@marmeon/scheduler',
+      '@marmeon/core',
+      '@marmeon/storage',
+      '@marmeon/cache',
+      '@marmeon/notifications',
+      '@marmeon/i18n',
+    ]);
+    for (const name of packages)
+      expect(
+        PACKAGES.map((entry) => entry.name),
+        name,
+      ).toContain(name);
     const heads = [...section.matchAll(/<div class="battery-head"><h3>([^<]*)<\/h3><p>([^<]+)<\/p><\/div>/g)];
     expect(heads.map((match) => match[1])).toEqual(titles);
     for (const match of heads) expect(match[2]!.trim().length, match[1]).toBeGreaterThan(20);
-    expect([...section.matchAll(/<p class="battery-foot">.*?<a [^>]*href="([^"]*)"[^>]*>([^<]*)</g)].map((match) => [match[2], match[1]])).toEqual([
+    expect(
+      [...section.matchAll(/<p class="battery-foot">.*?<a [^>]*href="([^"]*)"[^>]*>([^<]*)</g)].map((match) => [
+        match[2],
+        match[1],
+      ]),
+    ).toEqual([
       ['Authorization', '/docs/authorization'],
       ['Migrations', '/docs/migrations'],
       ['Queues', '/docs/queues'],
@@ -363,7 +498,8 @@ describe('the landing page', () => {
       return section.slice(at, section.indexOf('</article>', at));
     };
     expect(textOf(article('Database and migrations'))).toContain('notes');
-    for (const { name, type } of NOTES_TABLE.rows) expect(textOf(article('Database and migrations')), name).toContain(`${name}${type}`);
+    for (const { name, type } of NOTES_TABLE.rows)
+      expect(textOf(article('Database and migrations')), name).toContain(`${name}${type}`);
     const queue = article('Queue');
     expect(queue).toContain('aria-label="Jobs in the queue"');
     for (const { name, state } of JOBS) expect(textOf(queue), name).toContain(`${name}${state}`);
@@ -375,7 +511,9 @@ describe('the landing page', () => {
     const validation = article('Validation');
     expect(validation).toMatch(/<label for="battery-validation-title">Title<\/label>/);
     expect(validation).toContain('aria-describedby="battery-validation-error"');
-    expect(validation).toMatch(/<small id="battery-validation-error">The title field must not be longer than 120 characters\.<\/small>/);
+    expect(validation).toMatch(
+      /<small id="battery-validation-error">The title field must not be longer than 120 characters\.<\/small>/,
+    );
     expect(validation).not.toContain('role="alert"');
     const schedule = article('Scheduler');
     for (const { when, what } of SCHEDULE) expect(textOf(schedule), what).toContain(`${when}${what}`);
@@ -385,7 +523,13 @@ describe('the landing page', () => {
     const storage = article('Storage');
     expect(textOf(storage)).toContain('locals3');
     expect(textOf(storage)).toContain(`${STORAGE.key} · signed for ${STORAGE.minutes} min`);
-    for (const label of ['A profile page that reloads when the server hints its channel', 'One notification delivered over three channels', 'One key with its translations', 'A cached value with its time to live']) expect(section, label).toContain(`aria-label="${label}"`);
+    for (const label of [
+      'A profile page that reloads when the server hints its channel',
+      'One notification delivered over three channels',
+      'One key with its translations',
+      'A cached value with its time to live',
+    ])
+      expect(section, label).toContain(`aria-label="${label}"`);
     const live = textOf(article('Live'));
     expect(live).toContain(LIVE.page);
     expect(live).toContain(`hint ${LIVE.channel}`);
@@ -415,9 +559,17 @@ describe('the landing page', () => {
   });
 
   it('lists every package of the repository once, in three groups with their counts, after the testing and islands and before the start', async () => {
-    const dirs = readdirSync(join(repo, 'packages'), { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync(join(repo, 'packages', entry.name, 'package.json')));
+    const dirs = readdirSync(join(repo, 'packages'), { withFileTypes: true }).filter(
+      (entry) => entry.isDirectory() && existsSync(join(repo, 'packages', entry.name, 'package.json')),
+    );
     // The landing page lists what an app can install: a private package is not published yet.
-    const manifests = dirs.map((entry) => JSON.parse(readFileSync(join(repo, 'packages', entry.name, 'package.json'), 'utf8')) as { name: string; private?: boolean });
+    const manifests = dirs.map(
+      (entry) =>
+        JSON.parse(readFileSync(join(repo, 'packages', entry.name, 'package.json'), 'utf8')) as {
+          name: string;
+          private?: boolean;
+        },
+    );
     const names = manifests.filter((manifest) => manifest.private !== true).map((manifest) => manifest.name);
     expect(PACKAGES.map((entry) => entry.name).sort()).toEqual(names.sort());
     expect(new Set(PACKAGES.map((entry) => entry.docs)).size).toBe(PACKAGES.length);
@@ -431,7 +583,9 @@ describe('the landing page', () => {
     expect(textOf(list.slice(list.indexOf('<h2'), list.indexOf('</h2>')))).toBe(`${PACKAGES.length} packages, one version.`);
     for (const { name, docs } of PACKAGES) {
       expect(list.match(new RegExp(`<a [^>]*href="/docs/${docs}"`, 'g')), name).toHaveLength(1);
-      expect(list, name).toContain(name.startsWith('@marmeon/') ? `<span class="package-scope">@marmeon/</span>${name.slice(9)}</code>` : `${name}</code>`);
+      expect(list, name).toContain(
+        name.startsWith('@marmeon/') ? `<span class="package-scope">@marmeon/</span>${name.slice(9)}</code>` : `${name}</code>`,
+      );
     }
     expect(list.match(/<li><a /g)).toHaveLength(PACKAGES.length);
     const text = list.replaceAll('<!-- -->', '');
@@ -446,10 +600,14 @@ describe('the landing page', () => {
       const markup = groups[index]!;
       const members = PACKAGES.filter((entry) => entry.group === group).map((entry) => entry.name);
       expect(markup, title).toMatch(new RegExp(`^${title} <span>${members.length}</span></h3>`));
-      const named = [...markup.matchAll(/<li><a [^>]*><code>(?:<span class="package-scope">@marmeon\/<\/span>)?([^<]*)<\/code>/g)].map((match) => match[1]);
+      const named = [
+        ...markup.matchAll(/<li><a [^>]*><code>(?:<span class="package-scope">@marmeon\/<\/span>)?([^<]*)<\/code>/g),
+      ].map((match) => match[1]);
       expect(named, title).toEqual(members.map((name) => name.replace('@marmeon/', '')));
     });
-    expect(groups[2]).toContain("@marmeon/vite, @marmeon/testing and @marmeon/devtools are in every new app&#x27;s dev dependencies; create-marmeon starts a new app.");
+    expect(groups[2]).toContain(
+      '@marmeon/vite, @marmeon/testing and @marmeon/devtools are in every new app&#x27;s dev dependencies; create-marmeon starts a new app.',
+    );
   });
 
   it('shows the test snippet', async () => {
@@ -465,10 +623,12 @@ describe('the landing page', () => {
     expect(figure).toMatch(/^<figure class="devtools-replica" aria-label="Devtools, illustration with sample data"/);
     expect(figure).not.toMatch(/<a[\s>]/);
     expect(figure).not.toMatch(/<form[\s>]/);
-    for (const secret of ['password', 'secret', 'token=', 'bearer', 'cookie=', 'app_key']) expect(figure.toLowerCase(), secret).not.toContain(secret);
+    for (const secret of ['password', 'secret', 'token=', 'bearer', 'cookie=', 'app_key'])
+      expect(figure.toLowerCase(), secret).not.toContain(secret);
     expect(figure.split('[redacted]').length - 1).toBe(sampleValues().filter((value) => value.includes('[redacted]')).length);
     const text = figure.replaceAll('&amp;', '&');
-    for (const name of [...DEVTOOLS_PAGES.map((page) => page.name), ...DEVTOOLS_BAR_TABS.map((tab) => tab.name)]) expect(text, name).toContain(`>${name}<`);
+    for (const name of [...DEVTOOLS_PAGES.map((page) => page.name), ...DEVTOOLS_BAR_TABS.map((tab) => tab.name)])
+      expect(text, name).toContain(`>${name}<`);
     expect(figure.match(/<table[\s>]/g)?.length).toBeGreaterThanOrEqual(DEVTOOLS_PAGES.length);
     const outline = [...figure.matchAll(/<h([34])[ >][^]*?<\/h\1>/g)].map((match) => Number(match[1]));
     expect(outline).toEqual([3, ...Array(6).fill(4), 3, ...Array(6).fill(4)]);
@@ -477,7 +637,9 @@ describe('the landing page', () => {
   });
 
   it('highlights every snippet on the server, with classes and without a style attribute', async () => {
-    const props = (await app.navigating().get('/').assertOk().assertPage('site/Landing')).page()!.props as { snippets: Record<string, { file?: string; html: string }> };
+    const props = (await app.navigating().get('/').assertOk().assertPage('site/Landing')).page()!.props as {
+      snippets: Record<string, { file?: string; html: string }>;
+    };
     const snippets = Object.entries(props.snippets);
     expect(snippets.map(([name]) => name)).toEqual(Object.keys(SNIPPETS));
     for (const [name, { html }] of snippets) {
@@ -495,21 +657,40 @@ describe('the landing page', () => {
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
     expect(response.headers.get('etag')).toMatch(/^"[\w-]{27}"$/);
-    expect(response.headers.get('content-security-policy')).toBe("script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'");
+    expect(response.headers.get('content-security-policy')).toBe(
+      "script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'",
+    );
     expect(response.body).not.toMatch(/<[a-z]+ [^>]*\bnonce=/);
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     const json = await app.navigating().get('/').assertOk();
     expect(json.headers.get('etag')).not.toBe(response.headers.get('etag'));
     for (const answer of [response, json]) {
-      const vary = answer.headers.get('vary')!.toLowerCase().split(/\s*,\s*/);
-      expect(vary).toEqual(expect.arrayContaining(['x-marmeon', 'x-marmeon-partial-component', 'x-marmeon-partial-data', 'x-marmeon-partial-except', 'purpose', 'x-marmeon-once', 'x-marmeon-version']));
+      const vary = answer.headers
+        .get('vary')!
+        .toLowerCase()
+        .split(/\s*,\s*/);
+      expect(vary).toEqual(
+        expect.arrayContaining([
+          'x-marmeon',
+          'x-marmeon-partial-component',
+          'x-marmeon-partial-data',
+          'x-marmeon-partial-except',
+          'purpose',
+          'x-marmeon-once',
+          'x-marmeon-version',
+        ]),
+      );
     }
   });
 
   it('shares the framework version but not the docs navigation (the navigation belongs to the docs routes)', async () => {
     const props = (await app.navigating().get('/').assertOk().assertPage('site/Landing')).page()!.props;
     expect(props.site).toEqual({ version: coreVersion, license: 'MIT', origin: 'http://localhost', menu: expect.any(Array) });
-    expect((props.site as { menu: { label: string }[] }).menu.map((panel) => panel.label)).toEqual(['Framework', 'Packages', 'Resources']);
+    expect((props.site as { menu: { label: string }[] }).menu.map((panel) => panel.label)).toEqual([
+      'Framework',
+      'Packages',
+      'Resources',
+    ]);
     expect(props).not.toHaveProperty('nav');
     const docs = (await app.navigating().get('/docs/routing').assertOk()).page()!.props;
     expect(docs).toHaveProperty('nav');
@@ -529,9 +710,13 @@ describe('the shared chrome', () => {
     expect(body).toContain('<a class="skip-link" href="#content">');
     const header = body.slice(body.indexOf('<header class="site-header stage"'), body.indexOf('</header>'));
     expect(header).toMatch(/<nav aria-label="Main"[^>]*>.*href="\/docs".*<\/nav>/);
-    expect(header).toMatch(/<a [^>]*href="\/docs\/search"[^>]*data-search-trigger="true"[^>]*aria-keyshortcuts="Control\+K Meta\+K"|<a [^>]*aria-keyshortcuts="Control\+K Meta\+K"[^>]*data-search-trigger="true"[^>]*href="\/docs\/search"/);
+    expect(header).toMatch(
+      /<a [^>]*href="\/docs\/search"[^>]*data-search-trigger="true"[^>]*aria-keyshortcuts="Control\+K Meta\+K"|<a [^>]*aria-keyshortcuts="Control\+K Meta\+K"[^>]*data-search-trigger="true"[^>]*href="\/docs\/search"/,
+    );
     expect(header).toMatch(/<a [^>]*href="https:\/\/github\.com\/marmeon\/marmeon"[^>]*>GitHub<\/a>/);
-    expect(header).toMatch(/<a [^>]*href="\/docs\/installation"[^>]*class="button button--sand site-start"[^>]*>Get started<\/a>|<a [^>]*class="button button--sand site-start"[^>]*href="\/docs\/installation"[^>]*>Get started<\/a>/);
+    expect(header).toMatch(
+      /<a [^>]*href="\/docs\/installation"[^>]*class="button button--sand site-start"[^>]*>Get started<\/a>|<a [^>]*class="button button--sand site-start"[^>]*href="\/docs\/installation"[^>]*>Get started<\/a>/,
+    );
     expect(header).toContain('<details class="site-menu"');
     expect(header).toMatch(/<summary>(?:<svg[^>]*>.*?<\/svg>){2}<span class="visually-hidden">Menu<\/span><\/summary>/);
     // Below 900px the labelled link is hidden: a magnifier link outside the closed menu keeps a trigger the shortcut can click.
@@ -551,7 +736,8 @@ describe('the shared chrome', () => {
     const nav = body.slice(body.indexOf('<nav aria-label="Main"'), body.indexOf('</nav>'));
     expect(nav.match(/<details class="site-panel" name="site-panel">/g)).toHaveLength(3);
     for (const label of ['Framework', 'Packages', 'Resources']) expect(nav).toMatch(new RegExp(`<summary>${label}<svg`));
-    for (const href of ['/docs/why-marmeon', '/docs/modules', '/docs/upgrading', '/docs/installation', '/docs/packages']) expect(nav).toContain(`href="${href}"`);
+    for (const href of ['/docs/why-marmeon', '/docs/modules', '/docs/upgrading', '/docs/installation', '/docs/packages'])
+      expect(nav).toContain(`href="${href}"`);
     expect(nav).not.toContain('<details class="site-panel" name="site-panel" open');
     // Only what the site has: the Resources panel's targets, and none of the design's Blog or Guides.
     const titles = [...nav.matchAll(/<span class="site-panel-item-title">([^<]*)<\/span>/g)].map((match) => match[1]);
@@ -567,19 +753,25 @@ describe('the shared chrome', () => {
     const body = (await app.get('/', document).assertOk()).body;
     const start = body.indexOf('<nav aria-label="Menu"');
     const menu = body.slice(start, body.indexOf('</nav>', start));
-    const groups = [...menu.matchAll(/<details class="site-menu-group" name="site-menu-group"><summary>(?:<svg[^>]*>.*?<\/svg>)?([^<]*)<svg/g)].map((match) => match[1]);
+    const groups = [
+      ...menu.matchAll(/<details class="site-menu-group" name="site-menu-group"><summary>(?:<svg[^>]*>.*?<\/svg>)?([^<]*)<svg/g),
+    ].map((match) => match[1]);
     expect(groups).toEqual(['Framework', 'Packages', 'Resources']);
     expect(menu).not.toContain('>More<');
     expect(menu).not.toContain('<details class="site-menu-group" name="site-menu-group" open');
     // Every group holds links: none is a title without targets.
-    for (const group of menu.split('<details class="site-menu-group"').slice(1)) expect(group.slice(0, group.indexOf('</details>'))).toMatch(/<a [^>]*class="site-menu-link"/);
+    for (const group of menu.split('<details class="site-menu-group"').slice(1))
+      expect(group.slice(0, group.indexOf('</details>'))).toMatch(/<a [^>]*class="site-menu-link"/);
     const desktop = body.slice(body.indexOf('<nav aria-label="Main"'), body.indexOf('</nav>'));
-    const packages = [...desktop.matchAll(/<span class="site-panel-item-title">(@marmeon\/[a-z]+)<\/span>/g)].map((match) => match[1]!);
+    const packages = [...desktop.matchAll(/<span class="site-panel-item-title">(@marmeon\/[a-z]+)<\/span>/g)].map(
+      (match) => match[1]!,
+    );
     expect(packages).toHaveLength(11);
     const group = menu.slice(menu.indexOf('Packages<svg'), menu.indexOf('Resources<svg'));
     for (const name of packages) expect(group, name).toContain(`>${name}</a>`);
     // Column titles are the section labels inside a group, each naming the list below it.
-    const titles = (text: string) => [...text.matchAll(/<p id="[^"]+" class="site-menu-title">([^<]*)<\/p>/g)].map((match) => match[1]);
+    const titles = (text: string) =>
+      [...text.matchAll(/<p id="[^"]+" class="site-menu-title">([^<]*)<\/p>/g)].map((match) => match[1]);
     const sections = menu.split('<details class="site-menu-group"').slice(1);
     expect(sections.map(titles)).toEqual([
       ['Overview', 'Features'],
@@ -595,12 +787,17 @@ describe('the shared chrome', () => {
       expect(new Set(hrefs).size).toBe(hrefs.length);
     }
     const resources = menu.slice(menu.indexOf('Resources<svg'), menu.lastIndexOf('</details>'));
-    for (const href of ['https://www.youtube.com/@MarmeonJS', 'https://discord.gg/Kv9hvscd9']) expect(resources).toContain(`href="${href}"`);
+    for (const href of ['https://www.youtube.com/@MarmeonJS', 'https://discord.gg/Kv9hvscd9'])
+      expect(resources).toContain(`href="${href}"`);
     // Docs and GitHub follow the groups as plain rows; Get started closes the sheet.
     const rows = menu.slice(menu.lastIndexOf('</details>'));
     expect(rows).toMatch(/<a [^>]*href="\/docs"[^>]*>Docs<\/a>/);
-    expect(rows).toMatch(/<a [^>]*href="https:\/\/github\.com\/marmeon\/marmeon"[^>]*rel="noopener"[^>]*>GitHub<\/a>|<a [^>]*rel="noopener"[^>]*href="https:\/\/github\.com\/marmeon\/marmeon"[^>]*>GitHub<\/a>/);
-    expect(rows).toMatch(/class="button button--sand site-menu-start"[^>]*>Get started<\/a>|href="\/docs\/installation"[^>]*class="button button--sand site-menu-start"[^>]*>Get started<\/a>/);
+    expect(rows).toMatch(
+      /<a [^>]*href="https:\/\/github\.com\/marmeon\/marmeon"[^>]*rel="noopener"[^>]*>GitHub<\/a>|<a [^>]*rel="noopener"[^>]*href="https:\/\/github\.com\/marmeon\/marmeon"[^>]*>GitHub<\/a>/,
+    );
+    expect(rows).toMatch(
+      /class="button button--sand site-menu-start"[^>]*>Get started<\/a>|href="\/docs\/installation"[^>]*class="button button--sand site-menu-start"[^>]*>Get started<\/a>/,
+    );
     expect(rows.indexOf('>Docs<')).toBeLessThan(rows.indexOf('>GitHub<'));
     expect(rows.indexOf('>GitHub<')).toBeLessThan(rows.indexOf('>Get started<'));
     // The top level mirrors the desktop bar's Docs and GitHub, which Resources also lists: these two appear twice, by design.
@@ -613,8 +810,19 @@ describe('the shared chrome', () => {
     const body = (await app.get('/', document).assertOk()).body;
     const footer = body.slice(body.indexOf('<footer')).replaceAll('<!-- -->', '');
     expect(footer).toContain('<nav aria-label="Footer"');
-    for (const title of ['Framework', 'Community', 'Legal']) expect(footer).toContain(`<p class="site-footer-title">${title}</p>`);
-    for (const href of ['/docs', '/docs/packages', '/compare', '/docs/releases', '/docs/security-policy', '/imprint', '/privacy', 'https://github.com/marmeon/marmeon/blob/main/LICENSE', 'https://github.com/marmeon/marmeon/discussions'])
+    for (const title of ['Framework', 'Community', 'Legal'])
+      expect(footer).toContain(`<p class="site-footer-title">${title}</p>`);
+    for (const href of [
+      '/docs',
+      '/docs/packages',
+      '/compare',
+      '/docs/releases',
+      '/docs/security-policy',
+      '/imprint',
+      '/privacy',
+      'https://github.com/marmeon/marmeon/blob/main/LICENSE',
+      'https://github.com/marmeon/marmeon/discussions',
+    ])
       expect(footer).toContain(`href="${href}"`);
     expect(footer).toContain('MIT licence');
     expect(footer).toContain('<a href="https://bespokecode.de" rel="noopener">BespokeCode</a>');

@@ -42,18 +42,28 @@ export class PageAlternates {
   replace(versions: Readonly<Record<string, Readonly<Record<string, Param>>>>): void {
     const source = this.#sourceOf('replace');
     const paths: Record<string, string> = {};
+
     for (const [key, params] of Object.entries(versions)) {
-      if (typeof params !== 'object' || params === null) throw new TypeError(`PageAlternates.replace(): the value of [${key}] is no parameters object.`);
+      if (typeof params !== 'object' || params === null)
+        throw new TypeError(`PageAlternates.replace(): the value of [${key}] is no parameters object.`);
       const isDefault = key === 'x-default';
       // The address without a locale takes no `locale` unless the entry names one: then it is that language's version.
       const locale = isDefault ? params.locale : key;
+
       // Any key but `x-default` is its own locale: a value naming another one contradicts its key.
-      if (!isDefault && params.locale !== undefined && params.locale !== key) throw new TypeError(`PageAlternates.replace(): the value of [${key}] names the locale ${String(params.locale)}; a language's version is in that language.`);
+      if (!isDefault && params.locale !== undefined && params.locale !== key)
+        throw new TypeError(
+          `PageAlternates.replace(): the value of [${key}] names the locale ${String(params.locale)}; a language's version is in that language.`,
+        );
       if (locale !== undefined && (typeof locale !== 'string' || !source.locales.includes(locale))) {
-        throw new TypeError(`PageAlternates.replace(): [${isDefault ? `x-default's locale ${String(locale)}` : key}] is not a supported locale (${source.locales.join(', ')})${isDefault ? '' : ' or x-default'}.`);
+        throw new TypeError(
+          `PageAlternates.replace(): [${isDefault ? `x-default's locale ${String(locale)}` : key}] is not a supported locale (${source.locales.join(', ')})${isDefault ? '' : ' or x-default'}.`,
+        );
       }
+
       paths[key] = this.#build(source, params, locale, key) + source.search;
     }
+
     this.#paths = Object.keys(paths).length > 0 ? paths : undefined;
   }
 
@@ -65,6 +75,7 @@ export class PageAlternates {
 
   #sourceOf(method: string): PageAlternatesSource {
     if (this.#source === undefined) throw new TypeError(`PageAlternates.${method}() works on a page of a localized route.`);
+
     return this.#source;
   }
 
@@ -73,13 +84,20 @@ export class PageAlternates {
     // The unprefixed locale and the address without a locale are the pattern without `/:locale`; a page keeps its prefix where that would start with a locale.
     let path: string;
     let pattern: string;
+
     try {
       ({ path, pattern } = localeAddress(source.name, source.pattern, params, locale, source.unprefixed, source.locales));
     } catch (error) {
-      throw new TypeError(`PageAlternates.replace(): the parameters of [${key}] name no page of the route: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new TypeError(
+        `PageAlternates.replace(): the parameters of [${key}] name no page of the route: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
+
     // Decoded, so `..%2Fadmin` (a segment with a slash) and a value the constraint refuses are no page.
-    if (!matchParams(pattern, decodeURIComponent(path))) throw new TypeError(`PageAlternates.replace(): the parameters of [${key}] name no page of the route [${source.name}].`);
+    if (!matchParams(pattern, decodeURIComponent(path)))
+      throw new TypeError(`PageAlternates.replace(): the parameters of [${key}] name no page of the route [${source.name}].`);
+
     return path;
   }
 }

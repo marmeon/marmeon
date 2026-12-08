@@ -14,10 +14,12 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
  */
 export function timerSpan(...partsMs: number[]): number {
   let sum = 0;
+
   for (const part of partsMs) {
     if (!Number.isFinite(part)) throw new TypeError(`A timer span must be a finite number of milliseconds, not ${String(part)}.`);
     sum += part;
   }
+
   return Math.min(MAX_TIMER_MS, Math.max(0, sum));
 }
 
@@ -36,19 +38,23 @@ export function longTimeout(fn: () => void, ms: number, { unref = false }: { rea
   let timer: NodeJS.Timeout | undefined;
   const arm = (): void => {
     const left = end - performance.now();
+
     if (left <= 0) return fn();
     timer = setTimeout(arm, Math.min(left, MAX_TIMER_MS));
     if (unref) timer.unref();
   };
+
   // At least one tick: `fn` never runs inside the call that arms it.
   timer = setTimeout(arm, Math.max(0, Math.min(ms, MAX_TIMER_MS)));
   if (unref) timer.unref();
+
   return { clear: () => clearTimeout(timer) };
 }
 
 /** Resolves `true` after `ms` (any span), `false` when `cancel` aborts first — which also ends the timer. */
 export function pause(ms: number, cancel: AbortSignal): Promise<boolean> {
   assertSpan(ms);
+
   return new Promise((resolve) => {
     if (cancel.aborted) return resolve(false);
     const stop = (): void => {
@@ -59,6 +65,7 @@ export function pause(ms: number, cancel: AbortSignal): Promise<boolean> {
       cancel.removeEventListener('abort', stop);
       resolve(true);
     }, ms);
+
     cancel.addEventListener('abort', stop, { once: true });
   });
 }
@@ -66,6 +73,7 @@ export function pause(ms: number, cancel: AbortSignal): Promise<boolean> {
 /** Resolves after `ms` (any span), or at once when `signal` aborts; never rejects (a `NaN` span throws on the call instead). With `unref` the timer does not keep the process alive. */
 export function sleep(ms: number, signal?: AbortSignal, { unref = false }: { readonly unref?: boolean } = {}): Promise<void> {
   assertSpan(ms);
+
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
     const done = (): void => {
@@ -74,6 +82,7 @@ export function sleep(ms: number, signal?: AbortSignal, { unref = false }: { rea
       resolve();
     };
     const timer = longTimeout(done, ms, { unref });
+
     signal?.addEventListener('abort', done, { once: true });
   });
 }
@@ -81,8 +90,10 @@ export function sleep(ms: number, signal?: AbortSignal, { unref = false }: { rea
 /** `promise`, or the end of `ms` (any span), whichever comes first (a promise that never rejects; a `NaN` span throws on the call). */
 export function bounded(promise: Promise<void>, ms: number, unref = false): Promise<void> {
   assertSpan(ms);
+
   return new Promise((resolve) => {
     const timer = longTimeout(resolve, ms, { unref });
+
     void promise.then(() => {
       timer.clear();
       resolve();

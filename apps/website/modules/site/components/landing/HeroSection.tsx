@@ -13,7 +13,16 @@ type HeroProps = Pick<PageProps<ShowLandingController>, 'chain' | 'packages' | '
 
 function Arrow() {
   return (
-    <svg className="button-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+    <svg
+      className="button-arrow"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      aria-hidden="true"
+    >
       <path d="M5 12h14M13 6l6 6-6 6" />
     </svg>
   );
@@ -45,16 +54,28 @@ export function HeroSection({ chain, packages, stack }: HeroProps) {
             <a className="hero-release" href={releaseNotesUrl(version)} rel="noopener">
               <span className="hero-release-version">{version}</span>
               Release notes
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+              >
                 <path d="M5 12h14M13 6l6 6-6 6" />
               </svg>
             </a>
           )}
           <h1 id="hero-title">
-            <span className="hero-line">The modern <span className="nowrap">full-stack</span> framework</span> <span className="hero-line serif-accent">for TypeScript.</span>
+            <span className="hero-line">
+              The modern <span className="nowrap">full-stack</span> framework
+            </span>{' '}
+            <span className="hero-line serif-accent">for TypeScript.</span>
           </h1>
           <p className="lead">
-            Routes, database, auth, queues, mail and pages in one TypeScript framework. One type runs from the column to the form, and every page renders on the server first.
+            Routes, database, auth, queues, mail and pages in one TypeScript framework. One type runs from the column to the form,
+            and every page renders on the server first.
           </p>
           <div className="hero-actions">
             <Link href="/docs/installation" className="button button--sand" prefetch>
@@ -77,9 +98,7 @@ export function HeroSection({ chain, packages, stack }: HeroProps) {
         <div className="hero-composition" role="group" aria-label="The layers of a Marmeon app">
           <Chips chips={stack.above} label="Batteries around the layers" />
           <div className="hero-layers">
-            <span className="hero-thread-label">
-              one type
-            </span>
+            <span className="hero-thread-label">one type</span>
             <ol className="hero-layer-list">
               {stack.layers.map((layer) => (
                 <li key={layer.href}>

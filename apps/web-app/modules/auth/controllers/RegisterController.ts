@@ -52,7 +52,16 @@ export class RegisterController extends Controller {
   readonly #translator: Translator;
   readonly #private: boolean;
 
-  constructor(connections: Connections, users: UserRepository, hasher: Hasher, auth: Auth, events: EventDispatcher, queue: Queue, translator: Translator, config: AuthConfig) {
+  constructor(
+    connections: Connections,
+    users: UserRepository,
+    hasher: Hasher,
+    auth: Auth,
+    events: EventDispatcher,
+    queue: Queue,
+    translator: Translator,
+    config: AuthConfig,
+  ) {
     super();
     this.#connections = connections;
     this.#users = users;

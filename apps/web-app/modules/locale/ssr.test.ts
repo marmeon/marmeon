@@ -4,7 +4,6 @@ import { createTestApp, startSsrServer, type SsrServer, type TestApp } from '@ma
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 
-
 // Server rendering with the language files: the SSR entry loads the page's locale before rendering (streaming).
 // One Vite server for the file: each test still gets its own app, but none starts Vite again.
 let server: SsrServer;
@@ -47,7 +46,11 @@ describe('translated pages, rendered on the server', () => {
     const label = '"><img src=x onerror=alert(1)>';
     await app.factory(ProfileLinkFactory).create({ user_id: mallory.id, label });
     // "{label} entfernen" goes into an attribute (aria-label) through t(): React escapes the filled text there too.
-    const profile = await app.actingAs(mallory).get(`/users/${mallory.public_id}`, html('de')).assertServerRendered().assertHydrates();
+    const profile = await app
+      .actingAs(mallory)
+      .get(`/users/${mallory.public_id}`, html('de'))
+      .assertServerRendered()
+      .assertHydrates();
     expect(profile.body).not.toContain('<img src=x');
     expect(profile.body).toContain('aria-label="&quot;&gt;&lt;img src=x onerror=alert(1)&gt; entfernen"');
   });

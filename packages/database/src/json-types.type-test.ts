@@ -1,7 +1,16 @@
 // Type guarantees of a JSON column's value type (`JsonTypes`) — checked by `tsc` (pnpm build / typecheck), never run. The message of a
 // declared type that is no JSON is quoted in the comment.
 import { expectTypeOf } from 'vitest';
-import { Repository, type Connection, type Generated, type Json, type JsonColumn, type NewRowOf, type RowOf, type RowUpdateOf } from './index.ts';
+import {
+  Repository,
+  type Connection,
+  type Generated,
+  type Json,
+  type JsonColumn,
+  type NewRowOf,
+  type RowOf,
+  type RowUpdateOf,
+} from './index.ts';
 
 interface LocalizedText {
   en: string;
@@ -53,16 +62,19 @@ declare const events: Events;
 declare const db: Connection<JsonTables>;
 
 type Read = RowOf<JsonTables['json_events']>;
-const INVALID = "'json_events.starts' in JsonTypes is not JSON: a Date, class, function, bigint, unknown or undefined field cannot be stored";
+const INVALID =
+  "'json_events.starts' in JsonTypes is not JSON: a Date, class, function, bigint, unknown or undefined field cannot be stored";
 
 export async function jsonTypes() {
   // A declared column reads as its type, through the row type, a select and a finder.
   expectTypeOf<Read['options']>().toEqualTypeOf<readonly string[] | null>();
   expectTypeOf<Read['title']>().toEqualTypeOf<LocalizedText>();
   const selected = await db.selectFrom('json_events').select(['options', 'title']).executeTakeFirstOrThrow();
+
   expectTypeOf(selected.options).toEqualTypeOf<readonly string[] | null>();
   expectTypeOf(selected.title).toEqualTypeOf<LocalizedText>();
   const found = await events.find('1');
+
   expectTypeOf(found!.title.en).toEqualTypeOf<string>();
   expectTypeOf(found!.options).toEqualTypeOf<readonly string[] | null>();
 
@@ -85,11 +97,23 @@ export async function jsonTypes() {
   expectTypeOf<Read['handler']>().toBeString();
 
   // A write still takes the text, whatever the declared type is.
-  const insert: NewRowOf<JsonTables['json_events']> = { starts: '', parsed: '', lazy: '', handler: '', tree: '', open: '', json: '', title: JSON.stringify({ en: 'x' }), free: '[]', plain: '{}' };
+  const insert: NewRowOf<JsonTables['json_events']> = {
+    starts: '',
+    parsed: '',
+    lazy: '',
+    handler: '',
+    tree: '',
+    open: '',
+    json: '',
+    title: JSON.stringify({ en: 'x' }),
+    free: '[]',
+    plain: '{}',
+  };
   const update: RowUpdateOf<JsonTables['json_events']> = { options: JSON.stringify(['a']) };
   // @ts-expect-error — the declared value is read, not written: the column takes JSON.stringify(value)
   const object: RowUpdateOf<JsonTables['json_events']> = { title: { en: 'x' } };
   // @ts-expect-error — nor an array: Postgres would store it as one of its own arrays
   const array: RowUpdateOf<JsonTables['json_events']> = { options: ['a'] };
+
   return [insert, update, object, array];
 }

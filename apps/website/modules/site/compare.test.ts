@@ -20,7 +20,9 @@ const entry = (slug: string, name: string): Comparison => ({
   description: `How Marmeon compares with ${name}, a made-up tool that exists only to test the comparison pages of the website.`,
   asOf: { month: 'December 2026', version: `${name} 1.0` },
   group: 'React frameworks',
-  features: Object.fromEntries(FEATURES.map(({ key }) => [key, { status: 'built-in', source: 'https://example.com/docs' }])) as Comparison['features'],
+  features: Object.fromEntries(
+    FEATURES.map(({ key }) => [key, { status: 'built-in', source: 'https://example.com/docs' }]),
+  ) as Comparison['features'],
 });
 /** Mixes all four statuses; one source URL appears nowhere but here. */
 const MIXED: Comparison['features'] = {
@@ -114,7 +116,9 @@ describe('ComparePages', () => {
     const directory = directoryOf({});
     mkdirSync(join(directory, 'example.md'));
     expect(loadError(directory, [EXAMPLE])).toMatch(/- example\.md: EISDIR/);
-    expect(loadError(directoryOf({ 'example.md': page('Example', '\n[x](%E0%A4%A.md)\n') }), [EXAMPLE])).toMatch(/- example\.md: URI malformed/);
+    expect(loadError(directoryOf({ 'example.md': page('Example', '\n[x](%E0%A4%A.md)\n') }), [EXAMPLE])).toMatch(
+      /- example\.md: URI malformed/,
+    );
   });
 
   it('refuses a link to a path that is no page of the docs or the comparisons', () => {
@@ -130,13 +134,17 @@ describe('ComparePages', () => {
   });
 
   it('accepts a link to an anchor of the page itself', () => {
-    const pages = new ComparePages(directoryOf({ 'example.md': page('Example', '\n[down](#more)\n\n## More\n') }), { comparisons: [EXAMPLE] });
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example', '\n[down](#more)\n\n## More\n') }), {
+      comparisons: [EXAMPLE],
+    });
     pages.load();
     expect(JSON.stringify(pages.get('example')!.body)).toContain('"#more"');
   });
 
   it('keeps raw HTML as text', () => {
-    const pages = new ComparePages(directoryOf({ 'example.md': page('Example', '\n<script>alert(1)</script>\n') }), { comparisons: [EXAMPLE] });
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example', '\n<script>alert(1)</script>\n') }), {
+      comparisons: [EXAMPLE],
+    });
     pages.load();
     const json = JSON.stringify(pages.get('example')!.body);
     expect(json).not.toContain('"t":"script"');
@@ -150,7 +158,9 @@ describe('ComparePages', () => {
   });
 
   it('ignores hidden files next to the pages (an editor lock file)', () => {
-    const pages = new ComparePages(directoryOf({ 'example.md': page('Example'), '.#example.md': 'x', '._example.md': 'x' }), { comparisons: [EXAMPLE] });
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example'), '.#example.md': 'x', '._example.md': 'x' }), {
+      comparisons: [EXAMPLE],
+    });
     pages.load();
     expect(pages.all()).toHaveLength(1);
   });
@@ -164,7 +174,10 @@ describe('ComparePages', () => {
   });
 
   it('lists several problems in one error', () => {
-    const message = loadError(directoryOf({ 'example.md': '# Wrong\n', 'stray.md': page('Stray') }), [EXAMPLE, entry('missing', 'Missing')]);
+    const message = loadError(directoryOf({ 'example.md': '# Wrong\n', 'stray.md': page('Stray') }), [
+      EXAMPLE,
+      entry('missing', 'Missing'),
+    ]);
     expect(message).toContain('example.md');
     expect(message).toContain('stray.md');
     expect(message).toContain('missing.md');
@@ -212,7 +225,11 @@ describe('the comparison routes', () => {
   let real: TestApp;
   beforeAll(async () => {
     server = await startSsrServer(application);
-    app = await createTestApp(application, { ssr: true, ssrServer: server, override: (c) => c.instance(ComparePages, new ComparePages(fixtures, { comparisons: [EXAMPLE, OTHER] })) });
+    app = await createTestApp(application, {
+      ssr: true,
+      ssrServer: server,
+      override: (c) => c.instance(ComparePages, new ComparePages(fixtures, { comparisons: [EXAMPLE, OTHER] })),
+    });
     real = await createTestApp(application, { ssr: true, ssrServer: server });
   });
   afterAll(async () => {
@@ -220,9 +237,19 @@ describe('the comparison routes', () => {
   });
 
   it('takes the override: the boot loads the swapped instance', () => {
-    expect(app.make(ComparePages).all().map((found) => found.slug)).toEqual(['example', 'other']);
+    expect(
+      app
+        .make(ComparePages)
+        .all()
+        .map((found) => found.slug),
+    ).toEqual(['example', 'other']);
     expect(app.make(ComparePages).get('example')?.title).toBe('Marmeon vs Example');
-    expect(real.make(ComparePages).all().map((found) => found.slug)).toEqual(COMPARISONS.map((comparison) => comparison.slug));
+    expect(
+      real
+        .make(ComparePages)
+        .all()
+        .map((found) => found.slug),
+    ).toEqual(COMPARISONS.map((comparison) => comparison.slug));
   });
 
   it('renders /compare/example on the server with its title, as-of line and eyebrow link', async () => {
@@ -246,7 +273,9 @@ describe('the comparison routes', () => {
     expect(body).toMatch(/<div class="compare-lead doc"><p>Example is a made-up tool/);
     const pair = body.slice(body.indexOf('compare-cards-pair'), body.indexOf('id="at-a-glance"'));
     expect(pair.match(/class="compare-card[ "]/g)).toHaveLength(2);
-    expect(pair).toMatch(/class="compare-card compare-card-marmeon"><h3>Marmeon<\/h3>[\s\S]*class="compare-card"><h3>Example<\/h3>/);
+    expect(pair).toMatch(
+      /class="compare-card compare-card-marmeon"><h3>Marmeon<\/h3>[\s\S]*class="compare-card"><h3>Example<\/h3>/,
+    );
     expect(pair).toMatch(/<h3>Marmeon<\/h3>[\s\S]*Marmeon is the first card/);
     expect(pair).toMatch(/<h3>Example<\/h3>[\s\S]*Example is the second card/);
     expect(body).toMatch(/<div class="compare-table doc"><div class="table"><table>/);
@@ -263,7 +292,9 @@ describe('the comparison routes', () => {
     expect(rest.indexOf('compare-using')).toBeLessThan(rest.indexOf('compare-moving'));
     expect(columns).toContain('<h2 id="when-marmeon-is-the-better-choice">When Marmeon is the better choice</h2>');
     expect(columns).toContain('<h2 id="when-example-is-the-better-choice">When Example is the better choice</h2>');
-    expect(columns.indexOf('when-marmeon-is-the-better-choice')).toBeLessThan(columns.indexOf('when-example-is-the-better-choice'));
+    expect(columns.indexOf('when-marmeon-is-the-better-choice')).toBeLessThan(
+      columns.indexOf('when-example-is-the-better-choice'),
+    );
     expect(columns).toMatch(/class="compare-section compare-card compare-card-marmeon"><h2 id="when-marmeon/);
     expect(columns.match(/marker of the test fixture/g)).toHaveLength(5);
     expect(rest).toContain('<h2 id="using-marmeon-with-example">Using Marmeon with Example</h2>');
@@ -283,26 +314,43 @@ describe('the comparison routes', () => {
       const marmeon = STATUSES[MARMEON_FEATURES[key]].label;
       const other = EXAMPLE.features[key];
       expect(rows[index], key).toContain(`<th scope="row">${label}</th>`);
-      expect(rows[index], key).toMatch(new RegExp(`<a [^>]*href="${docs}"[^>]*class="compare-badge compare-badge-${MARMEON_FEATURES[key]}"[^>]*>${marmeon}<span class="visually-hidden">: ${label} in the docs</span></a>|<a [^>]*class="compare-badge compare-badge-${MARMEON_FEATURES[key]}"[^>]*href="${docs}"[^>]*>${marmeon}<span class="visually-hidden">: ${label} in the docs</span></a>`));
-      expect(rows[index], key).toContain(`<span class="compare-badge compare-badge-${other.status}">${STATUSES[other.status].label}</span>`);
-      expect(rows[index], key).toContain(other.note === undefined ? '</span></td>' : `<span class="compare-status-note">${other.note}</span>`);
+      expect(rows[index], key).toMatch(
+        new RegExp(
+          `<a [^>]*href="${docs}"[^>]*class="compare-badge compare-badge-${MARMEON_FEATURES[key]}"[^>]*>${marmeon}<span class="visually-hidden">: ${label} in the docs</span></a>|<a [^>]*class="compare-badge compare-badge-${MARMEON_FEATURES[key]}"[^>]*href="${docs}"[^>]*>${marmeon}<span class="visually-hidden">: ${label} in the docs</span></a>`,
+        ),
+      );
+      expect(rows[index], key).toContain(
+        `<span class="compare-badge compare-badge-${other.status}">${STATUSES[other.status].label}</span>`,
+      );
+      expect(rows[index], key).toContain(
+        other.note === undefined ? '</span></td>' : `<span class="compare-status-note">${other.note}</span>`,
+      );
       if (other.note === undefined) expect(rows[index], key).not.toContain('compare-status-note');
     });
     expect(table.split(': Routing in the docs').length - 1).toBe(1);
-    for (const { label, meaning } of Object.values(STATUSES)) expect(body).toContain(`<dt>${label}</dt><dd>${escape(meaning)}</dd>`);
-    expect(body.indexOf('<table class="compare-status">')).toBeLessThan(body.indexOf('<h3 class="compare-detail-title">In detail</h3>'));
-    expect(body.indexOf('<h3 class="compare-detail-title">In detail</h3>')).toBeLessThan(body.indexOf('<div class="compare-table doc">'));
+    for (const { label, meaning } of Object.values(STATUSES))
+      expect(body).toContain(`<dt>${label}</dt><dd>${escape(meaning)}</dd>`);
+    expect(body.indexOf('<table class="compare-status">')).toBeLessThan(
+      body.indexOf('<h3 class="compare-detail-title">In detail</h3>'),
+    );
+    expect(body.indexOf('<h3 class="compare-detail-title">In detail</h3>')).toBeLessThan(
+      body.indexOf('<div class="compare-table doc">'),
+    );
     // The sources stay in the registry: not in the HTML, and so not in the serialized props.
     expect(body).not.toContain('only-in-the-registry');
   });
 
   it('hands the view each feature as a status and a note only: no source in the page object', async () => {
     const response = await app.get('/compare/example', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }).assertOk();
-    const props = JSON.parse(response.body).props as { features: { key: string; label: string; marmeon: unknown; other: unknown }[] };
+    const props = JSON.parse(response.body).props as {
+      features: { key: string; label: string; marmeon: unknown; other: unknown }[];
+    };
     expect(props.features.map((feature) => feature.key)).toEqual(FEATURES.map(({ key }) => key));
     props.features.forEach((feature, index) => {
       const claim = EXAMPLE.features[FEATURES[index]!.key];
-      expect(feature.other).toEqual(claim.note === undefined ? { status: claim.status } : { status: claim.status, note: claim.note });
+      expect(feature.other).toEqual(
+        claim.note === undefined ? { status: claim.status } : { status: claim.status, note: claim.note },
+      );
     });
     expect(response.body).not.toContain('only-in-the-registry');
     expect(response.body).not.toContain('example.com/docs');
@@ -351,7 +399,10 @@ describe('the comparison routes', () => {
 
   it('opens the overview with a matrix: Marmeon first, a column per feature, a row per tool with hidden status words, the legend, and no note or source', async () => {
     const body = (await app.get('/compare', html).assertOk()).body;
-    const region = body.slice(body.indexOf('<div class="compare-matrix"'), body.indexOf('</table>', body.indexOf('<div class="compare-matrix"')));
+    const region = body.slice(
+      body.indexOf('<div class="compare-matrix"'),
+      body.indexOf('</table>', body.indexOf('<div class="compare-matrix"')),
+    );
     expect(region).toMatch(/^<div class="compare-matrix"[^>]*>/);
     expect(region.slice(0, region.indexOf('>'))).toMatch(/role="region"/);
     expect(region.slice(0, region.indexOf('>'))).toMatch(/tabindex="0"/);
@@ -374,7 +425,9 @@ describe('the comparison routes', () => {
     expect(rows[1]).toContain('compare-dot compare-dot-hosted');
     expect(rows[2]).toMatch(/<th scope="row"><a [^>]*href="\/compare\/other"[^>]*>Oth<\/a><\/th>/);
     for (const [key, { label, meaning }] of Object.entries(STATUSES)) {
-      expect(body).toContain(`<span class="compare-dot compare-dot-${key}" aria-hidden="true"></span> ${label}</dt><dd>${escape(meaning)}</dd>`);
+      expect(body).toContain(
+        `<span class="compare-dot compare-dot-${key}" aria-hidden="true"></span> ${label}</dt><dd>${escape(meaning)}</dd>`,
+      );
     }
     expect(body.indexOf('compare-legend')).toBeGreaterThan(body.indexOf('</table>'));
     expect(body.indexOf('compare-legend')).toBeLessThan(body.indexOf('<h2>React frameworks</h2>'));
@@ -401,7 +454,10 @@ describe('the comparison routes', () => {
 
   it('links the other comparisons below the text, and not the page itself', async () => {
     const body = (await app.get('/compare/example', html).assertOk()).body;
-    const nav = body.slice(body.indexOf('<nav aria-label="More comparisons"'), body.indexOf('</nav>', body.indexOf('<nav aria-label="More comparisons"')));
+    const nav = body.slice(
+      body.indexOf('<nav aria-label="More comparisons"'),
+      body.indexOf('</nav>', body.indexOf('<nav aria-label="More comparisons"')),
+    );
     expect(nav).toContain('<h2>More comparisons</h2>');
     expect(nav).toContain('href="/compare/other"');
     expect(nav).not.toContain('href="/compare/example"');
@@ -415,7 +471,13 @@ describe('the comparison routes', () => {
   it('writes the website, the organization, the software, an article and a trail', async () => {
     const body = (await app.get('/compare/example', html).assertOk()).body;
     const graph = jsonLd(body);
-    expect(graph.map((node) => node['@type'])).toEqual(['WebSite', 'Organization', 'SoftwareSourceCode', 'Article', 'BreadcrumbList']);
+    expect(graph.map((node) => node['@type'])).toEqual([
+      'WebSite',
+      'Organization',
+      'SoftwareSourceCode',
+      'Article',
+      'BreadcrumbList',
+    ]);
   });
 
   it('lists the comparison on /compare, with a collection page', async () => {
@@ -425,7 +487,13 @@ describe('the comparison routes', () => {
     expect(body).toContain('Test tool');
     expect(body).toContain(EXAMPLE.summary);
     expect(body).toMatch(/<a [^>]*href="\/compare\/other"[^>]*>Marmeon vs Other<\/a>/);
-    expect(jsonLd(body).map((node) => node['@type'])).toEqual(['WebSite', 'Organization', 'SoftwareSourceCode', 'CollectionPage', 'BreadcrumbList']);
+    expect(jsonLd(body).map((node) => node['@type'])).toEqual([
+      'WebSite',
+      'Organization',
+      'SoftwareSourceCode',
+      'CollectionPage',
+      'BreadcrumbList',
+    ]);
   });
 
   it('names both in the sitemap', async () => {
@@ -435,14 +503,19 @@ describe('the comparison routes', () => {
     expect(body).toContain('<loc>http://localhost/compare/other</loc>');
   });
 
-  it.each(['/compare/unknown', '/compare/Example', '/compare/example.md', '/compare/..%2Fprivacy', '/compare/constructor', '/compare/__proto__', '/compare/example/'])(
-    'answers 404 for %s',
-    async (path) => {
-      const response = await app.get(path, html);
-      expect(response.status, path).toBe(404);
-      expect(response.body).not.toContain('Marmeon vs Example');
-    },
-  );
+  it.each([
+    '/compare/unknown',
+    '/compare/Example',
+    '/compare/example.md',
+    '/compare/..%2Fprivacy',
+    '/compare/constructor',
+    '/compare/__proto__',
+    '/compare/example/',
+  ])('answers 404 for %s', async (path) => {
+    const response = await app.get(path, html);
+    expect(response.status, path).toBe(404);
+    expect(response.body).not.toContain('Marmeon vs Example');
+  });
 
   it('boots the real app with the registry as it is, and /compare answers 200', async () => {
     await real.get('/compare', html).assertOk();

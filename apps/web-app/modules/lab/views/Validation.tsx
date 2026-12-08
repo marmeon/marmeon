@@ -29,7 +29,22 @@ type TextField = Exclude<keyof Fields, 'kind' | 'terms'>;
  * route without `unique`: the unique index answers through `failOnDuplicate()`, with the same message.
  */
 export default function Validation(_props: PageProps<ShowValidationLabController>) {
-  const form = useForm<Fields>({ name: '', email: '', website: '', age: '', starts: '', ends: '', port: '', time_zone: '', at: '', invite: '', inviter: '', kind: 'person', vat: '', terms: false });
+  const form = useForm<Fields>({
+    name: '',
+    email: '',
+    website: '',
+    age: '',
+    starts: '',
+    ends: '',
+    port: '',
+    time_zone: '',
+    at: '',
+    invite: '',
+    inviter: '',
+    kind: 'person',
+    vat: '',
+    terms: false,
+  });
   const error = (name: keyof Fields | '_') =>
     form.errors[name] && (
       <small role="alert" data-error={name}>
@@ -41,7 +56,14 @@ export default function Validation(_props: PageProps<ShowValidationLabController
     <p>
       <label htmlFor={name}>{label}</label>
       <br />
-      <input id={name} name={name} type={type} value={form.data[name]} onChange={(event) => form.set(name, event.target.value)} aria-invalid={!!form.errors[name]} />
+      <input
+        id={name}
+        name={name}
+        type={type}
+        value={form.data[name]}
+        onChange={(event) => form.set(name, event.target.value)}
+        aria-invalid={!!form.errors[name]}
+      />
       {error(name)}
     </p>
   );
@@ -70,11 +92,16 @@ export default function Validation(_props: PageProps<ShowValidationLabController
         {field('time_zone', 'Time zone (Europe/Berlin)')}
         {field('at', 'At', 'datetime-local')}
         {field('invite', 'Invitation code')}
-        {field('inviter', 'Invited by (an account\'s e-mail)', 'email')}
+        {field('inviter', "Invited by (an account's e-mail)", 'email')}
         <p>
           <label htmlFor="kind">Kind</label>
           <br />
-          <select id="kind" name="kind" value={form.data.kind} onChange={(event) => form.set('kind', event.target.value as Fields['kind'])}>
+          <select
+            id="kind"
+            name="kind"
+            value={form.data.kind}
+            onChange={(event) => form.set('kind', event.target.value as Fields['kind'])}
+          >
             <option value="person">Person</option>
             <option value="company">Company</option>
           </select>
@@ -82,7 +109,13 @@ export default function Validation(_props: PageProps<ShowValidationLabController
         {form.data.kind === 'company' && field('vat', 'VAT number')}
         <p>
           <label>
-            <input type="checkbox" name="terms" checked={form.data.terms === true} onChange={(event) => form.set('terms', event.target.checked)} /> I accept the terms
+            <input
+              type="checkbox"
+              name="terms"
+              checked={form.data.terms === true}
+              onChange={(event) => form.set('terms', event.target.checked)}
+            />{' '}
+            I accept the terms
           </label>
           {error('terms')}
         </p>

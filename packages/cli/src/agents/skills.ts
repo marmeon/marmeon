@@ -16,6 +16,7 @@ export function skillsDirectory(): string {
 /** Every skill of the package, by name, with the text of its `SKILL.md`. */
 export function shippedSkills(): { name: string; text: string }[] {
   const root = skillsDirectory();
+
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => ({ name: entry.name, text: readFileSync(join(root, entry.name, 'SKILL.md'), 'utf8') }))
@@ -33,16 +34,20 @@ const MARK = /^ {2}marmeon-skill: "([1-9]\d*)"$/;
  */
 export function skillMark(text: string): number | 'none' | 'malformed' {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+
   if (!FENCE.test(lines[0] ?? '')) return 'none';
   const end = lines.findIndex((line, index) => index > 0 && FENCE.test(line));
   const front = lines.slice(1, end === -1 ? undefined : end);
   const marked = front.flatMap((line, index) => (KEY.test(line) ? [index] : []));
+
   if (marked.length === 0) return 'none';
   if (end === -1 || marked.length > 1) return 'malformed';
   const at = marked[0]!;
   const match = MARK.exec(front[at]!);
   const parent = front.indexOf('metadata:');
+
   // Between `metadata:` and the mark every line is indented, so the mark belongs to that block.
   if (!match || parent === -1 || parent > at || front.slice(parent + 1, at).some((line) => !/^\s/.test(line))) return 'malformed';
+
   return Number(match[1]);
 }

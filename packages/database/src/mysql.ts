@@ -24,7 +24,9 @@ export interface MysqlOptions {
 export const MYSQL_INSTALL = 'pnpm add mysql2@^3';
 
 type Mysql2 = typeof import('mysql2');
-type Mysql2Field = Parameters<Extract<NonNullable<import('mysql2').PoolOptions['typeCast']>, (...parameters: never[]) => unknown>>[0];
+type Mysql2Field = Parameters<
+  Extract<NonNullable<import('mysql2').PoolOptions['typeCast']>, (...parameters: never[]) => unknown>
+>[0];
 
 /** The oldest `mysql2` the framework runs on: earlier ones have known flaws in authentication and compression handling. */
 const MYSQL2_MINIMUM = [3, 24, 6] as const;
@@ -37,30 +39,56 @@ const installedVersion = (): unknown => (createRequire(import.meta.url)('mysql2/
  * other — and refuses any version but a 3.x from {@link MYSQL2_MINIMUM} on (an older one, another major, or one whose version is not `major.minor.patch`). Other failures
  * (a broken install) pass through. A module whose `TypedParameter` cannot be read (under plain Node it is on `default`) is refused too. `load` and `versionOf` are replaced in tests.
  */
-export async function importMysql2(load: () => Promise<Mysql2> = () => import('mysql2'), connection = 'default', versionOf: () => unknown = installedVersion): Promise<Mysql2> {
+export async function importMysql2(
+  load: () => Promise<Mysql2> = () => import('mysql2'),
+  connection = 'default',
+  versionOf: () => unknown = installedVersion,
+): Promise<Mysql2> {
   const who = connection === 'default' ? 'DB_DRIVER=mysql' : `The MySQL connection "${connection}"`;
   let module: Mysql2;
+
   try {
     module = await load();
   } catch (error) {
     const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-    if ((code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') && typeof message === 'string' && /['"]mysql2['"]/.test(message)) {
-      throw new Error(`${who} needs the "mysql2" package, which is not installed in this app: ${MYSQL_INSTALL}`, { cause: error });
+
+    if (
+      (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') &&
+      typeof message === 'string' &&
+      /['"]mysql2['"]/.test(message)
+    ) {
+      throw new Error(`${who} needs the "mysql2" package, which is not installed in this app: ${MYSQL_INSTALL}`, {
+        cause: error,
+      });
     }
+
     throw error;
   }
+
   const version = versionOf();
   const match = typeof version === 'string' ? /^(\d+)\.(\d+)\.(\d+)(?:[-+][\x21-\x7e]*)?$/.exec(version) : null;
   const found = match ? match.slice(1, 4).map(Number) : undefined;
-  const old = found === undefined || found[0] !== MYSQL2_MINIMUM[0] || (found[0] === MYSQL2_MINIMUM[0] && (found[1]! < MYSQL2_MINIMUM[1] || (found[1] === MYSQL2_MINIMUM[1] && found[2]! < MYSQL2_MINIMUM[2])));
+  const old =
+    found === undefined ||
+    found[0] !== MYSQL2_MINIMUM[0] ||
+    (found[0] === MYSQL2_MINIMUM[0] &&
+      (found[1]! < MYSQL2_MINIMUM[1] || (found[1] === MYSQL2_MINIMUM[1] && found[2]! < MYSQL2_MINIMUM[2])));
+
   if (old) {
-    throw new Error(`${who} needs "mysql2" 3.x from ${MYSQL2_MINIMUM.join('.')} on, and this app has ${JSON.stringify(version)}: ${MYSQL_INSTALL}`);
+    throw new Error(
+      `${who} needs "mysql2" 3.x from ${MYSQL2_MINIMUM.join('.')} on, and this app has ${JSON.stringify(version)}: ${MYSQL_INSTALL}`,
+    );
   }
+
   // Under plain Node the CommonJS exports of mysql2 are on `default` (`TypedParameter` is a getter that the named exports do not see); bundlers differ.
   const exported = ((module as unknown as { default?: Mysql2 }).default ?? module) as Mysql2;
+
   if (typeof (exported.TypedParameter as { LONGLONG?: unknown } | undefined)?.LONGLONG !== 'function') {
-    throw new Error(`${who} needs "mysql2" 3.x from ${MYSQL2_MINIMUM.join('.')} on, whose TypedParameter could not be read from the installed package: ${MYSQL_INSTALL}`);
+    throw new Error(
+      `${who} needs "mysql2" 3.x from ${MYSQL2_MINIMUM.join('.')} on, whose TypedParameter could not be read from the installed package: ${MYSQL_INSTALL}`,
+    );
   }
+
   return exported;
 }
 
@@ -69,9 +97,36 @@ export const MYSQL_URL_PARAMETERS = ['ssl-mode', 'ssl-ca', 'ssl-cert', 'ssl-key'
 
 /** The options of `mysql2` a URL could try to set, the ones a refusal may name. */
 const MYSQL2_OPTIONS = [
-  'multipleStatements', 'flags', 'charset', 'localInfile', 'infileStreamFactory', 'ssl', 'password', 'user', 'host', 'port', 'database', 'timezone',
-  'typeCast', 'authPlugins', 'stringifyObjects', 'namedPlaceholders', 'rowsAsArray', 'nestTables', 'jsonStrings', 'dateStrings', 'supportBigNumbers',
-  'bigNumberStrings', 'decimalNumbers', 'connectTimeout', 'socketPath', 'insecureAuth', 'debug', 'trace', 'compress', 'maxPreparedStatements',
+  'multipleStatements',
+  'flags',
+  'charset',
+  'localInfile',
+  'infileStreamFactory',
+  'ssl',
+  'password',
+  'user',
+  'host',
+  'port',
+  'database',
+  'timezone',
+  'typeCast',
+  'authPlugins',
+  'stringifyObjects',
+  'namedPlaceholders',
+  'rowsAsArray',
+  'nestTables',
+  'jsonStrings',
+  'dateStrings',
+  'supportBigNumbers',
+  'bigNumberStrings',
+  'decimalNumbers',
+  'connectTimeout',
+  'socketPath',
+  'insecureAuth',
+  'debug',
+  'trace',
+  'compress',
+  'maxPreparedStatements',
 ];
 
 /** MySQL's names for how much of the connection's TLS is checked. */
@@ -107,36 +162,57 @@ export interface ParsedMysqlUrl {
  */
 export function parseMysqlUrl(url: string): ParsedMysqlUrl {
   const parsed = URL.parse(url);
-  if (parsed === null || parsed.protocol !== 'mysql:' || parsed.hostname === '') throw new TypeError('The MySQL connection needs a mysql:// URL with a host.');
+
+  if (parsed === null || parsed.protocol !== 'mysql:' || parsed.hostname === '')
+    throw new TypeError('The MySQL connection needs a mysql:// URL with a host.');
   const given = new Map<string, string>();
+
   for (const key of new Set(parsed.searchParams.keys())) {
     if (!(MYSQL_URL_PARAMETERS as readonly string[]).includes(key)) {
       // A name is only quoted when it is one of mysql2's options: a URL whose `?` begins a password has no parameter names to quote.
       const named = MYSQL2_OPTIONS.includes(key) ? ` ${JSON.stringify(key)}` : '';
-      throw new TypeError(`The URL of a MySQL connection has a query parameter${named} that Marmeon does not pass on; it takes ${MYSQL_URL_PARAMETERS.join(', ')}.`);
+
+      throw new TypeError(
+        `The URL of a MySQL connection has a query parameter${named} that Marmeon does not pass on; it takes ${MYSQL_URL_PARAMETERS.join(', ')}.`,
+      );
     }
+
     const values = parsed.searchParams.getAll(key);
+
     if (values.length > 1) throw new TypeError(`The URL of a MySQL connection names ${key} more than once.`);
     given.set(key, values[0]!);
   }
+
   const seconds = given.get('connect_timeout');
+
   if (seconds !== undefined && !(/^\d+$/.test(seconds) && Number(seconds) <= MAX_CONNECT_TIMEOUT_SECONDS)) {
     throw new TypeError('The connect_timeout in the URL of a MySQL connection is not whole seconds from 0 to 2147483.');
   }
+
   const mode = given.get('ssl-mode')?.toUpperCase();
+
   if (mode !== undefined && !(SSL_MODES as readonly string[]).includes(mode)) {
     throw new TypeError(`The ssl-mode in the URL of a MySQL connection is one of ${SSL_MODES.join(', ')}.`);
   }
+
   // The host as mysql2 gets it: decoded (`127%2E0%2E0%2E1` is an address).
   const host = decodeURIComponent(parsed.hostname.startsWith('[') ? parsed.hostname.slice(1, -1) : parsed.hostname);
+
   // `mysql2` looks no name up for an address, so there is nothing to check a certificate's name against.
   if (mode === 'VERIFY_IDENTITY' && isIP(host) !== 0) {
-    throw new TypeError("The URL of a MySQL connection has ssl-mode=VERIFY_IDENTITY with an IP address as its host: use the server's name, or VERIFY_CA.");
+    throw new TypeError(
+      "The URL of a MySQL connection has ssl-mode=VERIFY_IDENTITY with an IP address as its host: use the server's name, or VERIFY_CA.",
+    );
   }
+
   const files = Object.keys(FILES).filter((key) => given.has(key));
+
   if (files.length > 0 && (mode === undefined || mode === 'DISABLED')) {
-    throw new TypeError(`The URL of a MySQL connection has ${files.join(', ')} but no ssl-mode that uses it: set ssl-mode to REQUIRED, VERIFY_CA or VERIFY_IDENTITY.`);
+    throw new TypeError(
+      `The URL of a MySQL connection has ${files.join(', ')} but no ssl-mode that uses it: set ssl-mode to REQUIRED, VERIFY_CA or VERIFY_IDENTITY.`,
+    );
   }
+
   return {
     host,
     port: parsed.port === '' ? 3306 : Number(parsed.port),
@@ -159,6 +235,7 @@ export function parseMysqlUrl(url: string): ParsedMysqlUrl {
  */
 export function mysqlConnection(url: string, override?: number): import('mysql2').PoolOptions & { connectTimeout: number } {
   const { host, port, user, password, database, given, mode, seconds } = parseMysqlUrl(url);
+
   return {
     host,
     port,
@@ -184,18 +261,23 @@ export function mysqlConnection(url: string, override?: number): import('mysql2'
 
 function tls(mode: string, given: ReadonlyMap<string, string>): import('mysql2').SslOptions {
   const ssl: Record<string, unknown> = { minVersion: 'TLSv1.2', rejectUnauthorized: mode !== 'REQUIRED' };
+
   // Only VERIFY_IDENTITY checks the host name; `mysql2` reads this flag, not `checkServerIdentity`.
   ssl.verifyIdentity = mode === 'VERIFY_IDENTITY';
   for (const [key, option] of Object.entries(FILES)) {
     const path = given.get(key);
+
     if (path === undefined) continue;
     try {
       ssl[option] = readFileSync(path);
     } catch (error) {
       // The path stays out of the message, as with a Postgres key file.
-      throw new TypeError(`The file named by ${key} in the URL of a MySQL connection could not be read (${(error as { code?: string }).code ?? 'error'}).`);
+      throw new TypeError(
+        `The file named by ${key} in the URL of a MySQL connection could not be read (${(error as { code?: string }).code ?? 'error'}).`,
+      );
     }
   }
+
   return ssl as import('mysql2').SslOptions;
 }
 
@@ -240,9 +322,11 @@ export async function mysqlPool(options: MysqlOptions): Promise<MysqlPool> {
     resetOnRelease: false,
     ...(options.connectAttributes ? { connectAttributes: { ...options.connectAttributes } } : {}),
   });
+
   return guardedPool(pool as unknown as MysqlPool, {
     poolMax,
-    integer: (value, unsigned) => (unsigned ? mysql2.TypedParameter.LONGLONG.unsigned(value) : mysql2.TypedParameter.LONGLONG(value)),
+    integer: (value, unsigned) =>
+      unsigned ? mysql2.TypedParameter.LONGLONG.unsigned(value) : mysql2.TypedParameter.LONGLONG(value),
     ...(options.name === undefined ? {} : { name: options.name }),
     connectTimeoutMs: config.connectTimeout,
     ...(options.onIdleError ? { onIdleError: options.onIdleError } : {}),
@@ -271,27 +355,36 @@ export function typeCast(field: Mysql2Field, next: () => unknown): unknown {
       // `tinyint(1)` is how MySQL spells `boolean`.
       if (field.length !== 1) return next();
       const text = field.string();
+
       return text === null ? null : Number(text) !== 0;
     }
+
     case 'LONGLONG': {
       // `next()` and not `field.string()`: the binary protocol sends eight bytes, which only `next()` reads (as text, with `bigNumberStrings`).
       const text = next() as string | null;
+
       return text === null ? null : parseInt8(String(text));
     }
+
     case 'FLOAT': {
       // The binary protocol has the float32 as it is (1.1 is 1.100000023841858), the text protocol six significant digits.
       const value = next();
+
       return typeof value === 'number' ? sixDigits(value) : value;
     }
+
     case 'TIME': {
       // The text protocol pads the fraction to the column's precision (`12:00:00.250`), the binary one does not (`12:00:00.25`).
       const text = field.string();
+
       return text === null ? null : trimFraction(text);
     }
+
     case 'JSON': {
       // `mysql2` parses JSON itself, and with `supportBigNumbers` it turns an integer beyond 2^53 into a string; `JSON.parse` is what the other drivers do.
       // The text is read as UTF-8 bytes: `string()` would decode a JSON column with the charset of the protocol (`binary`), which mangles umlauts.
       const bytes = field.buffer();
+
       if (bytes === null) return null;
       try {
         return JSON.parse(bytes.toString('utf8'));
@@ -299,11 +392,14 @@ export function typeCast(field: Mysql2Field, next: () => unknown): unknown {
         return new CastFailure(error as Error);
       }
     }
+
     case 'DATETIME':
     case 'TIMESTAMP': {
       const text = field.string();
+
       return text === null ? null : isoTimestamp(text);
     }
+
     case 'DATE':
     case 'NEWDECIMAL':
     case 'DECIMAL':
@@ -316,9 +412,12 @@ export function typeCast(field: Mysql2Field, next: () => unknown): unknown {
 /** `12:00:00.250` as `12:00:00.25`, and `12:00:00.000` as `12:00:00`: the fraction without its trailing zeros. */
 function trimFraction(text: string): string {
   const dot = text.indexOf('.');
+
   if (dot === -1) return text;
   let end = text.length;
+
   while (end > dot + 1 && text[end - 1] === '0') end -= 1;
+
   return text.slice(0, end === dot + 1 ? dot : end);
 }
 
@@ -331,16 +430,24 @@ function sixDigits(value: number): number {
   // 21 significant digits are far more than a float32 (24 bits) has apart from a tie: a seventh digit 5 followed by zeros is an exact tie.
   const digits = Math.abs(value).toPrecision(21).split('e')[0]!.replace('.', '').replace(/^0+/, '');
   const exponent = Math.abs(value).toExponential().split('e')[1]!;
+
   if (digits[6] === '5' && /^0*$/.test(digits.slice(7))) {
     const six = Number(digits.slice(0, 6));
     const even = six % 2 === 0 ? six : six + 1;
+
     return Math.sign(value) * Number(`${even}e${Number(exponent) - 5}`);
   }
+
   return Number(value.toPrecision(6));
 }
 
 function parseInt8(value: string): number | CastFailure {
   const number = Number(value);
-  if (!Number.isSafeInteger(number)) return new CastFailure(new RangeError(`bigint value ${value} does not fit a JavaScript number; cast it to text in the query.`));
+
+  if (!Number.isSafeInteger(number))
+    return new CastFailure(
+      new RangeError(`bigint value ${value} does not fit a JavaScript number; cast it to text in the query.`),
+    );
+
   return number;
 }

@@ -4,7 +4,8 @@ import { useHydrated } from '../../site/components/useHydrated.ts';
 /** The page's Markdown as text, or an error: only an answer that is Markdown is copied, never an error page. */
 async function markdownText(url: string, signal: AbortSignal): Promise<string> {
   const response = await fetch(url, { headers: { accept: 'text/markdown' }, signal });
-  if (!response.ok || !/^text\/markdown\b/i.test(response.headers.get('content-type') ?? '')) throw new Error(`${url} is no Markdown`);
+  if (!response.ok || !/^text\/markdown\b/i.test(response.headers.get('content-type') ?? ''))
+    throw new Error(`${url} is no Markdown`);
   const text = await response.text();
   signal.throwIfAborted();
   return text;
@@ -74,7 +75,16 @@ export function CopyPageButton({ markdown }: { markdown: string }) {
   return (
     <>
       <button type="button" className="doc-action" aria-busy={busy || undefined} onClick={copy}>
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+        >
           <rect x="9" y="9" width="11" height="11" rx="2" />
           <path d="M5 15V5a2 2 0 0 1 2-2h8" />
         </svg>

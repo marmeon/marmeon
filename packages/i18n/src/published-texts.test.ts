@@ -6,7 +6,8 @@ import frameworkEn from './lang/en.ts';
 import { I18nServiceProvider } from './index.ts';
 
 const stubs = fileURLToPath(new URL('../stubs/lang/', import.meta.url));
-const stub = async (locale: string): Promise<unknown> => ((await import(pathToFileURL(`${stubs}${locale}.ts`).href)) as { default: unknown }).default;
+const stub = async (locale: string): Promise<unknown> =>
+  ((await import(pathToFileURL(`${stubs}${locale}.ts`).href)) as { default: unknown }).default;
 
 describe('the language files `publish --only=lang` copies', () => {
   it('declares them on the service provider, in a directory that holds exactly English and German', () => {

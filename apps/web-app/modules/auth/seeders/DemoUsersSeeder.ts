@@ -25,7 +25,17 @@ export class DemoUsersSeeder {
     const users = factory(UserFactory); // verified addresses: the factory's default
     const password = () => this.#hasher.make('password');
     await users.create({ name: 'Ada Lovelace', email: 'ada@example.com', bio: 'First programmer.', password: await password() });
-    await users.create({ name: 'Alan Turing', email: 'alan@example.com', bio: 'Computability pioneer.', password: await password() });
-    await users.create({ name: 'Grace Hopper', email: 'grace@example.com', bio: 'Compiler inventor.', password: await password() });
+    await users.create({
+      name: 'Alan Turing',
+      email: 'alan@example.com',
+      bio: 'Computability pioneer.',
+      password: await password(),
+    });
+    await users.create({
+      name: 'Grace Hopper',
+      email: 'grace@example.com',
+      bio: 'Compiler inventor.',
+      password: await password(),
+    });
   }
 }

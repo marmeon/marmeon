@@ -14,6 +14,7 @@ connections.limit('mail', [Limit.perMinute(10)]);
 // @ts-expect-error — `conection` is no option
 connections.limit('mail', Limit.perMinute(10), { conection: 'redis' });
 const misspelled = { conection: 'redis' };
+
 // @ts-expect-error — a variable with the misspelled option has nothing in common with the options either
 connections.limit('mail', Limit.perMinute(10), misspelled);
 // @ts-expect-error — the connection is a name

@@ -4,7 +4,15 @@ import { pinned } from './catalog-path.ts';
 import { fold } from './secret-guard.ts';
 import { calledNames, checkPlan, readPlan, refusedBeforePlanning, type FunctionFact, type PlanFacts } from './pg-plan-guard.ts';
 import { importPg, postgresConnection } from './postgres.ts';
-import { cellOf, limitProblem, MAX_CELL_LENGTH, MAX_RESULT_CHARS, type ReadOnlyQueryOptions, type ReadOnlyQueryRefusal, type ReadOnlyQueryResult } from './read-only-query.ts';
+import {
+  cellOf,
+  limitProblem,
+  MAX_CELL_LENGTH,
+  MAX_RESULT_CHARS,
+  type ReadOnlyQueryOptions,
+  type ReadOnlyQueryRefusal,
+  type ReadOnlyQueryResult,
+} from './read-only-query.ts';
 
 const APPLICATION_NAME = 'marmeon-db-query';
 const SHAPE = 'Only one SELECT, WITH … SELECT, VALUES or TABLE query can run here.';
@@ -24,20 +32,29 @@ const JSONB = 3802;
  * so can only be a query), and the plan Postgres deparsed is checked for functions that have effects and for secret columns before the
  * query itself runs.
  */
-export async function queryReadOnlyPgsql(url: string, sql: string, options: ReadOnlyQueryOptions): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
+export async function queryReadOnlyPgsql(
+  url: string,
+  sql: string,
+  options: ReadOnlyQueryOptions,
+): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
   const invalid = limitProblem(options.limit);
+
   if (invalid) return err({ kind: 'failed', message: invalid });
-  if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1) return err({ kind: 'failed', message: 'The time limit must be a whole number of milliseconds of at least 1.' });
+  if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1)
+    return err({ kind: 'failed', message: 'The time limit must be a whole number of milliseconds of at least 1.' });
 
   const before = refusedBeforePlanning(sql);
+
   if (before) return err({ kind: 'refused', message: before });
 
   let pg;
+
   try {
     pg = await importPg();
   } catch (error) {
     return err({ kind: 'failed', message: messageOf(error) });
   }
+
   const connection = postgresConnection(url);
   const client = new pg.Client({
     ...connection,
@@ -48,22 +65,28 @@ export async function queryReadOnlyPgsql(url: string, sql: string, options: Read
     types: {
       getTypeParser: (oid: number, format?: 'text' | 'binary') => {
         // Text as the database writes it: dates and JSON are not parsed (a date would shift with the time zone, and JSON text goes through the redaction like any other).
-        if (oid === DATE || oid === TIMESTAMP || oid === TIMESTAMPTZ || oid === JSON_TYPE || oid === JSONB) return (value: string) => value;
+        if (oid === DATE || oid === TIMESTAMP || oid === TIMESTAMPTZ || oid === JSON_TYPE || oid === JSONB)
+          return (value: string) => value;
+
         return pg.types.getTypeParser(oid, format);
       },
     },
   });
+
   // A connection that the server ends while idle emits 'error'; without a listener that ends the process.
   client.on('error', () => {});
   try {
     await client.connect();
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
+
     // Not the driver's message: it names the host and the account.
     return err({ kind: 'failed', message: `Could not connect to the database${typeof code === 'string' ? ` (${code})` : ''}.` });
   }
+
   // Until the query is declared, an error comes from checking it: the planner evaluates what it can while it explains.
   const phase = { inspecting: true };
+
   try {
     return await run(client, sql, options, phase);
   } catch (error) {
@@ -74,6 +97,7 @@ export async function queryReadOnlyPgsql(url: string, sql: string, options: Read
     } catch {
       // The connection is gone or the transaction never began: closing it ends whatever is left, advisory locks and all.
     }
+
     try {
       await client.end();
     } catch {
@@ -82,7 +106,12 @@ export async function queryReadOnlyPgsql(url: string, sql: string, options: Read
   }
 }
 
-async function run(client: Client, sql: string, options: ReadOnlyQueryOptions, phase: { inspecting: boolean }): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
+async function run(
+  client: Client,
+  sql: string,
+  options: ReadOnlyQueryOptions,
+  phase: { inspecting: boolean },
+): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
   // One snapshot for the inspection and the query. The limits are settings of this transaction, over whatever the URL asked for.
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   await client.query("SET LOCAL lock_timeout = '1s'");
@@ -91,19 +120,23 @@ async function run(client: Client, sql: string, options: ReadOnlyQueryOptions, p
   const deadline = Date.now() + options.timeoutMs;
   const remaining = async () => {
     const left = Math.floor(deadline - Date.now());
+
     if (left < 1) throw Object.assign(new Error('the time limit is used up'), { code: '57014' });
     await client.query(`SET LOCAL statement_timeout = ${left}`);
   };
 
   // A trailing `;` is the one thing a caller may add. Own line, so that a `--` comment at the end cannot take the `)` with it.
   const query = `SELECT * FROM (\n${sql.replace(/;\s*$/, '')}\n) AS marmeon_query LIMIT $1`;
+
   await remaining();
   const plan = await client.query({ text: `EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) ${query}`, values: [options.limit + 1] });
   // JSON comes back as text (see the type parsers).
   const found = parsedPlan((plan.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN']);
   const reading = readPlan(found);
+
   if (!reading) return err({ kind: 'refused', message: 'Could not read the query plan, so the query cannot be checked.' });
   const problem = checkPlan(found, await factsOf(client, reading, options));
+
   if (problem) return err({ kind: 'refused', message: problem });
 
   // The plan is allowed, so the query may run: first to learn the columns, without a row.
@@ -112,7 +145,10 @@ async function run(client: Client, sql: string, options: ReadOnlyQueryOptions, p
   const fields = head.fields;
   const types = await typeNames(client, fields);
   const projected = projection(fields);
-  const text = projected ? `SELECT ${projected.sql} FROM (${query}) AS marmeon_cut(${fields.map((_, index) => `c${index}`).join(', ')})` : query;
+  const text = projected
+    ? `SELECT ${projected.sql} FROM (${query}) AS marmeon_cut(${fields.map((_, index) => `c${index}`).join(', ')})`
+    : query;
+
   // Fetched in batches from a cursor, so that what the client holds is bounded by what it keeps, not by what the query could return.
   phase.inspecting = false;
   await remaining();
@@ -122,37 +158,50 @@ async function run(client: Client, sql: string, options: ReadOnlyQueryOptions, p
   let bytes = 0;
   let truncated = false;
   let batch = 1;
+
   fetching: while (rows.length <= options.limit) {
     await remaining();
-    const page = await client.query({ text: `FETCH FORWARD ${Math.min(batch, options.limit + 1 - rows.length)} FROM marmeon_rows`, rowMode: 'array' });
+    const page = await client.query({
+      text: `FETCH FORWARD ${Math.min(batch, options.limit + 1 - rows.length)} FROM marmeon_rows`,
+      rowMode: 'array',
+    });
+
     if (page.rows.length === 0) break;
     let pageBytes = 0;
+
     for (const row of page.rows as unknown[][]) {
       if (rows.length === options.limit) {
         truncated = true;
         break fetching;
       }
+
       let cutHere = 0;
       const cells = row.slice(0, fields.length).map((cell) => deep(cell, options.redact, () => cutHere++));
+
       // A value replaced for its size counts as cut, like a text that was.
       for (const [position, index] of (projected?.flags ?? []).entries()) {
         if (row[fields.length + position] !== true) continue;
         cells[index] = null;
         cutHere++;
       }
+
       const size = JSON.stringify(cells).length;
+
       if (rows.length > 0 && bytes + size > MAX_RESULT_CHARS) {
         truncated = true;
         break fetching;
       }
+
       rows.push(cells);
       bytes += size;
       pageBytes += size;
       cut += cutHere;
     }
+
     // Rows of this size, as many as an eighth of the cap: big rows one by one, small ones a hundred at a time.
     batch = Math.max(1, Math.min(100, Math.floor(MAX_RESULT_CHARS / 8 / Math.max(1, pageBytes / page.rows.length))));
   }
+
   return ok({
     columns: fields.map((field) => ({ name: field.name, type: types.get(field.dataTypeID) ?? null })),
     rows,
@@ -180,19 +229,32 @@ function projection(fields: readonly FieldDef[]): { sql: string; flags: number[]
   const list = fields.map((field, index) => {
     if (TEXT_TYPES.has(field.dataTypeID)) {
       changed = true;
+
       return `pg_catalog.left(c${index}::pg_catalog.text, ${MAX_CELL_LENGTH + 1})`;
     }
+
     if (field.dataTypeID === BYTEA) {
       changed = true;
+
       return `('[binary '::pg_catalog.text OPERATOR(pg_catalog.||) pg_catalog.octet_length(c${index})::pg_catalog.text OPERATOR(pg_catalog.||) ' bytes]'::pg_catalog.text)`;
     }
+
     if (FIXED_WIDTH.has(field.dataTypeID)) return `c${index}`;
     changed = true;
     flags.push(index);
+
     return `CASE WHEN pg_catalog.pg_column_size(c${index}) OPERATOR(pg_catalog.>) ${MAX_VALUE_BYTES} THEN NULL ELSE c${index} END`;
   });
+
   if (!changed) return undefined;
-  return { sql: [...list, ...flags.map((index) => `pg_catalog.pg_column_size(c${index}) OPERATOR(pg_catalog.>) ${MAX_VALUE_BYTES}`)].join(', '), flags };
+
+  return {
+    sql: [
+      ...list,
+      ...flags.map((index) => `pg_catalog.pg_column_size(c${index}) OPERATOR(pg_catalog.>) ${MAX_VALUE_BYTES}`),
+    ].join(', '),
+    flags,
+  };
 }
 
 function parsedPlan(text: unknown): unknown {
@@ -212,9 +274,17 @@ const underCatalog = <T>(client: Client, work: () => Promise<T>): Promise<T> =>
     work,
   );
 
-const factsOf = (client: Client, reading: NonNullable<ReturnType<typeof readPlan>>, options: ReadOnlyQueryOptions): Promise<PlanFacts> => underCatalog(client, () => factsIn(client, reading, options));
+const factsOf = (
+  client: Client,
+  reading: NonNullable<ReturnType<typeof readPlan>>,
+  options: ReadOnlyQueryOptions,
+): Promise<PlanFacts> => underCatalog(client, () => factsIn(client, reading, options));
 
-async function factsIn(client: Client, reading: NonNullable<ReturnType<typeof readPlan>>, options: ReadOnlyQueryOptions): Promise<PlanFacts> {
+async function factsIn(
+  client: Client,
+  reading: NonNullable<ReturnType<typeof readPlan>>,
+  options: ReadOnlyQueryOptions,
+): Promise<PlanFacts> {
   const functions = await client.query({
     text: 'SELECT p.proname AS name, n.nspname AS schema, p.provolatile AS volatility FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = ANY($1::text[])',
     values: [calledNames(reading)],
@@ -224,6 +294,7 @@ async function factsIn(client: Client, reading: NonNullable<ReturnType<typeof re
   // A generated column computes from other columns, so it hands out a secret under another name: it is secret as well.
   const secrets = new Map([...options.secrets].map(([table, columns]) => [table, new Set(columns)]));
   const derived = new Map<string, string[]>();
+
   if (scanned.length > 0) {
     const related = new Set(scanned.flatMap((name) => [name, ...(ancestors.get(fold(name)) ?? [])]));
     const generated = await client.query({
@@ -231,12 +302,15 @@ async function factsIn(client: Client, reading: NonNullable<ReturnType<typeof re
         WHERE c.relname = ANY($1::text[]) AND a.attgenerated <> '' AND NOT a.attisdropped`,
       values: [[...related]],
     });
+
     for (const row of generated.rows as { relation: string; column: string }[]) {
       const name = fold(row.relation);
+
       for (const table of [name, ...(ancestors.get(name) ?? []).map(fold)]) {
         for (const [key, columns] of secrets) if (fold(key.slice(key.lastIndexOf('.') + 1)) === table) columns.add(row.column);
       }
     }
+
     // A materialized view keeps a copy of what it reads: found through the definition it depends on, views in between included.
     const copies = await client.query({
       text: `WITH RECURSIVE reach(mv, rel) AS (
@@ -252,17 +326,21 @@ async function factsIn(client: Client, reading: NonNullable<ReturnType<typeof re
     const found = copies.rows as { matview: string; origin: string }[];
     // What a matview was built from may be a child table or a partition of a table with secrets.
     const above = await ancestorsOf(client, [...new Set(found.map((row) => row.origin))]);
+
     for (const row of found) {
       const key = fold(row.matview);
+
       derived.set(key, [...(derived.get(key) ?? []), row.origin, ...(above.get(fold(row.origin)) ?? [])]);
     }
   }
+
   return { functions: functions.rows as FunctionFact[], ancestors, derived, secrets };
 }
 
 /** Relation name (folded) → the relations it inherits from or is a partition of, transitively, itself included. */
 async function ancestorsOf(client: Client, names: readonly string[]): Promise<Map<string, string[]>> {
   const ancestors = new Map<string, string[]>();
+
   if (names.length === 0) return ancestors;
   const found = await client.query({
     text: `WITH RECURSIVE up(rel, ancestor) AS (
@@ -273,23 +351,30 @@ async function ancestorsOf(client: Client, names: readonly string[]): Promise<Ma
     SELECT r.relname AS relation, a.relname AS ancestor FROM up JOIN pg_catalog.pg_class r ON r.oid = up.rel JOIN pg_catalog.pg_class a ON a.oid = up.ancestor`,
     values: [names],
   });
+
   for (const row of found.rows as { relation: string; ancestor: string }[]) {
     const key = fold(row.relation);
+
     ancestors.set(key, [...(ancestors.get(key) ?? []), row.ancestor]);
   }
+
   return ancestors;
 }
 
-const typeNames = (client: Client, fields: readonly FieldDef[]): Promise<Map<number, string>> => underCatalog(client, () => typeNamesIn(client, fields));
+const typeNames = (client: Client, fields: readonly FieldDef[]): Promise<Map<number, string>> =>
+  underCatalog(client, () => typeNamesIn(client, fields));
 
 async function typeNamesIn(client: Client, fields: readonly FieldDef[]): Promise<Map<number, string>> {
   const names = new Map<number, string>();
+
   if (fields.length === 0) return names;
   const found = await client.query({
     text: 'SELECT oid::int AS oid, pg_catalog.format_type(oid, NULL) AS name FROM pg_catalog.pg_type WHERE oid = ANY($1::oid[])',
     values: [[...new Set(fields.map((field) => field.dataTypeID))]],
   });
+
   for (const row of found.rows as { oid: number; name: string }[]) names.set(row.oid, row.name);
+
   return names;
 }
 
@@ -299,6 +384,7 @@ function deep(value: unknown, redact: (text: string) => string, onCut: () => voi
   if (value !== null && typeof value === 'object' && !(value instanceof Date) && !(value instanceof Uint8Array)) {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deep(item, redact, onCut)]));
   }
+
   return cellOf(value, redact, onCut);
 }
 
@@ -313,11 +399,16 @@ const INSPECTION_CODES = /^(42|0A000$|25006$|57014$|55P03$)/;
  */
 function refusalOf(error: unknown, sql: string, options: ReadOnlyQueryOptions, inspecting: boolean): ReadOnlyQueryRefusal {
   const { code } = (error ?? {}) as { code?: unknown };
-  if (inspecting && !(typeof code === 'string' && INSPECTION_CODES.test(code) && quotesOnlyTheQuery(messageOf(error), sql))) return { kind: 'refused', message: 'The query could not be checked.' };
+
+  if (inspecting && !(typeof code === 'string' && INSPECTION_CODES.test(code) && quotesOnlyTheQuery(messageOf(error), sql)))
+    return { kind: 'refused', message: 'The query could not be checked.' };
   const message = options.redact(messageOf(error));
+
   // Read-only transaction; a statement that is not a query where a query goes (syntax, `WITH` with a write below the top).
   if (code === '25006' || code === '42601' || code === '0A000') return { kind: 'refused', message: `${message}. ${SHAPE}` };
-  if (code === '57014') return { kind: 'failed', message: `The query took longer than ${options.timeoutMs} ms and was stopped (${message}).` };
+  if (code === '57014')
+    return { kind: 'failed', message: `The query took longer than ${options.timeoutMs} ms and was stopped (${message}).` };
+
   return { kind: 'failed', message };
 }
 
@@ -329,7 +420,14 @@ function quotesOnlyTheQuery(message: string, sql: string): boolean {
   const text = sql.toLowerCase();
   const quoted = [...message.matchAll(/"([^"]*)"/g)].map((found) => found[1] ?? '');
   const colon = message.indexOf(': ');
-  const after = colon === -1 ? [] : (message.slice(colon + 2).toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
+  const after =
+    colon === -1
+      ? []
+      : (message
+          .slice(colon + 2)
+          .toLowerCase()
+          .match(/[\p{L}\p{N}_]+/gu) ?? []);
+
   return quoted.every((fragment) => text.includes(fragment.toLowerCase())) && after.every((word) => text.includes(word));
 }
 
@@ -340,7 +438,9 @@ function messageOf(error: unknown): string {
 /** The URL without a `application_name` of its own, so that the marker the connection carries is not replaced. */
 function withoutApplicationName(connectionString: string): string {
   const parsed = URL.parse(connectionString);
+
   if (parsed === null || !parsed.searchParams.has('application_name')) return connectionString;
   parsed.searchParams.delete('application_name');
+
   return parsed.href;
 }

@@ -4,7 +4,37 @@ import { CodeBlock } from '../../site/components/CodeBlock.tsx';
 import type { DocElement, DocNode } from '../types.ts';
 
 /** The tags the server's renderer produces — anything else (there is nothing else) would be a `span`. */
-const TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'aside', 'div', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'code', 'strong', 'em', 's', 'a', 'br', 'hr', 'figure', 'figcaption']);
+const TAGS = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'ul',
+  'ol',
+  'li',
+  'blockquote',
+  'aside',
+  'div',
+  'span',
+  'table',
+  'thead',
+  'tbody',
+  'tr',
+  'th',
+  'td',
+  'code',
+  'strong',
+  'em',
+  's',
+  'a',
+  'br',
+  'hr',
+  'figure',
+  'figcaption',
+]);
 const PROPS: Record<string, string> = { class: 'className', tabindex: 'tabIndex' };
 
 /**

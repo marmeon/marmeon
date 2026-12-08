@@ -9,6 +9,7 @@ describe('the time of reading a query', () => {
     const count = 200_000;
     const started = performance.now();
     const input = queryInput(new URLSearchParams('tag=x&'.repeat(count)));
+
     expect(input.tag).toHaveLength(count);
     expect(performance.now() - started).toBeLessThan(1000);
   });

@@ -21,6 +21,9 @@ export class SignInAudience implements LiveAudience {
   async check(): ReturnType<LiveAudience['check']> {
     if (!this.#session.started || !this.#session.has(this.#guard.names.session.id)) return { kind: 'guest' };
     const user = await this.#guard.auth().user();
-    return user === undefined ? { kind: 'ended' } : { kind: 'account', scope: this.#guard.names.accountScope(String(idOf(user))) };
+
+    return user === undefined
+      ? { kind: 'ended' }
+      : { kind: 'account', scope: this.#guard.names.accountScope(String(idOf(user))) };
   }
 }

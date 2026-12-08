@@ -52,22 +52,48 @@ const fixtures = defineModule({
 let app: TestApp;
 let SESSION: string;
 const boot = async (options: { env?: Record<string, string>; csrf?: boolean } = {}) => {
-  app = await createTestApp({ ...application, modules: [...application.modules!, fixtures] }, { database: 'refresh', ...options });
+  app = await createTestApp(
+    { ...application, modules: [...application.modules!, fixtures] },
+    { database: 'refresh', ...options },
+  );
   ({ session: SESSION } = cookieNames(app));
 };
 afterEach(() => app.close());
 
 type Browser = ReturnType<TestApp['keepingCookies']>;
 
-const rows = () => app.make(Connections).get<any>().selectFrom('social_accounts').select(['user_id', 'provider', 'provider_id']).orderBy('id').execute();
+const rows = () =>
+  app
+    .make(Connections)
+    .get<any>()
+    .selectFrom('social_accounts')
+    .select(['user_id', 'provider', 'provider_id'])
+    .orderBy('id')
+    .execute();
 /** An account of `user` at `provider`, as an earlier link would have made it. */
 async function seed(user: User, provider: string, id: string, lastUsedAt: string | null = null) {
   const now = new Date().toISOString();
-  await app.make(Connections).get<any>().insertInto('social_accounts').values({ user_id: user.id, provider, provider_id: id, email: user.email, last_used_at: lastUsedAt, created_at: now, updated_at: now }).execute();
+  await app
+    .make(Connections)
+    .get<any>()
+    .insertInto('social_accounts')
+    .values({
+      user_id: user.id,
+      provider,
+      provider_id: id,
+      email: user.email,
+      last_used_at: lastUsedAt,
+      created_at: now,
+      updated_at: now,
+    })
+    .execute();
 }
 /** What `SocialAccounts` answers in a request, scripted: for the refusals that only a race produces (the session ending inside the link, a window refused by the guard). */
 function scripted(answers: Partial<Record<'link' | 'unlink' | 'confirm', unknown>>) {
-  app.container.instance(SocialAccounts, Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, async () => answer])) as never);
+  app.container.instance(
+    SocialAccounts,
+    Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, async () => answer])) as never,
+  );
 }
 const refused = (kind: string) => err({ kind });
 /** A person signed in with the password, in one browser. */
@@ -97,9 +123,12 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     back.assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is connected.'));
     expect(await rows()).toEqual([{ user_id: ada.id, provider: 'github', provider_id: '42' }]);
     // The start is the person's own click: the flow was opened for this user and for this provider, and the page of the panel lists it.
-    await browser.islanding().get('/oauth/accounts').assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
-      expect(props.accounts.map((account) => account.provider)).toEqual(['github']);
-    });
+    await browser
+      .islanding()
+      .get('/oauth/accounts')
+      .assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
+        expect(props.accounts.map((account) => account.provider)).toEqual(['github']);
+      });
   });
 
   it('asks to confirm first when nothing confirmed the person for a while', async () => {
@@ -107,10 +136,14 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const browser = await signedIn(ada);
     // Signing in with the password confirms; the window closes after AUTH_PASSWORD_TIMEOUT_SECONDS (15 minutes by default).
     app.travel({ minutes: 16 });
-    (await link(browser, 'github', { id: '42', email: 'other@example.com' })).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'Confirm it is you first, then connect the account again.'));
+    (await link(browser, 'github', { id: '42', email: 'other@example.com' }))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'Confirm it is you first, then connect the account again.'));
     expect(await rows()).toEqual([]);
     await confirm(browser);
-    (await link(browser, 'github', { id: '42', email: 'other@example.com' })).assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is connected.'));
+    (await link(browser, 'github', { id: '42', email: 'other@example.com' }))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('success', 'The account is connected.'));
   });
 
   it("a link flow started by one user does not complete in another user's session", async () => {
@@ -122,7 +155,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     // The flow in ada's session was opened for bob.
     const opened = await browser.post(`/fixtures/oauth/github/link/${bob.id}`).assertStatus(303);
     // A signed-in person goes back with the message: the sign-in page would turn them away, and the message with it.
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That did not work. Try again.'));
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'That did not work. Try again.'));
     expect(await rows()).toEqual([]);
   });
 
@@ -131,7 +166,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const browser = await signedIn(ada);
     const oauth = fakeOAuth(app).deny('github');
     const opened = await browser.post('/oauth/accounts/github').assertStatus(303);
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'It was cancelled at the provider. Nothing has changed.'));
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'It was cancelled at the provider. Nothing has changed.'));
     expect(await rows()).toEqual([]);
   });
 
@@ -140,7 +177,10 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const browser = app.keepingCookies();
     // A flow opened for a link without a user (what a test fixture can do, a route of the module cannot).
     const opened = await browser.post('/fixtures/oauth/github/link').assertStatus(303);
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/login').assertGuest().assertFlashed('toast', toast('error', 'The sign-in did not work. Try again, or sign in another way.'));
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/login')
+      .assertGuest()
+      .assertFlashed('toast', toast('error', 'The sign-in did not work. Try again, or sign in another way.'));
     expect(await rows()).toEqual([]);
   });
 
@@ -150,7 +190,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     await seed(bob, 'github', '42');
     const browser = await signedIn(ada);
     await confirm(browser);
-    (await link(browser, 'github', { id: '42', email: 'bob@example.com' })).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That account is connected to another user here.'));
+    (await link(browser, 'github', { id: '42', email: 'bob@example.com' }))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'That account is connected to another user here.'));
     expect(await rows()).toEqual([{ user_id: bob.id, provider: 'github', provider_id: '42' }]);
   });
 
@@ -159,7 +201,12 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     await seed(ada, 'github', '42');
     const browser = await signedIn(ada);
     await confirm(browser);
-    (await link(browser, 'github', { id: '43' })).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'You have connected an account at this provider already. Remove it first to connect another.'));
+    (await link(browser, 'github', { id: '43' }))
+      .assertRedirect('/users/me')
+      .assertFlashed(
+        'toast',
+        toast('error', 'You have connected an account at this provider already. Remove it first to connect another.'),
+      );
     expect(await rows()).toEqual([{ user_id: ada.id, provider: 'github', provider_id: '42' }]);
   });
 
@@ -168,8 +215,16 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const browser = await signedIn(ada);
     const oauth = fakeOAuth(app).user('github', { id: '42', emailVerified: true });
     const opened = await browser.post('/oauth/accounts/github').assertStatus(303);
-    await app.make(Connections).get<any>().updateTable('users').set({ email_verified_at: null }).where('id', '=', ada.id).execute();
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'Confirm your e-mail address first, then connect the account.'));
+    await app
+      .make(Connections)
+      .get<any>()
+      .updateTable('users')
+      .set({ email_verified_at: null })
+      .where('id', '=', ada.id)
+      .execute();
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'Confirm your e-mail address first, then connect the account.'));
     expect(await rows()).toEqual([]);
   });
 
@@ -179,7 +234,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const oauth = fakeOAuth(app).user('github', { id: '42', emailVerified: true });
     const opened = await browser.post('/oauth/accounts/github').assertStatus(303);
     scripted({ link: refused('signed-out') });
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/login').assertFlashed('toast', toast('error', 'You were signed out meanwhile. Sign in and try again.'));
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/login')
+      .assertFlashed('toast', toast('error', 'You were signed out meanwhile. Sign in and try again.'));
   });
 
   it('says so when the provider account cannot be stored', async () => {
@@ -188,7 +245,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const browser = await signedIn(ada);
     const long = `${'a'.repeat(243)}@example.com`;
     expect(long).toHaveLength(255);
-    (await link(browser, 'github', { id: '42', email: long })).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That account cannot be connected. Try another one.'));
+    (await link(browser, 'github', { id: '42', email: long }))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'That account cannot be connected. Try another one.'));
     expect(await rows()).toEqual([]);
   });
 
@@ -196,7 +255,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const ada = await app.factory(UserFactory).create();
     const browser = await signedIn(ada);
     scripted({ unlink: refused('signed-out') });
-    (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/login').assertFlashed('toast', toast('error', 'You were signed out meanwhile. Sign in and try again.'));
+    (await browser.post('/oauth/accounts/github/remove'))
+      .assertRedirect('/login')
+      .assertFlashed('toast', toast('error', 'You were signed out meanwhile. Sign in and try again.'));
   });
 
   it('refuses to link while the address is not confirmed, and the route says so before a flow starts', async () => {
@@ -219,7 +280,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     await confirm(browser);
     // The password goes: the one account at the provider is the only way in left.
     await app.make(Connections).get<any>().updateTable('users').set({ password: null }).where('id', '=', ada.id).execute();
-    (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'That is the only way you can sign in. Set a password or add another way first.'));
+    (await browser.post('/oauth/accounts/github/remove'))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'That is the only way you can sign in. Set a password or add another way first.'));
     expect(await rows()).toEqual([{ user_id: ada.id, provider: 'github', provider_id: '42' }]);
   });
 
@@ -228,13 +291,19 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     await seed(ada, 'github', '42');
     const browser = await signedIn(ada);
     app.travel({ minutes: 16 });
-    (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'Confirm it is you first, then remove the account.'));
+    (await browser.post('/oauth/accounts/github/remove'))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'Confirm it is you first, then remove the account.'));
     expect(await rows()).toHaveLength(1);
     await confirm(browser);
-    (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is removed.'));
+    (await browser.post('/oauth/accounts/github/remove'))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('success', 'The account is removed.'));
     expect(await rows()).toEqual([]);
     // Nothing left to remove: its own message.
-    (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'There is no such account to remove.'));
+    (await browser.post('/oauth/accounts/github/remove'))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'There is no such account to remove.'));
   });
 
   it('shows the panel, the starts and the removal to signed-in people only', async () => {
@@ -274,7 +343,8 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const ada = await app.factory(UserFactory).create();
     const bob = await app.factory(UserFactory).create();
     const statuses: number[] = [];
-    for (let i = 0; i < 11; i++) statuses.push((await app.withIp('203.0.113.70').actingAs(ada).post('/oauth/accounts/github')).status);
+    for (let i = 0; i < 11; i++)
+      statuses.push((await app.withIp('203.0.113.70').actingAs(ada).post('/oauth/accounts/github')).status);
     expect(statuses.slice(0, 10)).toEqual(Array(10).fill(303));
     expect(statuses[10]).toBe(429);
     // Another user on the same address is not held up; the same user on another address is.
@@ -307,7 +377,11 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
       .islanding()
       .get('/oauth/accounts')
       .assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
-        expect(props.accounts.map((account) => `${account.provider}:${account.canConfirm}`).sort()).toEqual(['github:false', 'google:false', 'microsoft:true']);
+        expect(props.accounts.map((account) => `${account.provider}:${account.canConfirm}`).sort()).toEqual([
+          'github:false',
+          'google:false',
+          'microsoft:true',
+        ]);
         expect(props.providers.map((provider) => provider.name).sort()).toEqual(['github', 'google', 'microsoft']);
         expect(props.accounts.find((account) => account.provider === 'github')!.lastUsedAt).toBe('2026-05-01T10:00:00.000Z');
         expect(props.accounts.find((account) => account.provider === 'google')!.lastUsedAt).toBeNull();
@@ -327,11 +401,29 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     const now = new Date().toISOString();
     await db
       .insertInto('passkeys')
-      .values({ user_id: ada.id, user_handle: 'handle', credential_id: 'credential-1', public_key: 'key', algorithm: -7, sign_count: 0, transports: '[]', aaguid: '00000000-0000-0000-0000-000000000000', backup_eligible: false, backed_up: false, name: 'Laptop', created_at: now, updated_at: now })
+      .values({
+        user_id: ada.id,
+        user_handle: 'handle',
+        credential_id: 'credential-1',
+        public_key: 'key',
+        algorithm: -7,
+        sign_count: 0,
+        transports: '[]',
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        backup_eligible: false,
+        backed_up: false,
+        name: 'Laptop',
+        created_at: now,
+        updated_at: now,
+      })
       .execute();
-    await app.actingAs(ada).islanding().get('/oauth/accounts').assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
-      expect(props).toMatchObject({ hasPassword: false, hasPasskey: true });
-    });
+    await app
+      .actingAs(ada)
+      .islanding()
+      .get('/oauth/accounts')
+      .assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
+        expect(props).toMatchObject({ hasPassword: false, hasPasskey: true });
+      });
   });
 
   it('the panel offers confirmation with linked OIDC providers only', async () => {
@@ -341,9 +433,17 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     await seed(ada, 'google', 'g-1');
     const panel = (user: User) => app.actingAs(user).islanding().get('/oauth/accounts');
     // Neither an OAuth 2.0 provider nor an OpenID Connect provider that sends no `auth_time` is offered.
-    await panel(ada).then((response) => response.assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => expect(props.accounts.filter((account) => account.canConfirm)).toEqual([])));
+    await panel(ada).then((response) =>
+      response.assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) =>
+        expect(props.accounts.filter((account) => account.canConfirm)).toEqual([]),
+      ),
+    );
     await seed(ada, 'microsoft', 'tenant|m-1');
-    await panel(ada).then((response) => response.assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => expect(props.accounts.filter((account) => account.canConfirm).map((account) => account.provider)).toEqual(['microsoft'])));
+    await panel(ada).then((response) =>
+      response.assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) =>
+        expect(props.accounts.filter((account) => account.canConfirm).map((account) => account.provider)).toEqual(['microsoft']),
+      ),
+    );
   });
 });
 
@@ -357,7 +457,9 @@ describe('with a short confirmation window', { timeout: 30_000 }, () => {
     const oauth = fakeOAuth(app).user('github', { id: '42', email: 'other@example.com', emailVerified: true });
     const opened = await browser.post('/oauth/accounts/github').assertStatus(303);
     app.travel({ minutes: 3 });
-    (await browser.get(oauth.callbackUrl(opened))).assertRedirect('/users/me').assertFlashed('toast', toast('error', 'Confirm it is you first, then connect the account again.'));
+    (await browser.get(oauth.callbackUrl(opened)))
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', toast('error', 'Confirm it is you first, then connect the account again.'));
     expect(await rows()).toEqual([]);
   });
 });
@@ -372,7 +474,13 @@ describe('the mail about a linked account', { timeout: 30_000 }, () => {
     (await link(browser, 'github', { id: '42', email: 'other@example.com' })).assertRedirect('/users/me');
     await app.queue.work();
     app.mail.assertQueuedCount(SocialAccountLinkedMail, 1);
-    app.mail.assertQueued(SocialAccountLinkedMail, (_mail, message) => message.to[0]!.address === 'ada@example.com' && message.text.includes('GitHub') && message.text.includes('other@example.com'));
+    app.mail.assertQueued(
+      SocialAccountLinkedMail,
+      (_mail, message) =>
+        message.to[0]!.address === 'ada@example.com' &&
+        message.text.includes('GitHub') &&
+        message.text.includes('other@example.com'),
+    );
     // A link of the same account again adds nothing, and so tells nobody.
     (await link(browser, 'github', { id: '42', email: 'other@example.com' })).assertRedirect('/users/me');
     await app.queue.work();
@@ -385,8 +493,12 @@ describe('the mail about a linked account', { timeout: 30_000 }, () => {
     await confirm(browser);
     // A cap on the mails could be used up with decoy links before the real one; every link tells the owner.
     for (let i = 1; i <= 5; i++) {
-      (await link(browser, 'github', { id: '42' })).assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is connected.'));
-      (await browser.post('/oauth/accounts/github/remove')).assertRedirect('/users/me').assertFlashed('toast', toast('success', 'The account is removed.'));
+      (await link(browser, 'github', { id: '42' }))
+        .assertRedirect('/users/me')
+        .assertFlashed('toast', toast('success', 'The account is connected.'));
+      (await browser.post('/oauth/accounts/github/remove'))
+        .assertRedirect('/users/me')
+        .assertFlashed('toast', toast('success', 'The account is removed.'));
       await app.queue.work();
       app.mail.assertQueuedCount(SocialAccountLinkedMail, i);
     }
@@ -396,7 +508,9 @@ describe('the mail about a linked account', { timeout: 30_000 }, () => {
     await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const oauth = fakeOAuth(app).user('github', { id: '42', email: 'ada@example.com', emailVerified: true });
     const browser = app.keepingCookies();
-    (await browser.get(oauth.callbackUrl(await browser.post('/auth/github/redirect').assertStatus(303)))).assertRedirect('/users/me');
+    (await browser.get(oauth.callbackUrl(await browser.post('/auth/github/redirect').assertStatus(303)))).assertRedirect(
+      '/users/me',
+    );
     await app.queue.work();
     app.mail.assertQueuedCount(SocialAccountLinkedMail, 1);
     app.mail.assertQueued(SocialAccountLinkedMail, (_mail, message) => message.to[0]!.address === 'ada@example.com');
@@ -405,7 +519,9 @@ describe('the mail about a linked account', { timeout: 30_000 }, () => {
   it('mails a new account made with a provider: the event does not tell a registration from a link', async () => {
     const oauth = fakeOAuth(app).user('github', { id: '42', email: 'new@example.com', emailVerified: true });
     const browser = app.keepingCookies();
-    (await browser.get(oauth.callbackUrl(await browser.post('/auth/github/redirect').assertStatus(303)))).assertRedirect('/users/me');
+    (await browser.get(oauth.callbackUrl(await browser.post('/auth/github/redirect').assertStatus(303)))).assertRedirect(
+      '/users/me',
+    );
     await app.queue.work();
     app.mail.assertQueuedCount(SocialAccountLinkedMail, 1);
   });
@@ -430,7 +546,8 @@ describe('the listener of the linked account', { timeout: 30_000 }, () => {
       (replace.limiter ?? scope.make(RateLimiter)) as RateLimiter,
     );
   }
-  const event = (user: User, email: string | null, nickname: string | null) => new SocialAccountLinked(user as never, 'github', email, nickname);
+  const event = (user: User, email: string | null, nickname: string | null) =>
+    new SocialAccountLinked(user as never, 'github', email, nickname);
   const quoted = () => {
     let text = '';
     app.mail.assertQueued(SocialAccountLinkedMail, (_mail, message) => ((text = message.text), true));
@@ -453,7 +570,11 @@ describe('the listener of the linked account', { timeout: 30_000 }, () => {
     // The message of a mailer's error can quote the stored address: only the name of the error is logged.
     const failure = new TypeError('Invalid mail address "ada@example.com"');
     const logger = { error: vi.fn(), warn: vi.fn() };
-    await expect(listener({ mailer: { queue: async () => Promise.reject(failure) }, logger }).handle(event(ada, 'other@example.com', 'other'))).rejects.toBe(failure);
+    await expect(
+      listener({ mailer: { queue: async () => Promise.reject(failure) }, logger }).handle(
+        event(ada, 'other@example.com', 'other'),
+      ),
+    ).rejects.toBe(failure);
     expect(logger.error).toHaveBeenCalledTimes(1);
     const [message, context] = logger.error.mock.calls[0]!;
     expect(message).toContain('could not be queued');
@@ -487,11 +608,15 @@ describe('the listener of the linked account', { timeout: 30_000 }, () => {
     app.mail.assertQueuedCount(SocialAccountLinkedMail, LINK_MAILS_PER_DAY + 1);
   });
 
-  it('forgets the day\'s counter when the mail cannot be queued, and still logs when the cache fails', async () => {
+  it("forgets the day's counter when the mail cannot be queued, and still logs when the cache fails", async () => {
     const ada = await app.factory(UserFactory).create();
     fakeOAuth(app);
     const logger = { error: vi.fn(), warn: vi.fn() };
-    await expect(listener({ logger, mailer: { queue: async () => Promise.reject(new Error('down')) } }).handle(event(ada, 'other@example.com', null))).rejects.toThrow('down');
+    await expect(
+      listener({ logger, mailer: { queue: async () => Promise.reject(new Error('down')) } }).handle(
+        event(ada, 'other@example.com', null),
+      ),
+    ).rejects.toThrow('down');
     // The whole cap still fits: the failed one counted for nothing.
     for (let i = 0; i < LINK_MAILS_PER_DAY; i++) await listener({ logger }).handle(event(ada, 'other@example.com', null));
     app.mail.assertQueuedCount(SocialAccountLinkedMail, LINK_MAILS_PER_DAY);
@@ -499,7 +624,13 @@ describe('the listener of the linked account', { timeout: 30_000 }, () => {
     // A cache that fails on `clear` does not swallow the line, and the mail's own error is the one thrown.
     const brokenCache = { attempt: async () => true, clear: async () => Promise.reject(new Error('cache down')) };
     const log = { error: vi.fn(), warn: vi.fn() };
-    await expect(listener({ logger: log, limiter: brokenCache, mailer: { queue: async () => Promise.reject(new Error('mail down')) } }).handle(event(ada, 'other@example.com', null))).rejects.toThrow('mail down');
+    await expect(
+      listener({
+        logger: log,
+        limiter: brokenCache,
+        mailer: { queue: async () => Promise.reject(new Error('mail down')) },
+      }).handle(event(ada, 'other@example.com', null)),
+    ).rejects.toThrow('mail down');
     expect(log.error).toHaveBeenCalledTimes(1);
   });
 
@@ -519,7 +650,11 @@ describe('the listener of the linked account', { timeout: 30_000 }, () => {
     expect(quoted()).not.toContain('OVERFLOW');
     // 63 letters and an emoji (two UTF-16 units) are 64 characters: the emoji stays whole.
     await listener().handle(event(ada, null, `${'m'.repeat(63)}\u{1F600}ZZTAIL`));
-    app.mail.assertQueued(SocialAccountLinkedMail, (_mail, message) => message.text.includes(`${'m'.repeat(63)}\u{1F600}`) && !message.text.includes('ZZTAIL') && message.text.isWellFormed());
+    app.mail.assertQueued(
+      SocialAccountLinkedMail,
+      (_mail, message) =>
+        message.text.includes(`${'m'.repeat(63)}\u{1F600}`) && !message.text.includes('ZZTAIL') && message.text.isWellFormed(),
+    );
   });
 });
 
@@ -534,10 +669,14 @@ describe('the mail about a linked account, with open registration', { timeout: 3
     (await browser.get(oauth.callbackUrl(started))).assertAuthenticated();
     // The account exists, with its provider account linked, and its address is not confirmed.
     expect(await rows()).toHaveLength(1);
-    expect((await app.make(Connections).get<any>().selectFrom('users').select('email_verified_at').execute())[0]?.email_verified_at).toBeNull();
+    expect(
+      (await app.make(Connections).get<any>().selectFrom('users').select('email_verified_at').execute())[0]?.email_verified_at,
+    ).toBeNull();
     await app.queue.work();
     // The registration queued its verification mail, once, to the stranger's address: the queue ran, and the note about a linked account goes to nobody.
-    expect(app.mail.queued(VerifyEmailMail, (_mail, message) => message.to[0]!.address === 'stranger@example.com')).toHaveLength(1);
+    expect(app.mail.queued(VerifyEmailMail, (_mail, message) => message.to[0]!.address === 'stranger@example.com')).toHaveLength(
+      1,
+    );
     app.mail.assertQueuedCount(SocialAccountLinkedMail, 0);
   });
 });
@@ -548,7 +687,10 @@ describe('starting a link', { timeout: 30_000 }, () => {
   it('starting a link takes a POST with the CSRF token', async () => {
     fakeOAuth(app);
     const ada = await app.factory(UserFactory).create();
-    const login = await app.withHeaders({ 'sec-fetch-site': 'same-origin' }).post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me');
+    const login = await app
+      .withHeaders({ 'sec-fetch-site': 'same-origin' })
+      .post('/login', { form: { email: ada.email, password: 'password' } })
+      .assertRedirect('/users/me');
     const signed = () => app.withCookie(SESSION, login.cookie(SESSION)!);
     const get = await signed().get('/oauth/accounts/github');
     expect(get.status).toBe(404);
@@ -556,7 +698,10 @@ describe('starting a link', { timeout: 30_000 }, () => {
     // Without the browser's word or a token: 419; from another site: 403; from this one: the provider's page.
     await signed().post('/oauth/accounts/github').assertStatus(419);
     await signed().withHeaders({ 'sec-fetch-site': 'cross-site' }).post('/oauth/accounts/github').assertStatus(403);
-    const start = await signed().withHeaders({ 'sec-fetch-site': 'same-origin' }).post('/oauth/accounts/github').assertStatus(303);
+    const start = await signed()
+      .withHeaders({ 'sec-fetch-site': 'same-origin' })
+      .post('/oauth/accounts/github')
+      .assertStatus(303);
     expect(new URL(start.headers.get('location')!).host).toBe('oauth.fake.invalid');
     // The start of a sign-in is a guest's POST under the same rule.
     await app.post('/auth/github/redirect').assertStatus(419);

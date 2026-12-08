@@ -25,7 +25,12 @@ export default function Index({ notifications }: Props) {
     void markRead.submit({
       params: { notification: id },
       optimistic: router.optimistic((props) => ({
-        notifications: { ...props.notifications, data: props.notifications.data.map((notification) => (notification.id === id ? { ...notification, read: true } : notification)) },
+        notifications: {
+          ...props.notifications,
+          data: props.notifications.data.map((notification) =>
+            notification.id === id ? { ...notification, read: true } : notification,
+          ),
+        },
         bell: props.bell && { unread: Math.max(0, props.bell.unread - 1) },
       })),
       reload,
@@ -33,7 +38,10 @@ export default function Index({ notifications }: Props) {
   const readAll = () =>
     void markAllRead.submit({
       optimistic: router.optimistic((props) => ({
-        notifications: { ...props.notifications, data: props.notifications.data.map((notification) => ({ ...notification, read: true })) },
+        notifications: {
+          ...props.notifications,
+          data: props.notifications.data.map((notification) => ({ ...notification, read: true })),
+        },
         bell: props.bell && { unread: 0 },
       })),
       reload,
@@ -43,7 +51,10 @@ export default function Index({ notifications }: Props) {
       params: { notification: id },
       confirm: t('confirm_delete'),
       optimistic: router.optimistic((props) => ({
-        notifications: { ...props.notifications, data: props.notifications.data.filter((notification) => notification.id !== id) },
+        notifications: {
+          ...props.notifications,
+          data: props.notifications.data.filter((notification) => notification.id !== id),
+        },
         bell: props.bell && { unread: Math.max(0, props.bell.unread - (wasUnread ? 1 : 0)) },
       })),
       reload,
@@ -68,7 +79,8 @@ export default function Index({ notifications }: Props) {
           {list.map((notification) => (
             <li key={notification.id} data-notification={notification.id} data-read={notification.read ? '' : undefined}>
               <strong>{notification.title}</strong>
-              {!notification.read && <span aria-label={t('unread')}> ●</span>} — <time dateTime={notification.at}>{at(notification.at)} UTC</time>
+              {!notification.read && <span aria-label={t('unread')}> ●</span>} —{' '}
+              <time dateTime={notification.at}>{at(notification.at)} UTC</time>
               {notification.body && <div>{notification.body}</div>}
               {!notification.read && (
                 <button type="button" onClick={() => read(notification.id)}>
@@ -85,7 +97,15 @@ export default function Index({ notifications }: Props) {
       {notifications.meta.nextCursor && (
         // The next ten, appended (`notifications` is merge()d on the server, matched on the id) — the URL stays the list's, so a
         // reload starts over at the top. Without JavaScript, a plain link.
-        <Link route="notifications.index" query={{ cursor: notifications.meta.nextCursor }} only={['notifications']} preserveUrl preserveScroll preserveState data-more="">
+        <Link
+          route="notifications.index"
+          query={{ cursor: notifications.meta.nextCursor }}
+          only={['notifications']}
+          preserveUrl
+          preserveScroll
+          preserveState
+          data-more=""
+        >
           {t('more')}
         </Link>
       )}

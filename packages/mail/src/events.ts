@@ -57,6 +57,7 @@ export type MailSentReporter = (report: SentReport) => Promise<void>;
 /** @internal A transport that resolves with nothing, or with a non-string id, has no id. */
 export function messageIdOf(receipt: unknown): string | undefined {
   const id = (receipt as { messageId?: unknown } | undefined)?.messageId;
+
   return typeof id === 'string' ? id : undefined;
 }
 
@@ -64,7 +65,12 @@ export function messageIdOf(receipt: unknown): string | undefined {
  * @internal After delivery nothing may throw: a retry would send the mail twice. A listener's error (or a missing dispatcher)
  * is logged — redacted, and without the mail — and changes nothing about the send.
  */
-export function mailSentReporter(driver: string, dispatcher: () => EventDispatcher, logger: () => Logger, redactor: () => Redactor): MailSentReporter {
+export function mailSentReporter(
+  driver: string,
+  dispatcher: () => EventDispatcher,
+  logger: () => Logger,
+  redactor: () => Redactor,
+): MailSentReporter {
   return async ({ mailable, message, messageId, queued }) => {
     try {
       await dispatcher().dispatch(
@@ -81,7 +87,9 @@ export function mailSentReporter(driver: string, dispatcher: () => EventDispatch
       );
     } catch (error) {
       try {
-        logger().warn(`A listener of MailSent failed: ${redactor().text(error instanceof Error ? error.message : String(error))}`);
+        logger().warn(
+          `A listener of MailSent failed: ${redactor().text(error instanceof Error ? error.message : String(error))}`,
+        );
       } catch {
         // Nothing may throw after the delivery, not even the log.
       }

@@ -19,7 +19,12 @@ beforeEach(async () => {
 
 describe('a component of a package with a namespace, on the dashboard', () => {
   it('is in the server-rendered page, and the page hydrates without a mismatch', async () => {
-    const response = await app.actingAs(ada).get('/dashboard', { headers: { accept: 'text/html' } }).assertOk().assertServerRendered().assertHydrates();
+    const response = await app
+      .actingAs(ada)
+      .get('/dashboard', { headers: { accept: 'text/html' } })
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
     expect(response.body).toContain('class="status-board"');
     expect(response.body).toMatch(/<span data-badge="" data-state="degraded">degraded<\/span>/);
     // The link of the package's component names a route of the app, and the server resolved it.

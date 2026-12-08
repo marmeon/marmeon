@@ -24,7 +24,9 @@ export async function tableHasColumn(
   through?: Queryable,
 ): Promise<{ readonly found: boolean; readonly keep: boolean }> {
   const metadata = connections.metadata(name);
+
   if (!metadata.fresh) await sql`select 1`.execute(through ?? connections.get(name));
   const actual = metadata.kinds.get(table)?.get(column);
+
   return { found: actual !== undefined && (kind === undefined || actual === kind), keep: metadata.fresh };
 }

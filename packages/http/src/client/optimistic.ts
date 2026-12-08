@@ -29,7 +29,6 @@ export interface ReloadSpec {
   readonly reset?: readonly string[];
 }
 
-
 /**
  * Where patches go — the page of a history entry, a layer, a region (an island). The navigator, layers and regions implement
  * it; adapters only pass it on (`OptimisticUpdate`, `Reloading`).
@@ -89,20 +88,26 @@ export class PatchQueue {
 
   add(patch: PropsPatch): number {
     const id = ++nextPatch;
+
     this.#patches.push({ id, patch });
     this.#memo = undefined;
+
     return id;
   }
 
   /** Takes these out; whether any was here. */
   remove(ids: Iterable<number>): boolean {
     const gone = new Set(ids);
+
     // Development only: the devtools' bar marks them settled — gone from a production build.
-    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.removed?.(gone);
+    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.removed?.(gone);
     const before = this.#patches.length;
+
     this.#patches = this.#patches.filter((entry) => !gone.has(entry.id));
     if (this.#patches.length === before) return false;
     this.#memo = undefined;
+
     return true;
   }
 
@@ -116,40 +121,60 @@ export class PatchQueue {
     if (this.#patches.length === 0) return base;
     if (this.#memo?.base === base) return this.#memo.view as T;
     const view = run(base, this.#patches);
+
     this.#memo = { base, view };
+
     return view;
   }
 
   /** `base` with only these patches over it (in their order) — what committing them makes the state. */
   fold<T extends Props>(base: T, ids: Iterable<number>): T {
     const chosen = new Set(ids);
-    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.committed?.(chosen);
-    return run(base, this.#patches.filter((entry) => chosen.has(entry.id)));
+
+    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.committed?.(chosen);
+
+    return run(
+      base,
+      this.#patches.filter((entry) => chosen.has(entry.id)),
+    );
   }
 }
 
 function run<T extends Props>(base: T, patches: readonly { readonly id: number; readonly patch: PropsPatch }[]): T {
   let props = base.props;
+
   for (const { patch } of patches) {
     try {
       // Development only: what each patch changed, for the devtools' bar — a production build calls the patch alone.
-      props = { ...props, ...(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? observed(patches, patch, props) : patch(props)) };
+      props = {
+        ...props,
+        ...(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? observed(patches, patch, props)
+          : patch(props)),
+      };
     } catch (error) {
       // A patch's bug shows nothing of it — and breaks neither the page nor the other patches.
       rethrowLater(error);
     }
   }
+
   return props === base.props ? base : { ...base, props };
 }
 
 /** Development only: `patch` over `props` — reported to the devtools' dev hook. */
-function observed(patches: readonly { readonly id: number; readonly patch: PropsPatch }[], patch: PropsPatch, props: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+function observed(
+  patches: readonly { readonly id: number; readonly patch: PropsPatch }[],
+  patch: PropsPatch,
+  props: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
   const changed = patch(props);
   const id = patches.find((entry) => entry.patch === patch)?.id;
+
   if (id !== undefined) (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.patched?.(id, props, changed);
+
   return changed;
 }
-
 
 /** Two reloads as one: `only` lists united, else everything — and what either replaces, replaced. */
 export function unite(a: ReloadSpec | undefined, b: ReloadSpec): ReloadSpec {
@@ -157,6 +182,7 @@ export function unite(a: ReloadSpec | undefined, b: ReloadSpec): ReloadSpec {
   const both = (x?: readonly string[], y?: readonly string[]) => (x && y ? [...new Set([...x, ...y])] : undefined);
   const only = a.except?.length || b.except?.length ? undefined : both(a.only, b.only);
   const reset = both(a.reset, b.reset);
+
   return { ...(only ? { only } : {}), ...(reset ? { reset } : {}) };
 }
 
@@ -181,26 +207,33 @@ export class Revalidations {
   ): Promise<void> {
     this.#controller?.abort();
     const controller = new AbortController();
+
     this.#controller = controller;
     const united = unite(this.#spec, spec);
+
     this.#spec = united;
     const done = new Promise<void>((resolve) => this.#waiting.push({ ids, done: resolve }));
     const all = new Set(this.#waiting.flatMap((entry) => entry.ids));
+
     void (async () => {
       let landed = false;
+
       try {
         landed = await load(united, all, controller.signal);
       } catch {
         landed = false;
       }
+
       // Replaced by a newer reload: that one settles these patches too.
       if (this.#controller !== controller) return;
       this.#controller = undefined;
       this.#spec = undefined;
       const waiting = this.#waiting.splice(0);
+
       if (!landed && !controller.signal.aborted) commit([...all]);
       for (const entry of waiting) entry.done();
     })();
+
     return done;
   }
 

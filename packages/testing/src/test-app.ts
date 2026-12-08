@@ -1,9 +1,30 @@
-import { Application, Clock, createApplication, environment, EventRegistry, Redactor, type ApplicationDefinition, type Container, type Duration, type EventClass, type Key, type Resolve } from '@marmeon/core';
+import {
+  Application,
+  Clock,
+  createApplication,
+  environment,
+  EventRegistry,
+  Redactor,
+  type ApplicationDefinition,
+  type Container,
+  type Duration,
+  type EventClass,
+  type Key,
+  type Resolve,
+} from '@marmeon/core';
 import { loadEnv } from '@marmeon/core/internal';
 import { EventFake, TestClock } from '@marmeon/core/testing';
 import { Encrypter } from '@marmeon/encryption';
 import { CookieEncryption, Router } from '@marmeon/http';
-import { protocolHeaders, writeAppBrowserRoutes, browserRoutes, CONNECTION_HEADER, LIVE_PATH, LIVE_VERSION, ServerServing } from '@marmeon/http/internal';
+import {
+  protocolHeaders,
+  writeAppBrowserRoutes,
+  browserRoutes,
+  CONNECTION_HEADER,
+  LIVE_PATH,
+  LIVE_VERSION,
+  ServerServing,
+} from '@marmeon/http/internal';
 import { urlFor } from '@marmeon/router/url';
 import type {
   CheckIslandRouteName,
@@ -53,7 +74,13 @@ import type { StorageFake } from '@marmeon/storage/testing';
 import type { DevtoolsTester } from '@marmeon/devtools/testing';
 import type { ScheduleTester } from '@marmeon/scheduler/testing';
 import type { FactoryDefinition, PendingFactory, RowOf, Tables } from '@marmeon/database';
-import { assertWorkerConnection, emptyWorkerDatabase, prepareWorkerDatabase, workerDatabase, type WorkerDatabase } from './database.ts';
+import {
+  assertWorkerConnection,
+  emptyWorkerDatabase,
+  prepareWorkerDatabase,
+  workerDatabase,
+  type WorkerDatabase,
+} from './database.ts';
 import { TestMarkup } from './markup.ts';
 import { KeptCookies } from './kept-cookies.ts';
 import { importOptional } from './optional-peer.ts';
@@ -194,10 +221,12 @@ type Instance<C> = C extends abstract new (...args: never) => infer I ? I : neve
  */
 export async function createTestApp(definition: ApplicationDefinition, options: TestAppOptions = {}): Promise<TestApp> {
   const watch = await watchTest();
+
   if (options.ssrServer) {
     if (!options.ssr) throw new Error("createTestApp(…, { ssrServer }) needs ssr: true (or ssr: 'stream').");
     checkSsrServer(options.ssrServer, definition.root);
   }
+
   const session = await importSession();
   const database = await importDatabase();
   const mail = options.mail === 'real' ? undefined : await importMail();
@@ -206,12 +235,17 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
   let httpFake: HttpClientFake | undefined;
   const chat = options.chat === 'real' ? undefined : await importChat();
   let chatFake: ChatFake | undefined;
-  if (options.search !== undefined && options.search !== 'fake' && options.search !== 'real') throw new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not ${JSON.stringify(options.search)}.`);
+
+  if (options.search !== undefined && options.search !== 'fake' && options.search !== 'real')
+    throw new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not ${JSON.stringify(options.search)}.`);
   const search = options.search === 'real' ? undefined : await importSearch();
   let searchFake: SearchFake | undefined;
   // Why app.search has no fake, by cause; set where the choice is made.
   // Unset with the package missing: the getter says it is needed.
-  let searchAbsent: string | undefined = options.search === 'real' ? "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used." : undefined;
+  let searchAbsent: string | undefined =
+    options.search === 'real'
+      ? "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used."
+      : undefined;
   const queue = options.queue === 'real' ? undefined : await importQueue();
   let queueFake: QueueFake | undefined;
   const notifications = options.notifications === 'real' ? undefined : await importNotifications();
@@ -232,23 +266,32 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
   // not in a test that runs as development (`env: { NODE_ENV: 'development' }`, for Server-Timing or the error page).
   // A test app is a test (NODE_ENV=test) unless its environment names another: an `env` option without NODE_ENV would
   // otherwise count as protected, like production.
-  let env = { NODE_ENV: 'test', ...loadEnv(definition.root), ...options.env, ...(options.devtools ? {} : { DEVTOOLS_ENABLED: 'false' }) };
+  let env = {
+    NODE_ENV: 'test',
+    ...loadEnv(definition.root),
+    ...options.env,
+    ...(options.devtools ? {} : { DEVTOOLS_ENABLED: 'false' }),
+  };
   const clock = new TestClock();
 
   let worker: WorkerDatabase | undefined;
+
   if (options.database !== undefined) {
-    if (options.database !== 'refresh' && options.database !== 'isolated') throw new Error(`createTestApp(…, { database }) takes 'refresh' or 'isolated', not ${JSON.stringify(options.database)}.`);
+    if (options.database !== 'refresh' && options.database !== 'isolated')
+      throw new Error(`createTestApp(…, { database }) takes 'refresh' or 'isolated', not ${JSON.stringify(options.database)}.`);
     if (!database) throw new Error(`createTestApp(…, { database: '${options.database}' }) needs @marmeon/database installed.`);
     if (openWithDatabase.size > 0) {
       // Two open transactions on the worker's database: SQLite has one writer, so the second app would
       // wait for the first one's lock (5 s, then "database is locked"). Two isolated apps would empty each other's tables.
       // One database app per test.
       const [mode] = openWithDatabase.values();
+
       throw new Error(
         `Another test app with database: '${mode}' is still open. Close it first (await app.close()) — ` +
           "each test works on the worker's one database.",
       );
     }
+
     worker = await workerDatabase(definition.root, env);
     env = { ...env, ...worker.env };
   } else if (options.seed) {
@@ -261,46 +304,60 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
       // The time, movable from the test: app.travel({ minutes: 5 }), app.freeze().
       container.instance(Clock, clock);
       // A test app that runs as production keeps every protection, CSRF too.
-      if (session && options.csrf !== true && !environment.isProtected(env) && container.has(session.CsrfProtection)) container.make(session.CsrfProtection).disable();
+      if (session && options.csrf !== true && !environment.isProtected(env) && container.has(session.CsrfProtection))
+        container.make(session.CsrfProtection).disable();
       if (mail && container.has(mail.Mailer)) {
         mailFake = new mail.MailFake(container.make(mail.MailConfig).from, container.make(Application));
         container.instance(mail.Mailer, mailFake);
       }
+
       if (fetch && container.has(fetch.HttpClient)) {
         httpFake = new fetch.HttpClientFake(container.make(fetch.FetchConfig).allowedAddresses);
         container.instance(fetch.HttpClient, httpFake);
       }
+
       if (chat && container.has(chat.ChatNotifier)) {
         chatFake = new chat.ChatFake(container);
         container.instance(chat.ChatNotifier, chatFake);
       }
+
       // The database driver searches the test database, which the test has already; every other driver would reach a service.
       if (search && !container.has(search.SearchDriver)) {
-        searchAbsent = 'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
+        searchAbsent =
+          'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
       } else if (search && (options.search === 'fake' || container.make(search.SearchConfig).driver !== 'database')) {
         searchFake = new search.SearchFake();
         container.instance(search.SearchDriver, searchFake);
       } else if (search) {
-        searchAbsent = "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
+        searchAbsent =
+          "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
       }
+
       if (queue && container.has(queue.Queue)) {
         queueFake = new queue.QueueFake(container);
         container.instance(queue.Queue, queueFake);
       }
+
       if (notifications && container.has(notifications.Notifications)) {
         notificationFake = new notifications.NotificationFake(container);
         container.instance(notifications.Notifications, notificationFake);
       }
+
       if (storage && container.has(storage.Storage)) {
         storageFake = new storage.StorageFake(container);
         container.instance(storage.Storage, storageFake);
       }
+
       // Live hints are sent as in production (the streams of `app.live()` get them) — and recorded: `app.broadcast`.
       if (live && container.has(live.Broadcaster)) {
         broadcast = new live.BroadcastTester();
         container.instance(live.BroadcastTester, broadcast);
       }
-      eventFake = new EventFake(container.make(EventRegistry), options.events === 'fake' ? 'all' : options.events === undefined || options.events === 'real' ? [] : options.events);
+
+      eventFake = new EventFake(
+        container.make(EventRegistry),
+        options.events === 'fake' ? 'all' : options.events === undefined || options.events === 'real' ? [] : options.events,
+      );
       container.instance(EventFake, eventFake);
       // The devtools' opt-in: a memory store, recorded from the boot on.
       if (devtools) devtoolsTester = devtools.enableDevtoolsForTests(container);
@@ -310,46 +367,73 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
 
   if (devtools && !application.container.has(devtools.Recorder)) {
     return failWith(
-      new Error("createTestApp(…, { devtools: true }): the app does not register @marmeon/devtools — add it to the app so discovery finds its provider: marmeon add devtools."),
+      new Error(
+        'createTestApp(…, { devtools: true }): the app does not register @marmeon/devtools — add it to the app so discovery finds its provider: marmeon add devtools.',
+      ),
       () => application.shutdown(),
     );
   }
 
   let ssr: TestSsr | undefined;
+
   try {
     if (options.ssr) {
       // The SSR entry imports `virtual:marmeon/routes`, which `marmeon route:types` writes — maybe never yet in this checkout.
       writeAppBrowserRoutes(application);
-      ssr = await TestSsr.start(definition.root, { stream: options.ssr === 'stream', ...(options.ssrServer ? { server: options.ssrServer } : {}) });
+      ssr = await TestSsr.start(definition.root, {
+        stream: options.ssr === 'stream',
+        ...(options.ssrServer ? { server: options.ssrServer } : {}),
+      });
     }
   } catch (error) {
     return failWith(error, () => application.shutdown());
   }
+
   try {
     if (application.container.has(ServerServing)) await application.container.make(ServerServing).begin();
   } catch (error) {
-    return failWith(error, async () => ssr?.close(), () => application.shutdown());
+    return failWith(
+      error,
+      async () => ssr?.close(),
+      () => application.shutdown(),
+    );
   }
+
   let recorder: ReturnType<Awaited<ReturnType<typeof importRequestRecorder>>['createRequestRecorder']> | undefined;
   let shared: Shared;
   let app: TestApp;
+
   // Everything from here to the database block can throw (a recorder that does not load, a kernel or a schedule that refuses the
   // app): what runs by now is closed, and the original error wins over a failing close.
   try {
     // The error page's recorder, as the server's provider binds it in development — until the app closes.
-    recorder = options.debug && !application.container.has(DevRequestRecorder) ? (await importRequestRecorder()).createRequestRecorder(application) : undefined;
+    recorder =
+      options.debug && !application.container.has(DevRequestRecorder)
+        ? (await importRequestRecorder()).createRequestRecorder(application)
+        : undefined;
     const made = recorder;
+
     if (made) application.container.instance(DevRequestRecorder, made);
     shared = {
-      kernel: createHttpKernel(application, { ...(ssr ? { renderer: ssr.renderer } : {}), ...(options.debug === undefined ? {} : { debug: options.debug }) }),
-      schedule: scheduler && application.container.has(scheduler.Scheduler) ? new scheduler.ScheduleTester(application.container.make(scheduler.Scheduler), clock) : undefined,
+      kernel: createHttpKernel(application, {
+        ...(ssr ? { renderer: ssr.renderer } : {}),
+        ...(options.debug === undefined ? {} : { debug: options.debug }),
+      }),
+      schedule:
+        scheduler && application.container.has(scheduler.Scheduler)
+          ? new scheduler.ScheduleTester(application.container.make(scheduler.Scheduler), clock)
+          : undefined,
       database,
       mail: mailFake,
       http: httpFake,
       chat: chatFake,
       // A test's own override of the driver wins: app.search must not answer for a fake that nothing writes to.
-      search: searchFake !== undefined && application.container.make(search!.SearchDriver) === searchFake ? searchFake : undefined,
-      searchAbsent: searchFake !== undefined && application.container.make(search!.SearchDriver) !== searchFake ? "app.search has no fake: the test's override binds a SearchDriver of its own." : searchAbsent,
+      search:
+        searchFake !== undefined && application.container.make(search!.SearchDriver) === searchFake ? searchFake : undefined,
+      searchAbsent:
+        searchFake !== undefined && application.container.make(search!.SearchDriver) !== searchFake
+          ? "app.search has no fake: the test's override binds a SearchDriver of its own."
+          : searchAbsent,
       queue: queueFake,
       notifications: notificationFake,
       storage: storageFake,
@@ -365,8 +449,14 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
     };
     app = new TestApp(application, shared, { headers: {}, cookies: [], session: undefined });
   } catch (error) {
-    return failWith(error, async () => recorder?.close(), async () => ssr?.close(), () => application.shutdown());
+    return failWith(
+      error,
+      async () => recorder?.close(),
+      async () => ssr?.close(),
+      () => application.shutdown(),
+    );
   }
+
   if (database && worker) {
     try {
       assertWorkerConnection(database, application, worker);
@@ -385,6 +475,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
           } catch {
             return;
           }
+
           await emptyWorkerDatabase(database, application, worker);
           uncleaned.delete(worker.key);
         });
@@ -394,7 +485,9 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
           await emptyWorkerDatabase(database, application, worker);
           uncleaned.delete(worker.key);
         }
+
         const isolation = await application.container.make(database.Connections).isolate();
+
         openWithDatabase.set(app, 'refresh');
         shared.cleanups.push(async () => {
           openWithDatabase.delete(app);
@@ -406,6 +499,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
           if (!(await isolation.rollback()).ended) uncleaned.delete(worker.key);
         });
       }
+
       // No await since it counts as open: a late app is closed before it seeds, and the cleanup above frees the worker's database.
       if (watch.ended) throw lateApp();
       if (options.seed) await application.container.make(database.Seeding).run();
@@ -413,7 +507,9 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
       return failWith(error, () => app.close());
     }
   }
+
   await closeWhenTheTestEnds(app, watch);
+
   return app;
 }
 
@@ -422,7 +518,10 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
  * neither stops the next nor hides the cause.
  */
 async function failWith(error: unknown, ...closes: (() => unknown)[]): Promise<never> {
-  for (const close of closes) await Promise.resolve().then(close).catch(() => undefined);
+  for (const close of closes)
+    await Promise.resolve()
+      .then(close)
+      .catch(() => undefined);
   throw error;
 }
 
@@ -441,8 +540,10 @@ interface TestWatch {
 
 async function watchTest(): Promise<TestWatch> {
   const watch: TestWatch = { insideTest: false, ended: false, onTestFinished: undefined };
+
   try {
     const { onTestFinished } = await import('vitest');
+
     onTestFinished(() => {
       watch.ended = true;
     });
@@ -451,10 +552,12 @@ async function watchTest(): Promise<TestWatch> {
   } catch {
     // Not inside a Vitest test.
   }
+
   return watch;
 }
 
-const lateApp = () => new Error('The test ended (or its hook timed out) before this test app was ready; the app was closed again.');
+const lateApp = () =>
+  new Error('The test ended (or its hook timed out) before this test app was ready; the app was closed again.');
 
 /**
  * Inside a Vitest test (or its `beforeEach`), the app closes when the test ends — its transaction is
@@ -467,8 +570,10 @@ async function closeWhenTheTestEnds(app: TestApp, watch: TestWatch): Promise<voi
   if (!watch.onTestFinished) return;
   if (!watch.ended) {
     watch.onTestFinished(() => app.close());
+
     return;
   }
+
   await app.close();
   throw lateApp();
 }
@@ -554,22 +659,34 @@ type DatabaseModule = typeof import('@marmeon/database') & typeof import('@marme
 // The loaders below look for the package from this file's directory, which is where `import()` starts too.
 /** @marmeon/database is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
 async function importDatabase(): Promise<DatabaseModule | undefined> {
-  return importOptional('@marmeon/database', async () => ({ ...(await import('@marmeon/database')), ...(await import('@marmeon/database/internal')) }));
+  return importOptional('@marmeon/database', async () => ({
+    ...(await import('@marmeon/database')),
+    ...(await import('@marmeon/database/internal')),
+  }));
 }
 
 /** @marmeon/mail is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
 async function importMail(): Promise<(typeof import('@marmeon/mail') & typeof import('@marmeon/mail/testing')) | undefined> {
-  return importOptional('@marmeon/mail', async () => ({ ...(await import('@marmeon/mail')), ...(await import('@marmeon/mail/testing')) }));
+  return importOptional('@marmeon/mail', async () => ({
+    ...(await import('@marmeon/mail')),
+    ...(await import('@marmeon/mail/testing')),
+  }));
 }
 
 /** @marmeon/fetch is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
 async function importFetch(): Promise<(typeof import('@marmeon/fetch') & typeof import('@marmeon/fetch/testing')) | undefined> {
-  return importOptional('@marmeon/fetch', async () => ({ ...(await import('@marmeon/fetch')), ...(await import('@marmeon/fetch/testing')) }));
+  return importOptional('@marmeon/fetch', async () => ({
+    ...(await import('@marmeon/fetch')),
+    ...(await import('@marmeon/fetch/testing')),
+  }));
 }
 
 /** @marmeon/queue is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
 async function importQueue(): Promise<(typeof import('@marmeon/queue') & typeof import('@marmeon/queue/testing')) | undefined> {
-  return importOptional('@marmeon/queue', async () => ({ ...(await import('@marmeon/queue')), ...(await import('@marmeon/queue/testing')) }));
+  return importOptional('@marmeon/queue', async () => ({
+    ...(await import('@marmeon/queue')),
+    ...(await import('@marmeon/queue/testing')),
+  }));
 }
 
 /** @marmeon/devtools is an optional peer (a dev dependency of the app) — needed only with `devtools: true`. */
@@ -582,25 +699,43 @@ async function importDevtools(): Promise<typeof import('@marmeon/devtools/intern
 }
 
 /** @marmeon/storage is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importStorage(): Promise<(typeof import('@marmeon/storage') & typeof import('@marmeon/storage/testing')) | undefined> {
-  return importOptional('@marmeon/storage', async () => ({ ...(await import('@marmeon/storage')), ...(await import('@marmeon/storage/testing')) }));
+async function importStorage(): Promise<
+  (typeof import('@marmeon/storage') & typeof import('@marmeon/storage/testing')) | undefined
+> {
+  return importOptional('@marmeon/storage', async () => ({
+    ...(await import('@marmeon/storage')),
+    ...(await import('@marmeon/storage/testing')),
+  }));
 }
 
 type LiveModule = typeof import('@marmeon/live') & typeof import('@marmeon/live/testing');
 
 /** @marmeon/live is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
 async function importLive(): Promise<LiveModule | undefined> {
-  return importOptional('@marmeon/live', async () => ({ ...(await import('@marmeon/live')), ...(await import('@marmeon/live/testing')) }));
+  return importOptional('@marmeon/live', async () => ({
+    ...(await import('@marmeon/live')),
+    ...(await import('@marmeon/live/testing')),
+  }));
 }
 
 /** @marmeon/notifications is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importNotifications(): Promise<(typeof import('@marmeon/notifications') & typeof import('@marmeon/notifications/testing')) | undefined> {
-  return importOptional('@marmeon/notifications', async () => ({ ...(await import('@marmeon/notifications')), ...(await import('@marmeon/notifications/testing')) }));
+async function importNotifications(): Promise<
+  (typeof import('@marmeon/notifications') & typeof import('@marmeon/notifications/testing')) | undefined
+> {
+  return importOptional('@marmeon/notifications', async () => ({
+    ...(await import('@marmeon/notifications')),
+    ...(await import('@marmeon/notifications/testing')),
+  }));
 }
 
 /** @marmeon/scheduler is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importScheduler(): Promise<(typeof import('@marmeon/scheduler') & typeof import('@marmeon/scheduler/testing')) | undefined> {
-  return importOptional('@marmeon/scheduler', async () => ({ ...(await import('@marmeon/scheduler')), ...(await import('@marmeon/scheduler/testing')) }));
+async function importScheduler(): Promise<
+  (typeof import('@marmeon/scheduler') & typeof import('@marmeon/scheduler/testing')) | undefined
+> {
+  return importOptional('@marmeon/scheduler', async () => ({
+    ...(await import('@marmeon/scheduler')),
+    ...(await import('@marmeon/scheduler/testing')),
+  }));
 }
 
 /** `marmeon` is an optional peer, like the session. */
@@ -616,6 +751,7 @@ async function importCli(): Promise<typeof import('marmeon') & typeof import('ma
 /** The options of `app.command()` as the flags `marmeon` takes: `true` is a bare flag, `false` and `undefined` leave it out, an array repeats it. */
 function commandFlags(options: CommandRunOptions['options'] = {}): string[] {
   const flags: string[] = [];
+
   for (const [name, value] of Object.entries(options)) {
     // `marmeon` takes `--no-interaction` itself; here nothing is asked anyway.
     if (name === 'no-interaction') continue;
@@ -624,26 +760,39 @@ function commandFlags(options: CommandRunOptions['options'] = {}): string[] {
       flags.push(each === true ? `--${name}` : `--${name}=${each}`);
     }
   }
+
   return flags;
 }
 
 /** @marmeon/auth is an optional peer: `undefined` only when it is not installed, any other load failure throws. */
-async function importAuth(): Promise<(typeof import('@marmeon/auth/testing') & typeof import('@marmeon/auth/internal')) | undefined> {
-  return importOptional('@marmeon/auth', async () => ({ ...(await import('@marmeon/auth/testing')), ...(await import('@marmeon/auth/internal')) }));
+async function importAuth(): Promise<
+  (typeof import('@marmeon/auth/testing') & typeof import('@marmeon/auth/internal')) | undefined
+> {
+  return importOptional('@marmeon/auth', async () => ({
+    ...(await import('@marmeon/auth/testing')),
+    ...(await import('@marmeon/auth/internal')),
+  }));
 }
 
 /** @marmeon/session is an optional peer: only apps that use it have it installed. `undefined` only when it is not installed, any other load failure throws. */
-async function importSession(): Promise<(typeof import('@marmeon/session') & typeof import('@marmeon/session/internal')) | undefined> {
-  return importOptional('@marmeon/session', async () => ({ ...(await import('@marmeon/session')), ...(await import('@marmeon/session/internal')) }));
+async function importSession(): Promise<
+  (typeof import('@marmeon/session') & typeof import('@marmeon/session/internal')) | undefined
+> {
+  return importOptional('@marmeon/session', async () => ({
+    ...(await import('@marmeon/session')),
+    ...(await import('@marmeon/session/internal')),
+  }));
 }
 
 async function sessionAccess(container: Container): Promise<SessionAccess | undefined> {
   const session = await importSession();
+
   if (!session || !container.has(session.SessionConfig)) return undefined;
   const config = container.make(session.SessionConfig);
   const store = () => container.make(session.SessionStore);
   // Like the session itself: stored under the id's hash, the payload through the app's codec (SESSION_ENCRYPT).
   const codec = () => container.make(session.SessionCodec);
+
   return {
     cookie: session.sessionCookieName(config),
     create: async (data, given) => {
@@ -654,14 +803,21 @@ async function sessionAccess(container: Container): Promise<SessionAccess | unde
       const user = data[session.SESSION_USER_KEY];
       const userId = typeof user === 'string' || typeof user === 'number' ? String(user) : null;
       const sealed = await codec().seal(json, key);
+
       // The same id again (one browser): written over what is there — never removed first (a request of the same view may be
       // reading it right now).
       for (;;) {
         const current = await store().read(key);
-        const written = await store().write(key, sealed, { expectedVersion: current?.version, lifetimeSeconds: config.lifetimeMinutes * 60, userId });
+        const written = await store().write(key, sealed, {
+          expectedVersion: current?.version,
+          lifetimeSeconds: config.lifetimeMinutes * 60,
+          userId,
+        });
+
         if (written === 'written') break;
         if (!current && written === 'conflict') await store().destroy(key); // an expired session under the key
       }
+
       return id;
     },
     read: async (id) => {
@@ -669,8 +825,10 @@ async function sessionAccess(container: Container): Promise<SessionAccess | unde
       const key = session.sessionKey(id);
       const stored = await store().read(key);
       const json = stored ? await codec().open(stored.data, key) : undefined;
+
       if (json === undefined) return undefined;
       const opened = session.openPayload(json);
+
       return opened.kind === 'ok' ? opened.data : undefined;
     },
   };
@@ -688,6 +846,7 @@ export interface CookieCrypto {
 function cookieCrypto(container: Container): CookieCrypto {
   const encrypted = (name: string) =>
     container.has(Encrypter) && (!container.has(CookieEncryption) || container.make(CookieEncryption).isEncrypted(name));
+
   return {
     encrypt: async (name, value) => (encrypted(name) ? container.make(Encrypter).encrypt(value, `cookie:${name}`) : value),
     open: async (name, value) => {
@@ -756,7 +915,9 @@ export class TestApp {
    * Needs @marmeon/mail in the app.
    */
   get mail(): MailFake {
-    if (!this.#shared.mail) throw new Error("app.mail needs @marmeon/mail in the app (and not createTestApp(…, { mail: 'real' })).");
+    if (!this.#shared.mail)
+      throw new Error("app.mail needs @marmeon/mail in the app (and not createTestApp(…, { mail: 'real' })).");
+
     return this.#shared.mail;
   }
 
@@ -765,7 +926,9 @@ export class TestApp {
    * `app.http.respond('https://hooks.example.com/pay', new Response('ok'))`, then `app.http.assertSent(…)`. Needs @marmeon/fetch in the app.
    */
   get http(): HttpClientFake {
-    if (!this.#shared.http) throw new Error("app.http needs @marmeon/fetch in the app (and not createTestApp(…, { http: 'real' })).");
+    if (!this.#shared.http)
+      throw new Error("app.http needs @marmeon/fetch in the app (and not createTestApp(…, { http: 'real' })).");
+
     return this.#shared.http;
   }
 
@@ -774,7 +937,9 @@ export class TestApp {
    * Needs @marmeon/chat-notifications in the app. See `docs/fakes.md#chat`.
    */
   get chat(): ChatFake {
-    if (!this.#shared.chat) throw new Error("app.chat needs @marmeon/chat-notifications in the app (and not createTestApp(…, { chat: 'real' })).");
+    if (!this.#shared.chat)
+      throw new Error("app.chat needs @marmeon/chat-notifications in the app (and not createTestApp(…, { chat: 'real' })).");
+
     return this.#shared.chat;
   }
 
@@ -783,7 +948,12 @@ export class TestApp {
    * Needs @marmeon/search in the app and a driver other than `database` (or `search: 'fake'`), and not `search: 'real'`; a `SearchDriver` the test's `override` binds turns it off too. Without the package or its provider there is no fake either; the getter's message names the cause. See `docs/fakes.md#search`.
    */
   get search(): SearchFake {
-    if (!this.#shared.search) throw new Error(this.#shared.searchAbsent ?? 'app.search needs @marmeon/search, which the app does not have: install it with marmeon add search.');
+    if (!this.#shared.search)
+      throw new Error(
+        this.#shared.searchAbsent ??
+          'app.search needs @marmeon/search, which the app does not have: install it with marmeon add search.',
+      );
+
     return this.#shared.search;
   }
 
@@ -792,7 +962,9 @@ export class TestApp {
    * `await app.queue.work()` runs them for real (injection, a scope per attempt, retries). Needs @marmeon/queue.
    */
   get queue(): QueueFake {
-    if (!this.#shared.queue) throw new Error("app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).");
+    if (!this.#shared.queue)
+      throw new Error("app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).");
+
     return this.#shared.queue;
   }
 
@@ -802,7 +974,11 @@ export class TestApp {
    * Needs @marmeon/notifications.
    */
   get notifications(): NotificationFake {
-    if (!this.#shared.notifications) throw new Error("app.notifications needs @marmeon/notifications in the app (and not createTestApp(…, { notifications: 'real' })).");
+    if (!this.#shared.notifications)
+      throw new Error(
+        "app.notifications needs @marmeon/notifications in the app (and not createTestApp(…, { notifications: 'real' })).",
+      );
+
     return this.#shared.notifications;
   }
 
@@ -811,7 +987,9 @@ export class TestApp {
    * `assertCount`, `files()`. Needs @marmeon/storage.
    */
   get storage(): StorageFake {
-    if (!this.#shared.storage) throw new Error("app.storage needs @marmeon/storage in the app (and not createTestApp(…, { storage: 'real' })).");
+    if (!this.#shared.storage)
+      throw new Error("app.storage needs @marmeon/storage in the app (and not createTestApp(…, { storage: 'real' })).");
+
     return this.#shared.storage;
   }
 
@@ -822,6 +1000,7 @@ export class TestApp {
    */
   get broadcast(): BroadcastTester {
     if (!this.#shared.broadcast) throw new Error('app.broadcast needs @marmeon/live in the app.');
+
     return this.#shared.broadcast;
   }
 
@@ -836,22 +1015,39 @@ export class TestApp {
     { connection = 'test-tab-0001', lastEventId }: { connection?: string; lastEventId?: string } = {},
   ): Promise<LiveStreamReader> {
     const module = this.#shared.live;
+
     if (!module) throw new Error('app.live() needs @marmeon/live in the app.');
     let subscriptions = target;
+
     if (typeof target === 'string') {
       const answer = await this.navigating().get(target);
       const page = answer.status === 200 ? (answer.json() as PageObject) : undefined;
-      if (!page?.live?.length) throw new AssertionError({ message: `app.live(${JSON.stringify(target)}): the page answered ${answer.status} and follows no live channel (.live()).` });
+
+      if (!page?.live?.length)
+        throw new AssertionError({
+          message: `app.live(${JSON.stringify(target)}): the page answered ${answer.status} and follows no live channel (.live()).`,
+        });
       subscriptions = page.live;
     }
+
     const query = new URLSearchParams({ v: LIVE_VERSION, connection });
-    const channels = new Map((subscriptions as readonly LiveSubscription[]).map((subscription) => [subscription.channel, subscription.token]));
+    const channels = new Map(
+      (subscriptions as readonly LiveSubscription[]).map((subscription) => [subscription.channel, subscription.token]),
+    );
+
     for (const [channel, token] of channels) query.append('c', `${token}.${channel}`);
     const response = await this.stream(`${LIVE_PATH}?${query}`, {
-      headers: { accept: 'text/event-stream', ...protocolHeaders(), [CONNECTION_HEADER]: connection, ...(lastEventId === undefined ? {} : { 'last-event-id': lastEventId }) },
+      headers: {
+        accept: 'text/event-stream',
+        ...protocolHeaders(),
+        [CONNECTION_HEADER]: connection,
+        ...(lastEventId === undefined ? {} : { 'last-event-id': lastEventId }),
+      },
     });
     const reader = new module.LiveStreamReader(response);
+
     this.#shared.cleanups.push(() => reader.close());
+
     return reader;
   }
 
@@ -860,7 +1056,9 @@ export class TestApp {
    * `app.devtools.assertRecorded('mail', (mail) => mail.to.includes('ada@example.com'))`.
    */
   get devtools(): DevtoolsTester {
-    if (!this.#shared.devtools) throw new Error('app.devtools needs createTestApp(…, { devtools: true }) (and @marmeon/devtools in the app).');
+    if (!this.#shared.devtools)
+      throw new Error('app.devtools needs createTestApp(…, { devtools: true }) (and @marmeon/devtools in the app).');
+
     return this.#shared.devtools;
   }
 
@@ -880,6 +1078,7 @@ export class TestApp {
    */
   get schedule(): ScheduleTester {
     if (!this.#shared.schedule) throw new Error('app.schedule needs @marmeon/scheduler in the app.');
+
     return this.#shared.schedule;
   }
 
@@ -917,6 +1116,7 @@ export class TestApp {
       // failure is thrown once the app is shut down.
       let failed = false;
       let failure: unknown;
+
       for (const cleanup of this.#shared.cleanups) {
         try {
           await cleanup();
@@ -925,9 +1125,11 @@ export class TestApp {
           failed = true;
         }
       }
+
       await this.application.shutdown();
       if (failed) throw failure;
     })();
+
     return this.#shared.closing;
   }
 
@@ -939,7 +1141,9 @@ export class TestApp {
    * Rows from a factory, in this app's database:
    * `await app.factory(UserFactory).count(3).create()`. Needs @marmeon/database.
    */
-  factory<T extends keyof DB & string, DB, S extends string>(definition: FactoryDefinition<T, DB, S>): PendingFactory<T, DB, false, S> {
+  factory<T extends keyof DB & string, DB, S extends string>(
+    definition: FactoryDefinition<T, DB, S>,
+  ): PendingFactory<T, DB, false, S> {
     return this.application.container.make(this.#requireDatabase('app.factory()').Factories).for(definition);
   }
 
@@ -948,42 +1152,65 @@ export class TestApp {
   /** A row in `table` matches every given column value. */
   async assertDatabaseHas<T extends keyof DB & string, DB = Tables>(table: T, where: Partial<RowOf<DB[T]>>): Promise<this> {
     const { matching, sample } = await this.#rows(table, where as Record<string, unknown>);
+
     if (matching === 0) {
       throw new AssertionError({
         message: `Expected a row in "${table}" matching ${JSON.stringify(where)} — found none.\n  ${sample}`,
       });
     }
+
     return this;
   }
 
   /** No row in `table` matches the given column values. */
   async assertDatabaseMissing<T extends keyof DB & string, DB = Tables>(table: T, where: Partial<RowOf<DB[T]>>): Promise<this> {
     const { matching } = await this.#rows(table, where as Record<string, unknown>);
-    if (matching > 0) throw new AssertionError({ message: `Expected no row in "${table}" matching ${JSON.stringify(where)} — found ${matching}.` });
+
+    if (matching > 0)
+      throw new AssertionError({
+        message: `Expected no row in "${table}" matching ${JSON.stringify(where)} — found ${matching}.`,
+      });
+
     return this;
   }
 
   /** `table` holds exactly `count` rows. */
   async assertDatabaseCount<T extends keyof DB & string, DB = Tables>(table: T, count: number): Promise<this> {
     const { total } = await this.#rows(table, {});
-    if (total !== count) throw new AssertionError({ message: `Expected ${count} rows in "${table}" — found ${total}.`, actual: total, expected: count });
+
+    if (total !== count)
+      throw new AssertionError({
+        message: `Expected ${count} rows in "${table}" — found ${total}.`,
+        actual: total,
+        expected: count,
+      });
+
     return this;
   }
 
   async #rows(table: string, where: Record<string, unknown>): Promise<{ matching: number; total: number; sample: string }> {
     const db = this.application.container.make(this.#requireDatabase('Database assertions').Connections).get<any>();
     let query = db.selectFrom(table).selectAll();
-    for (const [column, value] of Object.entries(where)) query = value === null ? query.where(column, 'is', null) : query.where(column, '=', value);
+
+    for (const [column, value] of Object.entries(where))
+      query = value === null ? query.where(column, 'is', null) : query.where(column, '=', value);
     const matching = (await query.execute()).length;
     const rows = await db.selectFrom(table).selectAll().limit(5).execute();
-    const counted = (await db.selectFrom(table).select((eb: any) => eb.fn.countAll().as('count')).executeTakeFirstOrThrow()) as { count: number | string };
+    const counted = (await db
+      .selectFrom(table)
+      .select((eb: any) => eb.fn.countAll().as('count'))
+      .executeTakeFirstOrThrow()) as { count: number | string };
     const total = Number(counted.count);
-    const sample = rows.length ? `The table has ${total} rows, e.g.:\n    ${rows.map((row: unknown) => JSON.stringify(row)).join('\n    ')}` : 'The table is empty.';
+    const sample = rows.length
+      ? `The table has ${total} rows, e.g.:\n    ${rows.map((row: unknown) => JSON.stringify(row)).join('\n    ')}`
+      : 'The table is empty.';
+
     return { matching, total, sample };
   }
 
   #requireDatabase(feature: string): DatabaseModule {
     if (!this.#shared.database) throw new Error(`${feature} needs @marmeon/database installed.`);
+
     return this.#shared.database;
   }
 
@@ -1009,41 +1236,59 @@ export class TestApp {
       error: (text: string) => push(`✗ ${text}`),
     });
     const container = this.application.container;
+
     if (!container.has(cli.CommandRegistry)) {
-      throw new Error("app.command() needs the CLI provider in the app: register CliServiceProvider of marmeon (add marmeon to the app's dependencies).");
+      throw new Error(
+        "app.command() needs the CLI provider in the app: register CliServiceProvider of marmeon (add marmeon to the app's dependencies).",
+      );
     }
+
     const registry = container.make(cli.CommandRegistry);
     const Command = registry.get(name);
+
     if (!Command) {
       output.error(`Command "${name}" is not defined. Run "marmeon list" to see all commands.`);
+
       return { code: 2, lines };
     }
+
     if (options?.help === true && !Command.options?.help) {
       cli.printCommandHelp({ output }, Command);
+
       return { code: 0, lines };
     }
+
     const argv = [...commandFlags(options), ...(args.some((arg) => arg.startsWith('-')) ? ['--'] : []), ...args];
     const scope = container.createScope();
+
     if (!scope.has(cli.CommandRegistry)) scope.instance(cli.CommandRegistry, registry);
     const where = root ?? this.application.root;
     const spawn = async (...spawned: string[]): Promise<number> => {
       if (root === undefined) {
         output.error('A sub-command runs as its own marmeon process; pass `root` (a temporary directory) to let it run there.');
+
         return 1;
       }
+
       return await cli.spawnMarmeon(root, spawned, true, push);
     };
+
     try {
       const code = await cli.runCommand(scope, Command, argv, { output, root: where, spawn });
+
       return { code, lines };
     } catch (error) {
       // The app's redactor, as `marmeon` masks what a failed command prints.
       const redactor = container.has(Redactor) ? container.make(Redactor) : new Redactor();
+
       if (error instanceof cli.CommandArgumentsError) {
         output.error(redactor.text(error.message));
+
         return { code: 2, lines };
       }
+
       cli.printError(output, error, redactor);
+
       return { code: 1, lines };
     }
   }
@@ -1062,6 +1307,7 @@ export class TestApp {
    */
   withIp(address: string): TestApp {
     if (isIP(address) === 0) throw new TypeError(`withIp() needs an IPv4 or IPv6 address, got "${address}".`);
+
     return this.#with({ ip: address });
   }
 
@@ -1086,17 +1332,32 @@ export class TestApp {
    * @marmeon/auth; the user must exist (in the guard's own table, for a guard).
    * See `docs/authentication.md#testing-as-a-guard-of-a-package`.
    */
-  actingAs<U extends { readonly id: string | number }>(user: NoInfer<U>, options: { guard: ActingAsGuard<U> } & ActingAsProofs): TestApp;
+  actingAs<U extends { readonly id: string | number }>(
+    user: NoInfer<U>,
+    options: { guard: ActingAsGuard<U> } & ActingAsProofs,
+  ): TestApp;
   actingAs(user: AuthUser, options?: { guard?: 'web' } | { guard: 'api'; abilities?: readonly string[] }): TestApp;
-  actingAs(user: AuthUser | { readonly id: string | number }, options: { guard?: unknown; abilities?: readonly string[]; twoFactorAt?: Date; confirmedAt?: Date } = {}): TestApp {
+  actingAs(
+    user: AuthUser | { readonly id: string | number },
+    options: { guard?: unknown; abilities?: readonly string[]; twoFactorAt?: Date; confirmedAt?: Date } = {},
+  ): TestApp {
     if (options.guard === 'api') return this.#with({ token: { user: user as AuthUser, abilities: options.abilities ?? ['*'] } });
     if (options.guard === undefined || options.guard === 'web') {
       // Only the guard overload has the dates: an untyped caller whose guard came up empty must not get the app's user with them.
-      if (options.twoFactorAt !== undefined || options.confirmedAt !== undefined) throw new TypeError("actingAs(): `twoFactorAt` and `confirmedAt` need a `guard`, a guard made by defineGuard() or a guard slot; got none.");
+      if (options.twoFactorAt !== undefined || options.confirmedAt !== undefined)
+        throw new TypeError(
+          'actingAs(): `twoFactorAt` and `confirmedAt` need a `guard`, a guard made by defineGuard() or a guard slot; got none.',
+        );
+
       return this.#with({ user, guard: undefined, sessionId: {} });
     }
-    if (typeof options.guard === 'string') throw new TypeError("actingAs(): `guard` is 'web', 'api', a guard made by defineGuard() or a guard slot made by defineGuardSlot().");
+
+    if (typeof options.guard === 'string')
+      throw new TypeError(
+        "actingAs(): `guard` is 'web', 'api', a guard made by defineGuard() or a guard slot made by defineGuardSlot().",
+      );
     const { twoFactorAt, confirmedAt } = options;
+
     return this.#with({ user, guard: { guard: options.guard, proofs: { twoFactorAt, confirmedAt } }, sessionId: {} });
   }
 
@@ -1138,7 +1399,10 @@ export class TestApp {
    */
   reloading<TSource extends PageSource = PageSource, const V extends string = string>(
     component: PageNameOf<TSource, V>,
-    { only, except = [] }: { only?: readonly (keyof PropsOf<TSource> & string)[]; except?: readonly (keyof PropsOf<TSource> & string)[] },
+    {
+      only,
+      except = [],
+    }: { only?: readonly (keyof PropsOf<TSource> & string)[]; except?: readonly (keyof PropsOf<TSource> & string)[] },
   ): TestApp {
     return this.withHeaders({
       ...protocolHeaders(),
@@ -1162,7 +1426,13 @@ export class TestApp {
    * Then `assertIsland<C>(component, props)` or `assertIslandStatus('unauthorized')`.
    */
   island<const N extends RouteNameInput>(name: CheckIslandRouteName<N>, ...[params, query]: RouteArgs<N>): PendingTestResponse {
-    const path = urlFor(this.make(Router), name, params as Readonly<Record<string, Param>> | undefined, query as Query | undefined);
+    const path = urlFor(
+      this.make(Router),
+      name,
+      params as Readonly<Record<string, Param>> | undefined,
+      query as Query | undefined,
+    );
+
     return this.islanding().get(path);
   }
 
@@ -1177,7 +1447,13 @@ export class TestApp {
 
   /** Opens a layer by route name — what `<Link route params layer>` sends: `app.layer('user-profile.edit', { user: ada.id })`. */
   layer<const N extends RouteNameInput>(name: CheckLayerRouteName<N>, ...[params, query]: RouteArgs<N>): PendingTestResponse {
-    const path = urlFor(this.make(Router), name, params as Readonly<Record<string, Param>> | undefined, query as Query | undefined);
+    const path = urlFor(
+      this.make(Router),
+      name,
+      params as Readonly<Record<string, Param>> | undefined,
+      query as Query | undefined,
+    );
+
     return this.layering().get(path);
   }
 
@@ -1196,17 +1472,34 @@ export class TestApp {
       throw new AssertionError({ message: `app.placeholder('${name}'): ${message}` });
     };
     const { ssr } = this.#shared;
+
     if (!ssr) return fail('it needs server rendering in the test: createTestApp(app, { ssr: true })');
     const found = browserRoutes(this.make(Router).routes, this.application.definition.clientRoutes).routes[name];
-    if (!found) return fail('no such route, or the browser does not learn it (an `.internal()` or API route, or `clientRoutes.except`).');
+
+    if (!found)
+      return fail('no such route, or the browser does not learn it (an `.internal()` or API route, or `clientRoutes.except`).');
     if (!found.view) {
-      return fail("the route does not name its view once, so there is none to look up — write it out in the controller (`this.view('notes/Show', …)`), not computed.");
+      return fail(
+        "the route does not name its view once, so there is none to look up — write it out in the controller (`this.view('notes/Show', …)`), not computed.",
+      );
     }
+
     try {
-      return new TestMarkup(await ssr.placeholder(found.view, instant === true || instant === undefined ? {} : (instant as unknown as Readonly<Record<string, unknown>>), found.path));
+      return new TestMarkup(
+        await ssr.placeholder(
+          found.view,
+          instant === true || instant === undefined ? {} : (instant as unknown as Readonly<Record<string, unknown>>),
+          found.path,
+        ),
+      );
     } catch (error) {
       const reason = error instanceof Error ? (error.stack ?? error.message) : String(error);
-      return fail(error instanceof Error && error.message.includes('has no placeholder') ? error.message : `the placeholder did not render: ${reason}`);
+
+      return fail(
+        error instanceof Error && error.message.includes('has no placeholder')
+          ? error.message
+          : `the placeholder did not render: ${reason}`,
+      );
     }
   }
 
@@ -1246,18 +1539,24 @@ export class TestApp {
   async stream(path: string, options: RequestOptions = {}): Promise<Response> {
     const init = await this.#init('GET', path, options);
     const response = await this.#shared.kernel.request(path, init, this.#connection());
+
     this.#keep(path, response);
+
     return response;
   }
+
   post(path: string, options?: RequestOptions): PendingTestResponse {
     return this.request('POST', path, options);
   }
+
   put(path: string, options?: RequestOptions): PendingTestResponse {
     return this.request('PUT', path, options);
   }
+
   patch(path: string, options?: RequestOptions): PendingTestResponse {
     return this.request('PATCH', path, options);
   }
+
   delete(path: string, options?: RequestOptions): PendingTestResponse {
     return this.request('DELETE', path, options);
   }
@@ -1268,24 +1567,38 @@ export class TestApp {
     const render = ssr?.begin();
     const response = this.#init(method, path, options)
       .then(async (init) => ({
-        res: await this.#shared.kernel.request(path, render === undefined ? init : { ...init, headers: { ...(init.headers as Record<string, string>), [SSR_TEST_HEADER]: render } }, this.#connection()),
+        res: await this.#shared.kernel.request(
+          path,
+          render === undefined
+            ? init
+            : { ...init, headers: { ...(init.headers as Record<string, string>), [SSR_TEST_HEADER]: render } },
+          this.#connection(),
+        ),
         sent: (init.headers as Record<string, string>).cookie,
       }))
       .then((answer) => {
         this.#keep(path, answer.res);
+
         return answer;
       })
       .then(async ({ res, sent }) => {
         const auth = this.#shared.auth;
-        const response = await TestResponse.from(res, label, this.#crypto, await this.#session, async (page) =>
-          render === undefined ? undefined : ssr!.finish(render, new URL(path, 'http://localhost').href, page),
+        const response = await TestResponse.from(
+          res,
+          label,
+          this.#crypto,
+          await this.#session,
+          async (page) => (render === undefined ? undefined : ssr!.finish(render, new URL(path, 'http://localhost').href, page)),
           sent,
           auth && ((guard) => auth.guardIdKey(this.application.container, guard)),
         );
+
         await this.#shared.kernel.settle(); // terminate hooks ran
         await this.#shared.devtools?.settled(); // the request's entries are written (an exception's solutions looked up)
+
         return response;
       });
+
     return new PendingTestResponse(response);
   }
 
@@ -1303,35 +1616,65 @@ export class TestApp {
   ): Promise<UploadToken> {
     const router = this.make(Router);
     const route = router.findByName(name as string);
+
     if (!route) throw new Error(`app.upload(): no route "${String(name)}".`);
-    const blob = file instanceof Blob ? file : new Blob([typeof file.contents === 'string' ? file.contents : new Uint8Array(file.contents)], { type: file.type ?? '' });
+    const blob =
+      file instanceof Blob
+        ? file
+        : new Blob([typeof file.contents === 'string' ? file.contents : new Uint8Array(file.contents)], {
+            type: file.type ?? '',
+          });
     const fileName = file instanceof File ? file.name : file instanceof Blob ? 'upload' : file.name;
     const url = urlFor(router, name as string, params as Readonly<Record<string, Param>> | undefined);
-    const target = await this.withHeaders({ ...protocolHeaders(), [UPLOAD_HEADER]: field as string, accept: 'application/json' })
-      .request(route.methods[0]!, url, { json: { name: fileName, size: blob.size, type: blob.type } });
-    if (target.status !== 200) throw new AssertionError({ message: `The upload target of ${String(name)} (${String(field)}) answered ${target.status}: ${target.body.slice(0, 300)}` });
-    const { token, upload } = target.json() as { token: UploadToken; upload: { method: 'PUT' | 'POST'; url: string; fields?: Record<string, string> } };
+    const target = await this.withHeaders({
+      ...protocolHeaders(),
+      [UPLOAD_HEADER]: field as string,
+      accept: 'application/json',
+    }).request(route.methods[0]!, url, { json: { name: fileName, size: blob.size, type: blob.type } });
+
+    if (target.status !== 200)
+      throw new AssertionError({
+        message: `The upload target of ${String(name)} (${String(field)}) answered ${target.status}: ${target.body.slice(0, 300)}`,
+      });
+    const { token, upload } = target.json() as {
+      token: UploadToken;
+      upload: { method: 'PUT' | 'POST'; url: string; fields?: Record<string, string> };
+    };
+
     if (upload.fields) {
       // A presigned POST to S3 (storage: 'real' with an S3 uploads disk): the fields, then the file.
       const form = new FormData();
+
       for (const [key, value] of Object.entries(upload.fields)) form.append(key, value);
       form.append('file', blob, fileName);
       const sent = await fetch(upload.url, { method: 'POST', body: form });
-      if (!sent.ok) throw new AssertionError({ message: `The upload to S3 failed: ${sent.status} ${(await sent.text()).slice(0, 300)}` });
+
+      if (!sent.ok)
+        throw new AssertionError({ message: `The upload to S3 failed: ${sent.status} ${(await sent.text()).slice(0, 300)}` });
+
       return token;
     }
-    const received = await this.withHeaders({ ...protocolHeaders(), [UPLOAD_HEADER]: 'bytes', 'content-type': 'application/octet-stream' })
-      .request(upload.method, upload.url, { body: new Uint8Array(await blob.arrayBuffer()) });
-    if (received.status !== 200) throw new AssertionError({ message: `Sending the upload answered ${received.status}: ${received.body.slice(0, 300)}` });
+
+    const received = await this.withHeaders({
+      ...protocolHeaders(),
+      [UPLOAD_HEADER]: 'bytes',
+      'content-type': 'application/octet-stream',
+    }).request(upload.method, upload.url, { body: new Uint8Array(await blob.arrayBuffer()) });
+
+    if (received.status !== 200)
+      throw new AssertionError({ message: `Sending the upload answered ${received.status}: ${received.body.slice(0, 300)}` });
+
     return token;
   }
 
   /** The cookies a response set, taken into the jar (when the view keeps cookies). */
   #keep(path: string, response: Response): void {
     const jar = this.#defaults.jar;
+
     if (!jar) return;
     const url = new URL(path, 'http://localhost');
     const now = this.#shared.clock.now();
+
     for (const header of response.headers.getSetCookie()) jar.receive(header, url, now);
   }
 
@@ -1343,61 +1686,92 @@ export class TestApp {
     const started = jar !== undefined && this.#defaults.sessionId !== undefined && jar.sessions.has(this.#defaults.sessionId);
     let data = started ? undefined : this.#defaults.session;
     const tokenHeader: Record<string, string> = {};
+
     if (this.#defaults.token) {
       const auth = this.#shared.auth;
+
       if (!auth) throw new Error("actingAs(…, { guard: 'api' }) needs @marmeon/auth in the app.");
       const { user, abilities } = this.#defaults.token;
       const token = await auth.authenticatedToken(this.application.container, user, abilities);
+
       tokenHeader.authorization = `Bearer ${token}`;
     }
+
     if (this.#defaults.user !== undefined && !started) {
       const auth = this.#shared.auth;
+
       if (!auth) throw new Error('actingAs() needs @marmeon/auth in the app.');
       const { guard } = this.#defaults;
-      const signedIn = guard === undefined
-        ? await auth.authenticatedSession(this.application.container, this.#defaults.user as AuthUser)
-        : await auth.authenticatedSession(this.application.container, this.#defaults.user as never, guard.guard as never, guard.proofs);
+      const signedIn =
+        guard === undefined
+          ? await auth.authenticatedSession(this.application.container, this.#defaults.user as AuthUser)
+          : await auth.authenticatedSession(
+              this.application.container,
+              this.#defaults.user as never,
+              guard.guard as never,
+              guard.proofs,
+            );
+
       data = { ...data, ...signedIn };
     }
+
     if (data) {
       const session = await this.#session;
+
       if (!session) throw new Error('withSession() and actingAs() need @marmeon/session in the app.');
       const holder = this.#defaults.sessionId;
       // Each jar starts a session of its own, though two of them come from the same view.
       const id = await session.create(data, jar ? undefined : holder?.value);
+
       if (holder && !jar) holder.value = id;
       if (jar && holder) jar.sessions.add(holder);
       if (jar) jar.set(session.cookie, encodeURIComponent(await this.#crypto.encrypt(session.cookie, id)), url);
       else testCookies.push({ name: session.cookie, value: id, encrypt: true });
     }
+
     const kept = jar?.matching(url, this.#shared.clock.now()) ?? [];
     const held = new Set([...kept.map((cookie) => cookie.name), ...(jar?.answered(url) ?? [])]);
     const cookies = await Promise.all(
-      testCookies.filter(({ name }) => !held.has(name)).map(
-        async ({ name, value, encrypt }) => `${name}=${encodeURIComponent(encrypt ? await this.#crypto.encrypt(name, value) : value)}`,
-      ),
+      testCookies
+        .filter(({ name }) => !held.has(name))
+        .map(
+          async ({ name, value, encrypt }) =>
+            `${name}=${encodeURIComponent(encrypt ? await this.#crypto.encrypt(name, value) : value)}`,
+        ),
     );
-    const cookie = [this.#defaults.headers.cookie, ...cookies, ...kept.map(({ name, value }) => `${name}=${value}`)].filter(Boolean).join('; ');
-    const init: RequestInit = { method, headers: { ...this.#defaults.headers, ...tokenHeader, ...(cookie ? { cookie } : {}), ...headers } };
+    const cookie = [this.#defaults.headers.cookie, ...cookies, ...kept.map(({ name, value }) => `${name}=${value}`)]
+      .filter(Boolean)
+      .join('; ');
+    const init: RequestInit = {
+      method,
+      headers: { ...this.#defaults.headers, ...tokenHeader, ...(cookie ? { cookie } : {}), ...headers },
+    };
+
     if (form) {
       const body = new URLSearchParams();
+
       for (const [name, value] of Object.entries(form)) for (const item of [value].flat()) body.append(name, item);
       init.body = body;
     }
+
     if (multipart) {
       const body = new FormData();
+
       for (const [name, value] of Object.entries(multipart)) for (const item of [value].flat()) body.append(name, item);
       init.body = body;
     }
+
     if (body !== undefined) {
       init.body = body;
       // A stream goes out as it is read (Node needs to be told).
       if (body instanceof ReadableStream) (init as { duplex?: 'half' }).duplex = 'half';
     }
+
     if (json !== undefined) {
       init.body = JSON.stringify(json);
       (init.headers as Record<string, string>)['content-type'] = 'application/json';
     }
+
     return init;
   }
 }

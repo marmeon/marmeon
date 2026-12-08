@@ -15,7 +15,8 @@ import type { MessageKeyOf, MessageAt, MessageOverrides, Messages, MessageParams
 const en = {
   login: { title: 'Sign in', failed: 'These credentials do not match our records.' },
   attempts: '{count, plural, one {# attempt} other {# attempts}} left',
-  greeting: 'Hello {name}, you have {count, plural, =0 {no messages} one {# message from {sender}} other {# messages}} since {since, date, short}',
+  greeting:
+    'Hello {name}, you have {count, plural, =0 {no messages} one {# message from {sender}} other {# messages}} since {since, date, short}',
   kind: '{kind, select, link {Added {label}} other {Joined}}',
   plain: 'Nothing to fill in',
 } as const;
@@ -28,13 +29,19 @@ export function placeholders() {
   is<Equal<MessageAt<typeof en, 'login.title'>, 'Sign in'>>(true);
   is<Equal<MessageParamsOf<(typeof en)['attempts']>, { count: number }>>(true);
   // Nested placeholders inside plural branches count; `#` does not.
-  is<Equal<MessageParamsOf<(typeof en)['greeting']>, { name: string | number; count: number; sender: string | number; since: Date | number | string }>>(true);
+  is<
+    Equal<
+      MessageParamsOf<(typeof en)['greeting']>,
+      { name: string | number; count: number; sender: string | number; since: Date | number | string }
+    >
+  >(true);
   is<Equal<MessageParamsOf<(typeof en)['kind']>, { kind: string; label: string | number }>>(true);
   is<Equal<MessageParamsOf<(typeof en)['plain']>, {}>>(true);
   // Without `as const` the text is just `string`: anything goes.
   is<Equal<MessageParamsOf<string>, Record<string, unknown>>>(true);
 
   const t = <M extends string>(_message: M, ..._params: TranslateArgs<M>) => '';
+
   t(en.attempts, { count: 3 });
   t(en.plain);
   // @ts-expect-error — a text with placeholders needs their values
@@ -49,7 +56,8 @@ export function translations() {
   const de = {
     login: { title: 'Anmelden', failed: 'Diese Zugangsdaten passen nicht.' },
     attempts: '{count, plural, one {# Versuch} other {# Versuche}} übrig',
-    greeting: 'Hallo {name}, seit {since, date, short}: {count, plural, =0 {keine Nachrichten} one {# von {sender}} other {# Nachrichten}}',
+    greeting:
+      'Hallo {name}, seit {since, date, short}: {count, plural, =0 {keine Nachrichten} one {# von {sender}} other {# Nachrichten}}',
     kind: '{kind, select, link {{label} hinzugefügt} other {Beigetreten}}',
     plain: 'Nichts einzusetzen',
   } satisfies Messages<typeof en>;
@@ -87,7 +95,10 @@ export function translations() {
 
 export function frameworkOverrides() {
   // Some keys, nested, each text free of the framework's words.
-  const reworded = { status: { '404': 'Nothing here' }, validation: { max: { string: 'Too long: {attribute} ({max}).' } } } satisfies MessageOverrides<FrameworkTexts>;
+  const reworded = {
+    status: { '404': 'Nothing here' },
+    validation: { max: { string: 'Too long: {attribute} ({max}).' } },
+  } satisfies MessageOverrides<FrameworkTexts>;
   const empty = {} satisfies MessageOverrides<FrameworkTexts>;
   const wrong = {
     // @ts-expect-error — a key the framework's texts do not have
@@ -110,11 +121,16 @@ export function frameworkOverrides() {
   // A complete translation is a `Messages<FrameworkTexts>`; a partial one is not.
   // @ts-expect-error — keys are missing
   const partial = { status: { '404': 'Introuvable' } } satisfies Messages<FrameworkTexts>;
+
   return [reworded, empty, wrong, nested, lost, partial];
 }
 
 /** What a package ships as its English file: the app rewords it with `satisfies MessageOverrides<typeof en>`. */
-const packageEn = { title: 'Status', saved: 'Saved {name}.', entries: { count: '{count, plural, one {# entry} other {# entries}}' } } as const;
+const packageEn = {
+  title: 'Status',
+  saved: 'Saved {name}.',
+  entries: { count: '{count, plural, one {# entry} other {# entries}}' },
+} as const;
 
 export function packageOverrides() {
   const reworded = { title: 'Health', entries: { count: '{count} items' } } satisfies MessageOverrides<typeof packageEn>;
@@ -130,6 +146,7 @@ export function packageOverrides() {
     // @ts-expect-error — a group of texts is no text
     entries: 'x',
   } satisfies MessageOverrides<typeof packageEn>;
+
   return [reworded, wrong, lost, group];
 }
 

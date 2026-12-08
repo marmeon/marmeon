@@ -2,7 +2,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { subscribe as subscribeRaw, unsubscribe as unsubscribeRaw } from 'node:diagnostics_channel';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { createApplication, type Application } from './application.ts';
-import { channels, messageBase, publishEnded, trace, type ChannelMessage, type DbQueryMessage, type HttpRequestMessage, type LogMessage } from './channels.ts';
+import {
+  channels,
+  messageBase,
+  publishEnded,
+  trace,
+  type ChannelMessage,
+  type DbQueryMessage,
+  type HttpRequestMessage,
+  type LogMessage,
+} from './channels.ts';
 import { EventDispatcher, EventRegistry, listen } from './events.ts';
 import { EventFake } from './events-fake.ts';
 import { Logger } from './logger.ts';
@@ -16,25 +25,29 @@ function query(app: Application, sql = 'select 1'): DbQueryMessage {
 }
 
 describe('channels.subscribe', () => {
-  it('passes on only its own app\'s messages — two apps in one process never see each other\'s', async () => {
+  it("passes on only its own app's messages — two apps in one process never see each other's", async () => {
     const one = await boot();
     const two = await boot();
     const seen: string[] = [];
     const off = channels.subscribe(one, 'db.query', { end: (message) => void seen.push(message.sql) });
+
     try {
       publishEnded(channels.tracing('db.query'), query(one, 'select one'));
       publishEnded(channels.tracing('db.query'), query(two, 'select two'));
     } finally {
       off();
     }
+
     expect(seen).toEqual(['select one']);
   });
 
   it('returns off(): afterwards the channel has no subscriber again (and off twice is harmless)', async () => {
     const app = await boot();
     const tracing = channels.tracing('queue.job');
+
     expect(tracing.hasSubscribers).toBe(false);
     const off = channels.subscribe(app, 'queue.job', { start: () => {}, end: () => {}, error: () => {} });
+
     expect(tracing.hasSubscribers).toBe(true);
     off();
     off();
@@ -46,51 +59,84 @@ describe('channels.subscribe', () => {
     const events: string[] = [];
     const off = channels.subscribe(app, 'live.refresh', {
       start: (message) => void events.push(`start ${message.channel} ${message.durationMs === undefined}`),
-      end: (message) => void events.push(`end ${message.channel} ${typeof message.durationMs} ${message.error === undefined ? 'ok' : 'failed'}`),
+      end: (message) =>
+        void events.push(`end ${message.channel} ${typeof message.durationMs} ${message.error === undefined ? 'ok' : 'failed'}`),
       error: (message) => void events.push(`error ${message.channel} ${(message.error as Error).message}`),
     });
+
     try {
       const tracing = channels.tracing('live.refresh');
+
       expect(await trace(tracing, { ...messageBase(app), channel: 'users.1', only: null }, async () => 'sent')).toBe('sent');
-      await expect(trace(tracing, { ...messageBase(app), channel: 'users.2', only: null }, async () => Promise.reject(new Error('redis is down')))).rejects.toThrow('redis is down');
+      await expect(
+        trace(tracing, { ...messageBase(app), channel: 'users.2', only: null }, async () =>
+          Promise.reject(new Error('redis is down')),
+        ),
+      ).rejects.toThrow('redis is down');
     } finally {
       off();
     }
-    expect(events).toEqual(['start users.1 true', 'end users.1 number ok', 'start users.2 true', 'error users.2 redis is down', 'end users.2 number failed']);
+
+    expect(events).toEqual([
+      'start users.1 true',
+      'end users.1 number ok',
+      'start users.2 true',
+      'error users.2 redis is down',
+      'end users.2 number failed',
+    ]);
   });
 
   it('a subscriber that throws is a process warning — the operation goes on', async () => {
     const app = await boot();
     const warnings: string[] = [];
     const onWarning = (warning: Error) => void warnings.push(warning.message);
+
     process.on('warning', onWarning);
     const off = channels.subscribe(app, 'render.ssr', {
       start: () => {
         throw new Error('the recorder is full');
       },
     });
+
     try {
-      const result = await trace(channels.tracing('render.ssr'), { ...messageBase(app), component: 'Home', complete: false }, async () => 'html');
+      const result = await trace(
+        channels.tracing('render.ssr'),
+        { ...messageBase(app), component: 'Home', complete: false },
+        async () => 'html',
+      );
+
       expect(result).toBe('html');
       await new Promise((resolve) => setImmediate(resolve));
     } finally {
       off();
       process.off('warning', onWarning);
     }
-    expect(warnings.some((warning) => warning.startsWith('A subscriber of marmeon:render.ssr failed: Error: the recorder is full'))).toBe(true);
+
+    expect(
+      warnings.some((warning) => warning.startsWith('A subscriber of marmeon:render.ssr failed: Error: the recorder is full')),
+    ).toBe(true);
   });
 
   it('plain channels take one handler; unknown names and the wrong handler shape are errors', async () => {
     const app = await boot();
     const entries: LogMessage[] = [];
     const off = channels.subscribe(app, 'log', (entry) => void entries.push(entry));
+
     app.container.make(Logger).child({ channel: 'http' }).warn('slow', { ms: 900 });
     off();
     app.container.make(Logger).warn('after off');
-    expect(entries.map(({ level, message, context }) => ({ level, message, context }))).toEqual([{ level: 'warn', message: 'slow', context: { channel: 'http', ms: 900 } }]);
-    expect(() => channels.subscribe(app, 'db.querry' as never, {} as never)).toThrow('There is no channel "db.querry". Channels: http.request, db.query,');
-    expect(() => channels.subscribe(app, 'log', {} as never)).toThrow("channels.subscribe(app, 'log', handler): give a function — log is a plain channel.");
-    expect(() => channels.subscribe(app, 'db.query', (() => {}) as never)).toThrow("channels.subscribe(app, 'db.query', handlers): give { start?, end?, error? }.");
+    expect(entries.map(({ level, message, context }) => ({ level, message, context }))).toEqual([
+      { level: 'warn', message: 'slow', context: { channel: 'http', ms: 900 } },
+    ]);
+    expect(() => channels.subscribe(app, 'db.querry' as never, {} as never)).toThrow(
+      'There is no channel "db.querry". Channels: http.request, db.query,',
+    );
+    expect(() => channels.subscribe(app, 'log', {} as never)).toThrow(
+      "channels.subscribe(app, 'log', handler): give a function — log is a plain channel.",
+    );
+    expect(() => channels.subscribe(app, 'db.query', (() => {}) as never)).toThrow(
+      "channels.subscribe(app, 'db.query', handlers): give { start?, end?, error? }.",
+    );
   });
 
   it('the messages are typed per channel', () => {
@@ -106,6 +152,7 @@ describe('channels.subscribe', () => {
       // @ts-expect-error — a plain channel takes one handler.
       channels.subscribe({} as Application, 'log', { end: () => {} });
     };
+
     expect(typeOnly).toBeTypeOf('function');
   });
 });
@@ -115,6 +162,7 @@ describe('messages', () => {
     const app = await boot();
     const inRequest = runWithRequest({ requestId: 'req-7' }, () => messageBase(app));
     const inJob = runWithJob({ job: 'stats', jobId: 'job-9', attempt: 1 }, () => messageBase(app));
+
     expect(inRequest).toMatchObject({ app, requestId: 'req-7' });
     expect(inRequest).not.toHaveProperty('jobId');
     expect(inJob).toMatchObject({ app, jobId: 'job-9' });
@@ -125,19 +173,22 @@ describe('messages', () => {
   it('are counted per app — the proof that nothing is built while nobody listens', async () => {
     const app = await boot();
     const logger = app.container.make(Logger);
+
     logger.info('nobody listens');
     expect(channels.built(app)).toBe(0);
     const off = channels.subscribe(app, 'log', () => {});
+
     logger.info('somebody listens');
     off();
     expect(channels.built(app)).toBe(1);
   });
 
-  it('the raw TracingChannel: every app\'s messages', async () => {
+  it("the raw TracingChannel: every app's messages", async () => {
     const one = await boot();
     const two = await boot();
     const seen: Application[] = [];
     const raw = (message: unknown) => void seen.push((message as { app: Application }).app);
+
     subscribeRaw('tracing:marmeon:db.query:asyncEnd', raw);
     try {
       publishEnded(channels.tracing('db.query'), query(one));
@@ -145,12 +196,13 @@ describe('messages', () => {
     } finally {
       unsubscribeRaw('tracing:marmeon:db.query:asyncEnd', raw);
     }
+
     expect(seen).toEqual([one, two]);
   });
 });
 
-describe('channels.around: an operation\'s work in a context of the subscriber\'s', () => {
-  it('runs the work inside the wrapper — what happens there sees the wrapper\'s context; other apps\' operations do not', async () => {
+describe("channels.around: an operation's work in a context of the subscriber's", () => {
+  it("runs the work inside the wrapper — what happens there sees the wrapper's context; other apps' operations do not", async () => {
     const one = await boot();
     const two = await boot();
     const store = new AsyncLocalStorage<string>();
@@ -159,6 +211,7 @@ describe('channels.around: an operation\'s work in a context of the subscriber\'
       // oxlint-disable-next-line unicorn/no-unnecessary-await -- yields once, so the store must survive a microtask
       await null;
       seen.push(store.getStore());
+
       return 'sent';
     };
     // A wrapper only runs while the channel has a subscriber (the operation is traced only then).
@@ -166,14 +219,19 @@ describe('channels.around: an operation\'s work in a context of the subscriber\'
       channels.subscribe(one, 'live.refresh', {}),
       channels.around(one, 'live.refresh', (message, run) => store.run(`span of ${message.channel}`, run)),
     ];
+
     try {
       const tracing = channels.tracing('live.refresh');
+
       expect(await trace(tracing, { ...messageBase(one), channel: 'users.1', only: null }, work)).toBe('sent');
       expect(await trace(tracing, { ...messageBase(two), channel: 'users.2', only: null }, work)).toBe('sent');
     } finally {
       offs.forEach((off) => off());
     }
-    expect(await trace(channels.tracing('live.refresh'), { ...messageBase(one), channel: 'users.3', only: null }, work)).toBe('sent');
+
+    expect(await trace(channels.tracing('live.refresh'), { ...messageBase(one), channel: 'users.3', only: null }, work)).toBe(
+      'sent',
+    );
     expect(seen).toEqual(['span of users.1', undefined, undefined]);
   });
 
@@ -181,16 +239,20 @@ describe('channels.around: an operation\'s work in a context of the subscriber\'
     const app = await boot();
     const warnings: string[] = [];
     const onWarning = (warning: Error) => void warnings.push(warning.message);
+
     process.on('warning', onWarning);
     let runs = 0;
     const work = async () => {
       runs++;
+
       return runs;
     };
     const offs = [channels.subscribe(app, 'mail.send', {})];
+
     try {
       const tracing = channels.tracing('mail.send');
       const message = () => ({ ...messageBase(app), mailable: 'WelcomeMail', mode: 'send' as const });
+
       offs.push(
         channels.around(app, 'mail.send', () => {
           throw new Error('the tracer is broken');
@@ -211,15 +273,22 @@ describe('channels.around: an operation\'s work in a context of the subscriber\'
       expect(await trace(tracing, message(), work)).toBe(3);
       // The operation's own failure stays its own.
       offs.push(channels.around(app, 'mail.send', (_message, run) => void run()));
-      await expect(trace(tracing, message(), async () => Promise.reject(new Error('smtp is down')))).rejects.toThrow('smtp is down');
+      await expect(trace(tracing, message(), async () => Promise.reject(new Error('smtp is down')))).rejects.toThrow(
+        'smtp is down',
+      );
       await new Promise((resolve) => setImmediate(resolve));
     } finally {
       offs.forEach((off) => off());
       process.off('warning', onWarning);
     }
+
     expect(runs).toBe(3);
-    expect(warnings.filter((warning) => warning.startsWith('A wrapper of marmeon:mail.send failed: Error: the tracer is broken'))).toHaveLength(1);
-    expect(warnings.filter((warning) => warning === 'A wrapper of marmeon:mail.send did not run the operation; it ran without it.')).toHaveLength(2);
+    expect(
+      warnings.filter((warning) => warning.startsWith('A wrapper of marmeon:mail.send failed: Error: the tracer is broken')),
+    ).toHaveLength(1);
+    expect(
+      warnings.filter((warning) => warning === 'A wrapper of marmeon:mail.send did not run the operation; it ran without it.'),
+    ).toHaveLength(2);
   });
 
   it('is typed per channel; db.query has none (it is published after the statement ran)', () => {
@@ -230,6 +299,7 @@ describe('channels.around: an operation\'s work in a context of the subscriber\'
       // @ts-expect-error — a plain channel is never wrapped.
       channels.around({} as Application, 'log', () => {});
     };
+
     expect(typeOnly).toBeTypeOf('function');
   });
 });
@@ -249,28 +319,46 @@ describe('marmeon:event — app events for observers', () => {
 
   it('publishes every dispatch with its name and listeners — also one a test fake holds back; nothing is built without a subscriber', async () => {
     const ran: number[] = [];
-    const app = await createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      listeners: [listen(Registered, (event) => void ran.push(event.userId))],
-    }, { env: {} });
+    const app = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        listeners: [listen(Registered, (event) => void ran.push(event.userId))],
+      },
+      { env: {} },
+    );
     const dispatcher = app.container.make(EventDispatcher);
+
     await dispatcher.dispatch(new Registered(1));
     expect(channels.built(app)).toBe(0);
 
     const seen: { name: string; listeners: readonly string[]; userId: unknown }[] = [];
-    const off = channels.subscribe(app, 'event', (message) => void seen.push({ name: message.name, listeners: message.listeners, userId: (message.event as Registered).userId }));
+    const off = channels.subscribe(
+      app,
+      'event',
+      (message) =>
+        void seen.push({ name: message.name, listeners: message.listeners, userId: (message.event as Registered).userId }),
+    );
+
     try {
       await dispatcher.dispatch(new Registered(2));
       await dispatcher.dispatch(new Plain());
       // EventFake keeps its one observer slot (it decides whether listeners run) — the channel is beside it.
       const fake = new EventFake(app.container.make(EventRegistry), 'all');
-      await new EventDispatcher(app.container.make(EventRegistry), app.container, { app, observer: fake }).dispatch(new Registered(3));
+
+      await new EventDispatcher(app.container.make(EventRegistry), app.container, { app, observer: fake }).dispatch(
+        new Registered(3),
+      );
       fake.assertDispatched(Registered, (event) => event.userId === 3);
     } finally {
       off();
     }
-    expect(seen.map(({ name, userId }) => `${name} ${String(userId)}`)).toEqual(['auth.registered 2', 'Plain undefined', 'auth.registered 3']);
+
+    expect(seen.map(({ name, userId }) => `${name} ${String(userId)}`)).toEqual([
+      'auth.registered 2',
+      'Plain undefined',
+      'auth.registered 3',
+    ]);
     expect(seen[0]!.listeners).toEqual(['(anonymous)']);
     expect(ran).toEqual([1, 2]);
   });

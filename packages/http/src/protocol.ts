@@ -339,6 +339,7 @@ export const PURPOSE_HEADER = 'purpose';
  */
 export function isPrefetch(request: Request): boolean {
   const purpose = `${request.headers.get(PURPOSE_HEADER) ?? ''},${request.headers.get('sec-purpose') ?? ''}`;
+
   return /(^|[\s,;])prefetch($|[\s,;])/i.test(purpose);
 }
 
@@ -368,8 +369,10 @@ export type RegionOutcomeStatus = 'unauthorized' | 'forbidden' | 'exception';
 /** The region `request` asks for (`x-marmeon-region`, with `x-marmeon`), or undefined for any other request. */
 export function regionOf(request: Request): RegionKind | undefined {
   const { headers } = request;
+
   if (!speaksProtocol(headers)) return undefined;
   const region = headers.get(REGION_HEADER);
+
   return region === 'island' || region === 'layer' ? region : undefined;
 }
 
@@ -377,7 +380,10 @@ export function regionOf(request: Request): RegionKind | undefined {
  * The wire format of a region (an island): the page object of the route it shows — its component, props, URL and query,
  * deferred and merged props — without the page's language, zone and address form (`locale`, `fallbackLocale`, `timeZone`, `urlLocales`): it renders in the page's.
  */
-export type RegionObject = Omit<PageObject, 'locale' | 'fallbackLocale' | 'timeZone' | 'urlLocales' | 'alternates' | 'streamedProps' | 'layer' | 'layers' | 'flash'>;
+export type RegionObject = Omit<
+  PageObject,
+  'locale' | 'fallbackLocale' | 'timeZone' | 'urlLocales' | 'alternates' | 'streamedProps' | 'layer' | 'layers' | 'flash'
+>;
 
 /** Id of the `<script type="application/json">` that carries the initial page. */
 export const PAGE_SCRIPT_ID = 'marmeon-page';
@@ -407,8 +413,12 @@ export function sitePath(url: unknown): string | undefined {
     // Both special schemes: a path keeps the placeholder's host and scheme on either.
     const paths = (['http:', 'https:'] as const).map((protocol) => {
       const parsed = new URL(url, `${protocol}//local.invalid`);
-      return parsed.host === 'local.invalid' && parsed.protocol === protocol && !parsed.pathname.startsWith('//') ? parsed.pathname + parsed.search : undefined;
+
+      return parsed.host === 'local.invalid' && parsed.protocol === protocol && !parsed.pathname.startsWith('//')
+        ? parsed.pathname + parsed.search
+        : undefined;
     });
+
     return paths[0] !== undefined && paths[0] === paths[1] ? paths[0] : undefined;
   } catch {
     return undefined;
@@ -418,5 +428,6 @@ export function sitePath(url: unknown): string | undefined {
 /** A backslash (read as `/`), a space or a control character (the parser drops some of them). */
 function unsafeCharacter(character: string): boolean {
   const code = character.charCodeAt(0);
+
   return character === '\\' || code <= 0x20 || code === 0x7f;
 }

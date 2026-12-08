@@ -7,7 +7,8 @@ const pageOf = (file: string) => {
   const doc = /^docs\/([a-z-]+)\.md$/.exec(file)?.[1];
   return doc ? `/docs/${doc}` : undefined;
 };
-const render = (source: string, file = 'docs/routing.md') => renderMarkdown(source, { file, pageOf, highlight: (code) => `<pre>${code}</pre>` });
+const render = (source: string, file = 'docs/routing.md') =>
+  renderMarkdown(source, { file, pageOf, highlight: (code) => `<pre>${code}</pre>` });
 
 /** The tree as markup — what React renders from it. */
 function html(nodes: readonly DocNode[]): string {
@@ -15,7 +16,9 @@ function html(nodes: readonly DocNode[]): string {
     .map((node) => {
       if (typeof node === 'string') return node.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       if ('html' in node) return node.html;
-      const attributes = Object.entries(node.a ?? {}).map(([name, value]) => (value === '' ? ` ${name}` : ` ${name}="${value}"`)).join('');
+      const attributes = Object.entries(node.a ?? {})
+        .map(([name, value]) => (value === '' ? ` ${name}` : ` ${name}="${value}"`))
+        .join('');
       return `<${node.t}${attributes}>${html(node.c ?? [])}</${node.t}>`;
     })
     .join('');
@@ -23,7 +26,9 @@ function html(nodes: readonly DocNode[]): string {
 
 describe('the markdown of a page', () => {
   it('shows raw HTML as text — a <script> in a page never becomes markup', () => {
-    const { body } = render('# T\n\n<script>alert(1)</script>\n\nText <img src=x onerror=alert(1)> and <b>bold</b>.\n\n[x](javascript:alert(1))');
+    const { body } = render(
+      '# T\n\n<script>alert(1)</script>\n\nText <img src=x onerror=alert(1)> and <b>bold</b>.\n\n[x](javascript:alert(1))',
+    );
     const markup = html(body);
     expect(markup).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(markup).toContain('&lt;img src=x onerror=alert(1)&gt;');
@@ -60,14 +65,20 @@ describe('the markdown of a page', () => {
   });
 
   it('renders GitHub alerts as callouts, tables with their alignment, code blocks through the highlighter', () => {
-    const markup = html(render('# H\n\n> [!WARNING]\n> Careful.\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```').body);
-    expect(markup).toContain('<aside class="callout warning" role="note"><p class="callout-title">Warning</p><p>Careful.</p></aside>');
+    const markup = html(
+      render('# H\n\n> [!WARNING]\n> Careful.\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```').body,
+    );
+    expect(markup).toContain(
+      '<aside class="callout warning" role="note"><p class="callout-title">Warning</p><p>Careful.</p></aside>',
+    );
     expect(markup).toContain('<th class="left">a</th><th class="right">b</th>');
     expect(markup).toContain('<pre>const x = 1;\n</pre>');
   });
 
   it('splits the page into sections for the search: heading, anchor, its prose and its code blocks apart', () => {
-    const { sections } = render('# @marmeon/x\n\nIntro.\n\n## Locks\n\nUse `onOneServer()`.\n\n```ts\ns.command(x).onOneServer();\n```');
+    const { sections } = render(
+      '# @marmeon/x\n\nIntro.\n\n## Locks\n\nUse `onOneServer()`.\n\n```ts\ns.command(x).onOneServer();\n```',
+    );
     expect(sections).toEqual([
       { heading: '@marmeon/x', anchor: '', depth: 1, text: 'Intro.', code: '' },
       { heading: 'Locks', anchor: 'locks', depth: 2, text: 'Use onOneServer().', code: 's.command(x).onOneServer();' },
@@ -84,7 +95,9 @@ describe('the markdown of a page', () => {
   });
 
   it('keeps a link to a package README a page link, which no page answers — the link check reports it, code text would hide it', () => {
-    const { body, fileLinks } = render('# H\n\nSee [the router](../packages/router/README.md#middleware) and [http](../packages/http/README.md).');
+    const { body, fileLinks } = render(
+      '# H\n\nSee [the router](../packages/router/README.md#middleware) and [http](../packages/http/README.md).',
+    );
     expect(html(body)).toContain('<a href="/packages/router/README.md#middleware" data-internal>the router</a>');
     expect(html(body)).toContain('<a href="/packages/http/README.md" data-internal>http</a>');
     expect(fileLinks).toEqual([]);
@@ -93,7 +106,9 @@ describe('the markdown of a page', () => {
   it('puts the file name of a code block with title="…" above it — a figure with its caption', () => {
     const { body, sections } = render('# H\n\n```ts title="a/b.ts"\nconst x = 1;\n```');
     expect(html(body)).toBe('<figure class="code"><figcaption>a/b.ts</figcaption><pre>const x = 1;\n</pre></figure>');
-    expect(body).toEqual([{ t: 'figure', a: { class: 'code' }, c: [{ t: 'figcaption', c: ['a/b.ts'] }, { html: '<pre>const x = 1;\n</pre>' }] }]);
+    expect(body).toEqual([
+      { t: 'figure', a: { class: 'code' }, c: [{ t: 'figcaption', c: ['a/b.ts'] }, { html: '<pre>const x = 1;\n</pre>' }] },
+    ]);
     expect(sections[0]).toMatchObject({ text: '', code: 'const x = 1;' });
   });
 
@@ -103,7 +118,9 @@ describe('the markdown of a page', () => {
     const titled = renderMarkdown('```tsx title="views/Show.tsx"\nx\n```', { file: 'docs/x.md', pageOf, highlight });
     const plain = renderMarkdown('```tsx\nx\n```\n\n```\ny\n```', { file: 'docs/x.md', pageOf, highlight });
     expect(languages).toEqual(['tsx', 'tsx', '']);
-    expect(titled.body).toEqual([{ t: 'figure', a: { class: 'code' }, c: [{ t: 'figcaption', c: ['views/Show.tsx'] }, { html: '<pre>x\n</pre>' }] }]);
+    expect(titled.body).toEqual([
+      { t: 'figure', a: { class: 'code' }, c: [{ t: 'figcaption', c: ['views/Show.tsx'] }, { html: '<pre>x\n</pre>' }] },
+    ]);
     expect(plain.body).toEqual([{ html: '<pre>x\n</pre>' }, { html: '<pre>y\n</pre>' }]);
   });
 
@@ -118,7 +135,9 @@ describe('the markdown of a page', () => {
     expect(PENDING_MARKER).toBe('<!-- docs:pending -->');
     expect(placeholder.pending).toBe(true);
     expect(placeholder.title).toBe('Routing');
-    expect(html(placeholder.body)).toBe('<aside class="callout note" role="note"><p class="callout-title">Note</p><p>This page is being written.</p></aside>');
+    expect(html(placeholder.body)).toBe(
+      '<aside class="callout note" role="note"><p class="callout-title">Note</p><p>This page is being written.</p></aside>',
+    );
     expect(JSON.stringify(placeholder)).not.toContain('docs:pending');
     const finished = render('# Routing\n\nText.\n', 'docs/routing.md');
     expect(finished.pending).toBe(false);

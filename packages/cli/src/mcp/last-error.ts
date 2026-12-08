@@ -20,18 +20,30 @@ export const LAST_ERROR_TOOL: McpTool = {
 
 function lastError(_input: Readonly<Record<string, unknown>>, { root }: ToolContext): Promise<ToolDocument> {
   const file = readRegularIn(root, FILE, MAX_BYTES);
+
   if (file) {
-    return Promise.resolve({ format: 1, path: FILE, exists: true, modifiedAt: file.modifiedAt.toISOString(), text: file.text, truncated: file.truncated, warnings: [] });
+    return Promise.resolve({
+      format: 1,
+      path: FILE,
+      exists: true,
+      modifiedAt: file.modifiedAt.toISOString(),
+      text: file.text,
+      truncated: file.truncated,
+      warnings: [],
+    });
   }
+
   // A link or anything but a file is not read — and said, or the agent would take it for "no error yet".
   const present = exists(join(root, FILE));
   const warnings = present ? [`${FILE} is not a regular file inside the app, so it was not read.`] : [];
+
   return Promise.resolve({ format: 1, path: FILE, exists: false, modifiedAt: null, text: null, truncated: false, warnings });
 }
 
 function exists(path: string): boolean {
   try {
     lstatSync(path);
+
     return true;
   } catch {
     return false;

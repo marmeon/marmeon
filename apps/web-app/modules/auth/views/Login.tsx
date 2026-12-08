@@ -114,7 +114,13 @@ export default function Login({ appName, old, remember: rememberOffered }: Props
         {rememberOffered && (
           <p>
             <label>
-              <input type="checkbox" name="remember" checked={form.data.remember === true} onChange={(e) => form.set('remember', e.target.checked)} /> {t('login.remember')}
+              <input
+                type="checkbox"
+                name="remember"
+                checked={form.data.remember === true}
+                onChange={(e) => form.set('remember', e.target.checked)}
+              />{' '}
+              {t('login.remember')}
             </label>
           </p>
         )}
@@ -133,7 +139,8 @@ export default function Login({ appName, old, remember: rememberOffered }: Props
       {/* The buttons of the providers that are active (modules/oauth); none when none is configured. */}
       <Island route="oauth.sign-in" />
       <p>
-        <Link route="auth.password.request">{t('login.forgot')}</Link> · {t('login.new_here')} <Link route="auth.register">{t('login.register')}</Link>
+        <Link route="auth.password.request">{t('login.forgot')}</Link> · {t('login.new_here')}{' '}
+        <Link route="auth.register">{t('login.register')}</Link>
       </p>
       <p>
         <small>

@@ -1,7 +1,15 @@
 import { environment } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { localLocation } from '@marmeon/router/internal';
-import { answersWithData, isProtocolRequest, LOCATION_HEADER, PAGE_HEADER, REGION_HEADER, RELOAD_HEADER, SUPPORTED_PROTOCOLS } from '@marmeon/http/internal';
+import {
+  answersWithData,
+  isProtocolRequest,
+  LOCATION_HEADER,
+  PAGE_HEADER,
+  REGION_HEADER,
+  RELOAD_HEADER,
+  SUPPORTED_PROTOCOLS,
+} from '@marmeon/http/internal';
 
 /**
  * The answer to a request of the page protocol that names a version this server does not speak — or none: `409` with the
@@ -18,11 +26,16 @@ import { answersWithData, isProtocolRequest, LOCATION_HEADER, PAGE_HEADER, REGIO
 export function protocolGate(request: Request, supported: ReadonlySet<string> = SUPPORTED_PROTOCOLS): Response | undefined {
   if (!isProtocolRequest(request)) return undefined;
   const version = request.headers.get(PAGE_HEADER);
+
   if (version !== null && supported.has(version)) return undefined;
   const explained = environment.isDevelopment() || environment.isTest();
   const body = explained
-    ? withCode('H1', `This request of the page protocol names version ${JSON.stringify((version ?? '').slice(0, 32))}; this server speaks ${[...supported].join(', ')}. The page was built by another version of Marmeon — it loads again.`)
+    ? withCode(
+        'H1',
+        `This request of the page protocol names version ${JSON.stringify((version ?? '').slice(0, 32))}; this server speaks ${[...supported].join(', ')}. The page was built by another version of Marmeon — it loads again.`,
+      )
     : null;
+
   return new Response(body, {
     status: 409,
     headers: {
@@ -49,9 +62,11 @@ function isPageLoad(request: Request): boolean {
 /** The page a write came from, when `Referer` names one of this site — a foreign address is never the place to load. */
 function sameSiteReferer(request: Request): string | undefined {
   const referer = request.headers.get('referer');
+
   if (referer === null) return undefined;
   try {
     const url = new URL(referer);
+
     return url.origin === new URL(request.url).origin ? ownLocation(url) : undefined;
   } catch {
     return undefined;

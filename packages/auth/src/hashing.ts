@@ -115,7 +115,12 @@ type Parsed =
   | { readonly id: 'argon2id'; readonly options: Argon2Options; readonly salt: Buffer; readonly hash: Buffer }
   | { readonly id: 'scrypt'; readonly options: ScryptOptions; readonly salt: Buffer; readonly hash: Buffer };
 
-const scryptAsync = promisify(crypto.scrypt) as (password: Buffer, salt: Buffer, length: number, options: crypto.ScryptOptions) => Promise<Buffer>;
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: Buffer,
+  salt: Buffer,
+  length: number,
+  options: crypto.ScryptOptions,
+) => Promise<Buffer>;
 
 /** argon2 needs Node ≥ 24.7 built with OpenSSL ≥ 3.2 (the official builds are). */
 export function argon2Available(): boolean {
@@ -163,8 +168,10 @@ export class PasswordHasher implements Hasher {
 
   constructor(options: HasherOptions = DEFAULT_HASHER_OPTIONS) {
     const internals = pendingInternals ?? {};
+
     pendingInternals = undefined;
     const isArgon2Available = internals.isArgon2Available ?? argon2Available();
+
     if (options.driver === 'argon2id' && !isArgon2Available) {
       throw new HashError(
         withCode(
@@ -174,6 +181,7 @@ export class PasswordHasher implements Hasher {
         ),
       );
     }
+
     for (const problem of problems(options)) throw new HashError(withCode('A2', `Invalid hashing configuration: ${problem}.`));
     this.#options = options;
     this.#isArgon2Available = isArgon2Available;
@@ -189,17 +197,21 @@ export class PasswordHasher implements Hasher {
       this.#options.driver === 'argon2id'
         ? { id: 'argon2id', options: this.#options.argon2, salt, hash: Buffer.alloc(0) }
         : { id: 'scrypt', options: this.#options.scrypt, salt, hash: Buffer.alloc(0) };
+
     return format({ ...parsed, hash: await derive(parsed, bytes, HASH_BYTES) }) as PasswordHash;
   }
 
   async verify(password: string, hash: PasswordHash): Promise<boolean> {
     if (typeof password !== 'string' || typeof hash !== 'string') return false;
     const bytes = encode(password);
+
     if (!bytes || bytes.byteLength > MAX_PASSWORD_BYTES) return false;
     const parsed = parse(hash);
+
     // A broken hash answers in the time of a real check, not at once.
     if (!parsed || (parsed.id === 'argon2id' && !this.#isArgon2Available)) return this.dummyVerify(password);
     const started = this.#now();
+
     try {
       return crypto.timingSafeEqual(await derive(parsed, bytes, parsed.hash.byteLength), parsed.hash);
     } catch {
@@ -212,13 +224,17 @@ export class PasswordHasher implements Hasher {
   async failureFloorMs(): Promise<number> {
     // The configured costs always count, even before any hash was checked.
     if (!this.#minimums.has(this.#configuredSet)) await this.dummyVerify('');
+
     return Math.max(0, ...this.#minimums.values());
   }
 
   #configured(): Parsed {
     const salt = Buffer.alloc(0);
     const hash = Buffer.alloc(0);
-    return this.#options.driver === 'argon2id' ? { id: 'argon2id', options: this.#options.argon2, salt, hash } : { id: 'scrypt', options: this.#options.scrypt, salt, hash };
+
+    return this.#options.driver === 'argon2id'
+      ? { id: 'argon2id', options: this.#options.argon2, salt, hash }
+      : { id: 'scrypt', options: this.#options.scrypt, salt, hash };
   }
 
   /**
@@ -229,16 +245,21 @@ export class PasswordHasher implements Hasher {
   #record(parsed: Parsed, ms: number): void {
     const set = setOf(parsed);
     const known = this.#minimums.get(set);
+
     if (known !== undefined) {
       if (ms < known) this.#minimums.set(set, ms);
+
       return;
     }
+
     if (this.#minimums.size >= MAX_PARAMETER_SETS) {
       const others = [...this.#minimums].filter(([other]) => other !== this.#configuredSet);
       const [cheapest, value] = others.reduce((low, entry) => (entry[1] < low[1] ? entry : low));
+
       if (ms <= value && set !== this.#configuredSet) return;
       this.#minimums.delete(cheapest);
     }
+
     this.#minimums.set(set, ms);
     if (set !== this.#configuredSet && !this.#sighted.has(set)) {
       this.#sighted.add(set);
@@ -255,12 +276,15 @@ export class PasswordHasher implements Hasher {
     try {
       const salt = crypto.randomBytes(SALT_BYTES);
       const password = crypto.randomBytes(18);
+
       for (const [run, gap] of this.#gapsMs.entries()) {
         await sleep(gap, undefined, { ref: false });
         const started = this.#now();
+
         await derive({ ...parsed, salt }, password, HASH_BYTES);
         const took = this.#now() - started;
         const known = this.#minimums.get(set);
+
         if (known === undefined) return; // evicted meanwhile
         if (took < known) this.#minimums.set(set, took);
         else if (run >= REMEASURE_MIN_RUNS - 1) return;
@@ -272,8 +296,10 @@ export class PasswordHasher implements Hasher {
 
   needsRehash(hash: PasswordHash): boolean {
     const parsed = parse(hash);
+
     if (!parsed || parsed.id !== this.#options.driver || parsed.hash.byteLength !== HASH_BYTES) return true;
     const wanted: object = parsed.id === 'argon2id' ? this.#options.argon2 : this.#options.scrypt;
+
     return Object.entries(wanted).some(([key, value]) => (parsed.options as unknown as Record<string, number>)[key] !== value);
   }
 
@@ -281,6 +307,7 @@ export class PasswordHasher implements Hasher {
     // A reference hash with the configured costs, made on first use (a random password nobody knows).
     this.#dummy ??= this.make(crypto.randomBytes(18).toString('base64'));
     await this.verify(password, await this.#dummy);
+
     return false;
   }
 }
@@ -296,8 +323,11 @@ function setOf(parsed: Parsed): string {
  */
 export function assertHashable(password: string): Buffer {
   const bytes = encode(password);
+
   if (!bytes) throw new HashError(withCode('A2', 'A password must be a well-formed string (no lone surrogates).'));
-  if (bytes.byteLength > MAX_PASSWORD_BYTES) throw new HashError(withCode('A2', `Passwords are limited to ${MAX_PASSWORD_BYTES} bytes.`));
+  if (bytes.byteLength > MAX_PASSWORD_BYTES)
+    throw new HashError(withCode('A2', `Passwords are limited to ${MAX_PASSWORD_BYTES} bytes.`));
+
   return bytes;
 }
 
@@ -315,11 +345,15 @@ const SCRYPT = new RegExp(`^\\$scrypt\\$ln=(\\d{1,2}),r=(\\d{1,3}),p=(\\d{1,3})\
 function format(parsed: Parsed): string {
   const salt = b64(parsed.salt);
   const hash = b64(parsed.hash);
+
   if (parsed.id === 'argon2id') {
     const { memory, time, parallelism } = parsed.options;
+
     return `$argon2id$v=${ARGON2_VERSION}$m=${memory},t=${time},p=${parallelism}$${salt}$${hash}`;
   }
+
   const { cost, blockSize, parallelism } = parsed.options;
+
   return `$scrypt$ln=${cost},r=${blockSize},p=${parallelism}$${salt}$${hash}`;
 }
 
@@ -328,21 +362,31 @@ function parse(hash: string): Parsed | undefined {
   if (hash.length > 512) return undefined;
   let parsed: Parsed | undefined;
   const argon2 = ARGON2.exec(hash);
+
   if (argon2) {
     if (Number(argon2[1]) !== ARGON2_VERSION) return undefined;
     const options = { memory: Number(argon2[2]), time: Number(argon2[3]), parallelism: Number(argon2[4]) };
+
     parsed = { id: 'argon2id', options, salt: unb64(argon2[5]!), hash: unb64(argon2[6]!) };
   }
+
   const scrypt = SCRYPT.exec(hash);
+
   if (scrypt) {
     const options = { cost: Number(scrypt[1]), blockSize: Number(scrypt[2]), parallelism: Number(scrypt[3]) };
+
     parsed = { id: 'scrypt', options, salt: unb64(scrypt[4]!), hash: unb64(scrypt[5]!) };
   }
+
   if (!parsed) return undefined;
   const options: HasherOptions =
-    parsed.id === 'argon2id' ? { ...DEFAULT_HASHER_OPTIONS, driver: 'argon2id', argon2: parsed.options } : { ...DEFAULT_HASHER_OPTIONS, driver: 'scrypt', scrypt: parsed.options };
+    parsed.id === 'argon2id'
+      ? { ...DEFAULT_HASHER_OPTIONS, driver: 'argon2id', argon2: parsed.options }
+      : { ...DEFAULT_HASHER_OPTIONS, driver: 'scrypt', scrypt: parsed.options };
+
   if (problems(options).length) return undefined;
   const within = (bytes: Buffer, [min, max]: readonly [number, number]) => bytes.byteLength >= min && bytes.byteLength <= max;
+
   return within(parsed.salt, HASH_LIMITS.salt) && within(parsed.hash, HASH_LIMITS.hash) ? parsed : undefined;
 }
 
@@ -350,33 +394,49 @@ function parse(hash: string): Parsed | undefined {
 export function problems(options: HasherOptions): string[] {
   const found: string[] = [];
   const check = (name: string, value: number, [min, max]: readonly [number, number]) => {
-    if (!Number.isInteger(value) || value < min || value > max) found.push(`${name} must be a whole number from ${min} to ${max}, got ${value}`);
+    if (!Number.isInteger(value) || value < min || value > max)
+      found.push(`${name} must be a whole number from ${min} to ${max}, got ${value}`);
   };
+
   if (options.driver === 'argon2id') {
     const { memory, time, parallelism } = options.argon2;
+
     check('argon2 memory (KiB)', memory, HASH_LIMITS.argon2.memory);
     check('argon2 time', time, HASH_LIMITS.argon2.time);
     check('argon2 parallelism', parallelism, HASH_LIMITS.argon2.parallelism);
     if (memory < 8 * parallelism) found.push('argon2 memory must be at least 8 KiB per lane');
   } else {
     const { cost, blockSize, parallelism } = options.scrypt;
+
     check('scrypt cost (log2 N)', cost, HASH_LIMITS.scrypt.cost);
     check('scrypt block size', blockSize, HASH_LIMITS.scrypt.blockSize);
     check('scrypt parallelism', parallelism, HASH_LIMITS.scrypt.parallelism);
-    if (128 * 2 ** cost * blockSize > HASH_LIMITS.scryptMemory) found.push(`scrypt needs more than ${HASH_LIMITS.scryptMemory / 1024 / 1024} MiB (128 · N · r)`);
+    if (128 * 2 ** cost * blockSize > HASH_LIMITS.scryptMemory)
+      found.push(`scrypt needs more than ${HASH_LIMITS.scryptMemory / 1024 / 1024} MiB (128 · N · r)`);
   }
+
   return found;
 }
 
 function derive(parsed: Parsed, password: Buffer, length: number): Promise<Buffer> {
   if (parsed.id === 'scrypt') {
     const { cost, blockSize, parallelism } = parsed.options;
-    return scryptAsync(password, parsed.salt, length, { N: 2 ** cost, r: blockSize, p: parallelism, maxmem: HASH_LIMITS.scryptMemory + 1024 * 1024 });
+
+    return scryptAsync(password, parsed.salt, length, {
+      N: 2 ** cost,
+      r: blockSize,
+      p: parallelism,
+      maxmem: HASH_LIMITS.scryptMemory + 1024 * 1024,
+    });
   }
+
   const { memory, time, parallelism } = parsed.options;
+
   return new Promise((resolve, reject) =>
-    crypto.argon2('argon2id', { message: password, nonce: parsed.salt, memory, passes: time, parallelism, tagLength: length }, (error, key) =>
-      error ? reject(error) : resolve(key),
+    crypto.argon2(
+      'argon2id',
+      { message: password, nonce: parsed.salt, memory, passes: time, parallelism, tagLength: length },
+      (error, key) => (error ? reject(error) : resolve(key)),
     ),
   );
 }
@@ -390,5 +450,6 @@ function b64(bytes: Buffer): string {
 /** Strict: Node's decoder skips what it cannot read, so only canonical encodings are accepted. */
 function unb64(text: string): Buffer {
   const bytes = Buffer.from(text, 'base64');
+
   return b64(bytes) === text ? bytes : Buffer.alloc(0);
 }

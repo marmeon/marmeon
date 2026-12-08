@@ -14,7 +14,12 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
   const [supported, setSupported] = useState(false);
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<{ field?: string; message: string; sudo?: boolean; target?: { form: 'release' | 'remove'; id: number } } | null>(null);
+  const [error, setError] = useState<{
+    field?: string;
+    message: string;
+    sudo?: boolean;
+    target?: { form: 'release' | 'remove'; id: number };
+  } | null>(null);
   const [working, setWorking] = useState(false);
   // The recovery codes of the first factor are in this answer only — kept in this component's memory, gone when it closes.
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -29,7 +34,12 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
   // Sudo mode ran out (423): the page asks for the password again, nothing is retried by itself.
   // `target` names the form of a row that asked: its message appears there, not under "Add a passkey".
   const fail = (result: { status: number; data: Record<string, any> }, target?: { form: 'release' | 'remove'; id: number }) =>
-    setError({ field: result.data.field, message: typeof result.data.error === 'string' ? result.data.error : t('passkeys.register_failed'), sudo: result.status === 423, ...(target ? { target } : {}) });
+    setError({
+      field: result.data.field,
+      message: typeof result.data.error === 'string' ? result.data.error : t('passkeys.register_failed'),
+      sudo: result.status === 423,
+      ...(target ? { target } : {}),
+    });
 
   async function add() {
     setWorking(true);
@@ -43,7 +53,11 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
       } catch {
         return setError({ message: t('passkeys.cancelled') });
       }
-      const done = await postJson(route('auth.passkeys.store'), { response: credential, name: name.trim() || t('passkeys.name_default'), password });
+      const done = await postJson(route('auth.passkeys.store'), {
+        response: credential,
+        name: name.trim() || t('passkeys.name_default'),
+        password,
+      });
       // The session ended while the passkey was being added (nothing was stored): the sign-in is the next page.
       if (done.status === 401) return window.location.assign(route('auth.login'));
       if (!done.ok) return fail(done);
@@ -149,7 +163,9 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
                       aria-invalid={error?.target?.form === 'release' && error.target.id === passkey.id}
                     />{' '}
                     <button type="submit">{t('passkeys.release')}</button>
-                    {error?.target?.form === 'release' && error.target.id === passkey.id && <small role="alert"> {error.message}</small>}
+                    {error?.target?.form === 'release' && error.target.id === passkey.id && (
+                      <small role="alert"> {error.message}</small>
+                    )}
                   </form>
                 </>
               )}
@@ -162,7 +178,12 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
                     void rename(passkey.id, renaming.name);
                   }}
                 >
-                  <input aria-label={t('passkeys.name')} value={renaming.name} maxLength={100} onChange={(e) => setRenaming({ id: passkey.id, name: e.target.value })} />{' '}
+                  <input
+                    aria-label={t('passkeys.name')}
+                    value={renaming.name}
+                    maxLength={100}
+                    onChange={(e) => setRenaming({ id: passkey.id, name: e.target.value })}
+                  />{' '}
                   <button type="submit">{t('passkeys.save')}</button>
                 </form>
               ) : (
@@ -184,7 +205,9 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
                         <br />
                       </>
                     )}
-                    <label htmlFor={`remove-password-${passkey.id}`}>{passkey.suspended && !lastFactor ? t('passkeys.suspended_remove_password') : t('passkeys.remove_password')}</label>{' '}
+                    <label htmlFor={`remove-password-${passkey.id}`}>
+                      {passkey.suspended && !lastFactor ? t('passkeys.suspended_remove_password') : t('passkeys.remove_password')}
+                    </label>{' '}
                     <input
                       id={`remove-password-${passkey.id}`}
                       type="password"
@@ -195,7 +218,9 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
                     />
                   </p>
                   <button type="submit">{t('passkeys.remove')}</button>
-                  {error?.target?.form === 'remove' && error.target.id === passkey.id && <small role="alert"> {error.message}</small>}
+                  {error?.target?.form === 'remove' && error.target.id === passkey.id && (
+                    <small role="alert"> {error.message}</small>
+                  )}
                 </form>
               ) : (
                 <button type="button" onClick={() => setRemoving({ id: passkey.id, password: '' })}>
@@ -230,7 +255,14 @@ export default function Passkeys({ passkeys, lastFactor, firstFactor, verified }
               <p>
                 <label htmlFor="passkey-name">{t('passkeys.name')}</label>
                 <br />
-                <input id="passkey-name" name="name" type="text" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+                <input
+                  id="passkey-name"
+                  name="name"
+                  type="text"
+                  maxLength={100}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
               </p>
               <p>
                 <label htmlFor="passkey-password">{t('passkeys.password')}</label>

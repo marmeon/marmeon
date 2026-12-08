@@ -28,16 +28,31 @@ export async function loadOtelApi(load: ImportOtelApi = importApi): Promise<Otel
   try {
     const module = (await load()) as Partial<OtelApi> & { default?: Partial<OtelApi> };
     const api = (typeof module.trace === 'object' ? module : module.default) as OtelApi | undefined;
+
     if (!api || typeof api.trace?.getTracer !== 'function' || typeof api.context?.with !== 'function') {
-      throw new OtelSetupError(withCode('S4', `The installed "@opentelemetry/api" is not the OpenTelemetry API 1.x: ${OTEL_INSTALL}`));
+      throw new OtelSetupError(
+        withCode('S4', `The installed "@opentelemetry/api" is not the OpenTelemetry API 1.x: ${OTEL_INSTALL}`),
+      );
     }
+
     return api;
   } catch (error) {
     if (error instanceof OtelSetupError) throw error;
     const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-    if ((code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') && typeof message === 'string' && message.includes('@opentelemetry/api')) {
-      throw new OtelSetupError(withCode('S4', `@marmeon/otel needs the OpenTelemetry API, which is not installed in this app: ${OTEL_INSTALL} (the SDK and an exporter are the app's, see docs/observability.md#installation).`));
+
+    if (
+      (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') &&
+      typeof message === 'string' &&
+      message.includes('@opentelemetry/api')
+    ) {
+      throw new OtelSetupError(
+        withCode(
+          'S4',
+          `@marmeon/otel needs the OpenTelemetry API, which is not installed in this app: ${OTEL_INSTALL} (the SDK and an exporter are the app's, see docs/observability.md#installation).`,
+        ),
+      );
     }
+
     throw error;
   }
 }
@@ -49,14 +64,17 @@ export async function loadOtelApi(load: ImportOtelApi = importApi): Promise<Otel
  */
 export function sdkRegistered(api: OtelApi): boolean {
   const provider = api.trace.getTracerProvider();
+
   // Another copy of the API (a second 1.x in node_modules) registered its provider: it is a real one.
   if (!(provider instanceof api.ProxyTracerProvider)) return true;
+
   return provider.getDelegate() !== new api.ProxyTracerProvider().getDelegate();
 }
 
 /** Whether a context manager propagates contexts (`AsyncLocalStorageContextManager`, which `NodeSDK` registers). */
 export function contextPropagates(api: OtelApi): boolean {
   const key = api.createContextKey('@marmeon/otel probe');
+
   return api.context.with(api.ROOT_CONTEXT.setValue(key, true), () => api.context.active().getValue(key) === true);
 }
 
@@ -80,13 +98,18 @@ export function flushSdk(api: OtelApi, deadlineMs: number): Promise<SdkFlush> {
     // the SDK's provider, and a provider without it is none to flush.
     const provider: unknown = api.trace.getTracerProvider();
     const getDelegate = (provider as { getDelegate?: unknown } | null)?.getDelegate;
+
     if (typeof getDelegate !== 'function') return 'none';
     const delegate: unknown = getDelegate.call(provider);
+
     if ((typeof delegate !== 'object' && typeof delegate !== 'function') || delegate === null) return 'none';
     const forceFlush = (delegate as { forceFlush?: unknown }).forceFlush;
+
     if (typeof forceFlush !== 'function') return 'none';
     await forceFlush.call(delegate);
+
     return 'flushed';
   })().catch((): SdkFlush => 'failed');
+
   return Promise.race([flushing, deadline]).finally(() => clearTimeout(timer));
 }

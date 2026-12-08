@@ -34,13 +34,16 @@ export class OnceStore {
   /** The keys held now — those not expired. */
   keys(): string[] {
     const now = this.#now();
+
     return [...this.#values].filter(([, kept]) => kept.expiresAt === undefined || kept.expiresAt > now).map(([key]) => key);
   }
 
   /** The headers of a page request: what is held, under which scope — none when nothing is. */
   headers(): Record<string, string> {
     const keys = this.keys();
+
     if (keys.length === 0) return {};
+
     return { [ONCE_HEADER]: keys.join(','), ...(this.#scope !== undefined ? { [ONCE_SCOPE_HEADER]: this.#scope } : {}) };
   }
 
@@ -54,16 +57,21 @@ export class OnceStore {
       this.#values.clear();
       this.#scope = page.onceScope;
     }
+
     let props: Record<string, unknown> | undefined;
+
     for (const [name, info] of Object.entries(page.onceProps)) {
       if (Object.hasOwn(page.props, name)) {
         this.#values.set(info.key, { value: page.props[name], expiresAt: info.expiresAt });
         continue;
       }
+
       // Skipped by the server because it is held: back in, as it was received (even if it expired since it was named).
       const kept = this.#values.get(info.key);
+
       if (kept) (props ??= { ...page.props })[name] = kept.value;
     }
+
     return props ? { ...page, props } : page;
   }
 

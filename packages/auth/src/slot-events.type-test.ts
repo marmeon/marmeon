@@ -19,7 +19,11 @@ interface EditorUser {
 declare class OfficeUsers implements UserProvider<OfficeUser> {
   findById(id: number): Promise<Credentials<OfficeUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<OfficeUser> | undefined>;
-  updatePasswordHash(id: number, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: number,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: number, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: number | undefined }>;
 }
@@ -45,6 +49,7 @@ listen(SlotSignedIn, (event) => {
 const appListener = (_event: InstanceType<typeof AppSignedIn>): void => {};
 const slotListener = (_event: InstanceType<typeof SlotSignedIn>): void => {};
 const officeListener = (_event: InstanceType<typeof OfficeSignedIn>): void => {};
+
 listen(SlotSignedIn, slotListener);
 listen(OfficeSignedIn, officeListener);
 listen(AppSignedIn, appListener);

@@ -19,7 +19,8 @@ const document = { headers: { accept: 'text/html' } };
 /** The markup of a document: its data blocks (the page object, the islands) cut out, as in docs/testing-pages.md#server-rendering. */
 const markupOf = (body: string) => body.replace(/<script type="application\/json"[^>]*>[\s\S]*?<\/script>/g, '');
 /** The layer's content: from its dialog to the frame's own close button, which comes after it. */
-const layerOf = (markup: string) => markup.slice(markup.indexOf('<dialog'), markup.lastIndexOf('<button', markup.indexOf('data-marmeon-layer-close')));
+const layerOf = (markup: string) =>
+  markup.slice(markup.indexOf('<dialog'), markup.lastIndexOf('<button', markup.indexOf('data-marmeon-layer-close')));
 
 /** The first control in the layer's content: what `showModal()` focuses (the frame's close button comes after it). */
 const firstControlOf = (layer: string) => layer.match(/<(?:a|button|input|select|textarea)[\s>]/)?.[0];
@@ -31,11 +32,16 @@ describe('a new API token, answered to a browser without JavaScript', { timeout:
     const login = await app.post('/login', { form: { email: ada.email, password: 'password' } });
     const response = await app
       .withCookie(session, login.cookie(session)!)
-      .post('/settings/tokens', { form: { current_password: 'password', name: 'Backup script', abilities: 'users:read' }, ...document })
+      .post('/settings/tokens', {
+        form: { current_password: 'password', name: 'Backup script', abilities: 'users:read' },
+        ...document,
+      })
       .assertOk()
       .assertServerRendered();
     const markup = markupOf(response.body);
-    expect(markup).toContain('<a href="/settings/tokens" aria-current="page" data-current="" data-layer-done="" autofocus="">Done — I copied it</a>');
+    expect(markup).toContain(
+      '<a href="/settings/tokens" aria-current="page" data-current="" data-layer-done="" autofocus="">Done — I copied it</a>',
+    );
     expect(layerOf(markup)).not.toContain('<button type="button"');
     expect(firstControlOf(layerOf(markup))).toBe('<a ');
   });

@@ -11,7 +11,11 @@ import { DispatchCommand, fixtureJobs } from '../jobs.ts';
 class FixtureLimitProvider implements ServiceProvider {
   boot(app: Application): void {
     const limit = Number(process.env.FIXTURE_QUEUE_LIMIT);
-    if (Number.isInteger(limit) && limit > 0) app.container.make(QueueConnections).limit('default', Limit.perSecond(limit, Number(process.env.FIXTURE_QUEUE_WINDOW ?? 60)));
+
+    if (Number.isInteger(limit) && limit > 0)
+      app.container
+        .make(QueueConnections)
+        .limit('default', Limit.perSecond(limit, Number(process.env.FIXTURE_QUEUE_WINDOW ?? 60)));
   }
 }
 
@@ -20,6 +24,13 @@ class FixtureLimitProvider implements ServiceProvider {
 export default defineApplication({
   root: join(import.meta.dirname, '..'),
   discover: false,
-  providers: [CliServiceProvider, DatabaseServiceProvider, RedisServiceProvider, CacheServiceProvider, QueueServiceProvider, FixtureLimitProvider],
+  providers: [
+    CliServiceProvider,
+    DatabaseServiceProvider,
+    RedisServiceProvider,
+    CacheServiceProvider,
+    QueueServiceProvider,
+    FixtureLimitProvider,
+  ],
   modules: [{ name: 'fixture', jobs: fixtureJobs, commands: [DispatchCommand] }],
 });

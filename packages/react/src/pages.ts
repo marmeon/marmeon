@@ -93,8 +93,10 @@ export type DefaultLayout = (name: string) => PageLayout | undefined;
 /** The layouts a page renders in, outermost first: its own, else the app's default. */
 export function layoutsOf(page: PageComponent, name: string, defaultLayout?: DefaultLayout): readonly Layout[] {
   const layout = page.layout !== undefined ? page.layout : defaultLayout?.(name);
+
   if (page.layout === undefined) checkLayout(name, layout);
   if (layout === undefined || layout === null) return [];
+
   return isLayoutList(layout) ? layout : [layout];
 }
 
@@ -111,18 +113,23 @@ function checkLayout(name: string, layout: unknown): void {
   if (layout === undefined || layout === null) return;
   const layouts: unknown[] = Array.isArray(layout) ? layout : [layout];
   const invalid = layouts.findIndex((entry) => !isComponent(entry));
-  const badError = layouts.findIndex((entry) => isComponent(entry) && (entry as Layout).error !== undefined && !isComponent((entry as Layout).error));
+  const badError = layouts.findIndex(
+    (entry) => isComponent(entry) && (entry as Layout).error !== undefined && !isComponent((entry as Layout).error),
+  );
+
   if (invalid === -1 && badError !== -1) {
     const got = String((layouts[badError] as Layout).error);
+
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:R19] Page [${name}] has a layout${Array.isArray(layout) ? ` at index ${badError}` : ''} whose error is no component: expected a component, got ${got}.`
         : `[marmeon:R19] ${name}`,
     );
   }
+
   if (invalid !== -1) {
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:R1] Page [${name}] has an invalid layout${Array.isArray(layout) ? ` at index ${invalid}` : ''}: expected a component (or a list of them), got ${String(layouts[invalid])}.`
         : `[marmeon:R1] ${name}`,
     );
@@ -150,6 +157,7 @@ export function viewName(resolve: ResolvePage, component: string, props: object)
   if (component !== ERROR_PAGE) return component;
   const status = (props as { status?: unknown }).status;
   const own = typeof status === 'number' ? `system/errors/${status}` : undefined;
+
   return own && known.get(resolve)?.has(own) ? own : component;
 }
 
@@ -166,17 +174,21 @@ export function viewName(resolve: ResolvePage, component: string, props: object)
  */
 export function resolveModulePages(modules: PageModules): ResolvePage {
   const pages = new Map<string, PageModules[string]>();
+
   for (const [path, load] of Object.entries(modules)) {
     if (isPackagePageName(path)) {
       pages.set(path, load); // the key of a package's page, made by the build from its declared views: taken as it is
       continue;
     }
+
     const name = pageName(path);
+
     if (name && !name.includes('::')) pages.set(name, load); // `::` belongs to the pages of packages; `route:types` refuses it, this holds if it did not run
   }
 
   const resolve = async (name: string): Promise<PageComponent> => {
     const load = pages.get(name);
+
     if (!load && name === ERROR_PAGE) return (await import('./error-page.tsx')).ErrorPage; // built-in until the app brings its own (a chunk of its own)
     if (!load && name === LAYER_BACKDROP) return Backdrop; // the neutral surface under a layer whose base is not shown
     if (!load) {
@@ -184,35 +196,62 @@ export function resolveModulePages(modules: PageModules): ResolvePage {
       const expected = isPackagePageName(name)
         ? `Expected the package with the namespace "${name.split('::')[0]}" to ship views/${name.split('::')[1]}`
         : `Expected a default export in modules/${module}/views/${rest.join('/')}.tsx`;
-      throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:R2] Page [${name}] not found. ${expected}` : `[marmeon:R2] ${name}`);
+
+      throw new Error(
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? `[marmeon:R2] Page [${name}] not found. ${expected}`
+          : `[marmeon:R2] ${name}`,
+      );
     }
+
     const module = await load();
+
     if (typeof module !== 'object' || module === null || !('default' in module)) {
-      throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:R3] Page [${name}] has no default export.` : `[marmeon:R3] ${name}`);
+      throw new Error(
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? `[marmeon:R3] Page [${name}] has no default export.`
+          : `[marmeon:R3] ${name}`,
+      );
     }
+
     const page = module.default as PageComponent;
+
     checkLayout(name, page.layout);
     if (page.ssr !== undefined && page.ssr !== true && page.ssr !== false && page.ssr !== 'complete') {
       throw new Error(
-        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:R4] Page [${name}] has an invalid ssr: expected true, false or 'complete', got ${JSON.stringify(page.ssr)}.` : `[marmeon:R4] ${name}`,
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? `[marmeon:R4] Page [${name}] has an invalid ssr: expected true, false or 'complete', got ${JSON.stringify(page.ssr)}.`
+          : `[marmeon:R4] ${name}`,
       );
     }
+
     if (page.placeholder !== undefined && !isComponent(page.placeholder)) {
       throw new Error(
-        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:R5] Page [${name}] has an invalid placeholder: expected a component, got ${String(page.placeholder)}.` : `[marmeon:R5] ${name}`,
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+          ? `[marmeon:R5] Page [${name}] has an invalid placeholder: expected a component, got ${String(page.placeholder)}.`
+          : `[marmeon:R5] ${name}`,
       );
     }
+
     const revalidate: unknown = page.revalidateOnBack;
-    if (revalidate !== undefined && typeof revalidate !== 'boolean' && !(Array.isArray(revalidate) && revalidate.every((prop) => typeof prop === 'string' && prop !== ''))) {
+
+    if (
+      revalidate !== undefined &&
+      typeof revalidate !== 'boolean' &&
+      !(Array.isArray(revalidate) && revalidate.every((prop) => typeof prop === 'string' && prop !== ''))
+    ) {
       throw new Error(
-        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+        process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
           ? `[marmeon:R6] Page [${name}] has an invalid revalidateOnBack: expected true, false or a list of prop names, got ${JSON.stringify(revalidate)}.`
           : `[marmeon:R6] ${name}`,
       );
     }
+
     return page;
   };
   const resolver = Object.assign(resolve, { features: [revalidateOnBack] });
+
   known.set(resolver, new Set(pages.keys()));
+
   return resolver;
 }

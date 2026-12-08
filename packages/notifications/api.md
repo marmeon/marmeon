@@ -214,9 +214,9 @@ export type RecipientResolvers = {
 // RecipientType
 export type RecipientType = keyof NotificationRecipients & string;
 // RecipientTypeOf
-export type RecipientTypeOf<R> = R extends readonly (infer E)[] ? (E extends {
+export type RecipientTypeOf<R> = R extends readonly (infer E)[] ? E extends {
     readonly type: infer T extends RecipientType;
-} ? T : never) : R extends {
+} ? T : never : R extends {
     readonly type: infer T extends RecipientType;
 } ? T : never;
 // Recipients
@@ -508,9 +508,9 @@ export type RecipientRef<T extends RecipientType = RecipientType> = {
 // RecipientType
 export type RecipientType = keyof NotificationRecipients & string;
 // RecipientTypeOf
-export type RecipientTypeOf<R> = R extends readonly (infer E)[] ? (E extends {
+export type RecipientTypeOf<R> = R extends readonly (infer E)[] ? E extends {
     readonly type: infer T extends RecipientType;
-} ? T : never) : R extends {
+} ? T : never : R extends {
     readonly type: infer T extends RecipientType;
 } ? T : never;
 // Recipients

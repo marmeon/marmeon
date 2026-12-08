@@ -11,6 +11,7 @@ const ADA = 1;
 const ALAN = 2;
 
 let open: TableTestApp | undefined;
+
 afterEach(async () => {
   await open?.close();
   open = undefined;
@@ -19,10 +20,17 @@ afterEach(async () => {
 type Rows = TableData<{ id: number; name: string }>;
 
 describe.each(drivers)('search and cursor pages on %s', (driver) => {
-  const found = async (application: TableTestApp, path: string, key: string, query: string): Promise<{ status: number; names: string[]; next?: string }> => {
+  const found = async (
+    application: TableTestApp,
+    path: string,
+    key: string,
+    query: string,
+  ): Promise<{ status: number; names: string[]; next?: string }> => {
     const response = await application.request(`${path}?${query}`, { user: ALAN });
+
     if (response.status !== 200) return { status: response.status, names: [] };
     const table = ((await response.json()) as Record<string, Rows>)[key]!;
+
     return { status: 200, names: table.rows.map((row) => row.name), next: (table.page as { nextCursor?: string }).nextCursor };
   };
 
@@ -35,7 +43,9 @@ describe.each(drivers)('search and cursor pages on %s', (driver) => {
       { id: 23, team_id: 1, name: '50%xoff!', email: 'd@x.test', role: 'member', created_at: '2026-04-01 09:00:00' },
       { id: 24, team_id: 1, name: 'back\\slash', email: 'e@x.test', role: 'member', created_at: '2026-04-01 09:00:00' },
     ]);
-    const search = async (term: string) => (await found(open!, '/teams/1/members', 'members', `per_page=10&search=${encodeURIComponent(term)}`)).names;
+    const search = async (term: string) =>
+      (await found(open!, '/teams/1/members', 'members', `per_page=10&search=${encodeURIComponent(term)}`)).names;
+
     expect(await search('50%_off!')).toEqual(['50%_off!']);
     expect(await search('50%_OFF!')).toEqual(['50%_off!']);
     expect((await search('%_')).sort()).toEqual(['50%_off', '50%_off!']);
@@ -45,6 +55,7 @@ describe.each(drivers)('search and cursor pages on %s', (driver) => {
     expect(await search('!!')).toEqual([]);
     // The statement itself: a revert to a backslash escape (unterminated on MySQL) or to `cast(… as text)` there fails a plain run too.
     const searches = open.queries.filter((query) => query.sql.includes(' like '));
+
     expect(searches.length).toBeGreaterThan(0);
     for (const query of searches) {
       expect(query.sql).toContain("escape '!'");
@@ -56,14 +67,25 @@ describe.each(drivers)('search and cursor pages on %s', (driver) => {
     open = await tableApp(driver);
     const tables = open.application.container.createScope().make(DataTables);
     const on = (t: DataTable, search: string) =>
-      ({ request: new Request(`http://localhost/teams/1/teams?search=${search}`), query: { per_page: 25, page: 1 }, user: USERS[ADA], team: 1, route: pageOf(t) }) as never;
+      ({
+        request: new Request(`http://localhost/teams/1/teams?search=${search}`),
+        query: { per_page: 25, page: 1 },
+        user: USERS[ADA],
+        team: 1,
+        route: pageOf(t),
+      }) as never;
     const teams = defineTable({
       name: 'teams',
-      query: (db: Database) => db.selectFrom(db.selectFrom('teams').selectAll().withCount('members', { as: 'size' }).as('rows')).selectAll(),
+      query: (db: Database) =>
+        db.selectFrom(db.selectFrom('teams').selectAll().withCount('members', { as: 'size' }).as('rows')).selectAll(),
       key: 'rows.id',
       columns: { name: column('rows.name').searchable(), size: column('rows.size').searchable() },
     } as never);
-    const names = async (search: string) => ((await tables.resolve(teams, on(teams, search))) as unknown as { rows: readonly { name: string }[] }).rows.map((row) => row.name);
+    const names = async (search: string) =>
+      ((await tables.resolve(teams, on(teams, search))) as unknown as { rows: readonly { name: string }[] }).rows.map(
+        (row) => row.name,
+      );
+
     // Team one has four members, team two one.
     expect(await names('4')).toEqual(['Team one']);
     expect(await names('1')).toEqual(['Team two']);
@@ -73,16 +95,21 @@ describe.each(drivers)('search and cursor pages on %s', (driver) => {
   it('pages by a cursor over a sort column with NULLs, NULLs last — the same pages on every driver', async () => {
     open = await tableApp(driver);
     const first = await found(open, '/teams/1/feed', 'feed', '');
+
     expect(first.names).toEqual(['Grace', 'Ada']);
     const second = await found(open, '/teams/1/feed', 'feed', `feed_cursor=${encodeURIComponent(first.next!)}`);
+
     expect(second.names).toEqual(['Edsger', 'Alan']);
   });
 
   it('a row inserted without an id after the seeded rows gets a fresh one (Postgres is set past them, InnoDB moves on its own)', async () => {
     open = await tableApp(driver);
-    await open.insert([{ team_id: 1, name: 'Without id', email: 'noid@x.test', role: 'member', created_at: '2026-05-01 09:00:00' }]);
+    await open.insert([
+      { team_id: 1, name: 'Without id', email: 'noid@x.test', role: 'member', created_at: '2026-05-01 09:00:00' },
+    ]);
     const response = await open.request('/teams/1/members?per_page=10&search=without', { user: ALAN });
     const rows = ((await response.json()) as { members: Rows }).members.rows;
+
     expect(rows.map((row) => row.name)).toEqual(['Without id']);
     expect(rows[0]!.id, 'the counter did not move past the seeded ids').toBeGreaterThan(9);
   });

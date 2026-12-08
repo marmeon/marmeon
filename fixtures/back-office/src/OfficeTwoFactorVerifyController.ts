@@ -28,6 +28,7 @@ export class OfficeTwoFactorVerifyController extends Controller {
     const { code, recovery_code: recoveryCode } = ctx.body;
     const field = recoveryCode !== '' ? 'recovery_code' : 'code';
     const done = await this.#twoFactor.stepUp(recoveryCode !== '' ? { recoveryCode } : { code });
+
     if (done.ok) return this.redirect().intended().route('office.security');
     switch (done.error.kind) {
       case 'no-challenge':
@@ -35,10 +36,19 @@ export class OfficeTwoFactorVerifyController extends Controller {
         // No factor to prove (it was turned off meanwhile): the security page is where one is set up.
         return this.redirect().route('office.security');
       case 'throttled':
-        throw new ValidationError({ [field]: [this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds })] });
+        throw new ValidationError({
+          [field]: [this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds })],
+        });
       case 'invalid-code': {
         const what = this.#translator.get(field === 'code' ? 'office.challenge.invalid' : 'office.challenge.invalidRecovery');
-        throw new ValidationError({ [field]: [done.error.attemptsLeft <= 2 ? this.#translator.get('office.challenge.invalidLeft', { what, count: done.error.attemptsLeft }) : what] });
+
+        throw new ValidationError({
+          [field]: [
+            done.error.attemptsLeft <= 2
+              ? this.#translator.get('office.challenge.invalidLeft', { what, count: done.error.attemptsLeft })
+              : what,
+          ],
+        });
       }
     }
   }

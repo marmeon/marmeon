@@ -4,7 +4,10 @@ import type { ShowLandingController } from '../../controllers/ShowLandingControl
 import { PACKAGES_URL } from '../../links.ts';
 
 /** "N packages, one version": every package of the framework with a link to its page, in three groups, from the list the server hands over. */
-export function PackagesSection({ packages, packageGroups }: Pick<PageProps<ShowLandingController>, 'packages' | 'packageGroups'>) {
+export function PackagesSection({
+  packages,
+  packageGroups,
+}: Pick<PageProps<ShowLandingController>, 'packages' | 'packageGroups'>) {
   return (
     <section className="packages landing-light" aria-labelledby="packages-title" id="packages">
       <div className="landing-inner">

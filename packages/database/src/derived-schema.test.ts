@@ -19,14 +19,22 @@ describe('declareDerivedSchema', () => {
   it('keeps the entries of each app apart and merges the owners of one', () => {
     const one = appOf([], '/');
     const other = appOf([], '/');
+
     declareDerivedSchema(one, 'search', { tables: ['docs_fts'], columns: { docs: ['vector'] } });
     declareDerivedSchema(one, 'tags', { columns: { docs: ['tag_vector'], posts: ['vector'] } });
-    expect(derivedSchemaOf(one, 'default')).toEqual({ tables: new Set(['docs_fts']), columns: new Map([['docs', new Set(['vector', 'tag_vector'])], ['posts', new Set(['vector'])]]) });
+    expect(derivedSchemaOf(one, 'default')).toEqual({
+      tables: new Set(['docs_fts']),
+      columns: new Map([
+        ['docs', new Set(['vector', 'tag_vector'])],
+        ['posts', new Set(['vector'])],
+      ]),
+    });
     expect(derivedSchemaOf(other, 'default')).toEqual({ tables: new Set(), columns: new Map() });
   });
 
   it('keeps the entries of each connection apart, default when none is named', () => {
     const app = appOf([], '/');
+
     declareDerivedSchema(app, 'search', { tables: ['docs_fts'] });
     declareDerivedSchema(app, 'reports', { connection: 'analytics', tables: ['reports_fts'] });
     expect(derivedSchemaOf(app, 'default').tables).toEqual(new Set(['docs_fts']));
@@ -36,6 +44,7 @@ describe('declareDerivedSchema', () => {
 
   it('replaces the entry of an owner that declares again', () => {
     const app = appOf([], '/');
+
     declareDerivedSchema(app, 'search', { tables: ['docs_fts'] });
     declareDerivedSchema(app, 'search', { tables: ['pages_fts'] });
     expect(derivedSchemaOf(app, 'default').tables).toEqual(new Set(['pages_fts']));
@@ -60,6 +69,7 @@ describe('declareDerivedSchema', () => {
     ['a connection that is not a string', { connection: 1 as unknown as string, tables: ['docs_fts'] }],
   ])('throws on %s, and declares nothing', (_what, entry) => {
     const app = appOf([], '/');
+
     expect(() => declareDerivedSchema(app, 'search', entry)).toThrow(TypeError);
     expect(derivedSchemaOf(app, 'default')).toEqual({ tables: new Set(), columns: new Map() });
   });
@@ -67,6 +77,7 @@ describe('declareDerivedSchema', () => {
   it('accepts a name of 63 characters', () => {
     const app = appOf([], '/');
     const name = `_${'a'.repeat(62)}`;
+
     declareDerivedSchema(app, 'search', { tables: [name] });
     expect(derivedSchemaOf(app, 'default').tables).toEqual(new Set([name]));
   });
@@ -92,7 +103,13 @@ export default defineMigration({
 });
 `;
 
-const SHADOWS = ['search_documents_fts', 'search_documents_fts_config', 'search_documents_fts_data', 'search_documents_fts_docsize', 'search_documents_fts_idx'];
+const SHADOWS = [
+  'search_documents_fts',
+  'search_documents_fts_config',
+  'search_documents_fts_data',
+  'search_documents_fts_docsize',
+  'search_documents_fts_idx',
+];
 
 describe.each(otherDrivers)('the derived schema of a framework package on %s', (driver: TestDriver) => {
   let connections: Connections;
@@ -101,13 +118,19 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
   let drop = async () => {};
   const declared = (other?: { tables?: string[]; columns?: Record<string, string[]> }) => {
     const app = appOf(modules, directory);
+
     declareDerivedSchema(app, 'search', { tables: ['search_documents_fts'], columns: { search_documents: ['vector'] } });
     if (other) declareDerivedSchema(app, 'other', other);
+
     return app;
   };
   const unknownAfterMigrate = async (app: Application) => {
     const found: UnknownSchema[] = [];
-    await new Migrator(app, connections).migrate({ onUnknown: (_, schema) => found.push({ tables: schema.tables.toSorted(), columns: schema.columns }) });
+
+    await new Migrator(app, connections).migrate({
+      onUnknown: (_, schema) => found.push({ tables: schema.tables.toSorted(), columns: schema.columns }),
+    });
+
     return found;
   };
   const exec = (statement: string) => sql.raw(statement).execute(inspectionConnection(connections));
@@ -115,10 +138,15 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
   beforeAll(async () => {
     directory = workspaceTempDir('marmeon-derived-schema-');
     const migrations = join(directory, 'migrations');
+
     mkdirSync(migrations);
     writeFileSync(join(migrations, '2026_01_01_000000_create_search_documents_table.ts'), migration);
     modules = [{ name: 'search', migrations: pathToFileURL(`${migrations}/`) }];
-    const database = driver === 'sqlite' ? { options: { driver: 'sqlite' as const, database: join(directory, 'app.db') }, drop: async () => {} } : await freshDatabase('pgsql');
+    const database =
+      driver === 'sqlite'
+        ? { options: { driver: 'sqlite' as const, database: join(directory, 'app.db') }, drop: async () => {} }
+        : await freshDatabase('pgsql');
+
     drop = database.drop;
     connections = new Connections({ connections: { default: database.options }, root: directory, logger: silent });
   });
@@ -129,7 +157,10 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
 
   it('is named by migrate without a declaration: the FTS5 table and its shadow tables on SQLite, the vector column on Postgres', async () => {
     const found = await unknownAfterMigrate(appOf(modules, directory));
-    expect(found).toEqual(driver === 'sqlite' ? [{ tables: SHADOWS, columns: [] }] : [{ tables: [], columns: ['search_documents.vector'] }]);
+
+    expect(found).toEqual(
+      driver === 'sqlite' ? [{ tables: SHADOWS, columns: [] }] : [{ tables: [], columns: ['search_documents.vector'] }],
+    );
   });
 
   it('is not named by migrate once the package declares it', async () => {
@@ -138,10 +169,13 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
 
   it('still names a table that only looks like a shadow table, and on Postgres the FTS5 names', async () => {
     const lookalike = driver === 'sqlite' ? 'search_documents_fts_extra' : 'search_documents_fts_data';
+
     await exec(`create table ${lookalike} (x integer)`);
     await exec('create table search_documents_ftsx_data (x integer)');
     try {
-      expect(await unknownAfterMigrate(declared())).toEqual([{ tables: [lookalike, 'search_documents_ftsx_data'].toSorted(), columns: [] }]);
+      expect(await unknownAfterMigrate(declared())).toEqual([
+        { tables: [lookalike, 'search_documents_ftsx_data'].toSorted(), columns: [] },
+      ]);
     } finally {
       await exec(`drop table ${lookalike}`);
       await exec('drop table search_documents_ftsx_data');
@@ -152,23 +186,31 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
     await exec('create table search_cache (x integer)');
     await exec('create table search_cache_data (x integer)');
     try {
-      expect(await unknownAfterMigrate(declared({ tables: ['search_cache'] }))).toEqual([{ tables: ['search_cache_data'], columns: [] }]);
+      expect(await unknownAfterMigrate(declared({ tables: ['search_cache'] }))).toEqual([
+        { tables: ['search_cache_data'], columns: [] },
+      ]);
     } finally {
       await exec('drop table search_cache_data');
       await exec('drop table search_cache');
     }
   });
 
-  it.runIf(driver === 'sqlite')('leaves out the content shadow table of a declared FTS5 table that keeps its own content', async () => {
-    await exec('create virtual table search_notes_fts using fts5(body)');
-    try {
-      const notes = SHADOWS.slice(1).map((name) => name.replace('search_documents_fts', 'search_notes_fts'));
-      expect(await unknownAfterMigrate(declared())).toEqual([{ tables: ['search_notes_fts', 'search_notes_fts_content', ...notes].toSorted(), columns: [] }]);
-      expect(await unknownAfterMigrate(declared({ tables: ['search_notes_fts'] }))).toEqual([]);
-    } finally {
-      await exec('drop table search_notes_fts');
-    }
-  });
+  it.runIf(driver === 'sqlite')(
+    'leaves out the content shadow table of a declared FTS5 table that keeps its own content',
+    async () => {
+      await exec('create virtual table search_notes_fts using fts5(body)');
+      try {
+        const notes = SHADOWS.slice(1).map((name) => name.replace('search_documents_fts', 'search_notes_fts'));
+
+        expect(await unknownAfterMigrate(declared())).toEqual([
+          { tables: ['search_notes_fts', 'search_notes_fts_content', ...notes].toSorted(), columns: [] },
+        ]);
+        expect(await unknownAfterMigrate(declared({ tables: ['search_notes_fts'] }))).toEqual([]);
+      } finally {
+        await exec('drop table search_notes_fts');
+      }
+    },
+  );
 
   it('names a column the package did not declare, and leaves it out once declared', async () => {
     await exec('alter table search_documents add column other integer');
@@ -184,18 +226,29 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
     const app = declared();
     const query = async (statement: string) => {
       const stderr: string[] = [];
+
       vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       vi.spyOn(process.stderr, 'write').mockImplementation((text) => (stderr.push(String(text)), true));
       try {
-        const code = await new DbQueryCommand(connections, new Migrator(app, connections), new Redactor()).handle({ args: [statement], options: { json: true }, output: new Output(), root: '/' } as never);
+        const code = await new DbQueryCommand(connections, new Migrator(app, connections), new Redactor()).handle({
+          args: [statement],
+          options: { json: true },
+          output: new Output(),
+          root: '/',
+        } as never);
+
         return { code, stderr: stderr.join('') };
       } finally {
         vi.restoreAllMocks();
       }
     };
+
     await exec("insert into search_documents (body) values ('derived-body-marker')");
     expect((await query('select id from search_documents')).code).toBe(0);
-    const refused = await query(driver === 'sqlite' ? 'select * from search_documents_fts' : 'select vector from search_documents');
+    const refused = await query(
+      driver === 'sqlite' ? 'select * from search_documents_fts' : 'select vector from search_documents',
+    );
+
     expect(refused.code).toBe(3);
     expect(refused.stderr).toContain('No migration describes it');
     expect(refused.stderr).not.toContain('derived-body-marker');
@@ -204,37 +257,74 @@ describe.each(otherDrivers)('the derived schema of a framework package on %s', (
   it('is dropped by migrate:fresh without an error, and made again', async () => {
     await exec("insert into search_documents (body) values ('before fresh')");
     await new Migrator(declared(), connections).fresh();
-    expect(Number((await sql<{ n: number | string }>`select count(*) as n from search_documents`.execute(inspectionConnection(connections))).rows[0]!.n)).toBe(0);
-    const tables = (await sql<{ name: string }>`${sql.raw(driver === 'sqlite' ? "select name from sqlite_master where type = 'table' and name like 'search%'" : "select tablename as name from pg_tables where schemaname = 'public' and tablename like 'search%'")}`.execute(inspectionConnection(connections))).rows.map((row) => row.name);
+    expect(
+      Number(
+        (await sql<{ n: number | string }>`select count(*) as n from search_documents`.execute(inspectionConnection(connections)))
+          .rows[0]!.n,
+      ),
+    ).toBe(0);
+    const tables = (
+      await sql<{
+        name: string;
+      }>`${sql.raw(driver === 'sqlite' ? "select name from sqlite_master where type = 'table' and name like 'search%'" : "select tablename as name from pg_tables where schemaname = 'public' and tablename like 'search%'")}`.execute(
+        inspectionConnection(connections),
+      )
+    ).rows.map((row) => row.name);
+
     expect(tables.toSorted()).toEqual(driver === 'sqlite' ? ['search_documents', ...SHADOWS].toSorted() : ['search_documents']);
   });
 });
 
 describe('the derived schema of a framework package on two SQLite connections', () => {
-  const module = (connection: string, table: string) => `import { defineMigration } from '${new URL('./index.ts', import.meta.url).href}';
+  const module = (
+    connection: string,
+    table: string,
+  ) => `import { defineMigration } from '${new URL('./index.ts', import.meta.url).href}';
 export default defineMigration({ connection: '${connection}', up: (schema) => schema.create('${table}', (table) => { table.id(); }), down: (schema) => schema.drop('${table}') });
 `;
 
   it('leaves a declared table out on its own connection only: a table of the same name on another connection is still named', async () => {
     const directory = workspaceTempDir('marmeon-derived-schema-');
     const modules: { name: string; migrations: URL }[] = [];
-    for (const [name, connection, table] of [['search', 'default', 'search_documents'], ['analytics', 'other', 'events']] as const) {
+
+    for (const [name, connection, table] of [
+      ['search', 'default', 'search_documents'],
+      ['analytics', 'other', 'events'],
+    ] as const) {
       const migrations = join(directory, name);
+
       mkdirSync(migrations);
-      writeFileSync(join(migrations, `2026_01_0${modules.length + 1}_000000_create_${table}_table.ts`), module(connection, table));
+      writeFileSync(
+        join(migrations, `2026_01_0${modules.length + 1}_000000_create_${table}_table.ts`),
+        module(connection, table),
+      );
       modules.push({ name, migrations: pathToFileURL(`${migrations}/`) });
     }
-    const connections = new Connections({ connections: { default: { driver: 'sqlite', database: join(directory, 'app.db') }, other: { driver: 'sqlite', database: join(directory, 'other.db') } }, root: directory, logger: silent });
+
+    const connections = new Connections({
+      connections: {
+        default: { driver: 'sqlite', database: join(directory, 'app.db') },
+        other: { driver: 'sqlite', database: join(directory, 'other.db') },
+      },
+      root: directory,
+      logger: silent,
+    });
+
     try {
       await new Migrator(appOf(modules, directory), connections).migrate();
-      for (const name of ['default', 'other']) await sql`create table search_documents_raw (x integer)`.execute(inspectionConnection(connections, name));
+      for (const name of ['default', 'other'])
+        await sql`create table search_documents_raw (x integer)`.execute(inspectionConnection(connections, name));
       const unknownAfterMigrate = async (connection?: string) => {
         const app = appOf(modules, directory);
+
         declareDerivedSchema(app, 'search', { ...(connection ? { connection } : {}), tables: ['search_documents_raw'] });
         const found: [string, readonly string[]][] = [];
+
         await new Migrator(app, connections).migrate({ onUnknown: (name, schema) => found.push([name, schema.tables]) });
+
         return found;
       };
+
       expect(await unknownAfterMigrate()).toEqual([['other', ['search_documents_raw']]]);
       expect(await unknownAfterMigrate('other')).toEqual([['default', ['search_documents_raw']]]);
     } finally {

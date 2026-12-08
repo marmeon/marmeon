@@ -14,7 +14,11 @@ export const AddProfileLinkRequest = defineRequest({
     // http(s) only — url()'s default: a `javascript:` URL in an href would run in every visitor's browser.
     url: r.string().trim().required().url().max(2048),
   }),
-  messages: { 'label.required': 'user-profile.validation.link_label', 'url.required': 'user-profile.validation.link_url', 'url.url': 'user-profile.validation.link_url' },
+  messages: {
+    'label.required': 'user-profile.validation.link_label',
+    'url.required': 'user-profile.validation.link_url',
+    'url.url': 'user-profile.validation.link_url',
+  },
   authorize: can(ProfilePolicy, 'update', 'user'),
 });
 
@@ -36,6 +40,8 @@ export class AddProfileLinkController extends Controller {
     await this.#links.insert({ user_id: ctx.params.user.id, ...ctx.body });
     // Live: the profile's other tabs reload it — not this one (x-marmeon-connection), it shows its own answer.
     await this.#broadcast.refresh(profileChannel(ctx.params.user.public_id), { only: ['profile'] });
-    return this.redirect().route('user-profile.show', { user: ctx.params.user.public_id }).flash('toast', { kind: 'success', message: this.#translator.get('user-profile.status.link_added') });
+    return this.redirect()
+      .route('user-profile.show', { user: ctx.params.user.public_id })
+      .flash('toast', { kind: 'success', message: this.#translator.get('user-profile.status.link_added') });
   }
 }

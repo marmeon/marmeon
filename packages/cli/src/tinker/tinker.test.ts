@@ -1,9 +1,28 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createApplication, defineModule, listen, providerJobs, token, type Application, type Key, type ServiceProviderClass } from '@marmeon/core';
+import {
+  createApplication,
+  defineModule,
+  listen,
+  providerJobs,
+  token,
+  type Application,
+  type Key,
+  type ServiceProviderClass,
+} from '@marmeon/core';
 import { defineRoutes, Router } from '@marmeon/router';
 import { TinkerCommand } from '../commands/tinker.ts';
 import { completer, interactive } from './repl.ts';
@@ -20,7 +39,9 @@ describe('TypeScript input', () => {
 
   it('waits for more lines when the input ends too early, and names TypeScript a transform would need', () => {
     expect(toJavaScript('function double(n: number) {\n')).toHaveProperty('incomplete');
-    expect(toJavaScript('enum Role { Admin }')).toEqual({ error: new SyntaxError('TypeScript enum is not supported in strip-only mode') });
+    expect(toJavaScript('enum Role { Admin }')).toEqual({
+      error: new SyntaxError('TypeScript enum is not supported in strip-only mode'),
+    });
   });
 
   it('reads an object literal as the REPL does, and hands over what it cannot parse as it is', () => {
@@ -32,6 +53,7 @@ describe('TypeScript input', () => {
 
 describe('a tinker session (in-process)', () => {
   const Mailer = token<{ send(): string }>('Mailer');
+
   class ShipOrderJob {
     static job = 'shop.ship-order';
   }
@@ -41,23 +63,35 @@ describe('a tinker session (in-process)', () => {
   beforeAll(async () => {
     root = tempDir('marmeon-tinker-');
     // Repositories are found by file name and told apart by shape — without importing @marmeon/database.
-    const repository = (name: string, table: string) => `export class ${name} { static table = '${table}'; query() {} find() {} }\n`;
+    const repository = (name: string, table: string) =>
+      `export class ${name} { static table = '${table}'; query() {} find() {} }\n`;
+
     mkdirSync(join(root, 'modules/shop'), { recursive: true });
     writeFileSync(join(root, 'modules/shop/OrderRepository.ts'), repository('OrderRepository', 'orders'));
     writeFileSync(join(root, 'modules/shop/ArchivedOrderRepository.ts'), repository('ArchivedOrderRepository', 'archive'));
     writeFileSync(join(root, 'modules/shop/OrderReportRepository.ts'), repository('OrderReportRepository', 'archive'));
     mkdirSync(join(root, 'node_modules/vendor'), { recursive: true });
     writeFileSync(join(root, 'node_modules/vendor/VendorRepository.ts'), repository('VendorRepository', 'vendors'));
-    const router = new Router().load(defineRoutes((Route) => [Route.get('/orders/:order', () => 'order').name('orders.show'), Route.get('/', () => 'home').name('home')]));
-    app = await createApplication({
-      root,
-      discover: false,
-      modules: [defineModule({ name: 'shop', jobs: [ShipOrderJob] })],
-    }, { env: {}, override: (container) => container.instance(Router, router).instance(Mailer, { send: () => 'sent' }) });
+    const router = new Router().load(
+      defineRoutes((Route) => [
+        Route.get('/orders/:order', () => 'order').name('orders.show'),
+        Route.get('/', () => 'home').name('home'),
+      ]),
+    );
+
+    app = await createApplication(
+      {
+        root,
+        discover: false,
+        modules: [defineModule({ name: 'shop', jobs: [ShipOrderJob] })],
+      },
+      { env: {}, override: (container) => container.instance(Router, router).instance(Mailer, { send: () => 'sent' }) },
+    );
   });
 
   it('knows classes and tokens by name — bound ones and those a module lists', () => {
     const tinker = new TinkerSession(app);
+
     expect(tinker.names()).toEqual(expect.arrayContaining(['Application', 'Mailer', 'Router', 'ShipOrderJob']));
     expect((tinker.make('Mailer') as { send(): string }).send()).toBe('sent');
     expect(() => tinker.make('Mail')).toThrow('No class or token is known by the name "Mail". Did you mean "Mailer"?');
@@ -65,14 +99,17 @@ describe('a tinker session (in-process)', () => {
 
   it('names repositories by table — by class where two share one — and skips node_modules', async () => {
     const tinker = new TinkerSession(app);
+
     expect(await tinker.repositoryNames()).toEqual(['ArchivedOrderRepository', 'OrderReportRepository', 'orders']);
     expect(tinker.names()).toContain('OrderRepository');
   });
 
   it('puts the helpers on the context lazily and takes them away again', async () => {
     const tinker = new TinkerSession(app);
+
     await tinker.open();
     const context: Record<string, unknown> = { url: 'mine', URL };
+
     tinker.attach(context);
     expect(context.url).toBeTypeOf('function'); // the helper wins over what the context had …
     expect((context.url as (name: string, params?: object) => string)('orders.show', { order: 7 })).toBe('/orders/7');
@@ -80,7 +117,9 @@ describe('a tinker session (in-process)', () => {
     expect(context.Mailer).toBe(Mailer); // names are their class or token
     expect(context.URL).toBe(URL); // … a name the context had stays
     expect(Object.getOwnPropertyDescriptor(context, 'db')?.get).toBeTypeOf('function'); // built on first use
-    expect(() => context.db).toThrow("db needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies).");
+    expect(() => context.db).toThrow(
+      "db needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies).",
+    );
     context.db = 'replaced'; // like any variable
     expect(context.db).toBe('replaced');
     await tinker.loadRepositories();
@@ -92,7 +131,11 @@ describe('a tinker session (in-process)', () => {
   it('completes repositories, configuration, route names and class names', async () => {
     const tinker = new TinkerSession(app);
     const complete = completer(tinker, (line, callback) => callback(null, [['(fallback)'], line]));
-    const run = (line: string) => new Promise<[string[], string]>((resolve, reject) => complete(line, (error, result) => (error ? reject(error) : resolve(result))));
+    const run = (line: string) =>
+      new Promise<[string[], string]>((resolve, reject) =>
+        complete(line, (error, result) => (error ? reject(error) : resolve(result))),
+      );
+
     expect(await run('await repos.or')).toEqual([['orders'], 'or']);
     expect(await run("url('orders.")).toEqual([['orders.show'], 'orders.']);
     expect(await run('make(Mai')).toEqual([['Mailer'], 'Mai']);
@@ -101,28 +144,37 @@ describe('a tinker session (in-process)', () => {
   });
 
   it.each([
-    ['repos', "repos needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies)."],
+    [
+      'repos',
+      "repos needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies).",
+    ],
     ['t', "t needs @marmeon/i18n (add it to the app: marmeon add i18n, or add I18nServiceProvider to the app's providers)."],
   ])('names the install of the package the helper %s lacks', async (helper, message) => {
     const context: Record<string, unknown> = {};
     const tinker = new TinkerSession(app);
+
     await tinker.open();
     tinker.attach(context);
     expect(() => context[helper]).toThrow(message);
   });
 
   it('refuses --sandbox without @marmeon/database, and names the install', async () => {
-    await expect(new TinkerSession(app, { sandbox: true }).open()).rejects.toThrow("--sandbox needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies).");
+    await expect(new TinkerSession(app, { sandbox: true }).open()).rejects.toThrow(
+      "--sandbox needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies).",
+    );
   });
 
   describe('the history file', () => {
     const sit = async (history: string | undefined) => {
       const input = new PassThrough();
       const output = new PassThrough();
+
       output.resume();
       const tinker = new TinkerSession(app);
+
       await tinker.open();
       const done = interactive(tinker, { history, input, output });
+
       input.end("'secret-token'\n.exit\n");
       await done;
     };
@@ -130,10 +182,12 @@ describe('a tinker session (in-process)', () => {
 
     it('is owner-only when new, and made owner-only when it exists with wider access', async () => {
       const fresh = join(tempDir('marmeon-tinker-history-'), 'storage/framework/tinker_history');
+
       await sit(fresh);
       expect(mode(fresh)).toBe(0o600);
 
       const wide = join(tempDir('marmeon-tinker-history-'), 'tinker_history');
+
       writeFileSync(wide, 'old\n', { mode: 0o644 });
       chmodSync(wide, 0o644);
       await sit(wide);
@@ -145,6 +199,7 @@ describe('a tinker session (in-process)', () => {
       const file = join(root, 'storage/framework/tinker_history');
       const output = { line() {}, warn() {}, error() {} } as never;
       const command = new TinkerCommand(app);
+
       expect(await command.handle({ options: { execute: '1 + 1' }, output, root } as never)).toBe(0);
       expect(existsSync(file)).toBe(false);
 
@@ -163,28 +218,60 @@ describe('the jobs a provider lists in a tinker session', () => {
       static job = `pkg.${name.toLowerCase()}`;
       handle() {}
     };
+
     Object.defineProperty(Job, 'name', { value: name });
+
     return Job;
   };
-  const providerOf = (jobs: unknown) => class { static [providerJobs] = jobs; boot() {} } as unknown as ServiceProviderClass;
-  const repository = (name: string, table: string) => `export class ${name} { static table = '${table}'; query() {} find() {} }\n`;
+  const providerOf = (jobs: unknown) =>
+    class {
+      static [providerJobs] = jobs;
+      boot() {}
+    } as unknown as ServiceProviderClass;
+  const repository = (name: string, table: string) =>
+    `export class ${name} { static table = '${table}'; query() {} find() {} }\n`;
 
-  async function session(options: { providers?: ServiceProviderClass[]; modules?: ReturnType<typeof defineModule>[]; files?: Record<string, string>; bind?: (container: never) => void; sandbox?: boolean } = {}) {
+  async function session(
+    options: {
+      providers?: ServiceProviderClass[];
+      modules?: ReturnType<typeof defineModule>[];
+      files?: Record<string, string>;
+      bind?: (container: never) => void;
+      sandbox?: boolean;
+    } = {},
+  ) {
     const root = tempDir('marmeon-tinker-providers-');
+
     for (const [file, source] of Object.entries(options.files ?? {})) {
       mkdirSync(join(root, file, '..'), { recursive: true });
       writeFileSync(join(root, file), source);
     }
-    const app = await createApplication({ root, discover: false, providers: options.providers ?? [], modules: options.modules ?? [] }, { env: {}, override: (container) => options.bind?.(container as never) });
+
+    const app = await createApplication(
+      { root, discover: false, providers: options.providers ?? [], modules: options.modules ?? [] },
+      { env: {}, override: (container) => options.bind?.(container as never) },
+    );
     const tinker = new TinkerSession(app, { sandbox: options.sandbox });
+
     if (!options.sandbox) await tinker.open();
+
     return { app, tinker };
   }
 
   it('knows the class by name and nothing else a provider carries', async () => {
     const Listed = job('ListedJob');
-    const Provider = class { static [providerJobs] = [Listed]; static notifications = [class Late { static notification = 'x.late'; }]; boot() {} } as unknown as ServiceProviderClass;
+    const Provider = class {
+      static [providerJobs] = [Listed];
+      static notifications = [
+        class Late {
+          static notification = 'x.late';
+        },
+      ];
+
+      boot() {}
+    } as unknown as ServiceProviderClass;
     const { tinker } = await session({ providers: [Provider] });
+
     expect(tinker.names()).toContain('ListedJob');
     expect(tinker.names()).not.toContain('Late');
     expect(tinker.make('ListedJob')).toBeInstanceOf(Listed);
@@ -192,30 +279,49 @@ describe('the jobs a provider lists in a tinker session', () => {
     expect(() => tinker.make('ListedJo')).toThrow('Did you mean "ListedJob"?');
   });
 
-  const availability = (tinker: TinkerSession) => Object.fromEntries(tinker.helpers().map((helper) => [helper.name, helper.available]));
-  const helperValue = (tinker: TinkerSession, name: string) => tinker.helpers().find((helper) => helper.name === name)!.value();
-  type Binder = { instance(key: unknown, value: unknown): Binder; singleton(key: unknown, create: () => unknown): Binder };
-  const ownApp = (root: string, bind: (container: Binder) => void = () => {}) => createApplication({ root, discover: false, modules: [] }, { env: {}, override: (container) => bind(container as unknown as Binder) });
-  const NEEDS = (helper: string, pkg: string, short: string) => `${helper} needs ${pkg} in your app's package.json, installed (marmeon add ${short}, or install your dependencies).`;
+  const availability = (tinker: TinkerSession) =>
+    Object.fromEntries(tinker.helpers().map((helper) => [helper.name, helper.available]));
+  const helperValue = (tinker: TinkerSession, name: string) =>
+    tinker
+      .helpers()
+      .find((helper) => helper.name === name)!
+      .value();
 
-  it('never makes a helper available, nor lets the sandbox open, with a job named like their packages\' classes', async () => {
+  type Binder = { instance(key: unknown, value: unknown): Binder; singleton(key: unknown, create: () => unknown): Binder };
+  const ownApp = (root: string, bind: (container: Binder) => void = () => {}) =>
+    createApplication(
+      { root, discover: false, modules: [] },
+      { env: {}, override: (container) => bind(container as unknown as Binder) },
+    );
+  const NEEDS = (helper: string, pkg: string, short: string) =>
+    `${helper} needs ${pkg} in your app's package.json, installed (marmeon add ${short}, or install your dependencies).`;
+
+  it("never makes a helper available, nor lets the sandbox open, with a job named like their packages' classes", async () => {
     const providers = [providerOf(['Connections', 'Database', 'Queue', 'Mailer'].map(job))];
     const { tinker } = await session({ providers, sandbox: true });
+
     await expect(tinker.open()).rejects.toThrow('--sandbox needs @marmeon/database');
     expect(availability(tinker)).toMatchObject({ db: false, repos: false, jobs: false, mail: false });
     expect(() => helperValue(tinker, 'db')).toThrow('db needs @marmeon/database');
     expect(tinker.names()).toEqual(expect.arrayContaining(['Connections', 'Database', 'Queue', 'Mailer']));
   });
 
-  it('lets no module class named like the database package\'s Connections open the sandbox, nor stand in for db and repos', async () => {
+  it("lets no module class named like the database package's Connections open the sandbox, nor stand in for db and repos", async () => {
     const calls: string[] = [];
     const Connections = class {
       transaction(fn: () => unknown) {
         calls.push('transaction');
+
         return fn();
       }
     };
-    const { tinker } = await session({ modules: [defineModule({ name: 'imposter', jobs: [Connections as never, job('Database')] })], bind: (container: { singleton(key: unknown, create: () => unknown): void }) => container.singleton(Connections, () => new Connections()), sandbox: true });
+    const { tinker } = await session({
+      modules: [defineModule({ name: 'imposter', jobs: [Connections as never, job('Database')] })],
+      bind: (container: { singleton(key: unknown, create: () => unknown): void }) =>
+        container.singleton(Connections, () => new Connections()),
+      sandbox: true,
+    });
+
     await expect(tinker.open()).rejects.toThrow('--sandbox needs @marmeon/database');
     expect(calls).toEqual([]);
     expect(tinker.database()).toBeUndefined();
@@ -227,21 +333,42 @@ describe('the jobs a provider lists in a tinker session', () => {
     const Queue = job('Queue');
     const Mailer = job('Mailer');
     const Database = token<object>('Database');
-    const { tinker } = await session({ modules: [defineModule({ name: 'imposter', jobs: [Queue, Mailer] })], bind: (container: { singleton(key: unknown, create: () => unknown): { singleton(key: unknown, create: () => unknown): { instance(key: unknown, value: unknown): unknown } } }) => container.singleton(Queue, () => new Queue()).singleton(Mailer, () => new Mailer()).instance(Database, {}) });
+    const { tinker } = await session({
+      modules: [defineModule({ name: 'imposter', jobs: [Queue, Mailer] })],
+      bind: (container: {
+        singleton(
+          key: unknown,
+          create: () => unknown,
+        ): { singleton(key: unknown, create: () => unknown): { instance(key: unknown, value: unknown): unknown } };
+      }) =>
+        container
+          .singleton(Queue, () => new Queue())
+          .singleton(Mailer, () => new Mailer())
+          .instance(Database, {}),
+    });
+
     expect(availability(tinker)).toMatchObject({ db: false, jobs: false, mail: false });
     expect(() => helperValue(tinker, 'jobs')).toThrow('jobs needs @marmeon/queue');
   });
 
-  it('control: opens the sandbox on the app\'s own packages, which make every helper available', async () => {
+  it("control: opens the sandbox on the app's own packages, which make every helper available", async () => {
     const root = tempDir('marmeon-tinker-own-');
     const { Connections, Database } = await installOwnPackage(root, 'database', ['Connections', 'Database']);
     const { Queue } = await installOwnPackage(root, 'queue', ['Queue']);
     const { Mailer } = await installOwnPackage(root, 'mail', ['Mailer']);
     const calls: string[] = [];
     const app = await ownApp(root, (container) => {
-      container.instance(Connections, { transaction: (fn: () => Promise<unknown>) => (calls.push('transaction'), fn()), options: () => ({ driver: 'sqlite', database: 'x' }) }).instance(Database, {}).instance(Queue, {}).instance(Mailer, {});
+      container
+        .instance(Connections, {
+          transaction: (fn: () => Promise<unknown>) => (calls.push('transaction'), fn()),
+          options: () => ({ driver: 'sqlite', database: 'x' }),
+        })
+        .instance(Database, {})
+        .instance(Queue, {})
+        .instance(Mailer, {});
     });
     const tinker = new TinkerSession(app, { sandbox: true });
+
     await tinker.open();
     expect(calls).toEqual(['transaction']);
     expect(availability(tinker)).toMatchObject({ db: true, repos: true, jobs: true, mail: true });
@@ -250,37 +377,53 @@ describe('the jobs a provider lists in a tinker session', () => {
 
   it('refuses --sandbox, and offers no db or repos, for an own package that is listed and installed but whose provider binds nothing', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'database', ['Connections', 'Database']);
     const tinker = new TinkerSession(await ownApp(root), { sandbox: true });
-    await expect(tinker.open()).rejects.toThrow("--sandbox needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).");
+
+    await expect(tinker.open()).rejects.toThrow(
+      "--sandbox needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).",
+    );
     expect(built(root)).toBe(0);
     expect(tinker.database()).toBeUndefined();
     expect(built(root)).toBe(0);
     expect(availability(tinker)).toMatchObject({ db: false, repos: false });
-    expect(() => helperValue(tinker, 'db')).toThrow("db needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).");
+    expect(() => helperValue(tinker, 'db')).toThrow(
+      "db needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).",
+    );
   });
 
   it('refuses --sandbox for a same-named Connections bound beside an own package that is not bound', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'database', ['Connections']);
     const Imposter = job('Connections');
     const calls: string[] = [];
     const app = await ownApp(root, (container) => {
-      container.instance(token<unknown>('Connections'), { transaction: () => calls.push('token') }).instance(Imposter, { transaction: () => calls.push('class') });
+      container
+        .instance(token<unknown>('Connections'), { transaction: () => calls.push('token') })
+        .instance(Imposter, { transaction: () => calls.push('class') });
     });
     const tinker = new TinkerSession(app, { sandbox: true });
-    await expect(tinker.open()).rejects.toThrow("--sandbox needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).");
+
+    await expect(tinker.open()).rejects.toThrow(
+      "--sandbox needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).",
+    );
     expect(calls).toEqual([]);
   });
 
-  const UNLOADABLE = (helper: string, pkg: string, name: string) => `${helper} needs ${pkg}: it is installed, but it could not be loaded or lacks ${name} (reinstall it at your app's version).`;
+  const UNLOADABLE = (helper: string, pkg: string, name: string) =>
+    `${helper} needs ${pkg}: it is installed, but it could not be loaded or lacks ${name} (reinstall it at your app's version).`;
   /** Code of an entry that records in `marker` that it ran, and exports a Queue token. */
-  const marking = (marker: string) => `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'x'); export const Queue = Object.freeze({ key: Symbol('Queue'), name: 'Queue' });\n`;
+  const marking = (marker: string) =>
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'x'); export const Queue = Object.freeze({ key: Symbol('Queue'), name: 'Queue' });\n`;
 
   it('leaves jobs unavailable, and open() unrejected, when a listed package throws as it loads', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'queue', [], { code: "throw new Error('boom');\n" });
     const tinker = new TinkerSession(await ownApp(root));
+
     await expect(tinker.open()).resolves.toBeUndefined();
     expect(availability(tinker).jobs).toBe(false);
     expect(() => helperValue(tinker, 'jobs')).toThrow(UNLOADABLE('jobs', '@marmeon/queue', 'Queue'));
@@ -289,16 +432,20 @@ describe('the jobs a provider lists in a tinker session', () => {
 
   it('says it could not be loaded, not that it is missing, for a listed package without the export', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'mail', [], { code: 'export const Other = {};\n' });
     const tinker = new TinkerSession(await ownApp(root));
+
     await tinker.open();
     expect(() => helperValue(tinker, 'mail')).toThrow(UNLOADABLE('mail', '@marmeon/mail', 'Mailer'));
   });
 
   it('says it is not installed for a package the app lists but does not have', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { '@marmeon/queue': '*' } }));
     const tinker = new TinkerSession(await ownApp(root));
+
     await tinker.open();
     expect(() => helperValue(tinker, 'jobs')).toThrow(NEEDS('jobs', '@marmeon/queue', 'queue'));
   });
@@ -309,15 +456,18 @@ describe('the jobs a provider lists in a tinker session', () => {
       const root = tempDir('marmeon-tinker-own-');
       const marker = join(root, 'loaded');
       const dir = join(root, 'node_modules/@marmeon/mail');
+
       await installOwnPackage(root, 'mail', [], { code: '' });
       lead(root, dir, marking(marker).replace('Queue', 'Mailer'));
       const tinker = new TinkerSession(await ownApp(root));
+
       await tinker.open();
       expect(existsSync(marker)).toBe(false);
       expect(availability(tinker).mail).toBe(false);
       expect(() => helperValue(tinker, 'mail')).toThrow(UNLOADABLE('mail', '@marmeon/mail', 'Mailer'));
     };
-    const exportsTo = (dir: string, target: string) => writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@marmeon/mail', type: 'module', exports: target }));
+    const exportsTo = (dir: string, target: string) =>
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@marmeon/mail', type: 'module', exports: target }));
 
     it('by its exports (`./../../outside/evil.js`)', () =>
       refused((root, dir, code) => {
@@ -351,6 +501,7 @@ describe('the jobs a provider lists in a tinker session', () => {
 
   it('refuses --sandbox, calling no transaction, for a listed @marmeon/database that throws as it loads', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'database', [], { code: "throw new Error('boom');\n" });
     const calls: string[] = [];
     const Imposter = job('Connections');
@@ -358,19 +509,23 @@ describe('the jobs a provider lists in a tinker session', () => {
       container.instance(Imposter, { transaction: () => calls.push('transaction') });
     });
     const tinker = new TinkerSession(app, { sandbox: true });
+
     await expect(tinker.open()).rejects.toThrow(UNLOADABLE('--sandbox', '@marmeon/database', 'Connections'));
     expect(calls).toEqual([]);
   });
 
   it('refuses --sandbox for a hoisted copy that the app does not list, though its Connections is bound', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'auth', ['Auth']);
     const { Connections } = await installOwnPackage(root, 'database', ['Connections', 'Database'], { listed: false });
     const app = await ownApp(root, (container) => {
       container.instance(Connections, { transaction: () => 'ran' });
     });
+
     expect(app.container.has(Connections as never)).toBe(true);
     const tinker = new TinkerSession(app, { sandbox: true });
+
     await expect(tinker.open()).rejects.toThrow(NEEDS('--sandbox', '@marmeon/database', 'database'));
     expect(built(root)).toBe(0);
   });
@@ -378,13 +533,16 @@ describe('the jobs a provider lists in a tinker session', () => {
   it('refuses --sandbox for a copy that only another listed package depends on, though its Connections is bound', async () => {
     const root = tempDir('marmeon-tinker-own-');
     const auth = join(root, 'node_modules/@marmeon/auth');
+
     await installOwnPackage(root, 'auth', ['Auth']);
     const { Connections } = await installOwnPackage(root, 'database', ['Connections', 'Database'], { at: auth, listed: false });
     const app = await ownApp(root, (container) => {
       container.instance(Connections, { transaction: () => 'ran' });
     });
+
     expect(app.container.has(Connections as never)).toBe(true);
     const tinker = new TinkerSession(app, { sandbox: true });
+
     await expect(tinker.open()).rejects.toThrow(NEEDS('--sandbox', '@marmeon/database', 'database'));
     expect(built(root)).toBe(0);
   });
@@ -394,7 +552,8 @@ describe('the jobs a provider lists in a tinker session', () => {
     const LEAD = `--sandbox refuses: ${NAME} is installed more than once, and writes through another copy would not be rolled back.`;
     const FIX = 'Install one copy: docs/package-publishing.md#one-copy-of-a-framework-package';
     const UNKNOWN = 'in a version that cannot be read';
-    const line = (holder: string, copy: string, fix = "align the peers' versions, then pnpm dedupe") => `  ${holder} resolves its own copy of ${NAME} ${copy}, the app has 1.0.0: ${fix}`;
+    const line = (holder: string, copy: string, fix = "align the peers' versions, then pnpm dedupe") =>
+      `  ${holder} resolves its own copy of ${NAME} ${copy}, the app has 1.0.0: ${fix}`;
     const put = (dir: string, manifest: object | string) => {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'package.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest));
@@ -402,31 +561,43 @@ describe('the jobs a provider lists in a tinker session', () => {
     const list = (root: string, group: string, deps: Record<string, string>) => {
       const file = join(root, 'package.json');
       const json = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, string> | undefined>;
+
       writeFileSync(file, JSON.stringify({ ...json, [group]: { ...json[group], ...deps } }));
     };
+
     /** An app whose @marmeon/database is the one tinker loads (version 1.0.0), and what `build` installs besides. */
     async function layout(build: (root: string) => void, under = '') {
       const base = realpathSync(tempDir('marmeon-tinker-copies-'));
       const root = under ? join(base, under) : base;
+
       mkdirSync(root, { recursive: true });
       const { Connections } = await installOwnPackage(root, 'database', ['Connections', 'Database']);
+
       put(join(root, 'node_modules/@marmeon/database'), { name: NAME, version: '1.0.0', type: 'module', exports: './index.js' });
       build(root);
       const calls: string[] = [];
       const app = await ownApp(root, (container) => {
-        container.instance(Connections, { transaction: (fn: () => Promise<unknown>) => (calls.push('transaction'), fn()), options: () => ({ driver: 'sqlite', database: 'x' }) });
+        container.instance(Connections, {
+          transaction: (fn: () => Promise<unknown>) => (calls.push('transaction'), fn()),
+          options: () => ({ driver: 'sqlite', database: 'x' }),
+        });
       });
+
       return { app, calls };
     }
+
     const message = async (app: Application): Promise<string> => {
       const error = await new TinkerSession(app, { sandbox: true }).open().then(
         () => undefined,
         (reason: unknown) => reason,
       );
+
       return error instanceof Error ? error.message : 'opened';
     };
-    const copyIn = (dir: string, version?: string) => put(join(dir, 'node_modules/@marmeon/database'), { name: NAME, ...(version ? { version } : {}) });
-    const holder = (root: string, name: string, manifest: object, at = root) => put(join(at, 'node_modules', name), { name, version: '2.0.0', ...manifest });
+    const copyIn = (dir: string, version?: string) =>
+      put(join(dir, 'node_modules/@marmeon/database'), { name: NAME, ...(version ? { version } : {}) });
+    const holder = (root: string, name: string, manifest: object, at = root) =>
+      put(join(at, 'node_modules', name), { name, version: '2.0.0', ...manifest });
 
     it.each([
       [
@@ -523,12 +694,14 @@ describe('the jobs a provider lists in a tinker session', () => {
       ],
     ])('refuses --sandbox for %s, naming the copy and calling no transaction', async (_label, build, lines) => {
       const { app, calls } = await layout(build);
+
       expect(await message(app)).toBe([LEAD, ...lines, FIX].join('\n'));
       expect(calls).toEqual([]);
     });
 
     it('refuses --sandbox when discovery lists @marmeon/database from more than one directory', async () => {
       const { app, calls } = await layout(() => {});
+
       Object.defineProperty(app, 'packages', { value: [NAME, NAME] });
       expect(await message(app)).toBe([LEAD, `  discovery found ${NAME} in more than one directory`, FIX].join('\n'));
       expect(calls).toEqual([]);
@@ -542,6 +715,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         symlinkSync(join(root, 'packages/ui'), join(root, 'node_modules/ui'), 'dir');
         list(root, 'dependencies', { ui: 'workspace:*' });
       }, 'node_modules/checkout/app');
+
       expect(await message(app)).toBe([LEAD, line('ui', '1.0.1'), FIX].join('\n'));
       expect(calls).toEqual([]);
     });
@@ -553,6 +727,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         list(root, 'dependencies', { acme: '2.0.0' });
       }, 'real');
       const current = join(realpathSync(tempDir('marmeon-tinker-link-')), 'current');
+
       symlinkSync(app.root, current, 'dir');
       expect(secondCopies(current, NAME)).toEqual([line('acme', '1.0.0').slice(2)]);
     });
@@ -560,8 +735,13 @@ describe('the jobs a provider lists in a tinker session', () => {
     it('counts the copy a package resolves from its real directory as a second one, next to the copy tinker loads through a symlinked root', async () => {
       const top = realpathSync(tempDir('marmeon-tinker-release-'));
       const release = join(top, 'releases/42');
+
       put(release, { name: 'shop', dependencies: { '@marmeon/auth': '1.0.0' } });
-      put(join(release, 'node_modules/@marmeon/auth'), { name: '@marmeon/auth', version: '1.0.0', peerDependencies: { [NAME]: '1.0.0' } });
+      put(join(release, 'node_modules/@marmeon/auth'), {
+        name: '@marmeon/auth',
+        version: '1.0.0',
+        peerDependencies: { [NAME]: '1.0.0' },
+      });
       put(join(top, 'node_modules/@marmeon/database'), { name: NAME, version: '1.0.0' });
       put(join(top, 'releases/node_modules/@marmeon/database'), { name: NAME, version: '1.0.1' });
       symlinkSync(release, join(top, 'current'), 'dir');
@@ -571,11 +751,13 @@ describe('the jobs a provider lists in a tinker session', () => {
     it('never follows a dependency key that is no package name', async () => {
       const { app, calls } = await layout((root) => {
         const outside = join(root, '../../elsewhere');
+
         put(outside, { name: 'elsewhere', version: '1.0.0', peerDependencies: { [NAME]: '1.0.0' } });
         copyIn(outside, '1.0.0');
         list(root, 'dependencies', { '../../../elsewhere': '1.0.0' });
       }, 'a/b');
       const tinker = new TinkerSession(app, { sandbox: true });
+
       await tinker.open();
       expect(calls).toEqual(['transaction']);
       await tinker.close();
@@ -587,6 +769,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         copyIn(join(root, 'node_modules/acme'), '0.9.0');
         list(root, 'dependencies', { acme: '2.0.0' });
       });
+
       expect(await message(app)).toBe([LEAD, line('acme', '0.9.0'), FIX].join('\n'));
       expect(calls).toEqual([]);
     });
@@ -599,10 +782,12 @@ describe('the jobs a provider lists in a tinker session', () => {
         list(root, 'dependencies', { acme: '2.0.0' });
       });
       const first = new TinkerSession(refused.app, { sandbox: true });
+
       await expect(first.open()).rejects.toThrow('--sandbox refuses');
       await expect(first.evaluate('1', async () => ran.push('refused'))).rejects.toThrow('The sandbox is not open');
       const open = await layout(() => {});
       const second = new TinkerSession(open.app, { sandbox: true });
+
       await second.open();
       await second.close();
       await expect(second.evaluate('1', async () => ran.push('closed'))).rejects.toThrow('The sandbox is not open');
@@ -614,7 +799,10 @@ describe('the jobs a provider lists in a tinker session', () => {
         put(join(root, 'node_modules/acme'), '{ not json');
         list(root, 'dependencies', { acme: '2.0.0' });
       });
-      expect(await message(app)).toBe(`--sandbox refuses: the install could not be checked for a second copy of ${NAME} (node_modules/acme has a package.json that cannot be read).`);
+
+      expect(await message(app)).toBe(
+        `--sandbox refuses: the install could not be checked for a second copy of ${NAME} (node_modules/acme has a package.json that cannot be read).`,
+      );
       expect(calls).toEqual([]);
     });
 
@@ -626,6 +814,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         list(root, 'dependencies', { acme: '2.0.0' });
       });
       const tinker = new TinkerSession(app, { sandbox: true });
+
       await tinker.open();
       expect(calls).toEqual(['transaction']);
       await tinker.close();
@@ -634,6 +823,7 @@ describe('the jobs a provider lists in a tinker session', () => {
     it('opens --sandbox for a pnpm store of symlinks that leads to one copy', async () => {
       const { app, calls } = await layout((root) => {
         const store = join(root, 'node_modules/.pnpm/acme@2.0.0/node_modules');
+
         put(join(store, 'acme'), { name: 'acme', version: '2.0.0', peerDependencies: { [NAME]: '1.0.0' } });
         mkdirSync(join(store, '@marmeon'), { recursive: true });
         symlinkSync(join(root, 'node_modules/@marmeon/database'), join(store, '@marmeon/database'), 'dir');
@@ -641,6 +831,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         list(root, 'dependencies', { acme: '2.0.0' });
       });
       const tinker = new TinkerSession(app, { sandbox: true });
+
       await tinker.open();
       expect(calls).toEqual(['transaction']);
       await tinker.close();
@@ -651,8 +842,12 @@ describe('the jobs a provider lists in a tinker session', () => {
         holder(root, 'acme', { peerDependencies: { [NAME]: '1.0.0' } });
         list(root, 'dependencies', { acme: '2.0.0' });
       });
-      expect(() => secondCopies(app.root, NAME, 1)).toThrow(new UnreadableTree('the dependencies of the app could not be followed to an end'));
+
+      expect(() => secondCopies(app.root, NAME, 1)).toThrow(
+        new UnreadableTree('the dependencies of the app could not be followed to an end'),
+      );
       const bare = realpathSync(tempDir('marmeon-tinker-copies-'));
+
       put(bare, { name: 'bare' });
       expect(() => secondCopies(bare, NAME)).toThrow(new UnreadableTree(`the app's copy of ${NAME} was not found`));
     });
@@ -663,6 +858,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         list(root, 'dependencies', { acme: '2.0.0' });
       });
       const tinker = new TinkerSession(app, { sandbox: true });
+
       await tinker.open();
       expect(calls).toEqual(['transaction']);
       await tinker.close();
@@ -674,6 +870,7 @@ describe('the jobs a provider lists in a tinker session', () => {
         copyIn(join(root, 'node_modules/acme'), '0.9.0');
         list(root, 'dependencies', { acme: '2.0.0' });
       });
+
       await new TinkerSession(app).open();
       expect(calls).toEqual([]);
     });
@@ -682,10 +879,13 @@ describe('the jobs a provider lists in a tinker session', () => {
   it('never imports a package that only a parent directory reaches and the app does not list', async () => {
     const parent = tempDir('marmeon-tinker-parent-');
     const marker = join(parent, 'loaded');
+
     await installOwnPackage(parent, 'queue', [], { code: marking(marker), listed: false });
     const root = join(parent, 'app');
+
     mkdirSync(root);
     const tinker = new TinkerSession(await ownApp(root));
+
     await tinker.open();
     expect(existsSync(marker)).toBe(false);
     expect(availability(tinker).jobs).toBe(false);
@@ -699,22 +899,28 @@ describe('the jobs a provider lists in a tinker session', () => {
 
     it('warns, naming nothing of the database, for a registered copy the app does not list', async () => {
       const root = tempDir('marmeon-tinker-own-');
+
       await installOwnPackage(root, 'auth', ['Auth']);
       const { Connections } = await connectionsOf(root);
       const tinker = new TinkerSession(await ownApp(root, bind(Connections)));
+
       await tinker.open();
       expect(tinker.database()).toBeUndefined();
-      expect(tinker.databaseWarning()).toBe("db not shown (@marmeon/database is not in your package.json, or not installed; make('Connections') may still reach one)");
+      expect(tinker.databaseWarning()).toBe(
+        "db not shown (@marmeon/database is not in your package.json, or not installed; make('Connections') may still reach one)",
+      );
     });
 
     it('is unchanged for a listed, bound copy, and silent where nothing is named Connections', async () => {
       const listed = tempDir('marmeon-tinker-own-');
       const { Connections } = await installOwnPackage(listed, 'database', ['Connections', 'Database']);
       const own = new TinkerSession(await ownApp(listed, bind(Connections)));
+
       await own.open();
       expect(own.database()).toBe('sqlite (x)');
       expect(own.databaseWarning()).toBeUndefined();
       const bare = new TinkerSession(await ownApp(tempDir('marmeon-tinker-own-')));
+
       await bare.open();
       expect(bare.databaseWarning()).toBeUndefined();
     });
@@ -722,20 +928,29 @@ describe('the jobs a provider lists in a tinker session', () => {
 
   it('says in .ls why a helper is not available: not installed, not loadable or not registered', async () => {
     const root = tempDir('marmeon-tinker-own-');
+
     await installOwnPackage(root, 'database', ['Connections', 'Database']);
     await installOwnPackage(root, 'mail', [], { code: "throw new Error('boom');\n" });
     const tinker = new TinkerSession(await ownApp(root));
+
     await tinker.open();
-    expect(Object.fromEntries(tinker.helpers().map((helper) => [helper.name, helper.problem]))).toMatchObject({ db: 'unregistered', repos: 'unregistered', mail: 'unloadable', jobs: 'missing' });
+    expect(Object.fromEntries(tinker.helpers().map((helper) => [helper.name, helper.problem]))).toMatchObject({
+      db: 'unregistered',
+      repos: 'unregistered',
+      mail: 'unloadable',
+      jobs: 'missing',
+    });
     const input = new PassThrough();
     const output = new PassThrough();
     let text = '';
     const listed = Promise.withResolvers<void>();
+
     output.on('data', (chunk: Buffer) => {
       text += chunk.toString();
       if (text.includes('Names (')) listed.resolve();
     });
     const done = interactive(tinker, { history: undefined, input, output });
+
     input.write('.ls\n');
     await listed.promise;
     input.end('.exit\n');
@@ -748,6 +963,7 @@ describe('the jobs a provider lists in a tinker session', () => {
   it('refuses the helpers and the banner until open() ran', async () => {
     const { app } = await session();
     const tinker = new TinkerSession(app);
+
     expect(() => tinker.helpers()).toThrow('TinkerSession: call open() first.');
     expect(() => tinker.database()).toThrow('TinkerSession: call open() first.');
     await tinker.open();
@@ -757,27 +973,39 @@ describe('the jobs a provider lists in a tinker session', () => {
   it('gives way to a container binding, a module class and a listener of the same name', async () => {
     const Mailer = token<{ send(): string }>('Mailer');
     const Event = class Signal {};
+
     class Twin {}
     const Heard = job('Heard');
+
     class Listener {
       handle() {}
     }
     Object.defineProperty(Listener, 'name', { value: 'Heard' });
     const modules = [defineModule({ name: 'shop', jobs: [Twin as never], listeners: [listen(Event, Listener as never)] })];
-    const { tinker } = await session({ providers: [providerOf([job('Mailer'), job('Twin'), Heard])], modules, bind: (container: { instance(key: unknown, value: unknown): void }) => container.instance(Mailer, { send: () => 'bound' }) });
+    const { tinker } = await session({
+      providers: [providerOf([job('Mailer'), job('Twin'), Heard])],
+      modules,
+      bind: (container: { instance(key: unknown, value: unknown): void }) => container.instance(Mailer, { send: () => 'bound' }),
+    });
+
     expect((tinker.make('Mailer') as { send(): string }).send()).toBe('bound');
     expect(tinker.make('Twin')).toBeInstanceOf(Twin);
     expect(tinker.make('Heard')).toBeInstanceOf(Listener);
   });
 
   it('gives way to a repository, for make() and the bare name, also one not named …Repository on the first input', async () => {
-    const files = { 'modules/shop/OrderRepository.ts': repository('OrderRepository', 'orders'), 'modules/shop/ArchiveRepository.ts': repository('ArchiveStore', 'archive') };
+    const files = {
+      'modules/shop/OrderRepository.ts': repository('OrderRepository', 'orders'),
+      'modules/shop/ArchiveRepository.ts': repository('ArchiveStore', 'archive'),
+    };
     const { tinker } = await session({ providers: [providerOf([job('OrderRepository'), job('ArchiveStore')])], files });
     const context: Record<string, unknown> = {};
+
     tinker.attach(context);
     expect(Object.getOwnPropertyDescriptor(context, 'ArchiveStore')?.get).toBeTypeOf('function');
     await tinker.evaluate('ArchiveStore', async () => undefined);
     const Archive = context.ArchiveStore as { table?: string };
+
     expect(Archive.table).toBe('archive');
     await tinker.loadRepositories();
     expect((context.OrderRepository as { table?: string }).table).toBe('orders');
@@ -785,13 +1013,15 @@ describe('the jobs a provider lists in a tinker session', () => {
     expect(tinker.names().filter((name) => name === 'ArchiveStore')).toHaveLength(1);
   });
 
-  it('takes a class of the app\'s own provider before a discovered one, and the first of a name', async () => {
+  it("takes a class of the app's own provider before a discovered one, and the first of a name", async () => {
     const Own = job('Twin');
     const Discovered = job('Twin');
     const OwnProvider = providerOf([Own]);
     const { app } = await session({ providers: [OwnProvider] });
+
     Object.defineProperty(app, 'providers', { value: [providerOf([Discovered]), OwnProvider] });
     const tinker = new TinkerSession(app);
+
     await tinker.open();
     expect(tinker.make('Twin')).toBeInstanceOf(Own);
     expect(tinker.names().filter((name) => name === 'Twin')).toHaveLength(1);
@@ -800,6 +1030,7 @@ describe('the jobs a provider lists in a tinker session', () => {
   it('lets an assignment win on the context, and detach takes the name away', async () => {
     const { tinker } = await session({ providers: [providerOf([job('Twin')])] });
     const context: Record<string, unknown> = {};
+
     tinker.attach(context);
     expect(context.Twin).toBeTypeOf('function');
     context.Twin = 'mine';
@@ -815,6 +1046,7 @@ describe('the jobs a provider lists in a tinker session', () => {
       'modules/shop/LedgerRepository.ts': repository('Ledger', 'ledger'),
     };
     const { tinker } = await session({ providers: [providerOf([job('Ledger'), job('Mail')])], files });
+
     await expect(tinker.evaluate("make('Ledger')", async () => 'the job ran')).rejects.toThrow('boom');
     await expect(tinker.evaluate('Mail', async () => 'the job ran')).rejects.toThrow('boom');
     expect(await tinker.evaluate("make('Mailer')", async () => 'other')).toBe('other');
@@ -825,6 +1057,7 @@ describe('the jobs a provider lists in a tinker session', () => {
     const files = { 'modules/shop/LedgerRepository.ts': repository('Ledger', 'ledger') };
     const { tinker } = await session({ providers: [providerOf([job('Ledger')])], files });
     const context: Record<string, unknown> = {};
+
     tinker.attach(context);
     await tinker.evaluate('LedgerEntry', async () => undefined);
     expect((context.Ledger as { table?: string }).table).toBeUndefined();
@@ -835,15 +1068,18 @@ describe('the jobs a provider lists in a tinker session', () => {
   it('detaches without throwing when an input made the name its own, non-configurable', async () => {
     const { tinker } = await session({ providers: [providerOf([job('Mail')])] });
     const context: Record<string, unknown> = {};
+
     tinker.attach(context);
     Object.defineProperty(context, 'Mail', { value: () => 'script', configurable: false });
     expect(() => tinker.detach()).not.toThrow();
   });
 
-  it('knows no name for an entry that is no class, and leaves a global of a job\'s name alone', async () => {
+  it("knows no name for an entry that is no class, and leaves a global of a job's name alone", async () => {
     const { tinker } = await session({ providers: [providerOf([{ name: 'Plain' }, job('URL')])] });
+
     expect(tinker.names()).not.toContain('Plain');
     const context: Record<string, unknown> = { URL };
+
     tinker.attach(context);
     expect(context.URL).toBe(URL);
   });
@@ -858,25 +1094,43 @@ describe('the jobs a provider lists in a tinker session', () => {
       boot() {}
     } as unknown as ServiceProviderClass;
     const Getters = class {
-      static get jobs(): never { throw new Error('read'); }
-      static get providerJobs(): never { throw new Error('read'); }
-      static get ['marmeon.provider.jobs'](): never { throw new Error('read'); }
+      static get jobs(): never {
+        throw new Error('read');
+      }
+
+      static get providerJobs(): never {
+        throw new Error('read');
+      }
+
+      static get ['marmeon.provider.jobs'](): never {
+        throw new Error('read');
+      }
+
       boot() {}
     } as unknown as ServiceProviderClass;
     const { tinker } = await session({ providers: [Plain, Getters] });
+
     expect(tinker.names()).not.toEqual(expect.arrayContaining(['ByJobs']));
     for (const name of ['ByKey', 'ByDescription', 'ByOtherSymbol']) expect(tinker.names()).not.toContain(name);
   });
 
   it('does not break on a class whose name is a symbol or a number, nor on a bad value', async () => {
     const Odd = job('Odd');
+
     Object.defineProperty(Odd, 'name', { value: Symbol('odd') });
     const Numbered = job('Numbered');
+
     Object.defineProperty(Numbered, 'name', { value: 7 });
     const Fine = job('Fine');
-    const providers = [providerOf([Odd, Numbered, null, 'Text', Fine]), providerOf('Text'), providerOf(undefined), providerOf({ length: 1, 0: job('Object') })];
+    const providers = [
+      providerOf([Odd, Numbered, null, 'Text', Fine]),
+      providerOf('Text'),
+      providerOf(undefined),
+      providerOf({ length: 1, 0: job('Object') }),
+    ];
     const modules = [defineModule({ name: 'odd', jobs: [Odd as never, Numbered as never] })];
     const { tinker } = await session({ providers, modules });
+
     expect(tinker.names()).toEqual(expect.arrayContaining(['Fine']));
     expect(tinker.names()).not.toEqual(expect.arrayContaining(['Text', 'Object', 'Numbered']));
     expect(tinker.names().every((name) => typeof name === 'string')).toBe(true);
@@ -884,15 +1138,22 @@ describe('the jobs a provider lists in a tinker session', () => {
 });
 
 /** How many times a fake package's `Connections` was built (see {@link installOwnPackage}), by the key of its root. */
-const built = (root: string): number => ((globalThis as Record<string, unknown>)[`tinker-built:${root}`] as number | undefined) ?? 0;
+const built = (root: string): number =>
+  ((globalThis as Record<string, unknown>)[`tinker-built:${root}`] as number | undefined) ?? 0;
 
 /**
  * Installs `@marmeon/<name>` under `<at>/node_modules` as a package of its own: a class for `Connections`, a token-shaped object (what
  * `token()` makes) for every other name in `exports`. `listed` (default) lists it in the package.json of `root`. Returns what an import of its
  * entry gives — the same module instance tinker loads.
  */
-async function installOwnPackage(root: string, name: string, exports: readonly string[], options: { listed?: boolean; at?: string; code?: string } = {}): Promise<Record<'Connections' | 'Database' | 'Queue' | 'Mailer' | 'Auth', Key>> {
+async function installOwnPackage(
+  root: string,
+  name: string,
+  exports: readonly string[],
+  options: { listed?: boolean; at?: string; code?: string } = {},
+): Promise<Record<'Connections' | 'Database' | 'Queue' | 'Mailer' | 'Auth', Key>> {
   const dir = join(options.at ?? root, 'node_modules/@marmeon', name);
+
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@marmeon/${name}`, type: 'module', exports: './index.js' }));
   const counter = JSON.stringify(`tinker-built:${root}`);
@@ -905,28 +1166,49 @@ async function installOwnPackage(root: string, name: string, exports: readonly s
           : `export const ${entry} = Object.freeze({ key: Symbol(${JSON.stringify(entry)}), name: ${JSON.stringify(entry)} });\n`,
       )
       .join('');
+
   writeFileSync(join(dir, 'index.js'), code);
   if (options.listed !== false) {
     const file = join(root, 'package.json');
     const json = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { dependencies?: Record<string, string> }) : {};
+
     writeFileSync(file, JSON.stringify({ ...json, dependencies: { ...json.dependencies, [`@marmeon/${name}`]: '*' } }));
   }
-  return options.code === undefined ? ((await import(pathToFileURL(join(dir, 'index.js')).href)) as Record<'Connections' | 'Database' | 'Queue' | 'Mailer' | 'Auth', Key>) : ({} as never);
+
+  return options.code === undefined
+    ? ((await import(pathToFileURL(join(dir, 'index.js')).href)) as Record<
+        'Connections' | 'Database' | 'Queue' | 'Mailer' | 'Auth',
+        Key
+      >)
+    : ({} as never);
 }
 
 describe('the database line of the tinker banner', () => {
   const banner = async (options: unknown) => {
     const root = tempDir('marmeon-tinker-banner-');
     const { Connections } = await installOwnPackage(root, 'database', ['Connections', 'Database']);
-    const app = await createApplication({ root, discover: false, modules: [] }, { env: {}, override: (container) => container.instance(Connections, { options: () => options }) });
+    const app = await createApplication(
+      { root, discover: false, modules: [] },
+      { env: {}, override: (container) => container.instance(Connections, { options: () => options }) },
+    );
     const tinker = new TinkerSession(app);
+
     await tinker.open();
+
     return tinker.database();
   };
 
-  it('is not shown for a token named Connections that is not the database package\'s class', async () => {
-    const app = await createApplication({ root: tempDir('marmeon-tinker-banner-'), discover: false, modules: [] }, { env: {}, override: (container) => container.instance(token<unknown>('Connections'), { options: () => ({ driver: 'sqlite', database: 'x' }) }) });
+  it("is not shown for a token named Connections that is not the database package's class", async () => {
+    const app = await createApplication(
+      { root: tempDir('marmeon-tinker-banner-'), discover: false, modules: [] },
+      {
+        env: {},
+        override: (container) =>
+          container.instance(token<unknown>('Connections'), { options: () => ({ driver: 'sqlite', database: 'x' }) }),
+      },
+    );
     const tinker = new TinkerSession(app);
+
     await tinker.open();
     expect(tinker.database()).toBeUndefined();
   });
@@ -953,22 +1235,30 @@ describe('the database line of the tinker banner', () => {
     expect(await banner({ driver: 'pgsql', url: 'postgresql:///app?host=/var/run/postgresql' })).toBe('pgsql (/app)');
   });
 
-  it.each(['postgres:///app:hunter2x@h/db', 'postgres:///app@h/db?host=/tmp', 'postgres:///app?host=socket'])('refuses %s as no URL of a server', async (url) => {
-    expect(await banner({ driver: 'pgsql', url })).toBe('pgsql (invalid URL)');
-  });
-
-  it.each(['postgres:///app%3Ahunter2x%40h/db?host=/tmp', 'postgres:///app%3ahunter2x%40h/db?host=/tmp', 'postgres://us/er:hunter2x@db/shop', 'postgres://db/app:hunter2x', 'postgres://db/%E0%A4%A'])(
-    'refuses %s: the decoded path holds `@` or `:`, or does not decode',
+  it.each(['postgres:///app:hunter2x@h/db', 'postgres:///app@h/db?host=/tmp', 'postgres:///app?host=socket'])(
+    'refuses %s as no URL of a server',
     async (url) => {
       expect(await banner({ driver: 'pgsql', url })).toBe('pgsql (invalid URL)');
     },
   );
+
+  it.each([
+    'postgres:///app%3Ahunter2x%40h/db?host=/tmp',
+    'postgres:///app%3ahunter2x%40h/db?host=/tmp',
+    'postgres://us/er:hunter2x@db/shop',
+    'postgres://db/app:hunter2x',
+    'postgres://db/%E0%A4%A',
+  ])('refuses %s: the decoded path holds `@` or `:`, or does not decode', async (url) => {
+    expect(await banner({ driver: 'pgsql', url })).toBe('pgsql (invalid URL)');
+  });
 
   it('refuses a password with `@` in it, whose rest would land in the path the banner prints', async () => {
     expect(await banner({ driver: 'pgsql', url: 'postgres://app:p@ss/w0rd@db/shop' })).toBe('pgsql (invalid URL)');
   });
 
   it('refuses a driver it does not know', async () => {
-    await expect(banner({ driver: 'oracle', url: 'oracle://h/db' })).rejects.toThrow(/^\[marmeon:D29\] The database driver "oracle" is not one Marmeon knows\.$/);
+    await expect(banner({ driver: 'oracle', url: 'oracle://h/db' })).rejects.toThrow(
+      /^\[marmeon:D29\] The database driver "oracle" is not one Marmeon knows\.$/,
+    );
   });
 });

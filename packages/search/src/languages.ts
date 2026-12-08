@@ -47,19 +47,32 @@ function setup(message: string): SearchSetupError {
  */
 export function languageMap(languages: Readonly<Record<string, string>> = {}): ReadonlyMap<string, string> {
   const prototype: unknown = typeof languages === 'object' && languages !== null ? Object.getPrototypeOf(languages) : undefined;
-  if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(languages).length !== Object.keys(languages).length) {
-    throw setup('defineSearch({ languages }) takes a plain object of locales and text search configurations, such as { "de-CH": "german" }.');
+
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    Reflect.ownKeys(languages).length !== Object.keys(languages).length
+  ) {
+    throw setup(
+      'defineSearch({ languages }) takes a plain object of locales and text search configurations, such as { "de-CH": "german" }.',
+    );
   }
+
   const map = new Map(Object.entries(BUILT_IN_LANGUAGES));
   const seen = new Set<string>();
+
   for (const [locale, configuration] of Object.entries(languages)) {
     let canonical: string | undefined;
+
     try {
       [canonical] = Intl.getCanonicalLocales(locale);
     } catch {
       canonical = undefined;
     }
-    if (canonical === undefined) throw setup(`defineSearch({ languages }) maps ${JSON.stringify(locale)}, which is not a language tag such as "de" or "de-CH".`);
+
+    if (canonical === undefined)
+      throw setup(
+        `defineSearch({ languages }) maps ${JSON.stringify(locale)}, which is not a language tag such as "de" or "de-CH".`,
+      );
     if (seen.has(canonical)) throw setup(`defineSearch({ languages }) maps the locale ${canonical} twice; keep one spelling.`);
     seen.add(canonical);
     if (typeof configuration !== 'string' || !CONFIGURATION_NAME.test(configuration)) {
@@ -68,8 +81,10 @@ export function languageMap(languages: Readonly<Record<string, string>> = {}): R
           'lowercase letters, digits and underscores, starting with a letter or an underscore, at most 63 characters, without a schema.',
       );
     }
+
     map.set(canonical, configuration);
   }
+
   return map;
 }
 
@@ -79,6 +94,7 @@ export function languageMap(languages: Readonly<Record<string, string>> = {}): R
  */
 export function configFor(locale: string | null, map: ReadonlyMap<string, string> = languageMap()): string {
   if (locale === null) return FALLBACK_CONFIGURATION;
+
   return map.get(locale) ?? map.get(locale.split('-')[0]!.toLowerCase()) ?? FALLBACK_CONFIGURATION;
 }
 

@@ -11,7 +11,16 @@ import type { User } from './users.ts';
 import { WARM_UP_TIMEOUT, warmUp } from './warm-up.ts';
 
 /** How many sign-ins hold a remember-me token (the token hangs on the row of its sign-in). */
-const rememberTokens = async () => (await app.make(Connections).get<any>().selectFrom('sign_ins').select('id').where('remember_selector', 'is not', null).execute()).length;
+const rememberTokens = async () =>
+  (
+    await app
+      .make(Connections)
+      .get<any>()
+      .selectFrom('sign_ins')
+      .select('id')
+      .where('remember_selector', 'is not', null)
+      .execute()
+  ).length;
 
 beforeAll(warmUp, WARM_UP_TIMEOUT);
 
@@ -23,7 +32,9 @@ beforeEach(async () => {
   ({ session: SESSION, remember: REMEMBER } = cookieNames(app));
 });
 
-const credentialsOf = (user: User, extra: Record<string, string> = {}) => ({ form: { email: user.email, password: 'password', ...extra } });
+const credentialsOf = (user: User, extra: Record<string, string> = {}) => ({
+  form: { email: user.email, password: 'password', ...extra },
+});
 const inSeconds = (seconds: number) => new Date(Date.now() + seconds * 1000);
 
 /** A signed-in browser that turns the authenticator on, as the settings page does. */
@@ -33,8 +44,17 @@ async function enable(user: User) {
   await app.withCookie(SESSION, cookie).post('/settings/two-factor/setup').assertRedirect('/settings/two-factor');
   const page = await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor').assertPage('auth/TwoFactor');
   const setup = page.page()!.props.setup as { secret: string; qr: { size: number; path: string } };
-  const confirmed = await app.withCookie(SESSION, cookie).layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } }).assertLayer('auth/RecoveryCodes');
-  return { cookie: confirmed.cookie(SESSION) ?? cookie, secret: setup.secret, recoveryCodes: confirmed.page()!.props.codes as string[], qr: setup.qr };
+  const confirmed = await app
+    .withCookie(SESSION, cookie)
+    .layering()
+    .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } })
+    .assertLayer('auth/RecoveryCodes');
+  return {
+    cookie: confirmed.cookie(SESSION) ?? cookie,
+    secret: setup.secret,
+    recoveryCodes: confirmed.page()!.props.codes as string[],
+    qr: setup.qr,
+  };
 }
 
 /** The cookie of a session that typed the password and now waits for the code. */
@@ -51,7 +71,11 @@ describe('two-factor authentication', () => {
     expect(qr).toMatchObject({ size: expect.any(Number), path: expect.stringMatching(/^M\d/) });
     expect(recoveryCodes).toHaveLength(10);
     // The page beneath only counts the codes, and holds neither the key nor the QR code any more.
-    const page = await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor').assertPage('auth/TwoFactor', { enabled: true, recoveryCodesLeft: 10, setup: null });
+    const page = await app
+      .withCookie(SESSION, cookie)
+      .navigating()
+      .get('/settings/two-factor')
+      .assertPage('auth/TwoFactor', { enabled: true, recoveryCodesLeft: 10, setup: null });
     expect(JSON.stringify(page.page()!.props)).not.toContain(secret);
     expect(JSON.stringify(page.page()!.props)).not.toContain(recoveryCodes[0]!);
     await app.assertDatabaseCount('two_factor_recovery_codes', 10);
@@ -64,15 +88,26 @@ describe('two-factor authentication', () => {
     const other = (await app.post('/login', credentialsOf(ada)).assertRedirect('/users/me')).cookie(SESSION)!;
     await app.withCookie(SESSION, other).get('/users/me').assertAuthenticated(ada);
     const login = (await app.post('/login', credentialsOf(ada))).cookie(SESSION)!;
-    const minted = await app.withCookie(SESSION, login).post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } });
+    const minted = await app
+      .withCookie(SESSION, login)
+      .post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } });
     const cookie = minted.cookie(SESSION) ?? login; // typing the password gives the session a new id
     await app.withCookie(SESSION, cookie).post('/settings/two-factor/setup');
-    const setup = (await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as { secret: string };
-    const done = await app.withCookie(SESSION, cookie).layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } }).assertLayer('auth/RecoveryCodes');
+    const setup = (await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as {
+      secret: string;
+    };
+    const done = await app
+      .withCookie(SESSION, cookie)
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
     expect(done.page()!.props).not.toHaveProperty('tokens');
     expect(done.page()!.props.signedOut).toBe(true);
     await app.withCookie(SESSION, other).get('/users/me').assertRedirect('/login'); // the other device is signed out
-    await app.withCookie(SESSION, done.cookie(SESSION) ?? cookie).get('/users/me').assertRedirect(`/users/${ada.public_id}`); // this one is not
+    await app
+      .withCookie(SESSION, done.cookie(SESSION) ?? cookie)
+      .get('/users/me')
+      .assertRedirect(`/users/${ada.public_id}`); // this one is not
     await app.assertDatabaseCount('personal_access_tokens', 1);
   });
 
@@ -80,10 +115,15 @@ describe('two-factor authentication', () => {
     const ada = await app.factory(UserFactory).create();
     const cookie = (await app.post('/login', credentialsOf(ada))).cookie(SESSION)!;
     await app.withCookie(SESSION, cookie).post('/settings/two-factor/setup');
-    const setup = (await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as { secret: string };
+    const setup = (await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as {
+      secret: string;
+    };
     await app
       .withCookie(SESSION, cookie)
-      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'wrong' }, headers: { referer: 'http://localhost/settings/two-factor' } })
+      .post('/settings/two-factor/confirm', {
+        form: { code: twoFactorCode(setup.secret), password: 'wrong' },
+        headers: { referer: 'http://localhost/settings/two-factor' },
+      })
       .assertInvalid({ password: 'The password is incorrect.' });
     await app.assertDatabaseCount('two_factor_recovery_codes', 0);
     await app.post('/login', credentialsOf(ada)).assertRedirect('/users/me'); // still no second factor
@@ -95,8 +135,17 @@ describe('two-factor authentication', () => {
     const cookie = await waiting(ada);
     await app.withCookie(SESSION, cookie).navigating().get('/two-factor-challenge').assertPage('auth/TwoFactorChallenge');
     await app.withCookie(SESSION, cookie).get('/users/me').assertRedirect('/login'); // not signed in yet
-    await app.withCookie(SESSION, cookie).post('/two-factor-challenge', { form: { code: '000000' }, headers: { referer: 'http://localhost/two-factor-challenge' } }).assertRedirect('/two-factor-challenge').assertInvalid({ code: 'That code did not work.' }).assertGuest();
-    const done = await app.withCookie(SESSION, cookie).post('/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } }).assertRedirect('/users/me').assertAuthenticated(ada);
+    await app
+      .withCookie(SESSION, cookie)
+      .post('/two-factor-challenge', { form: { code: '000000' }, headers: { referer: 'http://localhost/two-factor-challenge' } })
+      .assertRedirect('/two-factor-challenge')
+      .assertInvalid({ code: 'That code did not work.' })
+      .assertGuest();
+    const done = await app
+      .withCookie(SESSION, cookie)
+      .post('/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } })
+      .assertRedirect('/users/me')
+      .assertAuthenticated(ada);
     expect(done.cookie(SESSION)).not.toBe(cookie); // a new session once the factor is proven
   });
 
@@ -104,17 +153,31 @@ describe('two-factor authentication', () => {
     const ada = await app.factory(UserFactory).create();
     const { secret } = await enable(ada);
     const code = twoFactorCode(secret, inSeconds(30));
-    await app.withCookie(SESSION, await waiting(ada)).post('/two-factor-challenge', { form: { code } }).assertAuthenticated(ada);
-    await app.withCookie(SESSION, await waiting(ada)).post('/two-factor-challenge', { form: { code }, headers: { referer: 'http://localhost/two-factor-challenge' } }).assertInvalid({ code: 'That code did not work.' }).assertGuest();
+    await app
+      .withCookie(SESSION, await waiting(ada))
+      .post('/two-factor-challenge', { form: { code } })
+      .assertAuthenticated(ada);
+    await app
+      .withCookie(SESSION, await waiting(ada))
+      .post('/two-factor-challenge', { form: { code }, headers: { referer: 'http://localhost/two-factor-challenge' } })
+      .assertInvalid({ code: 'That code did not work.' })
+      .assertGuest();
   });
 
   it('a recovery code signs in once', async () => {
     const ada = await app.factory(UserFactory).create();
     const { recoveryCodes } = await enable(ada);
-    await app.withCookie(SESSION, await waiting(ada)).post('/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]!.toLowerCase() } }).assertRedirect('/users/me').assertAuthenticated(ada);
     await app
       .withCookie(SESSION, await waiting(ada))
-      .post('/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]! }, headers: { referer: 'http://localhost/two-factor-challenge' } })
+      .post('/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]!.toLowerCase() } })
+      .assertRedirect('/users/me')
+      .assertAuthenticated(ada);
+    await app
+      .withCookie(SESSION, await waiting(ada))
+      .post('/two-factor-challenge', {
+        form: { recovery_code: recoveryCodes[0]! },
+        headers: { referer: 'http://localhost/two-factor-challenge' },
+      })
       .assertInvalid({ recovery_code: 'That recovery code did not work.' })
       .assertGuest();
   });
@@ -130,7 +193,10 @@ describe('two-factor authentication', () => {
     const login = await app.post('/login', credentialsOf(ada, { remember: 'on' })).assertRedirect('/two-factor-challenge');
     expect(login.cookie(REMEMBER)).toBeUndefined();
     expect(await rememberTokens(), 'sign-ins holding a remember-me token').toBe(0);
-    const done = await app.withCookie(SESSION, login.cookie(SESSION)!).post('/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } }).assertAuthenticated(ada);
+    const done = await app
+      .withCookie(SESSION, login.cookie(SESSION)!)
+      .post('/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } })
+      .assertAuthenticated(ada);
     expect(done.cookie(REMEMBER)).toMatch(/^[\w-]{22}\.[\w-]{43}$/);
     expect(await rememberTokens(), 'sign-ins holding a remember-me token').toBe(1);
   });
@@ -139,9 +205,16 @@ describe('two-factor authentication', () => {
     const ada = await app.factory(UserFactory).create();
     const { cookie } = await enable(ada);
     const as = () => app.withCookie(SESSION, cookie);
-    await as().post('/settings/two-factor/disable', { form: { password: 'wrong' }, headers: { referer: 'http://localhost/settings/two-factor' } }).assertInvalid({ password: 'The password is incorrect.' });
+    await as()
+      .post('/settings/two-factor/disable', {
+        form: { password: 'wrong' },
+        headers: { referer: 'http://localhost/settings/two-factor' },
+      })
+      .assertInvalid({ password: 'The password is incorrect.' });
     await app.assertDatabaseCount('two_factor_authentications', 1);
-    await as().post('/settings/two-factor/disable', { form: { password: 'password' } }).assertRedirect('/settings/two-factor');
+    await as()
+      .post('/settings/two-factor/disable', { form: { password: 'password' } })
+      .assertRedirect('/settings/two-factor');
     await app.assertDatabaseCount('two_factor_authentications', 0);
     await app.assertDatabaseCount('two_factor_recovery_codes', 0);
     await app.post('/login', credentialsOf(ada)).assertRedirect('/users/me').assertAuthenticated(ada);
@@ -150,21 +223,31 @@ describe('two-factor authentication', () => {
   it('makes new recovery codes in place of the old ones', async () => {
     const ada = await app.factory(UserFactory).create();
     const { cookie, recoveryCodes } = await enable(ada);
-    const again = await app.withCookie(SESSION, cookie).layering().post('/settings/two-factor/recovery-codes', { form: { password: 'password' } }).assertLayer('auth/RecoveryCodes');
+    const again = await app
+      .withCookie(SESSION, cookie)
+      .layering()
+      .post('/settings/two-factor/recovery-codes', { form: { password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
     const fresh = again.page()!.props.codes as string[];
     expect(again.page()!.props.signedOut).toBe(false);
     expect(fresh).toHaveLength(10);
     expect(fresh).not.toContain(recoveryCodes[0]);
     await app
       .withCookie(SESSION, await waiting(ada))
-      .post('/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]! }, headers: { referer: 'http://localhost/two-factor-challenge' } })
+      .post('/two-factor-challenge', {
+        form: { recovery_code: recoveryCodes[0]! },
+        headers: { referer: 'http://localhost/two-factor-challenge' },
+      })
       .assertInvalid({ recovery_code: 'That recovery code did not work.' });
   });
 
   it('makes no recovery codes for an account without a factor', async () => {
     const ada = await app.factory(UserFactory).create();
     const cookie = (await app.post('/login', credentialsOf(ada))).cookie(SESSION)!;
-    await app.withCookie(SESSION, cookie).post('/settings/two-factor/recovery-codes', { form: { password: 'password' } }).assertRedirect('/settings/two-factor');
+    await app
+      .withCookie(SESSION, cookie)
+      .post('/settings/two-factor/recovery-codes', { form: { password: 'password' } })
+      .assertRedirect('/settings/two-factor');
     await app.assertDatabaseCount('two_factor_recovery_codes', 0);
   });
 
@@ -172,11 +255,17 @@ describe('two-factor authentication', () => {
     const ada = await app.factory(UserFactory).create();
     const cookie = (await app.post('/login', credentialsOf(ada))).cookie(SESSION)!;
     await app.withCookie(SESSION, cookie).post('/settings/two-factor/setup').assertRedirect('/settings/two-factor');
-    const setup = (await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as { secret: string };
+    const setup = (await app.withCookie(SESSION, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as {
+      secret: string;
+    };
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 901_000 });
     try {
       await app.withCookie(SESSION, cookie).get('/settings/two-factor').assertRedirect('/confirm-password'); // sudo mode is over for the page …
-      await app.withCookie(SESSION, cookie).layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } }).assertLayer('auth/RecoveryCodes'); // … but not for the code
+      await app
+        .withCookie(SESSION, cookie)
+        .layering()
+        .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } })
+        .assertLayer('auth/RecoveryCodes'); // … but not for the code
     } finally {
       vi.useRealTimers();
     }
@@ -187,13 +276,23 @@ describe('two-factor authentication', () => {
     const ada = await app.factory(UserFactory).create();
     await enable(ada);
     const cookie = await waiting(ada);
-    const wrong = () => app.withCookie(SESSION, cookie).post('/two-factor-challenge', { form: { code: '000000' }, headers: { referer: 'http://localhost/two-factor-challenge' } });
+    const wrong = () =>
+      app.withCookie(SESSION, cookie).post('/two-factor-challenge', {
+        form: { code: '000000' },
+        headers: { referer: 'http://localhost/two-factor-challenge' },
+      });
     await wrong().assertInvalid({ code: 'That code did not work.' }); // 4 left
     await wrong().assertInvalid({ code: 'That code did not work.' }); // 3 left
     await wrong().assertInvalid({ code: 'That code did not work. 2 tries left.' });
     await wrong().assertInvalid({ code: 'That code did not work. 1 try left.' });
-    const last = await wrong().assertRedirect('/login').assertFlashed('toast', { message: 'Too many wrong codes. Please sign in again.' });
-    await app.withCookie(SESSION, last.cookie(SESSION) ?? cookie).navigating().get('/login').assertPage('auth/Login');
+    const last = await wrong()
+      .assertRedirect('/login')
+      .assertFlashed('toast', { message: 'Too many wrong codes. Please sign in again.' });
+    await app
+      .withCookie(SESSION, last.cookie(SESSION) ?? cookie)
+      .navigating()
+      .get('/login')
+      .assertPage('auth/Login');
     await app.withCookie(SESSION, cookie).get('/two-factor-challenge').assertRedirect('/login');
   });
 
@@ -226,31 +325,52 @@ describe('two-factor authentication', () => {
       await as().get('/settings/two-factor').assertRedirect('/settings/two-factor/verify');
       await as().post('/settings/two-factor/setup').assertRedirect('/settings/two-factor/verify');
       await as().post('/settings/two-factor/recovery-codes').assertRedirect('/settings/two-factor/verify');
-      await as().post('/settings/two-factor/disable', { form: { password: 'password' } }).assertRedirect('/settings/two-factor/verify');
-      await as().withHeaders(asJson).post('/settings/two-factor/disable', { form: { password: 'password' } }).assertForbidden().assertJson({ error: 'two_factor_unverified' });
+      await as()
+        .post('/settings/two-factor/disable', { form: { password: 'password' } })
+        .assertRedirect('/settings/two-factor/verify');
+      await as()
+        .withHeaders(asJson)
+        .post('/settings/two-factor/disable', { form: { password: 'password' } })
+        .assertForbidden()
+        .assertJson({ error: 'two_factor_unverified' });
       await app.assertDatabaseCount('two_factor_authentications', 1);
       await app.assertDatabaseCount('two_factor_recovery_codes', 0);
     });
 
     it('keeps the address and the API tokens out of reach of such a session, too', async () => {
       const { ada, as } = await passwordOnly();
-      await as().put('/settings/email', { form: { current_password: 'password', email: 'thief@example.com' } }).assertRedirect('/settings/two-factor/verify');
-      await as().withHeaders(asJson).post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } }).assertForbidden().assertJson({ error: 'two_factor_unverified' });
+      await as()
+        .put('/settings/email', { form: { current_password: 'password', email: 'thief@example.com' } })
+        .assertRedirect('/settings/two-factor/verify');
+      await as()
+        .withHeaders(asJson)
+        .post('/settings/tokens', { form: { current_password: 'password', name: 'CI', abilities: 'users:read' } })
+        .assertForbidden()
+        .assertJson({ error: 'two_factor_unverified' });
       await app.assertDatabaseCount('personal_access_tokens', 0);
       await app.assertDatabaseMissing('users', { id: ada.id, email: 'thief@example.com' });
     });
 
     it('lets the same session in once it proved the factor, and confirming a setup stays reachable', async () => {
       const { as } = await passwordOnly();
-      const done = await as().post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } }).assertRedirect();
+      const done = await as()
+        .post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } })
+        .assertRedirect();
       await app.withCookie(SESSION, done.cookie(SESSION)!).navigating().get('/settings/two-factor').assertPage('auth/TwoFactor');
-      await as().post('/settings/two-factor/confirm', { form: { code: '123456', password: 'password' } }).assertRedirect();
+      await as()
+        .post('/settings/two-factor/confirm', { form: { code: '123456', password: 'password' } })
+        .assertRedirect();
     });
 
     it('lets the same session change the address once it proved the factor', async () => {
       const { ada, as } = await passwordOnly();
-      const done = await as().post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } }).assertRedirect();
-      await app.withCookie(SESSION, done.cookie(SESSION)!).put('/settings/email', { form: { current_password: 'password', email: 'new@example.com' } }).assertRedirect();
+      const done = await as()
+        .post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } })
+        .assertRedirect();
+      await app
+        .withCookie(SESSION, done.cookie(SESSION)!)
+        .put('/settings/email', { form: { current_password: 'password', email: 'new@example.com' } })
+        .assertRedirect();
       await app.assertDatabaseHas('email_changes', { user_id: ada.id, email: 'new@example.com' });
     });
   });
@@ -271,7 +391,12 @@ describe('two-factor authentication', () => {
     it('sends a user without a factor to the setup page', async () => {
       const ada = await app.factory(UserFactory).create();
       await app.actingAs(ada).get('/settings/sensitive').assertRedirect('/settings/two-factor');
-      await app.actingAs(ada).withHeaders(asJson).get('/settings/sensitive').assertForbidden().assertJson({ error: 'two_factor_required' });
+      await app
+        .actingAs(ada)
+        .withHeaders(asJson)
+        .get('/settings/sensitive')
+        .assertForbidden()
+        .assertJson({ error: 'two_factor_required' });
     });
 
     it('opens for the session that turned the factor on, and for acting as a user that has one', async () => {
@@ -289,10 +414,21 @@ describe('two-factor authentication', () => {
       await as().withHeaders(asJson).get('/settings/sensitive').assertForbidden().assertJson({ error: 'two_factor_unverified' });
       await as().get('/settings/sensitive').assertRedirect('/settings/two-factor/verify');
       await as().navigating().get('/settings/two-factor/verify').assertPage('auth/TwoFactorVerify');
-      await as().post('/settings/two-factor/verify', { form: { code: '000000' }, headers: { referer: 'http://localhost/settings/two-factor/verify' } }).assertInvalid({ code: 'That code did not work.' });
+      await as()
+        .post('/settings/two-factor/verify', {
+          form: { code: '000000' },
+          headers: { referer: 'http://localhost/settings/two-factor/verify' },
+        })
+        .assertInvalid({ code: 'That code did not work.' });
       await as().get('/settings/sensitive').assertRedirect('/settings/two-factor/verify'); // a wrong code proves nothing
-      const done = await as().post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } }).assertRedirect('/settings/sensitive');
-      await app.withCookie(SESSION, done.cookie(SESSION) ?? cookie).navigating().get('/settings/sensitive').assertPage('auth/Sensitive');
+      const done = await as()
+        .post('/settings/two-factor/verify', { form: { code: twoFactorCode(KEY) } })
+        .assertRedirect('/settings/sensitive');
+      await app
+        .withCookie(SESSION, done.cookie(SESSION) ?? cookie)
+        .navigating()
+        .get('/settings/sensitive')
+        .assertPage('auth/Sensitive');
     });
 
     it('is not opened by a password typed again, nor by a sign-in that waits for the code', async () => {
@@ -300,8 +436,14 @@ describe('two-factor authentication', () => {
       const cookie = (await app.post('/login', credentialsOf(ada)).assertRedirect('/users/me')).cookie(SESSION)!;
       await addFactorQuietly(ada);
       const confirmed = await app.withCookie(SESSION, cookie).post('/confirm-password', { form: { password: 'password' } });
-      await app.withCookie(SESSION, confirmed.cookie(SESSION)!).get('/settings/sensitive').assertRedirect('/settings/two-factor/verify');
-      await app.withCookie(SESSION, await waiting(ada)).get('/settings/sensitive').assertRedirect('/login');
+      await app
+        .withCookie(SESSION, confirmed.cookie(SESSION)!)
+        .get('/settings/sensitive')
+        .assertRedirect('/settings/two-factor/verify');
+      await app
+        .withCookie(SESSION, await waiting(ada))
+        .get('/settings/sensitive')
+        .assertRedirect('/login');
     });
 
     it('needs a signed-in user for the verify page', async () => {
@@ -316,7 +458,12 @@ describe('a session that ends while the authenticator is set up', () => {
   function endSessionsAfterSignOut() {
     const write = UserRepository.prototype.updateSessionKey;
     let ended = false;
-    return vi.spyOn(UserRepository.prototype, 'updateSessionKey').mockImplementation(async function (this: UserRepository, id, key, expected) {
+    return vi.spyOn(UserRepository.prototype, 'updateSessionKey').mockImplementation(async function (
+      this: UserRepository,
+      id,
+      key,
+      expected,
+    ) {
       const wrote = await write.call(this, id, key, expected);
       if (wrote && !ended) {
         ended = true;
@@ -339,7 +486,10 @@ describe('a session that ends while the authenticator is set up', () => {
     const { cookie, secret } = await begin(ada);
     const spy = endSessionsAfterSignOut();
     try {
-      await app.withCookie(SESSION, cookie).post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } }).assertRedirect('/login');
+      await app
+        .withCookie(SESSION, cookie)
+        .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } })
+        .assertRedirect('/login');
     } finally {
       spy.mockRestore();
     }
@@ -347,12 +497,16 @@ describe('a session that ends while the authenticator is set up', () => {
     expect(await app.make(TwoFactorStore).factors(ada.id)).toEqual([]);
   });
 
-  it('holds the account\'s row on a real session_key, which the sign-out of the other devices replaced', async () => {
+  it("holds the account's row on a real session_key, which the sign-out of the other devices replaced", async () => {
     const ada = await app.factory(UserFactory).create();
     const key = 'k'.repeat(43);
     await app.make(UserRepository).updateSessionKey(ada.id, key, null);
     const { cookie, secret } = await begin(ada);
-    await app.withCookie(SESSION, cookie).layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } }).assertLayer('auth/RecoveryCodes');
+    await app
+      .withCookie(SESSION, cookie)
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
     expect(await app.make(TwoFactorStore).factors(ada.id)).toEqual(['totp']);
     expect((await app.make(UserRepository).findById(ada.id))?.sessionKey).toMatch(/^[\w-]{43}$/);
     expect((await app.make(UserRepository).findById(ada.id))?.sessionKey).not.toBe(key);
@@ -364,7 +518,10 @@ describe('a session that ends while the authenticator is set up', () => {
     const { cookie, secret } = await begin(ada);
     const spy = endSessionsAfterSignOut();
     try {
-      await app.withCookie(SESSION, cookie).post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } }).assertRedirect('/login');
+      await app
+        .withCookie(SESSION, cookie)
+        .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } })
+        .assertRedirect('/login');
     } finally {
       spy.mockRestore();
     }

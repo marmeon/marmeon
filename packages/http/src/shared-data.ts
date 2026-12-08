@@ -20,6 +20,7 @@ export class SharedData {
   share<K extends keyof SharedProps & string>(key: K, value: SharedValue<SharedProps[K]>): this {
     this.#values.set(key, value);
     this.#resolved.delete(key);
+
     return this;
   }
 
@@ -33,12 +34,16 @@ export class SharedData {
     options: { readonly only?: LiveOnly<O, keyof SharedProps & string, 'the shared props'> } = {},
   ): this {
     const where = 'shared.live()';
+
     if (typeof channel !== 'function') checkedChannel(channel, where);
     const only = options.only as unknown;
+
     if (only !== undefined && (!Array.isArray(only) || !only.every((name) => typeof name === 'string' && name !== ''))) {
       throw new TypeError(`${where}: only is a list of shared prop names, got ${JSON.stringify(only)}.`);
     }
+
     this.#live.push({ channel, ...(only ? { only: [...(only as string[])] } : {}) });
+
     return this;
   }
 
@@ -65,16 +70,20 @@ export class SharedData {
         .filter((key) => this.#values.has(key))
         .map(async (key) => {
           let value = this.#resolved.get(key);
+
           if (!value) {
             // A second render in the same request (an error page) does not evaluate again.
             value = resolveProp(this.#values.get(key));
             this.#resolved.set(key, value);
           }
+
           return [key, await value] as const;
         }),
     );
     const failed = settled.find((result) => result.status === 'rejected');
+
     if (failed) throw failed.reason;
+
     return Object.fromEntries(settled.map((result) => (result as PromiseFulfilledResult<readonly [string, unknown]>).value));
   }
 }

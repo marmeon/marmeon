@@ -18,12 +18,14 @@ export function createRequestRecorder(app: Application): RequestRecorder {
   const recordings = new WeakMap<CurrentRequest, Recording>();
   const current = () => {
     const info = currentRequest();
+
     return info ? recordings.get(info) : undefined;
   };
   const off = [
     channels.subscribe(app, 'db.query', {
       end: (query) => {
         const recording = current();
+
         if (!recording) return;
         if (recording.queries.length < MAX_RECORDED) recording.queries.push(query);
         else recording.droppedQueries++;
@@ -31,16 +33,26 @@ export function createRequestRecorder(app: Application): RequestRecorder {
     }),
     channels.subscribe(app, 'log', (entry) => {
       const recording = current();
+
       if (!recording) return;
       if (recording.logs.length < MAX_RECORDED) recording.logs.push(entry);
       else recording.droppedLogs++;
     }),
   ];
+
   return {
     begin: (info) => void recordings.set(info, { queries: [], droppedQueries: 0, logs: [], droppedLogs: 0 }),
     recording: (info): RequestRecording | undefined => {
       const recording = recordings.get(info);
-      return recording && { queries: [...recording.queries], droppedQueries: recording.droppedQueries, logs: [...recording.logs], droppedLogs: recording.droppedLogs };
+
+      return (
+        recording && {
+          queries: [...recording.queries],
+          droppedQueries: recording.droppedQueries,
+          logs: [...recording.logs],
+          droppedLogs: recording.droppedLogs,
+        }
+      );
     },
     close: () => {
       for (const unsubscribe of off) unsubscribe();

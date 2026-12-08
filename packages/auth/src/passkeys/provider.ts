@@ -29,7 +29,10 @@ export class PasskeyServiceProvider implements ServiceProvider {
     // /up/ready is red until the table has the new name and every column the store uses.
     const { SchemaRequirements } = await import('@marmeon/database');
     const { requireDriver } = await import('@marmeon/database/internal');
+
     requireDriver(app.container.make(Connections).options('default').driver, AUTH_STORE_DRIVERS, { what: 'The passkeys table' });
-    app.container.make(SchemaRequirements).require({ connection: 'default', table: PASSKEYS_TABLE, columns: PASSKEY_COLUMNS, secrets: [] });
+    app.container
+      .make(SchemaRequirements)
+      .require({ connection: 'default', table: PASSKEYS_TABLE, columns: PASSKEY_COLUMNS, secrets: [] });
   }
 }

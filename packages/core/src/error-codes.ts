@@ -13,7 +13,7 @@ export function withCode(code: ErrorCode, message: string): string {
 
 /** The code a message starts with, if any — not looking at causes. */
 export function codeOfMessage(message: string): ErrorCode | undefined {
-  return (PREFIX.exec(message)?.[1] as ErrorCode | undefined);
+  return PREFIX.exec(message)?.[1] as ErrorCode | undefined;
 }
 
 /** `message` without its code prefix — for text that a coded error embeds in another one. */
@@ -24,10 +24,13 @@ export function withoutCode(message: string): string {
 /** The code of `error`, else of the first cause that has one (five deep, like ErrorSolutions#find); `undefined` without. */
 export function errorCodeOf(error: unknown): ErrorCode | undefined {
   let current: unknown = error;
+
   for (let depth = 0; current instanceof Error && depth < 5; depth++) {
     const code = codeOfMessage(current.message);
+
     if (code) return code;
     current = current.cause;
   }
+
   return undefined;
 }

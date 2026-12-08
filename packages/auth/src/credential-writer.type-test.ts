@@ -14,6 +14,7 @@ interface NamedUser {
 
 export async function credentialWriterTypes(db: Connection<any>, hash: PasswordHash) {
   const numbered = credentialWriter<NumberedUser>(db, { table: 'office_users' });
+
   expectTypeOf(numbered).toEqualTypeOf<CredentialWriter<NumberedUser>>();
   await numbered.updatePasswordHash(1, hash);
   await numbered.updateSessionKey(1, 'k'.repeat(32), null);
@@ -23,6 +24,7 @@ export async function credentialWriterTypes(db: Connection<any>, hash: PasswordH
   await numbered.updateSessionKey('1', 'k'.repeat(32), null);
 
   const named = credentialWriter<NamedUser>(db, { table: 'named_users' });
+
   await named.updatePasswordHash('a', hash);
   // @ts-expect-error the id of a `NamedUser` is a string
   await named.updatePasswordHash(1, hash);

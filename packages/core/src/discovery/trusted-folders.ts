@@ -11,8 +11,10 @@ export function trusted(dir: string, owner?: number): boolean {
   if (process.platform === 'win32') return true;
   try {
     const { mode, uid } = statSync(dir);
+
     if (mode & 0o002) return false;
     const me = process.getuid?.();
+
     return me === undefined || uid === me || uid === 0 || uid === owner;
   } catch {
     return false;
@@ -35,7 +37,9 @@ export function appOwner(app: string): number | undefined {
 export function trustedTop(app: string): string {
   const owner = appOwner(app);
   let top = app;
+
   for (let dir = dirname(app); dir !== top && trusted(dir, owner); dir = dirname(dir)) top = dir;
+
   return top;
 }
 
@@ -45,10 +49,12 @@ export function trustedTop(app: string): string {
  */
 export function findLockfile(root: string, names: readonly [string, ...string[]]): string | undefined {
   const top = trustedTop(root);
+
   for (let dir = root; ; dir = dirname(dir)) {
     for (const name of names) {
       if (existsSync(join(dir, name))) return join(dir, name);
     }
+
     if (dir === top || dirname(dir) === dir) return undefined;
   }
 }

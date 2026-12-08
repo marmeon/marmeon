@@ -7,7 +7,16 @@ import { flashableInput, OLD_INPUT_KEY, type FlashEntry, type SentBack } from '@
 import { SessionCodec } from './codec.ts';
 import { SessionConfig } from './config.ts';
 import { EMPTY_PAYLOAD, openPayload, sealPayload } from './format.ts';
-import { createSessionId, isSessionIdentityKey, SESSION_ID, SESSION_USER_KEY, sessionKey, SessionStore, type SessionPayload, type SessionWriteResult } from './store.ts';
+import {
+  createSessionId,
+  isSessionIdentityKey,
+  SESSION_ID,
+  SESSION_USER_KEY,
+  sessionKey,
+  SessionStore,
+  type SessionPayload,
+  type SessionWriteResult,
+} from './store.ts';
 
 /** @internal A cookie that holds only together with the session this request writes. */
 export interface BoundCookie {
@@ -19,7 +28,13 @@ export interface BoundCookie {
 export type SessionSettlement =
   | { readonly outcome: 'written'; readonly ended: readonly string[] }
   | { readonly outcome: 'not-written'; readonly ended: readonly string[]; readonly abandoned: boolean }
-  | { readonly outcome: 'failed'; readonly ended: readonly string[]; readonly rotation: boolean; readonly expire: readonly BoundCookie[]; readonly error: unknown };
+  | {
+      readonly outcome: 'failed';
+      readonly ended: readonly string[];
+      readonly rotation: boolean;
+      readonly expire: readonly BoundCookie[];
+      readonly error: unknown;
+    };
 
 /**
  * Typed session keys, declared by apps and packages through declaration merging:
@@ -36,10 +51,17 @@ type Value<K extends string> = K extends keyof SessionData ? SessionData[K] : un
 /** `value` without any field, at any depth, named `__proto__` or whose name `redactor` was given (exact, case-insensitive); arrays are walked. */
 function withoutAddedKeys(given: unknown, redactor: Redactor | undefined): unknown {
   // Like the JSON the store writes: a `Date` is its string, not an object without entries.
-  const value = typeof (given as { toJSON?: unknown } | null)?.toJSON === 'function' ? (given as { toJSON(): unknown }).toJSON() : given;
+  const value =
+    typeof (given as { toJSON?: unknown } | null)?.toJSON === 'function' ? (given as { toJSON(): unknown }).toJSON() : given;
+
   if (Array.isArray(value)) return value.map((item) => withoutAddedKeys(item, redactor));
   if (typeof value !== 'object' || value === null) return value;
-  return Object.fromEntries(Object.entries(value).filter(([name]) => name !== '__proto__' && !redactor?.isAddedKey(name)).map(([name, item]) => [name, withoutAddedKeys(item, redactor)]));
+
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([name]) => name !== '__proto__' && !redactor?.isAddedKey(name))
+      .map(([name, item]) => [name, withoutAddedKeys(item, redactor)]),
+  );
 }
 
 const FLASH = '_flash';
@@ -173,6 +195,7 @@ export class Session {
   /** @internal The session's secret: never log it or key data by it — see sessionScope() in ended.ts. */
   get id(): string {
     this.#ensureStarted();
+
     return this.#id;
   }
 
@@ -199,6 +222,7 @@ export class Session {
     const json = opened instanceof Promise ? await opened : opened;
     const payload = json === undefined ? undefined : openPayload(json);
     const data = payload?.kind === 'ok' ? payload.data : undefined;
+
     this.#foreign = payload?.kind === 'foreign';
     this.#foreignId = this.#foreign ? id : undefined;
     if (data) {
@@ -212,13 +236,16 @@ export class Session {
       this.#version = undefined;
       this.#base = EMPTY_PAYLOAD;
     }
+
     this.#data = data ?? {};
     // A record whose follow-up never came is gone: the session is not read and written back with it on every request.
     if (Array.isArray(this.#data[RECORDS])) {
       const live = capRecords(this.#data[RECORDS] as FlashEntry[]);
+
       if (live.length > 0) this.#data[RECORDS] = live;
       else delete this.#data[RECORDS];
     }
+
     this.#loaded = data !== undefined;
     this.#started = true;
     // No CSRF token yet: it is made when something needs it — `token()`, a page of a session that is kept, the
@@ -234,7 +261,8 @@ export class Session {
     // The page's token first (made on demand) — the island hands out the same one, never one of its own that is never saved.
     if (page.exists && !page.readOnly) page.#ensureToken();
     // What a form was sent back with is taken by the page, once — before the copy, so the island does not hold it again; the island reads the same record.
-    this.#sentBack = page.#expectedSentBack !== undefined && page.#started ? { value: structuredClone(page.sentBack()) } : undefined;
+    this.#sentBack =
+      page.#expectedSentBack !== undefined && page.#started ? { value: structuredClone(page.sentBack()) } : undefined;
     this.#expectedSentBack = page.#expectedSentBack;
     this.#id = page.id;
     this.#key = page.#key;
@@ -256,19 +284,23 @@ export class Session {
 
   put<K extends string>(key: K, value: Value<K>): void {
     const data = this.#ensureStarted();
+
     if (this.#may(`session.put('${key}')`)) data[key] = value;
   }
 
   /** Returns the value and removes it. */
   pull<K extends string>(key: K): Value<K> | undefined {
     const value = this.get(key);
+
     this.forget(key);
+
     return value;
   }
 
   forget(...keys: string[]): void {
     const data = this.#ensureStarted();
     const present = keys.filter((key) => Object.hasOwn(data, key));
+
     // Forgetting what is not there changes nothing — not even for a read-only request.
     if (present.length === 0 || !this.#may(`session.forget('${present.join("', '")}')`)) return;
     for (const key of present) delete data[key];
@@ -280,6 +312,7 @@ export class Session {
    */
   identityKeys(): string[] {
     const keys = Object.keys(this.#ensureStarted()).filter(isSessionIdentityKey);
+
     return keys.sort((a, b) => (a === SESSION_USER_KEY ? -1 : b === SESSION_USER_KEY ? 1 : a < b ? -1 : a > b ? 1 : 0));
   }
 
@@ -304,20 +337,26 @@ export class Session {
   /** Stores a value for this and the next request only. */
   flashData<K extends string>(key: K, value: Value<K>): void {
     const data = this.#ensureStarted();
+
     if (!this.#may(`session.flashData('${key}')`)) return;
     // Here, where every way of flashing input arrives: a `__proto__` field never stays, and a field whose name the app (or a package) added to the redactor never
     // reaches the store, `old()` or the next page's props. The core's own list is for the browser's and the log's sake, not this.
     const redactor = this.#redactor;
+
     data[key] = key === OLD_INPUT ? withoutAddedKeys(value, redactor?.hasAddedKeys ? redactor : undefined) : value;
     this.#flashedKeys.add(key);
     // A value flashed now is the controller's own, not a copy of a record: shown, whatever an earlier record mirrored under that key.
     const mirrored = data[MIRRORED] as Record<string, string> | undefined;
+
     if (mirrored !== undefined && Object.hasOwn(mirrored, key)) {
       const { [key]: _own, ...rest } = mirrored;
+
       if (Object.keys(rest).length > 0) data[MIRRORED] = rest;
       else delete data[MIRRORED];
     }
+
     const flash = this.#flash();
+
     flash.new = [...new Set([...flash.new, key])];
     flash.old = flash.old.filter((old) => old !== key);
   }
@@ -328,6 +367,7 @@ export class Session {
    */
   flashed(key: string): unknown {
     const data = this.#ensureStarted();
+
     return this.#flashedHere(key) && Object.hasOwn(data, key) ? data[key] : undefined;
   }
 
@@ -344,13 +384,16 @@ export class Session {
     this.#ensureStarted();
     if (!this.#may('session.reflash()')) return;
     const flash = this.#flash();
+
     flash.new = [...new Set([...flash.new, ...flash.old])];
     flash.old = [];
     if (this.#taken.length > 0) {
       const waiting = (this.#ensureStarted()[MESSAGES] as FlashEntry[] | undefined) ?? [];
+
       this.#ensureStarted()[MESSAGES] = capMessages([...this.#taken, ...waiting]);
       this.#taken = [];
     }
+
     if (this.#takenRecords.length > 0) {
       this.#setRecords(capRecords([...this.#takenRecords, ...this.#records()]));
       this.#takenRecords = [];
@@ -365,6 +408,7 @@ export class Session {
    */
   queueFlash(message: FlashEntry): void {
     const data = this.#ensureStarted();
+
     if (!this.#may(`session.queueFlash('${message.key}')`)) return;
     data[MESSAGES] = capMessages([...((data[MESSAGES] as FlashEntry[] | undefined) ?? []), message]);
   }
@@ -382,15 +426,24 @@ export class Session {
     const redactor = this.#redactor?.hasAddedKeys ? this.#redactor : undefined;
     const input = (message.data as { input?: unknown } | null)?.input;
     const stamped = { ...message, at: message.at ?? Date.now() };
-    const kept = redactor !== undefined && typeof input === 'object' && input !== null ? { ...stamped, data: { ...(message.data as object), input: withoutAddedKeys(input, redactor) } } : stamped;
+    const kept =
+      redactor !== undefined && typeof input === 'object' && input !== null
+        ? { ...stamped, data: { ...(message.data as object), input: withoutAddedKeys(input, redactor) } }
+        : stamped;
+
     this.#setRecords(capRecords([...this.#records(), kept]));
     const record = sentBackOf(message.data);
-    this.#mirror([...(record?.errors !== undefined && this.#flashedHere('errors') ? ['errors'] : []), ...(record?.input !== undefined && this.#flashedHere(OLD_INPUT) ? [OLD_INPUT] : [])]);
+
+    this.#mirror([
+      ...(record?.errors !== undefined && this.#flashedHere('errors') ? ['errors'] : []),
+      ...(record?.input !== undefined && this.#flashedHere(OLD_INPUT) ? [OLD_INPUT] : []),
+    ]);
   }
 
   /** The records of forms sent back that wait (a session key of their own, not the flash messages). */
   #records(): FlashEntry[] {
     const list = this.#ensureStarted()[RECORDS];
+
     return Array.isArray(list) ? (list as FlashEntry[]) : [];
   }
 
@@ -408,7 +461,12 @@ export class Session {
     // A waiting record of a form sent back counts when any page of the document takes it — also one bound to a submit: a prefetch
     // must not stand in for that page, nor be kept as one that has none.
     const now = Date.now();
-    return this.#started && (((this.#data[MESSAGES] as FlashEntry[] | undefined) ?? []).some((message) => mayTake(message, document)) || this.#records().some((message) => mayTake(message, document) && !expired(message, now)));
+
+    return (
+      this.#started &&
+      (((this.#data[MESSAGES] as FlashEntry[] | undefined) ?? []).some((message) => mayTake(message, document)) ||
+        this.#records().some((message) => mayTake(message, document) && !expired(message, now)))
+    );
   }
 
   /**
@@ -419,6 +477,7 @@ export class Session {
   takeFlash(document?: string): FlashEntry[] {
     if (!this.#started || this.#permit) return [];
     const waiting = (this.#data[MESSAGES] as FlashEntry[] | undefined) ?? [];
+
     return this.#takeMessages(waiting.filter((message) => mayTake(message, document)));
   }
 
@@ -435,9 +494,13 @@ export class Session {
   takeSentBack(document?: string, submit?: string): SentBack | undefined {
     if (!this.#started || this.#permit) return undefined;
     const now = Date.now();
-    const matches = this.#records().filter((message) => !expired(message, now) && mayTake(message, document) && (message.form === undefined || message.form === submit));
+    const matches = this.#records().filter(
+      (message) =>
+        !expired(message, now) && mayTake(message, document) && (message.form === undefined || message.form === submit),
+    );
     // The one made for this submit, else the newest that follows the rule of the document: another form's waiting record stays.
     const own = matches.findLast((message) => message.form !== undefined) ?? matches.at(-1);
+
     return sentBackOf(this.#takeRecords(own ? [own] : []).at(0)?.data);
   }
 
@@ -449,8 +512,10 @@ export class Session {
   /** @internal — the record this request took (taken on the first call, then the same), undefined when it takes none. */
   sentBack(): SentBack | undefined {
     const expected = this.#expectedSentBack;
+
     if (expected === undefined) return undefined;
     this.#sentBack ??= { value: this.takeSentBack(expected.document, expected.submit) };
+
     return this.#sentBack.value;
   }
 
@@ -463,8 +528,23 @@ export class Session {
   releaseSentBack(document: string | undefined, submit: string): void {
     if (!this.#started || this.#permit) return;
     const waiting = this.#records();
+
     if (!waiting.some((message) => message.form === submit && message.document === document)) return;
-    this.#setRecords(capRecords(waiting.map((message) => (message.form === submit && message.document === document ? { id: crypto.randomUUID(), key: message.key, data: message.data, ...(message.at !== undefined ? { at: message.at } : {}), ...(document !== undefined ? { document } : {}) } : message))));
+    this.#setRecords(
+      capRecords(
+        waiting.map((message) =>
+          message.form === submit && message.document === document
+            ? {
+                id: crypto.randomUUID(),
+                key: message.key,
+                data: message.data,
+                ...(message.at !== undefined ? { at: message.at } : {}),
+                ...(document !== undefined ? { document } : {}),
+              }
+            : message,
+        ),
+      ),
+    );
   }
 
   /**
@@ -476,6 +556,7 @@ export class Session {
     if (!this.#started || this.#permit || document === undefined) return;
     const waiting = this.#records();
     const stale = waiting.filter((message) => message.document === document && message.form !== submit);
+
     if (stale.length === 0) return;
     this.#setRecords(waiting.filter((message) => !stale.includes(message)));
   }
@@ -484,6 +565,7 @@ export class Session {
     if (taken.length === 0) return [];
     this.#setRecords(this.#records().filter((message) => !taken.includes(message)));
     this.#takenRecords.push(...taken);
+
     return taken;
   }
 
@@ -491,9 +573,11 @@ export class Session {
     if (taken.length === 0) return [];
     const waiting = (this.#data[MESSAGES] as FlashEntry[] | undefined) ?? [];
     const left = waiting.filter((message) => !taken.includes(message));
+
     if (left.length > 0) this.#data[MESSAGES] = left;
     else delete this.#data[MESSAGES];
     this.#taken.push(...taken);
+
     return taken;
   }
 
@@ -505,6 +589,7 @@ export class Session {
     // A copy that a record mirrors keeps its mark: the mark ages with it, so no other request shows it later.
     const marked = (this.#ensureStarted()[MIRRORED] as Record<string, string> | undefined) ?? {};
     const kept = keys.some((key) => Object.hasOwn(marked, key)) ? [...keys, MIRRORED] : keys;
+
     flash.new = [...new Set([...flash.new, ...kept])];
     flash.old = flash.old.filter((key) => !kept.includes(key));
   }
@@ -527,6 +612,7 @@ export class Session {
   old(key: string): unknown;
   old(key?: string): unknown {
     const input = this.#shown(OLD_INPUT, 'input') ?? {};
+
     return key === undefined ? input : Object.hasOwn(input, key) ? input[key] : undefined;
   }
 
@@ -537,15 +623,19 @@ export class Session {
    */
   shownErrors(): Record<string, string[]> {
     const shown = this.#shown('errors', 'errors');
+
     return isPlainObject(shown) ? shown : {};
   }
 
   /** The value of `part` this request shows — see {@link shownErrors}; `undefined` when there is none. */
   #shown<K extends 'errors' | 'input'>(plainKey: string, part: K): SentBack[K] | undefined {
     const fresh = this.#flashedHere(plainKey) ? this.#plain(plainKey) : undefined;
+
     if (fresh !== undefined) return fresh as SentBack[K];
     const taken = this.sentBack()?.[part];
+
     if (taken !== undefined) return taken;
+
     return this.#plain(plainKey) as SentBack[K] | undefined;
   }
 
@@ -553,6 +643,7 @@ export class Session {
   #plain(key: string): unknown {
     const data = this.#ensureStarted();
     const mirrored = (data[MIRRORED] as Record<string, string> | undefined) ?? {};
+
     return Object.hasOwn(data, key) && !Object.hasOwn(mirrored, key) ? data[key] : undefined;
   }
 
@@ -561,9 +652,11 @@ export class Session {
     if (keys.length === 0) return;
     const data = this.#ensureStarted();
     const mirrored = (data[MIRRORED] as Record<string, string> | undefined) ?? {};
+
     // A fresh generation for every copy: a concurrent request that aged the mark away cannot make a merge lose it (an unchanged value would be skipped).
     data[MIRRORED] = { ...mirrored, ...Object.fromEntries(keys.map((key) => [key, crypto.randomUUID()])) };
     const flash = this.#flash();
+
     flash.new = [...new Set([...flash.new, MIRRORED])];
     flash.old = flash.old.filter((old) => old !== MIRRORED);
   }
@@ -581,6 +674,7 @@ export class Session {
   token(): string {
     this.#ensureStarted();
     this.#issued = true;
+
     return this.#ensureToken();
   }
 
@@ -600,6 +694,7 @@ export class Session {
    */
   currentToken(): string | undefined {
     const token = this.#ensureStarted()[TOKEN];
+
     return typeof token === 'string' ? token : undefined;
   }
 
@@ -612,7 +707,9 @@ export class Session {
    */
   get persists(): boolean {
     const data = this.#ensureStarted();
+
     if (this.#permit || this.#foreign) return false;
+
     return this.#loaded || this.#issued || Object.keys(data).some((key) => key !== TOKEN && key !== FLASH);
   }
 
@@ -622,12 +719,14 @@ export class Session {
    */
   get exists(): boolean {
     if (!this.#started) return false;
+
     return this.#loaded || (this.#permit === undefined && this.persists);
   }
 
   /** @internal A new CSRF token now — the old one stops matching (sign-in and sign-out do it through `regenerate()`). */
   regenerateToken(): void {
     const data = this.#ensureStarted();
+
     if (!this.#may('session.regenerateToken()')) return;
     data[TOKEN] = newToken();
   }
@@ -636,7 +735,9 @@ export class Session {
   #ensureToken(): string {
     const data = this.#ensureStarted();
     const token = data[TOKEN];
+
     if (typeof token === 'string') return token;
+
     return (data[TOKEN] = newToken());
   }
 
@@ -671,7 +772,9 @@ export class Session {
    */
   async save(): Promise<boolean> {
     const settled = await this.settle();
+
     if (settled.outcome === 'failed') throw settled.error;
+
     return settled.outcome === 'written';
   }
 
@@ -684,6 +787,7 @@ export class Session {
     this.#ensureStarted();
     // A copy of the four fields: a wider object of the caller (a max age, an expiry) never reaches the deletion.
     const copy: { -readonly [K in keyof BoundCookie['options']]: BoundCookie['options'][K] } = {};
+
     if (options.path !== undefined) copy.path = options.path;
     if (options.domain !== undefined) copy.domain = options.domain;
     if (options.secure !== undefined) copy.secure = options.secure;
@@ -712,22 +816,28 @@ export class Session {
     // A newer format's session: left exactly as it is — nothing of this request is kept under it, and no cookie follows.
     if (this.#permit || this.#foreign) return { outcome: 'not-written', ended: [], abandoned: false };
     const rotation = this.#obsolete.length > 0;
+
     try {
       const flash = this.#flash();
+
       for (const key of flash.old) delete this.#data[key];
       flash.old = flash.new;
       flash.new = [];
       if (flash.old.length === 0) delete this.#data[FLASH]; // nothing to age: no bookkeeping stored
 
       const lifetime = this.#config.lifetimeMinutes * 60;
+
       // The session this request loaded, under its key: written back over the version it was loaded at.
       if (this.#loaded && !rotation) {
         const written = await this.#writeBack(lifetime);
+
         return written ? { outcome: 'written', ended: [] } : { outcome: 'not-written', ended: [], abandoned: this.#abandoned };
       }
+
       // New, or regenerated (a new id): every old id goes — one failing does not spare the rest — and the new one is written,
       // unless an old id is still stored or a new session holds nothing.
       let failure: { readonly error: unknown } | undefined;
+
       for (const id of this.#obsolete.splice(0)) {
         try {
           await this.#store.destroy(sessionKey(id));
@@ -736,14 +846,19 @@ export class Session {
           failure ??= { error };
         }
       }
+
       if (failure) return this.#failed(failure.error, rotation, this.#ended);
       if (!this.persists) return { outcome: 'not-written', ended: [...this.#ended], abandoned: false };
       for (let attempt = 1; (await this.#write(undefined, lifetime)) !== 'written'; attempt++) {
         // The key is taken (an expired session's, or a 240-bit id that collided): another id — never over a stored session.
-        if (attempt === 3) throw new Error('The session store keeps refusing new session keys — does its write() treat expectedVersion: undefined as "a new key"?');
+        if (attempt === 3)
+          throw new Error(
+            'The session store keeps refusing new session keys — does its write() treat expectedVersion: undefined as "a new key"?',
+          );
         this.#id = createSessionId();
         this.#key = undefined;
       }
+
       return { outcome: 'written', ended: [...this.#ended] };
     } catch (error) {
       return this.#failed(error, rotation, this.#ended);
@@ -757,6 +872,7 @@ export class Session {
 
   #failed(error: unknown, rotation: boolean, ended: readonly string[]): SessionSettlement {
     this.#failure = { error, rotation };
+
     return { outcome: 'failed', ended: [...ended], rotation, expire: [...this.#bound.values()], error };
   }
 
@@ -767,23 +883,29 @@ export class Session {
 
   async #writeBack(lifetime: number): Promise<boolean> {
     const deadline = performance.now() + SAVE_PATIENCE_MS;
+
     for (let attempt = 1; ; attempt++) {
       const result = await this.#write(this.#version, lifetime);
+
       if (result === 'written') return true;
       if (result === 'gone') return false; // destroyed (signed out or in elsewhere) or expired: stays so
       // A conflict — another request wrote the session since it was loaded. Read it again, after a random moment.
       if (performance.now() > deadline) {
         this.#abandoned = true;
+
         return false;
       }
+
       await sleep(Math.random() * Math.min(2 ** attempt, 64));
       const stored = await this.#store.read(this.#key!);
       const json = stored ? await this.#codec.open(stored.data, this.#key!) : undefined;
       const payload = json === undefined ? undefined : openPayload(json);
+
       // Gone meanwhile — or rewritten in a format this release does not read (a newer process): not merged into, not overwritten.
       if (payload?.kind !== 'ok') return false;
       const theirs = payload.data;
       const base = this.#baseData();
+
       // Nothing changed here: the newer session already is what this request would write.
       if (isDeepStrictEqual(base, this.#data)) return true;
       this.#data = mergeSession(base, this.#data, theirs, this.#flashedKeys);
@@ -796,6 +918,7 @@ export class Session {
     const key = (this.#key ??= sessionKey(this.#id));
     const sealed = this.#codec.seal(sealPayload(this.#data), key);
     const data = sealed instanceof Promise ? await sealed : sealed;
+
     return this.#store.write(key, data, { expectedVersion, lifetimeSeconds, userId: userIdOf(this.#data) });
   }
 
@@ -807,12 +930,14 @@ export class Session {
   /** The payload this request loaded, without its mark. */
   #baseData(): SessionPayload {
     const opened = openPayload(this.#base);
+
     return opened.kind === 'ok' ? opened.data : {};
   }
 
   #flash(): FlashState {
     const data = this.#ensureStarted();
     const flash = (data[FLASH] ??= { new: [], old: [] }) as FlashState;
+
     return flash;
   }
 
@@ -820,6 +945,7 @@ export class Session {
     if (!this.#started) {
       throw new Error('The session has not been started — add the StartSession middleware to this route (or its group).');
     }
+
     return this.#data;
   }
 }
@@ -842,13 +968,16 @@ function capMessages(list: readonly FlashEntry[]): FlashEntry[] {
 function capRecords(list: readonly FlashEntry[]): FlashEntry[] {
   const newest = new Map<string, FlashEntry>();
   const now = Date.now();
+
   for (const message of list) {
     if (expired(message, now)) continue;
     const slot = JSON.stringify([message.document ?? null, message.form ?? null]);
+
     // Re-inserted: the map keeps the order of the newest write.
     newest.delete(slot);
     newest.set(slot, message);
   }
+
   return [...newest.values()].slice(-MAX_SENT_BACK);
 }
 
@@ -861,21 +990,35 @@ function expired(message: FlashEntry, now: number): boolean {
 function sentBackOf(value: unknown): SentBack | undefined {
   if (!isPlainObject(value)) return undefined;
   const { errors, input } = value as { errors?: unknown; input?: unknown };
-  const kept: { errors?: Record<string, string[]>; input?: Record<string, unknown>; conflict?: { readonly message: string; readonly current?: unknown } } = {};
-  if (isPlainObject(errors) && Object.values(errors).every((list) => Array.isArray(list) && list.every((item) => typeof item === 'string'))) kept.errors = Object.fromEntries(Object.entries(errors).map(([field, list]) => [field, [...(list as string[])]]));
+  const kept: {
+    errors?: Record<string, string[]>;
+    input?: Record<string, unknown>;
+    conflict?: { readonly message: string; readonly current?: unknown };
+  } = {};
+
+  if (
+    isPlainObject(errors) &&
+    Object.values(errors).every((list) => Array.isArray(list) && list.every((item) => typeof item === 'string'))
+  )
+    kept.errors = Object.fromEntries(Object.entries(errors).map(([field, list]) => [field, [...(list as string[])]]));
   if (isPlainObject(input)) kept.input = input;
   const conflict = Object.hasOwn(value, 'conflict') ? conflictOf((value as { conflict: unknown }).conflict) : undefined;
+
   if (conflict !== undefined) kept.conflict = conflict;
+
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** `{ message, current? }` as the session may hold it — validated, never cast: anything else is no conflict. */
 function conflictOf(value: unknown): { readonly message: string; readonly current?: unknown } | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const { message } = value as { message?: unknown };
+
   if (typeof message !== 'string') return undefined;
+
   return { message, ...(Object.hasOwn(value, 'current') ? { current: (value as { current: unknown }).current } : {}) };
 }
 
@@ -887,6 +1030,7 @@ function mayTake(message: FlashEntry, document: string | undefined): boolean {
 /** The signed-in user's id as text (ids may be numbers or strings), or null for a guest — the `database` store's `user_id`. */
 function userIdOf(data: SessionPayload): string | null {
   const id = data[SESSION_USER_KEY];
+
   return typeof id === 'string' || typeof id === 'number' || typeof id === 'bigint' ? String(id) : null;
 }
 
@@ -902,10 +1046,24 @@ function userIdOf(data: SessionPayload): string | null {
  *   it (`flashed`: the keys it flashed — an identical value counts), else the other request's;
  * - the flash bookkeeping (`_flash`): this request's, plus the keys the other request flashed.
  */
-export function mergeSession(base: SessionPayload, ours: SessionPayload, theirs: SessionPayload, flashed: ReadonlySet<string> = new Set()): SessionPayload {
+export function mergeSession(
+  base: SessionPayload,
+  ours: SessionPayload,
+  theirs: SessionPayload,
+  flashed: ReadonlySet<string> = new Set(),
+): SessionPayload {
   const merged: SessionPayload = { ...theirs };
+
   for (const key of new Set([...Object.keys(base), ...Object.keys(ours)])) {
-    if (key === MESSAGES || key === RECORDS || key === MIRRORED || MIRRORABLE.includes(key) || key === FLASH || isDeepStrictEqual(base[key], ours[key])) continue;
+    if (
+      key === MESSAGES ||
+      key === RECORDS ||
+      key === MIRRORED ||
+      MIRRORABLE.includes(key) ||
+      key === FLASH ||
+      isDeepStrictEqual(base[key], ours[key])
+    )
+      continue;
     if (Object.hasOwn(ours, key)) merged[key] = ours[key];
     else delete merged[key];
   }
@@ -913,8 +1071,10 @@ export function mergeSession(base: SessionPayload, ours: SessionPayload, theirs:
   // A mirrored copy merges together with its mark, as one unit: if this request changed either (flashed anew, marked, unmarked, aged
   // away), the other request's value and mark both give way to this request's; if not, both stay as the other request left them. A mark
   // never outlives its value, and a value another request just replaced never loses its mark to an older generation.
-  const marks = (data: SessionPayload) => (typeof data[MIRRORED] === 'object' && data[MIRRORED] !== null ? (data[MIRRORED] as Record<string, string>) : {});
+  const marks = (data: SessionPayload) =>
+    typeof data[MIRRORED] === 'object' && data[MIRRORED] !== null ? (data[MIRRORED] as Record<string, string>) : {};
   const mergedMarks = { ...marks(theirs) };
+
   for (const name of MIRRORABLE) {
     if (!flashed.has(name) && isDeepStrictEqual(base[name], ours[name]) && marks(base)[name] === marks(ours)[name]) continue;
     if (Object.hasOwn(ours, name)) merged[name] = ours[name];
@@ -922,19 +1082,25 @@ export function mergeSession(base: SessionPayload, ours: SessionPayload, theirs:
     if (Object.hasOwn(marks(ours), name)) mergedMarks[name] = marks(ours)[name]!;
     else delete mergedMarks[name];
   }
+
   if (Object.keys(mergedMarks).length > 0) merged[MIRRORED] = mergedMarks;
   else delete merged[MIRRORED];
 
   // Both lists merge by id: the messages and the records of forms sent back.
-  for (const [key, cap] of [[MESSAGES, capMessages], [RECORDS, capRecords]] as const) {
+  for (const [key, cap] of [
+    [MESSAGES, capMessages],
+    [RECORDS, capRecords],
+  ] as const) {
     const entries = (data: SessionPayload) => (Array.isArray(data[key]) ? (data[key] as FlashEntry[]) : []);
     const before = new Set(entries(base).map((message) => message.id));
     const kept = new Set(entries(ours).map((message) => message.id));
     const taken = new Set([...before].filter((id) => !kept.has(id)));
     const list = entries(theirs).filter((message) => !taken.has(message.id));
     const present = new Set(list.map((message) => message.id));
+
     for (const message of entries(ours)) if (!before.has(message.id) && !present.has(message.id)) list.push(message);
     const capped = cap(list);
+
     if (capped.length > 0) merged[key] = capped;
     else delete merged[key];
   }
@@ -943,7 +1109,9 @@ export function mergeSession(base: SessionPayload, ours: SessionPayload, theirs:
   const added = (side: 'new' | 'old') => flash(theirs)[side].filter((key) => !flash(base)[side].includes(key));
   const next = [...new Set([...flash(ours).new, ...added('new')])];
   const old = [...new Set([...flash(ours).old, ...added('old')])].filter((key) => !next.includes(key));
+
   if (next.length > 0 || old.length > 0) merged[FLASH] = { new: next, old } satisfies FlashState;
   else delete merged[FLASH];
+
   return merged;
 }

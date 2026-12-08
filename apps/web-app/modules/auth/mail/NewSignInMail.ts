@@ -30,11 +30,19 @@ export class NewSignInMail implements Mailable {
   /** The preview (`/_marmeon/mail/auth/NewSignInMail`, development only). */
   static preview(context: MailPreviewContext): NewSignInMail {
     const { user, url, t } = previewData(context);
-    return new NewSignInMail(user, { at: new Date().toISOString(), ip: '203.0.113.7', browser: 'Firefox · macOS' }, url('/settings/security'), t);
+    return new NewSignInMail(
+      user,
+      { at: new Date().toISOString(), ip: '203.0.113.7', browser: 'Firefox · macOS' },
+      url('/settings/security'),
+      t,
+    );
   }
 
   envelope() {
-    return { to: recipient(this.#user.email, confirmedName(this.#user)), subject: this.#t.get('auth.mail.new_sign_in.subject', { app: this.#t.get('app.name') }) };
+    return {
+      to: recipient(this.#user.email, confirmedName(this.#user)),
+      subject: this.#t.get('auth.mail.new_sign_in.subject', { app: this.#t.get('app.name') }),
+    };
   }
 
   content() {

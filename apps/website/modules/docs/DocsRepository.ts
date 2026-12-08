@@ -139,7 +139,16 @@ export class DocsRepository {
     const pageOf = (file: string) => pathOf.get(file);
     const pages = [...loaded.docs.values()].map((page) => {
       const { source, links } = loaded.sources.get(page.name)!;
-      const markdown = replaceLinks(source, links, (link) => servedHref(link, { file: page.file, pageOf, self: page.path, base: this.#options.base ?? '/docs', githubRef: this.#options.githubRef ?? 'main', style: { kind: 'absolute', url } }));
+      const markdown = replaceLinks(source, links, (link) =>
+        servedHref(link, {
+          file: page.file,
+          pageOf,
+          self: page.path,
+          base: this.#options.base ?? '/docs',
+          githubRef: this.#options.githubRef ?? 'main',
+          style: { kind: 'absolute', url },
+        }),
+      );
       return { page, markdown };
     });
     this.#absolute = { loaded, key, pages };
@@ -173,7 +182,8 @@ export class DocsRepository {
   }
 
   #state(): Loaded {
-    if (!this.#loaded) throw new Error('DocsRepository: load() has not run — the DocsServiceProvider loads it while the app boots.');
+    if (!this.#loaded)
+      throw new Error('DocsRepository: load() has not run — the DocsServiceProvider loads it while the app boots.');
     return this.#loaded;
   }
 
@@ -190,9 +200,16 @@ export class DocsRepository {
     // Only the docs' files are pages: a link to the root README stays code text (the start page is the app's own).
     const pageOf = (file: string) => docOf.get(file);
     const problemList: string[] = [];
-    const serve = (file: string, text: string, links: readonly SourceLink[], pageOf: (path: string) => string | undefined): string => {
+    const serve = (
+      file: string,
+      text: string,
+      links: readonly SourceLink[],
+      pageOf: (path: string) => string | undefined,
+    ): string => {
       try {
-        return replaceLinks(text, links, (link) => servedHref(link, { file, pageOf, self: pageOf(file)!, base, githubRef, style: { kind: 'sibling' } }));
+        return replaceLinks(text, links, (link) =>
+          servedHref(link, { file, pageOf, self: pageOf(file)!, base, githubRef, style: { kind: 'sibling' } }),
+        );
       } catch (error) {
         problemList.push(`${file}: a link cannot be resolved (${error instanceof Error ? error.message : String(error)})`);
         return text;
@@ -238,7 +255,16 @@ export class DocsRepository {
     const sectionOf = new Map(entries.map(({ entry, section }) => [`${base}/${entry.slug}`, section]));
     const index = new SearchIndex(
       all.flatMap(({ page: { path, title }, rendered }) =>
-        rendered.sections.map((hit) => ({ path, page: title, section: sectionOf.get(path)!, heading: hit.heading, anchor: hit.anchor, text: hit.text, code: hit.code, late: late.has(path) })),
+        rendered.sections.map((hit) => ({
+          path,
+          page: title,
+          section: sectionOf.get(path)!,
+          heading: hit.heading,
+          anchor: hit.anchor,
+          text: hit.text,
+          code: hit.code,
+          late: late.has(path),
+        })),
       ),
     );
     const groups: NavigationGroup[] = docs.sections.map((section) => ({
@@ -257,7 +283,9 @@ export class DocsRepository {
   #watch(): void {
     const { source } = this.#options;
     const docs = this.#options.docs ?? docsConfig;
-    const rootFiles = new Set(docs.sections.flatMap((section) => section.pages.flatMap((entry) => (entry.file ? [entry.file] : []))));
+    const rootFiles = new Set(
+      docs.sections.flatMap((section) => section.pages.flatMap((entry) => (entry.file ? [entry.file] : []))),
+    );
     const changed = () => {
       clearTimeout(this.#reload);
       this.#reload = setTimeout(() => {
@@ -309,7 +337,9 @@ function checkPages(source: string, sections: readonly DocsSection[]): string[] 
     }
     if (file === 'README.md') {
       // A link to the root README stays code text (`pageOf` knows no README): as a page, its links and the start page would disagree.
-      problems.push(`The page '${entry.slug}' names README.md — the root README is no page of the docs (the start page is the app's own).`);
+      problems.push(
+        `The page '${entry.slug}' names README.md — the root README is no page of the docs (the start page is the app's own).`,
+      );
       continue;
     }
     if (files.has(file)) {
@@ -321,7 +351,9 @@ function checkPages(source: string, sections: readonly DocsSection[]): string[] 
   }
   const docsDir = join(source, 'docs');
   if (existsSync(docsDir)) {
-    for (const name of readdirSync(docsDir).filter((file) => file.endsWith('.md')).sort()) {
+    for (const name of readdirSync(docsDir)
+      .filter((file) => file.endsWith('.md'))
+      .sort()) {
       if (!files.has(`docs/${name}`)) problems.push(`docs/${name} has no entry in docs.config.ts — add it to a section.`);
     }
   }

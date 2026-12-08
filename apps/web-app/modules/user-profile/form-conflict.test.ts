@@ -22,9 +22,14 @@ describe('renaming a link with a form — a stale save goes back to the form', (
     const notes = (await app.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Notes' }))!;
     const seen = new Date(notes.updated_at).toISOString();
     const links = `/users/${ada.public_id}/links`;
-    const save = (label: string) => app.actingAs(ada).put(`${links}/${notes.id}`, { form: { label, seen }, headers: { accept: 'text/html', referer: `http://localhost${links}` } });
+    const save = (label: string) =>
+      app.actingAs(ada).put(`${links}/${notes.id}`, {
+        form: { label, seen },
+        headers: { accept: 'text/html', referer: `http://localhost${links}` },
+      });
     // The page a visit gets after a save, with the session cookie of that save.
-    const visit = (saved: Awaited<ReturnType<typeof save>>) => app.withCookie('marmeon_session', saved.cookie('marmeon_session')!).navigating();
+    const visit = (saved: Awaited<ReturnType<typeof save>>) =>
+      app.withCookie('marmeon_session', saved.cookie('marmeon_session')!).navigating();
 
     const first = await save('First').assertRedirect(links);
     const clean = (await visit(first).get(links).assertOk()).page()!;
@@ -38,14 +43,23 @@ describe('renaming a link with a form — a stale save goes back to the form', (
     await app.assertDatabaseHas('profile_links', { id: notes.id, label: 'First' });
     const next = visit(second);
     const page = (await next.get(links).assertPage<SearchProfileLinksController>('user-profile/Links').assertOk()).page()!;
-    expect(page.props._conflict).toEqual({ message: 'Someone else changed this in the meantime.', current: { label: 'First', savedAt: expect.any(String) } });
+    expect(page.props._conflict).toEqual({
+      message: 'Someone else changed this in the meantime.',
+      current: { label: 'First', savedAt: expect.any(String) },
+    });
     expect((page.props.links as { label: string }[])[0]).toMatchObject({ label: 'First' });
     // Shown once: the visit after it has none.
     expect((await next.get(links).assertOk()).page()!.props._conflict).toBeNull();
     // “Keep mine”: the typed label again, with the version the conflict named — it passes, once.
     const current = (page.props._conflict as { current: { savedAt: string } }).current;
     expect(current.savedAt).toBe(saved);
-    await app.actingAs(ada).put(`${links}/${notes.id}`, { form: { label: 'Third', seen: current.savedAt }, headers: { accept: 'text/html', referer: `http://localhost${links}` } }).assertRedirect(links);
+    await app
+      .actingAs(ada)
+      .put(`${links}/${notes.id}`, {
+        form: { label: 'Third', seen: current.savedAt },
+        headers: { accept: 'text/html', referer: `http://localhost${links}` },
+      })
+      .assertRedirect(links);
     await app.assertDatabaseHas('profile_links', { id: notes.id, label: 'Third' });
   });
 
@@ -53,8 +67,16 @@ describe('renaming a link with a form — a stale save goes back to the form', (
     const ada = await verified();
     const notes = (await app.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Notes' }))!;
     const links = `/users/${ada.public_id}/links`;
-    const saved = await app.actingAs(ada).put(`${links}/${notes.id}`, { form: { label: 'Mine', seen: 'yesterday' }, headers: { referer: `http://localhost${links}` } }).assertRedirect(links);
-    const page = (await app.withCookie('marmeon_session', saved.cookie('marmeon_session')!).navigating().get(links).assertOk()).page()!;
+    const saved = await app
+      .actingAs(ada)
+      .put(`${links}/${notes.id}`, {
+        form: { label: 'Mine', seen: 'yesterday' },
+        headers: { referer: `http://localhost${links}` },
+      })
+      .assertRedirect(links);
+    const page = (
+      await app.withCookie('marmeon_session', saved.cookie('marmeon_session')!).navigating().get(links).assertOk()
+    ).page()!;
     expect(page.props).toMatchObject({ errors: { seen: expect.anything() } });
     expect(page.props._conflict).toBeNull();
     await app.assertDatabaseHas('profile_links', { id: notes.id, label: 'Notes' });
@@ -65,15 +87,26 @@ describe('renaming a link with a form — a stale save goes back to the form', (
     const notes = (await app.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Notes' }))!;
     const seen = new Date(notes.updated_at).toISOString();
     await app.make(ProfileLinkRepository).delete(notes.id);
-    await app.actingAs(ada).put(`/users/${ada.public_id}/links/${notes.id}`, { form: { label: 'Mine', seen } }).assertNotFound();
+    await app
+      .actingAs(ada)
+      .put(`/users/${ada.public_id}/links/${notes.id}`, { form: { label: 'Mine', seen } })
+      .assertNotFound();
   });
 
   it('offers the rename only to the profile’s owner: the page’s abilities', async () => {
     const ada = await verified();
     const alan = await verified();
     const links = `/users/${ada.public_id}/links`;
-    await app.actingAs(ada).navigating().get(links).assertPage<SearchProfileLinksController>('user-profile/Links', { abilities: { update: true } });
-    await app.actingAs(alan).navigating().get(links).assertPage<SearchProfileLinksController>('user-profile/Links', { abilities: { update: false } });
+    await app
+      .actingAs(ada)
+      .navigating()
+      .get(links)
+      .assertPage<SearchProfileLinksController>('user-profile/Links', { abilities: { update: true } });
+    await app
+      .actingAs(alan)
+      .navigating()
+      .get(links)
+      .assertPage<SearchProfileLinksController>('user-profile/Links', { abilities: { update: false } });
   });
 
   it('a link that is gone between the lookup and the save goes back as a conflict without a record', async () => {
@@ -83,12 +116,23 @@ describe('renaming a link with a form — a stale save goes back to the form', (
         return Promise.resolve(undefined);
       }
     }
-    const gone = await createTestApp(application, { database: 'refresh', override: (c) => c.singleton(ProfileLinkRepository, Gone) });
+    const gone = await createTestApp(application, {
+      database: 'refresh',
+      override: (c) => c.singleton(ProfileLinkRepository, Gone),
+    });
     const ada = await gone.factory(UserFactory).create({ email_verified_at: new Date() });
     const notes = (await gone.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Notes' }))!;
     const links = `/users/${ada.public_id}/links`;
-    const saved = await gone.actingAs(ada).put(`${links}/${notes.id}`, { form: { label: 'Mine', seen: new Date(notes.updated_at).toISOString() }, headers: { accept: 'text/html', referer: `http://localhost${links}` } }).assertRedirect(links);
-    const page = (await gone.withCookie('marmeon_session', saved.cookie('marmeon_session')!).navigating().get(links).assertOk()).page()!;
+    const saved = await gone
+      .actingAs(ada)
+      .put(`${links}/${notes.id}`, {
+        form: { label: 'Mine', seen: new Date(notes.updated_at).toISOString() },
+        headers: { accept: 'text/html', referer: `http://localhost${links}` },
+      })
+      .assertRedirect(links);
+    const page = (
+      await gone.withCookie('marmeon_session', saved.cookie('marmeon_session')!).navigating().get(links).assertOk()
+    ).page()!;
     expect(page.props._conflict).toEqual({ message: 'Someone else changed this in the meantime.' });
     await gone.close();
   });
@@ -98,7 +142,10 @@ const VERIFY = '/email/verify';
 
 describe('PUT /users/:user/links/:link — who may call it', () => {
   const put = (as: TestApp, user: { public_id: string }, link: { id: string; updated_at: string }) =>
-    as.put(`/users/${user.public_id}/links/${link.id}`, { form: { label: 'Mine', seen: new Date(link.updated_at).toISOString() }, headers: { accept: 'text/html' } });
+    as.put(`/users/${user.public_id}/links/${link.id}`, {
+      form: { label: 'Mine', seen: new Date(link.updated_at).toISOString() },
+      headers: { accept: 'text/html' },
+    });
 
   it('refuses a guest, an unverified address and someone else’s profile — and a link of another user under your own', async () => {
     const ada = await verified();

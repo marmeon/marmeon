@@ -17,7 +17,12 @@ export interface PaginationLabels {
 }
 
 /** Its texts without `labels`: English. Every other language comes from the app's messages — `labels={{ next: t('next') }}`. */
-const ENGLISH: PaginationLabels = { navigation: 'Pagination', previous: '‹ Previous', next: 'Next ›', page: (page) => `Page ${page}` };
+const ENGLISH: PaginationLabels = {
+  navigation: 'Pagination',
+  previous: '‹ Previous',
+  next: 'Next ›',
+  page: (page) => `Page ${page}`,
+};
 
 /**
  * The props of {@link Pagination}: the list's `meta`, how many pages show around the current one, the query field and
@@ -40,6 +45,7 @@ export interface PaginationProps {
  */
 export function Pagination({ meta, window = 2, param = 'page', labels }: PaginationProps): ReactNode {
   const { page } = useRouterContext();
+
   if (meta.lastPage <= 1) return null;
   const text: PaginationLabels = { ...ENGLISH, ...labels };
   const href = pageHref(page, param);
@@ -83,19 +89,33 @@ let warned: Set<string> | undefined;
  * The URL of page `number` of the page on screen: its parsed query with `param` set — from the schema, never by parsing the
  * address. A page whose route has no query schema keeps its query string as it is.
  */
-function pageHref(page: Pick<PageObject, 'url' | 'component' | 'query' | 'queryDefaults'>, param: string): (number: number) => string {
+function pageHref(
+  page: Pick<PageObject, 'url' | 'component' | 'query' | 'queryDefaults'>,
+  param: string,
+): (number: number) => string {
   if (page.queryDefaults) {
-    if ((process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && !Object.hasOwn(page.queryDefaults, param) && !(warned ??= new Set()).has(`${page.component} ${param}`)) {
+    if (
+      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+      !Object.hasOwn(page.queryDefaults, param) &&
+      !(warned ??= new Set()).has(`${page.component} ${param}`)
+    ) {
       warned.add(`${page.component} ${param}`);
-      console.warn(`[marmeon:R17] <Pagination param="${param}"> on ${page.component}, whose query schema has no "${param}" — its links would lead to the first page: spread pageQuery() into the route's query schema.`);
+      console.warn(
+        `[marmeon:R17] <Pagination param="${param}"> on ${page.component}, whose query schema has no "${param}" — its links would lead to the first page: spread pageQuery() into the route's query schema.`,
+      );
     }
+
     const query = pageQueryOf(page);
+
     return (number) => queryUrl(page, { ...query, [param]: number });
   }
+
   return (number) => {
     const target = new URL(page.url, 'http://marmeon.invalid');
+
     if (number === 1) target.searchParams.delete(param);
     else target.searchParams.set(param, String(number));
+
     return target.pathname + target.search;
   };
 }
@@ -103,9 +123,11 @@ function pageHref(page: Pick<PageObject, 'url' | 'component' | 'query' | 'queryD
 /** `[1, null, 4, 5, 6, 7, 8, null, 20]` — first, last, a window around the current page, gaps as null. */
 export function pagesAround(current: number, last: number, window: number): (number | null)[] {
   const pages: (number | null)[] = [];
+
   for (let page = 1; page <= last; page++) {
     if (page === 1 || page === last || Math.abs(page - current) <= window) pages.push(page);
     else if (pages.at(-1) !== null) pages.push(null);
   }
+
   return pages;
 }

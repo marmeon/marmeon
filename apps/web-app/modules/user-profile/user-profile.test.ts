@@ -33,7 +33,11 @@ function integerKeys(value: unknown, path = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item, index) => integerKeys(item, `${path}[${index}]`));
   if (value === null || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, item]) =>
-    path === '' && key === 'auth' ? [] : (key === 'id' || key === 'user_id') && typeof item === 'number' ? [`${path}.${key}`] : integerKeys(item, `${path}.${key}`),
+    path === '' && key === 'auth'
+      ? []
+      : (key === 'id' || key === 'user_id') && typeof item === 'number'
+        ? [`${path}.${key}`]
+        : integerKeys(item, `${path}.${key}`),
   );
 }
 
@@ -50,9 +54,17 @@ describe('user-profile module', () => {
     const pages = [
       await as(ada).get(profile(ada)).assertOk(),
       await as(ada).get(profile(alan)).assertOk(),
-      await as(ada).get(`${profile(ada)}/edit`).assertOk(),
-      await app.actingAs(ada).get(profile(ada), { headers: { accept: 'text/html' } }).assertOk(), // the HTML document
-      await app.actingAs(ada, { guard: 'api', abilities: ['users:read'] }).get('/api/users').assertOk(),
+      await as(ada)
+        .get(`${profile(ada)}/edit`)
+        .assertOk(),
+      await app
+        .actingAs(ada)
+        .get(profile(ada), { headers: { accept: 'text/html' } })
+        .assertOk(), // the HTML document
+      await app
+        .actingAs(ada, { guard: 'api', abilities: ['users:read'] })
+        .get('/api/users')
+        .assertOk(),
     ];
     for (const response of pages) {
       expect(response.body).not.toContain('$argon2id$');
@@ -63,7 +75,9 @@ describe('user-profile module', () => {
   it('keeps the integer id off the pages: the profile, the edit layer and the people list are addressed by the public id', async () => {
     const pages = [
       await as(ada).get(profile(ada)).assertOk(),
-      await as(ada).get(`${profile(ada)}/edit`).assertOk(),
+      await as(ada)
+        .get(`${profile(ada)}/edit`)
+        .assertOk(),
       await as(ada).get('/people').assertOk(),
     ];
     for (const response of pages) expect(integerKeys(response.page()!.props)).toEqual([]);
@@ -83,14 +97,36 @@ describe('user-profile module', () => {
   });
 
   it("hides another user's e-mail", async () => {
-    await as(ada).get(profile(alan)).assertPage<ShowUserProfileController>('user-profile/Show', { email: null, isOwnProfile: false });
+    await as(ada)
+      .get(profile(alan))
+      .assertPage<ShowUserProfileController>('user-profile/Show', { email: null, isOwnProfile: false });
   });
 
   it("sends another user's page only the fields it shows — never the rest of the row", async () => {
     // A change of address waiting for its link: kept in `email_changes`, which no module exposes.
-    await app.make(Connections).get<any>().insertInto('email_changes').values({ user_id: alan.id, email: 'new-alan@example.com', token_hash: 'a'.repeat(64), session_key: null, expires_at: new Date(Date.now() + 3_600_000), created_at: new Date() }).execute();
+    await app
+      .make(Connections)
+      .get<any>()
+      .insertInto('email_changes')
+      .values({
+        user_id: alan.id,
+        email: 'new-alan@example.com',
+        token_hash: 'a'.repeat(64),
+        session_key: null,
+        expires_at: new Date(Date.now() + 3_600_000),
+        created_at: new Date(),
+      })
+      .execute();
     const props = (await as(ada).get(profile(alan)).assertOk()).page()!.props as { profile: Record<string, unknown> };
-    expect(Object.keys(props.profile).sort()).toEqual(['avatar', 'avatarSize', 'bio', 'created_at', 'links', 'name', 'public_id']);
+    expect(Object.keys(props.profile).sort()).toEqual([
+      'avatar',
+      'avatarSize',
+      'bio',
+      'created_at',
+      'links',
+      'name',
+      'public_id',
+    ]);
     for (const field of ['pending_email', 'locale', 'email_verified_at', 'first_verified_at']) {
       expect(props.profile).not.toHaveProperty(field);
     }
@@ -102,7 +138,11 @@ describe('user-profile module', () => {
   });
 
   it('serves a stateless API under /api — a token, no session, no cookies', async () => {
-    const response = await app.actingAs(ada, { guard: 'api', abilities: ['users:read'] }).get('/api/users?per_page=50').assertOk().assertCookieMissing('marmeon_session');
+    const response = await app
+      .actingAs(ada, { guard: 'api', abilities: ['users:read'] })
+      .get('/api/users?per_page=50')
+      .assertOk()
+      .assertCookieMissing('marmeon_session');
     expect(response.json()).toEqual({
       data: [
         { id: ada.id, name: 'Ada Lovelace' },
@@ -112,7 +152,10 @@ describe('user-profile module', () => {
       meta: { page: 1, perPage: 50, total: 3, lastPage: 1, from: 1, to: 3 },
     });
     // The page as its query schema parses it (pageQuery): a size it does not offer is the default, a page past the last is empty.
-    const other = await app.actingAs(ada, { guard: 'api', abilities: ['users:read'] }).get('/api/users?per_page=2&page=2').assertOk();
+    const other = await app
+      .actingAs(ada, { guard: 'api', abilities: ['users:read'] })
+      .get('/api/users?per_page=2&page=2')
+      .assertOk();
     expect(other.json()).toEqual({ data: [], meta: { page: 2, perPage: 25, total: 3, lastPage: 1, from: null, to: null } });
   });
 
@@ -134,17 +177,38 @@ describe('user-profile module', () => {
     });
 
     it("clears the bio on purpose — '' is a value, not a missing field; a request without a bio keeps it", async () => {
-      await app.actingAs(ada).put(profile(ada), { json: { name: 'Ada King', bio: 'Countess.' } }).assertRedirect(profile(ada));
+      await app
+        .actingAs(ada)
+        .put(profile(ada), { json: { name: 'Ada King', bio: 'Countess.' } })
+        .assertRedirect(profile(ada));
       // JSON: the bio cleared, as a page builder or an API client sends it.
-      await app.actingAs(ada).put(profile(ada), { json: { name: 'Ada King', bio: '' } }).assertRedirect(profile(ada)).assertValid();
+      await app
+        .actingAs(ada)
+        .put(profile(ada), { json: { name: 'Ada King', bio: '' } })
+        .assertRedirect(profile(ada))
+        .assertValid();
       await app.assertDatabaseHas('users', { id: ada.id, bio: '' });
       // A form: the textarea emptied.
-      await app.actingAs(ada).put(profile(ada), { json: { name: 'Ada King', bio: 'Countess.' } }).assertRedirect(profile(ada));
-      await app.actingAs(ada).put(profile(ada), { form: { name: 'Ada King', bio: '' } }).assertRedirect(profile(ada)).assertValid();
+      await app
+        .actingAs(ada)
+        .put(profile(ada), { json: { name: 'Ada King', bio: 'Countess.' } })
+        .assertRedirect(profile(ada));
+      await app
+        .actingAs(ada)
+        .put(profile(ada), { form: { name: 'Ada King', bio: '' } })
+        .assertRedirect(profile(ada))
+        .assertValid();
       await app.assertDatabaseHas('users', { id: ada.id, bio: '' });
       // Left out: the name changes, the bio stays.
-      await app.actingAs(ada).put(profile(ada), { json: { name: 'Ada King', bio: 'Countess.' } }).assertRedirect(profile(ada));
-      await app.actingAs(ada).put(profile(ada), { json: { name: 'Ada Byron' } }).assertRedirect(profile(ada)).assertValid();
+      await app
+        .actingAs(ada)
+        .put(profile(ada), { json: { name: 'Ada King', bio: 'Countess.' } })
+        .assertRedirect(profile(ada));
+      await app
+        .actingAs(ada)
+        .put(profile(ada), { json: { name: 'Ada Byron' } })
+        .assertRedirect(profile(ada))
+        .assertValid();
       await app.assertDatabaseHas('users', { id: ada.id, name: 'Ada Byron', bio: 'Countess.' });
     });
 
@@ -161,15 +225,26 @@ describe('user-profile module', () => {
     it('sends pages back with the errors and the old input in the session', async () => {
       await app
         .actingAs(ada)
-        .put(profile(ada), { form: { name: 'A', bio: 'ok', _token: 'never flashed' }, headers: { referer: `http://localhost${profile(ada)}/edit` } })
+        .put(profile(ada), {
+          form: { name: 'A', bio: 'ok', _token: 'never flashed' },
+          headers: { referer: `http://localhost${profile(ada)}/edit` },
+        })
         .assertRedirect(`${profile(ada)}/edit`)
         .assertInvalid<UpdateUserProfileController>(['name'])
         .assertSessionHas('_old_input', { name: 'A', bio: 'ok' });
     });
 
     it('fields in the query string of a PUT change nothing — only the body is validated', async () => {
-      await app.actingAs(ada).expectingJson().put(`${profile(ada)}?name=Mallory`, { json: { bio: 'Countess.' } }).assertUnprocessable().assertInvalid<UpdateUserProfileController>(['name']);
-      await app.actingAs(ada).put(`${profile(ada)}?name=Mallory&bio=pwned`, { json: { name: 'Ada King', bio: 'Countess.' } }).assertRedirect(profile(ada));
+      await app
+        .actingAs(ada)
+        .expectingJson()
+        .put(`${profile(ada)}?name=Mallory`, { json: { bio: 'Countess.' } })
+        .assertUnprocessable()
+        .assertInvalid<UpdateUserProfileController>(['name']);
+      await app
+        .actingAs(ada)
+        .put(`${profile(ada)}?name=Mallory&bio=pwned`, { json: { name: 'Ada King', bio: 'Countess.' } })
+        .assertRedirect(profile(ada));
       await app.assertDatabaseHas('users', { id: ada.id, name: 'Ada King', bio: 'Countess.' });
     });
 
@@ -181,14 +256,19 @@ describe('user-profile module', () => {
 
   describe('shared props', () => {
     it('gives every page the signed-in user and validation errors — flash messages are no prop', async () => {
-      const page = await as(alan).get(profile(ada)).assertPage<ShowUserProfileController>('user-profile/Show', {
-        auth: { user: { name: 'Alan Turing' } },
-        errors: {},
-      });
+      const page = await as(alan)
+        .get(profile(ada))
+        .assertPage<ShowUserProfileController>('user-profile/Show', {
+          auth: { user: { name: 'Alan Turing' } },
+          errors: {},
+        });
       expect((page.page()!.props as { auth: { user: object } }).auth.user).not.toHaveProperty('id');
       expect(page.page()!.props).not.toHaveProperty('flash');
       page.assertNoFlash();
-      await app.navigating().get('/login').assertPage('auth/Login', { auth: { user: null } });
+      await app
+        .navigating()
+        .get('/login')
+        .assertPage('auth/Login', { auth: { user: null } });
     });
 
     it('evaluates lazy props only when a page renders — never for redirects or JSON', async () => {
@@ -200,7 +280,10 @@ describe('user-profile module', () => {
         }
       }
       await app.close(); // one database app per test
-      const counted = await createTestApp(application, { database: 'refresh', override: (c) => c.singleton(UserRepository, CountingUsers) });
+      const counted = await createTestApp(application, {
+        database: 'refresh',
+        override: (c) => c.singleton(UserRepository, CountingUsers),
+      });
       const user = await counted.factory(UserFactory).create();
       await counted.actingAs(user).get('/users/me').assertRedirect(`/users/${user.public_id}`);
       expect(lookups).toBe(2); // actingAs() fingerprints the user, then authenticate() — the shared `auth` prop was not evaluated
@@ -213,12 +296,17 @@ describe('user-profile module', () => {
   });
 
   describe('the edit page', () => {
-    it('shows your own profile for editing — and nobody else\'s', async () => {
-      await as(ada).get(`${profile(ada)}/edit`).assertOk().assertPage<EditUserProfileController>('user-profile/Edit', {
-        profile: { name: 'Ada Lovelace' },
-        errors: {},
-      });
-      await as(alan).get(`${profile(ada)}/edit`).assertForbidden();
+    it("shows your own profile for editing — and nobody else's", async () => {
+      await as(ada)
+        .get(`${profile(ada)}/edit`)
+        .assertOk()
+        .assertPage<EditUserProfileController>('user-profile/Edit', {
+          profile: { name: 'Ada Lovelace' },
+          errors: {},
+        });
+      await as(alan)
+        .get(`${profile(ada)}/edit`)
+        .assertForbidden();
     });
 
     it('a failed client-side visit comes back to the form with errors and old input (no 422)', async () => {
@@ -238,7 +326,9 @@ describe('user-profile module', () => {
     });
 
     it('a successful save lands on the profile with a status message', async () => {
-      const response = await as(ada).put(profile(ada), { json: { name: 'Ada', bio: 'Math.' } }).assertRedirect(profile(ada));
+      const response = await as(ada)
+        .put(profile(ada), { json: { name: 'Ada', bio: 'Math.' } })
+        .assertRedirect(profile(ada));
       await app
         .withCookie('marmeon_session', response.cookie('marmeon_session')!)
         .navigating()
@@ -283,7 +373,21 @@ describe('user-profile module', () => {
   });
 
   it('lets tests replace services before the app boots — singletons included', async () => {
-    const stub: User = { id: 7, public_id: '0190a000-0000-7000-8000-000000000007', name: 'Grace (stub)', email: 'grace@example.com', bio: 'from a test double', created_at: '', updated_at: '', email_verified_at: '2026-10-01T00:00:00.000Z', first_verified_at: '2026-10-01T00:00:00.000Z', locale: null, avatar_path: null, avatar_width: null, avatar_height: null };
+    const stub: User = {
+      id: 7,
+      public_id: '0190a000-0000-7000-8000-000000000007',
+      name: 'Grace (stub)',
+      email: 'grace@example.com',
+      bio: 'from a test double',
+      created_at: '',
+      updated_at: '',
+      email_verified_at: '2026-10-01T00:00:00.000Z',
+      first_verified_at: '2026-10-01T00:00:00.000Z',
+      locale: null,
+      avatar_path: null,
+      avatar_width: null,
+      avatar_height: null,
+    };
     class StubUserRepository extends UserRepository {
       override async findById(id: number) {
         return id === stub.id ? { user: stub, passwordHash: null, sessionKey: null } : undefined;
@@ -301,12 +405,36 @@ describe('user-profile module', () => {
     await stubbed.factory(UserFactory).create({ id: stub.id, name: 'Grace (row)', email: 'grace-row@example.com' });
     // Authentication asks the repository (it is the UserProvider): the stub's user is signed in, not the row.
     await stubbed.actingAs(stub).get('/users/me').assertRedirect(`/users/${stub.public_id}`);
-    await stubbed.actingAs(stub).navigating().get('/users/999999').assertNotFound().assertPage('system/errors/Error', { auth: { user: { name: 'Grace (stub)' } } });
+    await stubbed
+      .actingAs(stub)
+      .navigating()
+      .get('/users/999999')
+      .assertNotFound()
+      .assertPage('system/errors/Error', { auth: { user: { name: 'Grace (stub)' } } });
   });
 
   it('boots modules and discovered packages through their providers', () => {
-    expect(app.application.modules.map((module) => module.name)).toEqual(['about', 'auth', 'user-profile', 'dashboard', 'members', 'notifications', 'locale', 'lab', 'system', 'bookmarks', 'webhooks', 'help', 'support', 'back-office', 'oauth', 'handbook']);
-    expect(app.application.packages).toEqual(expect.arrayContaining(['@marmeon/http', '@marmeon/log', '@marmeon/session', '@marmeon/redis', '@marmeon/table']));
+    expect(app.application.modules.map((module) => module.name)).toEqual([
+      'about',
+      'auth',
+      'user-profile',
+      'dashboard',
+      'members',
+      'notifications',
+      'locale',
+      'lab',
+      'system',
+      'bookmarks',
+      'webhooks',
+      'help',
+      'support',
+      'back-office',
+      'oauth',
+      'handbook',
+    ]);
+    expect(app.application.packages).toEqual(
+      expect.arrayContaining(['@marmeon/http', '@marmeon/log', '@marmeon/session', '@marmeon/redis', '@marmeon/table']),
+    );
     expect(app.make(UserRepository)).toBe(app.make(UserRepository)); // singleton
   });
 
@@ -322,7 +450,9 @@ describe('user-profile module', () => {
     expect(queries).toHaveLength(2);
     expect(queries.filter((sql) => /login_activity/.test(sql))).toHaveLength(1);
     expect(people.data).toHaveLength(8);
-    expect(people.data.find((person) => person.id === grace.id)?.activity).toEqual({ last_login_at: expect.stringMatching(/Z$/) });
+    expect(people.data.find((person) => person.id === grace.id)?.activity).toEqual({
+      last_login_at: expect.stringMatching(/Z$/),
+    });
     expect(people.data.find((person) => person.id === alan.id)?.activity).toBeNull();
   });
 
@@ -330,24 +460,40 @@ describe('user-profile module', () => {
     await app.post('/login', { form: { email: alan.email, password: 'password' } }).assertRedirect('/users/me');
     await app.assertDatabaseHas('login_activity', { user_id: alan.id });
 
-    await as(ada).get(profile(alan)).assertPage<ShowUserProfileController>('user-profile/Show', (props) => {
-      expect(props.lastLoginAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-    });
+    await as(ada)
+      .get(profile(alan))
+      .assertPage<ShowUserProfileController>('user-profile/Show', (props) => {
+        expect(props.lastLoginAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      });
     await as(ada).get(profile(grace)).assertPage<ShowUserProfileController>('user-profile/Show', { lastLoginAt: null });
   });
 });
 
 describe('policies (ProfilePolicy, ProfileLinkPolicy)', () => {
   it('tell the page what it may offer — an explicit `abilities` projection, and the e-mail only to its owner', async () => {
-    await as(ada).get(profile(ada)).assertPage<ShowUserProfileController>('user-profile/Show', { abilities: { update: true }, email: 'ada@example.com' });
-    await as(ada).get(profile(alan)).assertPage<ShowUserProfileController>('user-profile/Show', { abilities: { update: false }, email: null });
+    await as(ada)
+      .get(profile(ada))
+      .assertPage<ShowUserProfileController>('user-profile/Show', { abilities: { update: true }, email: 'ada@example.com' });
+    await as(ada)
+      .get(profile(alan))
+      .assertPage<ShowUserProfileController>('user-profile/Show', { abilities: { update: false }, email: null });
   });
 
   it('refuse with the policy’s reason — at the request (can) and in code (Gate)', async () => {
-    await app.actingAs(alan).expectingJson().put(profile(ada), { json: { name: 'Mallory', bio: '' } }).assertForbidden().assertExactJson({
-      message: 'You can only change your own profile.',
-    });
-    await app.actingAs(alan).expectingJson().get(`${profile(ada)}/edit`).assertForbidden().assertExactJson({ message: 'You can only change your own profile.' });
+    await app
+      .actingAs(alan)
+      .expectingJson()
+      .put(profile(ada), { json: { name: 'Mallory', bio: '' } })
+      .assertForbidden()
+      .assertExactJson({
+        message: 'You can only change your own profile.',
+      });
+    await app
+      .actingAs(alan)
+      .expectingJson()
+      .get(`${profile(ada)}/edit`)
+      .assertForbidden()
+      .assertExactJson({ message: 'You can only change your own profile.' });
     await app.assertDatabaseHas('users', { id: ada.id, name: 'Ada Lovelace' });
   });
 });
@@ -365,10 +511,15 @@ describe('profile links (a route bound within its user)', () => {
     await as(alan)
       .get(profile(ada))
       .assertPage<ShowUserProfileController>('user-profile/Show', (props) => {
-        for (const link of props.profile.links) expect(link.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        for (const link of props.profile.links)
+          expect(link.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
       });
-    await as(ada).get(`${profile(ada)}/links/1/remove`).assertNotFound();
-    await as(ada).get(`${profile(ada)}/links/not-a-uuid/remove`).assertNotFound();
+    await as(ada)
+      .get(`${profile(ada)}/links/1/remove`)
+      .assertNotFound();
+    await as(ada)
+      .get(`${profile(ada)}/links/not-a-uuid/remove`)
+      .assertNotFound();
   });
 
   it('adds a link to your own profile — http(s) only', async () => {
@@ -383,21 +534,36 @@ describe('profile links (a route bound within its user)', () => {
       .expectingJson()
       .post(`${profile(ada)}/links`, { json: { label: 'x', url: 'javascript:alert(1)' } })
       .assertInvalid(['url']);
-    await app.actingAs(alan).expectingJson().post(`${profile(ada)}/links`, { json: { label: 'x', url: 'https://x.example' } }).assertForbidden();
+    await app
+      .actingAs(alan)
+      .expectingJson()
+      .post(`${profile(ada)}/links`, { json: { label: 'x', url: 'https://x.example' } })
+      .assertForbidden();
   });
 
   it('removes your own link', async () => {
     const link = await app.factory(ProfileLinkFactory).create({ user_id: alan.id });
-    await as(alan).delete(`${profile(alan)}/links/${link.id}`).assertRedirect(profile(alan)).assertFlashed('toast', { message: 'Link removed.' });
+    await as(alan)
+      .delete(`${profile(alan)}/links/${link.id}`)
+      .assertRedirect(profile(alan))
+      .assertFlashed('toast', { message: 'Link removed.' });
     await app.assertDatabaseMissing('profile_links', { id: link.id });
   });
 
   it('refuses another user’s link through your own URL: 404, not deleted (IDOR)', async () => {
     const adasLink = await app.factory(ProfileLinkFactory).create({ user_id: ada.id });
     // Alan owns /users/<alan>, but the link belongs to Ada — the scoped binding does not find it there.
-    await app.actingAs(alan).expectingJson().delete(`${profile(alan)}/links/${adasLink.id}`).assertNotFound();
+    await app
+      .actingAs(alan)
+      .expectingJson()
+      .delete(`${profile(alan)}/links/${adasLink.id}`)
+      .assertNotFound();
     // Through Ada's URL it is found — and refused, it is not Alan's profile.
-    await app.actingAs(alan).expectingJson().delete(`${profile(ada)}/links/${adasLink.id}`).assertForbidden();
+    await app
+      .actingAs(alan)
+      .expectingJson()
+      .delete(`${profile(ada)}/links/${adasLink.id}`)
+      .assertForbidden();
     await app.assertDatabaseHas('profile_links', { id: adasLink.id });
   });
 });

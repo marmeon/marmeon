@@ -19,6 +19,10 @@ describe('the phone menu groups', () => {
     };
     const html = renderToStaticMarkup(<SiteMenuGroups panels={[panel]} />);
     expect([...html.matchAll(/class="site-menu-title">([^<]*)</g)].map((match) => match[1])).toEqual(['First', 'Mixed']);
-    expect([...html.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1])).toEqual(['https://a.test/one', 'https://a.test/two', 'https://a.test/three']);
+    expect([...html.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1])).toEqual([
+      'https://a.test/one',
+      'https://a.test/two',
+      'https://a.test/three',
+    ]);
   });
 });

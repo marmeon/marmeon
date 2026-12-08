@@ -11,11 +11,16 @@ import { NO_INTERACTION_ENV } from './prompt.ts';
 const LAUNCHER = fileURLToPath(new URL('../bin/marmeon.js', import.meta.url));
 
 /** Splits chunks of text into complete lines for `onLine`; `flush` passes on what is left when the stream ends. */
-export function lineBuffer(onLine: (line: string) => void): { readonly write: (chunk: string) => void; readonly flush: () => void } {
+export function lineBuffer(onLine: (line: string) => void): {
+  readonly write: (chunk: string) => void;
+  readonly flush: () => void;
+} {
   let rest = '';
+
   return {
     write(chunk) {
       const parts = (rest + chunk).split('\n');
+
       rest = parts.pop() ?? '';
       for (const line of parts) onLine(line);
     },
@@ -30,17 +35,32 @@ export function lineBuffer(onLine: (line: string) => void): { readonly write: (c
  * `marmeon <args>` in `root` as a new process (the launcher sets conditions and the injection hook itself). Its output goes to
  * this console, or to `onOutput` when given, one complete line at a time (stdout and stderr buffered apart, the rest flushed on exit).
  */
-export function spawnMarmeon(root: string, args: readonly string[], noInteraction = false, onOutput?: (line: string) => void): Promise<number> {
+export function spawnMarmeon(
+  root: string,
+  args: readonly string[],
+  noInteraction = false,
+  onOutput?: (line: string) => void,
+): Promise<number> {
   const { MARMEON_CHILD: _child, MARMEON_LAUNCH: _launch, ...inherited } = process.env;
   // `--no-interaction` is not among the arguments the command passes on; the child learns it from the environment.
   const env = noInteraction ? { ...inherited, [NO_INTERACTION_ENV]: '1' } : inherited;
+
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [LAUNCHER, ...args], { cwd: root, env, stdio: onOutput ? ['inherit', 'pipe', 'pipe'] : 'inherit' });
-    const buffers = onOutput ? [child.stdout, child.stderr].map((stream) => {
-      const buffer = lineBuffer(onOutput);
-      stream?.setEncoding('utf8').on('data', buffer.write);
-      return buffer;
-    }) : [];
+    const child = spawn(process.execPath, [LAUNCHER, ...args], {
+      cwd: root,
+      env,
+      stdio: onOutput ? ['inherit', 'pipe', 'pipe'] : 'inherit',
+    });
+    const buffers = onOutput
+      ? [child.stdout, child.stderr].map((stream) => {
+          const buffer = lineBuffer(onOutput);
+
+          stream?.setEncoding('utf8').on('data', buffer.write);
+
+          return buffer;
+        })
+      : [];
+
     child.once('error', reject);
     // `close`, not `exit`: the pipes are drained by then.
     child.once('close', (code, signal) => {
@@ -61,7 +81,12 @@ export const COMPANION = 'MARMEON_COMPANION';
  */
 export function startMarmeon(root: string, args: readonly string[]): ChildProcess {
   const { MARMEON_CHILD: _child, MARMEON_LAUNCH: _launch, ...env } = process.env;
-  return spawn(process.execPath, [LAUNCHER, ...args], { cwd: root, env: { ...env, [COMPANION]: '1' }, stdio: ['inherit', 'inherit', 'inherit', 'ipc'] });
+
+  return spawn(process.execPath, [LAUNCHER, ...args], {
+    cwd: root,
+    env: { ...env, [COMPANION]: '1' },
+    stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+  });
 }
 
 /** What `runMarmeonJson` made of a child process. */
@@ -105,16 +130,22 @@ const STDERR_WINDOW_BYTES = 8192;
 /** The end of `window` (raw stderr): its partial first line dropped, redacted, then cut to {@link STDERR_TAIL_BYTES} at a line start. */
 export function stderrTailOf(window: Buffer, truncated: boolean): string {
   let text = window.toString('utf8');
+
   if (truncated) {
     const newline = text.indexOf('\n');
+
     text = newline === -1 ? '' : text.slice(newline + 1);
   }
+
   let redacted = new Redactor().text(text);
+
   if (Buffer.byteLength(redacted) > STDERR_TAIL_BYTES) {
     const cut = Buffer.from(redacted).subarray(-STDERR_TAIL_BYTES).toString('utf8');
     const newline = cut.indexOf('\n');
+
     redacted = newline === -1 ? '' : cut.slice(newline + 1);
   }
+
   return redacted;
 }
 
@@ -131,14 +162,35 @@ export function stderrTailOf(window: Buffer, truncated: boolean): string {
 export function runMarmeonJson(
   root: string,
   args: readonly string[],
-  { timeoutMs, signal, maxStdoutBytes, documentCodes = [0], launcher = LAUNCHER, input }: { readonly timeoutMs: number; readonly signal?: AbortSignal; readonly maxStdoutBytes: number; readonly documentCodes?: readonly number[]; readonly launcher?: string; readonly input?: string },
+  {
+    timeoutMs,
+    signal,
+    maxStdoutBytes,
+    documentCodes = [0],
+    launcher = LAUNCHER,
+    input,
+  }: {
+    readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
+    readonly maxStdoutBytes: number;
+    readonly documentCodes?: readonly number[];
+    readonly launcher?: string;
+    readonly input?: string;
+  },
 ): Promise<JsonRun> {
   const { MARMEON_CHILD: _child, MARMEON_LAUNCH: _launch, ...inherited } = process.env;
+
   // A call that was cancelled while it waited in the queue never starts the app.
   if (signal?.aborted) return Promise.resolve({ code: 1, document: undefined, stderrTail: '', timedOut: false, tooLarge: false });
+
   return new Promise((resolve, reject) => {
     // The overloads cannot tell which of the two stdin modes it is; the type says what both have in common.
-    const child = spawn(process.execPath, [launcher, ...args], { cwd: root, env: { ...inherited, [NO_INTERACTION_ENV]: '1' }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: OWN_GROUP }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    const child = spawn(process.execPath, [launcher, ...args], {
+      cwd: root,
+      env: { ...inherited, [NO_INTERACTION_ENV]: '1' },
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      detached: OWN_GROUP,
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
     const out: Buffer[] = [];
     let outBytes = 0;
     let errWindow: Buffer = Buffer.alloc(0);
@@ -159,6 +211,7 @@ export function runMarmeonJson(
       clearTimeout(abandonTimer);
       signal?.removeEventListener('abort', stop);
       let document: unknown;
+
       if (exitCode !== undefined && documentCodes.includes(exitCode) && !tooLarge && !timedOut) {
         try {
           document = JSON.parse(Buffer.concat(out).toString('utf8'));
@@ -166,6 +219,7 @@ export function runMarmeonJson(
           document = undefined;
         }
       }
+
       resolve({ code: exitCode ?? 1, document, stderrTail: stderrTailOf(errWindow, errCut), timedOut, tooLarge });
     };
     // Nothing of the group may keep a pipe: kill it, close the pipes and give the result.
@@ -177,6 +231,7 @@ export function runMarmeonJson(
       errWindow = errWindow.subarray(0, errWindow.lastIndexOf(0x0a) + 1);
       finish();
     };
+
     function stop() {
       // Also after the child itself exited: a process of its group may still run.
       signalTree(child, 'SIGTERM');
@@ -186,24 +241,29 @@ export function runMarmeonJson(
         abandonTimer = setTimeout(abandon, DRAIN_MS);
       }, GRACE_MS);
     }
+
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
     }, timeoutMs);
+
     signal?.addEventListener('abort', stop, { once: true });
     if (input !== undefined) {
       // A child that ends before it read everything closes the pipe: that is its answer, not an error of ours.
       child.stdin?.on('error', () => {});
       child.stdin?.end(input);
     }
+
     child.stdout.on('data', (chunk: Buffer) => {
       outBytes += chunk.length;
       if (outBytes > maxStdoutBytes) {
         tooLarge = true;
         out.length = 0;
         stop();
+
         return;
       }
+
       out.push(chunk);
     });
     child.stderr.on('data', (chunk: Buffer) => {
@@ -244,10 +304,21 @@ export function runMarmeonJson(
  */
 export class InstalledMarmeon {
   /** Resolves with the exit code of `marmeon <args>`. Rejects when the app has no installed `marmeon` or its launcher is not inside it, and when `signal` aborts (after the child's group is gone). */
-  async run(root: string, args: readonly string[], { stdout, signal }: { readonly stdout: 'inherit' | 'stderr'; readonly signal?: AbortSignal }): Promise<number> {
+  async run(
+    root: string,
+    args: readonly string[],
+    { stdout, signal }: { readonly stdout: 'inherit' | 'stderr'; readonly signal?: AbortSignal },
+  ): Promise<number> {
     const launcher = installedLauncher(root);
     const { MARMEON_CHILD: _child, MARMEON_LAUNCH: _launch, ...inherited } = process.env;
-    const { code } = await runInGroup('marmeon', process.execPath, [launcher, ...args], { ...inherited, [NO_INTERACTION_ENV]: '1' }, { cwd: root, interactive: false, stdout, ...(signal ? { signal } : {}) });
+    const { code } = await runInGroup(
+      'marmeon',
+      process.execPath,
+      [launcher, ...args],
+      { ...inherited, [NO_INTERACTION_ENV]: '1' },
+      { cwd: root, interactive: false, stdout, ...(signal ? { signal } : {}) },
+    );
+
     return code;
   }
 }
@@ -255,6 +326,7 @@ export class InstalledMarmeon {
 /** The real path of `bin/marmeon.js` of the `marmeon` package installed for the app at `root`; throws when there is none or the file lies outside the package (a link, a `bin` swapped for one elsewhere). */
 function installedLauncher(root: string): string {
   let directory: string;
+
   try {
     directory = realpathSync.native(join(root, 'node_modules', 'marmeon'));
     // `package.json` is the file that says this directory is the package: a link to another directory's would move "the package" there.
@@ -262,12 +334,17 @@ function installedLauncher(root: string): string {
   } catch {
     throw new Error('marmeon is not installed in this app (there is no node_modules/marmeon with a package.json of its own)');
   }
+
   let launcher: string;
+
   try {
     launcher = realpathSync.native(join(directory, 'bin', 'marmeon.js'));
   } catch {
     throw new Error('the installed marmeon has no bin/marmeon.js');
   }
-  if (!launcher.startsWith(directory + sep)) throw new Error('the installed marmeon\'s bin/marmeon.js leads outside the package, so it is not run');
+
+  if (!launcher.startsWith(directory + sep))
+    throw new Error("the installed marmeon's bin/marmeon.js leads outside the package, so it is not run");
+
   return launcher;
 }

@@ -72,7 +72,9 @@ export function currentLogContext(): Readonly<Record<string, unknown>> {
   const request = requests.getStore();
   const job = jobs.getStore();
   const task = tasks.getStore();
+
   if (!request && !job && !task) return {};
+
   return {
     ...(request ? { requestId: request.requestId } : {}),
     ...(job ? { job: job.job, jobId: job.jobId, attempt: job.attempt } : {}),

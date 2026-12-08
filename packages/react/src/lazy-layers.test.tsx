@@ -20,16 +20,19 @@ import { until } from './test-helpers/settle.ts';
 
 /** The adapter as a fresh tab has it — and views made with its own hooks (contexts are per module instance). */
 async function freshApp() {
-  const [{ MarmeonApp, useRouter }, { createMarmeonApp }, { createSsrRenderer }, { Link }, { useLayer }, { resolveModulePages }] = await Promise.all([
-    import('./app.tsx'),
-    import('./client.tsx'),
-    import('./server.tsx'),
-    import('./link.tsx'),
-    import('./layer.tsx'),
-    import('./pages.ts'),
-  ]);
+  const [{ MarmeonApp, useRouter }, { createMarmeonApp }, { createSsrRenderer }, { Link }, { useLayer }, { resolveModulePages }] =
+    await Promise.all([
+      import('./app.tsx'),
+      import('./client.tsx'),
+      import('./server.tsx'),
+      import('./link.tsx'),
+      import('./layer.tsx'),
+      import('./pages.ts'),
+    ]);
+
   function Profile({ name }: { name: string }) {
     const router = useRouter();
+
     return (
       <main>
         <h1 data-testid="name">{name}</h1>
@@ -40,6 +43,7 @@ async function freshApp() {
       </main>
     );
   }
+
   function Linked() {
     return (
       <Link route="edit" layer data-testid="edit">
@@ -47,8 +51,10 @@ async function freshApp() {
       </Link>
     );
   }
+
   function Edit({ name }: { name: string }) {
     const layer = useLayer();
+
     return (
       <section>
         <h2>Edit {name}</h2>
@@ -59,14 +65,28 @@ async function freshApp() {
       </section>
     );
   }
+
   const views = { Profile, Linked, Edit };
-  const resolve = resolveModulePages(Object.fromEntries(Object.entries(views).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })])));
+  const resolve = resolveModulePages(
+    Object.fromEntries(
+      Object.entries(views).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
+    ),
+  );
+
   return { MarmeonApp, createMarmeonApp, createSsrRenderer, resolve };
 }
 
 const routes: RouteManifest = { edit: { method: 'get', path: '/users/1/edit' } };
-const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null });
-const layer = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ ...page(name, url, props), layer: { key: `app/${name}`, base: '/users/1' } });
+const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+});
+const layer = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  ...page(name, url, props),
+  layer: { key: `app/${name}`, base: '/users/1' },
+});
 
 let root: Root | undefined;
 let info: { mock: { calls: unknown[][] } };
@@ -77,7 +97,12 @@ beforeEach(() => {
   document.head.innerHTML = '';
   document.body.innerHTML = '<div id="app"></div>';
   info = vi.spyOn(console, 'info').mockImplementation(() => {});
-  vi.spyOn(window, 'fetch').mockImplementation(async () => new Response(JSON.stringify(layer('Edit', '/users/1/edit', { name: 'Ada' })), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }));
+  vi.spyOn(window, 'fetch').mockImplementation(
+    async () =>
+      new Response(JSON.stringify(layer('Edit', '/users/1/edit', { name: 'Ada' })), {
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+      }),
+  );
 });
 
 afterEach(async () => {
@@ -99,14 +124,20 @@ async function mount(initial: PageObject) {
   const { loadHistoryFallback } = await import('@marmeon/http/client/adapter');
   const HISTORY = [await loadHistoryFallback()];
   const Component = await resolve(initial.component);
+
   root = createRoot($('#app')!);
-  await act(async () => root!.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root!.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 describe('layers loaded on demand in React', () => {
   it('a plain visit answered with a layer: the layers and their stack load then — the layer opens over the page, Back closes it', async () => {
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     const heading = $('[data-testid="name"]');
+
     await click('[data-testid="plain"]');
     // The layers' code loads now (fresh modules) — under a busy test run, that may take more than a tick.
     await until(() => expect(dialogs()).toHaveLength(1));
@@ -126,6 +157,7 @@ describe('layers loaded on demand in React', () => {
     await mount(page('Linked', '/users/1'));
     // Here before the click: the stack (with the core's layers) has loaded already — asking for it again finds it settled.
     const { loadLayerStack } = await import('./app.tsx');
+
     await until(() => expect((loadLayerStack() as Promise<unknown> & { status?: string }).status).toBe('fulfilled'));
     await click('[data-testid="edit"]');
     await until(() => expect(dialogs()).toHaveLength(1));
@@ -133,21 +165,27 @@ describe('layers loaded on demand in React', () => {
   });
 
   it('a deep link’s document hydrates with its layers: the stack loads before hydrating — no mismatch, the layer works', async () => {
-    const document_ = { ...page('Profile', '/users/1', { name: 'Ada' }), layers: [layer('Edit', '/users/1/edit', { name: 'Ada' })] };
+    const document_ = {
+      ...page('Profile', '/users/1', { name: 'Ada' }),
+      layers: [layer('Edit', '/users/1/edit', { name: 'Ada' })],
+    };
     // The server's markup — rendered by an adapter of its own (the SSR entry's process).
     const server = await freshApp();
     const { html } = await server.createSsrRenderer(server.resolve, { routes })(document_, { complete: true });
     const markup = await new Response(html).text();
+
     expect(markup).toContain('data-marmeon-layer="app/Edit"');
 
     // The browser: fresh modules — nothing of the layers loaded until createMarmeonApp loads them.
     vi.resetModules();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     history.replaceState(null, '', '/users/1/edit');
     document.head.innerHTML = `<script type="application/json" id="${PAGE_SCRIPT_ID}">${JSON.stringify(document_)}</script>`;
     document.body.innerHTML = `<div id="app">${markup}</div>`;
     const browser = await freshApp();
     const dialog = $('dialog');
+
     await act(async () => {
       await browser.createMarmeonApp({ resolve: browser.resolve, routes });
     });

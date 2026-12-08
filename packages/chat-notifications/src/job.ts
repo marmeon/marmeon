@@ -24,8 +24,10 @@ export interface QueuedChatPayload {
 
 // `raw` is checked as a plain object only: a copy through a record schema would drop keys such as `constructor`, and `handle()`
 // walks it with `normalizeMessage()` anyway.
-const raw = v.custom<Record<string, ChatJson>>((value) => typeof value === 'object' && value !== null && !Array.isArray(value), 'must be an object');
-
+const raw = v.custom<Record<string, ChatJson>>(
+  (value) => typeof value === 'object' && value !== null && !Array.isArray(value),
+  'must be an object',
+);
 
 /** @internal The validation behind `SendQueuedChatMessage.schema`; the type tests compare its output with `QueuedChatPayload`. */
 export const queuedChatSchema = v.object({
@@ -64,17 +66,27 @@ export class SendQueuedChatMessage {
 
   async handle(payload: QueuedChatPayload, job: JobContext): Promise<void> {
     try {
-      const to = 'name' in payload.to ? payload.to.name : { url: payload.to.url, ...(payload.to.driver === undefined ? {} : { driver: payload.to.driver }) };
+      const to =
+        'name' in payload.to
+          ? payload.to.name
+          : { url: payload.to.url, ...(payload.to.driver === undefined ? {} : { driver: payload.to.driver }) };
       const message = normalizeMessage({ ...payload.content, to });
       const prepared = this.#targets.prepare(message.to, message.content);
+
       await this.#poster.deliver(prepared, job.signal);
     } catch (error) {
       if (error instanceof ChatDeliveryError) {
         // The last attempt fails with the delivery error: a release there would become a bare "released on its last attempt" failure.
-        if ((error.reason === 'throttled' || error.reason === 'unavailable') && error.retryAfterSeconds !== undefined && job.attempt < job.tries) return job.release(error.retryAfterSeconds);
+        if (
+          (error.reason === 'throttled' || error.reason === 'unavailable') &&
+          error.retryAfterSeconds !== undefined &&
+          job.attempt < job.tries
+        )
+          return job.release(error.retryAfterSeconds);
         if (error.permanent) return job.fail(error);
         throw error;
       }
+
       // a driver that threw may work next time: the job's tries and backoff apply
       if (error instanceof ChatDriverError) throw error;
       // a destination or a driver this worker lacks, or content that does not hold: trying again will not change it

@@ -14,6 +14,7 @@ export class OfficeLogoutController extends Controller {
 
   async handle() {
     await this.#auth.signOut();
+
     return this.redirect().route('office.login');
   }
 }

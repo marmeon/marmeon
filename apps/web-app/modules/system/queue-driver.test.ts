@@ -3,7 +3,7 @@ import { createTestApp } from '@marmeon/testing';
 import { describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 
-describe('the app\'s own queue driver', () => {
+describe("the app's own queue driver", () => {
   it('QUEUE_DRIVER=scratch selects it; it keeps and hands out jobs', async () => {
     const app = await createTestApp(application, { env: { QUEUE_DRIVER: 'scratch' } });
     const connections = app.make(QueueConnections);

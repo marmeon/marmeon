@@ -8,8 +8,11 @@ export function allowedRanges(entries: readonly string[]): readonly string[] {
     try {
       parseRange(entry);
     } catch (error) {
-      throw new FetchSetupError(withCode('S9', `FETCH_ALLOWED_ADDRESSES has an entry that is not an address range. ${(error as Error).message}`));
+      throw new FetchSetupError(
+        withCode('S9', `FETCH_ALLOWED_ADDRESSES has an entry that is not an address range. ${(error as Error).message}`),
+      );
     }
   }
+
   return entries;
 }

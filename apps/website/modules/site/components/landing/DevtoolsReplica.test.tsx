@@ -20,7 +20,8 @@ afterEach(async () => {
   await act(async () => root.unmount());
 });
 
-const tab = (name: string) => [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent === name)!;
+const tab = (name: string) =>
+  [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((item) => item.textContent === name)!;
 const panel = (name: string) => document.getElementById(tab(name).getAttribute('aria-controls')!)!;
 
 describe('DevtoolsReplica with JavaScript', () => {
@@ -34,7 +35,10 @@ describe('DevtoolsReplica with JavaScript', () => {
   });
 
   it('has two tablists, the pages and the bar, each showing its first tab', () => {
-    expect([...container.querySelectorAll('[role="tablist"]')].map((list) => list.getAttribute('aria-label'))).toEqual(['Devtools pages', 'Devtools bar']);
+    expect([...container.querySelectorAll('[role="tablist"]')].map((list) => list.getAttribute('aria-label'))).toEqual([
+      'Devtools pages',
+      'Devtools bar',
+    ]);
     expect(panel('Requests').hidden).toBe(false);
     expect(panel('Queries').hidden).toBe(true);
     expect(panel('Visits').hidden).toBe(false);

@@ -21,6 +21,7 @@ function Greeting({ name }: { name: string }) {
   const t = useTranslation('shop');
   const { visit } = useRouter();
   const { format } = useLocale();
+
   return (
     <p data-page="greeting">
       {t('greeting' as never, { name } as never)} · {format.number(1234.5)}
@@ -31,7 +32,13 @@ function Greeting({ name }: { name: string }) {
 
 const pages: Record<string, PageComponent> = { Greeting };
 const resolve = resolveModulePages({ '/modules/app/views/Greeting.tsx': async () => ({ default: Greeting }) });
-const page = (url: string, locale: string): PageObject => ({ component: 'app/Greeting', props: { name: 'Ada' }, url, version: null, locale });
+const page = (url: string, locale: string): PageObject => ({
+  component: 'app/Greeting',
+  props: { name: 'Ada' },
+  url,
+  version: null,
+  locale,
+});
 
 const loads: string[] = [];
 const file = (path: string, messages: object) => [path, async () => (loads.push(path), { default: messages })] as const;
@@ -42,13 +49,16 @@ const lang = Object.fromEntries([
 
 let root: Root;
 let container: HTMLElement;
+
 beforeEach(() => {
   loads.length = 0;
   history.replaceState(null, '', '/a');
   document.documentElement.lang = 'en';
   container = document.createElement('div');
   document.body.replaceChildren(container);
-  vi.spyOn(window, 'fetch').mockImplementation(async () => new Response(JSON.stringify(page('/b', 'de')), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }));
+  vi.spyOn(window, 'fetch').mockImplementation(
+    async () => new Response(JSON.stringify(page('/b', 'de')), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }),
+  );
 });
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -60,8 +70,20 @@ describe('useTranslation', () => {
     const messages = createMessageLoader(lang, { fallback: 'en' });
     const first = page('/a', 'en');
     const catalog = await loadPageMessages(first, messages);
+
     root = createRoot(container);
-    await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={first} initialComponent={pages.Greeting!} resolve={resolve} messages={messages} initialCatalog={catalog} />));
+    await act(async () =>
+      root.render(
+        <MarmeonApp
+          features={HISTORY}
+          initialPage={first}
+          initialComponent={pages.Greeting!}
+          resolve={resolve}
+          messages={messages}
+          initialCatalog={catalog}
+        />,
+      ),
+    );
     expect(container.textContent).toBe('Hello Ada · 1,234.5');
     expect(loads).toEqual(['/modules/shop/lang/en.ts']);
 
@@ -79,7 +101,9 @@ describe('useTranslation', () => {
 
   it('tells what is missing without the app’s messages', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(() => renderToString(<MarmeonApp initialPage={page('/a', 'en')} initialComponent={pages.Greeting!} resolve={resolve} />)).toThrow(
+    expect(() =>
+      renderToString(<MarmeonApp initialPage={page('/a', 'en')} initialComponent={pages.Greeting!} resolve={resolve} />),
+    ).toThrow(
       /useTranslation\(\) needs the app's messages: createMarmeonApp\(\{ messages \}\) and createSsrRenderer\(resolve, \{ messages \}\)/,
     );
   });

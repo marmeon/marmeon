@@ -31,9 +31,16 @@ export class CheckAssetVersion {
     const current = this.#version.value;
     const client = request.headers.get(VERSION_HEADER);
     const stale =
-      current !== null && client !== null && client !== current && !this.#version.others?.includes(client) && request.method === 'GET' && speaksProtocol(request.headers);
+      current !== null &&
+      client !== null &&
+      client !== current &&
+      !this.#version.others?.includes(client) &&
+      request.method === 'GET' &&
+      speaksProtocol(request.headers);
+
     if (!stale) return next();
     const url = new URL(request.url);
+
     return new Response(null, {
       status: 409,
       headers: {

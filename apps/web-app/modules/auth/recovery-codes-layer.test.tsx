@@ -21,7 +21,11 @@ const Settings: PageComponent = () => {
   return (
     <main>
       <p data-testid="settings">settings</p>
-      <button type="button" data-testid="open" onClick={() => void (opening = visit('/settings/two-factor/codes', { layer: true }))}>
+      <button
+        type="button"
+        data-testid="open"
+        onClick={() => void (opening = visit('/settings/two-factor/codes', { layer: true }))}
+      >
         Open
       </button>
     </main>
@@ -33,8 +37,17 @@ const resolve = resolveModulePages({
 });
 const routes: RouteManifest = { 'auth.two-factor': { method: 'get', path: '/settings/two-factor' } };
 const CODES = ['AAAA-BBBB-CCCC-DDDD', 'EEEE-FFFF-GGGG-HHHH'];
-const page = (component: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component, props, url, version: null, locale: 'en' });
-const asLayer = (object: PageObject): PageObject => ({ ...object, layer: { key: 'two-factor.codes', base: '/settings/two-factor' } });
+const page = (component: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component,
+  props,
+  url,
+  version: null,
+  locale: 'en',
+});
+const asLayer = (object: PageObject): PageObject => ({
+  ...object,
+  layer: { key: 'two-factor.codes', base: '/settings/two-factor' },
+});
 
 let requests: string[];
 let container: HTMLElement;
@@ -51,7 +64,10 @@ beforeEach(() => {
   vi.spyOn(window, 'fetch').mockImplementation(async (input) => {
     const url = String(input).replace(window.location.origin, '');
     requests.push(url);
-    const answer = url === '/settings/two-factor/codes' ? asLayer(page('auth/RecoveryCodes', url, { codes: CODES, signedOut: true })) : page('auth/Settings', url);
+    const answer =
+      url === '/settings/two-factor/codes'
+        ? asLayer(page('auth/RecoveryCodes', url, { codes: CODES, signedOut: true }))
+        : page('auth/Settings', url);
     return new Response(JSON.stringify(answer), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
   });
 });

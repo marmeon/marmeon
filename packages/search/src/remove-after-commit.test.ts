@@ -27,7 +27,10 @@ class PageIndex extends SearchIndex<PageRow> {
 
   source(db: Database) {
     reads.pages++;
-    return (db as unknown as Connection<{ pages: PageRow }>).selectFrom('pages').select(['id', 'slug', 'title', 'audience', 'published']);
+
+    return (db as unknown as Connection<{ pages: PageRow }>)
+      .selectFrom('pages')
+      .select(['id', 'slug', 'title', 'audience', 'published']);
   }
 
   override includes(row: PageRow): boolean {
@@ -47,15 +50,20 @@ afterEach(async () => {
 
 async function start(driver: 'sqlite' | 'pgsql') {
   const { app, close } = await migratedApp(driver, [PageIndex]);
+
   closing.push(close);
   const memory = new MemoryDriver('after-commit');
+
   app.container.instance(SearchDriver, memory);
   const connections = app.container.make(Connections);
+
   return { search: app.container.make(Search), driver: memory, connections, db: connections.get() as Connection<any> };
 }
 
 async function insertPage(db: Connection<any>, id: number, title = `Title ${id}`, published = true): Promise<void> {
-  await sql`insert into pages (id, slug, title, audience, published) values (${id}, ${`page-${id}`}, ${title}, 'public', ${published})`.execute(db);
+  await sql`insert into pages (id, slug, title, audience, published) values (${id}, ${`page-${id}`}, ${title}, 'public', ${published})`.execute(
+    db,
+  );
 }
 
 const titles = async (driver: MemoryDriver) => (await driver.documents('pages')).map((document) => document.fields['title']);
@@ -65,6 +73,7 @@ const drivers: ('sqlite' | 'pgsql')[] = PGSQL_URL ? ['sqlite', 'pgsql'] : ['sqli
 describe.each(drivers)('Search.remove() on a driver that writes after the commit (%s)', (name) => {
   it('keeps the document of a row that comes back when an older remove() lands after the newer index()', async () => {
     const { search, driver, connections, db } = await start(name);
+
     await insertPage(db, 1, 'Old');
     await search.index(PageIndex, 1);
     // The first delete waits until the test lets it go; every later one runs at once.
@@ -74,18 +83,22 @@ describe.each(drivers)('Search.remove() on a driver that writes after the commit
     const reached = new Promise<void>((resolve) => (waiting = resolve));
     const remove = driver.delete.bind(driver);
     let first = true;
+
     driver.delete = async (index, keys) => {
       if (first) {
         first = false;
         waiting();
         await held;
       }
+
       await remove(index, keys);
     };
+
     const older = connections.transaction(async () => {
       await sql`delete from pages where id = 1`.execute(connections.get());
       await search.remove(PageIndex, 1);
     });
+
     await reached;
     await insertPage(db, 1, 'Restored');
     await connections.transaction(() => search.index(PageIndex, 1));
@@ -97,9 +110,11 @@ describe.each(drivers)('Search.remove() on a driver that writes after the commit
 
   it('removes the document of a deleted row with one delete and no upsert', async () => {
     const { search, driver, connections, db } = await start(name);
+
     await insertPage(db, 1);
     await search.index(PageIndex, 1);
     const before = reads.pages;
+
     await connections.transaction(async () => {
       await sql`delete from pages where id = 1`.execute(connections.get());
       await search.remove(PageIndex, 1);
@@ -112,10 +127,12 @@ describe.each(drivers)('Search.remove() on a driver that writes after the commit
 
   it('keeps a document out when the row still exists but includes() refuses it', async () => {
     const { search, driver, connections, db } = await start(name);
+
     await insertPage(db, 1);
     await search.index(PageIndex, 1);
     await sql`update pages set published = ${false} where id = 1`.execute(db);
     const before = reads.pages;
+
     await connections.transaction(() => search.remove(PageIndex, 1));
     expect(await titles(driver)).toEqual([]);
     expect(reads.pages).toBe(before + 1);

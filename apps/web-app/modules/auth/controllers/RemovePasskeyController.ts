@@ -27,7 +27,10 @@ export class RemovePasskeyController extends Controller {
     const id = /^\d{1,15}$/.test(ctx.params.passkey) ? Number(ctx.params.passkey) : 0;
     const done = await this.#passkeys.remove(id, ctx.body.password);
     if (done.ok) {
-      return this.json({ removed: id }).flash('toast', { kind: 'success', message: this.#translator.get('auth.passkeys.removed') });
+      return this.json({ removed: id }).flash('toast', {
+        kind: 'success',
+        message: this.#translator.get('auth.passkeys.removed'),
+      });
     }
     switch (done.error.kind) {
       case 'not-found':

@@ -16,7 +16,12 @@ beforeAll(warmUp, WARM_UP_TIMEOUT);
 
 const register = (app: Awaited<ReturnType<typeof createTestApp>>, language = 'en') =>
   app.post('/register', {
-    form: { name: 'Katherine Johnson', email: 'kj@example.com', password: 'orbital mechanics', password_confirmation: 'orbital mechanics' },
+    form: {
+      name: 'Katherine Johnson',
+      email: 'kj@example.com',
+      password: 'orbital mechanics',
+      password_confirmation: 'orbital mechanics',
+    },
     headers: { 'accept-language': language },
   });
 
@@ -27,7 +32,9 @@ describe('the welcome mail', () => {
     await register(app, 'de').assertRedirect('/register/sent');
     const user = (await app.make(UserRepository).findForSignIn('kj@example.com'))!.user;
 
-    app.queue.assertDispatchedTimes(SendWelcomeMailJob, 1, undefined, { delay: 0 }).assertDispatched(SendWelcomeMailJob, { userId: user.id }, { delay: 0 });
+    app.queue
+      .assertDispatchedTimes(SendWelcomeMailJob, 1, undefined, { delay: 0 })
+      .assertDispatched(SendWelcomeMailJob, { userId: user.id }, { delay: 0 });
     app.queue.assertNotDispatched(SendWelcomeMailJob, undefined, { delay: { minutes: 5 } });
     app.mail.assertNotSent(WelcomeMail);
 
@@ -58,9 +65,17 @@ describe('the welcome mail', () => {
     await app.assertDatabaseHas('jobs', { queue: 'default', attempts: 0 });
     const db = app.make(Connections).get();
     const { rows } = await sql<{ payload: string }>`select payload from jobs where queue = 'default' order by id`.execute(db);
-    expect(JSON.parse(rows[0]!.payload)).toMatchObject({ job: 'auth.send-welcome-mail', data: { userId: expect.any(Number) }, tries: 5, backoff: [10, 60, 300] });
+    expect(JSON.parse(rows[0]!.payload)).toMatchObject({
+      job: 'auth.send-welcome-mail',
+      data: { userId: expect.any(Number) },
+      tries: 5,
+      backoff: [10, 60, 300],
+    });
 
-    const result = await app.make(QueueConnections).worker('database', 10).run({ queues: ['*'], stopWhenEmpty: true });
+    const result = await app
+      .make(QueueConnections)
+      .worker('database', 10)
+      .run({ queues: ['*'], stopWhenEmpty: true });
     expect(result).toMatchObject({ processed: 3, failed: 0 }); // + the member numbers, the verification listener on the `mail` queue
     app.mail.assertSent(WelcomeMail, (_mail, message) => message.subject === 'Welcome to Marmeon');
     await app.assertDatabaseCount('jobs', 0);
@@ -86,7 +101,10 @@ describe('the welcome mail', () => {
     await ok.assertDatabaseCount('jobs', 3);
     await ok.assertDatabaseHas('jobs', { queue: 'mail' });
     ok.mail.assertNotQueued(VerifyEmailMail); // composed by the worker
-    await ok.make(QueueConnections).worker('database', 10).run({ queues: ['mail'], stopWhenEmpty: true });
+    await ok
+      .make(QueueConnections)
+      .worker('database', 10)
+      .run({ queues: ['mail'], stopWhenEmpty: true });
     ok.mail.assertQueued(VerifyEmailMail);
   });
 

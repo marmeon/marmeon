@@ -8,7 +8,19 @@ import type { ModuleFile } from '../../module-files.ts';
 import { Editor } from '../Editor.tsx';
 
 interface Battery {
-  readonly id: 'auth' | 'database' | 'queue' | 'mail' | 'validation' | 'live' | 'scheduler' | 'modules' | 'storage' | 'cache' | 'notifications' | 'i18n';
+  readonly id:
+    | 'auth'
+    | 'database'
+    | 'queue'
+    | 'mail'
+    | 'validation'
+    | 'live'
+    | 'scheduler'
+    | 'modules'
+    | 'storage'
+    | 'cache'
+    | 'notifications'
+    | 'i18n';
   readonly title: string;
   readonly text: string;
   /** The package the card is about: a name in `PACKAGES`. */
@@ -26,17 +38,85 @@ const BATTERIES: readonly Battery[] = [
     docs: { href: '/docs/authorization', text: 'Authorization' },
     wide: true,
   },
-  { id: 'database', title: 'Database and migrations', text: 'Tables are declared in migrations, and the table types are generated from them. A transaction rolls back when the code returns an err.', package: '@marmeon/database', docs: { href: '/docs/migrations', text: 'Migrations' } },
-  { id: 'queue', title: 'Queue', text: 'Jobs as classes, workers and retries. The worker starts with the dev server.', package: '@marmeon/queue', docs: { href: '/docs/queues', text: 'Queues' } },
-  { id: 'mail', title: 'Mail', text: 'A mail is a class with a React view, written in MJML components with translated text, and a fake for tests.', package: '@marmeon/mail', docs: { href: '/docs/mail', text: 'Mail' } },
-  { id: 'validation', title: 'Validation', text: "Rules with messages in the request's language. Errors are typed down to the field.", package: '@marmeon/validation', docs: { href: '/docs/validation', text: 'Validation' } },
-  { id: 'live', title: 'Live', text: 'A page follows a channel. When a write hints it, the other open tabs reload the props both of them name: the hint says that something changed, never what.', package: '@marmeon/live', docs: { href: '/docs/realtime', text: 'Real-time updates' }, wide: true },
-  { id: 'scheduler', title: 'Scheduler', text: 'Scheduled tasks in code, next to the module they belong to.', package: '@marmeon/scheduler', docs: { href: '/docs/scheduling', text: 'Task scheduling' } },
-  { id: 'modules', title: 'Modules', text: 'A module brings its routes, providers, migrations, views and tests.', package: '@marmeon/core', docs: { href: '/docs/modules#discovery', text: 'Modules and discovery' } },
-  { id: 'storage', title: 'Storage', text: 'Disks on the server, in S3 or in memory, signed links that expire, and uploads.', package: '@marmeon/storage', docs: { href: '/docs/storage', text: 'File storage' } },
-  { id: 'cache', title: 'Cache', text: 'A value under a key for a time to live, counters that expire, and locks.', package: '@marmeon/cache', docs: { href: '/docs/cache', text: 'Cache' } },
-  { id: 'notifications', title: 'Notifications', text: 'A notification is a class: its data, the channels it takes and what it says on each. A worker delivers it.', package: '@marmeon/notifications', docs: { href: '/docs/notifications', text: 'Notifications' }, wide: true },
-  { id: 'i18n', title: 'Localization', text: 'Texts by key in each language the app ships, picked per request, with numbers and dates formatted for the locale.', package: '@marmeon/i18n', docs: { href: '/docs/localization', text: 'Localization' } },
+  {
+    id: 'database',
+    title: 'Database and migrations',
+    text: 'Tables are declared in migrations, and the table types are generated from them. A transaction rolls back when the code returns an err.',
+    package: '@marmeon/database',
+    docs: { href: '/docs/migrations', text: 'Migrations' },
+  },
+  {
+    id: 'queue',
+    title: 'Queue',
+    text: 'Jobs as classes, workers and retries. The worker starts with the dev server.',
+    package: '@marmeon/queue',
+    docs: { href: '/docs/queues', text: 'Queues' },
+  },
+  {
+    id: 'mail',
+    title: 'Mail',
+    text: 'A mail is a class with a React view, written in MJML components with translated text, and a fake for tests.',
+    package: '@marmeon/mail',
+    docs: { href: '/docs/mail', text: 'Mail' },
+  },
+  {
+    id: 'validation',
+    title: 'Validation',
+    text: "Rules with messages in the request's language. Errors are typed down to the field.",
+    package: '@marmeon/validation',
+    docs: { href: '/docs/validation', text: 'Validation' },
+  },
+  {
+    id: 'live',
+    title: 'Live',
+    text: 'A page follows a channel. When a write hints it, the other open tabs reload the props both of them name: the hint says that something changed, never what.',
+    package: '@marmeon/live',
+    docs: { href: '/docs/realtime', text: 'Real-time updates' },
+    wide: true,
+  },
+  {
+    id: 'scheduler',
+    title: 'Scheduler',
+    text: 'Scheduled tasks in code, next to the module they belong to.',
+    package: '@marmeon/scheduler',
+    docs: { href: '/docs/scheduling', text: 'Task scheduling' },
+  },
+  {
+    id: 'modules',
+    title: 'Modules',
+    text: 'A module brings its routes, providers, migrations, views and tests.',
+    package: '@marmeon/core',
+    docs: { href: '/docs/modules#discovery', text: 'Modules and discovery' },
+  },
+  {
+    id: 'storage',
+    title: 'Storage',
+    text: 'Disks on the server, in S3 or in memory, signed links that expire, and uploads.',
+    package: '@marmeon/storage',
+    docs: { href: '/docs/storage', text: 'File storage' },
+  },
+  {
+    id: 'cache',
+    title: 'Cache',
+    text: 'A value under a key for a time to live, counters that expire, and locks.',
+    package: '@marmeon/cache',
+    docs: { href: '/docs/cache', text: 'Cache' },
+  },
+  {
+    id: 'notifications',
+    title: 'Notifications',
+    text: 'A notification is a class: its data, the channels it takes and what it says on each. A worker delivers it.',
+    package: '@marmeon/notifications',
+    docs: { href: '/docs/notifications', text: 'Notifications' },
+    wide: true,
+  },
+  {
+    id: 'i18n',
+    title: 'Localization',
+    text: 'Texts by key in each language the app ships, picked per request, with numbers and dates formatted for the locale.',
+    package: '@marmeon/i18n',
+    docs: { href: '/docs/localization', text: 'Localization' },
+  },
 ];
 
 const CHECKS = [
@@ -110,7 +190,13 @@ function ValidationArt() {
   return (
     <div className="art-field">
       <label htmlFor="battery-validation-title">{VALIDATION.label}</label>
-      <input id="battery-validation-title" value={VALIDATION.value} readOnly aria-invalid="true" aria-describedby="battery-validation-error" />
+      <input
+        id="battery-validation-title"
+        value={VALIDATION.value}
+        readOnly
+        aria-invalid="true"
+        aria-describedby="battery-validation-error"
+      />
       <small id="battery-validation-error">{VALIDATION.error}</small>
     </div>
   );
@@ -265,7 +351,14 @@ export function BatteriesSection({ snippets, moduleFiles }: Pick<PageProps<ShowL
   const { file, html } = snippets.batteryAuth;
   if (file === undefined) throw new Error('The landing\'s battery snippet "batteryAuth" has no file name.');
   const pictures: Record<Battery['id'], ReactNode> = {
-    auth: <Editor label={`Auth and policies: ${file.split('/').at(-1)}`} files={[{ name: file, html }]} headingLevel={4} className="battery-editor" />,
+    auth: (
+      <Editor
+        label={`Auth and policies: ${file.split('/').at(-1)}`}
+        files={[{ name: file, html }]}
+        headingLevel={4}
+        className="battery-editor"
+      />
+    ),
     database: <TableArt />,
     queue: <QueueArt />,
     mail: <MailArt />,

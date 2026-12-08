@@ -19,4 +19,5 @@ export function clientErrorNames() {
   assert<Equal<ActionError, AdapterActionError>>();
   assert<Equal<VisitError, AdapterVisitError>>();
 }
+
 export type Unused = [ActionException, VisitException, AdapterActionException, AdapterVisitException];

@@ -4,5 +4,9 @@ export async function loadHttpModules(): Promise<{
   page: typeof import('@marmeon/http/protocol');
   internal: typeof import('@marmeon/http/internal');
 }> {
-  return { http: await import('@marmeon/http'), page: await import('@marmeon/http/protocol'), internal: await import('@marmeon/http/internal') };
+  return {
+    http: await import('@marmeon/http'),
+    page: await import('@marmeon/http/protocol'),
+    internal: await import('@marmeon/http/internal'),
+  };
 }

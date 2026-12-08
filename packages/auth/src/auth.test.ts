@@ -1,4 +1,15 @@
-import { createApplication, defineModule, err, inTransaction, listen, Logger, ok, Redactor, type Container, type LogContext } from '@marmeon/core';
+import {
+  createApplication,
+  defineModule,
+  err,
+  inTransaction,
+  listen,
+  Logger,
+  ok,
+  Redactor,
+  type Container,
+  type LogContext,
+} from '@marmeon/core';
 import { CacheServiceProvider, RateLimiter } from '@marmeon/cache';
 import { Connections, DatabaseServiceProvider, Migrator } from '@marmeon/database';
 import { Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -64,12 +75,18 @@ class MemoryUsers extends SharedUsers<TestUser> {
   /** Whether each new hash was written inside a database transaction. */
   readonly inTransaction: boolean[] = [];
 
-  override async updatePasswordHash(id: number, hash: PasswordHash, options: { readonly expected?: PasswordHash; readonly sessionKey?: string } = {}): Promise<boolean> {
+  override async updatePasswordHash(
+    id: number,
+    hash: PasswordHash,
+    options: { readonly expected?: PasswordHash; readonly sessionKey?: string } = {},
+  ): Promise<boolean> {
     const wrote = await super.updatePasswordHash(id, hash, options);
+
     if (wrote) {
       this.rehashed.push(id);
       this.inTransaction.push(inTransaction());
     }
+
     return wrote;
   }
 }
@@ -80,10 +97,14 @@ class LoginController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     const { email, password, remember } = (await ctx.input()) as { email: string; password: string; remember?: boolean };
     const signedIn = await this.#auth.attempt(email, password, { remember: remember === true });
-    return signedIn.ok ? this.redirect().intended().route('home') : Response.json({ message: 'These credentials do not match our records.' }, { status: 422 });
+
+    return signedIn.ok
+      ? this.redirect().intended().route('home')
+      : Response.json({ message: 'These credentials do not match our records.' }, { status: 422 });
   }
 }
 
@@ -93,8 +114,10 @@ class LogoutController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     await this.#auth.signOut();
+
     return this.redirect('/login');
   }
 }
@@ -105,9 +128,13 @@ class ConfirmPasswordController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     const { password } = (await ctx.input()) as { password: string };
-    return (await this.#auth.checkPassword(password)).ok ? this.redirect().intended().route('home') : Response.json({ message: 'Wrong password.' }, { status: 422 });
+
+    return (await this.#auth.checkPassword(password)).ok
+      ? this.redirect().intended().route('home')
+      : Response.json({ message: 'Wrong password.' }, { status: 422 });
   }
 }
 
@@ -117,8 +144,10 @@ class UpdatePasswordController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     await this.#auth.updatePassword(((await ctx.input()) as { password: string }).password);
+
     return { changed: true };
   }
 }
@@ -129,8 +158,10 @@ class LogoutOtherDevicesController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     const checked = await this.#auth.checkPassword(((await ctx.input()) as { password: string }).password);
+
     return { done: checked.ok && (await this.#auth.updateSessionKey()) };
   }
 }
@@ -141,8 +172,10 @@ class WhoController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     const user = await this.#auth.user();
+
     return { id: user?.id ?? null, viaRemember: this.#auth.viaRemember() };
   }
 }
@@ -155,14 +188,18 @@ class WhoInTransactionController extends Controller {
     this.#auth = auth;
     this.#connections = connections;
   }
+
   protected readonly fails: boolean = false;
   async handle() {
     // A route without authenticate() whose first auth.user() happens inside the app's own transaction.
     const user = await this.#connections.transaction(async () => {
       const found = await this.#auth.user();
+
       if (this.fails) throw new Error('the route fails after auth.user()');
+
       return found;
     });
+
     return { id: user?.id ?? null };
   }
 }
@@ -177,6 +214,7 @@ class TokenController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     return { token: this.#session.token() };
   }
@@ -189,9 +227,11 @@ class IgnoringLoginController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     const { email, password, remember } = (await ctx.input()) as { email: string; password: string; remember?: boolean };
     const result = await this.#auth.attempt(email, password, { remember: remember === true });
+
     return Response.json({ continued: true, error: result.ok ? null : result.error });
   }
 }
@@ -204,8 +244,10 @@ class LoginAsController extends Controller {
     this.#auth = auth;
     this.#users = users;
   }
+
   async handle(ctx: HttpContext) {
     const found = await this.#users.findById(Number((ctx.params as { id: string }).id) as never);
+
     return { result: await this.#auth.signIn(found!.user as never, { remember: true }) };
   }
 }
@@ -216,6 +258,7 @@ class PendingController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     return { pending: this.#auth.pendingSecondFactor() ?? null, user: (await this.#auth.user())?.id ?? null };
   }
@@ -227,13 +270,16 @@ class CompletePendingController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle(ctx: HttpContext) {
     // `as`: the account the (pretended) factor was checked for — by default the one the session waits for.
     const { as, direct } = (await ctx.input()) as { as?: number; direct?: boolean };
     // `direct`: finish without reading the pending state first, to reach the check `COMPLETE_PENDING` repeats.
     const pending = direct ? undefined : await this.#auth[READ_PENDING]();
+
     if (pending === 'expired') return { ok: false, kind: 'expired' };
     const done = await this.#auth[COMPLETE_PENDING](as ?? pending?.userId ?? 1);
+
     return done.ok ? { ok: true, id: (done.value as TestUser).id } : { ok: false, kind: done.error.kind };
   }
 }
@@ -241,6 +287,7 @@ class CompletePendingController extends Controller {
 const events: object[] = [];
 /** Events the recording listener refuses, as a listener whose queue is down does. */
 const refused = new Set<Function>();
+
 class RecordEvent {
   handle(event: object) {
     if (refused.has(event.constructor)) throw new Error('queue unreachable');
@@ -249,7 +296,9 @@ class RecordEvent {
 }
 
 const routes = openRoutes((Route) => {
-  Route.middleware(guest('/home')).get('/login', () => 'login page').name('auth.login');
+  Route.middleware(guest('/home'))
+    .get('/login', () => 'login page')
+    .name('auth.login');
   Route.middleware(guest({ homeRoute: 'home' })).get('/join', () => 'join page');
   Route.post('/login', LoginController);
   Route.post('/logout', LogoutController);
@@ -266,6 +315,7 @@ const routes = openRoutes((Route) => {
   Route.get('/confirm-password', () => 'confirm').name('auth.password.confirm');
   Route.post('/confirm-password', ConfirmPasswordController);
   const signedIn = Route.middleware(authenticate());
+
   signedIn.middleware(confirmedPassword()).get('/sensitive', () => 'sensitive');
   signedIn.middleware(confirmedPassword({ maxAge: { minutes: 1 } })).get('/very-sensitive', () => 'very sensitive');
   signedIn.post('/password', UpdatePasswordController);
@@ -274,56 +324,99 @@ const routes = openRoutes((Route) => {
 
 const CHEAP = { HASH_ARGON_MEMORY_KB: '1024', HASH_ARGON_TIME: '1' };
 
-async function boot(options: { env?: Record<string, string>; users?: MemoryUsers; logger?: Logger; factors?: Map<number, SecondFactor[]>; consume?: (real: SignInStore) => SignInStore['consume']; end?: () => Promise<boolean> } = {}) {
+async function boot(
+  options: {
+    env?: Record<string, string>;
+    users?: MemoryUsers;
+    logger?: Logger;
+    factors?: Map<number, SecondFactor[]>;
+    consume?: (real: SignInStore) => SignInStore['consume'];
+    end?: () => Promise<boolean>;
+  } = {},
+) {
   const users = options.users ?? new MemoryUsers();
-  const application = await createApplication({
-    root: workspaceTempDir('marmeon-auth-'),
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, AuthServiceProvider],
-    modules: [
-      defineModule({
-        name: 'auth-test',
-        routes,
-        migrations: new URL('./__fixtures__/migrations/', import.meta.url),
-        listeners: [listen(SignedIn, RecordEvent), listen(SignedOut, RecordEvent), listen(SignInFailed, RecordEvent), listen(PasswordChanged, RecordEvent), listen(RememberTokenReused, RecordEvent)],
-      }),
-    ],
-  }, {
-    env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory', DB_DATABASE: ':memory:', ...CHEAP, ...options.env },
-    override: (container: Container) => {
-      container.make(CsrfProtection).disable();
-      container.instance(UserProvider, users as UserProvider);
-      if (options.logger) container.instance(Logger, options.logger);
-      if (options.consume) {
-        const real = container.make(SignInStore);
-        const consume = options.consume(real);
-        container.instance(
-          SignInStore,
-          new (class extends DelegatingSignIns {
-            override consume(cookie: string) {
-              return consume(cookie);
-            }
-          })(real),
-        );
-      }
-      if (options.end) {
-        const end = options.end;
-        container.instance(
-          SignInStore,
-          new (class extends DelegatingSignIns {
-            override end() {
-              return end();
-            }
-          })(container.make(SignInStore)),
-        );
-      }
-      if (options.factors) container.instance(TwoFactorState, twoFactorState({ factors: async (id) => options.factors!.get(Number(id)) ?? [] }));
+  const application = await createApplication(
+    {
+      root: workspaceTempDir('marmeon-auth-'),
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        SessionServiceProvider,
+        DatabaseServiceProvider,
+        CacheServiceProvider,
+        AuthServiceProvider,
+      ],
+      modules: [
+        defineModule({
+          name: 'auth-test',
+          routes,
+          migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+          listeners: [
+            listen(SignedIn, RecordEvent),
+            listen(SignedOut, RecordEvent),
+            listen(SignInFailed, RecordEvent),
+            listen(PasswordChanged, RecordEvent),
+            listen(RememberTokenReused, RecordEvent),
+          ],
+        }),
+      ],
     },
-  });
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        SESSION_DRIVER: 'memory',
+        SESSION_LOTTERY: '0/1',
+        LOG_LEVEL: 'silent',
+        CACHE_DRIVER: 'memory',
+        DB_DATABASE: ':memory:',
+        ...CHEAP,
+        ...options.env,
+      },
+      override: (container: Container) => {
+        container.make(CsrfProtection).disable();
+        container.instance(UserProvider, users as UserProvider);
+        if (options.logger) container.instance(Logger, options.logger);
+        if (options.consume) {
+          const real = container.make(SignInStore);
+          const consume = options.consume(real);
+
+          container.instance(
+            SignInStore,
+            new (class extends DelegatingSignIns {
+              override consume(cookie: string) {
+                return consume(cookie);
+              }
+            })(real),
+          );
+        }
+
+        if (options.end) {
+          const end = options.end;
+
+          container.instance(
+            SignInStore,
+            new (class extends DelegatingSignIns {
+              override end() {
+                return end();
+              }
+            })(container.make(SignInStore)),
+          );
+        }
+
+        if (options.factors)
+          container.instance(TwoFactorState, twoFactorState({ factors: async (id) => options.factors!.get(Number(id)) ?? [] }));
+      },
+    },
+  );
+
   await application.container.make(Migrator).migrate();
   const kernel = createHttpKernel(application);
   const hasher = application.container.make(Hasher);
-  const add = async (user: TestUser, password = 'secret') => users.rows.set(user.id, { user, hash: await hasher.make(password), key: null });
+  const add = async (user: TestUser, password = 'secret') =>
+    users.rows.set(user.id, { user, hash: await hasher.make(password), key: null });
 
   /** A tiny browser: keeps the session cookie between requests. */
   const browser = (jar: Map<string, string> = new Map()) => {
@@ -331,19 +424,29 @@ async function boot(options: { env?: Record<string, string>; users?: MemoryUsers
       const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
       const response = await kernel.request(path, {
         method: init.method ?? 'GET',
-        headers: { cookie, accept: 'application/json', ...(init.json ? { 'content-type': 'application/json' } : {}), ...init.headers },
+        headers: {
+          cookie,
+          accept: 'application/json',
+          ...(init.json ? { 'content-type': 'application/json' } : {}),
+          ...init.headers,
+        },
         ...(init.json ? { body: JSON.stringify(init.json) } : {}),
       });
+
       for (const header of response.headers.getSetCookie()) {
         const [pair, ...attributes] = header.split(';');
         const [name, value] = pair!.split('=') as [string, string];
+
         if (value === '' || attributes.some((attribute) => /max-age=0\b/i.test(attribute.trim()))) jar.delete(name);
         else jar.set(name, value);
       }
+
       return response;
     };
+
     return { send, cookie: () => (jar.has('marmeon_session') ? `marmeon_session=${jar.get('marmeon_session')}` : ''), jar };
   };
+
   return { application, users, add, browser, kernel, store: application.container.make(SessionStore) };
 }
 
@@ -354,8 +457,10 @@ const login = (send: ReturnType<Awaited<ReturnType<typeof boot>>['browser']>['se
 describe('Auth (session guard)', () => {
   it('signs in with the right password and keeps the user for the session', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send } = browser();
+
     expect((await send('/me')).status).toBe(401);
     expect((await login(send)).headers.get('location')).toBe('/home');
     expect(await (await send('/me')).json()).toEqual({ id: 1, name: 'Ada' });
@@ -363,24 +468,30 @@ describe('Auth (session guard)', () => {
 
   it('session fixation: the session id and the CSRF token from before the login do not survive it', async () => {
     const { add, browser, store, application } = await boot();
+
     await add(ada);
     const { send, cookie } = browser();
-    const sessionId = (header: string) => application.container.make(Encrypter).decrypt(decodeURIComponent(header.split('=')[1]!), 'cookie:marmeon_session');
+    const sessionId = (header: string) =>
+      application.container.make(Encrypter).decrypt(decodeURIComponent(header.split('=')[1]!), 'cookie:marmeon_session');
     const before = (await (await send('/token')).json()) as { token: string };
     const planted = cookie();
+
     await login(send);
     expect(cookie()).not.toBe(planted);
     expect(((await (await send('/token')).json()) as { token: string }).token).not.toBe(before.token);
     // The planted id is gone from the store: an attacker who set it holds nothing.
     const plantedId = await sessionId(planted);
+
     expect(plantedId).toMatch(/^[\w-]{40}$/);
     expect(await store.read(sessionKey(plantedId))).toBeUndefined();
     const current = await store.read(sessionKey(await sessionId(cookie())));
+
     expect(JSON.parse(current!.data)).toMatchObject({ [AUTH_SESSION_KEYS.id]: 1 });
   });
 
-  it('the SignedIn event carries the request\'s address (through SERVER_TRUSTED_PROXIES) and browser — passed by nobody (ClientInfo)', async () => {
+  it("the SignedIn event carries the request's address (through SERVER_TRUSTED_PROXIES) and browser — passed by nobody (ClientInfo)", async () => {
     const { add, kernel } = await boot({ env: { SERVER_TRUSTED_PROXIES: '127.0.0.1' } });
+
     await add(ada);
     events.length = 0;
     const post = (remoteAddress: string) =>
@@ -388,14 +499,21 @@ describe('Auth (session guard)', () => {
         '/login',
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': 'Firefox/140.0', 'x-forwarded-for': '203.0.113.9' },
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+            'user-agent': 'Firefox/140.0',
+            'x-forwarded-for': '203.0.113.9',
+          },
           body: JSON.stringify({ email: ada.email, password: 'secret' }),
         },
         { remoteAddress },
       );
+
     await post('127.0.0.1'); // the trusted proxy: the client is who it forwarded
     await post('198.51.100.7'); // no proxy of ours: its X-Forwarded-For is the client's own word
     const logins = events.filter((event): event is SignedIn => event instanceof SignedIn);
+
     expect(logins.map((event) => [event.ip, event.userAgent])).toEqual([
       ['203.0.113.9', 'Firefox/140.0'],
       ['198.51.100.7', 'Firefox/140.0'],
@@ -404,27 +522,66 @@ describe('Auth (session guard)', () => {
 
   it('answers an unknown e-mail exactly like a wrong password (no enumeration)', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const wrong = await login(browser().send, 'wrong');
     const unknown = await login(browser().send, 'secret', 'nobody@example.com');
+
     expect([wrong.status, await wrong.text()]).toEqual([unknown.status, await unknown.text()]);
-    expect(events.filter((event) => event instanceof SignInFailed).slice(-2).map((event) => (event as SignInFailed).identifier)).toEqual(['ada@example.com', 'nobody@example.com']);
+    expect(
+      events
+        .filter((event) => event instanceof SignInFailed)
+        .slice(-2)
+        .map((event) => (event as SignInFailed).identifier),
+    ).toEqual(['ada@example.com', 'nobody@example.com']);
   });
 
   // The time of the two answers is measured in `auth.timing.test.ts`; here the work is counted, which no busy machine changes.
   describe('an unknown e-mail does the work of a wrong password', () => {
     const spied = async () => {
       const users = new MemoryUsers();
-      const real = new PasswordHasher({ driver: 'argon2id', argon2: { memory: 1024, time: 1, parallelism: 1 }, scrypt: { cost: 10, blockSize: 8, parallelism: 1 } });
+      const real = new PasswordHasher({
+        driver: 'argon2id',
+        argon2: { memory: 1024, time: 1, parallelism: 1 },
+        scrypt: { cost: 10, blockSize: 8, parallelism: 1 },
+      });
+
       users.rows.set(1, { user: ada, hash: await real.make('secret'), key: null });
-      const hasher = { make: vi.fn(real.make.bind(real)), verify: vi.fn(real.verify.bind(real)), needsRehash: vi.fn(real.needsRehash.bind(real)), dummyVerify: vi.fn(real.dummyVerify.bind(real)), failureFloorMs: vi.fn(real.failureFloorMs.bind(real)) };
+      const hasher = {
+        make: vi.fn(real.make.bind(real)),
+        verify: vi.fn(real.verify.bind(real)),
+        needsRehash: vi.fn(real.needsRehash.bind(real)),
+        dummyVerify: vi.fn(real.dummyVerify.bind(real)),
+        failureFloorMs: vi.fn(real.failureFloorMs.bind(real)),
+      };
       const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
-      const auth = new Auth(guardContext({ users: users as UserProvider, factors: new NoTwoFactorState(), signIns: signInStore(), fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }), signInThrottle: NO_LOGIN_LIMITS }), session, hasher as unknown as Hasher, { dispatch: async () => {} } as never, { get: () => undefined } as never, {} as never, {} as never, new ClientHistory(), NO_CLIENT, { now: () => Date.now() } as never, {} as never, newRequestGuard());
+      const auth = new Auth(
+        guardContext({
+          users: users as UserProvider,
+          factors: new NoTwoFactorState(),
+          signIns: signInStore(),
+          fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }),
+          signInThrottle: NO_LOGIN_LIMITS,
+        }),
+        session,
+        hasher as unknown as Hasher,
+        { dispatch: async () => {} } as never,
+        { get: () => undefined } as never,
+        {} as never,
+        {} as never,
+        new ClientHistory(),
+        NO_CLIENT,
+        { now: () => Date.now() } as never,
+        {} as never,
+        newRequestGuard(),
+      );
+
       return { auth, hasher };
     };
 
     it('checks the dummy once for an unknown address, and verifies no hash of an account', async () => {
       const { auth, hasher } = await spied();
+
       expect(await auth.attempt('nobody@example.com', 'wrong')).toStrictEqual(err({ kind: 'invalid-credentials' }));
       expect(hasher.dummyVerify).toHaveBeenCalledTimes(1);
       expect(hasher.verify).not.toHaveBeenCalled();
@@ -433,6 +590,7 @@ describe('Auth (session guard)', () => {
 
     it('checks a real hash once for a wrong password, and no dummy', async () => {
       const { auth, hasher } = await spied();
+
       expect(await auth.attempt('ada@example.com', 'wrong')).toStrictEqual(err({ kind: 'invalid-credentials' }));
       expect(hasher.verify).toHaveBeenCalledTimes(1);
       expect(hasher.dummyVerify).not.toHaveBeenCalled();
@@ -446,19 +604,48 @@ describe('Auth (session guard)', () => {
       const users = new MemoryUsers();
       const real = new PasswordHasher();
       const failureFloorMs = vi.fn(() => floor);
-      const hasher = { make: real.make.bind(real), verify: real.verify.bind(real), needsRehash: () => false, dummyVerify: async () => false as const, ...(floor === undefined ? {} : { failureFloorMs }) } as unknown as Hasher;
+      const hasher = {
+        make: real.make.bind(real),
+        verify: real.verify.bind(real),
+        needsRehash: () => false,
+        dummyVerify: async () => false as const,
+        ...(floor === undefined ? {} : { failureFloorMs }),
+      } as unknown as Hasher;
       const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
-      const auth = new Auth(guardContext({ users: users as UserProvider, factors: new NoTwoFactorState(), signIns: signInStore(), fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }), signInThrottle: NO_LOGIN_LIMITS }), session, hasher, { dispatch: async () => {} } as never, { get: () => undefined } as never, {} as never, {} as never, new ClientHistory(), NO_CLIENT, { now: () => Date.now() } as never, {} as never, newRequestGuard());
+      const auth = new Auth(
+        guardContext({
+          users: users as UserProvider,
+          factors: new NoTwoFactorState(),
+          signIns: signInStore(),
+          fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }),
+          signInThrottle: NO_LOGIN_LIMITS,
+        }),
+        session,
+        hasher,
+        { dispatch: async () => {} } as never,
+        { get: () => undefined } as never,
+        {} as never,
+        {} as never,
+        new ClientHistory(),
+        NO_CLIENT,
+        { now: () => Date.now() } as never,
+        {} as never,
+        newRequestGuard(),
+      );
+
       return { users, hasher, auth, failureFloorMs };
     };
     const timed = async (run: () => Promise<unknown>) => {
       const started = performance.now();
+
       await run();
+
       return performance.now() - started;
     };
 
     it('pads an unknown address and a wrong password to the slowest recent hash', async () => {
       const { users, hasher, auth } = boot(300);
+
       users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
       expect(await timed(() => auth.attempt('nobody@example.com', 'x'))).toBeGreaterThanOrEqual(295);
       expect(await timed(() => auth.attempt('ada@example.com', 'wrong'))).toBeGreaterThanOrEqual(295);
@@ -466,24 +653,35 @@ describe('Auth (session guard)', () => {
 
     it('pads an account without a password', async () => {
       const { users, auth } = boot(300);
+
       users.rows.set(1, { user: ada, hash: null, key: null });
       expect(await timed(() => auth.attempt('ada@example.com', 'x'))).toBeGreaterThanOrEqual(295);
     });
 
     it('refuses a hasher without failureFloorMs() with a coded error, before any check', async () => {
       const { users, hasher, auth } = boot(undefined);
+
       users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
-      await expect(auth.attempt('ada@example.com', 'secret')).rejects.toThrow(/^\[marmeon:A6\] The Hasher needs failureFloorMs\(\)/);
+      await expect(auth.attempt('ada@example.com', 'secret')).rejects.toThrow(
+        /^\[marmeon:A6\] The Hasher needs failureFloorMs\(\)/,
+      );
     });
 
-    it.each([['NaN', Number.NaN], ['-1', -1], ['Infinity', Infinity], ['a string', '300' as unknown as number]])('refuses a floor of %s with a coded error', async (_name, floor) => {
+    it.each([
+      ['NaN', Number.NaN],
+      ['-1', -1],
+      ['Infinity', Infinity],
+      ['a string', '300' as unknown as number],
+    ])('refuses a floor of %s with a coded error', async (_name, floor) => {
       const { users, hasher, auth } = boot(floor);
+
       users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
       await expect(auth.attempt('ada@example.com', 'wrong')).rejects.toThrow(/^\[marmeon:A6\] Hasher\.failureFloorMs\(\)/);
     });
 
     it('refuses a floor of undefined with a coded error', async () => {
       const { users, hasher, auth } = boot(undefined);
+
       users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
       await expect(auth.attempt('ada@example.com', 'wrong')).rejects.toThrow(/^\[marmeon:A6\]/);
     });
@@ -497,6 +695,7 @@ describe('Auth (session guard)', () => {
 
     it('does not delay a success', async () => {
       const { users, hasher, auth, failureFloorMs } = boot(100);
+
       users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
       expect(await auth.attempt('ada@example.com', 'secret')).toStrictEqual(ok(ada));
       expect(failureFloorMs).not.toHaveBeenCalled(); // the padding is never asked for
@@ -506,25 +705,49 @@ describe('Auth (session guard)', () => {
   it('answers with one error for an unknown identifier, a wrong password and an account without a password', async () => {
     const users = new MemoryUsers();
     const hasher = new PasswordHasher();
+
     users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
     users.rows.set(2, { user: { id: 2, name: 'Link', email: 'link@example.com' }, hash: null, key: null });
     const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
     const dispatched: unknown[] = [];
     const events = { dispatch: async (event: unknown) => void dispatched.push(event) } as never;
-    const auth = new Auth(guardContext({ users: users as UserProvider, factors: new NoTwoFactorState(), signIns: signInStore(), fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }), signInThrottle: NO_LOGIN_LIMITS }), session, hasher, events, { get: () => undefined } as never, {} as never, {} as never, new ClientHistory(), NO_CLIENT, { now: () => Date.now() } as never, {} as never, newRequestGuard());
+    const auth = new Auth(
+      guardContext({
+        users: users as UserProvider,
+        factors: new NoTwoFactorState(),
+        signIns: signInStore(),
+        fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }),
+        signInThrottle: NO_LOGIN_LIMITS,
+      }),
+      session,
+      hasher,
+      events,
+      { get: () => undefined } as never,
+      {} as never,
+      {} as never,
+      new ClientHistory(),
+      NO_CLIENT,
+      { now: () => Date.now() } as never,
+      {} as never,
+      newRequestGuard(),
+    );
     const answers = [
       await auth.attempt('ada@example.com', 'wrong'),
       await auth.attempt('nobody@example.com', 'secret'),
       await auth.attempt('link@example.com', 'secret'),
     ];
+
     for (const answer of answers) {
       expect(answer).toStrictEqual(err({ kind: 'invalid-credentials' }));
       expect(Object.keys((answer as { error: object }).error)).toEqual(['kind']); // no field says which case it was
     }
+
     expect(dispatched.filter((event) => event instanceof SignInFailed)).toHaveLength(3);
     const outcome = answers[0]!;
+
     if (!outcome.ok) {
       const kind = outcome.error.kind;
+
       switch (kind) {
         case 'invalid-credentials':
         case 'two-factor-required':
@@ -538,7 +761,12 @@ describe('Auth (session guard)', () => {
 
   it('rehashes a password made with other costs when its owner signs in', async () => {
     const { users, browser } = await boot();
-    const old = await new PasswordHasher({ driver: 'scrypt', argon2: { memory: 1024, time: 1, parallelism: 1 }, scrypt: { cost: 10, blockSize: 8, parallelism: 1 } }).make('secret');
+    const old = await new PasswordHasher({
+      driver: 'scrypt',
+      argon2: { memory: 1024, time: 1, parallelism: 1 },
+      scrypt: { cost: 10, blockSize: 8, parallelism: 1 },
+    }).make('secret');
+
     users.rows.set(1, { user: ada, hash: old, key: null });
     await login(browser().send);
     expect(users.rehashed).toEqual([1]);
@@ -547,12 +775,15 @@ describe('Auth (session guard)', () => {
 
   it('a new session key elsewhere (a password change, a reset) ends the other sessions on their next request', async () => {
     const { add, users, browser, application } = await boot();
+
     await add(ada);
     const laptop = browser();
+
     await login(laptop.send);
     expect((await laptop.send('/me')).status).toBe(200);
     // The password changes (on another device, by a reset) — and with it the key:
     const row = users.rows.get(1)!;
+
     row.hash = await application.container.make(Hasher).make('new secret');
     row.key = 'the-key-the-new-password-wrote-0123456789';
     expect((await laptop.send('/me')).status).toBe(401);
@@ -563,10 +794,12 @@ describe('Auth (session guard)', () => {
 
   it('refuses users without a password and sessions of deleted users', async () => {
     const { users, add, browser } = await boot();
+
     users.rows.set(2, { user: { id: 2, name: 'Link', email: 'link@example.com' }, hash: null, key: null });
     expect((await login(browser().send, 'secret', 'link@example.com')).status).toBe(422);
     await add(ada);
     const { send } = browser();
+
     await login(send);
     users.rows.delete(1);
     expect((await send('/me')).status).toBe(401);
@@ -574,10 +807,13 @@ describe('Auth (session guard)', () => {
 
   it('signs out: new session, no user, a SignedOut event', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send, cookie } = browser();
+
     await login(send);
     const signedIn = cookie();
+
     events.length = 0;
     await send('/logout', { method: 'POST' });
     expect(cookie()).not.toBe(signedIn);
@@ -587,17 +823,25 @@ describe('Auth (session guard)', () => {
 
   it('signs out with Clear-Site-Data for the storage only: the HTTP cache scan would hold the sign-out for seconds', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send } = browser();
+
     await login(send);
     const visit = await send('/logout', { method: 'POST', headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
-    expect([visit.status, visit.headers.get('x-marmeon-location'), visit.headers.get('clear-site-data')]).toEqual([409, '/login', '"storage"']);
+
+    expect([visit.status, visit.headers.get('x-marmeon-location'), visit.headers.get('clear-site-data')]).toEqual([
+      409,
+      '/login',
+      '"storage"',
+    ]);
     await login(send);
     expect((await send('/logout', { method: 'POST' })).headers.get('clear-site-data')).toBe('"storage"');
   });
 
   it('dispatches SignedIn with the user', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     events.length = 0;
     await login(browser().send);
@@ -607,33 +851,51 @@ describe('Auth (session guard)', () => {
 
   it('says how the user signed in — and is queueable: its payload is JSON, `at` an ISO string', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     events.length = 0;
     await login(browser().send);
     const event = events[0] as SignedIn;
+
     expect(event).toMatchObject({ via: 'attempt', remember: false, ip: null, userAgent: null });
     const queued = await SignedIn.schema['~standard'].validate(event);
+
     if ('issues' in queued && queued.issues) throw new Error('the schema rejects the event');
     const json = JSON.parse(JSON.stringify(queued.value)) as unknown;
-    expect(json).toEqual({ userId: ada.id, remember: false, via: 'attempt', at: event.at.toISOString(), ip: null, userAgent: null });
+
+    expect(json).toEqual({
+      userId: ada.id,
+      remember: false,
+      via: 'attempt',
+      at: event.at.toISOString(),
+      ip: null,
+      userAgent: null,
+    });
     // What a worker validates again — the same payload.
     expect(await SignedIn.schema['~standard'].validate(json)).toMatchObject({ value: json });
     expect(new SignedIn(ada).via).toBe('app');
     const at = new Date('2030-01-02T03:04:05Z');
+
     expect(new SignedIn(ada, { remember: true }, at)).toMatchObject({ remember: true, at, via: 'app' });
     expect(new SignedIn(ada).remember).toBe(false);
     expect(SignedIn.event).toBe('auth.signed-in'); // the id every queued listener job carries
-    expect(new SignedIn(ada, { via: 'remember', ip: '203.0.113.9', userAgent: 'x'.repeat(600) })).toMatchObject({ via: 'remember', ip: '203.0.113.9', userAgent: 'x'.repeat(512) });
+    expect(new SignedIn(ada, { via: 'remember', ip: '203.0.113.9', userAgent: 'x'.repeat(600) })).toMatchObject({
+      via: 'remember',
+      ip: '203.0.113.9',
+      userAgent: 'x'.repeat(512),
+    });
   });
 });
 
 describe('authenticate() and guest()', () => {
   it('sends browsers to the login page and back to where they wanted to go', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send } = browser();
     const html = { accept: 'text/html' };
     const away = await send('/me?tab=links', { headers: html });
+
     expect([away.status, away.headers.get('location')]).toEqual([302, '/login']);
     expect((await login(send)).headers.get('location')).toBe('/me?tab=links');
     expect((await login(send)).headers.get('location')).toBe('/home'); // the intended page is used once
@@ -642,6 +904,7 @@ describe('authenticate() and guest()', () => {
   it('answers JSON clients with 401', async () => {
     const { browser } = await boot();
     const response = await browser().send('/me');
+
     expect([response.status, await response.json()]).toEqual([401, { message: 'Unauthenticated.' }]);
     expect(response.headers.get('vary')).toBe('Accept, X-Requested-With');
   });
@@ -649,37 +912,65 @@ describe('authenticate() and guest()', () => {
   it('names the headers that choose between the 401 and the redirect in Vary on the redirect too', async () => {
     const { browser } = await boot();
     const away = await browser().send('/me', { headers: { accept: 'text/html' } });
+
     expect([away.status, away.headers.get('vary')]).toEqual([302, 'Accept, X-Requested-With']);
   });
 
   it('keeps signed-in users away from guest pages', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send } = browser();
+
     expect((await send('/login')).status).toBe(200);
     await login(send);
     const away = await send('/login');
+
     expect([away.status, away.headers.get('location')]).toEqual([302, '/home']);
   });
 
   it('sends signed-in users to the route guest() names', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send } = browser();
+
     expect((await send('/join')).status).toBe(200);
     await login(send);
     const away = await send('/join');
+
     expect([away.status, away.headers.get('location')]).toEqual([302, '/home']);
   });
 
   it('says what to bind when authentication is used without a UserProvider', async () => {
-    const application = await createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, AuthServiceProvider],
-      modules: [defineModule({ name: 'auth-test', routes })], // boots: make:auth must run in apps without an auth module
-    }, { env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', DB_DATABASE: ':memory:', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory', ...CHEAP } });
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [
+          EncryptionServiceProvider,
+          HttpServiceProvider,
+          SessionServiceProvider,
+          DatabaseServiceProvider,
+          CacheServiceProvider,
+          AuthServiceProvider,
+        ],
+        modules: [defineModule({ name: 'auth-test', routes })], // boots: make:auth must run in apps without an auth module
+      },
+      {
+        env: {
+          NODE_ENV: 'test',
+          APP_KEY: generateKey(),
+          SESSION_DRIVER: 'memory',
+          DB_DATABASE: ':memory:',
+          LOG_LEVEL: 'silent',
+          CACHE_DRIVER: 'memory',
+          ...CHEAP,
+        },
+      },
+    );
     const response = await createHttpKernel(application).request('/me', { headers: { accept: 'application/json' } });
+
     expect(response.status).toBe(500);
     expect(() => application.container.make(UserProvider)).toThrow('container.bind(UserProvider, UserRepository)');
   });
@@ -695,13 +986,17 @@ describe('remember me', () => {
 
   it('keeps signing in by the cookie once the session is gone — and rotates it on every use', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const laptop = browser();
+
     await rememberLogin(laptop.send);
     const first = laptop.jar.get('marmeon_remember');
+
     expect(first).toBeTruthy();
     // The browser closes: the session cookie is gone, the remember cookie stays.
     const reopened = browser(new Map([['marmeon_remember', first!]]));
+
     expect(await (await reopened.send('/who')).json()).toEqual({ id: 1, viaRemember: true });
     expect(reopened.jar.get('marmeon_remember')).not.toBe(first); // rotated
     expect(reopened.jar.has('marmeon_session')).toBe(true); // and a session again
@@ -710,57 +1005,73 @@ describe('remember me', () => {
 
   it('sets the cookie only when asked to, HttpOnly and long-lived', async () => {
     const { add, browser } = await boot({ env: { AUTH_REMEMBER_DAYS: '7' } });
+
     await add(ada);
     const plain = browser();
+
     await login(plain.send);
     expect(plain.jar.has('marmeon_remember')).toBe(false);
     const response = await rememberLogin(browser().send);
     const header = response.headers.getSetCookie().find((cookie) => cookie.startsWith('marmeon_remember='))!;
+
     expect(header).toMatch(/; Max-Age=60(4799|4800); HttpOnly; SameSite=Lax$/);
   });
 
   describe('when the session cannot be saved', () => {
-    const deletes = (response: Response, name: string) => response.headers.getSetCookie().some((header) => header.startsWith(`${name}=;`) && /Max-Age=0/i.test(header));
-    const values = (response: Response, name: string) => response.headers.getSetCookie().filter((header) => new RegExp(`^${name}=[^;]`).test(header));
+    const deletes = (response: Response, name: string) =>
+      response.headers.getSetCookie().some((header) => header.startsWith(`${name}=;`) && /Max-Age=0/i.test(header));
+    const values = (response: Response, name: string) =>
+      response.headers.getSetCookie().filter((header) => new RegExp(`^${name}=[^;]`).test(header));
 
     it('sends no remember-me cookie for a sign-in whose write fails, and the old session id is dead', async () => {
       const { add, browser, store } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await login(laptop.send); // a signed-in session the new sign-in replaces
       const before = laptop.cookie();
+
       expect(before).not.toBe('');
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
+
       try {
         failed = await rememberLogin(laptop.send);
       } finally {
         write.mockRestore();
       }
+
       expect(failed.status).toBe(500);
       expect(values(failed, 'marmeon_remember')).toEqual([]);
       expect(deletes(failed, 'marmeon_remember')).toBe(true);
       expect(laptop.jar.has('marmeon_remember')).toBe(false);
       expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       const copy = browser(new Map([['marmeon_session', before.slice('marmeon_session='.length)]]));
+
       expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
     });
 
     it('still expires the session and remember-me cookies when the write of a sign-out fails, and the copied cookies are dead', async () => {
       const { add, browser, store, application } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       const copy = browser(new Map(laptop.jar));
       const heard: string[] = [];
+
       application.container.make(SessionEndings).listen((scope) => void heard.push(scope));
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
+
       try {
         failed = await laptop.send('/logout', { method: 'POST' });
       } finally {
         write.mockRestore();
       }
+
       expect(failed.status).toBe(500);
       expect(heard).toHaveLength(1);
       expect(deletes(failed, 'marmeon_session')).toBe(true);
@@ -771,16 +1082,20 @@ describe('remember me', () => {
 
     it('expires the remember-me cookie of a sign-out whose destroy, token removal and sign-in row all fail; a copied cookie then works until it expires', async () => {
       const { add, browser, store, application } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       const copy = browser(new Map(laptop.jar));
+
       application.container.instance(
         SignInStore,
         new (class extends DelegatingSignIns {
           override async forgetToken(): Promise<void> {
             throw new Error('database down');
           }
+
           override async end(): Promise<boolean> {
             throw new Error('database down');
           }
@@ -788,11 +1103,13 @@ describe('remember me', () => {
       );
       const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
       let failed: Response;
+
       try {
         failed = await laptop.send('/logout', { method: 'POST' });
       } finally {
         destroy.mockRestore();
       }
+
       expect(failed.status).toBe(500);
       expect(deletes(failed, 'marmeon_session')).toBe(true);
       expect(deletes(failed, 'marmeon_remember')).toBe(true);
@@ -803,10 +1120,13 @@ describe('remember me', () => {
 
     it('fails closed through the sign-in row when the destroy and the token removal of a sign-out fail', async () => {
       const { add, browser, store, application } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       const copy = browser(new Map(laptop.jar));
+
       application.container.instance(
         SignInStore,
         new (class extends DelegatingSignIns {
@@ -817,11 +1137,13 @@ describe('remember me', () => {
       );
       const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
       let failed: Response;
+
       try {
         failed = await laptop.send('/logout', { method: 'POST' });
       } finally {
         destroy.mockRestore();
       }
+
       expect(failed.status).toBe(500);
       expect(deletes(failed, 'marmeon_remember')).toBe(true);
       expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
@@ -829,18 +1151,23 @@ describe('remember me', () => {
 
     it('expires the remember-me cookie with the attributes it was set with: __Host- name, Secure, Path=/, SameSite', async () => {
       const { add, browser, store } = await boot({ env: { SESSION_SECURE_COOKIE: 'true', SESSION_SAME_SITE: 'lax' } });
+
       await add(ada);
       const laptop = browser();
+
       await login(laptop.send);
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
+
       try {
         failed = await rememberLogin(laptop.send);
       } finally {
         write.mockRestore();
       }
+
       expect(failed.status).toBe(500);
       const header = failed.headers.getSetCookie().find((cookie) => cookie.startsWith('__Host-marmeon_remember='))!;
+
       expect(header).toMatch(/^__Host-marmeon_remember=;/);
       expect(header).toMatch(/Max-Age=0/i);
       expect(header).toMatch(/; Path=\/(;|$)/);
@@ -849,19 +1176,23 @@ describe('remember me', () => {
       expect(header).not.toMatch(/Domain=/i);
     });
 
-    it('leaves the rotated cookie of a remember-me sign-in alone when its write fails: it is the browser\'s only valid credential', async () => {
+    it("leaves the rotated cookie of a remember-me sign-in alone when its write fails: it is the browser's only valid credential", async () => {
       const { add, browser, store } = await boot();
+
       await add(ada);
       const first = browser();
+
       await rememberLogin(first.send);
       const reopened = browser(new Map([['marmeon_remember', first.jar.get('marmeon_remember')!]]));
       const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
       let failed: Response;
+
       try {
         failed = await reopened.send('/who');
       } finally {
         write.mockRestore();
       }
+
       expect(failed.status).toBe(500);
       expect(values(failed, 'marmeon_remember')).toHaveLength(1);
       expect(deletes(failed, 'marmeon_remember')).toBe(false);
@@ -870,28 +1201,42 @@ describe('remember me', () => {
 
   describe('how long it lasts', () => {
     const tokenCount = async (application: Awaited<ReturnType<typeof boot>>['application']) =>
-      (await application.container.make(Connections).get<any>().selectFrom('sign_ins').select('id').where('remember_selector', 'is not', null).execute()).length;
+      (
+        await application.container
+          .make(Connections)
+          .get<any>()
+          .selectFrom('sign_ins')
+          .select('id')
+          .where('remember_selector', 'is not', null)
+          .execute()
+      ).length;
     const age = (application: Awaited<ReturnType<typeof boot>>['application'], madeDaysAgo: number, expiresInDays: number) =>
       application.container
         .make(Connections)
         .get<any>()
         .updateTable('sign_ins')
-        .set({ remember_created_at: new Date(Date.now() - madeDaysAgo * 86_400_000), remember_until: new Date(Date.now() + expiresInDays * 86_400_000) })
+        .set({
+          remember_created_at: new Date(Date.now() - madeDaysAgo * 86_400_000),
+          remember_until: new Date(Date.now() + expiresInDays * 86_400_000),
+        })
         .execute();
 
     it('refuses values above 30 days at boot, and accepts 0 and the default', async () => {
       await expect(boot({ env: { AUTH_REMEMBER_DAYS: '31' } })).rejects.toThrow(/AUTH_REMEMBER_DAYS/);
       await expect(boot({ env: { AUTH_REMEMBER_DAYS: '-1' } })).rejects.toThrow(/AUTH_REMEMBER_DAYS/);
       const { application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' } });
+
       expect(application.container.make(AuthConfig)).toMatchObject({ rememberDays: 0, remember: false });
       expect((await boot()).application.container.make(AuthConfig)).toMatchObject({ rememberDays: 30, remember: true });
     });
 
     it('with 0 a sign-in that asks to be remembered gets no cookie and no token', async () => {
       const { add, browser, application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' } });
+
       await add(ada);
       const laptop = browser();
       const response = await rememberLogin(laptop.send);
+
       expect(response.headers.get('location')).toBe('/home'); // signed in all the same
       expect(laptop.jar.has('marmeon_remember')).toBe(false);
       expect(await tokenCount(application)).toBe(0);
@@ -899,13 +1244,19 @@ describe('remember me', () => {
 
     it('with 0 a cookie issued earlier signs nobody in and its token is deleted', async () => {
       const { add, users, browser, application } = await boot({ env: { AUTH_REMEMBER_DAYS: '0' } });
+
       await add(ada);
       // A token a higher value issued: valid by its row, encrypted like the app's own cookie.
       const signIns = application.container.make(SignInStore);
-      const raw = await signIns.issueToken(1, await signIns.create({ userId: 1, userAgent: undefined }), { until: new Date(Date.now() + 10 * 86_400_000), fingerprint: application.container.make(SessionFingerprints).of((await users.findById(1))!) });
+      const raw = await signIns.issueToken(1, await signIns.create({ userId: 1, userAgent: undefined }), {
+        until: new Date(Date.now() + 10 * 86_400_000),
+        fingerprint: application.container.make(SessionFingerprints).of((await users.findById(1))!),
+      });
       const cookie = encodeURIComponent(await application.container.make(Encrypter).encrypt(raw, 'cookie:marmeon_remember'));
+
       expect(await tokenCount(application)).toBe(1);
       const reopened = browser(new Map([['marmeon_remember', cookie]]));
+
       expect(await (await reopened.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(reopened.jar.has('marmeon_remember')).toBe(false);
       expect(await tokenCount(application)).toBe(0);
@@ -913,11 +1264,14 @@ describe('remember me', () => {
 
     it('refuses a token made 31 days ago although its row says it lasts 30 more — and deletes it', async () => {
       const { add, browser, application } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       await age(application, 31, 30);
       const reopened = browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]]));
+
       expect(await (await reopened.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(reopened.jar.has('marmeon_remember')).toBe(false);
       expect(await tokenCount(application)).toBe(0);
@@ -925,17 +1279,22 @@ describe('remember me', () => {
 
     it('refuses a token whose store reports an unreadable expiry, and forgets it', async () => {
       const { add, browser, application } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       const forgotten: string[] = [];
+
       application.container.instance(
         SignInStore,
         new (class extends DelegatingSignIns {
           override async consume(cookie: string) {
             const result = await super.consume(cookie);
+
             return result.ok ? { ...result, value: { ...result.value, expiresAt: new Date(Number.NaN) } } : result;
           }
+
           override async forgetToken(cookie: string) {
             forgotten.push(cookie);
             await super.forgetToken(cookie);
@@ -943,6 +1302,7 @@ describe('remember me', () => {
         })(application.container.make(SignInStore)),
       );
       const reopened = browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]]));
+
       expect(await (await reopened.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(reopened.jar.has('marmeon_remember')).toBe(false);
       expect(forgotten).toHaveLength(1);
@@ -951,15 +1311,19 @@ describe('remember me', () => {
 
     it('signs in with a token made 29 days ago and shortens the new cookie to what is left', async () => {
       const { add, browser, application } = await boot();
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       await age(application, 29, 30);
       const reopened = browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]]));
       const response = await reopened.send('/who');
+
       expect(await response.json()).toEqual({ id: 1, viaRemember: true });
       const header = response.headers.getSetCookie().find((cookie) => cookie.startsWith('marmeon_remember='))!;
       const maxAge = Number(/Max-Age=(\d+)/.exec(header)![1]);
+
       expect(maxAge).toBeLessThanOrEqual(86_400);
       expect(maxAge).toBeGreaterThan(86_400 - 60);
     });
@@ -967,23 +1331,30 @@ describe('remember me', () => {
 
   it('a copied cookie signs out the thief and the owner, and every device of the user with them', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const otherDevice = browser();
+
     await rememberLogin(otherDevice.send);
     const copied = owner.jar.get('marmeon_remember')!;
 
     const thief = browser(new Map([['marmeon_remember', copied]]));
+
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 }); // first use wins, rotates
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     try {
       const ownerLater = browser(new Map([['marmeon_remember', copied]])); // the owner's browser, session expired
+
       expect(await (await ownerLater.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(ownerLater.jar.has('marmeon_remember')).toBe(false); // the cookie is deleted
       const thiefLater = browser(new Map([['marmeon_remember', thief.jar.get('marmeon_remember')!]]));
+
       expect(await (await thiefLater.send('/who')).json()).toMatchObject({ id: null });
       const otherLater = browser(new Map([['marmeon_remember', otherDevice.jar.get('marmeon_remember')!]]));
+
       expect(await (await otherLater.send('/who')).json()).toMatchObject({ id: null });
     } finally {
       vi.useRealTimers();
@@ -992,20 +1363,27 @@ describe('remember me', () => {
 
   it('a copied cookie ends the session the thief already holds', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const copied = owner.jar.get('marmeon_remember')!;
 
     const thief = browser(new Map([['marmeon_remember', copied]]));
+
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 });
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 }); // from the session now, no cookie needed
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     try {
-      expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toEqual({
+        id: null,
+        viaRemember: false,
+      });
     } finally {
       vi.useRealTimers();
     }
+
     expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
   });
 
@@ -1024,6 +1402,7 @@ describe('remember me', () => {
       },
       child: () => logger,
     };
+
     return logger;
   };
 
@@ -1031,11 +1410,14 @@ describe('remember me', () => {
   const copiedCookie = async (booted: Awaited<ReturnType<typeof boot>>) => {
     await booted.add(ada);
     const owner = booted.browser();
+
     await rememberLogin(owner.send);
     const copied = owner.jar.get('marmeon_remember')!;
     const thief = booted.browser(new Map([['marmeon_remember', copied]]));
+
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 });
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 });
+
     return { copied, thief };
   };
 
@@ -1049,18 +1431,29 @@ describe('remember me', () => {
     }
   };
 
-  const signInRows = async (booted: Awaited<ReturnType<typeof boot>>) => (await booted.application.container.make(Connections).get<any>().selectFrom(SIGN_INS_TABLE).select('id').execute()).length as number;
+  const signInRows = async (booted: Awaited<ReturnType<typeof boot>>) =>
+    (await booted.application.container.make(Connections).get<any>().selectFrom(SIGN_INS_TABLE).select('id').execute())
+      .length as number;
 
   describe('a theft is answered whatever the logger does', () => {
-    it('ends the thief\'s session before it logs the theft, so a throwing logger keeps none alive', async () => {
+    it("ends the thief's session before it logs the theft, so a throwing logger keeps none alive", async () => {
       const booted = await boot({ logger: throwingLogger() });
       const { copied, thief } = await copiedCookie(booted);
+
       events.length = 0;
-      expect(await (await replayLater(booted, copied)).json(), 'the request is a guest as with a working logger').toEqual({ id: null, viaRemember: false });
+      expect(await (await replayLater(booted, copied)).json(), 'the request is a guest as with a working logger').toEqual({
+        id: null,
+        viaRemember: false,
+      });
       expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
-      expect(await (await booted.browser(new Map([['marmeon_remember', thief.jar.get('marmeon_remember')!]])).send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      expect(
+        await (await booted.browser(new Map([['marmeon_remember', thief.jar.get('marmeon_remember')!]])).send('/who')).json(),
+      ).toEqual({ id: null, viaRemember: false });
       expect(await signInRows(booted), 'no sign-in row is left in the store').toBe(0);
-      expect(events.filter((event) => event instanceof RememberTokenReused), 'the owner is told').toHaveLength(1);
+      expect(
+        events.filter((event) => event instanceof RememberTokenReused),
+        'the owner is told',
+      ).toHaveLength(1);
     });
 
     it('ends the sessions first and logs afterwards when the request is not inside a transaction', async () => {
@@ -1069,24 +1462,30 @@ describe('remember me', () => {
       const real = AccountSessions.prototype.end;
       const spy = vi.spyOn(AccountSessions.prototype, 'end').mockImplementation(function (this: AccountSessions, ...args) {
         order.push('end');
+
         return real.apply(this, args);
       });
+
       try {
         const booted = await boot({ logger });
         const { copied } = await copiedCookie(booted);
+
         order.length = 0;
         await replayLater(booted, copied);
       } finally {
         spy.mockRestore();
       }
+
       expect(order).toEqual(['end', 'warn']);
     });
 
     it('still removes every token and tells the owner when the sessions cannot be ended and the error cannot be logged', async () => {
       const spy = vi.spyOn(AccountSessions.prototype, 'end').mockRejectedValue(new Error('session store down'));
+
       try {
         const booted = await boot({ logger: throwingLogger() });
         const { copied } = await copiedCookie(booted);
+
         events.length = 0;
         expect(await (await replayLater(booted, copied)).json()).toEqual({ id: null, viaRemember: false });
         expect(await signInRows(booted), 'the tokens are gone').toBe(0);
@@ -1100,12 +1499,19 @@ describe('remember me', () => {
       const booted = await boot({ logger: throwingLogger() });
       const { copied } = await copiedCookie(booted);
       const sessions = vi.spyOn(AccountSessions.prototype, 'end').mockRejectedValue(new Error('session store down'));
-      const tokens = vi.spyOn(booted.application.container.make(SignInStore), 'endAll').mockRejectedValue(new Error('token store down'));
+      const tokens = vi
+        .spyOn(booted.application.container.make(SignInStore), 'endAll')
+        .mockRejectedValue(new Error('token store down'));
+
       try {
         events.length = 0;
         const later = await replayLater(booted, copied);
+
         expect(await later.json()).toEqual({ id: null, viaRemember: false });
-        expect(events.filter((event) => event instanceof RememberTokenReused), 'announced only once the tokens are gone').toHaveLength(0);
+        expect(
+          events.filter((event) => event instanceof RememberTokenReused),
+          'announced only once the tokens are gone',
+        ).toHaveLength(0);
       } finally {
         sessions.mockRestore();
         tokens.mockRestore();
@@ -1117,6 +1523,7 @@ describe('remember me', () => {
       try {
         const booted = await boot({ logger: throwingLogger() });
         const { copied, thief } = await copiedCookie(booted);
+
         expect(await (await replayLater(booted, copied)).json()).toEqual({ id: null, viaRemember: false });
         expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
         expect(await signInRows(booted)).toBe(0);
@@ -1126,9 +1533,16 @@ describe('remember me', () => {
     });
 
     it('ends the sessions when the logger answers with a promise that rejects', async () => {
-      const rejecting: Logger = { debug() {}, info() {}, warn: async () => Promise.reject(new Error('log sink down')), error: async () => Promise.reject(new Error('log sink down')), child: () => rejecting } as unknown as Logger;
+      const rejecting: Logger = {
+        debug() {},
+        info() {},
+        warn: async () => Promise.reject(new Error('log sink down')),
+        error: async () => Promise.reject(new Error('log sink down')),
+        child: () => rejecting,
+      } as unknown as Logger;
       const booted = await boot({ logger: rejecting });
       const { copied, thief } = await copiedCookie(booted);
+
       expect(await (await replayLater(booted, copied)).json()).toEqual({ id: null, viaRemember: false });
       expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(await signInRows(booted)).toBe(0);
@@ -1138,20 +1552,26 @@ describe('remember me', () => {
       const booted = await boot({ logger: throwingLogger() });
       const { copied } = await copiedCookie(booted);
       // The first call is the session store's own (it never fails: the real endings settle every listener); the call that follows is the tidy-up of `AccountSessions`.
-      const told = vi.spyOn(booted.application.container.make(SessionEndings), 'endAccount').mockImplementationOnce(async () => {}).mockRejectedValue(new Error('stream hub down'));
+      const told = vi
+        .spyOn(booted.application.container.make(SessionEndings), 'endAccount')
+        .mockImplementationOnce(async () => {})
+        .mockRejectedValue(new Error('stream hub down'));
+
       events.length = 0;
       expect(await (await replayLater(booted, copied)).json()).toEqual({ id: null, viaRemember: false });
       expect(told, 'the streams were to be told').toHaveBeenCalled();
       const reused = events.filter((event): event is RememberTokenReused => event instanceof RememberTokenReused);
+
       expect(reused).toHaveLength(1);
       expect(reused[0]).toMatchObject({ sessionsEnded: true });
       told.mockImplementationOnce(async () => {});
       expect((await booted.application.container.make(AccountSessions).end(1)).ok, 'end() says it worked').toBe(true);
     });
 
-    it('ends the thief\'s session after the transaction around the stolen cookie, with a logger that throws', async () => {
+    it("ends the thief's session after the transaction around the stolen cookie, with a logger that throws", async () => {
       const booted = await boot({ logger: throwingLogger() });
       const { copied, thief } = await copiedCookie(booted);
+
       expect(await (await replayLater(booted, copied, '/who-in-transaction')).json()).toEqual({ id: null });
       expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(await signInRows(booted)).toBe(0);
@@ -1161,8 +1581,10 @@ describe('remember me', () => {
   describe('a sign-in row that cannot be ended, with a logger that throws', () => {
     it('signs out all the same and dispatches SignedOut', async () => {
       const { add, browser } = await boot({ logger: throwingLogger(), end: () => Promise.reject(new Error('store refused')) });
+
       await add(ada);
       const laptop = browser();
+
       await rememberLogin(laptop.send);
       events.length = 0;
       expect((await laptop.send('/logout', { method: 'POST' })).status, 'a redirect, not a 500').toBe(303);
@@ -1172,52 +1594,69 @@ describe('remember me', () => {
     });
   });
 
-  it('ends the thief\'s session even when the stolen cookie is presented inside a transaction', async () => {
+  it("ends the thief's session even when the stolen cookie is presented inside a transaction", async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const copied = owner.jar.get('marmeon_remember')!;
     const thief = browser(new Map([['marmeon_remember', copied]]));
+
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 });
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     try {
       const ownerLater = browser(new Map([['marmeon_remember', copied]]));
+
       expect(await (await ownerLater.send('/who-in-transaction')).json()).toEqual({ id: null });
     } finally {
       vi.useRealTimers();
     }
+
     expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
   });
 
-  it('ends the thief\'s session even when the transaction around the stolen cookie rolls back', async () => {
+  it("ends the thief's session even when the transaction around the stolen cookie rolls back", async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const copied = owner.jar.get('marmeon_remember')!;
     const thief = browser(new Map([['marmeon_remember', copied]]));
+
     expect(await (await thief.send('/who')).json()).toMatchObject({ id: 1 });
     const rotated = thief.jar.get('marmeon_remember')!;
+
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     try {
       expect((await browser(new Map([['marmeon_remember', copied]])).send('/who-in-failing-transaction')).status).toBe(500);
     } finally {
       vi.useRealTimers();
     }
+
     expect(await (await thief.send('/who')).json()).toEqual({ id: null, viaRemember: false });
-    expect(await (await browser(new Map([['marmeon_remember', rotated]])).send('/who')).json()).toEqual({ id: null, viaRemember: false });
+    expect(await (await browser(new Map([['marmeon_remember', rotated]])).send('/who')).json()).toEqual({
+      id: null,
+      viaRemember: false,
+    });
   });
 
   it('ends nothing when a second tab presents the old validator within the grace period', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const old = owner.jar.get('marmeon_remember')!;
     const tab = browser(new Map([['marmeon_remember', old]]));
+
     expect(await (await tab.send('/who')).json()).toMatchObject({ id: 1 }); // rotates
     const secondTab = browser(new Map([['marmeon_remember', old]]));
+
     expect(await (await secondTab.send('/who')).json()).toMatchObject({ id: 1 }); // the old validator still passes
     expect(await (await tab.send('/who')).json()).toMatchObject({ id: 1 });
     expect(await (await secondTab.send('/who')).json()).toMatchObject({ id: 1 });
@@ -1225,26 +1664,47 @@ describe('remember me', () => {
 
   it('names the address and the browser of the request that presented a rotated cookie', async () => {
     const warnings: { message: string; context?: LogContext }[] = [];
-    const logger: Logger = { debug() {}, info() {}, warn: (message, context) => void warnings.push({ message, context }), error() {}, child: () => logger };
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn: (message, context) => void warnings.push({ message, context }),
+      error() {},
+      child: () => logger,
+    };
     const { add, browser, kernel } = await boot({ logger });
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const copied = owner.jar.get('marmeon_remember')!;
+
     expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toMatchObject({ id: 1 });
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
     try {
       await kernel.request(
         '/who',
-        { headers: { cookie: `marmeon_remember=${copied}`, accept: 'application/json', 'user-agent': `Firefox/${'x'.repeat(600)}` } },
+        {
+          headers: {
+            cookie: `marmeon_remember=${copied}`,
+            accept: 'application/json',
+            'user-agent': `Firefox/${'x'.repeat(600)}`,
+          },
+        },
         { remoteAddress: '198.51.100.7' },
       );
     } finally {
       vi.useRealTimers();
     }
+
     const theft = warnings.filter((warning) => warning.message.startsWith('A rotated remember-me token'));
+
     expect(theft).toHaveLength(1);
-    expect(theft[0]!.context).toMatchObject({ user: 1, ip: '198.51.100.7', userAgent: `Firefox/${'x'.repeat(600)}`.slice(0, 512) });
+    expect(theft[0]!.context).toMatchObject({
+      user: 1,
+      ip: '198.51.100.7',
+      userAgent: `Firefox/${'x'.repeat(600)}`.slice(0, 512),
+    });
     expect(JSON.stringify(warnings)).not.toContain(copied);
   });
 
@@ -1252,10 +1712,13 @@ describe('remember me', () => {
     /** A copied cookie, presented once by the thief and once more after the grace period; returns what the second request dispatched. */
     async function reuse(options: Parameters<typeof boot>[0] = {}, path = '/who', afterFirstUse?: (users: MemoryUsers) => void) {
       const { add, browser, kernel, users } = await boot(options);
+
       await add(ada);
       const owner = browser();
+
       await rememberLogin(owner.send);
       const copied = owner.jar.get('marmeon_remember')!;
+
       expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toMatchObject({ id: 1 });
       afterFirstUse?.(users);
       events.length = 0;
@@ -1263,23 +1726,37 @@ describe('remember me', () => {
       try {
         await kernel.request(
           path,
-          { headers: { cookie: `marmeon_remember=${copied}`, accept: 'application/json', 'user-agent': `Firefox/${'x'.repeat(600)}` } },
+          {
+            headers: {
+              cookie: `marmeon_remember=${copied}`,
+              accept: 'application/json',
+              'user-agent': `Firefox/${'x'.repeat(600)}`,
+            },
+          },
           { remoteAddress: '198.51.100.7' },
         );
       } finally {
         vi.useRealTimers();
       }
+
       return { copied, reused: events.filter((event): event is RememberTokenReused => event instanceof RememberTokenReused) };
     }
 
     it('is dispatched once, with the address and the capped browser of the second request and no cookie', async () => {
       const { copied, reused } = await reuse();
+
       expect(reused).toHaveLength(1);
-      expect(reused[0]).toMatchObject({ userId: 1, ip: '198.51.100.7', userAgent: `Firefox/${'x'.repeat(600)}`.slice(0, 512), sessionsEnded: true });
+      expect(reused[0]).toMatchObject({
+        userId: 1,
+        ip: '198.51.100.7',
+        userAgent: `Firefox/${'x'.repeat(600)}`.slice(0, 512),
+        sessionsEnded: true,
+      });
       expect(reused[0]!.at).toBeInstanceOf(Date);
       expect(JSON.stringify(reused[0])).not.toContain(copied);
       expect(JSON.stringify(reused[0])).not.toContain(copied.split('.')[0]!);
       const parsed = await RememberTokenReused.schema['~standard'].validate(reused[0]);
+
       expect(parsed.issues).toBeUndefined();
       expect('value' in parsed && parsed.value).toEqual({
         userId: 1,
@@ -1292,12 +1769,15 @@ describe('remember me', () => {
 
     it('ends the sessions and remember-me tokens of the thief and the owner but leaves the API tokens', async () => {
       const { add, browser, kernel, application } = await boot();
+
       await add(ada);
       const tokens = application.container.make(AccessTokenStore);
       const made = await tokens.create(1, 'ci', { abilities: ['*'], expiresIn: null });
       const owner = browser();
+
       await rememberLogin(owner.send);
       const copied = owner.jar.get('marmeon_remember')!;
+
       await browser(new Map([['marmeon_remember', copied]])).send('/who');
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
       try {
@@ -1305,21 +1785,31 @@ describe('remember me', () => {
       } finally {
         vi.useRealTimers();
       }
+
       expect(await (await owner.send('/who')).json(), 'the owner is signed out too').toMatchObject({ id: null });
       expect(await tokens.find(made.plainText), 'the API token stays').toBeDefined();
     });
 
     it('drops control characters from the browser it carries', () => {
       const event = new RememberTokenReused(ada, { userAgent: 'Fire\r\nfox\u0000/1\u009f', sessionsEnded: true });
+
       expect(event.userAgent).toBe('Firefox/1');
     });
 
     it('carries no address that is not one, and still parses', async () => {
       const event = new RememberTokenReused(ada, { ip: 'unknown, 10.0.0.1', sessionsEnded: true });
+
       expect(event.ip).toBeNull();
       const parsed = await RememberTokenReused.schema['~standard'].validate(event);
+
       expect(parsed.issues).toBeUndefined();
-      expect('value' in parsed && parsed.value).toEqual({ userId: 1, at: event.at.toISOString(), ip: null, userAgent: null, sessionsEnded: true });
+      expect('value' in parsed && parsed.value).toEqual({
+        userId: 1,
+        at: event.at.toISOString(),
+        ip: null,
+        userAgent: null,
+        sessionsEnded: true,
+      });
       expect(new RememberTokenReused(ada, { ip: '2001:db8::1', sessionsEnded: true }).ip).toBe('2001:db8::1');
     });
 
@@ -1327,15 +1817,19 @@ describe('remember me', () => {
       const { add, browser } = await boot({
         consume: (real) => async () => {
           await real.endAll(1);
+
           return err({ kind: 'stolen', userId: 1, reused: false });
         },
       });
+
       await add(ada);
       const owner = browser();
+
       await rememberLogin(owner.send);
       expect(await (await owner.send('/who')).json()).toMatchObject({ id: 1 });
       events.length = 0;
       const fresh = browser(new Map([['marmeon_remember', owner.jar.get('marmeon_remember')!]]));
+
       expect(await (await fresh.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(events.filter((event) => event instanceof RememberTokenReused)).toMatchObject([{ userId: 1, sessionsEnded: true }]);
       expect(await (await owner.send('/who')).json()).toEqual({ id: null, viaRemember: false });
@@ -1343,18 +1837,25 @@ describe('remember me', () => {
 
     it('is dispatched once for a copy that comes back after the owner rotated twice', async () => {
       const { add, browser, kernel } = await boot();
+
       await add(ada);
       const owner = browser();
+
       await rememberLogin(owner.send);
       const copied = owner.jar.get('marmeon_remember')!;
-      const request = (cookie: string) => kernel.request('/who', { headers: { cookie: `marmeon_remember=${cookie}`, accept: 'application/json' } });
+      const request = (cookie: string) =>
+        kernel.request('/who', { headers: { cookie: `marmeon_remember=${cookie}`, accept: 'application/json' } });
       const rotate = async (cookie: string) => {
         const response = await request(cookie);
+
         expect(await response.json()).toMatchObject({ id: 1, viaRemember: true });
+
         return /marmeon_remember=([^;]+)/.exec(response.headers.get('set-cookie') ?? '')![1]!;
       };
+
       events.length = 0;
       const second = await rotate(copied);
+
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
       try {
         await rotate(second);
@@ -1363,76 +1864,104 @@ describe('remember me', () => {
       } finally {
         vi.useRealTimers();
       }
+
       expect(events.filter((event) => event instanceof RememberTokenReused)).toMatchObject([{ userId: 1, sessionsEnded: true }]);
     });
 
     it('is dispatched once for parallel replays', async () => {
       const { add, browser, kernel } = await boot();
+
       await add(ada);
       const owner = browser();
+
       await rememberLogin(owner.send);
       const copied = owner.jar.get('marmeon_remember')!;
+
       await browser(new Map([['marmeon_remember', copied]])).send('/who');
       events.length = 0;
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
       try {
-        await Promise.all([1, 2, 3, 4].map(() => kernel.request('/who', { headers: { cookie: `marmeon_remember=${copied}`, accept: 'application/json' } })));
+        await Promise.all(
+          [1, 2, 3, 4].map(() =>
+            kernel.request('/who', { headers: { cookie: `marmeon_remember=${copied}`, accept: 'application/json' } }),
+          ),
+        );
       } finally {
         vi.useRealTimers();
       }
+
       expect(events.filter((event) => event instanceof RememberTokenReused)).toHaveLength(1);
     });
 
     it('announces once and deletes the tokens when a rollback brought them back and the provider cannot end sessions', async () => {
       const users = Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers;
       const { add, browser, kernel } = await boot({ users });
+
       await add(ada);
       const owner = browser();
+
       await rememberLogin(owner.send);
       const copied = owner.jar.get('marmeon_remember')!;
+
       await browser(new Map([['marmeon_remember', copied]])).send('/who');
       events.length = 0;
       vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
       try {
         for (let replay = 0; replay < 2; replay++) {
-          await kernel.request('/who-in-failing-transaction', { headers: { cookie: `marmeon_remember=${copied}`, accept: 'application/json' } });
+          await kernel.request('/who-in-failing-transaction', {
+            headers: { cookie: `marmeon_remember=${copied}`, accept: 'application/json' },
+          });
         }
+
         expect(events.filter((event) => event instanceof RememberTokenReused)).toHaveLength(1);
-        expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toEqual({ id: null, viaRemember: false });
+        expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toEqual({
+          id: null,
+          viaRemember: false,
+        });
       } finally {
         vi.useRealTimers();
       }
+
       expect(events.filter((event) => event instanceof RememberTokenReused)).toHaveLength(1);
     });
 
     it('is dispatched once when the request ran in a transaction that rolls back', async () => {
       const { reused } = await reuse({}, '/who-in-failing-transaction');
+
       expect(reused).toHaveLength(1);
       expect(reused[0]!.sessionsEnded).toBe(true);
     });
 
     it('is dispatched once when the request ran in a transaction that commits', async () => {
       const { reused } = await reuse({}, '/who-in-transaction');
+
       expect(reused).toHaveLength(1);
     });
 
     it('says the sessions were not ended when the provider cannot end them', async () => {
-      const { reused } = await reuse({ users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers });
+      const { reused } = await reuse({
+        users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers,
+      });
+
       expect(reused).toHaveLength(1);
       expect(reused[0]!.sessionsEnded).toBe(false);
     });
 
     it('is not dispatched for an account that is gone', async () => {
       const { reused } = await reuse({}, '/who', (users) => users.rows.delete(1));
+
       expect(reused).toEqual([]);
     });
 
     it('is not dispatched inside the grace period', async () => {
       const { add, browser } = await boot();
+
       await add(ada);
       const owner = browser();
+
       await rememberLogin(owner.send);
       const old = owner.jar.get('marmeon_remember')!;
+
       await browser(new Map([['marmeon_remember', old]])).send('/who');
       events.length = 0;
       await browser(new Map([['marmeon_remember', old]])).send('/who');
@@ -1442,21 +1971,35 @@ describe('remember me', () => {
 
   it('logs, and does not throw, when the sessions of a thief cannot be ended', async () => {
     const errors: { message: string; context?: LogContext }[] = [];
-    const logger: Logger = { debug() {}, info() {}, warn() {}, error: (message, context) => void errors.push({ message, context }), child: () => logger };
-    const { add, browser } = await boot({ users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers, logger });
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: (message, context) => void errors.push({ message, context }),
+      child: () => logger,
+    };
+    const { add, browser } = await boot({
+      users: Object.assign(new MemoryUsers(), { updateSessionKey: undefined }) as unknown as MemoryUsers,
+      logger,
+    });
+
     await add(ada);
     const owner = browser();
+
     await rememberLogin(owner.send);
     const copied = owner.jar.get('marmeon_remember')!;
+
     expect(await (await browser(new Map([['marmeon_remember', copied]])).send('/who')).json()).toMatchObject({ id: 1 });
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     try {
       const later = browser(new Map([['marmeon_remember', copied]]));
+
       expect(await (await later.send('/who')).json()).toEqual({ id: null, viaRemember: false });
       expect(later.jar.has('marmeon_remember')).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+
     expect(errors).toHaveLength(1);
     expect(errors[0]!.context).toMatchObject({ user: 1 });
     expect(JSON.stringify(errors)).not.toContain(copied);
@@ -1465,10 +2008,21 @@ describe('remember me', () => {
   it('logs a sign-in row that cannot be ended masked: the session cookie its error quotes stays out of the entry', async () => {
     const errors: string[] = [];
     const redactor = new Redactor().addKeys('marmeon_session');
-    const logger: Logger = { debug() {}, info() {}, warn() {}, error: (message, context) => void errors.push(JSON.stringify({ message, context: redactor.log(context ?? {}) })), child: () => logger };
-    const { add, browser } = await boot({ logger, end: () => Promise.reject(new Error('store refused: Cookie: a=1; marmeon_session=s3ss10nvalue')) });
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: (message, context) => void errors.push(JSON.stringify({ message, context: redactor.log(context ?? {}) })),
+      child: () => logger,
+    };
+    const { add, browser } = await boot({
+      logger,
+      end: () => Promise.reject(new Error('store refused: Cookie: a=1; marmeon_session=s3ss10nvalue')),
+    });
+
     await add(ada);
     const laptop = browser();
+
     await rememberLogin(laptop.send);
     expect((await laptop.send('/logout', { method: 'POST' })).status).toBeLessThan(400);
     expect(errors.some((entry) => entry.includes('A sign-in row could not be ended'))).toBe(true);
@@ -1477,28 +2031,41 @@ describe('remember me', () => {
 
   it('signs out only this device', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const laptop = browser();
     const phone = browser();
+
     await rememberLogin(laptop.send);
     await rememberLogin(phone.send);
     const laptopCookie = laptop.jar.get('marmeon_remember')!;
+
     await laptop.send('/logout', { method: 'POST' });
     expect(laptop.jar.has('marmeon_remember')).toBe(false);
     expect(await (await browser(new Map([['marmeon_remember', laptopCookie]])).send('/who')).json()).toMatchObject({ id: null });
-    expect(await (await browser(new Map([['marmeon_remember', phone.jar.get('marmeon_remember')!]])).send('/who')).json()).toMatchObject({ id: 1 });
+    expect(
+      await (await browser(new Map([['marmeon_remember', phone.jar.get('marmeon_remember')!]])).send('/who')).json(),
+    ).toMatchObject({ id: 1 });
   });
 
   it('ignores remember cookies of deleted users and forged cookies', async () => {
     const { add, users, browser, application } = await boot();
+
     await add(ada);
     const laptop = browser();
+
     await rememberLogin(laptop.send);
     users.rows.delete(1);
-    expect(await (await browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]])).send('/who')).json()).toMatchObject({ id: null });
+    expect(
+      await (await browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]])).send('/who')).json(),
+    ).toMatchObject({ id: null });
     // A cookie the app did not encrypt is not even read.
     const signIns = application.container.make(SignInStore);
-    const plain = await signIns.issueToken(1, await signIns.create({ userId: 1, userAgent: undefined }), { until: new Date(Date.now() + 60_000), fingerprint: 'fingerprint' });
+    const plain = await signIns.issueToken(1, await signIns.create({ userId: 1, userAgent: undefined }), {
+      until: new Date(Date.now() + 60_000),
+      fingerprint: 'fingerprint',
+    });
+
     expect(await (await browser(new Map([['marmeon_remember', plain]])).send('/who')).json()).toMatchObject({ id: null });
   });
 });
@@ -1506,14 +2073,19 @@ describe('remember me', () => {
 describe('password changes and confirmation', () => {
   it('changing the password ends the other sessions and all remember-me tokens — this session stays', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const laptop = browser();
     const phone = browser();
+
     await login(laptop.send);
     await phone.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret', remember: true } });
     const phoneRemember = phone.jar.get('marmeon_remember')!;
+
     events.length = 0;
-    expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({ changed: true });
+    expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({
+      changed: true,
+    });
     expect((await laptop.send('/me')).status).toBe(200);
     expect((await phone.send('/me')).status).toBe(401);
     expect(await (await browser(new Map([['marmeon_remember', phoneRemember]])).send('/who')).json()).toMatchObject({ id: null });
@@ -1523,52 +2095,84 @@ describe('password changes and confirmation', () => {
 
   it('does not report a password change that the provider did not write: it throws A5, fires no event, and the password stays', async () => {
     class Refusing extends MemoryUsers {
-      override async updatePasswordHash(id: number, hash: PasswordHash, options: { readonly expected?: PasswordHash; readonly sessionKey?: string } = {}): Promise<boolean> {
+      override async updatePasswordHash(
+        id: number,
+        hash: PasswordHash,
+        options: { readonly expected?: PasswordHash; readonly sessionKey?: string } = {},
+      ): Promise<boolean> {
         return options.expected === undefined ? false : super.updatePasswordHash(id, hash, options);
       }
     }
     const errors: { message: string; context?: LogContext }[] = [];
-    const logger: Logger = { debug() {}, info() {}, warn() {}, error: (message, context) => void errors.push({ message, context }), child: () => logger };
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: (message, context) => void errors.push({ message, context }),
+      child: () => logger,
+    };
     const { add, browser } = await boot({ users: new Refusing(), logger });
+
     await add(ada);
     const laptop = browser();
+
     await login(laptop.send);
     events.length = 0;
     const response = await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } });
+
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ message: 'Server Error' });
-    expect(errors.map((entry) => entry.message)).toEqual(['auth.updatePassword() needs a signed-in user — this session was ended while the password was changed.']);
+    expect(errors.map((entry) => entry.message)).toEqual([
+      'auth.updatePassword() needs a signed-in user — this session was ended while the password was changed.',
+    ]);
     expect(events.some((event) => event instanceof PasswordChanged)).toBe(false);
     expect((await login(browser().send, 'secret')).status).toBe(303);
   });
 
   it('deletes the reset link of the account with a new password: an older link answers invalid-token', async () => {
     const { add, browser, application } = await boot();
+
     await add(ada);
     const resets = application.container.make(PasswordResetTokenStore);
     const link = await resets.create(ada.email, 0);
+
     if (!link.ok) throw new Error('no reset link');
     const laptop = browser();
+
     await login(laptop.send);
-    expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({ changed: true });
+    expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({
+      changed: true,
+    });
     expect(await resets.consume(ada.email, link.value, 3600)).toEqual(err({ kind: 'invalid-token' }));
   });
 
   it('revokes every API token of the user with a new password — with AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true, in the transaction of the new hash', async () => {
     for (const revoke of [true, false]) {
-      const { add, browser, application, users } = await boot(revoke ? { env: { AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE: '1' } } : {});
+      const { add, browser, application, users } = await boot(
+        revoke ? { env: { AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE: '1' } } : {},
+      );
       const alan: TestUser = { id: 2, name: 'Alan', email: 'alan@example.com' };
+
       await add(ada);
       await add(alan);
       const tokens = application.container.make(AccessTokenStore);
-      const adas = [await tokens.create(1, 'cli', { abilities: ['*'], expiresIn: null }), await tokens.create(1, 'ci', { abilities: ['*'], expiresIn: null })];
+      const adas = [
+        await tokens.create(1, 'cli', { abilities: ['*'], expiresIn: null }),
+        await tokens.create(1, 'ci', { abilities: ['*'], expiresIn: null }),
+      ];
       const alans = await tokens.create(2, 'cli', { abilities: ['*'], expiresIn: null });
       const laptop = browser();
+
       await login(laptop.send);
       events.length = 0;
-      expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({ changed: true });
+      expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({
+        changed: true,
+      });
       const valid = await Promise.all(adas.map(async ({ plainText }) => (await tokens.find(plainText)) !== undefined));
-      expect(valid, `revoke=${revoke}: Ada's tokens still valid: ${JSON.stringify(valid)}`).toEqual(revoke ? [false, false] : [true, true]);
+
+      expect(valid, `revoke=${revoke}: Ada's tokens still valid: ${JSON.stringify(valid)}`).toEqual(
+        revoke ? [false, false] : [true, true],
+      );
       expect(await tokens.find(alans.plainText), "another user's token").toBeDefined();
       expect((events[0] as PasswordChanged).revokedTokens).toBe(revoke ? 2 : 0);
       if (revoke) expect(users.inTransaction.at(-1), 'the new hash was written outside the transaction').toBe(true);
@@ -1581,8 +2185,10 @@ describe('password changes and confirmation', () => {
     };
     const logger: Logger = { debug() {}, info() {}, warn: down, error: down, child: () => logger };
     const booted = await boot({ logger });
+
     await booted.add(ada);
     const clear = vi.spyOn(booted.application.container.make(RateLimiter), 'clear').mockRejectedValue(new Error('cache down'));
+
     try {
       events.length = 0;
       expect((await login(booted.browser().send)).status).toBe(303);
@@ -1598,19 +2204,30 @@ describe('password changes and confirmation', () => {
       throw new Error('log sink down');
     };
     // The request line is an info entry of the kernel: only the entry of the revocation (and any warning or error) throws.
-    const logger: Logger = { debug() {}, info: (message) => (message.startsWith('A new password revoked') ? down() : undefined), warn: down, error: down, child: () => logger };
+    const logger: Logger = {
+      debug() {},
+      info: (message) => (message.startsWith('A new password revoked') ? down() : undefined),
+      warn: down,
+      error: down,
+      child: () => logger,
+    };
     const booted = await boot({ logger, env: { AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE: '1' } });
+
     await booted.add(ada);
     const laptop = booted.browser();
+
     await login(laptop.send);
     const signIns = booted.application.container.make(SignInStore);
     const real = signIns.endAll.bind(signIns);
     // The store of the new password ends the rows first and must work; the clean-up after it is what fails.
     const endAll = vi.spyOn(signIns, 'endAll').mockImplementationOnce(real).mockRejectedValue(new Error('store down'));
     const announce = vi.spyOn(AccountSessions.prototype, ANNOUNCE_ENDED);
+
     try {
       events.length = 0;
-      expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({ changed: true });
+      expect(await (await laptop.send('/password', { method: 'POST', json: { password: 'a new secret' } })).json()).toEqual({
+        changed: true,
+      });
       expect(endAll).toHaveBeenCalledTimes(2);
       expect(events.filter((event) => event instanceof PasswordChanged)).toHaveLength(1);
       expect(announce).toHaveBeenCalledTimes(1);
@@ -1622,40 +2239,55 @@ describe('password changes and confirmation', () => {
 
   it('signs out the other devices with the password — this one stays, and keeps its remember-me token', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const laptop = browser();
     const phone = browser();
+
     await laptop.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret', remember: true } });
     await phone.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret', remember: true } });
     const phoneRemember = phone.jar.get('marmeon_remember')!;
-    expect(await (await laptop.send('/logout-others', { method: 'POST', json: { password: 'wrong' } })).json()).toEqual({ done: false });
+
+    expect(await (await laptop.send('/logout-others', { method: 'POST', json: { password: 'wrong' } })).json()).toEqual({
+      done: false,
+    });
     expect((await phone.send('/me')).status).toBe(200);
-    expect(await (await laptop.send('/logout-others', { method: 'POST', json: { password: 'secret' } })).json()).toEqual({ done: true });
+    expect(await (await laptop.send('/logout-others', { method: 'POST', json: { password: 'secret' } })).json()).toEqual({
+      done: true,
+    });
     expect((await laptop.send('/me')).status).toBe(200);
     expect((await phone.send('/me')).status).toBe(401);
     expect(await (await browser(new Map([['marmeon_remember', phoneRemember]])).send('/who')).json()).toMatchObject({ id: null });
-    expect(await (await browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]])).send('/who')).json()).toMatchObject({ id: 1 });
+    expect(
+      await (await browser(new Map([['marmeon_remember', laptop.jar.get('marmeon_remember')!]])).send('/who')).json(),
+    ).toMatchObject({ id: 1 });
     expect((await login(browser().send)).status).toBe(303); // the password itself is unchanged
   });
 
   it('asks for the password again on sensitive pages — a sign-in counts, a remember-me sign-in does not', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const html = { accept: 'text/html' };
     const fresh = browser();
+
     await login(fresh.send);
     expect((await fresh.send('/sensitive', { headers: html })).status).toBe(200); // just typed it
 
     const remembered = browser();
+
     await remembered.send('/login', { method: 'POST', json: { email: ada.email, password: 'secret', remember: true } });
     const later = browser(new Map([['marmeon_remember', remembered.jar.get('marmeon_remember')!]]));
     const away = await later.send('/sensitive?tab=keys', { headers: html });
+
     expect([away.status, away.headers.get('location')]).toEqual([302, '/confirm-password']);
     const json = await later.send('/sensitive');
+
     expect([json.status, json.headers.get('vary')]).toEqual([423, 'Accept, X-Requested-With']); // JSON clients
     expect(away.headers.get('vary')).toBe('Accept, X-Requested-With');
     expect((await later.send('/confirm-password', { method: 'POST', json: { password: 'wrong' } })).status).toBe(422);
     const back = await later.send('/confirm-password', { method: 'POST', json: { password: 'secret' } });
+
     expect(back.headers.get('location')).toBe('/sensitive?tab=keys');
     expect((await later.send('/sensitive', { headers: html })).status).toBe(200);
   });
@@ -1663,10 +2295,12 @@ describe('password changes and confirmation', () => {
   it("does not carry a confirmation over to the next sign-in — signIn() over another account's session, and over its own", async () => {
     const { add, browser } = await boot();
     const bob: TestUser = { id: 2, name: 'Bob', email: 'bob@example.com' };
+
     await add(ada);
     await add(bob);
     for (const id of [2, 1]) {
       const { send } = browser();
+
       await login(send);
       expect((await send('/sensitive')).status).toBe(200); // Ada typed her password
       expect(await (await send(`/login-as/${id}`, { method: 'POST' })).json()).toEqual({ result: 'signed-in' });
@@ -1678,9 +2312,11 @@ describe('password changes and confirmation', () => {
   it('a password typed for the next sign-in confirms it again — attempt() as another account', async () => {
     const { add, browser } = await boot();
     const bob: TestUser = { id: 2, name: 'Bob', email: 'bob@example.com' };
+
     await add(ada);
     await add(bob);
     const { send } = browser();
+
     await login(send);
     await login(send, 'secret', bob.email);
     expect(await (await send('/who')).json()).toMatchObject({ id: 2 });
@@ -1689,8 +2325,10 @@ describe('password changes and confirmation', () => {
 
   it('lets a confirmation expire', async () => {
     const { add, browser } = await boot();
+
     await add(ada);
     const { send } = browser();
+
     await login(send);
     expect((await send('/very-sensitive')).status).toBe(200);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
@@ -1713,6 +2351,7 @@ export function authTypes() {
   });
   // A controller types its context with `& Authenticated` and carries no `authorize` for it.
   const NameRequest = defineRequest({ schema: r.object({ name: r.string() }) });
+
   class RenameController extends Controller {
     static request = NameRequest;
     handle(ctx: ContextOf<typeof NameRequest> & Authenticated) {
@@ -1727,6 +2366,7 @@ export function authTypes() {
   // Without `AuthTypes`, the user type says what to declare.
   expectTypeOf<UserOf<{}>>().toEqualTypeOf<AuthTypesNotDeclared>();
   const user = {} as UserOf<{}>;
+
   // @ts-expect-error — Property 'name' does not exist on type 'AuthTypesNotDeclared'
   user.name;
   // A user type without an id is refused too.
@@ -1739,18 +2379,25 @@ describe('Auth with a second factor (pending state)', () => {
   const post = (send: Send, path: string, json: unknown = {}) => send(path, { method: 'POST', json });
   const rememberLogin = (send: Send) => post(send, '/login', { email: ada.email, password: 'secret', remember: true });
   const sessionData = async (booted: Awaited<ReturnType<typeof boot>>, cookie: string) => {
-    const id = await booted.application.container.make(Encrypter).decrypt(decodeURIComponent(cookie.split('=')[1]!), 'cookie:marmeon_session');
+    const id = await booted.application.container
+      .make(Encrypter)
+      .decrypt(decodeURIComponent(cookie.split('=')[1]!), 'cookie:marmeon_session');
+
     return JSON.parse((await booted.store.read(sessionKey(id)))!.data) as Record<string, unknown>;
   };
 
   it('holds a correct password back: user(), authenticate() and the shared props see a guest, nobody is signed in, no SignedIn event, no remember cookie, a new session id', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send, cookie, jar } = booted.browser();
+
     await send('/token');
     const planted = cookie();
+
     events.length = 0;
     const answer = await rememberLogin(send);
+
     expect(answer.status).toBe(422); // the test controller shows anything but ok as a failed sign-in
     expect(events.filter((event) => event instanceof SignedIn)).toEqual([]);
     expect(jar.has('marmeon_remember')).toBe(false);
@@ -1758,6 +2405,7 @@ describe('Auth with a second factor (pending state)', () => {
     expect(await (await send('/who')).json()).toEqual({ id: null, viaRemember: false });
     expect((await send('/me')).status).toBe(401);
     const stored = await sessionData(booted, cookie());
+
     expect(stored).toMatchObject({ _auth_pending: { id: 1, remember: true, failures: 0, factors: ['totp'] } });
     expect(Object.keys(stored)).not.toContain(AUTH_SESSION_KEYS.id);
     expect(await (await send('/pending')).json()).toEqual({ pending: { factors: ['totp'] }, user: null });
@@ -1765,8 +2413,10 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('answers a wrong password as before and starts no pending state', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     expect(await (await login(send, 'wrong')).json()).toEqual({ message: 'These credentials do not match our records.' });
     expect(await (await send('/pending')).json()).toEqual({ pending: null, user: null });
   });
@@ -1774,18 +2424,22 @@ describe('Auth with a second factor (pending state)', () => {
   it('attempt() reports two-factor-required with the factors, and an account without a factor signs in as before', async () => {
     const booted = await boot({ factors: withFactor() });
     const bob: TestUser = { id: 2, name: 'Bob', email: 'bob@example.com' };
+
     await booted.add(ada);
     await booted.add(bob);
     const { send } = booted.browser();
+
     expect((await login(send, 'secret', bob.email)).headers.get('location')).toBe('/home');
     expect(await (await send('/who')).json()).toEqual({ id: 2, viaRemember: false });
   });
 
   it('signIn() holds the account back too and answers two-factor-required', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     await booted.add({ id: 2, name: 'Bob', email: 'bob@example.com' });
     const { send, jar } = booted.browser();
+
     events.length = 0;
     expect(await (await post(send, '/login-as/1')).json()).toEqual({ result: 'two-factor-required' });
     expect(events.filter((event) => event instanceof SignedIn)).toEqual([]);
@@ -1796,13 +2450,16 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('the factor of a signIn() sign-in does not confirm the password — nobody typed one; the factor of an attempt() does', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const linked = booted.browser();
+
     expect(await (await post(linked.send, '/login-as/1')).json()).toEqual({ result: 'two-factor-required' });
     expect(await (await post(linked.send, '/complete-pending')).json()).toEqual({ ok: true, id: 1 });
     expect((await linked.send('/me')).status).toBe(200);
     expect((await linked.send('/sensitive')).status).toBe(423);
     const typed = booted.browser();
+
     await login(typed.send);
     await post(typed.send, '/complete-pending');
     expect((await typed.send('/sensitive')).status).toBe(200);
@@ -1810,8 +2467,10 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('dates the confirmation of an attempt() sign-in when the password was typed, not when the factor was proven', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     await login(send);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 240_000 }); // the factor, 4 minutes later
     try {
@@ -1827,37 +2486,50 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('counts a confirmation only inside the sign-in it belongs to — one older than the sign-in is not confirmed', async () => {
     const booted = await boot();
+
     await booted.add(ada);
     const { send, cookie } = booted.browser();
+
     await login(send);
     expect((await send('/sensitive')).status).toBe(200);
-    const id = await booted.application.container.make(Encrypter).decrypt(decodeURIComponent(cookie().split('=')[1]!), 'cookie:marmeon_session');
+    const id = await booted.application.container
+      .make(Encrypter)
+      .decrypt(decodeURIComponent(cookie().split('=')[1]!), 'cookie:marmeon_session');
     const read = (await booted.store.read(sessionKey(id)))!;
     const data = JSON.parse(read.data) as Record<string, number>;
+
     data[AUTH_SESSION_KEYS.confirmedAt] = data[AUTH_SESSION_KEYS.signedInAt]! - 120;
     await booted.store.write(sessionKey(id), JSON.stringify(data), { expectedVersion: read.version, lifetimeSeconds: 7200 });
     expect((await send('/sensitive')).status).toBe(423);
     delete data[AUTH_SESSION_KEYS.signedInAt];
     data[AUTH_SESSION_KEYS.confirmedAt] = Math.floor(Date.now() / 1000) - 5;
     const again = (await booted.store.read(sessionKey(id)))!;
+
     await booted.store.write(sessionKey(id), JSON.stringify(data), { expectedVersion: again.version, lifetimeSeconds: 7200 });
     expect((await send('/sensitive')).status).toBe(423); // a session without signedInAt gets one now, after the confirmation
   });
 
   it('invariant: a caller that ignores two-factor-required still has nobody signed in', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
-    expect(await (await post(send, '/login-ignoring', { email: ada.email, password: 'secret' })).json()).toEqual({ continued: true, error: { kind: 'two-factor-required', factors: ['totp'] } });
+
+    expect(await (await post(send, '/login-ignoring', { email: ada.email, password: 'secret' })).json()).toEqual({
+      continued: true,
+      error: { kind: 'two-factor-required', factors: ['totp'] },
+    });
     expect(await (await send('/who')).json()).toEqual({ id: null, viaRemember: false });
     expect((await send('/me')).status).toBe(401);
   });
 
   it('replaces a signed-in session of another account with the pending state', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     await booted.add({ id: 2, name: 'Bob', email: 'bob@example.com' });
     const { send } = booted.browser();
+
     await login(send, 'secret', 'bob@example.com');
     await login(send);
     expect(await (await send('/who')).json()).toEqual({ id: null, viaRemember: false });
@@ -1865,36 +2537,52 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('COMPLETE_PENDING signs in: new session id, one SignedIn event, the remember cookie, the factor and password times', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send, cookie, jar } = booted.browser();
+
     await rememberLogin(send);
     const held = cookie();
+
     events.length = 0;
     expect(await (await post(send, '/complete-pending')).json()).toEqual({ ok: true, id: 1 });
     expect(cookie()).not.toBe(held);
-    expect(events.filter((event) => event instanceof SignedIn)).toEqual([expect.objectContaining({ via: 'attempt', remember: true })]);
+    expect(events.filter((event) => event instanceof SignedIn)).toEqual([
+      expect.objectContaining({ via: 'attempt', remember: true }),
+    ]);
     expect(jar.has('marmeon_remember')).toBe(true);
     expect(await (await send('/who')).json()).toEqual({ id: 1, viaRemember: false });
     const stored = await sessionData(booted, cookie());
-    expect(stored).toMatchObject({ _auth_id: 1, _auth_two_factor_at: expect.any(Number), _auth_confirmed_at: expect.any(Number) });
+
+    expect(stored).toMatchObject({
+      _auth_id: 1,
+      _auth_two_factor_at: expect.any(Number),
+      _auth_confirmed_at: expect.any(Number),
+    });
     expect(Object.keys(stored)).not.toContain(AUTH_SESSION_KEYS.pending);
     expect(await (await post(send, '/complete-pending')).json()).toEqual({ ok: false, kind: 'no-challenge' });
   });
 
   it('COMPLETE_PENDING refuses without a pending state', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     expect(await (await post(booted.browser().send, '/complete-pending')).json()).toEqual({ ok: false, kind: 'no-challenge' });
   });
 
   it('does not read a pending state an earlier release began (via login): nobody waits, COMPLETE_PENDING says expired, drops the key, and no SignedIn follows', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send, cookie } = booted.browser();
+
     await login(send);
-    const id = await booted.application.container.make(Encrypter).decrypt(decodeURIComponent(cookie().split('=')[1]!), 'cookie:marmeon_session');
+    const id = await booted.application.container
+      .make(Encrypter)
+      .decrypt(decodeURIComponent(cookie().split('=')[1]!), 'cookie:marmeon_session');
     const read = (await booted.store.read(sessionKey(id)))!;
     const data = JSON.parse(read.data) as Record<string, unknown>;
+
     data[AUTH_SESSION_KEYS.pending] = { ...(data[AUTH_SESSION_KEYS.pending] as object), via: 'login' };
     await booted.store.write(sessionKey(id), JSON.stringify(data), { expectedVersion: read.version, lifetimeSeconds: 7200 });
     events.length = 0;
@@ -1907,10 +2595,15 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('invariant: a password changed between password and factor ends the pending state', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     await login(send);
-    Object.assign(booted.users.rows.get(1)!, { hash: await booted.application.container.make(Hasher).make('new password'), key: 'the-key-the-new-password-wrote-0123456789' });
+    Object.assign(booted.users.rows.get(1)!, {
+      hash: await booted.application.container.make(Hasher).make('new password'),
+      key: 'the-key-the-new-password-wrote-0123456789',
+    });
     expect(await (await post(send, '/complete-pending')).json()).toEqual({ ok: false, kind: 'expired' });
     expect(await (await send('/who')).json()).toEqual({ id: null, viaRemember: false });
     expect(await (await send('/pending')).json()).toEqual({ pending: null, user: null });
@@ -1918,18 +2611,25 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('COMPLETE_PENDING checks the account again by itself', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     await login(send);
-    Object.assign(booted.users.rows.get(1)!, { hash: await booted.application.container.make(Hasher).make('new password'), key: 'the-key-the-new-password-wrote-0123456789' });
+    Object.assign(booted.users.rows.get(1)!, {
+      hash: await booted.application.container.make(Hasher).make('new password'),
+      key: 'the-key-the-new-password-wrote-0123456789',
+    });
     expect(await (await post(send, '/complete-pending', { direct: true })).json()).toEqual({ ok: false, kind: 'expired' });
     expect(await (await send('/who')).json()).toEqual({ id: null, viaRemember: false });
   });
 
   it('COMPLETE_PENDING refuses once the pending state ran out', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     await login(send);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 301_000 });
     try {
@@ -1942,18 +2642,22 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('logging out drops the pending state', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     await login(send);
     await post(send, '/logout');
     expect(await (await send('/pending')).json()).toEqual({ pending: null, user: null });
   });
 
-  it('an account\'s pending sign-in cannot be finished with the factor of another account', async () => {
+  it("an account's pending sign-in cannot be finished with the factor of another account", async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     await booted.add({ id: 2, name: 'Bob', email: 'bob@example.com' });
     const { send } = booted.browser();
+
     await login(send);
     expect(await (await post(send, '/complete-pending', { as: 2 })).json()).toEqual({ ok: false, kind: 'expired' });
     expect(await (await send('/who')).json()).toEqual({ id: null, viaRemember: false });
@@ -1962,8 +2666,10 @@ describe('Auth with a second factor (pending state)', () => {
 
   it('invariant: a new session key between password and factor ends the pending state', async () => {
     const booted = await boot({ factors: withFactor() });
+
     await booted.add(ada);
     const { send } = booted.browser();
+
     await login(send);
     booted.users.rows.get(1)!.key = 'rotated-key';
     expect(await (await post(send, '/complete-pending')).json()).toEqual({ ok: false, kind: 'expired' });
@@ -1973,12 +2679,15 @@ describe('Auth with a second factor (pending state)', () => {
   it('the remember-me cookie made after the factor counts as having proven it', async () => {
     const factors = withFactor();
     const booted = await boot({ factors });
+
     await booted.add(ada);
     const first = booted.browser();
+
     await rememberLogin(first.send);
     expect(first.jar.has('marmeon_remember')).toBe(false); // nothing is remembered before the factor
     await post(first.send, '/complete-pending');
     const reopened = booted.browser(new Map([['marmeon_remember', first.jar.get('marmeon_remember')!]]));
+
     expect(await (await reopened.send('/who')).json()).toEqual({ id: 1, viaRemember: true });
     expect(await sessionData(booted, reopened.cookie())).toMatchObject({ _auth_id: 1, _auth_two_factor_at: expect.any(Number) });
   });

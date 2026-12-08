@@ -50,17 +50,29 @@ const FEATURES = {
   // the React layer stack in chunks of their own. `react/layer` (useLayer) and `react/layer-dialog` (the default frame) are no
   // markers: views and an app's frame import them, small and static.
   layers: { markers: ['http/client/features/layers', 'http/client/layer', 'react/layer-stack'], use: inApp('Link'), lazy: true },
-  islands: { markers: ['http/client/features/islands', 'http/client/region', 'react/island'], use: inApp('Island'), brings: ['poll'] }, // <Island poll>
+  islands: {
+    markers: ['http/client/features/islands', 'http/client/region', 'react/island'],
+    use: inApp('Island'),
+    brings: ['poll'],
+  }, // <Island poll>
   actions: { markers: ['http/client/features/actions', 'http/client/action', 'react/use-action'], use: inApp('useAction') },
   // The page's patches: with `useRouter()` (`router.optimistic`/`reloading`), loaded with the first use, in a chunk of
   // its own. `optimistic.ts` (the patch queue) is no marker: layers and islands keep their own patches with it; the core applies a
   // visit's (`patches.ts`).
   optimistic: { markers: ['http/client/features/optimistic'], use: inApp('useRouter'), lazy: true },
   // useForm(…, { validate }): on a form's first use, in a chunk of its own. useForm remembers (static).
-  liveValidation: { markers: ['http/client/live-validation', 'http/client/features/live-validation'], use: inApp('useForm'), brings: ['guard', 'remember'], lazy: true },
+  liveValidation: {
+    markers: ['http/client/live-validation', 'http/client/features/live-validation'],
+    use: inApp('useForm'),
+    brings: ['guard', 'remember'],
+    lazy: true,
+  },
   // The rules that tell sensitive field names: loaded when something is first remembered, in a chunk of their own.
   sensitiveFields: { markers: ['http/sensitive-fields'], use: inApp('useRemember'), brings: ['remember'], lazy: true },
-  queryState: { markers: ['http/client/query-state', 'http/client/features/query-state', 'react/use-query-state'], use: inApp('useQueryState') },
+  queryState: {
+    markers: ['http/client/query-state', 'http/client/features/query-state', 'react/use-query-state'],
+    use: inApp('useQueryState'),
+  },
   remember: { markers: ['http/client/remember', 'http/client/features/remember', 'react/remember'], use: inApp('useRemember') },
   poll: { markers: ['http/client/poll', 'react/use-poll', 'react/when-visible'], use: inApp('usePoll') },
   // The progress bar: opt-in, `createMarmeonApp({ progress: progressBar() })` — `aria-busy` (`http/client/busy`) is every app's.
@@ -70,7 +82,12 @@ const FEATURES = {
   // Any view of resolveModulePages may declare it: the resolver brings it, <MarmeonApp> attaches it.
   revalidateOnBack: { markers: ['http/client/features/revalidate-on-back'], use: inApp('resolveModulePages') },
   // The background reload of a page (an action's patches, Back/Forward): a chunk of its own, loaded by the first reload.
-  revalidation: { markers: ['http/client/revalidate'], use: inApp('resolveModulePages'), brings: ['revalidateOnBack'], lazy: true },
+  revalidation: {
+    markers: ['http/client/revalidate'],
+    use: inApp('resolveModulePages'),
+    brings: ['revalidateOnBack'],
+    lazy: true,
+  },
   // useBlocker, useForm({ guard }), <Form guard>: static (a guard loaded later could not stop what came first). Asking — a
   // visit's, an action's `confirm`, the guard's question — is the core's (`http/client/confirm`).
   guard: { markers: ['http/client/features/guard'], use: inApp('useBlocker') },
@@ -88,7 +105,13 @@ const FEATURES = {
   // own whatever the app imports, never in a first download of an app without them.
   deferredProps: { markers: ['http/client/prop-loader'], use: inApp(), lazy: true },
   // The client hook API: a feature, not the core — an app that listens (`navigator.use(hooks)`) carries it.
-  hooks: { markers: ['http/client/features/hooks'], use: { base: 'emptyApp' as const, entry: `${appEntry()}import { hooks } from '@marmeon/http/client';\nglobalThis.__hooks = hooks;\n` } },
+  hooks: {
+    markers: ['http/client/features/hooks'],
+    use: {
+      base: 'emptyApp' as const,
+      entry: `${appEntry()}import { hooks } from '@marmeon/http/client';\nglobalThis.__hooks = hooks;\n`,
+    },
+  },
   // Tab sync: a default feature of `createMarmeonApp` — loaded with the first page, before hydrating, in a chunk of
   // its own; `createMarmeonApp({ tabSync: false })` never loads it. The core alone carries none of it.
   tabSync: { markers: ['http/client/features/tab-sync', 'http/tab-sync-protocol'], use: inApp(), lazy: true },
@@ -104,7 +127,11 @@ const FEATURES = {
   failures: { markers: ['react/failure'], use: inApp(), lazy: true },
   // The headless table: `@marmeon/react/table` and what it builds on — the core's row selection (a slot of the
   // entry) and the table's UI-free controller. Only with its own import: never in an app without tables (its subpath, an optional peer).
-  table: { markers: ['http/client/features/selection', 'table/client/table', 'react/table'], use: { base: 'emptyApp' as const, entry: tableEntry() }, brings: ['queryState'] },
+  table: {
+    markers: ['http/client/features/selection', 'table/client/table', 'react/table'],
+    use: { base: 'emptyApp' as const, entry: tableEntry() },
+    brings: ['queryState'],
+  },
   // The TanStack Table bridge (`@marmeon/react/table-tanstack`, TanStack v9 an optional peer): TanStack only where the app imports it.
   tanstack: {
     markers: ['react/table-tanstack', 'node_modules/@tanstack/'],
@@ -118,12 +145,39 @@ const FEATURES = {
     },
     brings: ['table', 'queryState'],
   },
-} satisfies Record<string, { markers: readonly (string | RegExp)[]; use: { base: LeakScenario; entry: string }; brings?: readonly string[]; lazy?: true }>;
+} satisfies Record<
+  string,
+  { markers: readonly (string | RegExp)[]; use: { base: LeakScenario; entry: string }; brings?: readonly string[]; lazy?: true }
+>;
+
 type Feature = keyof typeof FEATURES;
 const FEATURE_NAMES = Object.keys(FEATURES) as Feature[];
 
 /** The features no app carries unless it uses them. */
-const EXTRACTED: readonly Feature[] = ['sensitiveFields', 'queryState', 'liveValidation', 'remember', 'actions', 'prefetch', 'revalidateOnBack', 'instant', 'revalidation', 'guard', 'islands', 'layers', 'optimistic', 'uploads', 'progress', 'live', 'deferredProps', 'hooks', 'table', 'tanstack', 'viewTransitions', 'failures'];
+const EXTRACTED: readonly Feature[] = [
+  'sensitiveFields',
+  'queryState',
+  'liveValidation',
+  'remember',
+  'actions',
+  'prefetch',
+  'revalidateOnBack',
+  'instant',
+  'revalidation',
+  'guard',
+  'islands',
+  'layers',
+  'optimistic',
+  'uploads',
+  'progress',
+  'live',
+  'deferredProps',
+  'hooks',
+  'table',
+  'tanstack',
+  'viewTransitions',
+  'failures',
+];
 
 /** `http/dist/client/layer.js` → `http/client/layer`. */
 const moduleKey = (id: string) => id.replace(/^([^/]+)\/(?:src|dist)\//, '$1/').replace(/\.[cm]?[jt]sx?$/, '');
@@ -133,11 +187,19 @@ const sorted = (features: Iterable<string>) => [...new Set(features)].sort();
 /** The features a bundle holds, sorted — in its first download, or (`lazy`) in the chunks it loads on demand. */
 function featuresIn({ modules, lazyModules, code }: AppBundle, lazy = false): string[] {
   const keys = new Set((lazy ? lazyModules : modules).map(moduleKey));
+
   if (lazy) code = '';
-  const markers: Record<string, readonly (string | RegExp)[]> = Object.fromEntries(FEATURE_NAMES.map((feature) => [feature, FEATURES[feature].markers]));
+  const markers: Record<string, readonly (string | RegExp)[]> = Object.fromEntries(
+    FEATURE_NAMES.map((feature) => [feature, FEATURES[feature].markers]),
+  );
   // A marker ending in "/" is a directory — a third-party package (`node_modules/@tanstack/`): any module of it.
   const has = (marker: string) => (marker.endsWith('/') ? [...keys].some((key) => key.startsWith(marker)) : keys.has(marker));
-  return sorted(FEATURE_NAMES.filter((feature) => markers[feature]!.some((marker) => (typeof marker === 'string' ? has(marker) : marker.test(code)))));
+
+  return sorted(
+    FEATURE_NAMES.filter((feature) =>
+      markers[feature]!.some((marker) => (typeof marker === 'string' ? has(marker) : marker.test(code))),
+    ),
+  );
 }
 
 /**
@@ -149,8 +211,11 @@ function featuresIn({ modules, lazyModules, code }: AppBundle, lazy = false): st
 const DEVTOOLS_MARKERS = /_marmeon\/devtools|@marmeon\/devtools|data-marmeon-devtools|__MARMEON_DEVTOOLS_HOOK__/;
 
 function devtoolsIn({ modules, lazyModules, code, lazyCode }: AppBundle): string[] {
-  const found = [...modules, ...lazyModules].filter((id) => id.startsWith('devtools/') || moduleKey(id) === 'http/client/features/devtools');
+  const found = [...modules, ...lazyModules].filter(
+    (id) => id.startsWith('devtools/') || moduleKey(id) === 'http/client/features/devtools',
+  );
   const text = DEVTOOLS_MARKERS.exec(`${code}\n${lazyCode}`)?.[0];
+
   return text ? [...found, text] : found;
 }
 
@@ -161,13 +226,16 @@ beforeAll(async () => {
     ...Object.entries(SCENARIOS),
     ...FEATURE_NAMES.map((feature): [string, string] => [`feature:${feature}`, FEATURES[feature].use.entry]),
   ];
+
   // Rolldown builds these in a few hundred milliseconds — together.
   await Promise.all(entries.map(async ([name, entry]) => bundles.set(name, await appBundle(entry))));
 }, 60_000);
 
 const bundle = (name: string): AppBundle => {
   const found = bundles.get(name);
+
   if (!found) throw new Error(`No bundle "${name}" — did the build fail?`);
+
   return found;
 };
 
@@ -181,6 +249,7 @@ describe('an app holds only the features it uses (leak test)', () => {
   // Nothing is in there without being used.
   it.each(['core', 'emptyApp', 'minimalApp'] as const)('%s', (name) => {
     const leaking = featuresIn(bundle(name)).filter((feature) => !USES[name].includes(feature));
+
     expect(leaking, `Features in "${name}" it does not use`).toEqual([]);
   });
 
@@ -194,18 +263,26 @@ describe('an app holds only the features it uses (leak test)', () => {
 
   // Whatever an app imports, the layers are a chunk the core loads when the server answers with one — never in the first
   // download, and always there to load (a layer may answer any visit).
-  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)('the layers are a chunk of their own in %s — loaded on demand', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built)).not.toContain('layers');
-    expect(featuresIn(built, true)).toContain('layers');
-  });
+  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)(
+    'the layers are a chunk of their own in %s — loaded on demand',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built)).not.toContain('layers');
+      expect(featuresIn(built, true)).toContain('layers');
+    },
+  );
 
   // The rules that tell sensitive field names are no part of any first download — remembering loads them with its first write.
-  it.each(['minimalApp', 'everything'] as const)('the rules for sensitive fields are a chunk of their own in %s — loaded with the first write', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built), 'the rules in the first download').not.toContain('sensitiveFields');
-    expect(featuresIn(built, true)).toContain('sensitiveFields');
-  });
+  it.each(['minimalApp', 'everything'] as const)(
+    'the rules for sensitive fields are a chunk of their own in %s — loaded with the first write',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built), 'the rules in the first download').not.toContain('sensitiveFields');
+      expect(featuresIn(built, true)).toContain('sensitiveFields');
+    },
+  );
 
   // The XHR code is no part of any first download — the core loads it with the first FormData visit with progress.
   it('the core alone carries uploads only in a chunk it loads on demand', () => {
@@ -215,55 +292,79 @@ describe('an app holds only the features it uses (leak test)', () => {
 
   // An answer may follow a live channel whatever the app imported — the core loads the feature then (server-driven, like the
   // layers): never in a first download, always there to load.
-  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)('live props are a chunk of their own in %s — loaded on demand', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built)).not.toContain('live');
-    expect(featuresIn(built, true)).toContain('live');
-  });
+  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)(
+    'live props are a chunk of their own in %s — loaded on demand',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built)).not.toContain('live');
+      expect(featuresIn(built, true)).toContain('live');
+    },
+  );
 
   // Deferred props load their loader when a page carries groups: a chunk of its own, never in a first download, always there to load.
-  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)('the loading of deferred props is a chunk of its own in %s — loaded on demand', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built)).not.toContain('deferredProps');
-    expect(featuresIn(built, true)).toContain('deferredProps');
-  });
+  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)(
+    'the loading of deferred props is a chunk of its own in %s — loaded on demand',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built)).not.toContain('deferredProps');
+      expect(featuresIn(built, true)).toContain('deferredProps');
+    },
+  );
 
   // Every app of createMarmeonApp loads tab sync — in a chunk of its own, never in a first download; the core alone
   // carries none of it, not even lazily.
-  it.each(['emptyApp', 'minimalApp', 'everything'] as const)('tab sync is a chunk of its own in %s — loaded by createMarmeonApp', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built)).not.toContain('tabSync');
-    expect(featuresIn(built, true)).toContain('tabSync');
-  });
+  it.each(['emptyApp', 'minimalApp', 'everything'] as const)(
+    'tab sync is a chunk of its own in %s — loaded by createMarmeonApp',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built)).not.toContain('tabSync');
+      expect(featuresIn(built, true)).toContain('tabSync');
+    },
+  );
 
   // The History fallback only where the browser has no Navigation API — a chunk createMarmeonApp loads then.
-  it.each(['emptyApp', 'minimalApp', 'everything', 'table'] as const)('the History fallback is a chunk of its own in %s — never in the first download', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built)).not.toContain('history');
-    expect(featuresIn(built, true)).toContain('history');
-  });
+  it.each(['emptyApp', 'minimalApp', 'everything', 'table'] as const)(
+    'the History fallback is a chunk of its own in %s — never in the first download',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built)).not.toContain('history');
+      expect(featuresIn(built, true)).toContain('history');
+    },
+  );
 
   // Whatever an app imports, view transitions are a chunk the core loads with the first visit that asks for one.
-  it.each(['core', 'emptyApp', 'minimalApp', 'everything', 'table'] as const)('view transitions are a chunk of their own in %s — never in the first download', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built), 'view transitions in the first download').not.toContain('viewTransitions');
-    expect(featuresIn(built, true)).toContain('viewTransitions');
-  });
+  it.each(['core', 'emptyApp', 'minimalApp', 'everything', 'table'] as const)(
+    'view transitions are a chunk of their own in %s — never in the first download',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built), 'view transitions in the first download').not.toContain('viewTransitions');
+      expect(featuresIn(built, true)).toContain('viewTransitions');
+    },
+  );
 
   // What a failure shows — the failure dialogs, the error page for a page that threw, the built-in error page — is
   // a chunk of its own in every app of <MarmeonApp>; its styles are classes of styles.css, so none of it is in the first download.
-  it.each(['emptyApp', 'minimalApp', 'everything', 'table'] as const)('the failure dialogs are a chunk of their own in %s — never in the first download', (name) => {
-    const built = bundle(name);
-    expect(featuresIn(built), 'the failure dialogs in the first download').not.toContain('failures');
-    expect(featuresIn(built, true)).toContain('failures');
-    // The notice of an unreachable server stays in the first download: offline, no chunk loads.
-    expect(built.code, 'the notice of an unreachable server').toContain('The server could not be reached.');
-    // The built-in error page too — but for everything, which keeps the adapter's export of `ErrorPage`.
-    if (name !== 'everything') {
-      expect(built.modules, 'the built-in error page in the first download').not.toContain('react/dist/error-page.js');
-      expect(built.lazyModules).toContain('react/dist/error-page.js');
-    }
-  });
+  it.each(['emptyApp', 'minimalApp', 'everything', 'table'] as const)(
+    'the failure dialogs are a chunk of their own in %s — never in the first download',
+    (name) => {
+      const built = bundle(name);
+
+      expect(featuresIn(built), 'the failure dialogs in the first download').not.toContain('failures');
+      expect(featuresIn(built, true)).toContain('failures');
+      // The notice of an unreachable server stays in the first download: offline, no chunk loads.
+      expect(built.code, 'the notice of an unreachable server').toContain('The server could not be reached.');
+      // The built-in error page too — but for everything, which keeps the adapter's export of `ErrorPage`.
+      if (name !== 'everything') {
+        expect(built.modules, 'the built-in error page in the first download').not.toContain('react/dist/error-page.js');
+        expect(built.lazyModules).toContain('react/dist/error-page.js');
+      }
+    },
+  );
 
   it('the core alone carries no History fallback — not in its first download, not in a chunk (the adapter loads it)', () => {
     expect([...featuresIn(bundle('core')), ...featuresIn(bundle('core'), true)]).not.toContain('history');
@@ -289,17 +390,26 @@ describe('an app holds only the features it uses (leak test)', () => {
 
   // The headless table and the TanStack bridge come with their own imports only — in no other scenario, not
   // even in `everything` (all of the adapter's main entry: their subpaths have optional peers), and TanStack not with `useTable` alone.
-  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)('the headless table and TanStack are in no bundle of %s — first download or lazy', (name) => {
-    const built = bundle(name);
-    expect([...featuresIn(built), ...featuresIn(built, true)].filter((feature) => feature === 'table' || feature === 'tanstack')).toEqual([]);
-  });
+  it.each(['core', 'emptyApp', 'minimalApp', 'everything'] as const)(
+    'the headless table and TanStack are in no bundle of %s — first download or lazy',
+    (name) => {
+      const built = bundle(name);
+
+      expect(
+        [...featuresIn(built), ...featuresIn(built, true)].filter((feature) => feature === 'table' || feature === 'tanstack'),
+      ).toEqual([]);
+    },
+  );
 
   it('the bridge’s scenario carries TanStack itself — the marker sees its modules, not only the bridge', () => {
     expect(bundle('feature:tanstack').modules.filter((id) => id.startsWith('node_modules/@tanstack/')).length).toBeGreaterThan(0);
   });
 
   it('the table scenario carries the headless table, but no TanStack — only the bridge’s import brings it', () => {
-    expect([...featuresIn(bundle('table')), ...featuresIn(bundle('table'), true)], 'TanStack without the bridge’s import').not.toContain('tanstack');
+    expect(
+      [...featuresIn(bundle('table')), ...featuresIn(bundle('table'), true)],
+      'TanStack without the bridge’s import',
+    ).not.toContain('tanstack');
     expect(featuresIn(bundle('table'))).toEqual(sorted(USES.table));
     // Its actions: the actions feature and the page's reloads load with the first run, in a chunk of their own.
     expect(featuresIn(bundle('table'), true)).toEqual(expect.arrayContaining(['actions', 'optimistic']));
@@ -309,16 +419,21 @@ describe('an app holds only the features it uses (leak test)', () => {
 
   it('a view that asks useLayer() and an app frame of LayerDialog bring no layer code into the first download', async () => {
     const built = await appBundle(appEntry('useLayer', 'LayerDialog'));
+
     expect(featuresIn(built)).toEqual(sorted(USES.emptyApp));
     expect(built.modules).toEqual(expect.arrayContaining(['react/dist/layer.js', 'react/dist/layer-dialog.js']));
   });
 
   it('the web app opens its layers from a chunk of their own: the core’s layers and the React layer stack — and carries no devtools', async () => {
     const node = process.env.NODE_ENV;
+
     try {
       const built = await appClientBuild(join(PACKAGES, '../apps/web-app'));
+
       expect(featuresIn(built)).not.toContain('layers');
-      expect(built.lazyModules).toEqual(expect.arrayContaining(['http/dist/client/features/layers.js', 'http/dist/client/layer.js', 'react/dist/layer-stack.js']));
+      expect(built.lazyModules).toEqual(
+        expect.arrayContaining(['http/dist/client/features/layers.js', 'http/dist/client/layer.js', 'react/dist/layer-stack.js']),
+      );
       // The devtools — pages, link, recorder — are never in a client chunk, first download or lazy.
       expect(devtoolsIn(built), 'web-app').toEqual([]);
       // Guards against other code using the report event's name; the devtools client itself is kept out above and by the browser-safe test.
@@ -328,7 +443,10 @@ describe('an app holds only the features it uses (leak test)', () => {
       expect(featuresIn(built, true)).toContain('table');
       expect([...featuresIn(built), ...featuresIn(built, true)]).not.toContain('tanstack');
       // Validation is the server's — the lab's form imports types of its rules only; no rule, no Valibot in any chunk.
-      const leaked = [...built.modules, ...built.lazyModules].filter((id) => id.startsWith('validation/') || id.includes('valibot'));
+      const leaked = [...built.modules, ...built.lazyModules].filter(
+        (id) => id.startsWith('validation/') || id.includes('valibot'),
+      );
+
       expect(leaked, `web-app client chunks with validation code: ${leaked.join(', ')}`).toEqual([]);
     } finally {
       process.env.NODE_ENV = node;
@@ -337,6 +455,7 @@ describe('an app holds only the features it uses (leak test)', () => {
 
   it('the website carries no devtools either — it has them as a dev dependency and uses them under marmeon dev', async () => {
     const node = process.env.NODE_ENV;
+
     try {
       expect(devtoolsIn(await appClientBuild(join(PACKAGES, '../apps/website'))), 'website').toEqual([]);
     } finally {
@@ -349,8 +468,13 @@ describe('an app holds only the features it uses (leak test)', () => {
   });
 
   it.each(FEATURE_NAMES)('%s comes with its own import — and recognisably so', (feature) => {
-    const { use, brings = [], lazy = false }: { use: { base: LeakScenario }; brings?: readonly string[]; lazy?: boolean } = FEATURES[feature];
+    const {
+      use,
+      brings = [],
+      lazy = false,
+    }: { use: { base: LeakScenario }; brings?: readonly string[]; lazy?: boolean } = FEATURES[feature];
     const built = bundle(`feature:${feature}`);
+
     // A feature loaded on first use comes with its component, but in a chunk of its own — not in the first download.
     expect(featuresIn(built)).toEqual(sorted([...USES[use.base], ...(lazy ? [] : [feature]), ...brings]));
     if (lazy) expect(featuresIn(built, true)).toContain(feature);
@@ -369,15 +493,27 @@ describe('no injection metadata in the browser', () => {
       `import * as client from '@marmeon/http/client';\nimport * as adapter from '@marmeon/http/client/adapter';\nimport * as page from '@marmeon/http/page';\nglobalThis.__keep = { client, adapter, page };\n`,
       `import * as react from '@marmeon/react';\nimport * as messages from '@marmeon/i18n/messages';\nglobalThis.__keep = { react, messages };\n`,
     ];
-    const modules = (await Promise.all(entries.map((entry) => appBundle(entry, { external: /^react(-dom)?(\/|$)/ })))).flatMap((built) => built.modules);
+    const modules = (await Promise.all(entries.map((entry) => appBundle(entry, { external: /^react(-dom)?(\/|$)/ })))).flatMap(
+      (built) => built.modules,
+    );
     const uncovered = modules.filter((id) => {
       const [name, ...rest] = id.split('/');
+
       if (id === '(entry)' || name === 'router') return false; // @marmeon/router/url: no classes, no injection
       // dist/x.js → src/x.ts(x): what package.json's globs name
-      const source = ['.ts', '.tsx'].map((ext) => rest.join('/').replace(/^dist\//, 'src/').replace(/\.js$/, ext)).find((file) => existsSync(join(PACKAGES, name!, file)));
+      const source = ['.ts', '.tsx']
+        .map((ext) =>
+          rest
+            .join('/')
+            .replace(/^dist\//, 'src/')
+            .replace(/\.js$/, ext),
+        )
+        .find((file) => existsSync(join(PACKAGES, name!, file)));
       const globs: string[] = JSON.parse(readFileSync(join(PACKAGES, name!, 'package.json'), 'utf8')).marmeon?.browser ?? [];
+
       return !source || !globs.some((glob) => matchesGlob(source, glob));
     });
+
     expect(uncovered, 'Browser modules outside their package\'s "marmeon": { "browser": [...] } — add them there').toEqual([]);
   }, 60_000);
 });
@@ -390,7 +526,7 @@ describe('a production bundle says codes, not explanations', () => {
     'is not defined in the browser',
     'has an invalid layout',
     'must be used inside the app createMarmeonApp() renders',
-    'needs the app\'s messages',
+    "needs the app's messages",
     'Hydration mismatch',
     'is not on screen: what is kept for it is detached',
     'has no heading (h1–h3)',
@@ -406,11 +542,13 @@ describe('a production bundle says codes, not explanations', () => {
 
   it.each(['core', 'emptyApp', 'minimalApp', 'everything', 'table'] as const)('%s', (name) => {
     const { code, lazyCode } = bundle(name);
+
     expect(EXPLANATIONS.filter((text) => `${code}\n${lazyCode}`.includes(text))).toEqual([]);
   });
 
   it('the full bundle throws the codes instead', () => {
     const codes = new Set(bundle('everything').code.match(/\[marmeon:[CR]\d+\]/g));
+
     for (const code of ['C1', 'C2', 'R1', 'R2', 'R9', 'R10', 'R12']) expect(codes, code).toContain(`[marmeon:${code}]`);
   });
 
@@ -419,8 +557,15 @@ describe('a production bundle says codes, not explanations', () => {
       readdirSync(join(PACKAGES, dir), { recursive: true, encoding: 'utf8' })
         .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$|__fixtures__|test-window/.test(file))
         .map((file) => readFileSync(join(PACKAGES, dir, file), 'utf8'));
-    const used = sorted([...sources('http/src/client'), ...sources('react/src'), ...sources('table/src/client')].flatMap((text) => [...text.matchAll(/\[marmeon:([CR]\d+)\]/g)].map((match) => match[1]!)));
-    const rows = [...readFileSync(join(PACKAGES, '../docs/errors.md'), 'utf8').matchAll(/^\| ([CR]\d+) \|/gm)].map((match) => match[1]!);
+    const used = sorted(
+      [...sources('http/src/client'), ...sources('react/src'), ...sources('table/src/client')].flatMap((text) =>
+        [...text.matchAll(/\[marmeon:([CR]\d+)\]/g)].map((match) => match[1]!),
+      ),
+    );
+    const rows = [...readFileSync(join(PACKAGES, '../docs/errors.md'), 'utf8').matchAll(/^\| ([CR]\d+) \|/gm)].map(
+      (match) => match[1]!,
+    );
+
     expect(rows.length, 'a code listed twice in docs/errors.md').toBe(new Set(rows).size);
     expect(sorted(rows)).toEqual(used);
   });

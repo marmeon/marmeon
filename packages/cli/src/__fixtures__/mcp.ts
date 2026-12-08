@@ -10,7 +10,7 @@ const blank = join(repo, 'apps/blank-app');
 const BOOT_HOOK = [
   "import { appendFileSync } from 'node:fs';",
   "if (process.env.MCP_BOOT_LOG) appendFileSync(process.env.MCP_BOOT_LOG, 'boot\\n');",
-  "if (process.env.MCP_BOOT_NOISE) console.log(process.env.MCP_BOOT_NOISE);",
+  'if (process.env.MCP_BOOT_NOISE) console.log(process.env.MCP_BOOT_NOISE);',
   '',
 ].join('\n');
 
@@ -20,13 +20,21 @@ const BOOT_HOOK = [
  */
 export function mcpApp(env: readonly string[] = ['NODE_ENV=development']): string {
   const app = realpathSync(tempDir('marmeon-mcp-app-'));
-  cpSync(blank, app, { recursive: true, filter: (source) => !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source) });
+
+  cpSync(blank, app, {
+    recursive: true,
+    filter: (source) =>
+      !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source),
+  });
   symlinkSync(join(blank, 'node_modules'), join(app, 'node_modules'), 'dir');
   mkdirSync(join(app, 'storage'));
   const testEnv = readFileSync(join(blank, '.env.test'), 'utf8');
+
   writeFileSync(join(app, '.env'), `${env.join('\n')}\n${testEnv}`);
   const module = join(app, 'modules/system/index.ts');
+
   writeFileSync(module, BOOT_HOOK + readFileSync(module, 'utf8'));
+
   return app;
 }
 
@@ -34,6 +42,7 @@ export function mcpApp(env: readonly string[] = ['NODE_ENV=development']): strin
 export function mcpEnv(overrides: Record<string, string | undefined> = {}): Record<string, string> {
   const { MARMEON_CHILD: _child, NODE_ENV: _env, DB_DRIVER: _driver, DB_URL: _url, ...parent } = process.env;
   const env: Record<string, string | undefined> = { ...parent, NO_COLOR: '1', ...overrides };
+
   return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
@@ -61,23 +70,29 @@ export function mcpSession(cwd: string, env: Record<string, string> = mcpEnv({ N
   let stderr = '';
   let rest = '';
   let nextId = 1;
+
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
     const parts = (rest + chunk).split('\n');
+
     rest = parts.pop() ?? '';
     for (const line of parts) {
       stdoutLines.push(line);
       const message = parse(line);
+
       if (typeof message?.id === 'number') waiting.get(message.id)?.(message);
     }
   });
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
   const ended = new Promise<number | null>((resolve) => child.once('close', (code) => resolve(code)));
-  const send = (message: Record<string, unknown>) => void child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const send = (message: Record<string, unknown>) =>
+    void child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+
   return {
     child,
     send,
     request(method, params = {}) {
       const id = nextId++;
+
       return new Promise((resolve) => {
         waiting.set(id, resolve);
         send({ id, method, params });
@@ -87,6 +102,7 @@ export function mcpSession(cwd: string, env: Record<string, string> = mcpEnv({ N
     stderr: () => stderr,
     close() {
       child.stdin.end();
+
       return ended;
     },
   };
@@ -107,8 +123,14 @@ export function isFrame(line: string): boolean {
 
 /** `initialize` and the notification that follows it, the way a client of the 2025 revision opens a session. */
 export async function initialize(session: McpSession, protocolVersion = '2025-06-18'): Promise<Record<string, any>> {
-  const response = await session.request('initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  const response = await session.request('initialize', {
+    protocolVersion,
+    capabilities: {},
+    clientInfo: { name: 'test', version: '1' },
+  });
+
   session.send({ method: 'notifications/initialized' });
+
   return response;
 }
 

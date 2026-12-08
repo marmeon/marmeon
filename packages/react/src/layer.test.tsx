@@ -38,6 +38,7 @@ function Edit({ name, errors = {} }: { name: string; errors?: Record<string, str
   const page = usePage<{ name: string }>();
   const router = useRouter();
   const { visit } = router;
+
   return (
     <section>
       <Head title="Edit profile" />
@@ -51,7 +52,13 @@ function Edit({ name, errors = {} }: { name: string; errors?: Record<string, str
       <button
         type="button"
         data-testid="save-optimistic"
-        onClick={() => void visit('/users/1', { method: 'put', data: { name: 'B' }, optimistic: router.optimistic(() => ({ name: 'Saving…' })) })}
+        onClick={() =>
+          void visit('/users/1', {
+            method: 'put',
+            data: { name: 'B' },
+            optimistic: router.optimistic(() => ({ name: 'Saving…' })),
+          })
+        }
       >
         Save at once
       </button>
@@ -70,6 +77,7 @@ function Edit({ name, errors = {} }: { name: string; errors?: Record<string, str
 
 function Confirm() {
   const layer = useLayer();
+
   return (
     <section>
       <h2>Sure?</h2>
@@ -83,6 +91,7 @@ function Confirm() {
     </section>
   );
 }
+
 Confirm.layer = 'slideover' as const;
 
 function Rename() {
@@ -111,20 +120,34 @@ function SignIns() {
 
 function AsPage() {
   const layer = useLayer();
+
   return <p data-testid="as-page">{String(layer.isLayer)}</p>;
 }
 
 const pages: Record<string, PageComponent> = { Profile, Edit, Confirm, Rename, SignIns, AsPage, Done };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const routes: RouteManifest = {
   edit: { method: 'get', path: '/users/1/edit' },
   confirm: { method: 'get', path: '/users/1/confirm' },
   rename: { method: 'get', path: '/users/1/rename' },
   'sign-ins': { method: 'get', path: '/islands/sign-ins' },
 };
-const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null });
-const layer = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ ...page(name, url, props), layer: { key: `app/${name}`, base: '/users/1' } });
-const respond = (body: object, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...headers } });
+const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+});
+const layer = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  ...page(name, url, props),
+  layer: { key: `app/${name}`, base: '/users/1' },
+});
+const respond = (body: object, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...headers } });
 
 let server: (url: string, init: RequestInit) => Response | Promise<Response>;
 let requests: { url: string; method: string; headers: Record<string, string> }[];
@@ -139,16 +162,24 @@ beforeEach(() => {
   document.body.removeAttribute('style');
   requests = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
-    requests.push({ url: String(input).replace(window.location.origin, ''), method: init.method ?? 'GET', headers: { ...(init.headers as Record<string, string>) } });
+    requests.push({
+      url: String(input).replace(window.location.origin, ''),
+      method: init.method ?? 'GET',
+      headers: { ...(init.headers as Record<string, string>) },
+    });
+
     return server(String(input).replace(window.location.origin, ''), init);
   });
   server = (url, init) => {
     const { pathname } = new URL(url, location.href);
+
     if (pathname === '/islands/sign-ins') return respond(page('SignIns', pathname), { [REGION_HEADER]: 'island' });
     if (pathname === '/users/1/edit') return respond(layer('Edit', pathname, { name: 'Ada' }));
     if (pathname === '/users/1/rename') return respond(layer('Rename', pathname));
     if (pathname === '/users/1/confirm') return respond(layer('Confirm', pathname));
-    if (pathname === '/users/1' && init.method === 'PUT') return respond(layer('Edit', '/users/1/edit', { name: 'Ada', errors: { name: 'Too short.' } }));
+    if (pathname === '/users/1' && init.method === 'PUT')
+      return respond(layer('Edit', '/users/1/edit', { name: 'Ada', errors: { name: 'Too short.' } }));
+
     return new Response('not found', { status: 404 });
   };
 });
@@ -160,9 +191,14 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   await Promise.all((initial.layers ?? []).map((layered) => loadView(resolve, layered.component)));
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (selector: string) => container.querySelector(selector);
@@ -175,6 +211,7 @@ describe('Layers in React', () => {
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     const islands = () => requests.filter((request) => request.headers[REGION_HEADER] === 'island').length;
+
     expect(islands()).toBe(1);
     const heading = $('[data-testid="name"]');
 
@@ -183,6 +220,7 @@ describe('Layers in React', () => {
     for (let tries = 0; tries < 100 && dialogs().length === 0; tries++) await wait();
     expect(requests.at(-1)).toMatchObject({ url: '/users/1/edit', headers: { [REGION_HEADER]: 'layer' } });
     const [dialog] = dialogs();
+
     expect(dialog!.getAttribute('aria-modal')).toBe('true');
     expect(dialog!.getAttribute('data-variant')).toBe('modal');
     // Named by its heading.
@@ -207,6 +245,7 @@ describe('Layers in React', () => {
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     const opener = $('[data-testid="edit"]') as HTMLAnchorElement;
+
     opener.focus();
     await act(async () => opener.click());
     await wait();
@@ -224,6 +263,7 @@ describe('Layers in React', () => {
     await wait();
     let scrollY = 600;
     const original = Object.getOwnPropertyDescriptor(window, 'scrollY');
+
     Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY });
     const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(((options: ScrollToOptions) => {
       scrollY = options.top ?? scrollY;
@@ -234,6 +274,7 @@ describe('Layers in React', () => {
       if (!options?.preventScroll) scrollY = 20_000;
       focus.call(this, options);
     });
+
     try {
       await click('[data-testid="edit"]');
       await wait();
@@ -256,10 +297,12 @@ describe('Layers in React', () => {
     await wait();
     let scrollY = 600;
     const original = Object.getOwnPropertyDescriptor(window, 'scrollY');
+
     Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY });
     const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(((options: ScrollToOptions) => {
       scrollY = options.top ?? scrollY;
     }) as typeof window.scrollTo);
+
     document.body.style.position = 'relative';
     document.body.style.top = '5px';
     try {
@@ -289,6 +332,7 @@ describe('Layers in React', () => {
     await wait();
     // A 15px classic scrollbar: the window is wider than the document's client width.
     const original = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth');
+
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, get: () => window.innerWidth - 15 });
     try {
       await click('[data-testid="edit"]');
@@ -311,6 +355,7 @@ describe('Layers in React', () => {
       if (options.behavior === 'instant') pending = null;
     }) as typeof window.scrollTo);
     const focus = HTMLElement.prototype.focus;
+
     vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       if (!options?.preventScroll) pending = 20_000;
       focus.call(this, options);
@@ -327,6 +372,7 @@ describe('Layers in React', () => {
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     const opener = $('[data-testid="edit"]') as HTMLAnchorElement;
+
     (document.activeElement as HTMLElement | null)?.blur();
     expect(document.activeElement).toBe(document.body);
     await act(async () => opener.click());
@@ -344,6 +390,7 @@ describe('Layers in React', () => {
     await wait();
     const opener = $('[data-testid="edit"]') as HTMLAnchorElement;
     const before = requests.length;
+
     await act(async () => void opener.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })));
     await act(async () => void opener.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })));
     await wait();
@@ -358,6 +405,7 @@ describe('Layers in React', () => {
     await click('[data-testid="edit"]');
     await wait();
     const cancel = new Event('cancel', { cancelable: true });
+
     await act(async () => void dialogs()[0]!.dispatchEvent(cancel));
     await wait(30);
     expect(cancel.defaultPrevented).toBe(true);
@@ -370,6 +418,7 @@ describe('Layers in React', () => {
     await click('[data-testid="edit"]');
     await wait();
     const field = $('[data-testid="field"]') as HTMLInputElement;
+
     field.value = 'A';
 
     await click('[data-testid="save"]');
@@ -384,6 +433,7 @@ describe('Layers in React', () => {
   it('a form inside the layer shows its optimistic patch while it is sent — the layer’s, gone when the answer lands', async () => {
     let answer!: (response: Response) => void;
     const saving = server;
+
     server = (url, init) => (init.method === 'PUT' ? new Promise((resolve) => (answer = resolve)) : saving(url, init));
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
@@ -401,11 +451,17 @@ describe('Layers in React', () => {
   it('closeLayer() from the server closes it — and reloads what is beneath', async () => {
     server = (url, init) => {
       const { pathname } = new URL(url, location.href);
+
       if (pathname === '/islands/sign-ins') return respond(page('SignIns', pathname), { [REGION_HEADER]: 'island' });
       if (pathname === '/users/1/edit') return respond(layer('Edit', pathname, { name: 'Ada' }));
-      if (init.method === 'PUT') return new Response(JSON.stringify({ close: { layers: 1, reload: ['name'] } }), { headers: { [LAYER_CLOSE_HEADER]: 'true' } });
+      if (init.method === 'PUT')
+        return new Response(JSON.stringify({ close: { layers: 1, reload: ['name'] } }), {
+          headers: { [LAYER_CLOSE_HEADER]: 'true' },
+        });
+
       return respond(page('Profile', '/users/1', { name: 'Grace' }));
     };
+
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     await click('[data-testid="edit"]');
@@ -449,6 +505,7 @@ describe('Layers in React', () => {
     const modal = new WeakSet<Element>();
     const showModal = HTMLDialogElement.prototype.showModal;
     const focus = HTMLElement.prototype.focus;
+
     vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) {
       showModal.call(this);
       modal.add(this);
@@ -456,9 +513,14 @@ describe('Layers in React', () => {
     });
     const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       const dialog = this.closest('dialog');
-      const inert = dialog && !modal.has(dialog) && [...document.querySelectorAll('dialog')].some((other) => other !== dialog && modal.has(other));
+      const inert =
+        dialog &&
+        !modal.has(dialog) &&
+        [...document.querySelectorAll('dialog')].some((other) => other !== dialog && modal.has(other));
+
       if (!inert) focus.call(this, options);
     });
+
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     await click('[data-testid="edit"]');
@@ -485,6 +547,7 @@ describe('Layers in React', () => {
       </>
     );
     const state = { key: 'two', depth: 1, isLayer: true, close: async () => {} } as unknown as LayerState;
+
     await act(async () => {
       root = createRoot(container);
       root.render(
@@ -502,6 +565,7 @@ describe('Layers in React', () => {
     let release: (() => void) | undefined;
     const Gate = ({ blocked }: { blocked: boolean }) => {
       if (blocked) throw new Promise<void>((resolve) => (release = resolve));
+
       return <input data-testid="gated" autoFocus />;
     };
     const state = { key: 'gate', depth: 1, isLayer: true, close: async () => {} } as unknown as LayerState;
@@ -514,6 +578,7 @@ describe('Layers in React', () => {
         </LayerDialog>
       </Suspense>
     );
+
     await act(async () => {
       root = createRoot(container);
       root.render(tree(false));
@@ -554,16 +619,20 @@ describe('Layers in React', () => {
   it('an answer with another view replaces the layer in place: the dialog stays (never hidden while the view loads), named anew', async () => {
     server = (url, init) => {
       const { pathname } = new URL(url, location.href);
+
       if (pathname === '/islands/sign-ins') return respond(page('SignIns', pathname), { [REGION_HEADER]: 'island' });
       if (init.method === 'PUT') return respond({ ...page('Done', '/users/1'), layer: { key: 'app/Edit', base: '/users/1' } });
+
       return respond(layer('Edit', pathname, { name: 'Ada' }));
     };
+
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     await click('[data-testid="edit"]');
     await wait();
     const [dialog] = dialogs();
     const closes: string[] = [];
+
     dialog!.addEventListener('close', () => closes.push('closed'));
     await click('[data-testid="save"]');
     await wait(30);
@@ -580,6 +649,7 @@ describe('Layers in React', () => {
     await click('[data-testid="confirm"]');
     await wait();
     const top = dialogs()[1]!;
+
     await act(async () => {
       top.dispatchEvent(new Event('cancel', { cancelable: true }));
       top.dispatchEvent(new Event('cancel', { cancelable: true }));
@@ -593,10 +663,12 @@ describe('Layers in React', () => {
     await mount(page('Profile', '/users/1', { name: 'Ada' }));
     await wait();
     const opener = $('[data-testid="edit"]') as HTMLAnchorElement;
+
     opener.focus();
     await act(async () => opener.click());
     await wait();
     const inner = $('[data-testid="confirm"]') as HTMLAnchorElement;
+
     inner.focus();
     await act(async () => inner.click());
     await wait();
@@ -607,11 +679,18 @@ describe('Layers in React', () => {
   });
 
   it('a deep link’s document renders its layers over the page — on the server as in the browser', async () => {
-    const document = { ...page('Profile', '/users/1', { name: 'Ada' }), layers: [layer('Edit', '/users/1/edit', { name: 'Ada' })] };
+    const document = {
+      ...page('Profile', '/users/1', { name: 'Ada' }),
+      layers: [layer('Edit', '/users/1/edit', { name: 'Ada' })],
+    };
     const Profile = await resolve('app/Profile');
+
     // What createMarmeonApp and the SSR entry load before rendering a deep link: the layer stack, the layer's view.
     await Promise.all([loadLayerStack(), loadView(resolve, 'app/Edit')]);
-    const html = renderToString(<MarmeonApp initialPage={document} initialComponent={Profile} resolve={resolve} routes={routes} />);
+    const html = renderToString(
+      <MarmeonApp initialPage={document} initialComponent={Profile} resolve={resolve} routes={routes} />,
+    );
+
     expect(html).toContain('data-marmeon-layer="app/Edit"');
     expect(html).toContain('<dialog open=""');
 

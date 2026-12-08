@@ -18,7 +18,9 @@ export const CsrfConfig = defineConfig('csrf', {
      * Other origins allowed to post to this app, comma-separated (`https://admin.example.com`) — scheme, host and port, no
      * path. The app's own origin — the one a request reaches it at, and `APP_URL`'s — is always allowed.
      */
-    CSRF_TRUSTED_ORIGINS: env.list(env.url({ message: ORIGIN }).check((origin) => new URL(origin).origin === origin.replace(/\/$/, ''), ORIGIN)).default([]),
+    CSRF_TRUSTED_ORIGINS: env
+      .list(env.url({ message: ORIGIN }).check((origin) => new URL(origin).origin === origin.replace(/\/$/, ''), ORIGIN))
+      .default([]),
     /** The app's address: its origin may always post (behind a proxy whose `X-Forwarded-*` the app does not trust, too). */
     APP_URL: env.string().optional(),
   }),
@@ -61,13 +63,26 @@ export class CsrfProtection {
   except(...paths: string[]): this {
     for (const path of paths) {
       if (path !== '' && !/^\/[^/*]+(?:\/|$)/.test(path)) {
-        throw new TypeError(`CSRF exclusion '${path}' must start with a fixed segment ('/webhooks/*'); write each locale out ('/de/unsubscribe/*'); the default locale without a prefix is '/unsubscribe/*'. A placeholder up front covers routes that need the protection.`);
+        throw new TypeError(
+          `CSRF exclusion '${path}' must start with a fixed segment ('/webhooks/*'); write each locale out ('/de/unsubscribe/*'); the default locale without a prefix is '/unsubscribe/*'. A placeholder up front covers routes that need the protection.`,
+        );
       }
+
       // `**` is split off first, so that the single `*` inside the pieces stops at a `/`.
-      const pattern = path.split('**').map((piece) => piece.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*');
+      const pattern = path
+        .split('**')
+        .map((piece) =>
+          piece
+            .split('*')
+            .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+            .join('[^/]*'),
+        )
+        .join('.*');
       const regexp = new RegExp(`^${pattern}$`);
+
       this.#except.push(regexp);
     }
+
     return this;
   }
 
@@ -78,15 +93,20 @@ export class CsrfProtection {
    */
   disable(): this {
     if (this.#protected) {
-      throw new Error('CsrfProtection.disable() runs only in development and tests — a test app turns CSRF protection off by itself (createTestApp(app, { csrf: true }) keeps it on).');
+      throw new Error(
+        'CsrfProtection.disable() runs only in development and tests — a test app turns CSRF protection off by itself (createTestApp(app, { csrf: true }) keeps it on).',
+      );
     }
+
     this.#enabled = false;
+
     return this;
   }
 
   /** @internal Turns verification on again after {@link CsrfProtection.disable}. */
   enable(): this {
     this.#enabled = true;
+
     return this;
   }
 
@@ -112,7 +132,14 @@ export class VerifyCsrfToken {
   readonly #environment: EnvironmentConfig;
 
   /** @internal Built by the container. */
-  constructor(session: Session, protection: CsrfProtection, config: CsrfConfig, sessionConfig: SessionConfig, signer: UrlSigner, environment: EnvironmentConfig) {
+  constructor(
+    session: Session,
+    protection: CsrfProtection,
+    config: CsrfConfig,
+    sessionConfig: SessionConfig,
+    signer: UrlSigner,
+    environment: EnvironmentConfig,
+  ) {
     this.#session = session;
     this.#protection = protection;
     this.#config = config;
@@ -126,9 +153,16 @@ export class VerifyCsrfToken {
     // A route behind `verifyWebhook()` is signed by its sender, who has no session: the signature is its protection, and only a route
     // that names the middleware skips the check.
     const signed = ctx.route?.middleware.some(isWebhookMiddleware) === true;
+
     // The signature last: only a write to a route with `withoutCsrf` pays for the HMAC.
-    if (!signed && !READING.has(request.method) && !this.#protection.skips(new URL(request.url).pathname) && !this.#validlySigned(ctx)) {
+    if (
+      !signed &&
+      !READING.has(request.method) &&
+      !this.#protection.skips(new URL(request.url).pathname) &&
+      !this.#validlySigned(ctx)
+    ) {
       const from = this.#origin(request);
+
       if (from === 'foreign') throw new HttpError(403, 'Cross-site request refused.', {}, { key: 'marmeon.errors.cross_site' });
       if (from === 'unknown' && !(await this.#tokenMatches(ctx))) {
         // The hint has no translation key: the handler would show the translated plain text instead of it.
@@ -136,8 +170,10 @@ export class VerifyCsrfToken {
         throw new HttpError(419, 'CSRF token mismatch.', {}, { key: 'marmeon.errors.csrf' });
       }
     }
+
     // After the route: the token may have been rotated (login, logout).
     const response = await next();
+
     // A read-only request (an island) sets no cookie: the page's own requests keep the browser's token current. A
     // session that is not kept (a guest's, nothing in it) has no token worth sending: it would not be valid next time.
     if (this.#session.readOnly || !this.#session.persists) return response;
@@ -145,11 +181,13 @@ export class VerifyCsrfToken {
     // The token is made here if nothing needed it before: a kept session always gets its cookie.
     // Sent when it differs from the browser's: a cookie on every response would let a shared cache that stores one hand the token to a stranger.
     const token = this.#session.token();
+
     if (ctx.cookies.get(XSRF_COOKIE) !== token) {
       ctx.cookies.set(XSRF_COOKIE, token, { httpOnly: false, secure, sameSite });
       // It holds only with the session this request writes: a failed save expires it.
       this.#session.bindCookie(XSRF_COOKIE, { secure, sameSite });
     }
+
     return response;
   }
 
@@ -160,26 +198,35 @@ export class VerifyCsrfToken {
   #validlySigned(ctx: HttpContext): boolean {
     for (const layer of ctx.route?.middleware ?? []) {
       const rule = withoutCsrfSignature(layer);
+
       if (rule !== undefined) return this.#signer.hasValidSignature(ctx.request.url, { forever: rule.forever });
     }
+
     return false;
   }
 
   /** Where the browser says the request comes from: this app (or an origin it trusts), elsewhere, or it does not say. */
   #origin(request: Request): 'own' | 'foreign' | 'unknown' {
     const site = request.headers.get('sec-fetch-site');
+
     if (site === 'same-origin') return 'own';
     const origin = request.headers.get('origin');
-    if (site === 'same-site' || site === 'cross-site') return origin !== null && this.#trusted(origin, request) ? 'own' : 'foreign';
+
+    if (site === 'same-site' || site === 'cross-site')
+      return origin !== null && this.#trusted(origin, request) ? 'own' : 'foreign';
     // No Fetch Metadata (or `none`, or a value this code does not know): the Origin decides — and without one, the token.
     if (origin === null) return 'unknown';
+
     return this.#trusted(origin, request) ? 'own' : 'foreign';
   }
 
   /** The app's own origin — as reached, or `APP_URL`'s — or a trusted one. `null` is no origin at all: never trusted. */
   #trusted(origin: string, request: Request): boolean {
     if (origin === 'null') return false;
-    return origin === this.#config.appOrigin || this.#config.trustedOrigins.includes(origin) || origin === new URL(request.url).origin;
+
+    return (
+      origin === this.#config.appOrigin || this.#config.trustedOrigins.includes(origin) || origin === new URL(request.url).origin
+    );
   }
 
   async #tokenMatches(ctx: HttpContext): Promise<boolean> {
@@ -188,6 +235,7 @@ export class VerifyCsrfToken {
     // Compared, not handed out (and never made here): a refused request does not make a new session worth keeping, and
     // a session without a token matches nothing.
     const token = this.#session.currentToken();
+
     return typeof field === 'string' && token !== undefined && constantTimeEquals(field, token);
   }
 }
@@ -195,5 +243,6 @@ export class VerifyCsrfToken {
 function constantTimeEquals(a: string, b: string): boolean {
   const left = new TextEncoder().encode(a);
   const right = new TextEncoder().encode(b);
+
   return left.byteLength === right.byteLength && timingSafeEqual(left, right);
 }

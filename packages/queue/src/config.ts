@@ -35,9 +35,20 @@ export const QueueConfig = defineConfig('queue', {
   resolve: (e) => {
     const connections: Record<string, QueueConnectionOptions> = {
       sync: { driver: 'sync', queue: 'default' },
-      database: { driver: 'database', queue: e.QUEUE_DATABASE_QUEUE, connection: e.QUEUE_DATABASE_CONNECTION, retryAfterSeconds: e.QUEUE_DATABASE_RETRY_AFTER_SECONDS },
-      redis: { driver: 'redis', queue: e.QUEUE_REDIS_QUEUE, connection: e.QUEUE_REDIS_CONNECTION, retryAfterSeconds: e.QUEUE_REDIS_RETRY_AFTER_SECONDS },
+      database: {
+        driver: 'database',
+        queue: e.QUEUE_DATABASE_QUEUE,
+        connection: e.QUEUE_DATABASE_CONNECTION,
+        retryAfterSeconds: e.QUEUE_DATABASE_RETRY_AFTER_SECONDS,
+      },
+      redis: {
+        driver: 'redis',
+        queue: e.QUEUE_REDIS_QUEUE,
+        connection: e.QUEUE_REDIS_CONNECTION,
+        retryAfterSeconds: e.QUEUE_REDIS_RETRY_AFTER_SECONDS,
+      },
     };
+
     return {
       default: e.QUEUE_DRIVER,
       connections,
@@ -55,11 +66,13 @@ export type QueueConfig = ConfigOf<typeof QueueConfig>;
 export function queueTablesConnection(container: Resolver): string {
   const jobs = queueJobsConnection(container);
   const config = container.make(QueueConfig);
+
   if (config.failed.driver === 'database' && config.failed.connection !== jobs) {
     throw new Error(
       `The migration of make:queue-table creates jobs and failed_jobs on one connection, QUEUE_DATABASE_CONNECTION (${jobs}) — but QUEUE_FAILED_CONNECTION is ${config.failed.connection}. Split it: this migration keeps jobs with connection: '${jobs}', a migration of its own creates failed_jobs with connection: '${config.failed.connection}' — or let both use one connection.`,
     );
   }
+
   return jobs;
 }
 
@@ -69,5 +82,6 @@ export function queueTablesConnection(container: Resolver): string {
  */
 export function queueJobsConnection(container: Resolver): string {
   const database = container.make(QueueConfig).connections.database;
+
   return database && 'connection' in database ? database.connection : 'default';
 }

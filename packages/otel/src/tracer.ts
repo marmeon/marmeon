@@ -1,5 +1,13 @@
 import { REDACTED, type Application, type LogContextSources, type Redactor } from '@marmeon/core';
-import { channels, type ChannelMessage, type DbQueryMessage, type HttpRequestMessage, type QueueDispatchMessage, type QueueJobMessage, type TracingName } from '@marmeon/core/diagnostics';
+import {
+  channels,
+  type ChannelMessage,
+  type DbQueryMessage,
+  type HttpRequestMessage,
+  type QueueDispatchMessage,
+  type QueueJobMessage,
+  type TracingName,
+} from '@marmeon/core/diagnostics';
 import type { Attributes, Context, Link, Span, SpanKind, SpanOptions } from '@opentelemetry/api';
 import type { OtelApi } from './api.ts';
 
@@ -36,7 +44,8 @@ export interface InstrumentOptions {
 
 const KNOWN_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH']);
 const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
-const OPERATION = /^\s*(?:\(\s*)?(select|insert|update|delete|with|create|drop|alter|truncate|begin|commit|rollback|savepoint|release|pragma|explain)\b/i;
+const OPERATION =
+  /^\s*(?:\(\s*)?(select|insert|update|delete|with|create|drop|alter|truncate|begin|commit|rollback|savepoint|release|pragma|explain)\b/i;
 const TARGET = /\b(?:from|into|update|table(?: if (?:not )?exists)?)\s+(?:"([^"]+)"|`([^`]+)`|([\w.]+))/gi;
 const DB_SYSTEMS: Readonly<Record<string, string>> = { sqlite: 'sqlite', pgsql: 'postgresql', mysql: 'mysql' };
 const MESSAGING_SYSTEM = 'marmeon';
@@ -44,6 +53,7 @@ const MESSAGING_SYSTEM = 'marmeon';
 /** The W3C `traceparent` of a span's context (`00-<trace id>-<span id>-<flags>`). */
 export function traceparentOf(span: Span): string {
   const { traceId, spanId, traceFlags } = span.spanContext();
+
   return `00-${traceId}-${spanId}-${(traceFlags & 0xff).toString(16).padStart(2, '0')}`;
 }
 
@@ -64,16 +74,37 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
   const offs: (() => void)[] = [];
 
   const deployment: Attributes = options.environment === undefined ? {} : { 'deployment.environment.name': options.environment };
-  const start = (message: object, name: string, kind: SpanKind, attributes: Attributes, parent: Context = api.context.active(), extra: SpanOptions = {}): Span => {
-    const span = tracer.startSpan(name, { kind, startTime: (message as { startedAt: number }).startedAt, attributes: clean({ ...deployment, ...attributes }), ...extra }, parent);
+  const start = (
+    message: object,
+    name: string,
+    kind: SpanKind,
+    attributes: Attributes,
+    parent: Context = api.context.active(),
+    extra: SpanOptions = {},
+  ): Span => {
+    const span = tracer.startSpan(
+      name,
+      {
+        kind,
+        startTime: (message as { startedAt: number }).startedAt,
+        attributes: clean({ ...deployment, ...attributes }),
+        ...extra,
+      },
+      parent,
+    );
+
     spans.set(message, span);
+
     return span;
   };
   const failed = (span: Span, error: unknown) => {
     span.recordException(exceptionOf(error, redactor));
     span.setAttribute('error.type', errorType(error));
     typed.add(span);
-    span.setStatus({ code: api.SpanStatusCode.ERROR, message: redactor.text(error instanceof Error ? error.message : String(error)) });
+    span.setStatus({
+      code: api.SpanStatusCode.ERROR,
+      message: redactor.text(error instanceof Error ? error.message : String(error)),
+    });
   };
   /** Failed without an exception (`job.fail()`): the error status, and `error.type` as the conventions say when none is known. */
   const failedWithoutError = (span: Span) => {
@@ -85,10 +116,12 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
     <M extends object>(finish?: (span: Span, message: M) => void) =>
     (message: M) => {
       const span = spans.get(message);
+
       if (!span) return;
       spans.delete(message);
       finish?.(span, message);
       const error = (message as { error?: unknown }).error;
+
       if (error !== undefined && !typed.has(span)) failed(span, error);
       span.end();
     };
@@ -97,15 +130,21 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
    * caller's valid `traceparent` a link only (its sampled flag decides nothing here), its baggage dropped.
    */
   const incoming = (headers: Headers): { parent: Context; links: Link[] | undefined } => {
-    if (options.trustTraceparent) return { parent: api.propagation.extract(api.context.active(), headers, HEADER_GETTER), links: undefined };
+    if (options.trustTraceparent)
+      return { parent: api.propagation.extract(api.context.active(), headers, HEADER_GETTER), links: undefined };
     const caller = api.trace.getSpanContext(api.propagation.extract(api.ROOT_CONTEXT, headers, HEADER_GETTER));
-    return { parent: api.trace.deleteSpan(api.context.active()), links: caller && api.isSpanContextValid(caller) ? [{ context: caller }] : undefined };
+
+    return {
+      parent: api.trace.deleteSpan(api.context.active()),
+      links: caller && api.isSpanContextValid(caller) ? [{ context: caller }] : undefined,
+    };
   };
   /** Every traced operation's work runs in its span's context. */
   const wrap = (name: Exclude<TracingName, 'db.query'>) =>
     offs.push(
       channels.around(app, name, (message: object, run) => {
         const span = spans.get(message);
+
         if (span) api.context.with(api.trace.setSpan(api.context.active(), span), run);
         else run();
       }),
@@ -116,31 +155,47 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
     channels.subscribe(app, 'http.request', {
       start: (request) => {
         const url = parseUrl(request.url);
-        const { parent, links } = request.inProcess ? { parent: api.context.active(), links: undefined } : incoming(request.headers);
+        const { parent, links } = request.inProcess
+          ? { parent: api.context.active(), links: undefined }
+          : incoming(request.headers);
         const method = KNOWN_METHODS.has(request.method) ? request.method : '_OTHER';
-        start(request, method === '_OTHER' ? 'HTTP' : method, request.inProcess ? api.SpanKind.INTERNAL : api.SpanKind.SERVER, {
-          'http.request.method': method,
-          'http.request.method_original': method === '_OTHER' ? request.method : undefined,
-          'url.scheme': url?.protocol.replace(/:$/, ''),
-          'server.address': url?.hostname,
-          'server.port': url?.port ? Number(url.port) : undefined,
-          'user_agent.original': nonEmpty(request.headers.get('user-agent'), (value) => redactor.text(value)),
-          'marmeon.request.id': request.requestId,
-          'marmeon.region': request.region,
-          ...capturedHeaders(request, requestHeaders, redactor),
-        }, parent, links ? { links } : {});
+
+        start(
+          request,
+          method === '_OTHER' ? 'HTTP' : method,
+          request.inProcess ? api.SpanKind.INTERNAL : api.SpanKind.SERVER,
+          {
+            'http.request.method': method,
+            'http.request.method_original': method === '_OTHER' ? request.method : undefined,
+            'url.scheme': url?.protocol.replace(/:$/, ''),
+            'server.address': url?.hostname,
+            'server.port': url?.port ? Number(url.port) : undefined,
+            'user_agent.original': nonEmpty(request.headers.get('user-agent'), (value) => redactor.text(value)),
+            'marmeon.request.id': request.requestId,
+            'marmeon.region': request.region,
+            ...capturedHeaders(request, requestHeaders, redactor),
+          },
+          parent,
+          links ? { links } : {},
+        );
       },
       end: ender<HttpRequestMessage>((span, request) => {
         const url = parseUrl(request.url);
         const status = request.status ?? 500;
         const method = KNOWN_METHODS.has(request.method) ? request.method : 'HTTP';
+
         if (request.routePath !== undefined) span.updateName(`${method} ${request.routePath}`);
         span.setAttributes(
           clean({
             'http.route': request.routePath,
             'http.response.status_code': status,
             'url.path': redactedPath(request.path, request.routePath, redactor),
-            'url.query': url && url.search.length > 1 ? (recordQueryValues ? redactor.queryText(url.search.slice(1)) : redactor.text(queryKeys(url.search))) : undefined,
+            'url.query':
+              url && url.search.length > 1
+                ? recordQueryValues
+                  ? redactor.queryText(url.search.slice(1))
+                  : redactor.text(queryKeys(url.search))
+                : undefined,
             'marmeon.route.name': request.route,
             'marmeon.controller': request.controller,
           }),
@@ -160,6 +215,7 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
     channels.subscribe(app, 'exception', (exception) => {
       if (exception.status < 500) return;
       const span = api.trace.getSpan(api.context.active());
+
       if (!span?.isRecording()) return;
       span.recordException(exceptionOf(exception.error, redactor));
       span.setAttribute('error.type', errorType(exception.error));
@@ -174,6 +230,7 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
         const parent = api.context.active();
         // A statement outside of every traced operation (a health check, a CLI command) would be a trace of its own: none.
         const outer = api.trace.getSpan(parent);
+
         if (!outer || !api.isSpanContextValid(outer.spanContext())) return;
         const operation = OPERATION.exec(query.sql)?.[1]?.toUpperCase();
         const table = collectionOf(query.sql);
@@ -195,6 +252,7 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
           },
           parent,
         );
+
         if (query.error !== undefined) failed(span, query.error);
         span.end(query.startedAt + query.durationMs);
       },
@@ -205,20 +263,27 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
   offs.push(
     channels.subscribe(app, 'queue.dispatch', {
       start: (dispatch: QueueDispatchMessage) => {
-        const span = start(dispatch, dispatch.jobs.length === 1 ? `send ${dispatch.jobs[0]}` : dispatch.queue === '' ? 'send' : `send ${dispatch.queue}`, api.SpanKind.PRODUCER, {
-          'messaging.system': MESSAGING_SYSTEM,
-          'messaging.operation.type': 'send',
-          'messaging.operation.name': dispatch.kind,
-          'messaging.destination.name': dispatch.queue === '' ? undefined : dispatch.queue,
-          'messaging.batch.message_count': dispatch.jobs.length > 1 ? dispatch.jobs.length : undefined,
-          'marmeon.queue.connection': dispatch.connection,
-          'marmeon.queue.jobs': [...dispatch.jobs],
-          'marmeon.queue.delay': dispatch.delaySeconds > 0 ? dispatch.delaySeconds : undefined,
-        });
+        const span = start(
+          dispatch,
+          dispatch.jobs.length === 1 ? `send ${dispatch.jobs[0]}` : dispatch.queue === '' ? 'send' : `send ${dispatch.queue}`,
+          api.SpanKind.PRODUCER,
+          {
+            'messaging.system': MESSAGING_SYSTEM,
+            'messaging.operation.type': 'send',
+            'messaging.operation.name': dispatch.kind,
+            'messaging.destination.name': dispatch.queue === '' ? undefined : dispatch.queue,
+            'messaging.batch.message_count': dispatch.jobs.length > 1 ? dispatch.jobs.length : undefined,
+            'marmeon.queue.connection': dispatch.connection,
+            'marmeon.queue.jobs': [...dispatch.jobs],
+            'marmeon.queue.delay': dispatch.delaySeconds > 0 ? dispatch.delaySeconds : undefined,
+          },
+        );
+
         if (api.isSpanContextValid(span.spanContext())) dispatch.traceparent = traceparentOf(span);
       },
       end: ender<QueueDispatchMessage>((span, dispatch) => {
-        if (dispatch.jobs.length === 1 && dispatch.jobIds.length === 1) span.setAttribute('messaging.message.id', dispatch.jobIds[0]!);
+        if (dispatch.jobs.length === 1 && dispatch.jobIds.length === 1)
+          span.setAttribute('messaging.message.id', dispatch.jobIds[0]!);
         if (dispatch.batchId !== undefined) span.setAttribute('marmeon.queue.batch', dispatch.batchId);
       }),
     }),
@@ -230,6 +295,7 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
     channels.subscribe(app, 'queue.job', {
       start: (job: QueueJobMessage) => {
         const dispatched = job.traceparent === undefined ? undefined : remoteContext(api, job.traceparent);
+
         start(
           job,
           `process ${job.job}`,
@@ -266,6 +332,7 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
       channels.subscribe(app, name, {
         start: (message: ChannelMessage<N>) => {
           const { name: spanName, attributes } = describe(message);
+
           start(message, spanName, kind, attributes);
         },
         end: ender<ChannelMessage<N>>(finish),
@@ -277,7 +344,10 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
   simple(
     'schedule.task',
     api.SpanKind.INTERNAL,
-    (task) => ({ name: `schedule ${task.task}`, attributes: { 'marmeon.schedule.task': task.task, 'marmeon.schedule.reason': task.reason } }),
+    (task) => ({
+      name: `schedule ${task.task}`,
+      attributes: { 'marmeon.schedule.task': task.task, 'marmeon.schedule.reason': task.reason },
+    }),
     (span, task) => {
       span.setAttributes(clean({ 'marmeon.schedule.outcome': task.outcome, 'marmeon.schedule.skipped': task.skipped }));
       if (task.outcome === 'failed' && task.error === undefined) failedWithoutError(span);
@@ -287,7 +357,10 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
   simple(
     'mail.send',
     api.SpanKind.CLIENT,
-    (mail) => ({ name: `mail ${mail.mailable}`, attributes: { 'marmeon.mail.mailable': mail.mailable, 'marmeon.mail.mode': mail.mode } }),
+    (mail) => ({
+      name: `mail ${mail.mailable}`,
+      attributes: { 'marmeon.mail.mailable': mail.mailable, 'marmeon.mail.mode': mail.mode },
+    }),
     (span, mail) => {
       if (mail.to !== undefined) span.setAttribute('marmeon.mail.recipients', mail.to.length);
     },
@@ -297,10 +370,19 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
     api.SpanKind.INTERNAL,
     (notification) => ({
       name: `notify ${notification.notification}`,
-      attributes: { 'marmeon.notification': notification.notification, 'marmeon.notification.queued': notification.queued, 'marmeon.notification.recipient_type': notification.recipient.type },
+      attributes: {
+        'marmeon.notification': notification.notification,
+        'marmeon.notification.queued': notification.queued,
+        'marmeon.notification.recipient_type': notification.recipient.type,
+      },
     }),
     (span, notification) => {
-      span.setAttributes(clean({ 'marmeon.notification.channels': notification.channels ? [...notification.channels] : undefined, 'marmeon.notification.outcome': notification.outcome }));
+      span.setAttributes(
+        clean({
+          'marmeon.notification.channels': notification.channels ? [...notification.channels] : undefined,
+          'marmeon.notification.outcome': notification.outcome,
+        }),
+      );
     },
   );
   simple('live.refresh', api.SpanKind.PRODUCER, (refresh) => ({
@@ -310,7 +392,10 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
   simple(
     'render.ssr',
     api.SpanKind.INTERNAL,
-    (render) => ({ name: `render ${render.component}`, attributes: { 'marmeon.view': render.component, 'marmeon.ssr.complete': render.complete } }),
+    (render) => ({
+      name: `render ${render.component}`,
+      attributes: { 'marmeon.view': render.component, 'marmeon.ssr.complete': render.complete },
+    }),
     (span, render) => {
       if (render.streamed !== undefined) span.setAttribute('marmeon.ssr.streamed', render.streamed);
     },
@@ -321,10 +406,17 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
     offs.push(
       options.logContext.add(() => {
         const span = api.trace.getSpan(api.context.active());
+
         if (!span) return undefined;
         const context = span.spanContext();
+
         if (!api.isSpanContextValid(context)) return undefined;
-        return { trace_id: context.traceId, span_id: context.spanId, trace_flags: (context.traceFlags & 0xff).toString(16).padStart(2, '0') };
+
+        return {
+          trace_id: context.traceId,
+          span_id: context.spanId,
+          trace_flags: (context.traceFlags & 0xff).toString(16).padStart(2, '0'),
+        };
       }),
     );
   }
@@ -342,9 +434,12 @@ const HEADER_GETTER = {
 /** The context of a dispatch, from the `traceparent` stored with the job — a remote parent. */
 function remoteContext(api: OtelApi, traceparent: string): Context | undefined {
   const match = TRACEPARENT.exec(traceparent);
+
   if (!match) return undefined;
   const spanContext = { traceId: match[1]!, spanId: match[2]!, traceFlags: Number.parseInt(match[3]!, 16), isRemote: true };
+
   if (!api.isSpanContextValid(spanContext)) return undefined;
+
   return api.trace.setSpanContext(api.ROOT_CONTEXT, spanContext);
 }
 
@@ -364,10 +459,13 @@ function queryKeys(search: string): string {
 /** The one table a statement names (`from`, `into`, `update`) — none when it names several (a subquery): the name would guess. */
 function collectionOf(sql: string): string | undefined {
   const tables = new Set<string>();
+
   for (const match of sql.matchAll(TARGET)) {
     const name = match[1] ?? match[2] ?? match[3];
+
     if (name !== undefined && name !== '(' && !/^select$/i.test(name)) tables.add(name);
   }
+
   return tables.size === 1 ? [...tables][0] : undefined;
 }
 
@@ -393,6 +491,7 @@ function capturedHeaders(request: HttpRequestMessage, names: readonly string[], 
     names.flatMap((name) => (request.headers.has(name) ? [[name, request.headers.get(name)!] as const] : [])),
     { referer: request.refererRoutePath },
   );
+
   return Object.fromEntries(Object.entries(shown).map(([name, value]) => [`http.request.header.${name}`, [value]]));
 }
 
@@ -403,7 +502,9 @@ function nonEmpty(value: string | null | undefined, map: (value: string) => stri
 /** The attributes without `undefined` values (OpenTelemetry drops them, but warns). */
 function clean(attributes: Attributes): Attributes {
   const out: Attributes = {};
+
   for (const [key, value] of Object.entries(attributes)) if (value !== undefined) out[key] = value;
+
   return out;
 }
 
@@ -414,13 +515,25 @@ const OTHER_ERROR = '_OTHER';
 function errorType(error: unknown): string {
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
-    return error.constructor?.name && error.constructor !== Error ? error.constructor.name : typeof code === 'string' ? code : error.name;
+
+    return error.constructor?.name && error.constructor !== Error
+      ? error.constructor.name
+      : typeof code === 'string'
+        ? code
+        : error.name;
   }
+
   return typeof error;
 }
 
 /** The exception event of a span — its message and stack redacted like a log entry's. */
 function exceptionOf(error: unknown, redactor: Redactor): { name: string; message: string; stack?: string } {
-  if (error instanceof Error) return { name: errorType(error), message: redactor.text(error.message), ...(error.stack ? { stack: redactor.text(error.stack) } : {}) };
+  if (error instanceof Error)
+    return {
+      name: errorType(error),
+      message: redactor.text(error.message),
+      ...(error.stack ? { stack: redactor.text(error.stack) } : {}),
+    };
+
   return { name: typeof error, message: redactor.text(String(error)) };
 }

@@ -9,6 +9,7 @@ const ALAN = 2; // sees the table, may not export
 const EDSGER = 4; // exports, sees no e-mails
 
 let open: TableTestApp | undefined;
+
 afterEach(async () => {
   await open?.close();
   open = undefined;
@@ -21,8 +22,10 @@ describe.each(drivers)('exportCsv().onExport() (%s)', (driver) => {
   it('tells the recorder what was exported: the rows of the filtered query, the visible columns, the state, the route parameters', async () => {
     open = await tableApp(driver);
     const response = await download(open, EDSGER, 'sort=-name&filter[role]=member&search=a');
+
     expect(response.status).toBe(200);
     const text = await response.text();
+
     expect(open.recorder.exports).toEqual([
       [
         {
@@ -41,8 +44,18 @@ describe.each(drivers)('exportCsv().onExport() (%s)', (driver) => {
 
   it('runs once for a file of many batches, and the columns follow who exports', async () => {
     open = await tableApp(driver);
-    await open.insert(Array.from({ length: 1203 }, (_, index) => ({ id: 100 + index, team_id: 1, name: `Bulk ${index}`, email: `b${index}@example.com`, role: 'member', created_at: '2026-04-01 09:00:00' })));
+    await open.insert(
+      Array.from({ length: 1203 }, (_, index) => ({
+        id: 100 + index,
+        team_id: 1,
+        name: `Bulk ${index}`,
+        email: `b${index}@example.com`,
+        role: 'member',
+        created_at: '2026-04-01 09:00:00',
+      })),
+    );
     const text = await (await download(open, ADA)).text();
+
     expect(text.split('\r\n').filter(Boolean)).toHaveLength(1208);
     expect(open.recorder.exports).toHaveLength(1);
     expect(open.recorder.exports[0]![0].rows).toBe(1207);
@@ -66,8 +79,10 @@ describe.each(drivers)('exportCsv().onExport() (%s)', (driver) => {
     open = await tableApp(driver);
     open.recorder.failExport = true;
     const response = await download(open, ADA);
+
     expect(response.status, 'the file was sent although it could not be recorded').toBe(500);
     const text = await response.text();
+
     expect(text).toBe('{"message":"marmeon.status.500"}');
     expect(response.headers.get('content-disposition')).toBeNull();
     expect(open.recorder.exports).toEqual([]);
@@ -84,7 +99,17 @@ describe('onExport(Recorder)', () => {
     expect(() => exportCsv().onExport(Bad)).toThrow(TypeError);
     // @ts-expect-error a function is no class with handle
     expect(() => exportCsv().onExport(() => {})).toThrow(TypeError);
-    expect(exportCsv().onExport(Good).max(5).authorize(() => true).recorder).toBe(Good);
-    expect(exportCsv().max(5).authorize(() => true).onExport(Good).limit).toBe(5);
+    expect(
+      exportCsv()
+        .onExport(Good)
+        .max(5)
+        .authorize(() => true).recorder,
+    ).toBe(Good);
+    expect(
+      exportCsv()
+        .max(5)
+        .authorize(() => true)
+        .onExport(Good).limit,
+    ).toBe(5);
   });
 });

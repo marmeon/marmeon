@@ -11,6 +11,7 @@ describe('the time of parsing a Cookie header', () => {
     const started = performance.now();
     const cookies = parseCookies(header);
     const elapsed = performance.now() - started;
+
     expect(Object.fromEntries(cookies)).toEqual({ ok: '1' });
     expect(elapsed).toBeLessThan(2000);
   });

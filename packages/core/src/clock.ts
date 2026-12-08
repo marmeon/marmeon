@@ -45,33 +45,50 @@ const UNIT_PART = { s: 'seconds', m: 'minutes', h: 'hours', d: 'days' } as const
 /** What the error says to write instead: `'60m'` → ``{ minutes: 60 }``. */
 function hint(value: unknown): string {
   const match = typeof value === 'string' ? /^(\d+)([smhd])$/.exec(value) : null;
-  return match ? `write \`{ ${UNIT_PART[match[2] as keyof typeof UNIT_PART]}: ${match[1]} }\`` : 'write seconds as a number or the parts as an object, like `{ minutes: 60 }`';
+
+  return match
+    ? `write \`{ ${UNIT_PART[match[2] as keyof typeof UNIT_PART]}: ${match[1]} }\``
+    : 'write seconds as a number or the parts as an object, like `{ minutes: 60 }`';
 }
 
 /** The milliseconds of a span, or a `TypeError` for anything that is not a {@link Duration}. */
 function checked(duration: unknown): number {
   const invalid = (what: string) => new TypeError(`Not a span of time: ${what} — ${hint(duration)}.`);
+
   if (typeof duration === 'number') {
     if (!Number.isFinite(duration)) throw invalid(String(duration));
+
     return duration * 1000;
   }
-  if (typeof duration !== 'object' || duration === null || Array.isArray(duration)) throw invalid(JSON.stringify(duration) ?? String(duration));
+
+  if (typeof duration !== 'object' || duration === null || Array.isArray(duration))
+    throw invalid(JSON.stringify(duration) ?? String(duration));
   // By property access, not `Object.keys`: a `Temporal.Duration` keeps its fields as getters on the prototype.
   const parts = duration as Record<string, unknown>;
+
   for (const key of Object.keys(parts)) {
-    if (!(PARTS as readonly string[]).includes(key) && !(REFUSED_PARTS as readonly string[]).includes(key)) throw invalid(`"${key}" is not a part`);
+    if (!(PARTS as readonly string[]).includes(key) && !(REFUSED_PARTS as readonly string[]).includes(key))
+      throw invalid(`"${key}" is not a part`);
   }
+
   for (const key of REFUSED_PARTS) {
     const value = parts[key];
+
     if (value !== undefined && value !== 0) throw invalid(`"${key}" is not a part`);
   }
+
   for (const key of PARTS) {
     const value = parts[key];
-    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) throw invalid(`${key} is ${String(value)}`);
+
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value)))
+      throw invalid(`${key} is ${String(value)}`);
   }
+
   const { days = 0, hours = 0, minutes = 0, seconds = 0, milliseconds = 0 } = parts as DurationParts;
   const total = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000 + milliseconds;
+
   if (!Number.isFinite(total)) throw invalid('it is too large');
+
   return total;
 }
 
@@ -100,22 +117,27 @@ export class TestClock implements Clock {
   /** Moves the time forward (or back, with negative parts; a number is seconds) — frozen or not. */
   travel(duration: Duration): number {
     const by = durationToMilliseconds(duration);
+
     if (this.#frozen === undefined) this.#offset += by;
     else this.#frozen += by;
+
     return this.now();
   }
 
   /** Jumps to a point in time (and keeps running from there unless frozen). */
   travelTo(time: Date | number): number {
     const target = typeof time === 'number' ? time : time.getTime();
+
     if (this.#frozen === undefined) this.#offset = target - Date.now();
     else this.#frozen = target;
+
     return this.now();
   }
 
   /** Stops the time where it is (or at `time`): `now()` returns the same value until the next travel. */
   freeze(time?: Date | number): number {
     this.#frozen = time === undefined ? this.now() : typeof time === 'number' ? time : time.getTime();
+
     return this.#frozen;
   }
 
@@ -125,6 +147,7 @@ export class TestClock implements Clock {
       this.#offset = this.#frozen - Date.now();
       this.#frozen = undefined;
     }
+
     return this.now();
   }
 }

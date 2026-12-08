@@ -15,7 +15,11 @@ const routes = openRoutes((Route) => {
   // What a list rule makes of 30,000 invalid items: one message per item, and the posted list as input.
   Route.post('/tags', async (ctx: { request: Request }) => {
     const { tags } = (await ctx.request.json()) as { tags: unknown[] };
-    throw new ValidationError({ tags: tags.map((_, index) => `Item ${index} must be a string.`), email: ['Required.'] }, { tags, email: 'ada@example.com' });
+
+    throw new ValidationError(
+      { tags: tags.map((_, index) => `Item ${index} must be a string.`), email: ['Required.'] },
+      { tags, email: 'ada@example.com' },
+    );
   });
 });
 
@@ -40,18 +44,29 @@ describe('a form and the names an app added to the redactor', () => {
     const memory = new MemorySessionStore();
     const written: string[] = [];
     const store = wrapped(memory, { write: (key, data, options) => (written.push(data), memory.write(key, data, options)) });
-    const application = await createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      redact: { keys: ['national_id'] },
-      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
-      modules: [defineModule({ name: 'forms', routes: fieldRoutes })],
-    }, { env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' }, override: (container) => void container.instance(SessionStore, store) });
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        redact: { keys: ['national_id'] },
+        providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
+        modules: [defineModule({ name: 'forms', routes: fieldRoutes })],
+      },
+      {
+        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' },
+        override: (container) => void container.instance(SessionStore, store),
+      },
+    );
 
-    const response = await createHttpKernel(application).request(path, { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html' } });
+    const response = await createHttpKernel(application).request(path, {
+      method: 'POST',
+      headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html' },
+    });
+
     expect(response.status).toBe(303);
     expect(written).toHaveLength(1);
     const payload = written[0]!;
+
     expect(payload, payload).not.toMatch(/national_id|X-1234|Y-5678/i);
     expect(payload).toContain('Ada');
     expect(payload).toContain('"city":"Z"');
@@ -63,12 +78,18 @@ describe('a failed form and the session store', () => {
     const memory = new MemorySessionStore();
     const written: string[] = [];
     const store = wrapped(memory, { write: (key, data, options) => (written.push(data), memory.write(key, data, options)) });
-    const application = await createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
-      modules: [defineModule({ name: 'forms', routes })],
-    }, { env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' }, override: (container) => void container.instance(SessionStore, store) });
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
+        modules: [defineModule({ name: 'forms', routes })],
+      },
+      {
+        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' },
+        override: (container) => void container.instance(SessionStore, store),
+      },
+    );
     const kernel = createHttpKernel(application);
 
     const response = await kernel.request('/tags', {
@@ -76,9 +97,11 @@ describe('a failed form and the session store', () => {
       headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html', 'content-type': 'application/json' },
       body: JSON.stringify({ tags: Array.from({ length: 30_000 }, (_, index) => index) }),
     });
+
     expect(response.status).toBe(303);
     expect(written).toHaveLength(1);
     const payload = written[0]!;
+
     // Errors and input are each capped at 64 KiB, and kept twice (plain flash data and the record of the form sent back): the session stays under four times that.
     expect(payload.length).toBeLessThan(4 * MAX + 1024);
     expect(payload).toContain('Item 0 must be a string.');
@@ -89,17 +112,28 @@ describe('a failed form and the session store', () => {
     const memory = new MemorySessionStore();
     const written: string[] = [];
     const store = wrapped(memory, { write: (key, data, options) => (written.push(data), memory.write(key, data, options)) });
-    const application = await createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
-      modules: [defineModule({ name: 'forms', routes: nearCapRoutes })],
-    }, { env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' }, override: (container) => void container.instance(SessionStore, store) });
+    const application = await createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
+        modules: [defineModule({ name: 'forms', routes: nearCapRoutes })],
+      },
+      {
+        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent' },
+        override: (container) => void container.instance(SessionStore, store),
+      },
+    );
 
-    const response = await createHttpKernel(application).request('/near-cap', { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html' } });
+    const response = await createHttpKernel(application).request('/near-cap', {
+      method: 'POST',
+      headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html' },
+    });
+
     expect(response.status).toBe(303);
     expect(written).toHaveLength(1);
     const payload = written[0]!;
+
     expect(payload.split('z'.repeat(60_000))).toHaveLength(3);
     expect(payload.split('x'.repeat(30_000))).toHaveLength(3);
     expect(payload.length).toBeLessThan(4 * MAX + 1024);

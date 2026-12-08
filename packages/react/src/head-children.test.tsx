@@ -44,8 +44,10 @@ const nonceOf = (element: Element) => (element as HTMLElement).nonce || element.
 
 describe('the tags inside <Head> in the browser', () => {
   it('takes over the script the server rendered instead of writing a second one', async () => {
-    document.head.innerHTML = '<script type="text/plain" src="/widget.js" async="" nonce="n1" data-marmeon-head="ssr-tag"></script>';
+    document.head.innerHTML =
+      '<script type="text/plain" src="/widget.js" async="" nonce="n1" data-marmeon-head="ssr-tag"></script>';
     const rendered = scripts()[0]!;
+
     await show({ children: <script type="text/plain" src="/widget.js" async /> });
     expect(scripts()).toHaveLength(1);
     expect(scripts()[0]).toBe(rendered);
@@ -55,6 +57,7 @@ describe('the tags inside <Head> in the browser', () => {
   it('writes a script the server did not render, and a changed one anew', async () => {
     document.head.innerHTML = '<script type="text/plain" src="/old.js" data-marmeon-head="ssr-tag"></script>';
     const rendered = scripts()[0]!;
+
     await show({ children: <script type="text/plain" src="/new.js" /> });
     expect(scripts().map((script) => script.getAttribute('src'))).toEqual(['/old.js', '/new.js']);
     expect(scripts()[0]).toBe(rendered);
@@ -71,6 +74,7 @@ describe('the tags inside <Head> in the browser', () => {
       ],
     });
     const tags = [...document.head.querySelectorAll('[data-marmeon-head="client"]')];
+
     expect(tags).toHaveLength(3);
     for (const tag of tags) expect([...tag.attributes].filter((attribute) => attribute.name.startsWith('on'))).toEqual([]);
   });
@@ -78,6 +82,7 @@ describe('the tags inside <Head> in the browser', () => {
   it('sets no attribute from an object, and writes className as class', async () => {
     await show({ children: <link rel="alternate" href="/a.css" className="theme" style={{ color: 'red' }} /> });
     const link = document.head.querySelector('link[rel="alternate"]')!;
+
     expect(link.getAttribute('class')).toBe('theme');
     expect(link.hasAttribute('style')).toBe(false);
     expect(link.hasAttribute('classname')).toBe(false);
@@ -91,6 +96,7 @@ describe('the tags inside <Head> in the browser', () => {
   it('takes over a style with the same text, and not one with other text', async () => {
     document.head.innerHTML = '<style data-marmeon-head="ssr-tag">a{color:red}</style>';
     const rendered = document.head.querySelector('style')!;
+
     await show({ children: <style>{'a{color:red}'}</style> });
     expect(document.head.querySelectorAll('style')).toHaveLength(1);
     expect(document.head.querySelector('style')).toBe(rendered);
@@ -101,7 +107,15 @@ describe('the tags inside <Head> in the browser', () => {
 
   it('gives a new script and style the nonce of the page, whatever the tag says', async () => {
     document.head.innerHTML = '<script type="text/plain" src="/entry.js" nonce="page-nonce"></script>';
-    await show({ children: [<script key="s" type="text/plain" src="/b.js" nonce="mine" />, <style key="t" nonce="mine">{'a{}'}</style>, <meta key="m" name="x" content="y" />] });
+    await show({
+      children: [
+        <script key="s" type="text/plain" src="/b.js" nonce="mine" />,
+        <style key="t" nonce="mine">
+          {'a{}'}
+        </style>,
+        <meta key="m" name="x" content="y" />,
+      ],
+    });
     expect(nonceOf(document.head.querySelector('script[src="/b.js"]')!)).toBe('page-nonce');
     expect(nonceOf(document.head.querySelector('style')!)).toBe('page-nonce');
     expect(document.head.querySelector('meta[name="x"]')!.hasAttribute('nonce')).toBe(false);
@@ -131,15 +145,21 @@ describe('the tags inside <Head> in the browser', () => {
 
 describe('the tags inside <Head> after the server rendered them', () => {
   let tags: ReactNode = null;
-  const render = createSsrRenderer(resolveModulePages({ '/modules/x/views/Page.tsx': async () => ({ default: () => <Head>{tags}</Head> }) }), {});
+  const render = createSsrRenderer(
+    resolveModulePages({ '/modules/x/views/Page.tsx': async () => ({ default: () => <Head>{tags}</Head> }) }),
+    {},
+  );
 
   /** The head the server writes for these tags, in the document; then the client's `<Head>` with the same. */
   async function roundTrip(children: ReactNode, nonce?: string) {
     tags = children;
     const result = await (render as SsrRender)({ component: 'x/Page', props: {}, url: '/' }, { nonce });
+
     document.head.innerHTML = result.head ?? '';
     const written = [...document.head.querySelectorAll('[data-marmeon-head="ssr-tag"]')];
+
     await show({ children });
+
     return written;
   }
 
@@ -149,16 +169,30 @@ describe('the tags inside <Head> after the server rendered them', () => {
       expect(element.isConnected).toBe(true);
       expect(element.getAttribute('data-marmeon-head')).toBe('client');
     }
+
     expect(document.head.querySelectorAll('[data-marmeon-head]')).toHaveLength(written.length);
   };
 
   it('takes over scripts, styles and links with the attributes React writes', async () => {
     adopted(
       await roundTrip([
-        <script key="a" type="text/plain" src="/a.js" async defer data-on aria-hidden={false} data-off={false} className="x" suppressHydrationWarning />,
+        <script
+          key="a"
+          type="text/plain"
+          src="/a.js"
+          async
+          defer
+          data-on
+          aria-hidden={false}
+          data-off={false}
+          className="x"
+          suppressHydrationWarning
+        />,
         <link key="b" rel="alternate" href="/b" hrefLang="de" crossOrigin="anonymous" />,
         <meta key="c" name="n" content="1" httpEquiv="refresh" />,
-        <style key="d" media="print">{'a{color:red}'}</style>,
+        <style key="d" media="print">
+          {'a{color:red}'}
+        </style>,
       ]),
     );
   });
@@ -167,21 +201,47 @@ describe('the tags inside <Head> after the server rendered them', () => {
     adopted(
       await roundTrip([
         <script key="a" type="text/plain" src="/a.js" async={'yes' as never} defer={'false' as never} />,
-        <link key="b" rel="alternate" href="/b" {...({ download: "name.txt" } as object)} />,
+        <link key="b" rel="alternate" href="/b" {...({ download: 'name.txt' } as object)} />,
         <meta key="c" name="n" content="1" {...({ inert: true } as object)} />,
       ]),
     );
   });
 
   it('takes over the text of a script or style React escaped', async () => {
-    adopted(await roundTrip([<script key="a" type="text/plain">{'a = "</script><SCRIPT>"'}</script>, <style key="b">{'a::after{content:"</style>"}'}</style>]));
+    adopted(
+      await roundTrip([
+        <script key="a" type="text/plain">
+          {'a = "</script><SCRIPT>"'}
+        </script>,
+        <style key="b">{'a::after{content:"</style>"}'}</style>,
+      ]),
+    );
   });
 
   it('takes over a script whose children React does not write as text', async () => {
-    adopted(await roundTrip([<script key="a" type="text/plain" src="/a.js">{1}</script>, <script key="b" type="text/plain" src="/b.js">{['a', 'b']}</script>]));
+    adopted(
+      await roundTrip([
+        <script key="a" type="text/plain" src="/a.js">
+          {1}
+        </script>,
+        <script key="b" type="text/plain" src="/b.js">
+          {['a', 'b']}
+        </script>,
+      ]),
+    );
   });
 
   it('takes over a script and style with the nonce of the response', async () => {
-    adopted(await roundTrip([<script key="a" type="text/plain" src="/a.js" nonce="mine" />, <style key="b" nonce="mine">{'a{}'}</style>], 'page-nonce'));
+    adopted(
+      await roundTrip(
+        [
+          <script key="a" type="text/plain" src="/a.js" nonce="mine" />,
+          <style key="b" nonce="mine">
+            {'a{}'}
+          </style>,
+        ],
+        'page-nonce',
+      ),
+    );
   });
 });

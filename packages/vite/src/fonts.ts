@@ -43,27 +43,51 @@ const PRELOAD_LIMIT = 4;
 /** A `fonts` entry that is not a `.woff2` file path stops the config, before any build starts. */
 export function checkFonts(fonts: readonly MarmeonFont[]): void {
   const families = new Set<string>();
+
   for (const font of fonts) {
     const file = (font as { file?: unknown } | null)?.file;
+
     if (typeof file !== 'string' || !file.toLowerCase().endsWith('.woff2')) {
-      throw new TypeError(`marmeon(): \`fonts\` takes .woff2 files, got ${JSON.stringify(file)}. Convert the font, or leave it out of \`fonts\` (docs/vite.md#fonts).`);
+      throw new TypeError(
+        `marmeon(): \`fonts\` takes .woff2 files, got ${JSON.stringify(file)}. Convert the font, or leave it out of \`fonts\` (docs/vite.md#fonts).`,
+      );
     }
+
     const { family, fallback } = font as { family?: unknown; fallback?: unknown };
+
     if ((family === undefined) !== (fallback === undefined)) {
       throw new TypeError(`marmeon(): the font ${file} needs both \`family\` and \`fallback\`, or neither (docs/vite.md#fonts).`);
     }
+
     if (family !== undefined && (typeof family !== 'string' || !FAMILY.test(family))) {
-      throw new TypeError(`marmeon(): the \`family\` ${JSON.stringify(family)} of ${file} may hold only letters, digits, spaces and \`-\`, up to 64 characters (docs/vite.md#fonts).`);
+      throw new TypeError(
+        `marmeon(): the \`family\` ${JSON.stringify(family)} of ${file} may hold only letters, digits, spaces and \`-\`, up to 64 characters (docs/vite.md#fonts).`,
+      );
     }
+
     if (typeof family === 'string') {
-      if (families.has(family)) throw new TypeError(`marmeon(): two \`fonts\` entries have the \`family\` ${JSON.stringify(family)}; give each a name of its own (docs/vite.md#fonts).`);
+      if (families.has(family))
+        throw new TypeError(
+          `marmeon(): two \`fonts\` entries have the \`family\` ${JSON.stringify(family)}; give each a name of its own (docs/vite.md#fonts).`,
+        );
       families.add(family);
     }
+
     if (fallback !== undefined && (typeof fallback !== 'string' || !Object.hasOwn(FALLBACKS, fallback))) {
-      throw new TypeError(`marmeon(): the \`fallback\` ${JSON.stringify(fallback)} of ${file} is not one of ${Object.keys(FALLBACKS).join(', ')} (docs/vite.md#fonts).`);
+      throw new TypeError(
+        `marmeon(): the \`fallback\` ${JSON.stringify(fallback)} of ${file} is not one of ${Object.keys(FALLBACKS).join(', ')} (docs/vite.md#fonts).`,
+      );
     }
-    if (file.startsWith('/') || file.includes('\\') || /^[a-z]:/i.test(file) || file.split('/').some((part) => part === '..' || part === '.' || part === '')) {
-      throw new TypeError(`marmeon(): \`fonts\` file ${JSON.stringify(file)} must be a package-relative path such as \`@fontsource/…/files/….woff2\` (docs/vite.md#fonts).`);
+
+    if (
+      file.startsWith('/') ||
+      file.includes('\\') ||
+      /^[a-z]:/i.test(file) ||
+      file.split('/').some((part) => part === '..' || part === '.' || part === '')
+    ) {
+      throw new TypeError(
+        `marmeon(): \`fonts\` file ${JSON.stringify(file)} must be a package-relative path such as \`@fontsource/…/files/….woff2\` (docs/vite.md#fonts).`,
+      );
     }
   }
 }
@@ -78,8 +102,10 @@ export function preloadFonts(fonts: readonly MarmeonFont[]): Plugin {
   const files = [...new Set(fonts.map(({ file }) => file))];
   const isNamed = (id: string): boolean => {
     const path = id.replaceAll('\\', '/').split('?')[0] ?? '';
+
     return files.some((file) => path === file || path.endsWith(`/${file}`));
   };
+
   return {
     name: 'marmeon:preload-fonts',
     apply: 'build',
@@ -87,11 +113,13 @@ export function preloadFonts(fonts: readonly MarmeonFont[]): Plugin {
     // The app's own setting still applies to everything else.
     config(config) {
       const own = config.build?.assetsInlineLimit;
+
       return {
         build: {
           assetsInlineLimit: (file: string, content: Buffer) => {
             if (isNamed(file)) return false;
             if (typeof own === 'function') return own(file, content);
+
             return typeof own === 'number' ? content.length < own : undefined;
           },
         },
@@ -106,19 +134,28 @@ export function preloadFonts(fonts: readonly MarmeonFont[]): Plugin {
       handler(_html, { bundle }): HtmlTagDescriptor[] {
         // Here, not in `configResolved`: a build resolves the config several times, and only the client build has a document.
         if (files.length > PRELOAD_LIMIT) {
-          logger?.warn(`marmeon(): \`fonts\` names ${files.length} files and every one is preloaded. More than ${PRELOAD_LIMIT} delay the first paint; name only what the first screen sets (docs/vite.md#fonts).`);
+          logger?.warn(
+            `marmeon(): \`fonts\` names ${files.length} files and every one is preloaded. More than ${PRELOAD_LIMIT} delay the first paint; name only what the first screen sets (docs/vite.md#fonts).`,
+          );
         }
+
         const assets = Object.values(bundle ?? {}).filter((chunk) => chunk.type === 'asset');
+
         return files.map((file) => {
           const asset = assets.find((candidate) =>
             candidate.originalFileNames.some((name) => {
               const path = name.replaceAll('\\', '/');
+
               return path === file || path.endsWith(`/${file}`);
             }),
           );
+
           if (!asset) {
-            throw new Error(`marmeon(): the font ${file} is not in the build. Load it from a stylesheet (an \`@import\` or an \`@font-face\` \`url()\`), or correct the name in \`fonts\` (docs/vite.md#fonts).`);
+            throw new Error(
+              `marmeon(): the font ${file} is not in the build. Load it from a stylesheet (an \`@import\` or an \`@font-face\` \`url()\`), or correct the name in \`fonts\` (docs/vite.md#fonts).`,
+            );
           }
+
           return {
             tag: 'link',
             attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `${base}${asset.fileName}`, crossorigin: true },
@@ -140,6 +177,7 @@ export function fallbackFace(family: string, fallback: FontFallback, font: FontM
   const system = FALLBACKS[fallback];
   const sizeAdjust = font.xAvgCharWidth / font.unitsPerEm / (system.xAvgCharWidth / system.unitsPerEm);
   const override = (value: number): string => percent(Math.abs(value) / font.unitsPerEm / sizeAdjust);
+
   return [
     '@font-face {',
     `  font-family: '${family} Fallback';`,
@@ -162,6 +200,7 @@ const FONTS_CSS = 'virtual:marmeon/fonts.css';
  */
 export function fontFallbacks(fonts: readonly MarmeonFont[]): Plugin {
   const resolved = `\0${FONTS_CSS}`;
+
   return {
     name: 'marmeon:font-fallbacks',
     resolveId: (source) => (source === FONTS_CSS ? resolved : undefined),
@@ -169,20 +208,31 @@ export function fontFallbacks(fonts: readonly MarmeonFont[]): Plugin {
       // A stylesheet linked in development is requested as `?direct`.
       if (id.split('?')[0] !== resolved) return undefined;
       const faces = new Map<string, string>();
+
       for (const { file, family, fallback } of fonts) {
         if (!family || !fallback || faces.has(family)) continue;
         const found = await this.resolve(file);
-        if (!found) throw new Error(`marmeon(): the font ${file} in \`fonts\` cannot be resolved. Install its package, or correct the name (docs/vite.md#fonts).`);
+
+        if (!found)
+          throw new Error(
+            `marmeon(): the font ${file} in \`fonts\` cannot be resolved. Install its package, or correct the name (docs/vite.md#fonts).`,
+          );
         const path = found.id.split('?')[0]!;
+
         this.addWatchFile(path);
         let metrics: FontMetrics;
+
         try {
           metrics = readFontMetrics(readFileSync(path));
         } catch (error) {
-          throw new Error(`marmeon(): cannot read the metrics of the font ${file}: ${error instanceof Error ? error.message : String(error)}. Leave \`family\` and \`fallback\` out for it (docs/vite.md#fonts).`);
+          throw new Error(
+            `marmeon(): cannot read the metrics of the font ${file}: ${error instanceof Error ? error.message : String(error)}. Leave \`family\` and \`fallback\` out for it (docs/vite.md#fonts).`,
+          );
         }
+
         faces.set(family, fallbackFace(family, fallback, metrics));
       }
+
       return [...faces.values()].join('\n');
     },
   };

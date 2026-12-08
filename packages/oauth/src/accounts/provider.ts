@@ -21,13 +21,21 @@ export class SocialAccountsServiceProvider implements ServiceProvider {
     // The capability to open the confirmation window, claimed once for this container (A12 for a second claim) and held only here: it goes
     // to `SocialAccounts`, which issues a proof after the checks of `confirm()` and for nothing else.
     const reauthentication = reauthenticator(container, 'oauth');
+
     // A link is a first factor, like an API token: the reset of an account whose address is not confirmed (`email_verified_at` is `null` or missing) removes them, in the transaction
     // of the reset. Whoever registered the address first may have linked an account of their own, and it must not let them in again.
     onPasswordReset(container, 'oauth', async ({ userId, emailConfirmed }) => {
       if (emailConfirmed) return;
       const removed = await container.make(SocialAccountStore).removeAll(userId);
+
       // The user and the count, never an address: an operator can see that the reset took links, and whose.
-      if (removed > 0) container.make(Logger).info('A password reset removed the linked provider accounts of a user whose address is not confirmed', { user: userId, accounts: removed });
+      if (removed > 0)
+        container
+          .make(Logger)
+          .info('A password reset removed the linked provider accounts of a user whose address is not confirmed', {
+            user: userId,
+            accounts: removed,
+          });
     });
     container.scoped(
       SocialAccounts,
@@ -53,6 +61,11 @@ export class SocialAccountsServiceProvider implements ServiceProvider {
 
   boot(app: Application): void {
     // Without a database nothing reads the table, and the requirement is registered on a container that has no readiness check to show it.
-    app.container.make(SchemaRequirements).require({ connection: 'default', table: SOCIAL_ACCOUNTS_TABLE, columns: SOCIAL_ACCOUNT_COLUMNS, secrets: ['access_token', 'refresh_token'] });
+    app.container.make(SchemaRequirements).require({
+      connection: 'default',
+      table: SOCIAL_ACCOUNTS_TABLE,
+      columns: SOCIAL_ACCOUNT_COLUMNS,
+      secrets: ['access_token', 'refresh_token'],
+    });
   }
 }

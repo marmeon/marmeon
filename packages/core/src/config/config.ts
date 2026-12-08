@@ -44,6 +44,7 @@ export function loadEnv(root: string, mode?: string, environment: Env = process.
   const base = readEnvFile(join(root, '.env'));
   const chosen = mode ?? (environment.NODE_ENV || base.NODE_ENV || undefined);
   const { NODE_ENV: _ignored, ...overlay } = chosen ? readEnvFile(join(root, `.env.${chosen}`)) : {};
+
   return { ...base, ...overlay, ...environment };
 }
 
@@ -57,7 +58,9 @@ export async function resolveConfig(
   env: Env,
 ): Promise<Map<ConfigDefinition<unknown>, unknown>> {
   const { resolved, problems } = await validateConfig(definitions, env);
+
   if (problems.size > 0) throw invalidConfiguration(problems);
+
   return resolved;
 }
 
@@ -75,11 +78,13 @@ export async function validateConfig(
 
   for (const definition of definitions) {
     const result = await definition.env['~standard'].validate(env);
+
     if (result.issues) {
       problems.set(
         definition,
         result.issues.map((issue) => {
           const path = issuePath(issue);
+
           return `  • ${definition.name}: ${path ? `${path} — ` : ''}${issue.message}`;
         }),
       );
@@ -87,6 +92,7 @@ export async function validateConfig(
       resolved.set(definition, definition.resolve(result.value));
     }
   }
+
   return { resolved, problems };
 }
 
@@ -99,6 +105,8 @@ export function invalidConfiguration(problems: ReadonlyMap<ConfigDefinition<unkn
         'Set or rename these variables in the environment or in .env (see .env.example).',
     ),
   );
+
   error.stack = `${error.name}: ${error.message}`; // the location of the throw is noise here
+
   return error;
 }

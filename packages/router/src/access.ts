@@ -33,9 +33,13 @@ export function describeAccess<TCtx = HttpContext, TResult extends boolean | Pro
   label: string,
 ): (ctx: TCtx, resolve: ClassResolver) => TResult {
   if (isEveryone(check) !== (label === 'everyone')) {
-    throw new TypeError("describeAccess(): the label 'everyone' belongs to everyone alone, and everyone keeps it — pick another label for another check.");
+    throw new TypeError(
+      "describeAccess(): the label 'everyone' belongs to everyone alone, and everyone keeps it — pick another label for another check.",
+    );
   }
+
   labels.set(check, label);
+
   return check;
 }
 
@@ -67,11 +71,14 @@ export function isEveryone(check: unknown): boolean {
 export function siteOf(stack: string | undefined): string | undefined {
   for (const line of (stack ?? '').split('\n')) {
     const match = /^\s*at (?:.*? \()?(.+?):(\d+):\d+\)?$/.exec(line);
+
     if (!match) continue;
     const file = match[1]!.startsWith('file:') ? fileURLToPath(match[1]!) : match[1]!;
     const cwd = `${process.cwd()}${sep}`;
+
     return `${file.startsWith(cwd) ? file.slice(cwd.length) : file}:${match[2]}`;
   }
+
   return undefined;
 }
 
@@ -81,6 +88,7 @@ export function siteOf(stack: string | undefined): string | undefined {
  */
 export function routeAccess(route: RouteDefinition): readonly AccessCheck[] {
   const own = isControllerClass(route.action) ? route.action.request?.authorize : undefined;
+
   return own ? Object.freeze([...route.checks, own]) : route.checks;
 }
 
@@ -89,20 +97,33 @@ export function routeAccess(route: RouteDefinition): readonly AccessCheck[] {
  * an app is placed in the app's file when the package is installed.
  */
 export function userSite(stack: string | undefined): string | undefined {
-  return siteOf((stack ?? '').split('\n').filter((line) => !line.includes('node_modules') && !line.includes('node:')).join('\n'));
+  return siteOf(
+    (stack ?? '')
+      .split('\n')
+      .filter((line) => !line.includes('node_modules') && !line.includes('node:'))
+      .join('\n'),
+  );
 }
 
 /** Where the route being registered was written: the stack above `caller`, the registrar method the app called. */
 export function registrationSite(caller: (...args: never[]) => unknown): string | undefined {
   const holder: { stack?: string } = {};
+
   Error.captureStackTrace(holder, caller);
+
   return userSite(holder.stack);
 }
 
 /** A route that does not say who may call it, or one that lets everyone call it and binds a record by its key. */
 export type AccessProblem =
   | { readonly kind: 'undecided'; readonly route: RouteDefinition }
-  | { readonly kind: 'open-binding'; readonly route: RouteDefinition; readonly param: string; readonly binder: string; readonly write: boolean };
+  | {
+      readonly kind: 'open-binding';
+      readonly route: RouteDefinition;
+      readonly param: string;
+      readonly binder: string;
+      readonly write: boolean;
+    };
 
 /** The start is refused: routes that do not say who may call them. Its message is the whole report — no stack to read. */
 export class RouteAccessError extends Error {
@@ -113,12 +134,22 @@ export class RouteAccessError extends Error {
  * The message the kernel and `route:types` give for the problems of `Router.accessProblems()`, naming where each route was
  * registered. `path` shows a route's path — a caller that logs it passes it through its redactor. See docs/authorization.md#every-route-decides.
  */
-export function formatAccessProblems(problems: readonly AccessProblem[], { path = (route: RouteDefinition) => route.path }: { path?: (route: RouteDefinition) => string } = {}): string {
+export function formatAccessProblems(
+  problems: readonly AccessProblem[],
+  { path = (route: RouteDefinition) => route.path }: { path?: (route: RouteDefinition) => string } = {},
+): string {
   const row = (route: RouteDefinition) =>
-    [route.methods.join('|'), path(route), route.routeName ?? '-', isControllerClass(route.action) ? route.action.name || 'Controller' : 'Closure', route.site ?? '-'].join('  ');
+    [
+      route.methods.join('|'),
+      path(route),
+      route.routeName ?? '-',
+      isControllerClass(route.action) ? route.action.name || 'Controller' : 'Closure',
+      route.site ?? '-',
+    ].join('  ');
   const undecided = problems.filter((problem) => problem.kind === 'undecided');
   const open = problems.filter((problem) => problem.kind === 'open-binding');
   const parts: string[] = [];
+
   if (undecided.length > 0) {
     parts.push(
       `${undecided.length} ${undecided.length === 1 ? 'route does' : 'routes do'} not say who may call ${undecided.length === 1 ? 'it' : 'them'}:`,
@@ -129,10 +160,14 @@ export function formatAccessProblems(problems: readonly AccessProblem[], { path 
       '  - everyone, last: Route.authorize(everyone) says anyone its middleware lets through may call it — nothing else about it is checked',
     );
   }
+
   if (open.length > 0) {
     parts.push(
       `${open.length === 1 ? 'A route lets' : `${open.length} routes let`} everyone call ${open.length === 1 ? 'it' : 'them'} and ${open.length === 1 ? 'binds' : 'bind'} a record that any key finds:`,
-      ...open.map((problem) => `  ${row(problem.route)}  lets everyone call it and binds \`${problem.param}\` with ${problem.binder}, which finds any ${problem.param} by its key${problem.kind === 'open-binding' && problem.write ? ' — the route changes data, so it needs a real check, and { public: true } does not excuse it' : ''}`),
+      ...open.map(
+        (problem) =>
+          `  ${row(problem.route)}  lets everyone call it and binds \`${problem.param}\` with ${problem.binder}, which finds any ${problem.param} by its key${problem.kind === 'open-binding' && problem.write ? ' — the route changes data, so it needs a real check, and { public: true } does not excuse it' : ''}`,
+      ),
       'Do one of these for each:',
       '  - check access with a policy: Route.authorize(can(Policy, …))',
       "  - scope the binding to its parent: bind('child', Binder, { scopedBy: 'parent' })",
@@ -140,7 +175,9 @@ export function formatAccessProblems(problems: readonly AccessProblem[], { path 
       "  - decide with a check of your own: bind('invitation', …).authorize(describeAccess((ctx) => …, 'invitation link')) for a token in its path, or bind('event', …).authorize(describeAccess((ctx) => …, 'open event')) for a write under a public parent that the check finds open",
     );
   }
+
   parts.push('See docs/authorization.md#every-route-decides.');
+
   return withCode('H3', parts.join('\n'));
 }
 
@@ -163,13 +200,16 @@ export function openBindings(route: RouteDefinition): RouteBinding[] {
   const open: RouteBinding[] = [];
   const state = new Map<string, { anyone: boolean; excused: boolean }>();
   const reads = readsOnly(route);
+
   for (const binding of route.bindings) {
     const parent = isScoped(binding) ? state.get(binding.scopedBy) : undefined;
     // A parent that is not there cannot be shown to close the binding, so it counts as open.
     const anyone = !isScoped(binding) || (parent?.anyone ?? true);
     const excused = reads && binding.public === true;
+
     state.set(binding.param, { anyone, excused });
     if (anyone && !excused && (!isScoped(binding) || parent === undefined || parent.excused)) open.push(binding);
   }
+
   return open;
 }

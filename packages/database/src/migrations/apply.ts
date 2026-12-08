@@ -47,18 +47,37 @@ export function dataOnly(plan: readonly PlanStep[]): boolean {
  * is no `write`, and unless `retry` left a row for the migration, `clear` returns before it touches the database and `stays` is false:
  * that migration rolls back whole.
  */
-export function markerOf(context: ApplyContext, file: MigrationFile, connection: string, direction: 'up' | 'down', batch: number, plan: readonly PlanStep[], retrying?: MigrateOptions['retrying']): Marker {
+export function markerOf(
+  context: ApplyContext,
+  file: MigrationFile,
+  connection: string,
+  direction: 'up' | 'down',
+  batch: number,
+  plan: readonly PlanStep[],
+  retrying?: MigrateOptions['retrying'],
+): Marker {
   // The row `retry` left is replaced by the one this migration writes, and deleted with its record: also when it writes none of its own.
   const retried = direction === 'up' && retrying?.some((row) => row.name === file.name) === true;
   let written = retried;
   // A plan that sends MySQL no statement (raw steps with `mysql: null`, or none) changes nothing a marker could tell of.
-  const mysql = context.driver(connection) === 'mysql' && !plan.every((step) => step.kind === 'raw' && step.statements.mysql === null);
+  const mysql =
+    context.driver(connection) === 'mysql' && !plan.every((step) => step.kind === 'raw' && step.statements.mysql === null);
+
   return {
     write: mysql
       ? async (on: Kysely<any>) => {
           // On `default` the pinned connection `on`; through the migrator's connection for another database, as the pool of `default` may have one connection only.
-          const values = { name: file.name, module: file.module, connection_name: connection, direction, batch, started_at: new Date().toISOString(), owner: context.owner() };
+          const values = {
+            name: file.name,
+            module: file.module,
+            connection_name: connection,
+            direction,
+            batch,
+            started_at: new Date().toISOString(),
+            owner: context.owner(),
+          };
           const insert = (connection === 'default' ? on : context.books('default')).insertInto(INTERRUPTION_TABLE).values(values);
+
           // One statement: the old row is never gone while the new one is not there yet.
           await (retried ? insert.onDuplicateKeyUpdate(values) : insert).execute();
           written = true;
@@ -70,7 +89,14 @@ export function markerOf(context: ApplyContext, file: MigrationFile, connection:
     stays: async () => {
       if (!written) return false;
       try {
-        return (await context.books('default').selectFrom(INTERRUPTION_TABLE).select('name').where('name', '=', file.name).executeTakeFirst()) !== undefined;
+        return (
+          (await context
+            .books('default')
+            .selectFrom(INTERRUPTION_TABLE)
+            .select('name')
+            .where('name', '=', file.name)
+            .executeTakeFirst()) !== undefined
+        );
       } catch {
         return true;
       }
@@ -79,7 +105,11 @@ export function markerOf(context: ApplyContext, file: MigrationFile, connection:
 }
 
 /** Tells `onInterrupted` of a migration that failed with its marker in the table. What the callback throws never replaces the error of the migration. */
-export async function reportInterrupted(marker: Pick<Marker, 'stays'>, report: MigrateOptions['onInterrupted'], left: InterruptedMigration): Promise<void> {
+export async function reportInterrupted(
+  marker: Pick<Marker, 'stays'>,
+  report: MigrateOptions['onInterrupted'],
+  left: InterruptedMigration,
+): Promise<void> {
   if (!report || !(await marker.stays())) return;
   try {
     await report(left);
@@ -93,8 +123,13 @@ export async function reportInterrupted(marker: Pick<Marker, 'stays'>, report: M
  * MySQL, which commits as it runs DDL and has nothing to roll back (the `data` steps each have a transaction of their own). The
  * pinned connection goes back to the pool when the migration ends, with whatever session state it made reset.
  */
-export async function applying(context: ApplyContext, connection: string, work: (db: Kysely<any>) => Promise<void>): Promise<void> {
+export async function applying(
+  context: ApplyContext,
+  connection: string,
+  work: (db: Kysely<any>) => Promise<void>,
+): Promise<void> {
   const db = context.db(connection);
+
   if (context.driver(connection) === 'mysql') await db.connection().execute(work);
   else await db.transaction().execute(work);
 }
@@ -142,43 +177,71 @@ export type ScheduledMigration = {
  */
 export async function applyMigration(context: ApplyContext, migration: ScheduledMigration): Promise<void> {
   const { file, connection, plan, batch, execute, reported, direction } = migration;
+
   if (migration.direction !== 'up' && migration.direction !== 'down') {
     const unknown: never = migration;
+
     throw new Error(`Unknown direction ${String((unknown as { direction: unknown }).direction)}`);
   }
-  const marker = markerOf(context, file, connection, direction, batch, plan, migration.direction === 'up' ? migration.retrying : undefined);
+
+  const marker = markerOf(
+    context,
+    file,
+    connection,
+    direction,
+    batch,
+    plan,
+    migration.direction === 'up' ? migration.retrying : undefined,
+  );
   // `Kysely<any>` does not pass as `Kysely<MigrationRecord>` unaided: the cast is what keeps a misspelt column of the record a compile error.
   const record = async (on: Kysely<any>): Promise<void> => {
     const trx = on as Kysely<MigrationRecord>;
-    if (migration.direction === 'up') await trx.insertInto(MIGRATIONS_TABLE).values({ name: file.name, module: file.module, batch, checksum: migration.checksum }).execute();
+
+    if (migration.direction === 'up')
+      await trx
+        .insertInto(MIGRATIONS_TABLE)
+        .values({ name: file.name, module: file.module, batch, checksum: migration.checksum })
+        .execute();
     else await trx.deleteFrom(MIGRATIONS_TABLE).where('name', '=', file.name).execute();
   };
   const makesRecord = migration.direction === 'up' && migration.createsRecord;
   const driver = context.driver('default');
+
   try {
     if (connection === 'default' && (driver !== 'mysql' || dataOnly(plan))) {
-      await context.db('default').transaction().execute(async (trx) => {
-        await marker.write?.(trx);
-        if (makesRecord) await createMigrationsTable(trx, driver);
-        await execute(trx);
-        await context.heartbeat(trx);
-        await record(trx);
-        await marker.clear(trx);
-      });
+      await context
+        .db('default')
+        .transaction()
+        .execute(async (trx) => {
+          await marker.write?.(trx);
+          if (makesRecord) await createMigrationsTable(trx, driver);
+          await execute(trx);
+          await context.heartbeat(trx);
+          await record(trx);
+          await marker.clear(trx);
+        });
     } else {
       await applying(context, connection, async (on) => {
         await execute(on, marker.write);
         await context.heartbeat(); // with a transaction (not on MySQL) a lock lost here rolls the migration back
       });
-      await context.db('default').transaction().execute(async (trx) => {
-        if (makesRecord) await createMigrationsTable(trx, driver);
-        await context.heartbeat(trx);
-        await record(trx);
-        await marker.clear(trx);
-      });
+      await context
+        .db('default')
+        .transaction()
+        .execute(async (trx) => {
+          if (makesRecord) await createMigrationsTable(trx, driver);
+          await context.heartbeat(trx);
+          await record(trx);
+          await marker.clear(trx);
+        });
     }
   } catch (error) {
-    await reportInterrupted(marker, migration.onInterrupted, { name: reported.name, module: reported.module, connection, direction });
+    await reportInterrupted(marker, migration.onInterrupted, {
+      name: reported.name,
+      module: reported.module,
+      connection,
+      direction,
+    });
     throw error;
   }
 }

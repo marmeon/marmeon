@@ -19,6 +19,7 @@ export function accountScope(userId: string | number, guard?: string): string {
   // A package guard's input starts `marmeon-account-scope@`, which the app's `marmeon-account-scope:` never does; a guard name has
   // neither `@` nor `:`, so the first `:` ends it — no id of the app (a string id may hold any text) equals a guard's.
   const input = guard === undefined ? `marmeon-account-scope:${userId}` : `marmeon-account-scope@${guard}:${userId}`;
+
   return hash('sha256', input, 'base64url').slice(0, 22);
 }
 
@@ -38,6 +39,7 @@ export class SessionEndings {
   /** Listens; returns the function that stops it. */
   listen(listener: SessionEndedListener): () => void {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   }
 
@@ -48,6 +50,7 @@ export class SessionEndings {
    */
   listenAccounts(listener: SessionEndedListener): () => void {
     this.#accountListeners.add(listener);
+
     return () => void this.#accountListeners.delete(listener);
   }
 

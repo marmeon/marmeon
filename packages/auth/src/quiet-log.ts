@@ -11,10 +11,18 @@ import type { Logger, LogContext } from '@marmeon/core';
  * Returns whether the call returned without throwing, for a notice that is said once and should be tried again after a failure. A promise
  * that rejects later cannot be known here, so it still counts as written.
  */
-export function logQuietly(logger: Logger | undefined, level: 'debug' | 'info' | 'warn' | 'error', message: string, fields?: LogContext): boolean {
+export function logQuietly(
+  logger: Logger | undefined,
+  level: 'debug' | 'info' | 'warn' | 'error',
+  message: string,
+  fields?: LogContext,
+): boolean {
   try {
     const written: unknown = logger?.[level](message, fields);
-    if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function') (written as PromiseLike<unknown>).then(undefined, () => {});
+
+    if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function')
+      (written as PromiseLike<unknown>).then(undefined, () => {});
+
     return true;
   } catch {
     // the entry is lost; the effect it reports stands

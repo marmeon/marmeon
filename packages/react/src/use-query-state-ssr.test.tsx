@@ -11,8 +11,10 @@ const routes: RouteManifest = {
 
 function Search({ name }: { name: string }) {
   const [query] = useQueryState(name);
+
   return <output>{String(query.q)}</output>;
 }
+
 const resolve = resolveModulePages({
   '/modules/app/views/Show.tsx': async () => ({ default: () => <Search name="show" /> }),
   '/modules/app/views/Home.tsx': async () => ({ default: () => <Search name="home" /> }),
@@ -21,6 +23,7 @@ const resolve = resolveModulePages({
 
 const render = async (component: string, url: string, manifest: RouteManifest | null = routes, extra: object = {}) => {
   const page = { component, props: {}, url, version: null, query: { q: 'al' }, queryDefaults: { q: '' }, ...extra };
+
   return new Response((await createSsrRenderer(resolve, { routes: manifest ?? undefined })(page)).html).text();
 };
 

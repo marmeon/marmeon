@@ -8,12 +8,22 @@ import { START } from '../components/start-pages.tsx';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The layer is the client's: a document always renders the page. So the view is rendered here with the framework's hooks stubbed.
-const state = vi.hoisted(() => ({ isLayer: false, query: { q: 'routing', scope: 'all' } as { q: string; scope: string }, setQuery: vi.fn() }));
+const state = vi.hoisted(() => ({
+  isLayer: false,
+  query: { q: 'routing', scope: 'all' } as { q: string; scope: string },
+  setQuery: vi.fn(),
+}));
 vi.mock('@marmeon/react', async () => {
   const { createElement } = await import('react');
   return {
     Head: () => null,
-    Link: ({ children, href, prefetch: _prefetch, ...rest }: Record<string, unknown> & { children?: never; href?: string; prefetch?: boolean }) => createElement('a', { href, ...rest }, children),
+    Link: ({
+      children,
+      href,
+      prefetch: _prefetch,
+      ...rest
+    }: Record<string, unknown> & { children?: never; href?: string; prefetch?: boolean }) =>
+      createElement('a', { href, ...rest }, children),
     useLayer: () => ({ isLayer: state.isLayer }),
     usePage: () => ({ props: { site: { version: '1.1.0' } } }),
     useQueryState: () => [state.query, state.setQuery],
@@ -25,8 +35,19 @@ vi.mock('@marmeon/react', async () => {
 const { default: Search } = await import('./Search.tsx');
 type Results = ComponentProps<typeof Search>['results'];
 
-const hit = (name: string) => ({ href: `/docs/${name}#x`, page: name, section: 'The Basics', heading: `${name} heading`, excerpt: `about ${name}` });
-const FOUND: Results = { q: 'routing', scope: 'all', pages: [{ href: '/docs/routing', page: 'Routing', section: 'The Basics' }], sections: [hit('one'), hit('two')] };
+const hit = (name: string) => ({
+  href: `/docs/${name}#x`,
+  page: name,
+  section: 'The Basics',
+  heading: `${name} heading`,
+  excerpt: `about ${name}`,
+});
+const FOUND: Results = {
+  q: 'routing',
+  scope: 'all',
+  pages: [{ href: '/docs/routing', page: 'Routing', section: 'The Basics' }],
+  sections: [hit('one'), hit('two')],
+};
 const none = (q = 'routing', scope: 'all' | 'pages' | 'sections' = 'all'): Results => ({ q, scope, pages: [], sections: [] });
 const props = (results: Results) => ({ results }) as unknown as ComponentProps<typeof Search>;
 const render = (results: Results = FOUND) => renderToString(createElement(Search, props(results)));
@@ -65,7 +86,9 @@ describe('the search view, as the server sends it', () => {
     const radios = [...html.matchAll(/<input [^>]*type="radio"[^>]*>/g)].map((match) => match[0]);
     expect(radios.map((radio) => /value="([^"]*)"/.exec(radio)![1])).toEqual(['all', 'pages', 'sections']);
     for (const radio of radios) expect(radio).toContain('name="scope"');
-    expect(radios.filter((radio) => radio.includes('checked=""')).map((radio) => /value="([^"]*)"/.exec(radio)![1])).toEqual(['pages']);
+    expect(radios.filter((radio) => radio.includes('checked=""')).map((radio) => /value="([^"]*)"/.exec(radio)![1])).toEqual([
+      'pages',
+    ]);
     expect(html).toContain('>Pages<');
     expect(html).not.toContain('On a page');
   });
@@ -214,7 +237,11 @@ describe('the search view, hydrated: a combobox over the results', () => {
     mount(FOUND);
     press('End');
     expect(activeIndex()).toBe(2);
-    mount({ ...FOUND, pages: [{ href: '/docs/cache', page: 'Cache', section: 'Digging Deeper' }], sections: [hit('five'), hit('six')] });
+    mount({
+      ...FOUND,
+      pages: [{ href: '/docs/cache', page: 'Cache', section: 'Digging Deeper' }],
+      sections: [hit('five'), hit('six')],
+    });
     expect(options()).toHaveLength(3);
     expect(activeIndex()).toBe(0);
   });

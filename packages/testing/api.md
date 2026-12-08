@@ -162,7 +162,7 @@ export declare class TestApp {
     withUnencryptedCookie(name: string, value: string): TestApp;
     navigating(): TestApp;
     prefetching(): TestApp;
-    reloading<TSource extends PageSource = PageSource, const V extends string = string>(component: PageNameOf<TSource, V>, { only, except }: {
+    reloading<TSource extends PageSource = PageSource, const V extends string = string>(component: PageNameOf<TSource, V>, { only, except, }: {
         only?: readonly (keyof PropsOf<TSource> & string)[];
         except?: readonly (keyof PropsOf<TSource> & string)[];
     }): TestApp;

@@ -61,7 +61,9 @@ const OUTSIDE: LayerState = {
   key: undefined,
   once: false,
   close: () => {
-    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') console.warn('[marmeon] useLayer().close() outside a layer does nothing — check useLayer().isLayer first.');
+    if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      console.warn('[marmeon] useLayer().close() outside a layer does nothing — check useLayer().isLayer first.');
+
     return Promise.resolve();
   },
   onClose: () => () => {},
@@ -82,9 +84,12 @@ type AnswersLayer<C> = C extends { handle: (...args: never[]) => infer R }
   : false;
 
 /** The constraint of `useLayer<C>()`: a layer's controller — a message for one that never answers a layer. */
-type LayerController<C> = AnswersLayer<C> extends true
-  ? LayerAction
-  : { handle: 'this controller never answers a layer — useLayer<C>() is for the view of a layer: its controller returns this.view(…).layer({ base })' };
+type LayerController<C> =
+  AnswersLayer<C> extends true
+    ? LayerAction
+    : {
+        handle: 'this controller never answers a layer — useLayer<C>() is for the view of a layer: its controller returns this.view(…).layer({ base })';
+      };
 
 /** What `useLayer()` takes: a listener for the layer leaving the screen. */
 export interface UseLayerOptions {
@@ -101,9 +106,12 @@ export interface UseLayerOptions {
 export function useLayer<C extends LayerController<C> = LayerAction>({ onClose }: UseLayerOptions = {}): LayerState {
   const state = useContext(LayerContext) ?? OUTSIDE;
   const listener = useRef(onClose);
+
   listener.current = onClose;
   const wanted = onClose !== undefined;
+
   useEffect(() => (wanted ? state.onClose(() => listener.current?.()) : undefined), [state, wanted]);
+
   return state;
 }
 

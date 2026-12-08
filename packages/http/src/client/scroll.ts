@@ -55,6 +55,7 @@ export class ScrollMemory {
     this.#window.scrollTo(scroll.x, scroll.y);
     this.#regions().forEach((region, index) => {
       const position = scrollRegions[index] ?? TOP.scroll;
+
       region.scrollLeft = position.x;
       region.scrollTop = position.y;
     });
@@ -62,7 +63,9 @@ export class ScrollMemory {
 
   /** Where an entry was scrolled to: from memory (exact), else from the entry itself. */
   of(state: HistoryState): Scroll {
-    return this.#positions.peek(state.key) ?? { scroll: state.scroll ?? TOP.scroll, scrollRegions: [...(state.scrollRegions ?? [])] };
+    return (
+      this.#positions.peek(state.key) ?? { scroll: state.scroll ?? TOP.scroll, scrollRegions: [...(state.scrollRegions ?? [])] }
+    );
   }
 
   /** The position of entry `key` in memory. */

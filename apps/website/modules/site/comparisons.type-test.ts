@@ -1,4 +1,11 @@
-import { FEATURES, MARMEON_FEATURES, type Comparison, type FeatureClaim, type FeatureKey, type FeatureStatus } from './comparisons.ts';
+import {
+  FEATURES,
+  MARMEON_FEATURES,
+  type Comparison,
+  type FeatureClaim,
+  type FeatureKey,
+  type FeatureStatus,
+} from './comparisons.ts';
 
 const built = { status: 'built-in', source: 'https://example.com/docs' } as const;
 const all = {
@@ -17,7 +24,14 @@ const all = {
 } satisfies Comparison['features'];
 const { mail: _mail, ...withoutMail } = all;
 const { testing: _testing, ...withoutTesting } = MARMEON_FEATURES;
-const BASE = { slug: 'x', name: 'X', kind: 'k', summary: 's', description: 'd', asOf: { month: 'December 2026', version: '1' } } as const;
+const BASE = {
+  slug: 'x',
+  name: 'X',
+  kind: 'k',
+  summary: 's',
+  description: 'd',
+  asOf: { month: 'December 2026', version: '1' },
+} as const;
 
 // One valid entry compiles.
 export const valid: Comparison = { ...BASE, group: 'React frameworks', features: all };
@@ -41,7 +55,12 @@ export const badGroup: Comparison = { ...BASE, group: 'Other', features: all };
 export const scopeHosted: FeatureClaim = { status: 'hosted', scope: true, note: 'Not covered by the docs' };
 
 // @ts-expect-error — a claim rests on a source or on the scope rule, not both
-export const both: FeatureClaim = { status: 'bring-your-own', scope: true, source: 'https://example.com/docs', note: 'Not covered by the docs' };
+export const both: FeatureClaim = {
+  status: 'bring-your-own',
+  scope: true,
+  source: 'https://example.com/docs',
+  note: 'Not covered by the docs',
+};
 
 // Marmeon's own statuses name every key.
 export const marmeonComplete: Record<FeatureKey, FeatureStatus> = MARMEON_FEATURES;

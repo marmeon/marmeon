@@ -6,5 +6,6 @@ export function same(a: string, b: string): boolean {
   if (!a.isWellFormed() || !b.isWellFormed()) return false;
   const left = Buffer.from(a);
   const right = Buffer.from(b);
+
   return left.length === right.length && timingSafeEqual(left, right);
 }

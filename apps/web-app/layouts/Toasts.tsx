@@ -47,11 +47,7 @@ function ToastItem({ toast, onDismiss, closeLabel }: { toast: Toast; onDismiss: 
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div
-      role={toast.kind === 'error' ? 'alert' : undefined}
-      data-toast={toast.kind}
-      className="toast"
-    >
+    <div role={toast.kind === 'error' ? 'alert' : undefined} data-toast={toast.kind} className="toast">
       <span>{toast.message}</span>
       <button type="button" aria-label={closeLabel} onClick={onDismiss}>
         ×

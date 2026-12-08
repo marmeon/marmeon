@@ -10,7 +10,6 @@ import { SocialAccountLinkedMail } from '../mail/SocialAccountLinkedMail.ts';
 import { LINK_MAILS_PER_DAY } from '../limits.ts';
 import { SocialUsers } from '../SocialUsers.ts';
 
-
 /** The longest nickname the mail quotes, in characters (code points: a cut never splits one): it is the provider's text, and the mail is not the place for a long one. */
 const NICKNAME_MAX = 64;
 
@@ -43,7 +42,18 @@ export class NotifyAboutSocialAccountLinked {
   readonly #logger: Logger;
   readonly #limiter: RateLimiter;
 
-  constructor(users: UserRepository, socialUsers: SocialUsers, mailer: Mailer, translators: Translators, translator: Translator, oauth: OAuth, app: AppConfig, clock: Clock, logger: Logger, limiter: RateLimiter) {
+  constructor(
+    users: UserRepository,
+    socialUsers: SocialUsers,
+    mailer: Mailer,
+    translators: Translators,
+    translator: Translator,
+    oauth: OAuth,
+    app: AppConfig,
+    clock: Clock,
+    logger: Logger,
+    limiter: RateLimiter,
+  ) {
     this.#users = users;
     this.#socialUsers = socialUsers;
     this.#mailer = mailer;
@@ -62,18 +72,29 @@ export class NotifyAboutSocialAccountLinked {
     if (!user || (await this.#socialUsers.emailConfirmed(user)) !== true) return;
     const key = `social-account-linked-mail:${user.id}`;
     if (!(await this.#limiter.attempt(key, { maxAttempts: LINK_MAILS_PER_DAY, decay: 86_400 }))) {
-      this.#logger.warn('The mail about a linked provider account was not sent: the account reached its mails of the day', { user: user.id, provider: event.provider });
+      this.#logger.warn('The mail about a linked provider account was not sent: the account reached its mails of the day', {
+        user: user.id,
+        provider: event.provider,
+      });
       return;
     }
     const label = this.#oauth.providers().find((provider) => provider.name === event.provider)?.label ?? event.provider;
     const address = event.email?.trim() ?? '';
-    const nickname = Array.from(event.nickname?.trim() ?? '').slice(0, NICKNAME_MAX).join('');
+    const nickname = Array.from(event.nickname?.trim() ?? '')
+      .slice(0, NICKNAME_MAX)
+      .join('');
     const account = address !== '' ? address : nickname !== '' ? nickname : null;
     const t = this.#translators.for(user.locale ?? this.#translator.locale);
     try {
-      await this.#mailer.queue(new SocialAccountLinkedMail(user.email, label, account, new Date(this.#clock.now()), this.#app.name, t), { queue: 'mail' });
+      await this.#mailer.queue(
+        new SocialAccountLinkedMail(user.email, label, account, new Date(this.#clock.now()), this.#app.name, t),
+        { queue: 'mail' },
+      );
     } catch (error) {
-      this.#logger.error('The mail about a linked provider account could not be queued: the account is linked, and its owner was not told', { user: user.id, provider: event.provider, error: error instanceof Error ? error.name : typeof error });
+      this.#logger.error(
+        'The mail about a linked provider account could not be queued: the account is linked, and its owner was not told',
+        { user: user.id, provider: event.provider, error: error instanceof Error ? error.name : typeof error },
+      );
       // Nothing was sent. Forgets the whole day's counter, not one slot: it errs toward more mails, never fewer. A failing cache must not swallow the line above.
       await this.#limiter.clear(key).catch(() => {});
       throw error;

@@ -19,7 +19,13 @@ export default function AccessTokens({ tokens }: Props) {
   const revokeToken = (id: number | string, name: string) =>
     void revoke.submit({
       params: { token: id },
-      confirm: { title: t('tokens.revoke_title', { name }), message: t('tokens.revoke_confirm'), prompt: name, confirmLabel: t('tokens.revoke'), destructive: true },
+      confirm: {
+        title: t('tokens.revoke_title', { name }),
+        message: t('tokens.revoke_confirm'),
+        prompt: name,
+        confirmLabel: t('tokens.revoke'),
+        destructive: true,
+      },
       optimistic: router.optimistic((props) => ({ tokens: props.tokens.filter((token) => token.id !== id) })),
     });
   const failure = revoke.exception;
@@ -53,7 +59,8 @@ export default function AccessTokens({ tokens }: Props) {
             <li key={token.id}>
               <strong>{token.name}</strong> — {token.abilities.join(', ')} ·{' '}
               {token.lastUsedAt ? t('tokens.last_used', { at: `${at(token.lastUsedAt)} UTC` }) : t('tokens.never_used')}
-              {token.expiresAt && ` · ${t('tokens.expires', { at: t.format.date(token.expiresAt, { dateStyle: 'medium', timeZone: 'UTC' }) })}`}{' '}
+              {token.expiresAt &&
+                ` · ${t('tokens.expires', { at: t.format.date(token.expiresAt, { dateStyle: 'medium', timeZone: 'UTC' }) })}`}{' '}
               <button type="button" onClick={() => revokeToken(token.id, token.name)}>
                 {t('tokens.revoke')}
               </button>

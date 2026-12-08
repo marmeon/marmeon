@@ -24,7 +24,11 @@ export function sessionScope(internal: Internal, resolve: (key: unknown) => unkn
 }
 
 /** The body schema of a request definition — built by its factory, when it has one. */
-function bodySchema(request: RequestDefinition | undefined, ctx: HttpContext, resolve: ClassResolver): Promise<StandardSchemaV1 | undefined> {
+function bodySchema(
+  request: RequestDefinition | undefined,
+  ctx: HttpContext,
+  resolve: ClassResolver,
+): Promise<StandardSchemaV1 | undefined> {
   return request ? buildSchema(request, ctx, resolve) : Promise.resolve(undefined);
 }
 
@@ -32,10 +36,12 @@ function bodySchema(request: RequestDefinition | undefined, ctx: HttpContext, re
 function locate(input: Record<string, unknown>, path: string): { holder: Record<string, unknown>; key: string } | undefined {
   const segments = path.split('.');
   let holder: unknown = input;
+
   for (const segment of segments.slice(0, -1)) {
     holder = (holder as Record<string, unknown> | undefined)?.[segment];
     if (typeof holder !== 'object' || holder === null) return undefined;
   }
+
   return { holder: holder as Record<string, unknown>, key: segments.at(-1)! };
 }
 
@@ -49,13 +55,20 @@ function locate(input: Record<string, unknown>, path: string): { holder: Record<
  * 3. **The submit** — before the body schema runs, every upload field's token is replaced by the verified upload (or why it
  *    is refused), which the `upload()` rule then checks.
  */
-export function registerUploads(http: Http, internal: Internal, uploadHeader: string, container: Container, uploads: () => TemporaryUploads): void {
+export function registerUploads(
+  http: Http,
+  internal: Internal,
+  uploadHeader: string,
+  container: Container,
+  uploads: () => TemporaryUploads,
+): void {
   const router = container.make(http.Router);
 
   // The routes are read now, not at the first submit: a static body schema with an upload no form could send stops the start.
   // A schema built by a factory needs the app's services, so it is read with the request (where `uploadFields` throws the same way).
   router.checkRoutes((route) => {
-    if (!isControllerClass(route.action) || !route.action.request?.schema || typeof route.action.request.schema === 'function') return;
+    if (!isControllerClass(route.action) || !route.action.request?.schema || typeof route.action.request.schema === 'function')
+      return;
     uploadFields(route.action.request.schema);
   });
 
@@ -65,35 +78,48 @@ export function registerUploads(http: Http, internal: Internal, uploadHeader: st
       const field = ctx.request.headers.get(uploadHeader)!;
       const method = ctx.request.method;
       const route = ctx.route.routeName;
-      const rule = FIELD.test(field) && method !== 'GET' && method !== 'HEAD' && route ? uploadFields(await bodySchema(request, ctx, resolve)).get(field) : undefined;
+      const rule =
+        FIELD.test(field) && method !== 'GET' && method !== 'HEAD' && route
+          ? uploadFields(await bodySchema(request, ctx, resolve)).get(field)
+          : undefined;
+
       if (!rule || !route) throw new HttpError(404);
       const session = sessionScope(internal, resolve as (key: unknown) => unknown);
+
       // A guest's page that lets them upload keeps its session (`session.persist()` in its controller): an upload belongs to one.
       if (!session) throw new HttpError(419, 'Page Expired', {}, { key: 'marmeon.status.419' });
       const input = await ctx.input();
       const { name, size } = input;
+
       if (typeof name !== 'string' || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
         throw new HttpError(400, 'An upload target needs the file’s name and size: { name, size }.');
       }
+
       const target = await uploads().target({ route, field, rule, session, name, size });
+
       return Response.json(target, { headers: { 'cache-control': 'no-store' } });
     },
   });
 
   router.beforeValidation(async (input, { ctx, schema, resolve }) => {
     const fields = uploadFields(schema);
+
     if (fields.size === 0) return;
     const route = ctx.route.routeName;
     const session = sessionScope(internal, resolve as (key: unknown) => unknown);
+
     for (const [field, rule] of fields) {
       const place = locate(input, field);
+
       if (!place || !Object.hasOwn(place.holder, place.key)) continue;
       const value = place.holder[place.key];
+
       if (value === null || value === undefined || value === '') continue; // nothing chosen: the rule says "required"
       const found =
         typeof value === 'string' && route !== undefined && session !== undefined
           ? await uploads().resolve(value, { session, route, field })
           : new RejectedUpload('invalid'); // a file in the body, a list, an object: never an upload
+
       // The header is read here, before any rule or controller sees the file; `upload()` judges the result.
       if (rule.dimensions && found instanceof TemporaryUpload) MEASURED.set(found, (await found.dimensions()) ?? null);
       place.holder[place.key] = found;
@@ -109,15 +135,20 @@ export function registerUploads(http: Http, internal: Internal, uploadHeader: st
 
     async handle(ctx: HttpContext<{}, { id: string }>): Promise<Response> {
       const session = this.#session();
+
       // A guest's page that lets them upload keeps its session (`session.persist()` in its controller): an upload belongs to one.
       if (!session) throw new HttpError(419, 'Page Expired', {}, { key: 'marmeon.status.419' });
       const length = ctx.request.headers.get('content-length');
       const declared = length !== null && /^\d{1,16}$/.test(length) ? Number(length) : undefined;
       const size = await uploads().receive(ctx.params.id, session, ctx.request.body, declared);
+
       return Response.json({ size }, { headers: { 'cache-control': 'no-store' } });
     }
   }
-  container.scoped(ReceiveUploadController, (scope: Resolver) => new ReceiveUploadController(() => sessionScope(internal, (key) => scope.make(key as never))));
+  container.scoped(
+    ReceiveUploadController,
+    (scope: Resolver) => new ReceiveUploadController(() => sessionScope(internal, (key) => scope.make(key as never))),
+  );
 
   router.load(
     { group: 'web', framework: FRAMEWORK_ROUTES },

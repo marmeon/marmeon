@@ -30,21 +30,28 @@ export function sourceFiles(root: string, options: Options): string[] {
 function filesUnder(root: string, directory: string, options: Options): string[] {
   const files: string[] = [];
   let entries;
+
   try {
     entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
   } catch {
     return files;
   }
+
   for (const entry of entries) {
     const path = join(directory, entry.name).split('\\').join('/');
+
     if (entry.isDirectory()) {
-      const skipped = entry.name === 'node_modules' || entry.name.startsWith('.') || (directory === root && SKIPPED_AT_ROOT.has(entry.name));
+      const skipped =
+        entry.name === 'node_modules' || entry.name.startsWith('.') || (directory === root && SKIPPED_AT_ROOT.has(entry.name));
+
       if (!skipped) for (const file of filesUnder(root, path, options)) files.push(file);
     } else if (entry.isFile()) {
       const source = SOURCE.test(entry.name) && (options.tests || !TEST.test(entry.name));
       const config = options.configs === true && (/^tsconfig.*\.json$/.test(entry.name) || entry.name === 'package.json');
+
       if (source || config) files.push(path);
     }
   }
+
   return files;
 }

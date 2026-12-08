@@ -22,6 +22,7 @@ class ShowRoom {
     const name: string = ctx.params.room.name;
     // @ts-expect-error — `nam` is no property of the bound row.
     const typo = ctx.params.room.nam;
+
     return [name, typo];
   }
 }

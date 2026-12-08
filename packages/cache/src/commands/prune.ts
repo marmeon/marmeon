@@ -21,8 +21,10 @@ export class CachePruneCommand {
 
   async handle({ output }: CommandInput): Promise<number> {
     const removed = await this.#cache.prune();
+
     if (removed === undefined) output.line(`Nothing to prune: ${this.#config.driver} entries expire on their own.`);
     else output.success(`Pruned ${removed} expired ${removed === 1 ? 'entry' : 'entries and locks'} (${this.#config.driver}).`);
+
     return 0;
   }
 }
@@ -48,6 +50,7 @@ export class CacheClearCommand {
   async handle({ output }: CommandInput): Promise<number> {
     await this.#cache.flush();
     output.success(`Cleared the cache (${this.#config.driver}).`);
+
     return 0;
   }
 }

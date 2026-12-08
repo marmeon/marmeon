@@ -120,12 +120,30 @@ const en = {
   mail: {
     hello: 'Hello {name},',
     ignore: 'If this was not you, tell whoever runs the back office.',
-    signedIn: { subject: 'New sign-in to the back office', body: 'Someone signed in to the back office with your account at {at}.' },
-    twoFactorEnabled: { subject: 'Two-factor authentication is on', body: 'A second factor was turned on for your account in the back office.' },
-    twoFactorDisabled: { subject: 'Two-factor authentication is off', body: 'The second factor of your account in the back office was turned off.' },
-    authenticatorRemoved: { subject: 'The authenticator app was removed', body: 'The authenticator app was removed from your account in the back office. Your passkeys still protect it.' },
-    twoFactorDisabledByOperator: { subject: 'Two-factor authentication was removed by an operator', body: 'An operator removed the authenticator app, the passkeys and the recovery codes of your account in the back office.' },
-    twoFactorDisabledByReset: { subject: 'Two-factor authentication was reset', body: 'The second factors of your account in the back office were reset.' },
+    signedIn: {
+      subject: 'New sign-in to the back office',
+      body: 'Someone signed in to the back office with your account at {at}.',
+    },
+    twoFactorEnabled: {
+      subject: 'Two-factor authentication is on',
+      body: 'A second factor was turned on for your account in the back office.',
+    },
+    twoFactorDisabled: {
+      subject: 'Two-factor authentication is off',
+      body: 'The second factor of your account in the back office was turned off.',
+    },
+    authenticatorRemoved: {
+      subject: 'The authenticator app was removed',
+      body: 'The authenticator app was removed from your account in the back office. Your passkeys still protect it.',
+    },
+    twoFactorDisabledByOperator: {
+      subject: 'Two-factor authentication was removed by an operator',
+      body: 'An operator removed the authenticator app, the passkeys and the recovery codes of your account in the back office.',
+    },
+    twoFactorDisabledByReset: {
+      subject: 'Two-factor authentication was reset',
+      body: 'The second factors of your account in the back office were reset.',
+    },
     passkeyAdded: { subject: 'A passkey was added', body: 'A passkey was added to your account in the back office.' },
   },
 } as const;

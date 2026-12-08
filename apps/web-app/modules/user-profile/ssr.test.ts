@@ -26,7 +26,12 @@ describe('the profile page, rendered on the server', () => {
     // A sign-in leaves a timestamp with milliseconds: rendered from a Date, the server would say "29 seconds ago" where the
     // browser says "28" (and write a `dateTime` the browser never sees).
     await app.post('/login', { form: { email: alan.email, password: 'password' } }).assertRedirect('/users/me');
-    const response = await app.actingAs(ada).get(`/users/${alan.public_id}`, page).assertOk().assertServerRendered().assertHydrates();
+    const response = await app
+      .actingAs(ada)
+      .get(`/users/${alan.public_id}`, page)
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
     const { lastLoginAt } = response.page()!.props as { lastLoginAt: string };
     expect(response.body).toContain(`<time dateTime="${lastLoginAt}"`);
   });
@@ -36,7 +41,9 @@ describe('the profile page, rendered on the server', () => {
       .actingAs(ada)
       .get(`/users/${alan.public_id}`, page)
       .assertServerRendered()
-      .assertSee('<title data-marmeon-head="ssr">Alan Turing — Marmeon</title><meta name="description" content="Computability pioneer." data-marmeon-head="ssr-tag"/>')
+      .assertSee(
+        '<title data-marmeon-head="ssr">Alan Turing — Marmeon</title><meta name="description" content="Computability pioneer." data-marmeon-head="ssr-tag"/>',
+      )
       .assertSee('<h1>Alan Turing</h1>');
   });
 
@@ -58,7 +65,12 @@ describe('a search on a route with a path parameter, rendered on the server', ()
   it('renders the links of one profile filtered by the URL, and it hydrates: useQueryState follows the page’s own URL', async () => {
     await app.factory(ProfileLinkFactory).create({ user_id: alan.id, label: 'Papers' });
     await app.factory(ProfileLinkFactory).create({ user_id: alan.id, label: 'Machines' });
-    const response = await app.actingAs(ada).get(`/users/${alan.public_id}/links?q=pap`, page).assertOk().assertServerRendered().assertHydrates();
+    const response = await app
+      .actingAs(ada)
+      .get(`/users/${alan.public_id}/links?q=pap`, page)
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
     expect(response.body).toContain('Papers');
     expect(response.body).not.toContain('Machines');
     expect(response.body).toContain('value="pap"');
@@ -72,9 +84,13 @@ describe('view transitions: the avatars the list and the profile share, rendered
       const { body } = await app.actingAs(ada).get(url, page).assertOk().assertServerRendered();
       const avatars = body.match(/<img[^>]*avatars\/ada\.png[^>]*>/g) ?? [];
       expect(avatars.length, `${url}: no avatar rendered`).toBeGreaterThan(0);
-      const styled = [...avatars, ...(body.match(/<[^>]+view-transition[^>]*>/g) ?? [])].filter((tag) => /\sstyle=|view-transition-name/.test(tag));
+      const styled = [...avatars, ...(body.match(/<[^>]+view-transition[^>]*>/g) ?? [])].filter((tag) =>
+        /\sstyle=|view-transition-name/.test(tag),
+      );
       expect(styled, `${url}: inline styles in the server's markup — ${styled.join(' ')}`).toEqual([]);
-      expect(body, 'the app’s stylesheet (the animations live there, not inline)').toMatch(/<link rel="stylesheet" href="[^"]*app[^"]*\.css"/);
+      expect(body, 'the app’s stylesheet (the animations live there, not inline)').toMatch(
+        /<link rel="stylesheet" href="[^"]*app[^"]*\.css"/,
+      );
     }
   });
 });
@@ -84,7 +100,16 @@ describe('the app’s pages, rendered on the server', () => {
     // Signed in for real: a fresh sign-in counts as a confirmed password (the settings pages are in sudo mode).
     const login = await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me');
     const session = app.withCookie('marmeon_session', login.cookie('marmeon_session')!);
-    for (const url of ['/dashboard', '/people', `/users/${ada.public_id}`, `/users/${ada.public_id}/edit`, '/members', '/notifications', '/settings/security', '/settings/tokens']) {
+    for (const url of [
+      '/dashboard',
+      '/people',
+      `/users/${ada.public_id}`,
+      `/users/${ada.public_id}/edit`,
+      '/members',
+      '/notifications',
+      '/settings/security',
+      '/settings/tokens',
+    ]) {
       const { body } = await session.get(url, page).assertOk().assertServerRendered();
       // The framework's LayerDialog too: its look is classes of @marmeon/react/styles.css.
       const styled = body.match(/<[^>]+\sstyle="[^>]*>/g) ?? [];
@@ -105,7 +130,12 @@ describe('the people list, rendered on the server — its query state included',
   });
 
   it('falls back on an invalid query on the server as well — the default sort, the search field empty', async () => {
-    const response = await app.actingAs(ada).get('/people?sort=DROP%20TABLE&q=' + 'x'.repeat(61), page).assertOk().assertServerRendered().assertHydrates();
+    const response = await app
+      .actingAs(ada)
+      .get('/people?sort=DROP%20TABLE&q=' + 'x'.repeat(61), page)
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
     expect(response.body).toContain('value=""');
     expect(response.body.indexOf('>Ada Lovelace</a>')).toBeLessThan(response.body.indexOf('>Grace Hopper</a>'));
   });
@@ -113,31 +143,50 @@ describe('the people list, rendered on the server — its query state included',
 
 describe('a deep link of a layer, rendered on the server', () => {
   it('renders the edit layer over the profile in one document — and it hydrates', async () => {
-    const response = await app.actingAs(ada).get(`/users/${ada.public_id}/edit`, page).assertOk().assertServerRendered().assertHydrates();
+    const response = await app
+      .actingAs(ada)
+      .get(`/users/${ada.public_id}/edit`, page)
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
     expect(response.body).toContain('<dialog open="" data-marmeon-layer="user-profile/Edit"');
     expect(response.body).toContain('<h1>Ada Lovelace</h1>');
   });
 
   it('stacks the profile, the edit layer and the confirmation in one document — and it hydrates', async () => {
     const link = await app.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Blog' });
-    const response = await app.actingAs(ada).get(`/users/${ada.public_id}/links/${link.id}/remove`, page).assertOk().assertServerRendered().assertHydrates();
+    const response = await app
+      .actingAs(ada)
+      .get(`/users/${ada.public_id}/links/${link.id}/remove`, page)
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
     expect(response.body).toContain('<h1>Ada Lovelace</h1>');
     expect(response.body.match(/<dialog open="" data-marmeon-layer="user-profile\/(Edit|RemoveLink)"/g)).toHaveLength(2);
     // Their frames carry no style attribute: classes of @marmeon/react/styles.css, linked by the built index.html.
     const styled = response.body.match(/<[^>]+\sstyle="[^>]*>/g) ?? [];
     expect(styled, `inline styles in the server's markup — ${styled.join(' ')}`).toEqual([]);
-    expect(response.body).toMatch(/<dialog open="" data-marmeon-layer="user-profile\/Edit"[^>]* class="marmeon-layer marmeon-layer--(modal|slideover)[ "]/);
+    expect(response.body).toMatch(
+      /<dialog open="" data-marmeon-layer="user-profile\/Edit"[^>]* class="marmeon-layer marmeon-layer--(modal|slideover)[ "]/,
+    );
   });
 });
 
 describe('the people list’s page links, rendered on the server', () => {
   it('speak the reader’s language — the app’s words (layouts/Pagination.tsx), links from the parsed query', async () => {
     await app.factory(UserFactory).count(12).create(); // 15 people: two pages
-    const german = await app.actingAs(ada).get('/people?page=2&sort=-name', { headers: { ...page.headers, 'accept-language': 'de' } }).assertServerRendered().assertHydrates();
+    const german = await app
+      .actingAs(ada)
+      .get('/people?page=2&sort=-name', { headers: { ...page.headers, 'accept-language': 'de' } })
+      .assertServerRendered()
+      .assertHydrates();
     expect(german.body, 'the page links are not German').toContain('<nav aria-label="Seitennavigation">');
     expect(german.body).toContain('‹ Zurück');
     expect(german.body).toContain('href="/people?sort=-name" aria-label="Seite 1"');
-    const english = await app.actingAs(ada).get('/people', { headers: { ...page.headers, 'accept-language': 'en' } }).assertServerRendered();
+    const english = await app
+      .actingAs(ada)
+      .get('/people', { headers: { ...page.headers, 'accept-language': 'en' } })
+      .assertServerRendered();
     expect(english.body).toContain('<nav aria-label="Pagination">');
     expect(english.body).toContain('aria-label="Page 2"');
   });

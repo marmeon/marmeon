@@ -1,5 +1,12 @@
 import { regionInitial, type PropsPatch, type Region, type ReloadSpec, type RegionSnapshot } from '@marmeon/http/client/adapter';
-import { createPoll, resolveRoute, type OptimisticUpdate, type RegionFailure, type Reloading, type RegionStatus } from '@marmeon/http/client';
+import {
+  createPoll,
+  resolveRoute,
+  type OptimisticUpdate,
+  type RegionFailure,
+  type Reloading,
+  type RegionStatus,
+} from '@marmeon/http/client';
 import { pageQueryOf } from '@marmeon/http/client/adapter';
 import { islands } from '@marmeon/http/client/adapter';
 import type {
@@ -12,9 +19,7 @@ import type {
   QueryParams,
   RegionResult,
 } from '@marmeon/http/page';
-import type {
-  RegionObject,
-} from '@marmeon/http/protocol';
+import type { RegionObject } from '@marmeon/http/protocol';
 import { scriptJson } from '@marmeon/http/client/adapter';
 import { sitePath } from '@marmeon/http/protocol';
 import {
@@ -43,7 +48,8 @@ import { viewOf } from './views.ts';
 import { IslandScopeContext } from './island-scope.ts';
 
 /** The path parameters of the island's route: required when its path has required ones. */
-type ParamsProp<N extends string> = {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
+type ParamsProp<N extends string> =
+  {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
 
 /** What every `<Island>` takes, whether the route is written out or its URL comes from the server. */
 interface IslandOptions {
@@ -107,7 +113,6 @@ interface IslandValue {
 
 const IslandContext = createContext<IslandValue | null>(null);
 
-
 const LOADING: RegionSnapshot = { status: 'loading', region: undefined, pending: false, failure: undefined };
 const NOT_RESOLVED: RegionResult = { status: 'browser' };
 const noSubscription = () => () => {};
@@ -127,17 +132,30 @@ export function Island<const N extends BrowserRouteNameInput>(props: IslandEleme
     params?: Record<string, string | number>;
     query?: QueryParams<string>;
   };
+
   if (route !== undefined) {
-    return <LoadedIsland {...options} name={route} url={resolveRoute(manifest, route, { params, query, ...pageUrlOptions(page) }).url} />;
+    return (
+      <LoadedIsland
+        {...options}
+        name={route}
+        url={resolveRoute(manifest, route, { params, query, ...pageUrlOptions(page) }).url}
+      />
+    );
   }
+
   // From the server's data: a path of this site or nothing — before a request or `ssr.island()` can exist.
   const path = sitePath(href);
+
   if (path === undefined) {
     if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
-      throw new Error(`[marmeon:R21] <Island href=${JSON.stringify(href)}> takes the URL of an island route of this site, a path such as "/dashboard/islands/members" built with router.url() on the server.`);
+      throw new Error(
+        `[marmeon:R21] <Island href=${JSON.stringify(href)}> takes the URL of an island route of this site, a path such as "/dashboard/islands/members" built with router.url() on the server.`,
+      );
     }
+
     return <RefusedIsland {...options} />;
   }
+
   return <LoadedIsland {...options} name={path.split('?')[0]!} url={path} />;
 }
 
@@ -145,9 +163,23 @@ type NamedIslandProps = IslandOptions & { name: string; url: string };
 
 /** An `href` that was no path of this site (production): the island's error state, and no request. */
 function RefusedIsland({ error, as = 'div', className, id }: IslandOptions) {
-  const content = typeof error === 'function' ? error(noReload) : (error ?? <p role="alert" data-marmeon-failure="island">This part could not be loaded.</p>);
+  const content =
+    typeof error === 'function'
+      ? error(noReload)
+      : (error ?? (
+          <p role="alert" data-marmeon-failure="island">
+            This part could not be loaded.
+          </p>
+        ));
+
   return (
-    <IslandFrame as={as} name="refused" className={className} id={id} snapshot={{ status: 'exception', region: undefined, pending: false, failure: { status: undefined, message: undefined } }}>
+    <IslandFrame
+      as={as}
+      name="refused"
+      className={className}
+      id={id}
+      snapshot={{ status: 'exception', region: undefined, pending: false, failure: { status: undefined, message: undefined } }}
+    >
       {content}
     </IslandFrame>
   );
@@ -160,7 +192,9 @@ function LoadedIsland({ name, url, ...props }: NamedIslandProps) {
   // that is still streaming would make React render it in the browser instead — and load the island again.
   const [shown, setShown] = useState(false);
   const onShown = useCallback(() => setShown(true), []);
-  const body = <IslandBody {...props} name={name} url={url} scriptId={scriptId} streamed={load !== 'visible'} onShown={onShown} />;
+  const body = (
+    <IslandBody {...props} name={name} url={url} scriptId={scriptId} streamed={load !== 'visible'} onShown={onShown} />
+  );
   const boundary =
     load === 'visible' ? (
       body
@@ -177,6 +211,7 @@ function LoadedIsland({ name, url, ...props }: NamedIslandProps) {
     );
   // Pinned on purpose until shown (see above): the first element, for this URL.
   const pinned = useMemo(() => boundary, [url, load]);
+
   return shown ? boundary : pinned;
 }
 
@@ -185,6 +220,7 @@ type BodyProps = NamedIslandProps & { scriptId: string; streamed: boolean; onSho
 /** On the server: the island as the page's request resolved it. In the browser: its region. */
 function IslandBody(props: BodyProps) {
   const ssr = useContext(SsrContext);
+
   return ssr ? <ServerIsland {...props} ssr={ssr} /> : <BrowserIsland {...props} />;
 }
 
@@ -196,7 +232,13 @@ function IslandBody(props: BodyProps) {
 function ServerIsland({ ssr, url, streamed, scriptId, onShown: _onShown, ...props }: BodyProps & { ssr: SsrResolvers }) {
   const result = streamed ? use(ssr.island(url)) : NOT_RESOLVED;
   const snapshot = snapshotOf(result);
-  const value: IslandValue = { snapshot, query: snapshot.region ? pageQueryOf(snapshot.region) : {}, reload: noReload, region: null };
+  const value: IslandValue = {
+    snapshot,
+    query: snapshot.region ? pageQueryOf(snapshot.region) : {},
+    reload: noReload,
+    region: null,
+  };
+
   return (
     <>
       <IslandContent {...props} snapshot={snapshot} value={value} />
@@ -213,7 +255,12 @@ function snapshotOf(result: RegionResult): RegionSnapshot {
     case 'forbidden':
       return { status: result.status, region: undefined, pending: false, failure: undefined };
     case 'exception':
-      return { status: 'exception', region: undefined, pending: false, failure: { status: result.failure.status, message: result.failure.message } };
+      return {
+        status: 'exception',
+        region: undefined,
+        pending: false,
+        failure: { status: result.failure.status, message: result.failure.message },
+      };
     default:
       return LOADING;
   }
@@ -231,6 +278,7 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
   const region = useMemo(() => {
     if (!navigator || !owner) return null;
     const result = parseResult(text);
+
     // The islands feature attaches with the first island — in the browser only (BrowserIsland never renders on the server).
     return navigator.use(islands).region(url, { owner, initial: result && regionInitial(result) });
   }, [navigator, owner, url, text]);
@@ -243,12 +291,15 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
 
   const element = useRef<HTMLElement | null>(null);
   const [visible, setVisible] = useState(load !== 'visible');
+
   useEffect(() => {
     if (load !== 'visible' || visible) return undefined;
     if (typeof IntersectionObserver === 'undefined' || !element.current) {
       setVisible(true);
+
       return undefined;
     }
+
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
@@ -257,7 +308,9 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
       },
       { rootMargin: `${buffer}px` },
     );
+
     observer.observe(element.current);
+
     return () => observer.disconnect();
   }, [load, visible, buffer]);
 
@@ -269,10 +322,13 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
   }, [region, visible]);
 
   const ready = snapshot.status === 'ready';
+
   useEffect(() => {
     if (!region || !visible || !ready || !pollMs) return undefined;
     const polling = createPoll(() => region.reload(), { intervalMs: pollMs, keepAlive });
+
     polling.start();
+
     return () => polling.stop();
   }, [region, visible, ready, pollMs, keepAlive]);
 
@@ -280,6 +336,7 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
     () => (region ? { snapshot, query: region.query, reload: (options) => region.reload(options), region } : null),
     [region, snapshot],
   );
+
   return (
     <>
       <IslandContent {...props} snapshot={snapshot} value={value} frameRef={element} />
@@ -290,17 +347,36 @@ function BrowserIsland({ url, streamed, scriptId, onShown, ...props }: BodyProps
 
 function parseResult(text: string | undefined): RegionResult | undefined {
   const result = streamedJson<RegionResult>(text);
+
   return typeof result?.status === 'string' ? result : undefined;
 }
 
-type ContentProps = IslandOptions & { name: string; snapshot: RegionSnapshot; value: IslandValue | null; frameRef?: RefObject<HTMLElement | null> };
+type ContentProps = IslandOptions & {
+  name: string;
+  snapshot: RegionSnapshot;
+  value: IslandValue | null;
+  frameRef?: RefObject<HTMLElement | null>;
+};
 
 /** What an island shows for its snapshot — the same on the server and in the browser, so it hydrates. */
-function IslandContent({ name, fallback = null, unauthorized = null, error, as = 'div', className, id, snapshot, value, frameRef }: ContentProps) {
+function IslandContent({
+  name,
+  fallback = null,
+  unauthorized = null,
+  error,
+  as = 'div',
+  className,
+  id,
+  snapshot,
+  value,
+  frameRef,
+}: ContentProps) {
   const { resolve } = useRouterContext();
   const retry = () => void value?.reload();
-  const failed = typeof error === 'function' ? error(retry) : (error ?? <IslandFailure failure={snapshot.failure} retry={retry} />);
+  const failed =
+    typeof error === 'function' ? error(retry) : (error ?? <IslandFailure failure={snapshot.failure} retry={retry} />);
   let content: ReactNode;
+
   if (snapshot.region && value) {
     content = (
       <ErrorBoundary resetKey={snapshot.region} fallback={() => failed}>
@@ -322,6 +398,7 @@ function IslandContent({ name, fallback = null, unauthorized = null, error, as =
   } else {
     content = fallback;
   }
+
   return (
     <IslandFrame as={as} name={name} className={className} id={id} snapshot={snapshot} frameRef={frameRef}>
       {content}
@@ -361,6 +438,7 @@ function IslandFrame({ as, name, className, id, snapshot, frameRef, children }: 
  */
 function IslandView({ resolve, region }: { resolve: ResolvePage; region: RegionObject }) {
   const Component = viewOf(resolve, region.component);
+
   return <Component {...region.props} />;
 }
 
@@ -368,7 +446,9 @@ function IslandView({ resolve, region }: { resolve: ResolvePage; region: RegionO
 function IslandFailure({ failure, retry }: { failure: RegionFailure | undefined; retry: () => void }) {
   return (
     <p role="alert" data-marmeon-failure="island">
-      {failure?.status === undefined ? 'This part could not be loaded — the server could not be reached.' : 'This part could not be loaded.'}{' '}
+      {failure?.status === undefined
+        ? 'This part could not be loaded — the server could not be reached.'
+        : 'This part could not be loaded.'}{' '}
       <button type="button" onClick={retry}>
         Try again
       </button>
@@ -403,7 +483,11 @@ export interface IslandState<C extends IslandAction = IslandAction> {
   /** Its props (also the component's own props). */
   readonly props: IslandPropsOf<C>;
   /** Its query, defaults filled in — what its controller saw as `ctx.query`. */
-  readonly query: IslandAction extends C ? Record<string, unknown> : [QueryOf<C>] extends [never] ? Record<string, never> : QueryOf<C>;
+  readonly query: IslandAction extends C
+    ? Record<string, unknown>
+    : [QueryOf<C>] extends [never]
+      ? Record<string, never>
+      : QueryOf<C>;
   readonly status: RegionStatus;
   /** A request of the island is under way (a reload, a poll). */
   readonly pending: boolean;
@@ -415,13 +499,22 @@ export interface IslandState<C extends IslandAction = IslandAction> {
    * A patch of the island's props for an action — shown at once, rolled back unless it succeeds; typed against its props:
    * `submit({ optimistic: island.optimistic((props) => ({ entries: [] })) })`.
    */
-  optimistic<R extends object>(patch: ((props: IslandPropsOf<C>) => R) & NoInfer<CheckedPatch<R, IslandPropsOf<C>>>): OptimisticUpdate;
+  optimistic<R extends object>(
+    patch: ((props: IslandPropsOf<C>) => R) & NoInfer<CheckedPatch<R, IslandPropsOf<C>>>,
+  ): OptimisticUpdate;
   /** What an action reloads of the island once it succeeded — some props (`only`), all but some (`except`), or all of it. */
-  reloading(options?: { only?: readonly (keyof IslandPropsOf<C> & string)[]; except?: readonly (keyof IslandPropsOf<C> & string)[] }): readonly Reloading[];
+  reloading(options?: {
+    only?: readonly (keyof IslandPropsOf<C> & string)[];
+    except?: readonly (keyof IslandPropsOf<C> & string)[];
+  }): readonly Reloading[];
 }
 
 function onServer(): never {
-  throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? '[marmeon:R14] Actions run in the browser, not while rendering on the server.' : '[marmeon:R14]');
+  throw new Error(
+    process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+      ? '[marmeon:R14] Actions run in the browser, not while rendering on the server.'
+      : '[marmeon:R14]',
+  );
 }
 
 /**
@@ -430,7 +523,14 @@ function onServer(): never {
  */
 export function useIsland<C extends IslandAction = IslandAction>(): IslandState<C> {
   const value = useContext(IslandContext);
-  if (!value) throw new Error(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? '[marmeon:R15] useIsland() is for the view of an island — the component an <Island route> renders.' : '[marmeon:R15]');
+
+  if (!value)
+    throw new Error(
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+        ? '[marmeon:R15] useIsland() is for the view of an island — the component an <Island route> renders.'
+        : '[marmeon:R15]',
+    );
+
   return useMemo(
     () =>
       ({

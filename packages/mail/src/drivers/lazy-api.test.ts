@@ -4,19 +4,25 @@ import { MailServiceProvider } from '../index.ts';
 
 // `importFetch` is the one place an API driver loads the package; a module mock fires once per registry, so each driver is counted here.
 const loads = vi.hoisted(() => ({ count: 0 }));
+
 vi.mock('./api.ts', async (original) => {
   const module = await original<typeof import('./api.ts')>();
+
   return {
     ...module,
     importFetch: (load?: Parameters<typeof module.importFetch>[0]) => {
       loads.count++;
+
       return module.importFetch(load);
     },
   };
 });
 
 const boot = (env: Record<string, string>) =>
-  createApplication({ root: import.meta.dirname, discover: false, providers: [MailServiceProvider] }, { env: { LOG_LEVEL: 'silent', ...env } });
+  createApplication(
+    { root: import.meta.dirname, discover: false, providers: [MailServiceProvider] },
+    { env: { LOG_LEVEL: 'silent', ...env } },
+  );
 
 describe('every API driver loads @marmeon/fetch at boot, and no other driver does', () => {
   it('counts one load for postmark, one for resend, none for the rest', async () => {

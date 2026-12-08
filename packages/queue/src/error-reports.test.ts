@@ -1,4 +1,12 @@
-import { Clock, createApplication, ErrorReports, Logger, type Application, type ErrorReport, type ErrorReporter } from '@marmeon/core';
+import {
+  Clock,
+  createApplication,
+  ErrorReports,
+  Logger,
+  type Application,
+  type ErrorReport,
+  type ErrorReporter,
+} from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -59,6 +67,7 @@ class AlertJob {
   constructor(queue: Queue) {
     this.#queue = queue;
   }
+
   async handle(): Promise<never> {
     if (followUp) await this.#queue.dispatch(FollowUpJob, {});
     throw new Error('the pager is down');
@@ -67,7 +76,10 @@ class AlertJob {
 
 class PrefsJob {
   static readonly job = 'test.prefs';
-  static readonly schema = v.object({ prefs: v.lazy(() => (schemaMode === 'dispatch' ? v.record(v.string(), v.string()) : v.record(v.string(), v.number()))) });
+  static readonly schema = v.object({
+    prefs: v.lazy(() => (schemaMode === 'dispatch' ? v.record(v.string(), v.string()) : v.record(v.string(), v.number()))),
+  });
+
   handle(): void {}
 }
 
@@ -81,6 +93,7 @@ class FollowUpJob {
 
 /** An encrypted job whose schema changes between dispatch and run: its secret field then has the wrong type, and the schema's message quotes it. */
 let schemaMode: 'dispatch' | 'run' = 'dispatch';
+
 class SecretJob {
   static readonly job = 'test.secret';
   static readonly schema = v.object({ token: v.lazy(() => (schemaMode === 'dispatch' ? v.string() : v.number())) });
@@ -95,11 +108,13 @@ class MismatchJob {
   static readonly encrypted = true;
   async handle(payload: unknown, job: JobContext): Promise<void> {
     const result = await v.object({ token: v.number() })['~standard'].validate(payload);
+
     if (result.issues) return job.fail(new JobPayloadError('The payload does not match.', result.issues));
   }
 }
 
 let encryptedMode = true;
+
 /** A job whose class loses `static encrypted` (a release drops it) while encrypted records of it wait. */
 class DroppedJob {
   static readonly job = 'test.dropped';
@@ -107,6 +122,7 @@ class DroppedJob {
   static get encrypted(): boolean {
     return encryptedMode;
   }
+
   handle(): void {}
 }
 
@@ -116,6 +132,7 @@ class Collecting implements ErrorReporter {
   constructor(queue: Queue) {
     this.#queue = queue;
   }
+
   async report(report: ErrorReport): Promise<void> {
     reports.push(report);
     if (alerting) await this.#queue.dispatch(AlertJob, { about: report.error.message });
@@ -128,15 +145,36 @@ class ReportingProvider {
 async function boot(env: Record<string, string> = {}): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   const application = await createApplication(
-    { root: tempDir('marmeon-queue-error-reports-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ReportingProvider], modules: [{ name: 'test', jobs: [BrokenJob, GivesUpJob, AlertJob, FollowUpJob, SecretJob, MismatchJob, DroppedJob, PrefsJob] }] },
-    { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent', ...env }, override: (container) => void (container.instance(Clock, clock), container.instance(Logger, capture)) },
+    {
+      root: tempDir('marmeon-queue-error-reports-'),
+      discover: false,
+      providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ReportingProvider],
+      modules: [
+        { name: 'test', jobs: [BrokenJob, GivesUpJob, AlertJob, FollowUpJob, SecretJob, MismatchJob, DroppedJob, PrefsJob] },
+      ],
+    },
+    {
+      env: {
+        DB_MANAGED: 'false',
+        DB_DRIVER: 'sqlite',
+        DB_DATABASE: ':memory:',
+        APP_KEY: KEY,
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        ...env,
+      },
+      override: (container) => void (container.instance(Clock, clock), container.instance(Logger, capture)),
+    },
   );
+
   await migrate(application.container.make(Connections));
+
   return Object.assign(application, { clock });
 }
 
 async function work(application: Application): Promise<void> {
   const connections = application.container.make(QueueConnections);
+
   // The backoff is 0: the second attempt is due at once, so one run takes both. maxJobs ends a run that would never run dry.
   await connections.worker('database', 10).run({ queues: ['default'], stopWhenEmpty: true, maxJobs: 4 });
   await application.container.make(ErrorReports).flush();
@@ -155,6 +193,7 @@ describe('failed jobs and the error reporters', () => {
   it('reports a job once, after its last attempt, without its payload', async () => {
     await using application = await boot();
     const id = await application.container.make(Queue).dispatch(BrokenJob, { secret: SECRET });
+
     await work(application);
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatchObject({
@@ -169,12 +208,15 @@ describe('failed jobs and the error reporters', () => {
     await using application = await boot();
     await application.container.make(Queue).dispatch(GivesUpJob, {});
     await work(application);
-    expect(reports).toMatchObject([{ source: 'job', error: { message: 'the account is gone' }, context: { job: 'test.gives-up', attempt: '1' } }]);
+    expect(reports).toMatchObject([
+      { source: 'job', error: { message: 'the account is gone' }, context: { job: 'test.gives-up', attempt: '1' } },
+    ]);
   });
 
   it('reports a failure of the QueueFake worker too', async () => {
     await using application = await boot();
     const fake = new QueueFake(application.container);
+
     await fake.dispatch(BrokenJob, { secret: SECRET });
     await fake.work();
     await application.container.make(ErrorReports).flush();
@@ -183,7 +225,9 @@ describe('failed jobs and the error reporters', () => {
 
   it('leaves the failure of a sync job to whoever dispatched it', async () => {
     await using application = await boot({ QUEUE_DRIVER: 'sync' });
-    await expect(application.container.make(Queue).dispatch(BrokenJob, { secret: SECRET })).rejects.toThrow('the mail server said no');
+    await expect(application.container.make(Queue).dispatch(BrokenJob, { secret: SECRET })).rejects.toThrow(
+      'the mail server said no',
+    );
     await application.container.make(ErrorReports).flush();
     expect(reports).toEqual([]);
   });
@@ -196,6 +240,7 @@ describe('failed jobs and the error reporters', () => {
     // The job that failed is reported; the alert it started fails and is not.
     expect(reports.map((report) => report.context.job)).toEqual(['test.gives-up']);
     const failed = await application.container.make(QueueConnections).failed().all();
+
     expect(failed.map((job) => job.job).sort()).toEqual(['test.alert', 'test.gives-up']);
   });
 
@@ -205,7 +250,13 @@ describe('failed jobs and the error reporters', () => {
     await application.container.make(Queue).dispatch(GivesUpJob, {});
     await work(application);
     const failed = await application.container.make(QueueConnections).failed().all();
-    expect(failed.map((job) => [job.job, JSON.parse(job.payload).fromReporter])).toEqual(expect.arrayContaining([['test.alert', true], ['test.gives-up', undefined]]));
+
+    expect(failed.map((job) => [job.job, JSON.parse(job.payload).fromReporter])).toEqual(
+      expect.arrayContaining([
+        ['test.alert', true],
+        ['test.gives-up', undefined],
+      ]),
+    );
   });
 
   it('keeps a record key of a payload out of the field names: the key is data', async () => {
@@ -215,7 +266,9 @@ describe('failed jobs and the error reporters', () => {
     await work(application);
     application.clock.travel({ hours: 7 });
     await work(application);
-    expect(reports).toMatchObject([{ error: { message: 'The data of test.prefs does not match its schema (fields: prefs.*).' } }]);
+    expect(reports).toMatchObject([
+      { error: { message: 'The data of test.prefs does not match its schema (fields: prefs.*).' } },
+    ]);
     expect(JSON.stringify(reports)).not.toContain('ada@example.com');
   });
 
@@ -227,7 +280,10 @@ describe('failed jobs and the error reporters', () => {
     for (let round = 0; round < 3; round++) await work(application);
     expect(reports.map((report) => report.context.job)).toEqual(['test.gives-up']);
     const failed = await application.container.make(QueueConnections).failed().all();
-    expect(failed.map((job) => [job.job, JSON.parse(job.payload).fromReporter])).toEqual(expect.arrayContaining([['test.follow-up', true]]));
+
+    expect(failed.map((job) => [job.job, JSON.parse(job.payload).fromReporter])).toEqual(
+      expect.arrayContaining([['test.follow-up', true]]),
+    );
   });
 
   it('reports a payload that no longer matches its schema by field names, not the values the schema quotes', async () => {
@@ -239,10 +295,17 @@ describe('failed jobs and the error reporters', () => {
     expect(reports).toEqual([]);
     application.clock.travel({ hours: 7 });
     await work(application);
-    expect(reports).toMatchObject([{ source: 'job', error: { message: 'The data of test.secret does not match its schema (fields: token).' }, context: { job: 'test.secret' } }]);
+    expect(reports).toMatchObject([
+      {
+        source: 'job',
+        error: { message: 'The data of test.secret does not match its schema (fields: token).' },
+        context: { job: 'test.secret' },
+      },
+    ]);
     expect(JSON.stringify(reports)).not.toContain(SECRET);
     // The failed job names the fields, not the values the schema's text quotes — nor does any line logged while it was held.
     const [failed] = await application.container.make(QueueConnections).failed().all();
+
     expect(failed!.exception).toContain('fields: token');
     expect(failed!.exception).not.toContain(SECRET);
     expect(failed!.exception).not.toContain('received');
@@ -259,6 +322,7 @@ describe('failed jobs and the error reporters', () => {
     application.clock.travel({ hours: 7 });
     await work(application);
     const [failed] = await application.container.make(QueueConnections).failed().all();
+
     expect(failed!.exception).toContain('fields: token');
     expect(failed!.exception).not.toContain(SECRET);
     expect(JSON.stringify(reports)).not.toContain(SECRET);
@@ -268,7 +332,11 @@ describe('failed jobs and the error reporters', () => {
   it('names fields only when an encrypted payload is refused at dispatch — the error reaches retries and failed jobs of the dispatching job', async () => {
     await using application = await boot();
     schemaMode = 'run';
-    const error = await application.container.make(Queue).dispatch(SecretJob, { token: SECRET } as never).catch((thrown: Error) => thrown);
+    const error = await application.container
+      .make(Queue)
+      .dispatch(SecretJob, { token: SECRET } as never)
+      .catch((thrown: Error) => thrown);
+
     expect(error).toBeInstanceOf(JobPayloadError);
     expect((error as Error).message).toContain('fields: token');
     expect((error as Error).message).not.toContain(SECRET);
@@ -281,6 +349,7 @@ describe('failed jobs and the error reporters', () => {
     await application.container.make(Queue).dispatch(MismatchJob, { token: SECRET });
     await work(application);
     const failed = await application.container.make(QueueConnections).failed().all();
+
     expect(failed.map((entry) => entry.job)).toContain('test.mismatch');
     for (const entry of failed) expect(entry.exception).not.toContain(SECRET);
     expect(JSON.stringify(reports)).not.toContain(SECRET);

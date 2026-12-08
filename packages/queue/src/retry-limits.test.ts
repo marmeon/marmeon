@@ -29,9 +29,13 @@ class LimitedJob {
 
   handle(_payload: unknown, job: JobContext): Promise<void> | void {
     const step = script.shift() ?? 'throw';
+
     if (step === 'busy') throw new JobOnceBusyError('another attempt runs it');
     if (step === 'hang') return new Promise(() => {});
-    if (step === 'abort') return new Promise((_resolve, reject) => job.signal.addEventListener('abort', () => reject(job.signal.reason as Error), { once: true }));
+    if (step === 'abort')
+      return new Promise((_resolve, reject) =>
+        job.signal.addEventListener('abort', () => reject(job.signal.reason as Error), { once: true }),
+      );
     if (step.startsWith('release:')) return job.release(Number(step.slice('release:'.length)));
     if (step === 'throw') throw new Error('mail refused');
   }
@@ -88,19 +92,25 @@ const jobs = [LimitedJob, CountedJob, PlainJob, BothJob, TiedJob, SlowJob, OnceJ
 
 async function app(): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
+
   clock.freeze();
-  const application = await createApplication({
-    root: tempDir('marmeon-queue-retry-limits-'),
-    discover: false,
-    providers: [DatabaseServiceProvider, QueueServiceProvider],
-    modules: [{ name: 'test', jobs }],
-  }, {
-    env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' },
-    override: (container) => {
-      container.instance(Clock, clock);
+  const application = await createApplication(
+    {
+      root: tempDir('marmeon-queue-retry-limits-'),
+      discover: false,
+      providers: [DatabaseServiceProvider, QueueServiceProvider],
+      modules: [{ name: 'test', jobs }],
     },
-  });
+    {
+      env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' },
+      override: (container) => {
+        container.instance(Clock, clock);
+      },
+    },
+  );
+
   await migrate(application.container.make(Connections));
+
   return Object.assign(application, { clock });
 }
 
@@ -111,11 +121,15 @@ class ForgetfulDriver extends MemoryQueueDriver {
   override release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
     this.given.push(options.exceptions);
     const { exceptions: _ignored, ...rest } = options;
+
     return super.release(job, delaySeconds, rest);
   }
 }
 
-function setup(application: Application & { clock: TestClock }, driver: MemoryQueueDriver = new MemoryQueueDriver({ clock: application.clock })) {
+function setup(
+  application: Application & { clock: TestClock },
+  driver: MemoryQueueDriver = new MemoryQueueDriver({ clock: application.clock }),
+) {
   script.length = 0;
   finals.length = 0;
   const container = application.container;
@@ -126,18 +140,34 @@ function setup(application: Application & { clock: TestClock }, driver: MemoryQu
   const lines: string[] = [];
   const logger: Logger = { ...silent, error: (line: string) => void lines.push(line), child: () => logger };
   const worker = new Worker({ driver, connection: 'memory', runner, failed, clock: application.clock, logger });
+
   return {
     driver,
     failed,
     lines,
     /** Dispatches `job` as the queue would, then returns the record's raw JSON object. */
-    async push(job: typeof LimitedJob, extra: Record<string, unknown> = {}, dispatchedAt = application.clock.now()): Promise<void> {
-      const record = { v: 1, uuid: crypto.randomUUID(), job: job.job, data: {}, tries: job.tries, backoff: job.backoff, dispatchedAt, ...extra };
+    async push(
+      job: typeof LimitedJob,
+      extra: Record<string, unknown> = {},
+      dispatchedAt = application.clock.now(),
+    ): Promise<void> {
+      const record = {
+        v: 1,
+        uuid: crypto.randomUUID(),
+        job: job.job,
+        data: {},
+        tries: job.tries,
+        backoff: job.backoff,
+        dispatchedAt,
+        ...extra,
+      };
+
       await driver.push('default', JSON.stringify(record), 0);
     },
     /** Claims and runs the next due job once. */
     async step(options: { signal?: AbortSignal; stopTimeout?: number } = {}): Promise<string | undefined> {
       const reserved = await driver.reserve(['default']);
+
       return reserved ? worker.process(reserved, options) : undefined;
     },
     payload: () => JSON.parse(driver.entries()[0]!.payload) as Record<string, unknown>,
@@ -148,6 +178,7 @@ describe('retryFor', () => {
   it('retries after an error while the next attempt starts before the deadline, and fails once it would not', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(LimitedJob);
     script.push('throw', 'throw', 'throw');
     expect(await queue.step()).toBe('released');
@@ -166,6 +197,7 @@ describe('retryFor', () => {
   it('names the deadline in the failure instead of the tries', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(LimitedJob, { backoff: [100] });
     expect(await queue.step()).toBe('failed');
     expect(queue.lines).toEqual(['Failed test.limited (its retryFor of 60s ends before the next attempt): mail refused']);
@@ -174,6 +206,7 @@ describe('retryFor', () => {
   it('fails a job that releases itself for a time past the deadline', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(LimitedJob);
     script.push('release:30', 'release:200');
     expect(await queue.step()).toBe('released');
@@ -186,10 +219,12 @@ describe('retryFor', () => {
   it('fails a release whose next attempt starts exactly when the window ends, and keeps one that starts a second before', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(LimitedJob);
     script.push('release:59');
     expect(await queue.step()).toBe('released');
     const fresh = setup(application);
+
     await fresh.push(LimitedJob);
     script.push('release:60');
     expect(await fresh.step()).toBe('failed');
@@ -199,6 +234,7 @@ describe('retryFor', () => {
   it('keeps tries as the limit as well: the deadline never extends them', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(LimitedJob, { tries: 2, backoff: [1] });
     script.push('throw', 'throw', 'throw');
     expect(await queue.step()).toBe('released');
@@ -211,6 +247,7 @@ describe('retryFor', () => {
   it('runs a job whose window is over once, and fails it for good when that attempt throws or releases itself', async () => {
     await using application = await app();
     const queue = setup(application);
+
     // `queue:retry` keeps dispatchedAt: the deadline is long over at the claim, which does not check it.
     await queue.push(LimitedJob, {}, application.clock.now() - 3_600_000);
     script.push('throw', 'ok');
@@ -233,10 +270,22 @@ describe('retryFor', () => {
     const runner = new JobRunner(container, container.make(JobRegistry), async () => {
       throw new Error('no encryption in this test');
     });
-    const worker = new Worker({ driver: connections.driver('database'), connection: 'database', runner, failed: connections.failed(), clock: application.clock, logger: silent });
+    const worker = new Worker({
+      driver: connections.driver('database'),
+      connection: 'database',
+      runner,
+      failed: connections.failed(),
+      clock: application.clock,
+      logger: silent,
+    });
+
     await queue.dispatch(LimitedJob, {}, { delay: 120, connection: 'database' });
     application.clock.travel({ seconds: 120 });
-    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, failed: 1, released: 0 });
+    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({
+      processed: 1,
+      failed: 1,
+      released: 0,
+    });
     expect(await connections.failed().all()).toHaveLength(1);
     await connections.failed().flush();
     // A release counts from the dispatch as well: its next attempt lies past the window, though the job became claimable only now.
@@ -244,12 +293,26 @@ describe('retryFor', () => {
     script.push('release:1');
     await queue.dispatch(LimitedJob, {}, { delay: 120, connection: 'database' });
     application.clock.travel({ seconds: 120 });
-    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, failed: 1, released: 0 });
+    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({
+      processed: 1,
+      failed: 1,
+      released: 0,
+    });
     await connections.failed().flush();
-    await queue.chain([[LimitedJob, {}], [LimitedJob, {}]], { connection: 'database' });
+    await queue.chain(
+      [
+        [LimitedJob, {}],
+        [LimitedJob, {}],
+      ],
+      { connection: 'database' },
+    );
     script.push('ok', 'throw');
     application.clock.travel({ seconds: 120 });
-    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 2, failed: 1, released: 0 });
+    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({
+      processed: 2,
+      failed: 1,
+      released: 0,
+    });
   });
 });
 
@@ -257,6 +320,7 @@ describe('maxExceptions', () => {
   it('counts the attempts that threw and fails the job when the limit is reached', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(CountedJob);
     script.push('throw', 'throw', 'throw');
     expect(await queue.step()).toBe('released');
@@ -274,8 +338,10 @@ describe('maxExceptions', () => {
   it('does not count job.release(), a busy job.once() or an attempt given back when the worker stops', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(CountedJob, { tries: 20 });
     const stop = new AbortController();
+
     script.push('release:1', 'busy', 'hang', 'throw', 'throw', 'throw');
     expect(await queue.step()).toBe('released');
     expect(queue.payload()).not.toHaveProperty('exceptions');
@@ -299,6 +365,7 @@ describe('maxExceptions', () => {
   it('names the tries when the last attempt reaches both limits', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(TiedJob);
     expect(await queue.step()).toBe('released');
     application.clock.travel({ seconds: 1 });
@@ -309,6 +376,7 @@ describe('maxExceptions', () => {
   it('counts an attempt that stops at its timeout', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(SlowJob);
     script.push('abort');
     expect(await queue.step()).toBe('released');
@@ -318,6 +386,7 @@ describe('maxExceptions', () => {
   it('writes no count for a job class without maxExceptions', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(PlainJob);
     expect(await queue.step()).toBe('released');
     expect(queue.payload()).not.toHaveProperty('exceptions');
@@ -326,27 +395,32 @@ describe('maxExceptions', () => {
   it('does not fail a job below the limit before its tries are used up, and tries still end it above the limit', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(BothJob);
     expect(await queue.step()).toBe('released');
     expect(queue.payload()).toMatchObject({ exceptions: 1 });
     application.clock.travel({ seconds: 1 });
     expect(await queue.step()).toBe('failed');
-    expect((await queue.failed.all())).toHaveLength(1);
+    expect(await queue.failed.all()).toHaveLength(1);
   });
 
   it('ends a job through its tries, never earlier or later, on a driver that stores no count', async () => {
     await using application = await app();
     const driver = new ForgetfulDriver({ clock: application.clock });
     const queue = setup(application, driver);
+
     await queue.push(CountedJob, { tries: 5 });
     let attempts = 0;
+
     for (;;) {
       attempts++;
       const outcome = await queue.step();
+
       if (outcome === 'failed') break;
       expect(outcome).toBe('released');
       application.clock.travel({ seconds: 1 });
     }
+
     expect(attempts).toBe(5);
     expect(queue.driver.entries()).toEqual([]);
     // The driver was given a count on every release, and kept none: each attempt started from 0 again.
@@ -357,6 +431,7 @@ describe('maxExceptions', () => {
     await using application = await app();
     const driver = new ForgetfulDriver({ clock: application.clock });
     const queue = setup(application, driver);
+
     await queue.push(OnceJob);
     expect(await queue.step()).toBe('failed');
     expect(driver.given).toEqual([]);
@@ -366,6 +441,7 @@ describe('maxExceptions', () => {
   it('reads the count from the record a driver stored, as the next attempt of a job that threw before', async () => {
     await using application = await app();
     const queue = setup(application);
+
     await queue.push(CountedJob, { exceptions: 2 });
     expect(await queue.step()).toBe('failed');
   });
@@ -374,16 +450,19 @@ describe('maxExceptions', () => {
 describe('the retry limits of a class', () => {
   it('refuses a retryFor that is no span above zero', () => {
     const cyclic: Record<string, unknown> = { secret: 'hunter2' };
+
     cyclic.self = cyclic;
     for (const retryFor of [10n, () => 1, Symbol('s'), cyclic, 0, -1, Number.NaN, 'x', {}, null]) {
       class Bad extends LimitedJob {
         static override readonly retryFor = retryFor as never;
       }
       const refused = () => checkJobClass(Bad, 'test');
+
       expect(refused, String(typeof retryFor)).toThrow(QueueSetupError);
       expect(refused, String(typeof retryFor)).toThrow(/static retryFor must be/);
       expect(refused).not.toThrow(/hunter2/);
     }
+
     class Good extends LimitedJob {
       static override readonly retryFor = { minutes: 5 };
     }
@@ -396,9 +475,11 @@ describe('the retry limits of a class', () => {
         static override readonly timeout = timeout as never;
       }
       const refused = () => checkJobClass(Bad, 'test');
+
       expect(refused, typeof timeout).toThrow(QueueSetupError);
       expect(refused, typeof timeout).toThrow(/static timeout must be seconds > 0/);
     }
+
     for (const bad of [{ minutes: -5 }, { hour: 1 }]) {
       class Bad extends LimitedJob {
         static override readonly retryFor = bad as never;
@@ -414,8 +495,10 @@ describe('the retry limits of a class', () => {
           } catch (error) {
             return (error as Error).message;
           }
+
           return '';
         })();
+
         expect(message).toContain('not a duration with other parts than days, hours, minutes, seconds and milliseconds');
         expect(message).not.toContain('-5');
         expect(message).not.toContain('"hour"');
@@ -430,6 +513,7 @@ describe('the retry limits of a class', () => {
       }
       expect(() => checkJobClass(Bad, 'test'), String(maxExceptions)).toThrow(/static maxExceptions must be a whole number ≥ 1/);
     }
+
     class Good extends LimitedJob {
       static override readonly maxExceptions = 1;
     }
@@ -437,10 +521,13 @@ describe('the retry limits of a class', () => {
   });
 
   it('reads the count of a record only as a whole number from 0 up', () => {
-    const read = (exceptions: unknown) => parseRecord(JSON.stringify({ v: 1, job: 'a', data: {}, exceptions })) as { record: { exceptions?: number } };
+    const read = (exceptions: unknown) =>
+      parseRecord(JSON.stringify({ v: 1, job: 'a', data: {}, exceptions })) as { record: { exceptions?: number } };
+
     expect(read(0).record.exceptions).toBe(0);
     expect(read(3).record.exceptions).toBe(3);
-    for (const bad of [-1, 1.5, '2', null, true, [2], Number.POSITIVE_INFINITY, 2 ** 60]) expect(read(bad).record, String(bad)).not.toHaveProperty('exceptions');
+    for (const bad of [-1, 1.5, '2', null, true, [2], Number.POSITIVE_INFINITY, 2 ** 60])
+      expect(read(bad).record, String(bad)).not.toHaveProperty('exceptions');
   });
 });
 

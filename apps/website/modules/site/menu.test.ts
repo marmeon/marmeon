@@ -7,12 +7,25 @@ import { PACKAGES } from './packages.ts';
 const slugs = new Set(docs.sections.flatMap((section) => section.pages.map((page) => page.slug)));
 const panels = () => buildMenu(docs, PACKAGES);
 const items = () => panels().flatMap((panel) => panel.columns.flatMap((column) => column.items));
-const without = (slug: string): DocsDefinition => ({ sections: docs.sections.map((section) => ({ ...section, pages: section.pages.filter((page) => page.slug !== slug) })) });
+const without = (slug: string): DocsDefinition => ({
+  sections: docs.sections.map((section) => ({ ...section, pages: section.pages.filter((page) => page.slug !== slug) })),
+});
 
 describe('the mega menu', () => {
   it('offers Framework, Packages and Resources, each with its columns and their exact items', () => {
-    expect(panels().map((panel) => [panel.label, panel.columns.map((column) => [column.title, column.items.map((item) => item.title)])])).toEqual([
-      ['Framework', [['Overview', ['Why Marmeon', 'Compare', 'Your First App', 'Directory Structure', 'Modules & Discovery']], ['Features', ['Security Overview', 'Testing', 'Deferred Props & Islands', 'Devtools', 'Coding Agents']]]],
+    expect(
+      panels().map((panel) => [
+        panel.label,
+        panel.columns.map((column) => [column.title, column.items.map((item) => item.title)]),
+      ]),
+    ).toEqual([
+      [
+        'Framework',
+        [
+          ['Overview', ['Why Marmeon', 'Compare', 'Your First App', 'Directory Structure', 'Modules & Discovery']],
+          ['Features', ['Security Overview', 'Testing', 'Deferred Props & Islands', 'Devtools', 'Coding Agents']],
+        ],
+      ],
       [
         'Packages',
         [
@@ -21,7 +34,13 @@ describe('the mega menu', () => {
           ['Tooling', ['@marmeon/vite', '@marmeon/testing', '@marmeon/devtools']],
         ],
       ],
-      ['Resources', [['Learn', ['Documentation', 'Installation', 'Upgrade Guide', 'A Resource With Its Policy']], ['Community', ['GitHub', 'GitHub Discussions', 'Discord', 'YouTube', 'Releases and Support', 'Security Policy']]]],
+      [
+        'Resources',
+        [
+          ['Learn', ['Documentation', 'Installation', 'Upgrade Guide', 'A Resource With Its Policy']],
+          ['Community', ['GitHub', 'GitHub Discussions', 'Discord', 'YouTube', 'Releases and Support', 'Security Policy']],
+        ],
+      ],
     ]);
   });
 
@@ -30,18 +49,32 @@ describe('the mega menu', () => {
     for (const missing of ['Blog', 'Guides']) expect(text, missing).not.toContain(missing);
   });
 
-  const HOSTS: Record<string, string> = { GitHub: 'github.com', 'GitHub Discussions': 'github.com', Discord: 'discord.gg', YouTube: 'www.youtube.com' };
+  const HOSTS: Record<string, string> = {
+    GitHub: 'github.com',
+    'GitHub Discussions': 'github.com',
+    Discord: 'discord.gg',
+    YouTube: 'www.youtube.com',
+  };
 
   it('points only at docs pages that exist, or leaves the site on purpose; the feature links too', () => {
-    const targets = [...items().map(({ href, external, title }) => ({ href, external, title })), ...panels().map((panel) => ({ href: panel.feature.link.href, external: undefined, title: panel.feature.title }))];
+    const targets = [
+      ...items().map(({ href, external, title }) => ({ href, external, title })),
+      ...panels().map((panel) => ({ href: panel.feature.link.href, external: undefined, title: panel.feature.title })),
+    ];
     for (const { href, external, title } of targets) {
       if (external) expect(new URL(href).origin, title).toBe(`https://${HOSTS[title] ?? 'no-host-listed-for-this-item'}`);
-      else expect(href === '/docs' || href === COMPARE_URL || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(true);
+      else
+        expect(href === '/docs' || href === COMPARE_URL || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(
+          true,
+        );
     }
   });
 
   it('names a package page by the package and links the page that explains it', () => {
-    expect(items().find((item) => item.title === '@marmeon/core')).toMatchObject({ href: '/docs/modules', text: PACKAGES.find((entry) => entry.name === '@marmeon/core')?.text });
+    expect(items().find((item) => item.title === '@marmeon/core')).toMatchObject({
+      href: '/docs/modules',
+      text: PACKAGES.find((entry) => entry.name === '@marmeon/core')?.text,
+    });
   });
 
   it('computes the packages feature from the list', () => {
@@ -63,7 +96,17 @@ describe('the mega menu', () => {
   });
 
   it('stops when a package the menu names is gone, or its docs page is not one', () => {
-    expect(() => buildMenu(docs, PACKAGES.filter((entry) => entry.name !== '@marmeon/core'))).toThrow(/@marmeon\/core/);
-    expect(() => buildMenu(docs, PACKAGES.map((entry) => (entry.name === '@marmeon/auth' ? { ...entry, docs: 'no-such-page' } : entry)))).toThrow(/no-such-page/);
+    expect(() =>
+      buildMenu(
+        docs,
+        PACKAGES.filter((entry) => entry.name !== '@marmeon/core'),
+      ),
+    ).toThrow(/@marmeon\/core/);
+    expect(() =>
+      buildMenu(
+        docs,
+        PACKAGES.map((entry) => (entry.name === '@marmeon/auth' ? { ...entry, docs: 'no-such-page' } : entry)),
+      ),
+    ).toThrow(/no-such-page/);
   });
 });

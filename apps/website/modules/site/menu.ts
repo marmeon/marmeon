@@ -2,7 +2,23 @@ import type { DocsDefinition } from '../../docs.config.ts';
 import { COMPARE_URL, DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GET_STARTED_SLUG, GITHUB_URL, YOUTUBE_URL } from './links.ts';
 import type { PackageEntry } from './packages.ts';
 
-export type MenuIcon = 'why' | 'rules' | 'battery' | 'shield' | 'flask' | 'island' | 'code' | 'agent' | 'pkg' | 'plus' | 'wrench' | 'doc' | 'term' | 'chat' | 'tag' | 'play';
+export type MenuIcon =
+  | 'why'
+  | 'rules'
+  | 'battery'
+  | 'shield'
+  | 'flask'
+  | 'island'
+  | 'code'
+  | 'agent'
+  | 'pkg'
+  | 'plus'
+  | 'wrench'
+  | 'doc'
+  | 'term'
+  | 'chat'
+  | 'tag'
+  | 'play';
 
 export interface MenuItem {
   readonly title: string;
@@ -55,7 +71,12 @@ export function buildMenu(docs: DocsDefinition, packages: readonly PackageEntry[
     label(slug);
     return `${DOCS_URL}/${slug}`;
   };
-  const page = (slug: string, text: string, icon: MenuIcon, name?: string): MenuItem => ({ title: name ?? label(slug), text, href: docsHref(slug), icon });
+  const page = (slug: string, text: string, icon: MenuIcon, name?: string): MenuItem => ({
+    title: name ?? label(slug),
+    text,
+    href: docsHref(slug),
+    icon,
+  });
   const pkg = (name: string, icon: MenuIcon): MenuItem => {
     const entry = packages.find((candidate) => candidate.name === name);
     if (entry === undefined) throw new Error(`The menu names the package '${name}', which packages.ts does not list.`);
@@ -103,10 +124,18 @@ export function buildMenu(docs: DocsDefinition, packages: readonly PackageEntry[
       columns: [
         {
           title: 'In every new app',
-          items: ['@marmeon/core', '@marmeon/router', '@marmeon/auth', '@marmeon/database', '@marmeon/react'].map((name) => pkg(name, 'pkg')),
+          items: ['@marmeon/core', '@marmeon/router', '@marmeon/auth', '@marmeon/database', '@marmeon/react'].map((name) =>
+            pkg(name, 'pkg'),
+          ),
         },
-        { title: 'Add when you need it', items: ['@marmeon/redis', '@marmeon/table', '@marmeon/otel'].map((name) => pkg(name, 'plus')) },
-        { title: 'Tooling', items: ['@marmeon/vite', '@marmeon/testing', '@marmeon/devtools'].map((name) => pkg(name, 'wrench')) },
+        {
+          title: 'Add when you need it',
+          items: ['@marmeon/redis', '@marmeon/table', '@marmeon/otel'].map((name) => pkg(name, 'plus')),
+        },
+        {
+          title: 'Tooling',
+          items: ['@marmeon/vite', '@marmeon/testing', '@marmeon/devtools'].map((name) => pkg(name, 'wrench')),
+        },
       ],
       feature: {
         eyebrow: 'ONE RELEASE',
@@ -132,11 +161,27 @@ export function buildMenu(docs: DocsDefinition, packages: readonly PackageEntry[
           title: 'Community',
           items: [
             { title: 'GitHub', text: 'The source and the issues.', href: GITHUB_URL, icon: 'code', external: true },
-            { title: 'GitHub Discussions', text: 'Questions, ideas and show and tell.', href: DISCUSSIONS_URL, icon: 'chat', external: true },
+            {
+              title: 'GitHub Discussions',
+              text: 'Questions, ideas and show and tell.',
+              href: DISCUSSIONS_URL,
+              icon: 'chat',
+              external: true,
+            },
             { title: 'Discord', text: 'Chat with the community.', href: DISCORD_URL, icon: 'chat', external: true },
             { title: 'YouTube', text: 'Videos about Marmeon.', href: YOUTUBE_URL, icon: 'play', external: true },
-            { title: 'Releases and Support', text: 'Which versions get fixes, and for how long.', href: docsHref('releases'), icon: 'tag' },
-            { title: 'Security Policy', text: 'How to report a vulnerability.', href: docsHref('security-policy'), icon: 'shield' },
+            {
+              title: 'Releases and Support',
+              text: 'Which versions get fixes, and for how long.',
+              href: docsHref('releases'),
+              icon: 'tag',
+            },
+            {
+              title: 'Security Policy',
+              text: 'How to report a vulnerability.',
+              href: docsHref('security-policy'),
+              icon: 'shield',
+            },
           ],
         },
       ],

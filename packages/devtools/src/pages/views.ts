@@ -21,7 +21,18 @@ import {
   TITLES,
   type LayoutOptions,
 } from './layout.ts';
-import { columnCount, jobStatus, levelBadge, origin, readableUrl, requestBadges, row, statusBadge, summary, tableHead } from './rows.ts';
+import {
+  columnCount,
+  jobStatus,
+  levelBadge,
+  origin,
+  readableUrl,
+  requestBadges,
+  row,
+  statusBadge,
+  summary,
+  tableHead,
+} from './rows.ts';
 
 /** What every page shows in its frame. */
 export type Frame = Pick<LayoutOptions, 'usage' | 'mailPreviews' | 'environment'>;
@@ -40,7 +51,12 @@ export interface ListFilters {
 
 /** The store query of a list. */
 export function listQuery(type: EntryType | undefined, filters: ListFilters, limit: number): EntryQuery {
-  const tags = [filters.tag, filters.status ? `status:${filters.status}` : undefined, filters.route ? `route:${filters.route}` : undefined].filter((tag): tag is string => !!tag);
+  const tags = [
+    filters.tag,
+    filters.status ? `status:${filters.status}` : undefined,
+    filters.route ? `route:${filters.route}` : undefined,
+  ].filter((tag): tag is string => !!tag);
+
   return {
     ...(type ? { type } : {}),
     ...(tags.length > 0 ? { tag: tags } : {}),
@@ -58,15 +74,18 @@ function tailUrl(type: EntryType | undefined, filters: ListFilters): string {
   const query = listQuery(type, filters, 1);
   const tags = query.tag === undefined ? [] : typeof query.tag === 'string' ? [query.tag] : query.tag;
   const search = new URLSearchParams({ rows: '1' });
+
   if (type) search.set('type', type);
   for (const tag of tags) search.append('tag', tag);
   for (const key of ['search', 'requestId', 'jobId', 'batch'] as const) if (filters[key]) search.set(key, filters[key]);
+
   return `${BASE}/stream?${search.toString()}`;
 }
 
 /** The filter form of a list (GET — it only narrows what is shown). */
 function filterForm(type: EntryType | undefined, filters: ListFilters): Html {
   const statuses = ['2xx', '3xx', '4xx', '5xx', '409'];
+
   return html`<form class="filters" method="get" role="search">
 <input type="search" name="search" value="${filters.search ?? ''}" placeholder="Search (press /)" aria-label="Search">
 ${
@@ -86,14 +105,29 @@ ${Object.values(filters).some(Boolean) ? html`<a class="button" href="${type ? `
 }
 
 /** A table of entries: with a live tail on the first page (new rows come in at the top). */
-function entryTable(type: EntryType | undefined, entries: readonly AnyEntry[], options: { tail?: string; empty?: string } = {}): Html {
+function entryTable(
+  type: EntryType | undefined,
+  entries: readonly AnyEntry[],
+  options: { tail?: string; empty?: string } = {},
+): Html {
   const columns = columnCount(type);
-  const rows = entries.length > 0 ? entries.map((entry) => row(entry, type === undefined)) : html`<tr data-empty><td colspan="${columns}" class="muted">${options.empty ?? 'Nothing recorded yet.'}</td></tr>`;
+  const rows =
+    entries.length > 0
+      ? entries.map((entry) => row(entry, type === undefined))
+      : html`<tr data-empty><td colspan="${columns}" class="muted">${options.empty ?? 'Nothing recorded yet.'}</td></tr>`;
+
   return html`<table>${tableHead(type)}<tbody${options.tail ? html` data-tail="${options.tail}"` : ''}>${rows}</tbody></table>`;
 }
 
 /** `/_marmeon/devtools/<type>`: the newest entries of a type, filtered, searchable, paged, live. */
-export function listPage(frame: Frame, type: EntryType, entries: readonly AnyEntry[], filters: ListFilters, limit: number, extra?: Html): string {
+export function listPage(
+  frame: Frame,
+  type: EntryType,
+  entries: readonly AnyEntry[],
+  filters: ListFilters,
+  limit: number,
+  extra?: Html,
+): string {
   const next = entries.length === limit ? entries.at(-1)?.id : undefined;
   const live = filters.before === undefined;
   const scope = [
@@ -101,6 +135,7 @@ export function listPage(frame: Frame, type: EntryType, entries: readonly AnyEnt
     filters.jobId ? html` of job <code>${filters.jobId}</code>` : '',
     filters.batch ? html` of batch <code>${filters.batch}</code>` : '',
   ];
+
   return layout(
     { ...frame, title: TITLES[type], current: type },
     html`<h1>${TITLES[type]}</h1>
@@ -129,6 +164,7 @@ export interface OverviewData {
 /** `/_marmeon/devtools`: what happened lately, and what needs a look. */
 export function overviewPage(frame: Frame, data: OverviewData): string {
   const queueSummary = queueStats(data.queue);
+
   return layout(
     { ...frame, title: 'Overview', current: 'overview' },
     html`<h1>Overview</h1>
@@ -146,24 +182,32 @@ ${section('Failed job attempts', html`${entryTable('job', data.failedJobs, { emp
 
 function queueStats(queue: QueueSnapshot): Html {
   if (!queue.available) return html``;
-  const waiting = queue.connections.reduce((sum, connection) => sum + connection.queues.reduce((total, q) => total + q.size, 0), 0);
+  const waiting = queue.connections.reduce(
+    (sum, connection) => sum + connection.queues.reduce((total, q) => total + q.size, 0),
+    0,
+  );
+
   return html`<span class="stat"><b>${waiting}</b><a href="${BASE}/queue">jobs queued</a></span><span class="stat"><b>${queue.failedTotal}</b><a href="${BASE}/queue#failed">failed jobs</a></span>`;
 }
 
 /** `/_marmeon/devtools/queue`: the queues now, the failed jobs, and the latest attempts. */
 export function queuePage(frame: Frame, queue: QueueSnapshot, attempts: readonly AnyEntry[]): string {
   let body: Html;
+
   if (!queue.available) {
     body = html`<div class="callout info"><p>${queue.reason}</p></div>`;
   } else {
     body = html`${queue.connections.length === 0 ? html`<div class="callout info"><p>The queue runs every job when it is dispatched (sync) — nothing waits.</p></div>` : ''}
 ${queue.connections.map(
-  (connection) => html`<section><h2>${connection.connection} <span class="badge">${connection.driver}</span>${connection.connection === queue.default ? html` <span class="badge accent">default</span>` : ''}</h2>
+  (
+    connection,
+  ) => html`<section><h2>${connection.connection} <span class="badge">${connection.driver}</span>${connection.connection === queue.default ? html` <span class="badge accent">default</span>` : ''}</h2>
 ${
   connection.error
     ? html`<p class="muted">Could not read it: ${connection.error}</p>`
     : html`<table><thead><tr><th>Queue</th><th class="num">Jobs</th><th class="num">Ready</th><th class="num">Delayed</th><th class="num">Running</th></tr></thead><tbody>${connection.queues.map(
-        (q) => html`<tr><td class="mono">${q.name}</td><td class="num">${q.size}</td><td class="num">${q.ready ?? ''}</td><td class="num">${q.delayed ?? ''}</td><td class="num">${q.reserved ?? ''}</td></tr>`,
+        (q) =>
+          html`<tr><td class="mono">${q.name}</td><td class="num">${q.size}</td><td class="num">${q.ready ?? ''}</td><td class="num">${q.delayed ?? ''}</td><td class="num">${q.reserved ?? ''}</td></tr>`,
       )}</tbody></table>`
 }
 ${command(`marmeon queue:size --connection=${connection.connection}`)}
@@ -174,6 +218,7 @@ ${queue.failedError ? html`<p class="muted">Could not read them: ${queue.failedE
 ${queue.failedTotal > 0 ? html`<h3>All of them</h3>${command('marmeon queue:retry all')}${command('marmeon queue:flush')}` : ''}
 </section>`;
   }
+
   return layout(
     { ...frame, title: 'Queue', current: 'queue' },
     html`<h1>Queue</h1>
@@ -187,7 +232,12 @@ function failedJob(job: FailedJobView): Html {
   return html`<details><summary><span class="mono">${job.job}</span> ${badge(`${job.connection}/${job.queue}`)} <span class="muted">${time(job.failedAt)}</span> — ${firstLine(job.exception, 140)}</summary>
 ${keyValues([
   ['Id', html`<code>${job.id}</code> · <a href="${href('/jobs', { jobId: job.id })}">its entries</a>`],
-  ['Request', job.requestId ? html`<a href="${href('/requests', { requestId: job.requestId })}"><code>${job.requestId}</code></a>` : undefined],
+  [
+    'Request',
+    job.requestId
+      ? html`<a href="${href('/requests', { requestId: job.requestId })}"><code>${job.requestId}</code></a>`
+      : undefined,
+  ],
 ])}
 <h3>Error</h3><pre class="block">${job.exception}</pre>
 ${'payload' in job ? html`<h3>Payload</h3>${json(job.payload)}` : html`<p class="muted">This release cannot read the record, so it shows no payload.</p>`}
@@ -196,7 +246,13 @@ ${'payload' in job ? html`<h3>Payload</h3>${json(job.payload)}` : html`<p class=
 }
 
 /** `/_marmeon/devtools/schedule`: the tasks with their next run, the lock warning, and the latest runs. */
-export function schedulePage(frame: Frame, schedule: ScheduleSnapshot, entries: readonly AnyEntry[], filters: ListFilters, limit: number): string {
+export function schedulePage(
+  frame: Frame,
+  schedule: ScheduleSnapshot,
+  entries: readonly AnyEntry[],
+  filters: ListFilters,
+  limit: number,
+): string {
   const tasks = !schedule.available
     ? html`<div class="callout info"><p>${schedule.reason}</p></div>`
     : html`${schedule.warning ? html`<div class="callout warn" role="note"><p>${schedule.warning}</p></div>` : ''}
@@ -208,12 +264,18 @@ export function schedulePage(frame: Frame, schedule: ScheduleSnapshot, entries: 
                 html`<tr><td class="mono"><a href="${href('/schedule', { tag: `task:${task.name}` })}">${task.name}</a></td><td class="mono">${task.expression} <span class="muted">(${task.timeZone})</span></td><td>${task.next === undefined ? '—' : minute(task.next)}</td><td class="mono hide-sm">${task.summary}</td><td>${task.options.map((option) => badge(option))}</td><td>${command(task.test)}</td></tr>`,
             )}</tbody></table>${command('marmeon schedule:list')}`
       }</section>`;
+
   return listPage(frame, 'schedule', entries, filters, limit, tasks);
 }
 
 /** An entry's own page: what it is, where it belongs, its content. */
-export function entryPage(frame: Frame, entry: AnyEntry, related: { batch: readonly AnyEntry[]; triggered: readonly AnyEntry[] }): string {
+export function entryPage(
+  frame: Frame,
+  entry: AnyEntry,
+  related: { batch: readonly AnyEntry[]; triggered: readonly AnyEntry[] },
+): string {
   const title = `${TITLES[entry.type].replace(/s$/, '')}: ${plainTitle(entry)}`;
+
   return layout(
     { ...frame, title, current: entry.type },
     html`<p class="sub"><a href="${BASE}/${SLUGS[entry.type]}">← ${TITLES[entry.type]}</a></p>
@@ -223,8 +285,16 @@ ${detail(entry)}
 ${section(
   'Where it belongs',
   keyValues([
-    ['Batch', html`<a href="${href(`/batches/${encodeURIComponent(entry.batch)}`)}"><code>${entry.batch}</code></a> <span class="muted">(${related.batch.length} entries)</span>`],
-    ['Request', entry.requestId ? html`<a href="${href('/requests', { requestId: entry.requestId })}"><code>${entry.requestId}</code></a>` : undefined],
+    [
+      'Batch',
+      html`<a href="${href(`/batches/${encodeURIComponent(entry.batch)}`)}"><code>${entry.batch}</code></a> <span class="muted">(${related.batch.length} entries)</span>`,
+    ],
+    [
+      'Request',
+      entry.requestId
+        ? html`<a href="${href('/requests', { requestId: entry.requestId })}"><code>${entry.requestId}</code></a>`
+        : undefined,
+    ],
     ['Job', entry.jobId ? html`<a href="${href('/jobs', { jobId: entry.jobId })}"><code>${entry.jobId}</code></a>` : undefined],
     ['Entry', html`<code>${entry.id}</code> · <a href="${href(`/api/entries/${encodeURIComponent(entry.id)}`)}">JSON</a>`],
   ]),
@@ -251,7 +321,9 @@ function requestRelated(entry: Entry<'request'>, related: { batch: readonly AnyE
   const queries = byType('query');
   const queryMs = queries.reduce((sum, query) => sum + (query.type === 'query' ? query.content.durationMs : 0), 0);
   const groups = new Map<string, AnyEntry[]>();
+
   for (const candidate of related.triggered) groups.set(candidate.batch, [...(groups.get(candidate.batch) ?? []), candidate]);
+
   return html`${section(`Queries (${queries.length}, ${duration(queryMs)})`, entryTable('query', queries, { empty: 'No queries.' }), 'queries')}
 ${section(`Log (${byType('log').length})`, entryTable('log', byType('log'), { empty: 'Nothing logged.' }), 'logs')}
 ${section(
@@ -273,9 +345,12 @@ ${section(
 
 function batchTitle(entries: readonly AnyEntry[]): string {
   const job = entries.find((candidate) => candidate.type === 'job' && candidate.content.status !== 'queued');
+
   if (job?.type === 'job') return `Job ${job.content.name} — attempt ${job.content.attempt ?? '?'}, ${job.content.status}`;
   const request = entries.find((candidate) => candidate.type === 'request');
+
   if (request?.type === 'request') return `Request ${request.content.method} ${readableUrl(request.content.url)}`;
+
   return `Batch ${entries[0]?.batch ?? ''}`;
 }
 
@@ -327,6 +402,7 @@ function detail(entry: AnyEntry): Html {
       const c = entry.content;
       const props = c.page ? Object.entries(c.page.props).sort((a, b) => b[1] - a[1]) : [];
       const largest = props[0]?.[1] ?? 1;
+
       return html`${
         c.status === 409 && c.location
           ? html`<div class="callout info" role="note"><p><b>409 is the protocol's full reload, not a failure:</b> ${c.reload === 'version' ? 'the page was built from an older version of the app' : 'the request signed in or out, so no page kept in memory may outlive it'} — the browser loads <code>${c.location}</code> fully.</p></div>`
@@ -342,7 +418,12 @@ ${section(
     ['Pattern', c.routePath ? html`<code>${c.routePath}</code>` : undefined],
     ['Controller', c.controller ? html`<code>${c.controller}</code>` : undefined],
     ['Location', c.location ? html`<code>${c.location}</code>` : undefined],
-    ['Server rendering', c.ssr ? html`<code>${c.ssr.component}</code> ${duration(c.ssr.durationMs)} ${c.ssr.streamed ? badge('streamed') : ''}${c.ssr.failed ? badge('failed', 'bad') : ''}` : undefined],
+    [
+      'Server rendering',
+      c.ssr
+        ? html`<code>${c.ssr.component}</code> ${duration(c.ssr.durationMs)} ${c.ssr.streamed ? badge('streamed') : ''}${c.ssr.failed ? badge('failed', 'bad') : ''}`
+        : undefined,
+    ],
     ['Not kept', c.dropped ? `${c.dropped} entries over the batch limit` : undefined],
   ]),
 )}
@@ -351,9 +432,12 @@ ${
     ? section(
         `Page: ${c.page.component} (${c.page.kind}, ${bytesText(c.page.bytes)})`,
         html`${c.page.only ? html`<p>Partial reload — only ${c.page.only.map((key) => badge(key, 'accent'))}</p>` : ''}${c.page.except ? html`<p>Except ${c.page.except.map((key) => badge(key))}</p>` : ''}${
-          c.page.deferred ? html`<p>Deferred: ${Object.entries(c.page.deferred).map(([group, keys]) => html`${badge(group, 'info')} ${keys.join(', ')} `)}</p>` : ''
+          c.page.deferred
+            ? html`<p>Deferred: ${Object.entries(c.page.deferred).map(([group, keys]) => html`${badge(group, 'info')} ${keys.join(', ')} `)}</p>`
+            : ''
         }<table class="props"><thead><tr><th>Prop</th><th class="num">Size</th><th></th></tr></thead><tbody>${props.map(
-          ([key, bytes]) => html`<tr><td class="mono">${key}</td><td class="num">${bytesText(bytes)}</td><td class="bar"><meter min="0" max="${largest}" value="${bytes}"></meter></td></tr>`,
+          ([key, bytes]) =>
+            html`<tr><td class="mono">${key}</td><td class="num">${bytesText(bytes)}</td><td class="bar"><meter min="0" max="${largest}" value="${bytes}"></meter></td></tr>`,
         )}</tbody></table><p class="muted">Sizes of each prop's JSON — never their values.</p>`,
         'page',
       )
@@ -364,14 +448,17 @@ ${section('Headers', keyValues(Object.entries(c.headers).map(([key, value]) => [
 ${section('Query', json(c.query))}
 ${section('Input', c.input === undefined ? html`<p class="empty">The app read no body.</p>` : json(c.input))}`;
     }
+
     case 'query':
       return section(
         'Statement',
-        html`<pre class="block">${entry.content.sql}</pre><h3>Parameters</h3>${entry.content.sensitive ? html`<p>${badge('secret columns', 'info')} The statement touches a table with secret columns, or ran before the connection knew which tables have them — no parameter is kept.</p>` : json(entry.content.parameters)}${keyValues([
-          ['Duration', duration(entry.content.durationMs)],
-          ['Connection', `${entry.content.connection} (${entry.content.driver})`],
-          ['Error', entry.content.error ? `${entry.content.error.class}: ${entry.content.error.message}` : undefined],
-        ])}`,
+        html`<pre class="block">${entry.content.sql}</pre><h3>Parameters</h3>${entry.content.sensitive ? html`<p>${badge('secret columns', 'info')} The statement touches a table with secret columns, or ran before the connection knew which tables have them — no parameter is kept.</p>` : json(entry.content.parameters)}${keyValues(
+          [
+            ['Duration', duration(entry.content.durationMs)],
+            ['Connection', `${entry.content.connection} (${entry.content.driver})`],
+            ['Error', entry.content.error ? `${entry.content.error.class}: ${entry.content.error.message}` : undefined],
+          ],
+        )}`,
       );
     case 'job':
       return html`${section(
@@ -384,10 +471,18 @@ ${section('Input', c.input === undefined ? html`<p class="empty">The app read no
           ['Delay', entry.content.delaySeconds ? `${entry.content.delaySeconds} s` : undefined],
           ['Unique', entry.content.unique],
           ['Duration', duration(entry.content.durationMs)],
-          ['All its entries', entry.jobId ? html`<a href="${href('/jobs', { jobId: entry.jobId })}">dispatch and attempts</a>` : undefined],
+          [
+            'All its entries',
+            entry.jobId ? html`<a href="${href('/jobs', { jobId: entry.jobId })}">dispatch and attempts</a>` : undefined,
+          ],
         ]),
       )}${entry.content.error ? section('Error', html`<p><b>${entry.content.error.class}</b>: ${entry.content.error.message}</p>${entry.content.error.stack ? html`<pre class="block">${entry.content.error.stack}</pre>` : ''}`) : ''}${section('Payload', json(entry.content.payload))}${
-        entry.content.status === 'failed' && entry.jobId ? section('Retry it', html`<p class="muted">After its last attempt it is in the failed jobs:</p>${command(`marmeon queue:retry ${entry.jobId}`)}`) : ''
+        entry.content.status === 'failed' && entry.jobId
+          ? section(
+              'Retry it',
+              html`<p class="muted">After its last attempt it is in the failed jobs:</p>${command(`marmeon queue:retry ${entry.jobId}`)}`,
+            )
+          : ''
       }`;
     case 'mail':
       return html`${section(
@@ -399,7 +494,10 @@ ${section('Input', c.input === undefined ? html`<p class="empty">The app read no
           ['Cc', entry.content.cc.join(', ')],
           ['Bcc', entry.content.bcc.join(', ')],
           ['Mode', entry.content.mode],
-          ['Attachments', entry.content.attachments.map((attachment) => `${attachment.filename} (${bytesText(attachment.bytes)})`).join(', ')],
+          [
+            'Attachments',
+            entry.content.attachments.map((attachment) => `${attachment.filename} (${bytesText(attachment.bytes)})`).join(', '),
+          ],
           ['Error', entry.content.error ? `${entry.content.error.class}: ${entry.content.error.message}` : undefined],
         ]),
       )}${
@@ -412,7 +510,8 @@ ${section('Input', c.input === undefined ? html`<p class="empty">The app read no
       }${entry.content.text ? section('Text', html`<pre class="block">${entry.content.text}</pre>`) : ''}`;
     case 'exception':
       return html`${entry.content.solutions.map(
-        (solution) => html`<div class="callout info"><p><b>${solution.title}</b></p><p>${solution.text}</p>${solution.command ? command(solution.command) : ''}${solution.docs ? html`<p class="muted">Docs: <code>${solution.docs}</code></p>` : ''}</div>`,
+        (solution) =>
+          html`<div class="callout info"><p><b>${solution.title}</b></p><p>${solution.text}</p>${solution.command ? command(solution.command) : ''}${solution.docs ? html`<p class="muted">Docs: <code>${solution.docs}</code></p>` : ''}</div>`,
       )}${section(
         'Where',
         keyValues([
@@ -422,19 +521,27 @@ ${section('Input', c.input === undefined ? html`<p class="empty">The app read no
         ]),
       )}${entry.content.stack ? section('Stack', html`<pre class="block">${entry.content.stack}</pre>`) : ''}`;
     case 'log':
-      return section('Message', html`<p>${levelBadge(entry.content.level)}</p><pre class="block">${entry.content.message}</pre><h3>Context</h3>${json(entry.content.context)}`);
+      return section(
+        'Message',
+        html`<p>${levelBadge(entry.content.level)}</p><pre class="block">${entry.content.message}</pre><h3>Context</h3>${json(entry.content.context)}`,
+      );
     case 'browser': {
       const c = entry.content;
+
       return html`${section(
         'Message',
         html`<p>${levelBadge(c.level)} ${badge(c.kind)}</p><pre class="block">${c.message}</pre>${keyValues([
           ['Page', html`<span class="mono">${c.page}</span>`],
-          ['Raised at', c.source ? html`<span class="mono">${c.source.url}:${c.source.line}:${c.source.column}</span>` : undefined],
+          [
+            'Raised at',
+            c.source ? html`<span class="mono">${c.source.url}:${c.source.line}:${c.source.column}</span>` : undefined,
+          ],
           ['Held back before', c.dropped ? `${c.dropped} reports (rate limit)` : undefined],
           ['Request', origin(entry)],
         ])}`,
       )}${c.stack ? section('Stack', html`<pre class="block">${c.stack}</pre>`) : ''}`;
     }
+
     case 'schedule':
       return section(
         'Run',

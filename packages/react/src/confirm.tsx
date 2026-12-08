@@ -64,22 +64,27 @@ export function ConfirmDialog({
   const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
   const prompt = request.prompt !== undefined && request.prompt !== '' ? request.prompt : undefined;
   const leave = request.kind === 'leave';
+
   useLayoutEffect(() => {
     const element = dialog.current;
+
     if (!element) return undefined;
     if (typeof element.showModal === 'function' && !element.open) element.showModal();
     element.setAttribute('aria-modal', 'true');
     // The safe choice first: no — or the field to type into. (showModal() would focus the first button.)
     (prompt ? field.current : safe.current)?.focus();
+
     return () => {
       if (element.open) element.close();
       queueMicrotask(() => {
-        if (opener instanceof HTMLElement && opener.isConnected && opener !== opener.ownerDocument.body) opener.focus({ preventScroll: true });
+        if (opener instanceof HTMLElement && opener.isConnected && opener !== opener.ownerDocument.body)
+          opener.focus({ preventScroll: true });
       });
     };
   }, []);
   const yes = prompt === undefined || typed === prompt;
   const title = request.title ?? request.message;
+
   return (
     <dialog
       ref={dialog}
@@ -148,8 +153,16 @@ export interface PendingQuestion {
 }
 
 /** @internal Renders the first question waiting with the app's dialog. */
-export function ConfirmHost({ questions, component: Dialog }: { questions: readonly PendingQuestion[]; component: ConfirmComponent | undefined }) {
+export function ConfirmHost({
+  questions,
+  component: Dialog,
+}: {
+  questions: readonly PendingQuestion[];
+  component: ConfirmComponent | undefined;
+}) {
   const first = questions[0];
+
   if (!first || !Dialog) return null;
+
   return <Dialog key={first.id} request={first.request} answer={(value) => first.resolve(value)} />;
 }

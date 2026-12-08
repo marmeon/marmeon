@@ -4,7 +4,14 @@ import type { Result } from '@marmeon/core';
 import { expectTypeOf } from 'vitest';
 import type { SocialUser } from '../definition.ts';
 import { SocialAccountLinked, SocialAccountUnlinked } from './events.ts';
-import type { SocialAccountSummary, SocialConfirmError, SocialLinkError, SocialSignIn, SocialSignInError, SocialUnlinkError } from './social-accounts.ts';
+import type {
+  SocialAccountSummary,
+  SocialConfirmError,
+  SocialLinkError,
+  SocialSignIn,
+  SocialSignInError,
+  SocialUnlinkError,
+} from './social-accounts.ts';
 import { SocialAccounts } from './social-accounts.ts';
 import { SocialUserProvider } from './users.ts';
 
@@ -17,8 +24,12 @@ expectTypeOf(accounts.link(social)).toEqualTypeOf<Promise<Result<SocialAccountSu
 expectTypeOf(accounts.unlink('github')).toEqualTypeOf<Promise<Result<void, SocialUnlinkError>>>();
 expectTypeOf(accounts.list()).toEqualTypeOf<Promise<readonly SocialAccountSummary[]>>();
 
-expectTypeOf<SocialSignInError['kind']>().toEqualTypeOf<'signed-in' | 'account-exists' | 'registration-closed' | 'email-required' | 'email-unverified' | 'invalid-account'>();
-expectTypeOf<SocialLinkError['kind']>().toEqualTypeOf<'signed-out' | 'confirmation-required' | 'email-unconfirmed' | 'invalid-account' | 'taken' | 'provider-linked'>();
+expectTypeOf<SocialSignInError['kind']>().toEqualTypeOf<
+  'signed-in' | 'account-exists' | 'registration-closed' | 'email-required' | 'email-unverified' | 'invalid-account'
+>();
+expectTypeOf<SocialLinkError['kind']>().toEqualTypeOf<
+  'signed-out' | 'confirmation-required' | 'email-unconfirmed' | 'invalid-account' | 'taken' | 'provider-linked'
+>();
 expectTypeOf<SocialUnlinkError['kind']>().toEqualTypeOf<'signed-out' | 'confirmation-required' | 'not-found' | 'last-method'>();
 expectTypeOf<SocialSignIn['kind']>().toEqualTypeOf<'signed-in' | 'two-factor-required'>();
 
@@ -33,14 +44,21 @@ expectTypeOf<SocialAccountUnlinked['provider']>().toEqualTypeOf<string>();
 
 // The app's SocialUserProvider makes a user or reports a duplicate, nothing else.
 expectTypeOf<SocialUserProvider['create']>().returns.resolves.toEqualTypeOf<Result<AuthUser, { readonly kind: 'duplicate' }>>();
-expectTypeOf<SocialUserProvider['findByEmail']>().returns.resolves.toEqualTypeOf<{ readonly user: AuthUser; readonly emailVerified: boolean } | undefined | null>();
+expectTypeOf<SocialUserProvider['findByEmail']>().returns.resolves.toEqualTypeOf<
+  { readonly user: AuthUser; readonly emailVerified: boolean } | undefined | null
+>();
 // create() is given a profile that has an address.
 expectTypeOf<Parameters<SocialUserProvider['create']>[0]['email']>().toEqualTypeOf<string>();
 // @ts-expect-error a provider needs create() and emailConfirmed()
 const incomplete: SocialUserProvider = { findByEmail: async () => undefined };
+
 void incomplete;
 // @ts-expect-error a provider that finds and creates users still needs emailConfirmed(): link() refuses a user it cannot vouch for
-const noConfirmation: SocialUserProvider = { findByEmail: async () => undefined, create: async () => ({ ok: false, error: { kind: 'duplicate' } }) };
+const noConfirmation: SocialUserProvider = {
+  findByEmail: async () => undefined,
+  create: async () => ({ ok: false, error: { kind: 'duplicate' } }),
+};
+
 void noConfirmation;
 expectTypeOf<SocialUserProvider['emailConfirmed']>().returns.toEqualTypeOf<boolean | Promise<boolean>>();
 expectTypeOf<SocialAccountSummary['canConfirm']>().toEqualTypeOf<boolean>();

@@ -8,7 +8,12 @@ import { BATCH_SIZE, MAX_KEY_LENGTH, write, type IndexReader, type ReadResult, t
 import { MAX_WRITES, reconcile } from './reconcile.ts';
 
 const key = v.union([
-  v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_KEY_LENGTH), v.check((text) => text.isWellFormed() && !text.includes('\u0000'), 'must be well-formed text without NUL')),
+  v.pipe(
+    v.string(),
+    v.minLength(1),
+    v.maxLength(MAX_KEY_LENGTH),
+    v.check((text) => text.isWellFormed() && !text.includes('\u0000'), 'must be well-formed text without NUL'),
+  ),
   v.pipe(v.number(), v.safeInteger()),
 ]);
 
@@ -42,7 +47,13 @@ export class SyncSearchDocuments {
    * @internal Built by `SearchServiceProvider`. `target` names the target a running rebuild of an index fills, read from
    * `search_rebuilds`; it is asked only when the driver has `swap()`.
    */
-  constructor(indexes: SearchIndexes, reader: IndexReader, driver: SearchDriver, clock: Clock, target: (index: string) => Promise<string | undefined>) {
+  constructor(
+    indexes: SearchIndexes,
+    reader: IndexReader,
+    driver: SearchDriver,
+    clock: Clock,
+    target: (index: string) => Promise<string | undefined>,
+  ) {
     this.#indexes = indexes;
     this.#reader = reader;
     this.#driver = driver;
@@ -58,19 +69,25 @@ export class SyncSearchDocuments {
   async #writeTarget(target: IndexInfo, found: ReadResult): Promise<unknown> {
     try {
       await write(this.#driver, target, found);
+
       return undefined;
     } catch (error) {
       if (error instanceof SearchSyncError && error.code === 'index_not_found') return undefined;
+
       return error ?? new Error('The write to the rebuild target failed.');
     }
   }
 
   async handle(payload: SyncPayload, job: JobContext): Promise<void> {
     const Index = this.#indexes.get(payload.index);
+
     if (Index === undefined) {
       // Retrying cannot help: the job fails for good and stays readable in the failed jobs, nothing is dropped silently.
-      return job.fail(`No search index is named "${payload.index}" any more (it was renamed or removed), so the documents of this job were not synced.`);
+      return job.fail(
+        `No search index is named "${payload.index}" any more (it was renamed or removed), so the documents of this job were not synced.`,
+      );
     }
+
     const info = this.#indexes.info(Index);
     // Read once per attempt. Only a driver with swap() fills a target of its own.
     const target = this.#driver.swap === undefined ? undefined : await this.#target(payload.index);
@@ -87,6 +104,7 @@ export class SyncSearchDocuments {
         // The target first, then the index itself: a swap that lands before, between or after the two writes leaves the change in
         // the index that is live afterwards.
         const failed = targetInfo === undefined ? undefined : await this.#writeTarget(targetInfo, read);
+
         targetFailure ??= failed;
         await write(this.#driver, info, read);
       },
@@ -104,13 +122,18 @@ export class SyncSearchDocuments {
       beforeRewrite: () => {
         if (now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
       },
-      exhausted: () => new Error(`The rows of "${payload.index}" changed each of the ${MAX_WRITES} times this job wrote them; the attempt fails, and the job tries again.`),
+      exhausted: () =>
+        new Error(
+          `The rows of "${payload.index}" changed each of the ${MAX_WRITES} times this job wrote them; the attempt fails, and the job tries again.`,
+        ),
     });
+
     // The index holds the newest state; the attempt still fails, so it tries again and reads the target anew.
     if (targetFailure !== undefined) throw targetFailure;
     // The rest of the batch is written, the broken rows are out of the index; the attempt still fails, so it shows in the failed jobs.
     if (found.failed.length > 0) {
       const [first] = found.failed;
+
       throw new Error(
         `${found.failed.length} of the keys of "${payload.index}" failed a check, and the index holds no document for them (keys ${found.failed.map((entry) => JSON.stringify(entry.key)).join(', ')}): ${first!.error instanceof Error ? first!.error.message : String(first!.error)}`,
         { cause: first!.error },

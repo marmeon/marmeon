@@ -23,48 +23,64 @@ export function publishMigration(
   const { module } = migration;
   const modules = join(input.root, 'modules');
   const existing = findMigration(modules, migration.name);
+
   if (existing) {
     input.output.error(`${relative(input.root, existing)} already exists — ${migration.name} has its migration.`);
+
     return 1;
   }
 
   const directory = join(modules, module);
   const created = !existsSync(directory);
+
   if (created) {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'index.ts'), MODULE(module, migration.owner));
     input.output.success(`Created ${relative(input.root, join(directory, 'index.ts'))}`);
   } else {
-    const edited = editDefinitionFile(join(directory, 'index.ts'), {
-      define: { name: 'defineModule', from: '@marmeon/core' },
-      key: 'migrations',
-      add: { value: "new URL('./migrations/', import.meta.url)" },
-    }, `modules/${module}/index.ts`);
+    const edited = editDefinitionFile(
+      join(directory, 'index.ts'),
+      {
+        define: { name: 'defineModule', from: '@marmeon/core' },
+        key: 'migrations',
+        add: { value: "new URL('./migrations/', import.meta.url)" },
+      },
+      `modules/${module}/index.ts`,
+    );
+
     if (edited.status === 'added') input.output.success(`Registered the migrations folder in modules/${module}/index.ts`);
     // A shape the editor cannot read may still register its migrations (a definition built elsewhere): warn only when the file never says so.
-    else if (edited.status === 'manual' && !(existsSync(join(directory, 'index.ts')) && /migrations\s*:/.test(readFileSync(join(directory, 'index.ts'), 'utf8')))) {
+    else if (
+      edited.status === 'manual' &&
+      !(existsSync(join(directory, 'index.ts')) && /migrations\s*:/.test(readFileSync(join(directory, 'index.ts'), 'utf8')))
+    ) {
       input.output.warn(`Not registered — ${edited.reason}`);
       input.output.line("  add: migrations: new URL('./migrations/', import.meta.url)");
     }
   }
 
   const file = join(directory, 'migrations', `${migrationTimestamp(migration.at ?? new Date())}_${migration.name}.ts`);
+
   mkdirSync(join(directory, 'migrations'), { recursive: true });
   writeFileSync(file, migration.contents);
   input.output.success(`Created ${relative(input.root, file)}`);
 
   if (created) {
     const registered = register(join(input.root, 'bootstrap', 'app.ts'), module);
+
     if (registered.status === 'added') input.output.success(`Registered the module in bootstrap/app.ts`);
     else if (registered.status === 'manual') {
       if (registered.reason) input.output.warn(`Not registered — ${registered.reason}`);
       const variable = bindingNameOf(module);
+
       input.output.line('Register the module in bootstrap/app.ts:');
       input.output.line(`  import ${variable} from '#modules/${module}';`);
       input.output.line(`  modules: [..., ${variable}]`);
     }
   }
+
   if (migration.hint !== false) input.output.line('Then: marmeon migrate');
+
   return 0;
 }
 
@@ -73,11 +89,14 @@ export function findMigration(modules: string, name: string, only?: string): str
   if (!existsSync(modules)) return undefined;
   for (const module of only === undefined ? readdirSync(modules) : [only]) {
     const directory = join(modules, module, 'migrations');
+
     if (!existsSync(directory)) continue;
     const pattern = new RegExp(`^\\d{4}_\\d{2}_\\d{2}_\\d{6}_${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(ts|js|mts|mjs)$`);
     const file = readdirSync(directory).find((candidate) => pattern.test(candidate));
+
     if (file) return join(directory, file);
   }
+
   return undefined;
 }
 
@@ -87,28 +106,37 @@ export function findMigration(modules: string, name: string, only?: string): str
  */
 export function appMigrations(modules: string): { byName: Map<string, { module: string; path: string }> } {
   const byName = new Map<string, { module: string; path: string }>();
+
   if (!existsSync(modules)) return { byName };
   for (const module of readdirSync(modules).sort()) {
     const directory = join(modules, module, 'migrations');
+
     if (!existsSync(directory)) continue;
     for (const file of readdirSync(directory).sort()) {
       const match = /^\d{4}_\d{2}_\d{2}_\d{6}_([a-z0-9_]+)\.(?:ts|js|mts|mjs)$/.exec(file);
+
       if (!match) continue;
       if (!byName.has(match[1]!)) byName.set(match[1]!, { module, path: join(directory, file) });
     }
   }
+
   return { byName };
 }
 
 /** Adds the module to the end of `modules` of the application definition — or says why it cannot. */
 function register(file: string, module: string): { status: 'added' | 'present' } | { status: 'manual'; reason?: string } {
   if (!existsSync(file)) return { status: 'manual' };
-  const edited = editDefinitionFile(file, {
-    define: { name: 'defineApplication', from: '@marmeon/core' },
-    key: 'modules',
-    add: { element: (names) => names[bindingNameOf(module)]!, position: 'last' },
-    imports: [{ name: bindingNameOf(module), from: `#modules/${module}`, kind: 'default' }],
-  }, 'bootstrap/app.ts');
+  const edited = editDefinitionFile(
+    file,
+    {
+      define: { name: 'defineApplication', from: '@marmeon/core' },
+      key: 'modules',
+      add: { element: (names) => names[bindingNameOf(module)]!, position: 'last' },
+      imports: [{ name: bindingNameOf(module), from: `#modules/${module}`, kind: 'default' }],
+    },
+    'bootstrap/app.ts',
+  );
+
   return edited.status === 'manual' ? { status: 'manual', reason: edited.reason } : { status: edited.status };
 }
 
@@ -116,6 +144,7 @@ const MODULE = (name: string, owner?: string) => {
   const comment = owner
     ? `// The tables of ${owner}: \`marmeon publish ${owner}\` writes their migrations here.`
     : "// The tables of the framework's drivers (cache, sessions, queue, …): `marmeon publish` and `marmeon make:*-table` write their migrations here.";
+
   return `import { defineModule } from '@marmeon/core';
 
 ${comment}

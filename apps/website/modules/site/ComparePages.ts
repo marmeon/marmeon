@@ -58,17 +58,26 @@ export class ComparePages {
     const pages = new Map<string, ComparisonPage>();
     for (const comparison of this.#comparisons) {
       const length = comparison.description.length;
-      if (length < 50 || length > 160) problems.push(`The description of '${comparison.slug}' in comparisons.ts has ${length} characters, not 50 to 160.`);
-      if (!SLUG.test(comparison.slug)) problems.push(`The slug '${comparison.slug}' in comparisons.ts is not lower-case words with dashes.`);
+      if (length < 50 || length > 160)
+        problems.push(`The description of '${comparison.slug}' in comparisons.ts has ${length} characters, not 50 to 160.`);
+      if (!SLUG.test(comparison.slug))
+        problems.push(`The slug '${comparison.slug}' in comparisons.ts is not lower-case words with dashes.`);
       else if (listed.has(comparison.slug)) problems.push(`The slug '${comparison.slug}' is listed twice in comparisons.ts.`);
       else listed.add(comparison.slug);
     }
-    const files = existsSync(this.#directory) ? readdirSync(this.#directory).filter((name) => name.endsWith('.md') && !name.startsWith('.')) : [];
+    const files = existsSync(this.#directory)
+      ? readdirSync(this.#directory).filter((name) => name.endsWith('.md') && !name.startsWith('.'))
+      : [];
     for (const name of files) {
-      if (!listed.has(name.slice(0, -'.md'.length))) problems.push(`${name} has no entry in comparisons.ts — add it, or remove the file.`);
+      if (!listed.has(name.slice(0, -'.md'.length)))
+        problems.push(`${name} has no entry in comparisons.ts — add it, or remove the file.`);
     }
-    const docOf = new Map(docsConfig.sections.flatMap((section) => section.pages.map((entry) => [fileOf(entry), `/docs/${entry.slug}`] as const)));
-    const pageOf = (file: string) => docOf.get(file) ?? [...listed].map((slug) => [repoFile(slug), comparisonPath(slug)] as const).find(([path]) => path === file)?.[1];
+    const docOf = new Map(
+      docsConfig.sections.flatMap((section) => section.pages.map((entry) => [fileOf(entry), `/docs/${entry.slug}`] as const)),
+    );
+    const pageOf = (file: string) =>
+      docOf.get(file) ??
+      [...listed].map((slug) => [repoFile(slug), comparisonPath(slug)] as const).find(([path]) => path === file)?.[1];
     const known = new Set([...docOf.values(), ...[...listed].map(comparisonPath)]);
     for (const comparison of this.#comparisons) {
       if (!listed.has(comparison.slug) || pages.has(comparison.slug)) continue;
@@ -86,14 +95,23 @@ export class ComparePages {
             throw new Error(`${name} holds a code block — the comparison pages have none.`);
           },
         });
-        if (title !== `Marmeon vs ${comparison.name}`) problems.push(`${name} has the heading '${title}', not '# Marmeon vs ${comparison.name}'.`);
-        for (const link of fileLinks) problems.push(`${name} links to ${link}, which is no page — link a page of the docs or a comparison.`);
+        if (title !== `Marmeon vs ${comparison.name}`)
+          problems.push(`${name} has the heading '${title}', not '# Marmeon vs ${comparison.name}'.`);
+        for (const link of fileLinks)
+          problems.push(`${name} links to ${link}, which is no page — link a page of the docs or a comparison.`);
         // A link to a README under a directory comes back from the renderer as a page link, so it is no `fileLink`: only a page of the docs or a comparison may be linked.
         for (const href of internalLinks(body)) {
           const path = href.split('#')[0]!;
           if (!known.has(path)) problems.push(`${name} links to ${href}, which is no page of the docs or of the comparisons.`);
         }
-        pages.set(comparison.slug, { ...comparison, title, body, sections: splitSections(body, comparison.name, comparison.plural === true), toc, path: comparisonPath(comparison.slug) });
+        pages.set(comparison.slug, {
+          ...comparison,
+          title,
+          body,
+          sections: splitSections(body, comparison.name, comparison.plural === true),
+          toc,
+          path: comparisonPath(comparison.slug),
+        });
       } catch (error) {
         // A read or render error (a directory named like a page, a malformed link) names no file of its own: name it here.
         const message = error instanceof Error ? error.message : String(error);

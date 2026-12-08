@@ -36,10 +36,12 @@ export class CliServiceProvider implements ServiceProvider {
     // `Application` is bound before any provider registers, so resolving it here depends on no other provider.
     const app = container.make(Application);
     const registry = new CommandRegistry().add(BUILT_IN, 'marmeon');
+
     for (const Provider of app.providers) registry.add(Provider.commands ?? [], Provider.name || 'a provider');
     for (const module of app.modules) registry.add(module.commands ?? [], `module ${module.name}`);
     container.instance(CommandRegistry, registry);
     const checks = new CheckRegistry();
+
     for (const Provider of app.providers) checks.add(Provider.checks ?? [], Provider.name || 'a provider');
     for (const module of app.modules) checks.add(module.checks ?? [], `module ${module.name}`);
     container.instance(CheckRegistry, checks);

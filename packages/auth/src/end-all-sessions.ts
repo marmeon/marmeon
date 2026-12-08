@@ -25,6 +25,7 @@ export class EndAllSessionsCommand {
     'reset-tokens': { type: 'boolean' },
     ...GUARD_OPTION,
   } as const;
+
   static inject = [AccountSessions, Logger, Redactor, OperatorGuards];
 
   readonly #accounts: AccountSessions;
@@ -43,23 +44,36 @@ export class EndAllSessionsCommand {
   async handle({ args, options, output }: CommandInput): Promise<number> {
     // A stray argument is most likely a mistyped `auth:end-sessions <identifier>`, which must not end every account's sessions.
     if (args.length > 0) {
-      throw new CommandArgumentsError(`auth:end-all-sessions takes no arguments (got "${args.join(' ')}"). To sign out one account, use auth:end-sessions <identifier> --force.`);
+      throw new CommandArgumentsError(
+        `auth:end-all-sessions takes no arguments (got "${args.join(' ')}"). To sign out one account, use auth:end-sessions <identifier> --force.`,
+      );
     }
+
     // Refused before anything runs: this command ends the app's accounts, and a guard named next to it must not be answered with them.
     const target = this.#guards.resolve(options.guard);
+
     if (!target.ok) {
       output.error(target.error.message);
+
       return 1;
     }
+
     if (target.value.name !== undefined) {
-      output.error(`auth:end-all-sessions ends the sessions of the app's accounts and is not available for the guard '${target.value.name}'. To sign out one account of the guard, use auth:end-sessions <identifier> --guard=${target.value.name} --force. Nothing was ended.`);
+      output.error(
+        `auth:end-all-sessions ends the sessions of the app's accounts and is not available for the guard '${target.value.name}'. To sign out one account of the guard, use auth:end-sessions <identifier> --guard=${target.value.name} --force. Nothing was ended.`,
+      );
+
       return 1;
     }
+
     for (const old of ['api-tokens', 'reset-tokens']) {
       if (options[old] === true) {
-        throw new CommandArgumentsError(`--${old} no longer exists: the command revokes API tokens and deletes password-reset tokens by default. Pass --keep-${old} to leave them. Nothing was ended.`);
+        throw new CommandArgumentsError(
+          `--${old} no longer exists: the command revokes API tokens and deletes password-reset tokens by default. Pass --keep-${old} to leave them. Nothing was ended.`,
+        );
       }
     }
+
     output.line(`Environment: ${environment.describe()}`);
     if (options.force !== true) {
       output.error(
@@ -67,32 +81,44 @@ export class EndAllSessionsCommand {
           'It also revokes every API token and deletes every password-reset token (--keep-api-tokens and --keep-reset-tokens leave them). ' +
           'Passkeys, second factors, passwords and e-mail addresses are not touched. Be sure you mean it, then pass --force.',
       );
+
       return 1;
     }
+
     const accessTokens = options['keep-api-tokens'] !== true;
     const resetTokens = options['keep-reset-tokens'] !== true;
     let ended;
+
     try {
       ended = await this.#accounts.endEveryone({ accessTokens, resetTokens });
     } catch (error) {
       // The message says which steps finished and whether to run it again or fix the user provider first; it quotes the cause, which may hold a secret.
       output.error(escapeControls(this.#redactor.text(error instanceof Error ? error.message : String(error))));
+
       return 1;
     }
+
     // `endEveryone()` has logged the counts; this adds who asked for it.
-    logQuietly(this.#logger, 'info', 'Ended every session of every account at the operator\'s request', { ...operator(), ...ended });
+    logQuietly(this.#logger, 'info', "Ended every session of every account at the operator's request", {
+      ...operator(),
+      ...ended,
+    });
     const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
     const kept = [...(accessTokens ? [] : ['API tokens']), ...(resetTokens ? [] : ['password-reset tokens'])];
+
     output.success(
       `Ended every session of ${count(ended.accounts, 'account')}: ${count(ended.signIns, 'sign-in')} deleted (remember-me tokens with them)` +
         `${resetTokens ? `, ${count(ended.resetTokens, 'password-reset token')} deleted` : ''}${accessTokens ? `, ${count(ended.accessTokens, 'API token')} revoked` : ''}. ` +
-        'Sessions of every driver end at their next request (environment: ' + environment.describe() + ').',
+        'Sessions of every driver end at their next request (environment: ' +
+        environment.describe() +
+        ').',
     );
     if (kept.length > 0) output.line(`Kept as asked: ${kept.join(' and ')}.`);
     output.line(
       'Not touched: passkeys, second factors (TOTP, recovery codes), passwords, e-mail addresses (pending changes too) and accounts of other user providers. A thief may have added a passkey or a second factor ' +
         'to an account: check PasskeyRegistered, TwoFactorEnabled, RecoveryCodesGenerated and e-mail changes since the leak, and run auth:reset-two-factor for suspect accounts.',
     );
+
     return 0;
   }
 }
@@ -100,10 +126,12 @@ export class EndAllSessionsCommand {
 /** Who runs the command; a system without a user database (a container with an unnamed uid) has none to name. */
 function operator(): { operator: string | undefined; host: string } {
   let name: string | undefined;
+
   try {
     name = userInfo().username;
   } catch {
     name = undefined;
   }
+
   return { operator: name, host: hostname() };
 }

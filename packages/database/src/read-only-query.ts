@@ -55,15 +55,18 @@ export async function readOnlyQuery(
   options: ReadOnlyQueryOptions,
 ): Promise<Result<ReadOnlyQueryResult, ReadOnlyQueryRefusal>> {
   const invalid = limitProblem(options.limit);
+
   if (invalid) return err({ kind: 'failed', message: invalid });
   let connection: ConnectionOptions;
   let file: string | undefined;
+
   try {
     connection = connections.options(name);
     file = connections.sqliteFile(name);
   } catch (error) {
     return err({ kind: 'failed', message: error instanceof Error ? error.message : String(error) });
   }
+
   switch (connection.driver) {
     case 'sqlite':
       return queryReadOnlySqlite(file, sql, options);
@@ -80,17 +83,23 @@ export async function readOnlyQuery(
 export function cellOf(value: unknown, redact: (text: string) => string, onCut: () => void): unknown {
   if (typeof value === 'string') {
     const text = redact(value);
+
     if (text.length <= MAX_CELL_LENGTH) return text;
     onCut();
+
     return text.slice(0, MAX_CELL_LENGTH);
   }
+
   if (value instanceof Uint8Array) return `[binary ${value.byteLength} bytes]`;
   if (typeof value === 'bigint') return value.toString();
   if (value instanceof Date) return value.toISOString();
+
   return value;
 }
 
 /** Why a row limit cannot be used (rows are read until it is reached, so it must be a whole number of at least one), if it cannot. */
 export function limitProblem(limit: number): string | undefined {
-  return Number.isSafeInteger(limit) && limit >= 1 ? undefined : `The row limit must be a whole number of at least 1, not ${String(limit)}.`;
+  return Number.isSafeInteger(limit) && limit >= 1
+    ? undefined
+    : `The row limit must be a whole number of at least 1, not ${String(limit)}.`;
 }

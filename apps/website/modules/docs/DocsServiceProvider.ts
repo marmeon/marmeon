@@ -22,7 +22,12 @@ export class DocsServiceProvider implements ServiceProvider {
       return new DocsRepository({
         source: resolve(c.make(Application).root, config.source),
         watch: config.development,
-        onReloadError: (error) => c.make(Logger).error(`The pages could not be read again — they stay as they were. ${error instanceof Error ? error.message : String(error)}`),
+        onReloadError: (error) =>
+          c
+            .make(Logger)
+            .error(
+              `The pages could not be read again — they stay as they were. ${error instanceof Error ? error.message : String(error)}`,
+            ),
       });
     });
     // The release lines (no watching: a snapshot is frozen); none without pins.

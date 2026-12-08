@@ -8,12 +8,14 @@ describe('fetch types', () => {
     expectTypeOf<{ json: { a: 1 } }>().toExtend<FetchOptions>();
     // @ts-expect-error body and json together do not compile
     const both: FetchOptions = { body: 'x', json: {} };
+
     expectTypeOf(both).toBeObject();
   });
 
   it('takes a known redirect mode only', () => {
     // @ts-expect-error 'nope' is no redirect mode
     const options: FetchOptions = { redirect: 'nope' };
+
     expectTypeOf(options).toBeObject();
   });
 
@@ -22,6 +24,7 @@ describe('fetch types', () => {
     const empty: FetchDriverFactory = () => ({});
     // @ts-expect-error a factory is synchronous
     const later: FetchDriverFactory = async () => ({}) as FetchTransport;
+
     expectTypeOf(empty).toBeFunction();
     expectTypeOf(later).toBeFunction();
   });

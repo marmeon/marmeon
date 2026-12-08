@@ -30,6 +30,7 @@ export class ShowTitleController {
   constructor(config: AppConfig) {
     this.#config = config;
   }
+
   handle() {
     return `${this.#config.name} on port ${this.#config.port}`;
   }
@@ -43,12 +44,14 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
   } catch (error) {
     return error as Error;
   }
+
   throw new Error('expected a rejection');
 }
 
 describe('configuration', () => {
   it('validates, transforms and resolves typed configuration', async () => {
     const resolved = await resolveConfig([AppConfig], { ...valid, PORT: '8080' });
+
     expect(resolved.get(AppConfig)).toEqual({ name: 'Marmeon', url: 'http://localhost:3000', port: 8080 });
   });
 
@@ -57,7 +60,10 @@ describe('configuration', () => {
   });
 
   it('reports every problem across all definitions at once', async () => {
-    const error = await rejection(resolveConfig([AppConfig, MailConfig], { APP_URL: 'not a url', PORT: 'eighty', MAIL_FROM: 'nope' }));
+    const error = await rejection(
+      resolveConfig([AppConfig, MailConfig], { APP_URL: 'not a url', PORT: 'eighty', MAIL_FROM: 'nope' }),
+    );
+
     expect(error).toBeInstanceOf(ConfigError);
     expect(error.message.split('\n').filter((line) => line.startsWith('  • '))).toEqual([
       '  • app: APP_NAME — APP_NAME is required.',
@@ -76,6 +82,7 @@ describe('configuration', () => {
       },
     };
     const Secrets = defineConfig('secrets', { env: asyncSchema, resolve: (env) => env.TOKEN });
+
     expect((await resolveConfig([Secrets], { TOKEN: 'abc' })).get(Secrets)).toBe('abc');
   });
 });
@@ -83,10 +90,12 @@ describe('configuration', () => {
 describe('loadEnv', () => {
   it('layers .env, .env.{mode} and the real environment, without touching process.env', () => {
     const root = realpathSync(tempDir('marmeon-env-'));
+
     writeFileSync(join(root, '.env'), 'A=from-env\nB=from-env\n# comment\nQUOTED="x y"\n');
     writeFileSync(join(root, '.env.test'), 'B=from-env-test\nC=from-env-test\n');
 
     const env = loadEnv(root, 'test', { C: 'from-real-environment' });
+
     expect(env).toEqual({ A: 'from-env', B: 'from-env-test', C: 'from-real-environment', QUOTED: 'x y' });
     expect(process.env.QUOTED).toBeUndefined();
   });
@@ -95,11 +104,13 @@ describe('loadEnv', () => {
 describe('createApplication — configuration', () => {
   it('binds configuration as tokens, so it is constructor-injected', async () => {
     const app = await createApplication({ root: tmpdir(), discover: false, config: [AppConfig] }, { env: valid });
+
     expect(app.container.make(ShowTitleController).handle()).toBe('Marmeon on port 3000');
   });
 
   it('fails before anything boots, with the full list of problems and no stack noise', async () => {
     let booted = false;
+
     class Provider {
       boot() {
         booted = true;
@@ -108,6 +119,7 @@ describe('createApplication — configuration', () => {
     const error = await rejection(
       createApplication({ root: tmpdir(), discover: false, config: [AppConfig], providers: [Provider] }, { env: {} }),
     );
+
     expect(error).toBeInstanceOf(ConfigError);
     expect(error.stack).toBe(`ConfigError: ${error.message}`);
     expect(booted).toBe(false);
@@ -120,6 +132,7 @@ export function typeLevelTests(): void {
   const port: number = container.make(AppConfig).port;
   // @ts-expect-error — PORT is read as a number.
   const text: string = container.make(AppConfig).port;
+
   defineConfig('x', {
     env: env({ FLAG: env.string() }),
     // @ts-expect-error — the schema has no MISSING key.

@@ -39,12 +39,15 @@ export function runtimeConditions(
 ): string[] {
   const args = [...execArgv, ...nodeOptions.split(/\s+/).filter(Boolean)];
   const user: string[] = [];
+
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const inline = /^(?:--conditions|-C)=(.+)$/.exec(arg);
+
     if (inline) user.push(inline[1]!);
     else if ((arg === '--conditions' || arg === '-C') && args[i + 1]) user.push(args[++i]!);
   }
+
   return [...user, 'node', 'import', 'module-sync', 'node-addons'];
 }
 
@@ -53,6 +56,7 @@ export function splitSpecifier(specifier: string): { name: string; subpath: stri
   const parts = specifier.split('/');
   const length = specifier.startsWith('@') ? 2 : 1;
   const rest = parts.slice(length).join('/');
+
   return { name: parts.slice(0, length).join('/'), subpath: rest ? `./${rest}` : '.' };
 }
 
@@ -63,6 +67,7 @@ export function splitSpecifier(specifier: string): { name: string; subpath: stri
 export function printable(text: string): string {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => {
     const code = char.codePointAt(0)!;
+
     return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
   });
 }
@@ -86,7 +91,9 @@ function realDir(dir: string): string {
 /** The folder that holds the outermost `node_modules` `dir` lies in; `dir` itself when it lies in none. */
 function installRoot(dir: string): string {
   let top = dir;
+
   for (let at = dir; dirname(at) !== at; at = dirname(at)) if (basename(at) === 'node_modules') top = dirname(at);
+
   return top;
 }
 
@@ -115,16 +122,25 @@ function readPackage(name: string, candidate: string): FoundPackage {
   let found: string;
   let json: unknown;
   let bytes: Buffer;
+
   try {
     found = realpathSync.native(dirname(candidate));
     bytes = readFileSync(join(found, 'package.json'));
     json = JSON.parse(bytes.toString('utf8'));
   } catch (cause) {
-    throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) cannot be read as JSON: ${printable(cause instanceof Error ? cause.message : String(cause))}`), { cause });
+    throw new Error(
+      withCode(
+        'K7',
+        `The package.json of ${name} (${candidate}) cannot be read as JSON: ${printable(cause instanceof Error ? cause.message : String(cause))}`,
+      ),
+      { cause },
+    );
   }
+
   if (typeof json !== 'object' || json === null || Array.isArray(json)) {
     throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) is not a JSON object.`));
   }
+
   return { name, dir: found, json: json as PackageInfo['json'], digest: createHash('sha256').update(bytes).digest('hex') };
 }
 
@@ -149,10 +165,12 @@ export function lookupPackage(name: string, fromDir: string, bound?: LookupBound
   if (bound === undefined) {
     for (let dir = fromDir; ; dir = dirname(dir)) {
       const candidate = join(dir, 'node_modules', name, 'package.json');
+
       if (existsSync(candidate)) return { found: readPackage(name, candidate) };
       if (dirname(dir) === dir) return {};
     }
   }
+
   const start = realDir(fromDir);
   const { app, limit } = bound;
   const inside = start === limit || isInside(limit, start);
@@ -164,11 +182,15 @@ export function lookupPackage(name: string, fromDir: string, bound?: LookupBound
     (isInside(dir, app) && (dir === limit || isInside(limit, dir))) ||
     // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
     (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
+
   for (let dir = start; ; dir = dirname(dir)) {
-    if (dir !== start && !vetted(dir) && !trusted(dir, owner)) return { stoppedAt: dir, above: installedFrom(name, dir), ...(inside ? {} : { outside: true, installedAt: last }) };
+    if (dir !== start && !vetted(dir) && !trusted(dir, owner))
+      return { stoppedAt: dir, above: installedFrom(name, dir), ...(inside ? {} : { outside: true, installedAt: last }) };
     const candidate = join(dir, 'node_modules', name, 'package.json');
+
     if (existsSync(candidate)) return { found: readPackage(name, candidate) };
-    if (dir === last || dirname(dir) === dir) return { above: installedFrom(name, dirname(dir)), ...(inside ? {} : { outside: true, installedAt: last }) };
+    if (dir === last || dirname(dir) === dir)
+      return { above: installedFrom(name, dirname(dir)), ...(inside ? {} : { outside: true, installedAt: last }) };
   }
 }
 
@@ -183,6 +205,7 @@ export function findFoundPackage(name: string, fromDir: string, bound?: LookupBo
  */
 export function resolveExports(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   const resolved = selectExportsTarget(pkg, subpath, conditions);
+
   // `resolve`, not `join`: an absolute target stays absolute, so the containment check sees it instead of reading it as relative.
   return resolved ? resolve(pkg.dir, resolved) : undefined;
 }
@@ -190,33 +213,44 @@ export function resolveExports(pkg: PackageInfo, subpath: string, conditions: re
 /** The target `exports` selects for `subpath` under `conditions`, as written in the file: not resolved, not normalized. */
 export function selectExportsTarget(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   const { exports } = pkg.json;
+
   if (exports === undefined) {
     return subpath === '.' && typeof pkg.json.main === 'string' && pkg.json.main ? pkg.json.main : undefined;
   }
 
   const isSubpathMap =
-    typeof exports === 'object' && exports !== null && !Array.isArray(exports) && Object.keys(exports).some((key) => key.startsWith('.'));
+    typeof exports === 'object' &&
+    exports !== null &&
+    !Array.isArray(exports) &&
+    Object.keys(exports).some((key) => key.startsWith('.'));
   const target = isSubpathMap ? (exports as Record<string, unknown>)[subpath] : subpath === '.' ? exports : undefined;
+
   return pickTarget(target, conditions, pkg.name, 0);
 }
 
 /** All explicit subpaths a package exports (`.`, `./testing`, …). */
 export function exportedSubpaths(pkg: PackageInfo): string[] {
   const { exports } = pkg.json;
+
   if (typeof exports === 'object' && exports !== null && !Array.isArray(exports)) {
     const keys = Object.keys(exports).filter((key) => key.startsWith('.') && !key.includes('*'));
+
     if (keys.length > 0) return keys;
   }
+
   return ['.'];
 }
 
 /** The declaration file for a subpath: the `types` condition, or the `.d.ts` next to the JS entry. */
 export function resolveTypes(pkg: PackageInfo, subpath: string, jsEntry: string): string | undefined {
   const viaCondition = resolveExports(pkg, subpath, ['types']);
+
   if (viaCondition?.endsWith('.d.ts') || viaCondition?.endsWith('.d.mts')) return viaCondition;
   const declared = pkg.json.types ?? pkg.json.typings;
+
   if (subpath === '.' && typeof declared === 'string' && declared) return resolve(pkg.dir, declared);
   const sibling = jsEntry.replace(/\.m?js$/, (ext) => (ext === '.mjs' ? '.d.mts' : '.d.ts'));
+
   return existsSync(sibling) ? sibling : undefined;
 }
 
@@ -227,20 +261,31 @@ function pickTarget(target: unknown, conditions: readonly string[], packageName:
   if (typeof target === 'string') return target;
   if (typeof target !== 'object' || target === null) return undefined;
   if (depth >= MAX_EXPORTS_DEPTH) {
-    throw new Error(withCode('K7', `The "exports" of ${packageName} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`));
+    throw new Error(
+      withCode(
+        'K7',
+        `The "exports" of ${packageName} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`,
+      ),
+    );
   }
+
   if (Array.isArray(target)) {
     for (const entry of target) {
       const picked = pickTarget(entry, conditions, packageName, depth + 1);
+
       if (picked) return picked;
     }
+
     return undefined;
   }
+
   for (const [condition, value] of Object.entries(target)) {
     if (condition === 'default' || conditions.includes(condition)) {
       const picked = pickTarget(value, conditions, packageName, depth + 1);
+
       if (picked) return picked;
     }
   }
+
   return undefined;
 }

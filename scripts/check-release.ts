@@ -17,7 +17,21 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { frameworkPackages, type FrameworkPackage } from './packages.ts';
 import { trustScript, TRUST_SCRIPT, ENVIRONMENT } from './npm-trust.ts';
-import { CATEGORIES, compareVersions, fromLine, isBreakingRelease, parseChangelog, parseReleasedPackages, parseVersion, RELEASE_CONFIG, RELEASED_PACKAGES, releaseConfigCurrent, releaseOf, releaseSection, upgradesFrom } from './release-rules.ts';
+import {
+  CATEGORIES,
+  compareVersions,
+  fromLine,
+  isBreakingRelease,
+  parseChangelog,
+  parseReleasedPackages,
+  parseVersion,
+  RELEASE_CONFIG,
+  RELEASED_PACKAGES,
+  releaseConfigCurrent,
+  releaseOf,
+  releaseSection,
+  upgradesFrom,
+} from './release-rules.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -35,13 +49,18 @@ export const PACKAGE_NAME = new RegExp(PACKAGE_NAME_PATTERN);
  */
 export const PUBLISH_CONFIG: Readonly<Record<string, string | boolean>> = { access: 'public', provenance: true };
 /** The jq program of the stage job that reads a manifest: `<name> <true|false>`, true when `publishConfig` is missing or within {@link PUBLISH_CONFIG}. */
-const PUBLISH_CONFIG_JQ = `[.name, (has("publishConfig") | not) or (.publishConfig | type == "object" and (to_entries | all(${Object.entries(PUBLISH_CONFIG).map(([key, value]) => `.key == ${JSON.stringify(key)} and .value == ${JSON.stringify(value)}`).join(' or ')})))] | join(" ")`;
+const PUBLISH_CONFIG_JQ = `[.name, (has("publishConfig") | not) or (.publishConfig | type == "object" and (to_entries | all(${Object.entries(
+  PUBLISH_CONFIG,
+)
+  .map(([key, value]) => `.key == ${JSON.stringify(key)} and .value == ${JSON.stringify(value)}`)
+  .join(' or ')})))] | join(" ")`;
 
 /**
  * What the stage job's trust check may say with `npm`, besides the audience `npm:registry.npmjs.org` and the exchange path
  * `/-/npm/v1/oidc/token/exchange/package/`: this hint of its error line (what a maintainer runs, then what to click).
  */
-const TRUST_HINT = 'for the environment npm-release (exchange: $status); this attempt staged nothing: run npm trust github $package --repository marmeon/marmeon --file release.yml --environment npm-release --allow-stage-publish, then Re-run failed jobs';
+const TRUST_HINT =
+  'for the environment npm-release (exchange: $status); this attempt staged nothing: run npm trust github $package --repository marmeon/marmeon --file release.yml --environment npm-release --allow-stage-publish, then Re-run failed jobs';
 
 /** The text of the skip warning and the notice of the staging loop, which the scan for `pnpm` ignores. */
 const VERIFY_HINT = 'pnpm release:verify';
@@ -256,19 +275,38 @@ export const CHANGESETS_UNTIL = '0.1.2';
 
 /** The name of every framework package fits what the stage job's trust check accepts: else the run stops after the build. */
 export function checkPackageNames(packages: readonly FrameworkPackage[]): string[] {
-  return packages.filter((pkg) => !PACKAGE_NAME.test(pkg.name)).map((pkg) => `${pkg.name}: not a name the stage job accepts (${PACKAGE_NAME_PATTERN}) — it would stop the release run after the build; rename the package or widen PACKAGE_NAME_PATTERN in scripts/check-release.ts and the stage step together`);
+  return packages
+    .filter((pkg) => !PACKAGE_NAME.test(pkg.name))
+    .map(
+      (pkg) =>
+        `${pkg.name}: not a name the stage job accepts (${PACKAGE_NAME_PATTERN}) — it would stop the release run after the build; rename the package or widen PACKAGE_NAME_PATTERN in scripts/check-release.ts and the stage step together`,
+    );
 }
 
 /** The `publishConfig` of every framework package (as `pnpm pack` leaves it, without `exports`) is within {@link PUBLISH_CONFIG}: else the stage job refuses the tarball. */
 export function checkPublishConfig(packages: readonly FrameworkPackage[]): string[] {
   const problems: string[] = [];
+
   for (const pkg of packages) {
     const config = (pkg.manifest as Record<string, unknown>).publishConfig;
+
     if (config === undefined) continue;
-    const packed = typeof config === 'object' && config !== null && !Array.isArray(config) ? Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'exports')) : config;
-    const within = typeof packed === 'object' && packed !== null && !Array.isArray(packed) && Object.entries(packed).every(([key, value]) => Object.hasOwn(PUBLISH_CONFIG, key) && PUBLISH_CONFIG[key] === value);
-    if (!within) problems.push(`${pkg.name}: publishConfig holds more than ${JSON.stringify(PUBLISH_CONFIG)} (besides exports) — npm copies every key into its options, so the stage job refuses the tarball; keep other settings out of the manifest`);
+    const packed =
+      typeof config === 'object' && config !== null && !Array.isArray(config)
+        ? Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'exports'))
+        : config;
+    const within =
+      typeof packed === 'object' &&
+      packed !== null &&
+      !Array.isArray(packed) &&
+      Object.entries(packed).every(([key, value]) => Object.hasOwn(PUBLISH_CONFIG, key) && PUBLISH_CONFIG[key] === value);
+
+    if (!within)
+      problems.push(
+        `${pkg.name}: publishConfig holds more than ${JSON.stringify(PUBLISH_CONFIG)} (besides exports) — npm copies every key into its options, so the stage job refuses the tarball; keep other settings out of the manifest`,
+      );
   }
+
   return problems;
 }
 
@@ -279,22 +317,35 @@ const DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependen
 export function checkVersion(_repository: string, packages: readonly FrameworkPackage[]): string[] {
   const problems: string[] = [];
   const versions = new Map<string, string[]>();
+
   for (const pkg of packages) versions.set(pkg.manifest.version, [...(versions.get(pkg.manifest.version) ?? []), pkg.name]);
   if (versions.size > 1) {
-    const listed = [...versions].map(([version, names]) => `${version}: ${names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')}`);
-    problems.push(`the packages have ${versions.size} versions (${listed.join('; ')}) — one version for all (pnpm release:prepare)`);
+    const listed = [...versions].map(
+      ([version, names]) =>
+        `${version}: ${names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')}`,
+    );
+
+    problems.push(
+      `the packages have ${versions.size} versions (${listed.join('; ')}) — one version for all (pnpm release:prepare)`,
+    );
   }
+
   const published = new Set(packages.map((pkg) => pkg.name));
+
   for (const pkg of packages) {
     for (const field of DEPENDENCY_FIELDS) {
       const dependencies = (pkg.manifest[field] ?? {}) as Record<string, string>;
+
       for (const [name, range] of Object.entries(dependencies)) {
         if (published.has(name) && range !== 'workspace:*') {
-          problems.push(`${pkg.name}: ${field}["${name}"] is "${range}" — a framework package depends on another with "workspace:*", so the release version reaches it`);
+          problems.push(
+            `${pkg.name}: ${field}["${name}"] is "${range}" — a framework package depends on another with "workspace:*", so the release version reaches it`,
+          );
         }
       }
     }
   }
+
   return problems;
 }
 
@@ -305,6 +356,7 @@ export function checkVersion(_repository: string, packages: readonly FrameworkPa
 export function packagesNewSinceLastRelease(repository: string, packages: readonly FrameworkPackage[]): ReadonlySet<string> {
   const file = join(repository, RELEASED_PACKAGES);
   const released = existsSync(file) ? parseReleasedPackages(readFileSync(file, 'utf8')) : undefined;
+
   return released === undefined ? new Set() : new Set(packages.map((pkg) => pkg.name).filter((name) => !released.has(name)));
 }
 
@@ -312,29 +364,40 @@ export function packagesNewSinceLastRelease(repository: string, packages: readon
  * 2 · the changelogs: every published package has one, its top section is the version, and from the release after {@link CHANGESETS_UNTIL} on the section is the same everywhere.
  * A package the last preparation did not publish may have the heading only; the preparation writes its first section. `newPackages` is what the record says by default.
  */
-export function checkChangelogs(repository: string, packages: readonly FrameworkPackage[], newPackages?: ReadonlySet<string>): string[] {
+export function checkChangelogs(
+  repository: string,
+  packages: readonly FrameworkPackage[],
+  newPackages?: ReadonlySet<string>,
+): string[] {
   const problems: string[] = [];
   const version = packages[0]?.manifest.version;
   let fresh = newPackages;
   const waiting = new Set<string>();
+
   for (const pkg of packages) {
     const file = join(pkg.dir, 'CHANGELOG.md');
     const where = `${pkg.name}: packages/${pkg.short}/CHANGELOG.md`;
+
     if (!existsSync(file)) {
       problems.push(`${where} is missing`);
       continue;
     }
+
     try {
       const top = parseChangelog(readFileSync(file, 'utf8')).sections[0]?.version;
+
       if (top === undefined && (fresh ??= packagesNewSinceLastRelease(repository, packages)).has(pkg.name)) {
         waiting.add(pkg.name);
       } else if (top !== pkg.manifest.version) {
-        problems.push(`${where}: its first section is ${top === undefined ? 'missing' : `"## ${top}"`}, but the package is at ${pkg.manifest.version} — pnpm release:prepare writes it`);
+        problems.push(
+          `${where}: its first section is ${top === undefined ? 'missing' : `"## ${top}"`}, but the package is at ${pkg.manifest.version} — pnpm release:prepare writes it`,
+        );
       }
     } catch (error) {
       problems.push(`${where}: ${(error as Error).message}`);
     }
   }
+
   if (problems.length === 0 && version !== undefined && parseVersion(version) && compareVersions(version, CHANGESETS_UNTIL) > 0) {
     try {
       releaseSection(repository, version, waiting);
@@ -342,6 +405,7 @@ export function checkChangelogs(repository: string, packages: readonly Framework
       problems.push((error as Error).message);
     }
   }
+
   return problems;
 }
 
@@ -350,16 +414,20 @@ function jobsOf(workflow: string): Map<string, string> {
   const jobs = new Map<string, string>();
   const lines = workflow.split('\n');
   const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+
   if (start < 0) return jobs;
   let current: string | undefined;
+
   for (const line of lines.slice(start + 1)) {
     if (/^\S/.test(line)) break;
     const job = /^ {2}([\w-]+):\s*$/.exec(line);
+
     if (job) {
       current = job[1]!;
       jobs.set(current, '');
     } else if (current !== undefined) jobs.set(current, `${jobs.get(current)}${line}\n`);
   }
+
   return jobs;
 }
 
@@ -367,14 +435,18 @@ function jobsOf(workflow: string): Map<string, string> {
 export function stepsOf(job: string): string[] {
   const lines = job.split('\n');
   const start = lines.findIndex((line) => /^\s+steps:\s*$/.test(line));
+
   if (start < 0) return [];
   const item = /^(\s*)- /.exec(lines.slice(start + 1).find((line) => /^\s*- /.test(line)) ?? '');
+
   if (!item) return [];
   const steps: string[] = [];
+
   for (const line of lines.slice(start + 1)) {
     if (line.startsWith(`${item[1]}- `)) steps.push(`${line}\n`);
     else if (steps.length > 0) steps[steps.length - 1] += `${line}\n`;
   }
+
   return steps;
 }
 
@@ -382,21 +454,28 @@ export function stepsOf(job: string): string[] {
 export function runScripts(text: string): string[] {
   const lines = text.split('\n');
   const scripts: string[] = [];
+
   for (const [index, line] of lines.entries()) {
     const key = /^(\s*)(?:- )?run:\s*(.*)$/.exec(line);
+
     if (!key) continue;
     const indent = key[1]!.length + (line.trimStart().startsWith('- ') ? 2 : 0);
+
     if (!/^[|>][+-]?\d?$/.test(key[2]!.trim())) {
       scripts.push(key[2]!);
       continue;
     }
+
     const body: string[] = [];
+
     for (const next of lines.slice(index + 1)) {
       if (next.trim() !== '' && next.length - next.trimStart().length <= indent) break;
       body.push(next);
     }
+
     scripts.push(body.join('\n'));
   }
+
   return scripts;
 }
 
@@ -404,13 +483,17 @@ export function runScripts(text: string): string[] {
 function eventsOf(workflow: string): string[] | undefined {
   const lines = workflow.split('\n');
   const start = lines.findIndex((line) => line.startsWith('on:'));
+
   if (start < 0 || !/^on:\s*$/.test(lines[start]!)) return undefined;
   const events: string[] = [];
+
   for (const line of lines.slice(start + 1)) {
     if (/^\S/.test(line)) break;
     const event = /^ {2}([\w-]+):/.exec(line);
+
     if (event) events.push(event[1]!);
   }
+
   return events;
 }
 
@@ -431,81 +514,158 @@ export function movesTheTree(text: string): boolean {
   // expectsCommand[j]: from token j on come options and then a command; afterOption[j]: the same, with an optional argument first.
   const expectsCommand = Array.from({ length: tokens.length + 2 }, () => false);
   const afterOption = Array.from({ length: tokens.length + 2 }, () => false);
+
   for (let j = tokens.length - 1; j >= 0; j--) {
     const token = tokens[j]!;
+
     expectsCommand[j] = TREE_COMMAND.test(token) || (isOption(token) && afterOption[j + 1]!);
     afterOption[j] = expectsCommand[j]! || (isArgument(token) && expectsCommand[j + 1]!);
   }
-  return tokens.some((token, i) => token.endsWith('git') && !/[\w-]/.test(token[token.length - 4] ?? ' ') && expectsCommand[i + 1]!);
+
+  return tokens.some(
+    (token, i) => token.endsWith('git') && !/[\w-]/.test(token[token.length - 4] ?? ' ') && expectsCommand[i + 1]!,
+  );
 }
 
 /** 4 · the release workflow. */
 export function checkWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/release.yml');
+
   if (!existsSync(file)) return ['.github/workflows/release.yml is missing'];
   const problems: string[] = [];
   const workflow = readFileSync(file, 'utf8');
   const code = workflow.replace(/(^|\s)#.*$/gm, '$1'); // comments say what must not happen — read only the YAML
   const where = 'release.yml';
-  if (hidesKeys(code)) problems.push(`${where}: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text`);
+
+  if (hidesKeys(code))
+    problems.push(`${where}: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text`);
 
   // Exactly "contents: read": a scope added here (id-token: write) would reach every job, the build job that runs the repository's code too.
-  if (defaultGrantsOf(code)?.join() !== 'contents: read') problems.push(`${where}: the workflow's default "permissions:" must be exactly "contents: read" — each job asks for what it needs`);
+  if (defaultGrantsOf(code)?.join() !== 'contents: read')
+    problems.push(
+      `${where}: the workflow's default "permissions:" must be exactly "contents: read" — each job asks for what it needs`,
+    );
   // One block, its grants on indented lines: a second block or `permissions: contents: read` on one line is not a workflow GitHub starts.
   const defaults = [...code.matchAll(/^["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/gm)];
-  if (defaults.length !== 1 || defaults[0]![1] !== undefined) problems.push(`${where}: exactly one workflow-level "permissions:", with its grants on indented lines`);
+
+  if (defaults.length !== 1 || defaults[0]![1] !== undefined)
+    problems.push(`${where}: exactly one workflow-level "permissions:", with its grants on indented lines`);
   // An anchor, alias or tag on a value (`id-token: *w`, `!!str write`) hides what a grant says from a reader of plain text.
-  if (/^\s*(?:- )?["']?[\w.-]+["']?\s*:\s+[&*!]/m.test(code)) problems.push(`${where}: a YAML anchor, alias or tag — the rules read values as plain text`);
-  if (/^env:/m.test(code)) problems.push(`${where}: an env: for the whole workflow — every job, the staging one too, would inherit it; set variables on the step that needs them`);
-  if (/\bnpm\s+publish\b/.test(code)) problems.push(`${where}: "npm publish" — npm ignores publishConfig.exports and ships the @marmeon/source condition; pnpm packs the packages and npm stages the tarballs`);
-  if (/NPM_TOKEN|NODE_AUTH_TOKEN|_authToken|registry-url:/.test(code)) problems.push(`${where}: an npm token or registry-url — trusted publishing (OIDC) needs no token, and none may sit in the repository`);
-  if (/\bpnpm\s+(?:-r\s+|--recursive\s+)?publish\b/.test(code)) problems.push(`${where}: a plain "pnpm publish" — every release is staged (npm stage publish) and waits for a maintainer's 2FA approval`);
-  if (/\bpnpm\s+(?:run\s+)?(?:-r\s+|--recursive\s+)?stage\b|\brelease:stage\b/.test(code)) problems.push(`${where}: pnpm stage or release:stage — pnpm would run in the job that holds the OIDC token; the tarballs the build job packed are staged with "npm stage publish"`);
+  if (/^\s*(?:- )?["']?[\w.-]+["']?\s*:\s+[&*!]/m.test(code))
+    problems.push(`${where}: a YAML anchor, alias or tag — the rules read values as plain text`);
+  if (/^env:/m.test(code))
+    problems.push(
+      `${where}: an env: for the whole workflow — every job, the staging one too, would inherit it; set variables on the step that needs them`,
+    );
+  if (/\bnpm\s+publish\b/.test(code))
+    problems.push(
+      `${where}: "npm publish" — npm ignores publishConfig.exports and ships the @marmeon/source condition; pnpm packs the packages and npm stages the tarballs`,
+    );
+  if (/NPM_TOKEN|NODE_AUTH_TOKEN|_authToken|registry-url:/.test(code))
+    problems.push(
+      `${where}: an npm token or registry-url — trusted publishing (OIDC) needs no token, and none may sit in the repository`,
+    );
+  if (/\bpnpm\s+(?:-r\s+|--recursive\s+)?publish\b/.test(code))
+    problems.push(
+      `${where}: a plain "pnpm publish" — every release is staged (npm stage publish) and waits for a maintainer's 2FA approval`,
+    );
+  if (/\bpnpm\s+(?:run\s+)?(?:-r\s+|--recursive\s+)?stage\b|\brelease:stage\b/.test(code))
+    problems.push(
+      `${where}: pnpm stage or release:stage — pnpm would run in the job that holds the OIDC token; the tarballs the build job packed are staged with "npm stage publish"`,
+    );
   // A command may continue on the next line (`\`): join them before looking for the flag.
   const joined = (text: string) => text.replace(/\\\r?\n/g, ' ');
+
   for (const line of joined(code).split('\n')) {
     if (/\bgh\s+release\s+create\b/.test(line) && (!DRAFT.test(line) || NOT_DRAFT.test(line))) {
-      problems.push(`${where}: "${line.trim()}" creates a public GitHub Release — only a draft (--draft): the maintainer publishes it after approving on npm`);
+      problems.push(
+        `${where}: "${line.trim()}" creates a public GitHub Release — only a draft (--draft): the maintainer publishes it after approving on npm`,
+      );
     }
-    if (/\bgh\s+release\s+edit\b/.test(line) && NOT_DRAFT.test(line)) problems.push(`${where}: "${line.trim()}" publishes a GitHub Release — only the maintainer does, by hand`);
+
+    if (/\bgh\s+release\s+edit\b/.test(line) && NOT_DRAFT.test(line))
+      problems.push(`${where}: "${line.trim()}" publishes a GitHub Release — only the maintainer does, by hand`);
   }
-  if (/["']?\buses["']?\s*:\s*\S*(?:create-release|action-gh-release)\b/.test(code)) problems.push(`${where}: a release action — the release is drafted with "gh release create --draft"`);
+
+  if (/["']?\buses["']?\s*:\s*\S*(?:create-release|action-gh-release)\b/.test(code))
+    problems.push(`${where}: a release action — the release is drafted with "gh release create --draft"`);
   const events = eventsOf(code);
+
   if (events?.join() !== 'workflow_dispatch') {
-    problems.push(`${where}: "on:" holds ${events === undefined ? 'no block of events' : events.join(', ') || 'nothing'} — only workflow_dispatch: a release is started by hand, by someone with write access`);
+    problems.push(
+      `${where}: "on:" holds ${events === undefined ? 'no block of events' : events.join(', ') || 'nothing'} — only workflow_dispatch: a release is started by hand, by someone with write access`,
+    );
   }
+
   // The dist-tag and the prerelease flag follow from the version the guard checked, never from what the person starting the run types.
-  if (/\binputs\b/.test(code)) problems.push(`${where}: a workflow input — the dist-tag (--tag) and the prerelease flag come from the release-guard outputs alone, nothing the person starting the run types`);
+  if (/\binputs\b/.test(code))
+    problems.push(
+      `${where}: a workflow input — the dist-tag (--tag) and the prerelease flag come from the release-guard outputs alone, nothing the person starting the run types`,
+    );
   for (const line of joined(code).split('\n')) {
-    if (/(?<![\w-])--tag(?!="\$DIST_TAG"(?=\s|$))/.test(line) && !/^\s*#/.test(line)) problems.push(`${where}: "${line.trim()}" sets a --tag other than --tag="$DIST_TAG" — the dist-tag is the guard's output`);
-    if (/(?<![\w-])--prerelease(?!="\$PRERELEASE"(?=\s|$))/.test(line) && !/^\s*#/.test(line)) problems.push(`${where}: "${line.trim()}" sets a --prerelease other than --prerelease="$PRERELEASE" — the flag is the guard's output`);
+    if (/(?<![\w-])--tag(?!="\$DIST_TAG"(?=\s|$))/.test(line) && !/^\s*#/.test(line))
+      problems.push(`${where}: "${line.trim()}" sets a --tag other than --tag="$DIST_TAG" — the dist-tag is the guard's output`);
+    if (/(?<![\w-])--prerelease(?!="\$PRERELEASE"(?=\s|$))/.test(line) && !/^\s*#/.test(line))
+      problems.push(
+        `${where}: "${line.trim()}" sets a --prerelease other than --prerelease="$PRERELEASE" — the flag is the guard's output`,
+      );
   }
-  if (/\bsecrets\b/.test(code)) problems.push(`${where}: a secret — the release needs none (the write token is github.token, the staging uses OIDC)`);
-  if (/^\s*(?:- )?cache:|\bactions\/cache\b/m.test(code)) problems.push(`${where}: a cache — a store another workflow wrote could carry code into the job that holds the OIDC token`);
+
+  if (/\bsecrets\b/.test(code))
+    problems.push(`${where}: a secret — the release needs none (the write token is github.token, the staging uses OIDC)`);
+  if (/^\s*(?:- )?cache:|\bactions\/cache\b/m.test(code))
+    problems.push(`${where}: a cache — a store another workflow wrote could carry code into the job that holds the OIDC token`);
   // setup-node restores a pnpm store by itself when package.json names pnpm (`package-manager-cache` defaults to true), without any `cache:` key.
   for (const chunk of code.split(/^(?=\s*- )/m)) {
     if (!/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/setup-node@/m.test(chunk)) continue;
     const withBlock = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(chunk)?.[2] ?? '';
-    if (!/^\s*package-manager-cache:\s*false\s*$/m.test(withBlock)) problems.push(`${where}: an actions/setup-node step without "package-manager-cache: false" under "with:" — the action restores a package-manager cache by default`);
+
+    if (!/^\s*package-manager-cache:\s*false\s*$/m.test(withBlock))
+      problems.push(
+        `${where}: an actions/setup-node step without "package-manager-cache: false" under "with:" — the action restores a package-manager cache by default`,
+      );
   }
-  if (/^\s*defaults:/m.test(code) || /^\s*(?:- )?shell:/m.test(code)) problems.push(`${where}: "defaults:" or "shell:" — a step runs in the runner's own bash, with the flags every script here relies on`);
-  if (/^\s*(?:if|continue-on-error):|^\s*- (?:if|continue-on-error):/m.test(code)) problems.push(`${where}: an "if:" or "continue-on-error:" — no step may be skipped or fail silently`);
+
+  if (/^\s*defaults:/m.test(code) || /^\s*(?:- )?shell:/m.test(code))
+    problems.push(
+      `${where}: "defaults:" or "shell:" — a step runs in the runner's own bash, with the flags every script here relies on`,
+    );
+  if (/^\s*(?:if|continue-on-error):|^\s*- (?:if|continue-on-error):/m.test(code))
+    problems.push(`${where}: an "if:" or "continue-on-error:" — no step may be skipped or fail silently`);
   for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
-    if (!/@[0-9a-f]{40}$/.test(action!)) problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA, a moved tag must not change a job that holds a token`);
+    if (!/@[0-9a-f]{40}$/.test(action!))
+      problems.push(
+        `${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA, a moved tag must not change a job that holds a token`,
+      );
   }
+
   for (const script of runScripts(code)) {
-    if (/(?<!\|)\|(?!\|)/.test(script.replace(/^\s*#.*$/gm, '')) && !/^\s*set -o pipefail\s*$/.test(script.trim().split('\n')[0] ?? '')) {
-      problems.push(`${where}: a run script with a pipe ("${script.trim().split('\n')[0]}") must start with "set -o pipefail" — else a failing git ls-remote | cut reads as success and the step goes on to tag`);
+    if (
+      /(?<!\|)\|(?!\|)/.test(script.replace(/^\s*#.*$/gm, '')) &&
+      !/^\s*set -o pipefail\s*$/.test(script.trim().split('\n')[0] ?? '')
+    ) {
+      problems.push(
+        `${where}: a run script with a pipe ("${script.trim().split('\n')[0]}") must start with "set -o pipefail" — else a failing git ls-remote | cut reads as success and the step goes on to tag`,
+      );
     }
-    if (script.includes('${{')) problems.push(`${where}: an expression inside a run script ("${script.trim().split('\n')[0]}") — pass it through env:, a branch name could inject commands`);
+
+    if (script.includes('${{'))
+      problems.push(
+        `${where}: an expression inside a run script ("${script.trim().split('\n')[0]}") — pass it through env:, a branch name could inject commands`,
+      );
   }
+
   for (const line of joined(code).split('\n')) {
     for (const command of line.split(/;|&&|\|\||\|/)) {
       if (/(?<![\w-])git\s[^\n]*\bpush\b/.test(command) && !/\bpush origin "refs\/tags\/v\$VERSION"\s*$/.test(command.trim())) {
         problems.push(`${where}: "${command.trim()}" — a push is only the release's tag: git push origin "refs/tags/v$VERSION"`);
       }
     }
-    if (/\bgh\s+api\b/.test(line)) problems.push(`${where}: "${line.trim()}" calls gh api — the release is drafted with "gh release create --draft", nothing else talks to the API`);
+
+    if (/\bgh\s+api\b/.test(line))
+      problems.push(
+        `${where}: "${line.trim()}" calls gh api — the release is drafted with "gh release create --draft", nothing else talks to the API`,
+      );
   }
 
   const jobs = jobsOf(code);
@@ -517,95 +677,205 @@ export function checkWorkflow(repository: string): string[] {
       .map((job) => job.trim())
       .filter((job) => job !== '');
   const staging = [...jobs].filter(([, body]) => /\bnpm\s+stage\s+publish\b/.test(body));
-  if (staging.length !== 1) problems.push(`${where}: ${staging.length} jobs stage the packages (npm stage publish) — exactly one`);
+
+  if (staging.length !== 1)
+    problems.push(`${where}: ${staging.length} jobs stage the packages (npm stage publish) — exactly one`);
   const stagingName = staging[0]?.[0];
   const building = stagingName === undefined ? [] : needsOf(jobs.get(stagingName)!);
+
   if (stagingName !== undefined && (building.length !== 1 || !jobs.has(building[0]!))) {
-    problems.push(`${where}: the staging job waits for ${building.length === 1 ? `"${building[0]}", which is no job` : `${building.length} jobs`} — for exactly one, the build job that packs and hashes the tarballs ("needs: build")`);
+    problems.push(
+      `${where}: the staging job waits for ${building.length === 1 ? `"${building[0]}", which is no job` : `${building.length} jobs`} — for exactly one, the build job that packs and hashes the tarballs ("needs: build")`,
+    );
   }
+
   const buildName = building.length === 1 && jobs.has(building[0]!) ? building[0] : undefined;
-  const releasing = [...jobs].filter(([name, body]) => stagingName !== undefined && name !== stagingName && needsOf(body).includes(stagingName));
-  if (releasing.length !== 1) problems.push(`${where}: ${releasing.length} jobs run after the staging job ("needs: ${stagingName}") — exactly one tags and drafts the release`);
+  const releasing = [...jobs].filter(
+    ([name, body]) => stagingName !== undefined && name !== stagingName && needsOf(body).includes(stagingName),
+  );
+
+  if (releasing.length !== 1)
+    problems.push(
+      `${where}: ${releasing.length} jobs run after the staging job ("needs: ${stagingName}") — exactly one tags and drafts the release`,
+    );
   const releaseName = releasing[0]?.[0];
+
   if (releaseName !== undefined && buildName !== undefined && !needsOf(jobs.get(releaseName)!).includes(buildName)) {
-    problems.push(`${where}: the job "${releaseName}" waits for the build job too ("needs: [${buildName}, ${stagingName}]") — the commit, version and latest flag are its outputs`);
+    problems.push(
+      `${where}: the job "${releaseName}" waits for the build job too ("needs: [${buildName}, ${stagingName}]") — the commit, version and latest flag are its outputs`,
+    );
   }
+
   const needs = (key: string) => `needs.${buildName}.outputs.${key}`;
   /** `KEY: ${{ source }}` in a step's env. */
-  const env = (step: string, key: string, source: string) => new RegExp(`^\\s*${key}:\\s*\\$\\{\\{\\s*${RegExp.escape(source)}\\s*\\}\\}\\s*$`, 'm').test(step);
+  const env = (step: string, key: string, source: string) =>
+    new RegExp(`^\\s*${key}:\\s*\\$\\{\\{\\s*${RegExp.escape(source)}\\s*\\}\\}\\s*$`, 'm').test(step);
   const checkoutOf = (step: string) => /["']?\buses["']?\s*:\s*actions\/checkout\b/.test(step);
   const usesOf = (step: string) => /^\s*(?:- )?["']?uses["']?\s*:\s*(\S+)/m.exec(step)?.[1];
   /** The lines of a step's scripts, trimmed, without the empty ones. */
-  const linesOf = (step: string) => runScripts(step).join('\n').split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const linesOf = (step: string) =>
+    runScripts(step)
+      .join('\n')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '');
   /** The artifact the build job uploads and the staging job downloads: its name and where it lies. */
   const ARTIFACT = { name: 'tarballs', path: '${{ runner.temp }}/tarballs' };
-  const artifactWith = (step: string) => new RegExp(`^\\s*name:\\s*${ARTIFACT.name}\\s*$`, 'm').test(step) && new RegExp(`^\\s*path:\\s*${RegExp.escape(ARTIFACT.path)}\\s*$`, 'm').test(step);
+  const artifactWith = (step: string) =>
+    new RegExp(`^\\s*name:\\s*${ARTIFACT.name}\\s*$`, 'm').test(step) &&
+    new RegExp(`^\\s*path:\\s*${RegExp.escape(ARTIFACT.path)}\\s*$`, 'm').test(step);
 
   for (const [name, body] of jobs) {
     const own = /^ {4}["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/m.exec(body);
     const grants = own === null ? [] : grantsAt(body, own.index + own[0].length, own[1], 4);
-    if (own === null || grants.length === 0) problems.push(`${where}: the job "${name}" has no "permissions:" block of its own with a grant in it — a job states what it needs, none inherits a scope`);
-    if (own?.[1] !== undefined) problems.push(`${where}: the job "${name}" has its permissions on the "permissions:" line — grants go on indented lines`);
+
+    if (own === null || grants.length === 0)
+      problems.push(
+        `${where}: the job "${name}" has no "permissions:" block of its own with a grant in it — a job states what it needs, none inherits a scope`,
+      );
+    if (own?.[1] !== undefined)
+      problems.push(`${where}: the job "${name}" has its permissions on the "permissions:" line — grants go on indented lines`);
     for (const grant of grants) {
-      if (!/^[a-z-]+: (?:read|write|none)$/.test(grant)) problems.push(`${where}: the job "${name}" has the permission "${grant}" — only plain "scope: read|write|none" lines`);
+      if (!/^[a-z-]+: (?:read|write|none)$/.test(grant))
+        problems.push(`${where}: the job "${name}" has the permission "${grant}" — only plain "scope: read|write|none" lines`);
     }
+
     const scopes = grants.map((grant) => grant.split(':')[0]!);
     const repeated = scopes.filter((scope, index) => scopes.indexOf(scope) !== index);
-    if (repeated.length > 0) problems.push(`${where}: the job "${name}" names ${[...new Set(repeated)].join(', ')} twice — GitHub refuses the workflow, so no release could start`);
+
+    if (repeated.length > 0)
+      problems.push(
+        `${where}: the job "${name}" names ${[...new Set(repeated)].join(', ')} twice — GitHub refuses the workflow, so no release could start`,
+      );
     const stages = name === stagingName;
     const builds = name === buildName;
     const releases = name === releaseName;
     const oidc = grants.includes('id-token: write') || /^\s+["']?id-token["']?\s*:\s*["']?write["']?\s*$/m.test(body);
     const environment = /^ {4}environment:\s*["']?([\w.-]+)["']?\s*(#.*)?$/m.exec(body)?.[1];
-    if (stages && environment !== ENVIRONMENT) problems.push(`${where}: the job "${name}" stages without "environment: ${ENVIRONMENT}" — npm trusts the staging only from that environment, whose branch policy keeps other branches out`);
-    if (!stages && /^ {4}environment:/m.test(body)) problems.push(`${where}: the job "${name}" has an "environment:" — only the staging job enters ${ENVIRONMENT}`);
-    if (stages && !oidc) problems.push(`${where}: the job "${name}" stages the packages without "id-token: write" — trusted publishing and provenance need the OIDC token`);
-    if (!stages && oidc) problems.push(`${where}: the job "${name}" has "id-token: write" but stages nothing — only the staging job gets the OIDC token`);
+
+    if (stages && environment !== ENVIRONMENT)
+      problems.push(
+        `${where}: the job "${name}" stages without "environment: ${ENVIRONMENT}" — npm trusts the staging only from that environment, whose branch policy keeps other branches out`,
+      );
+    if (!stages && /^ {4}environment:/m.test(body))
+      problems.push(`${where}: the job "${name}" has an "environment:" — only the staging job enters ${ENVIRONMENT}`);
+    if (stages && !oidc)
+      problems.push(
+        `${where}: the job "${name}" stages the packages without "id-token: write" — trusted publishing and provenance need the OIDC token`,
+      );
+    if (!stages && oidc)
+      problems.push(
+        `${where}: the job "${name}" has "id-token: write" but stages nothing — only the staging job gets the OIDC token`,
+      );
     for (const [, scope] of body.matchAll(/^\s+["']?([\w-]+)["']?\s*:\s*["']?write\b/gm)) {
-      if (!stages && !releases) problems.push(`${where}: the job "${name}" asks for "${scope}: write" — only the staging job (id-token) and the job after it (contents) may write`);
-      else if (scope === 'contents' && !releases) problems.push(`${where}: the job "${name}" asks for "contents: write" — only the job after the staging, which installs nothing, may write contents`);
-      else if (scope !== 'contents' && scope !== 'id-token') problems.push(`${where}: the job "${name}" asks for "${scope}: write" — a release needs contents (tag, draft) and id-token (staging) only`);
+      if (!stages && !releases)
+        problems.push(
+          `${where}: the job "${name}" asks for "${scope}: write" — only the staging job (id-token) and the job after it (contents) may write`,
+        );
+      else if (scope === 'contents' && !releases)
+        problems.push(
+          `${where}: the job "${name}" asks for "contents: write" — only the job after the staging, which installs nothing, may write contents`,
+        );
+      else if (scope !== 'contents' && scope !== 'id-token')
+        problems.push(
+          `${where}: the job "${name}" asks for "${scope}: write" — a release needs contents (tag, draft) and id-token (staging) only`,
+        );
     }
+
     const steps = stepsOf(body);
+
     for (const step of steps) {
       if (checkoutOf(step) && !/^\s*persist-credentials:\s*false\s*$/m.test(step)) {
-        problems.push(`${where}: the job "${name}" checks out without "persist-credentials: false" — else the token sits in .git/config for every script that follows`);
+        problems.push(
+          `${where}: the job "${name}" checks out without "persist-credentials: false" — else the token sits in .git/config for every script that follows`,
+        );
       }
     }
+
     const find = (test: RegExp) => steps.findIndex((step) => runScripts(step).some((script) => test.test(joined(script))));
+
     if (!releases && (find(/(?<![\w-])git\s[^\n]*\btag\b/) >= 0 || find(/\bgh\s+release\b/) >= 0)) {
       problems.push(`${where}: the job "${name}" tags or drafts the release — only the job after the staging does`);
     }
+
     if (stages) {
-      if (!/runs-on:\s*ubuntu-latest/.test(body)) problems.push(`${where}: the job "${name}" must run on a GitHub-hosted runner (ubuntu-latest) — trusted publishing needs one`);
+      if (!/runs-on:\s*ubuntu-latest/.test(body))
+        problems.push(
+          `${where}: the job "${name}" must run on a GitHub-hosted runner (ubuntu-latest) — trusted publishing needs one`,
+        );
       if (!/^ {4}timeout-minutes:\s*25\s*$/m.test(body)) {
-        problems.push(`${where}: the job "${name}" has "timeout-minutes: 25" — no attempt starts after 780 seconds and one takes 310 at most (3 tries of 60 and 2 waits of 10 and 60 for the packument, 60 for the POST): 780 + 310 s and 2 minutes of setup fit in 25 minutes with room for the signing`);
+        problems.push(
+          `${where}: the job "${name}" has "timeout-minutes: 25" — no attempt starts after 780 seconds and one takes 310 at most (3 tries of 60 and 2 waits of 10 and 60 for the packument, 60 for the POST): 780 + 310 s and 2 minutes of setup fit in 25 minutes with room for the signing`,
+        );
       }
+
       // The OIDC token meets no code of the repository or of its dependencies: nothing is checked out, installed or built here.
-      if (steps.some(checkoutOf)) problems.push(`${where}: the job "${name}" checks out the repository — it holds the OIDC token and stages the build job's tarballs, nothing else`);
+      if (steps.some(checkoutOf))
+        problems.push(
+          `${where}: the job "${name}" checks out the repository — it holds the OIDC token and stages the build job's tarballs, nothing else`,
+        );
       for (const step of steps) {
         const action = usesOf(step);
-        if (action !== undefined && !action.startsWith('actions/download-artifact@') && !action.startsWith('actions/setup-node@') && !checkoutOf(step)) {
-          problems.push(`${where}: the job "${name}" uses ${action} — besides the download of the artifact only actions/setup-node: this job holds the OIDC token`);
+
+        if (
+          action !== undefined &&
+          !action.startsWith('actions/download-artifact@') &&
+          !action.startsWith('actions/setup-node@') &&
+          !checkoutOf(step)
+        ) {
+          problems.push(
+            `${where}: the job "${name}" uses ${action} — besides the download of the artifact only actions/setup-node: this job holds the OIDC token`,
+          );
         }
+
         for (const script of runScripts(step)) {
           // The trust check names npm in exactly these places (the audience, the exchange path, the hint of its error); nothing else may.
-          const forbidden = joined(script).replace(/^\s*#.*$/gm, '').split('npm:registry.npmjs.org').join('').split('/-/npm/v1/oidc/token/exchange/package/').join('').split(TRUST_HINT).join('').split(VERIFY_HINT).join('');
+          const forbidden = joined(script)
+            .replace(/^\s*#.*$/gm, '')
+            .split('npm:registry.npmjs.org')
+            .join('')
+            .split('/-/npm/v1/oidc/token/exchange/package/')
+            .join('')
+            .split(TRUST_HINT)
+            .join('')
+            .split(VERIFY_HINT)
+            .join('');
+
           if (/(?<![\w./$-])(?:pnpm|npx|yarn|corepack|bun|deno|node|git)\b|\bnpm\b(?!\s+stage\s+publish\b)/.test(forbidden)) {
-            problems.push(`${where}: the job "${name}" runs "${script.trim().split('\n')[0]}" — it holds the OIDC token: no pnpm, node, git or install, only the hash checks, the trust check and npm stage publish`);
+            problems.push(
+              `${where}: the job "${name}" runs "${script.trim().split('\n')[0]}" — it holds the OIDC token: no pnpm, node, git or install, only the hash checks, the trust check and npm stage publish`,
+            );
           }
         }
       }
+
       const [download, setup, stage] = steps;
-      if (steps.length !== 3 || !usesOf(download ?? '')?.startsWith('actions/download-artifact@') || !usesOf(setup ?? '')?.startsWith('actions/setup-node@') || usesOf(stage ?? '') !== undefined || runScripts(stage ?? '').length !== 1) {
-        problems.push(`${where}: the job "${name}" has exactly three steps — the download of the artifact, actions/setup-node, the staging: it holds the OIDC token and runs nothing else`);
+
+      if (
+        steps.length !== 3 ||
+        !usesOf(download ?? '')?.startsWith('actions/download-artifact@') ||
+        !usesOf(setup ?? '')?.startsWith('actions/setup-node@') ||
+        usesOf(stage ?? '') !== undefined ||
+        runScripts(stage ?? '').length !== 1
+      ) {
+        problems.push(
+          `${where}: the job "${name}" has exactly three steps — the download of the artifact, actions/setup-node, the staging: it holds the OIDC token and runs nothing else`,
+        );
       }
-      if (download !== undefined && !artifactWith(download)) problems.push(`${where}: the job "${name}" downloads the artifact "${ARTIFACT.name}" to ${ARTIFACT.path} — the one the build job uploads`);
+
+      if (download !== undefined && !artifactWith(download))
+        problems.push(
+          `${where}: the job "${name}" downloads the artifact "${ARTIFACT.name}" to ${ARTIFACT.path} — the one the build job uploads`,
+        );
       const nodeVersion = /^\s*node-version:\s*(\S+)\s*$/m.exec(setup ?? '')?.[1];
       const nvmrc = existsSync(join(repository, '.nvmrc')) ? readFileSync(join(repository, '.nvmrc'), 'utf8').trim() : undefined;
+
       if (nodeVersion === undefined || (nvmrc !== undefined && nodeVersion !== nvmrc)) {
-        problems.push(`${where}: the job "${name}" sets up Node with "node-version: ${nvmrc ?? '<the version of .nvmrc>'}" — the job has no checkout to read .nvmrc from, so the version is written out and kept the Node that built the tarballs`);
+        problems.push(
+          `${where}: the job "${name}" sets up Node with "node-version: ${nvmrc ?? '<the version of .nvmrc>'}" — the job has no checkout to read .nvmrc from, so the version is written out and kept the Node that built the tarballs`,
+        );
       }
+
       const wanted = [
         'set -o pipefail',
         // The build job's output: anything but a bare hash would reach the log through the hash check's own messages.
@@ -614,12 +884,12 @@ export function checkWorkflow(repository: string): string[] {
         'if [[ "$VERSION" == *-rc.* ]]; then [[ "$DIST_TAG" == next ]] || { echo "::error::a release candidate goes out under next only"; exit 1; }; else [[ "$DIST_TAG" =~ ^latest(-[0-9]+(\\.[0-9]+)?)?$ ]] || { echo "::error::a release goes out under latest or latest-<line>, never next"; exit 1; }; fi',
         'mkdir "$RUNNER_TEMP/empty"',
         'cd "$TARBALLS"',
-        "printf '%s  SHA512SUMS\\n' \"$SUMS\" | sha512sum --check --strict -",
+        'printf \'%s  SHA512SUMS\\n\' "$SUMS" | sha512sum --check --strict -',
         // SHA512SUMS is the build job's file: before a command prints a name from it, every line must be a hash and a plain tarball name.
         `! grep -qvxE '[0-9a-f]{128}  [a-z0-9.-]+\\.tgz' SHA512SUMS || { echo "::error::SHA512SUMS has a line that is not a hash and a tarball name"; exit 1; }`,
         'sha512sum --check --strict SHA512SUMS',
         // Nothing but SHA512SUMS and the files it names, dotfiles and directories included: npm would read a planted .npmrc.
-        "expected=$( { echo ./SHA512SUMS; awk '{ print \"./\" $2 }' SHA512SUMS; } | sort )",
+        'expected=$( { echo ./SHA512SUMS; awk \'{ print "./" $2 }\' SHA512SUMS; } | sort )',
         'found=$(find . -mindepth 1 | sort)',
         'test "$expected" = "$found"',
         'cat SHA512SUMS',
@@ -701,138 +971,335 @@ export function checkWorkflow(repository: string): string[] {
         'done < "$TARBALLS/SHA512SUMS"',
         `test "$skipped" = 0 || echo "::notice::$skipped package(s) were staged before this attempt and skipped: ${VERIFY_HINT} must pass before you approve"`,
       ];
+
       if (stage !== undefined && linesOf(stage).join('\n') !== wanted.join('\n')) {
-        problems.push(`${where}: the job "${name}" stages with exactly ${wanted.map((line) => `\`${line}\``).join(', ')} — the hash of SHA512SUMS and of every tarball and the trusted publisher of every package are checked before the first npm stage publish, and only the files SHA512SUMS names are staged with the build job's dist-tag`);
+        problems.push(
+          `${where}: the job "${name}" stages with exactly ${wanted.map((line) => `\`${line}\``).join(', ')} — the hash of SHA512SUMS and of every tarball and the trusted publisher of every package are checked before the first npm stage publish, and only the files SHA512SUMS names are staged with the build job's dist-tag`,
+        );
       }
-      if (stage !== undefined && (!env(stage, 'SUMS', needs('sums')) || !env(stage, 'VERSION', needs('version')) || !env(stage, 'DIST_TAG', needs('dist-tag')) || !/^\s*TARBALLS:\s*\$\{\{\s*runner\.temp\s*\}\}\/tarballs\s*$/m.test(stage))) {
-        problems.push(`${where}: the job "${name}" takes SUMS, VERSION and DIST_TAG of the staging from the build job's outputs (${needs('sums')}, .version, .dist-tag)`);
+
+      if (
+        stage !== undefined &&
+        (!env(stage, 'SUMS', needs('sums')) ||
+          !env(stage, 'VERSION', needs('version')) ||
+          !env(stage, 'DIST_TAG', needs('dist-tag')) ||
+          !/^\s*TARBALLS:\s*\$\{\{\s*runner\.temp\s*\}\}\/tarballs\s*$/m.test(stage))
+      ) {
+        problems.push(
+          `${where}: the job "${name}" takes SUMS, VERSION and DIST_TAG of the staging from the build job's outputs (${needs('sums')}, .version, .dist-tag)`,
+        );
       }
+
       // The environment of the one step that runs npm: these variables and no other (NODE_OPTIONS, a proxy or a registry would reach the token).
-      const envKeys = [...(/^(\s*)env:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(stage ?? '')?.[2] ?? '').matchAll(/^\s*([\w-]+):/gm)].map((match) => match[1]!).sort();
+      const envKeys = [...(/^(\s*)env:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(stage ?? '')?.[2] ?? '').matchAll(/^\s*([\w-]+):/gm)]
+        .map((match) => match[1]!)
+        .sort();
       const allowed = ['DIST_TAG', 'NPM_CONFIG_GLOBALCONFIG', 'NPM_CONFIG_USERCONFIG', 'SUMS', 'TARBALLS', 'VERSION'];
-      if (stage !== undefined && (envKeys.join() !== allowed.join() || !/^\s*NPM_CONFIG_USERCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-userconfig\s*$/m.test(stage) || !/^\s*NPM_CONFIG_GLOBALCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-globalconfig\s*$/m.test(stage))) {
-        problems.push(`${where}: the job "${name}" stages with the env ${allowed.join(', ')} and no other (NPM_CONFIG_USERCONFIG and NPM_CONFIG_GLOBALCONFIG are two different files that do not exist, \${{ runner.temp }}/no-userconfig and /no-globalconfig; npm refuses one file for both) — npm reads its settings, a proxy and a registry among them, from the environment and from npmrc files`);
+
+      if (
+        stage !== undefined &&
+        (envKeys.join() !== allowed.join() ||
+          !/^\s*NPM_CONFIG_USERCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-userconfig\s*$/m.test(stage) ||
+          !/^\s*NPM_CONFIG_GLOBALCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-globalconfig\s*$/m.test(stage))
+      ) {
+        problems.push(
+          `${where}: the job "${name}" stages with the env ${allowed.join(', ')} and no other (NPM_CONFIG_USERCONFIG and NPM_CONFIG_GLOBALCONFIG are two different files that do not exist, \${{ runner.temp }}/no-userconfig and /no-globalconfig; npm refuses one file for both) — npm reads its settings, a proxy and a registry among them, from the environment and from npmrc files`,
+        );
       }
-      if ((body.match(/^\s*env:/gm) ?? []).length !== 1) problems.push(`${where}: the job "${name}" has an env: besides the one of the staging step — a job or other step could set NODE_OPTIONS or a proxy for npm`);
+
+      if ((body.match(/^\s*env:/gm) ?? []).length !== 1)
+        problems.push(
+          `${where}: the job "${name}" has an env: besides the one of the staging step — a job or other step could set NODE_OPTIONS or a proxy for npm`,
+        );
     }
+
     if (builds) {
       for (const key of ['commit', 'version', 'latest', 'prerelease', 'dist-tag']) {
-        if (!new RegExp(`^\\s+outputs:\\s*\\n(?:\\s+\\w[\\w-]*:.*\\n)*?\\s+${key}:\\s*\\$\\{\\{\\s*steps\\.guard\\.outputs\\.${key}\\s*\\}\\}\\s*$`, 'm').test(body)) {
-          problems.push(`${where}: the job "${name}" hands the guard's "${key}" on as an output (steps.guard.outputs.${key}) — the staging and the release job work on it`);
+        if (
+          !new RegExp(
+            `^\\s+outputs:\\s*\\n(?:\\s+\\w[\\w-]*:.*\\n)*?\\s+${key}:\\s*\\$\\{\\{\\s*steps\\.guard\\.outputs\\.${key}\\s*\\}\\}\\s*$`,
+            'm',
+          ).test(body)
+        ) {
+          problems.push(
+            `${where}: the job "${name}" hands the guard's "${key}" on as an output (steps.guard.outputs.${key}) — the staging and the release job work on it`,
+          );
         }
       }
-      if (!new RegExp(`^\\s+outputs:\\s*\\n(?:\\s+\\w[\\w-]*:.*\\n)*?\\s+sums:\\s*\\$\\{\\{\\s*steps\\.pack\\.outputs\\.sums\\s*\\}\\}\\s*$`, 'm').test(body)) {
-        problems.push(`${where}: the job "${name}" hands the hash of SHA512SUMS on as the output "sums" (steps.pack.outputs.sums) — the staging job checks the tarballs against it`);
+
+      if (
+        !new RegExp(
+          `^\\s+outputs:\\s*\\n(?:\\s+\\w[\\w-]*:.*\\n)*?\\s+sums:\\s*\\$\\{\\{\\s*steps\\.pack\\.outputs\\.sums\\s*\\}\\}\\s*$`,
+          'm',
+        ).test(body)
+      ) {
+        problems.push(
+          `${where}: the job "${name}" hands the hash of SHA512SUMS on as the output "sums" (steps.pack.outputs.sums) — the staging job checks the tarballs against it`,
+        );
       }
-      const guard = steps.findIndex((step) => runScripts(step).some((script) => script.trim() === 'node scripts/release-guard.ts') && /^\s*(?:- )?id:\s*guard\s*$/m.test(step));
-      const [install, check, pack] = [/\bpnpm\s+install\b/, /pnpm run ci --only [\w:,-]*pack:check/, /\bnode scripts\/release-pack\.ts\b/].map(find) as [number, number, number];
+
+      const guard = steps.findIndex(
+        (step) =>
+          runScripts(step).some((script) => script.trim() === 'node scripts/release-guard.ts') &&
+          /^\s*(?:- )?id:\s*guard\s*$/m.test(step),
+      );
+      const [install, check, pack] = [
+        /\bpnpm\s+install\b/,
+        /pnpm run ci --only [\w:,-]*pack:check/,
+        /\bnode scripts\/release-pack\.ts\b/,
+      ].map(find) as [number, number, number];
+
       if (guard < 0) {
-        problems.push(`${where}: the job "${name}" has no step "node scripts/release-guard.ts" with the id "guard" — it picks the release commit and refuses a version that is tagged or on npm`);
+        problems.push(
+          `${where}: the job "${name}" has no step "node scripts/release-guard.ts" with the id "guard" — it picks the release commit and refuses a version that is tagged or on npm`,
+        );
       } else {
-        const order = [['pnpm install', install], ['pack:check', check], ['packing', pack]] as const;
+        const order = [
+          ['pnpm install', install],
+          ['pack:check', check],
+          ['packing', pack],
+        ] as const;
         let before = guard;
         let from = 'the guard';
+
         for (const [what, index] of order) {
-          if (index < 0 || index < before) problems.push(`${where}: the job "${name}" ${what} must come after ${from} — in this order: guard, install, pack:check, packing`);
+          if (index < 0 || index < before)
+            problems.push(
+              `${where}: the job "${name}" ${what} must come after ${from} — in this order: guard, install, pack:check, packing`,
+            );
           before = Math.max(before, index);
           from = what;
         }
+
         if (steps.slice(0, guard).some((step) => runScripts(step).length > 0)) {
-          problems.push(`${where}: the job "${name}" runs a script before the guard — the guard comes first (only actions before it): scripts of the branch would run unchecked`);
+          problems.push(
+            `${where}: the job "${name}" runs a script before the guard — the guard comes first (only actions before it): scripts of the branch would run unchecked`,
+          );
         }
+
         for (const [index, step] of steps.slice(guard + 1).entries()) {
           const last = guard + 1 + index === steps.length - 1;
           const action = usesOf(step);
-          if (checkoutOf(step) || runScripts(step).some((script) => joined(script).split('\n').some((line) => movesTheTree(line)))) {
-            problems.push(`${where}: the job "${name}" checks out or moves the tree after the guard — the release commit stays the tree that is built, packed and tagged`);
+
+          if (
+            checkoutOf(step) ||
+            runScripts(step).some((script) =>
+              joined(script)
+                .split('\n')
+                .some((line) => movesTheTree(line)),
+            )
+          ) {
+            problems.push(
+              `${where}: the job "${name}" checks out or moves the tree after the guard — the release commit stays the tree that is built, packed and tagged`,
+            );
           } else if (action !== undefined && !(last && action.startsWith('actions/upload-artifact@'))) {
-            problems.push(`${where}: the job "${name}" uses an action after the guard — only run steps, and the upload of the artifact as the last step: an action could switch the tree or run code of its own`);
+            problems.push(
+              `${where}: the job "${name}" uses an action after the guard — only run steps, and the upload of the artifact as the last step: an action could switch the tree or run code of its own`,
+            );
           }
         }
+
         const checkout = steps.slice(0, guard).find(checkoutOf);
-        if (!checkout || !/^\s*fetch-depth:\s*0\s*$/m.test(checkout)) problems.push(`${where}: the job "${name}" checks out with "fetch-depth: 0" before the guard — the guard needs the history to find the release commit`);
+
+        if (!checkout || !/^\s*fetch-depth:\s*0\s*$/m.test(checkout))
+          problems.push(
+            `${where}: the job "${name}" checks out with "fetch-depth: 0" before the guard — the guard needs the history to find the release commit`,
+          );
         const packStep = steps[pack] ?? '';
-        const wanted = ['test "$(git rev-parse HEAD)" = "$COMMIT"', 'status=$(git status --porcelain)', 'test -z "$status"', 'node scripts/release-pack.ts "$RUNNER_TEMP/tarballs"'];
+        const wanted = [
+          'test "$(git rev-parse HEAD)" = "$COMMIT"',
+          'status=$(git status --porcelain)',
+          'test -z "$status"',
+          'node scripts/release-pack.ts "$RUNNER_TEMP/tarballs"',
+        ];
+
         if (pack >= 0 && linesOf(packStep).join('\n') !== wanted.join('\n')) {
-          problems.push(`${where}: the job "${name}" packs with exactly ${wanted.map((line) => `\`${line}\``).join(', ')} — the tree is still the release commit and clean`);
+          problems.push(
+            `${where}: the job "${name}" packs with exactly ${wanted.map((line) => `\`${line}\``).join(', ')} — the tree is still the release commit and clean`,
+          );
         }
-        if (pack >= 0 && (!/^\s*(?:- )?id:\s*pack\s*$/m.test(packStep) || !env(packStep, 'COMMIT', 'steps.guard.outputs.commit'))) {
-          problems.push(`${where}: the job "${name}" packs in the step with the id "pack" and takes COMMIT of it from the guard's output (steps.guard.outputs.commit)`);
+
+        if (
+          pack >= 0 &&
+          (!/^\s*(?:- )?id:\s*pack\s*$/m.test(packStep) || !env(packStep, 'COMMIT', 'steps.guard.outputs.commit'))
+        ) {
+          problems.push(
+            `${where}: the job "${name}" packs in the step with the id "pack" and takes COMMIT of it from the guard's output (steps.guard.outputs.commit)`,
+          );
         }
+
         const upload = steps.at(-1) ?? '';
-        if (!usesOf(upload)?.startsWith('actions/upload-artifact@') || !artifactWith(upload) || !/^\s*retention-days:\s*1\s*$/m.test(upload)) {
-          problems.push(`${where}: the job "${name}" ends by uploading the artifact "${ARTIFACT.name}" from ${ARTIFACT.path} with "retention-days: 1" — the staging job downloads it`);
+
+        if (
+          !usesOf(upload)?.startsWith('actions/upload-artifact@') ||
+          !artifactWith(upload) ||
+          !/^\s*retention-days:\s*1\s*$/m.test(upload)
+        ) {
+          problems.push(
+            `${where}: the job "${name}" ends by uploading the artifact "${ARTIFACT.name}" from ${ARTIFACT.path} with "retention-days: 1" — the staging job downloads it`,
+          );
         }
       }
-      if (!/pnpm run ci --only [\w:,-]*pack:check/.test(joined(body))) problems.push(`${where}: the job "${name}" runs pack:check before the tarballs are packed for staging`);
-      if (!/pnpm run ci --only [\w:,-]*\bcheck-release\b/.test(joined(body))) problems.push(`${where}: the job "${name}" runs check-release before the tarballs are packed for staging — the checks of the workflow and the version run on the release commit`);
+
+      if (!/pnpm run ci --only [\w:,-]*pack:check/.test(joined(body)))
+        problems.push(`${where}: the job "${name}" runs pack:check before the tarballs are packed for staging`);
+      if (!/pnpm run ci --only [\w:,-]*\bcheck-release\b/.test(joined(body)))
+        problems.push(
+          `${where}: the job "${name}" runs check-release before the tarballs are packed for staging — the checks of the workflow and the version run on the release commit`,
+        );
     }
+
     if (releases) {
-      if (!/^\s+contents:\s*write\s*$/m.test(body)) problems.push(`${where}: the job "${name}" needs "contents: write" for the tag and the draft`);
+      if (!/^\s+contents:\s*write\s*$/m.test(body))
+        problems.push(`${where}: the job "${name}" needs "contents: write" for the tag and the draft`);
       const first = steps[0] ?? '';
-      if (!checkoutOf(first) || !new RegExp(`^\\s*ref:\\s*\\$\\{\\{\\s*${RegExp.escape(needs('commit'))}\\s*\\}\\}\\s*$`, 'm').test(first)) {
-        problems.push(`${where}: the job "${name}" starts by checking out the release commit (ref: \${{ ${needs('commit')} }}) — the guard's, not the branch head`);
+
+      if (
+        !checkoutOf(first) ||
+        !new RegExp(`^\\s*ref:\\s*\\$\\{\\{\\s*${RegExp.escape(needs('commit'))}\\s*\\}\\}\\s*$`, 'm').test(first)
+      ) {
+        problems.push(
+          `${where}: the job "${name}" starts by checking out the release commit (ref: \${{ ${needs('commit')} }}) — the guard's, not the branch head`,
+        );
       }
+
       for (const [index, step] of steps.entries()) {
         if (index === 0) continue;
         const uses = /^\s*(?:- )?["']?uses["']?\s*:\s*(\S+)/m.exec(step)?.[1];
+
         if (uses !== undefined && (!uses.startsWith('actions/setup-node@') || /^\s*cache:/m.test(step))) {
-          problems.push(`${where}: the job "${name}" uses ${uses} — besides the checkout only actions/setup-node (without a cache): this job holds the write token`);
+          problems.push(
+            `${where}: the job "${name}" uses ${uses} — besides the checkout only actions/setup-node (without a cache): this job holds the write token`,
+          );
         }
+
         if (runScripts(step).some((script) => /\bpnpm\s+(?:install|i|add|exec|dlx)\b|\bnpm\b|\bnpx\b|\byarn\b/.test(script))) {
-          problems.push(`${where}: the job "${name}" installs or runs a package — it holds the write token and runs nothing but the release script`);
+          problems.push(
+            `${where}: the job "${name}" installs or runs a package — it holds the write token and runs nothing but the release script`,
+          );
         }
-        if (runScripts(step).some((script) => joined(script).split('\n').some((line) => movesTheTree(line)))) {
+
+        if (
+          runScripts(step).some((script) =>
+            joined(script)
+              .split('\n')
+              .some((line) => movesTheTree(line)),
+          )
+        ) {
           problems.push(`${where}: the job "${name}" moves the tree — it tags the release commit it checked out`);
         }
       }
+
       const tag = find(/(?<![\w-])git\s[^\n]*\btag\b/);
       const draft = find(/\bgh\s+release\s+create\b/);
-      if (tag >= 0 && draft >= 0 && (steps.length !== 4 || tag !== 2 || draft !== 3 || !/["']?\buses["']?\s*:\s*actions\/setup-node@/.test(steps[1] ?? ''))) {
-        problems.push(`${where}: the job "${name}" has exactly four steps — the checkout, actions/setup-node, the tag, the draft: it holds the write token and runs nothing else`);
+
+      if (
+        tag >= 0 &&
+        draft >= 0 &&
+        (steps.length !== 4 || tag !== 2 || draft !== 3 || !/["']?\buses["']?\s*:\s*actions\/setup-node@/.test(steps[1] ?? ''))
+      ) {
+        problems.push(
+          `${where}: the job "${name}" has exactly four steps — the checkout, actions/setup-node, the tag, the draft: it holds the write token and runs nothing else`,
+        );
       }
-      if (tag < 0 || draft < 0 || draft < tag) problems.push(`${where}: the job "${name}" tags the release commit, then drafts the GitHub release (gh release create … --draft)`);
+
+      if (tag < 0 || draft < 0 || draft < tag)
+        problems.push(
+          `${where}: the job "${name}" tags the release commit, then drafts the GitHub release (gh release create … --draft)`,
+        );
       const tagStep = steps[tag] ?? '';
-      const tagLines = runScripts(tagStep).map((script) => joined(script)).join('\n');
+      const tagLines = runScripts(tagStep)
+        .map((script) => joined(script))
+        .join('\n');
+
       if (tag >= 0) {
-        if (!/^\s*test "\$\(git rev-parse HEAD\)" = "\$COMMIT"\s*$/m.test(tagLines)) problems.push(`${where}: the job "${name}" asserts that HEAD is "$COMMIT" before it tags`);
-        if (!/\btag\b[^\n]*"\$COMMIT"/.test(tagLines) || !env(tagStep, 'COMMIT', needs('commit')) || !env(tagStep, 'VERSION', needs('version'))) {
-          problems.push(`${where}: the job "${name}" tags "$COMMIT" from the build job's output (${needs('commit')}) — the release commit, not whatever the branch head is`);
+        if (!/^\s*test "\$\(git rev-parse HEAD\)" = "\$COMMIT"\s*$/m.test(tagLines))
+          problems.push(`${where}: the job "${name}" asserts that HEAD is "$COMMIT" before it tags`);
+        if (
+          !/\btag\b[^\n]*"\$COMMIT"/.test(tagLines) ||
+          !env(tagStep, 'COMMIT', needs('commit')) ||
+          !env(tagStep, 'VERSION', needs('version'))
+        ) {
+          problems.push(
+            `${where}: the job "${name}" tags "$COMMIT" from the build job's output (${needs('commit')}) — the release commit, not whatever the branch head is`,
+          );
         }
-        if (!/^\s*existing=\$\(git ls-remote origin "refs\/tags\/v\$VERSION\^\{\}" \| cut -f1\)\s*$/m.test(tagLines) || !/^\s*elif \[ "\$existing" = "\$COMMIT" \]; then\s*$/m.test(tagLines) || !/^\s*exit 1\s*$/m.test(tagLines)) {
-          problems.push(`${where}: the job "${name}" looks for a tag that exists (git ls-remote origin "refs/tags/v$VERSION^{}") and skips tagging only when it is "$COMMIT" — a re-run after a failed draft must not push again, and another commit's tag must fail`);
+
+        if (
+          !/^\s*existing=\$\(git ls-remote origin "refs\/tags\/v\$VERSION\^\{\}" \| cut -f1\)\s*$/m.test(tagLines) ||
+          !/^\s*elif \[ "\$existing" = "\$COMMIT" \]; then\s*$/m.test(tagLines) ||
+          !/^\s*exit 1\s*$/m.test(tagLines)
+        ) {
+          problems.push(
+            `${where}: the job "${name}" looks for a tag that exists (git ls-remote origin "refs/tags/v$VERSION^{}") and skips tagging only when it is "$COMMIT" — a re-run after a failed draft must not push again, and another commit's tag must fail`,
+          );
         }
-        if (!/::add-mask::\$encoded/.test(tagLines)) problems.push(`${where}: the job "${name}" masks the encoded token (echo "::add-mask::$encoded") before it uses it in a push`);
+
+        if (!/::add-mask::\$encoded/.test(tagLines))
+          problems.push(
+            `${where}: the job "${name}" masks the encoded token (echo "::add-mask::$encoded") before it uses it in a push`,
+          );
       }
+
       const draftStep = steps[draft] ?? '';
-      const draftLine = runScripts(draftStep).map((script) => joined(script)).join('\n').split('\n').find((line) => /\bgh\s+release\s+create\b/.test(line)) ?? '';
+      const draftLine =
+        runScripts(draftStep)
+          .map((script) => joined(script))
+          .join('\n')
+          .split('\n')
+          .find((line) => /\bgh\s+release\s+create\b/.test(line)) ?? '';
+
       if (draft >= 0) {
-        if (!/\s--verify-tag(?=\s|$)/.test(draftLine) || /\s--target\b/.test(draftLine)) problems.push(`${where}: the job "${name}" drafts with --verify-tag and without --target — the draft belongs to the tag on the release commit`);
+        if (!/\s--verify-tag(?=\s|$)/.test(draftLine) || /\s--target\b/.test(draftLine))
+          problems.push(
+            `${where}: the job "${name}" drafts with --verify-tag and without --target — the draft belongs to the tag on the release commit`,
+          );
         if (!/\s--latest="\$LATEST"/.test(draftLine) || !env(draftStep, 'LATEST', needs('latest'))) {
-          problems.push(`${where}: the job "${name}" drafts with --latest="$LATEST" from the build job's output (${needs('latest')}) — a late fix of an older line is not the latest release`);
+          problems.push(
+            `${where}: the job "${name}" drafts with --latest="$LATEST" from the build job's output (${needs('latest')}) — a late fix of an older line is not the latest release`,
+          );
         }
+
         if (!/\s--prerelease="\$PRERELEASE"(?=\s|$)/.test(draftLine) || !env(draftStep, 'PRERELEASE', needs('prerelease'))) {
-          problems.push(`${where}: the job "${name}" drafts with --prerelease="$PRERELEASE" from the build job's output (${needs('prerelease')}) — a release candidate is a prerelease, a release is not`);
+          problems.push(
+            `${where}: the job "${name}" drafts with --prerelease="$PRERELEASE" from the build job's output (${needs('prerelease')}) — a release candidate is a prerelease, a release is not`,
+          );
         }
-        if (!DRAFT.test(draftLine)) problems.push(`${where}: the job "${name}" drafts the GitHub release (gh release create … --draft)`);
+
+        if (!DRAFT.test(draftLine))
+          problems.push(`${where}: the job "${name}" drafts the GitHub release (gh release create … --draft)`);
       }
+
       // The write token reaches the tag and the draft step only — not another step, not the job's or the workflow's env.
       const rest = [tagStep, draftStep].reduce((text, step) => (step === '' ? text : text.replace(step.trimEnd(), '')), code);
+
       if (tag >= 0 && draft >= 0 && /github\.token/.test(rest)) {
-        problems.push(`${where}: github.token outside the release job's tag and draft steps — no other step, no job or workflow env gets the write token`);
+        problems.push(
+          `${where}: github.token outside the release job's tag and draft steps — no other step, no job or workflow env gets the write token`,
+        );
       }
     }
   }
-  if (releaseName === undefined && /github\.token/.test(code)) problems.push(`${where}: github.token without a release job — only the tag and draft steps after the staging get it`);
+
+  if (releaseName === undefined && /github\.token/.test(code))
+    problems.push(`${where}: github.token without a release job — only the tag and draft steps after the staging get it`);
+
   return problems;
 }
 
 /** 5 · `scripts/npm-trust.sh`. */
 export function checkTrust(repository: string): string[] {
   const file = join(repository, TRUST_SCRIPT);
-  if (existsSync(file) && !new RegExp(`--environment ${ENVIRONMENT}\\b`).test(readFileSync(file, 'utf8'))) return [`${TRUST_SCRIPT} does not pass --environment ${ENVIRONMENT} — a trust without the environment accepts the staging from any branch`];
-  if (!existsSync(file) || readFileSync(file, 'utf8') !== trustScript(repository)) return [`${TRUST_SCRIPT} is missing or out of date — node scripts/npm-trust.ts`];
-  if (/--allow-publish\b/.test(readFileSync(file, 'utf8'))) return [`${TRUST_SCRIPT} allows direct publishing — staged only (--allow-stage-publish)`];
+
+  if (existsSync(file) && !new RegExp(`--environment ${ENVIRONMENT}\\b`).test(readFileSync(file, 'utf8')))
+    return [
+      `${TRUST_SCRIPT} does not pass --environment ${ENVIRONMENT} — a trust without the environment accepts the staging from any branch`,
+    ];
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== trustScript(repository))
+    return [`${TRUST_SCRIPT} is missing or out of date — node scripts/npm-trust.ts`];
+  if (/--allow-publish\b/.test(readFileSync(file, 'utf8')))
+    return [`${TRUST_SCRIPT} allows direct publishing — staged only (--allow-stage-publish)`];
+
   return [];
 }
 
@@ -841,77 +1308,117 @@ export function checkTrust(repository: string): string[] {
  * `version` the sections are bound to it: none above it (a release candidate may have its release's section already), and a breaking release ({@link isBreakingRelease}) needs its section,
  * from a version of the line below, with its entries listed.
  */
-export function checkUpgrading(repository: string, anchors: typeof UPGRADING_ANCHORS = UPGRADING_ANCHORS, version?: string): string[] {
+export function checkUpgrading(
+  repository: string,
+  anchors: typeof UPGRADING_ANCHORS = UPGRADING_ANCHORS,
+  version?: string,
+): string[] {
   const file = join(repository, 'UPGRADING.md');
+
   if (!existsSync(file)) return ['UPGRADING.md is missing'];
   const problems: string[] = [];
+
   if (version !== undefined && !parseVersion(version)) {
-    problems.push(`the packages are at ${version} — prerelease versions are not supported by this check: the sections of UPGRADING.md cannot be bound to them`);
+    problems.push(
+      `the packages are at ${version} — prerelease versions are not supported by this check: the sections of UPGRADING.md cannot be bound to them`,
+    );
     version = undefined;
   }
+
   const text = readFileSync(file, 'utf8');
   /** Entry anchor → the release it stands under (`undefined`: before any release section) and its text. */
   const entries = new Map<string, { release: string | undefined; body: string }>();
   const releases = new Map<string, string>();
   let release: string | undefined;
   let current: string | undefined;
+
   for (const line of text.split('\n')) {
     const heading = /^(#{1,4}) (.+)$/.exec(line);
+
     if (!heading) {
       if (current !== undefined) entries.get(current)!.body += `${line}\n`;
       continue;
     }
+
     const section = RELEASE_SECTION.exec(line);
+
     if (/^upgrading\s+(to|from)\b/i.test(heading[2]!) && !(heading[1] === '#' && heading[2] === 'Upgrading') && !section) {
       problems.push(`UPGRADING.md: "${line}" — a release's section is headed exactly "## Upgrading to <x.y.z> from <x.y.z>"`);
     }
+
     if (heading[1]!.length <= 2) {
       release = section?.[1];
       if (section) {
         const [, to, from] = section as unknown as [string, string, string];
+
         releases.set(to, from);
-        if (!parseVersion(to) || !parseVersion(from)) problems.push(`UPGRADING.md: "${line}" — "## Upgrading to <x.y.z> from <x.y.z>", plain versions`);
+        if (!parseVersion(to) || !parseVersion(from))
+          problems.push(`UPGRADING.md: "${line}" — "## Upgrading to <x.y.z> from <x.y.z>", plain versions`);
         else {
-          if (compareVersions(to, from) <= 0) problems.push(`UPGRADING.md: "${line}" — a release upgrades from a lower version to a higher one`);
-          if (version !== undefined && compareVersions(to, releaseOf(version)) > 0) problems.push(`UPGRADING.md has a section for ${to}, but the packages are at ${version}`);
+          if (compareVersions(to, from) <= 0)
+            problems.push(`UPGRADING.md: "${line}" — a release upgrades from a lower version to a higher one`);
+          if (version !== undefined && compareVersions(to, releaseOf(version)) > 0)
+            problems.push(`UPGRADING.md has a section for ${to}, but the packages are at ${version}`);
         }
       }
     }
+
     current = heading[1] === '####' ? slug(heading[2]!) : undefined;
     if (current === undefined) continue;
     if (entries.has(current)) problems.push(`UPGRADING.md: two entries have the anchor #${current}`);
     entries.set(current, { release, body: '' });
-    if (!/^#### (High|Medium|Low)( \(contributors\))?: /.test(line)) problems.push(`UPGRADING.md: "${line}" — an entry starts with its impact (High:, Medium:, Low:)`);
+    if (!/^#### (High|Medium|Low)( \(contributors\))?: /.test(line))
+      problems.push(`UPGRADING.md: "${line}" — an entry starts with its impact (High:, Medium:, Low:)`);
     if (release === undefined) {
-      problems.push(`UPGRADING.md: #${current} stands under no release — an entry goes under its "## Upgrading to <version> from <version>"`);
+      problems.push(
+        `UPGRADING.md: #${current} stands under no release — an entry goes under its "## Upgrading to <version> from <version>"`,
+      );
     }
   }
+
   for (const released of releases.keys()) {
     if (!(released in anchors)) {
-      problems.push(`UPGRADING.md has the section of ${released}, and scripts/check-release.ts lists none of its entries — add their anchors to UPGRADING_ANCHORS["${released}"]`);
+      problems.push(
+        `UPGRADING.md has the section of ${released}, and scripts/check-release.ts lists none of its entries — add their anchors to UPGRADING_ANCHORS["${released}"]`,
+      );
     }
   }
+
   if (version !== undefined && isBreakingRelease(version)) {
     const from = releases.get(version);
     const heading = `## Upgrading to ${version} from <a ${fromLine(version)} version>`;
+
     if (from === undefined) problems.push(`${version} is a breaking release — UPGRADING.md needs its section "${heading}"`);
-    else if (!upgradesFrom(version, from)) problems.push(`UPGRADING.md: the section of ${version} upgrades from ${from}, but it starts from ${fromLine(version)} — "${heading}"`);
+    else if (!upgradesFrom(version, from))
+      problems.push(
+        `UPGRADING.md: the section of ${version} upgrades from ${from}, but it starts from ${fromLine(version)} — "${heading}"`,
+      );
     else if (version in anchors && anchors[version]!.length === 0) {
-      problems.push(`${version} is a breaking release — scripts/check-release.ts lists none of its entries: UPGRADING_ANCHORS["${version}"]`);
+      problems.push(
+        `${version} is a breaking release — scripts/check-release.ts lists none of its entries: UPGRADING_ANCHORS["${version}"]`,
+      );
     }
   }
+
   for (const [version, list] of Object.entries(anchors)) {
-    if (!releases.has(version)) problems.push(`UPGRADING.md has no section "## Upgrading to ${version} from …", which scripts/check-release.ts lists`);
+    if (!releases.has(version))
+      problems.push(`UPGRADING.md has no section "## Upgrading to ${version} from …", which scripts/check-release.ts lists`);
     for (const anchor of list) {
       const entry = entries.get(anchor);
+
       if (!entry) problems.push(`UPGRADING.md lacks an entry of ${version}: #${anchor}`);
-      else if (entry.release !== undefined && entry.release !== version) problems.push(`UPGRADING.md: #${anchor} (an entry of ${version}) is under ${entry.release}`);
+      else if (entry.release !== undefined && entry.release !== version)
+        problems.push(`UPGRADING.md: #${anchor} (an entry of ${version}) is under ${entry.release}`);
     }
   }
+
   for (const [anchor, entry] of entries) {
-    if (!/\*Likelihood of impact: (high|medium|low)\b/.test(entry.body)) problems.push(`UPGRADING.md: #${anchor} does not say its likelihood of impact`);
+    if (!/\*Likelihood of impact: (high|medium|low)\b/.test(entry.body))
+      problems.push(`UPGRADING.md: #${anchor} does not say its likelihood of impact`);
   }
+
   if (/<!--/.test(text)) problems.push('UPGRADING.md still has a placeholder or a comment');
+
   return problems;
 }
 
@@ -921,70 +1428,143 @@ const LABEL_EVENT_TYPES = ['opened', 'reopened', 'synchronize', 'labeled', 'unla
 /** ci.yml: every action pinned by its full commit SHA, so a moved tag changes no job; read-only; the zizmor job in its shape. */
 export function checkCiWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/ci.yml');
+
   if (!existsSync(file)) return ['.github/workflows/ci.yml is missing'];
   const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
   const problems: string[] = [];
+
   for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
-    if (!/@[0-9a-f]{40}$/.test(action!)) problems.push(`ci.yml: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
+    if (!/@[0-9a-f]{40}$/.test(action!))
+      problems.push(`ci.yml: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
   }
+
   // A checkout leaves the token in .git/config for every later step, unless it is told not to.
   for (const chunk of code.split(/^(?=\s*- )/m)) {
     if (!/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk)) continue;
-    if (!/^\s*persist-credentials:\s*false\s*$/m.test(chunk)) problems.push('ci.yml: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout for every later step');
+    if (!/^\s*persist-credentials:\s*false\s*$/m.test(chunk))
+      problems.push(
+        'ci.yml: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout for every later step',
+      );
   }
+
   for (const chunk of code.split(/^(?=\s*- )/m)) {
-    if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/cache\/save@/m.test(chunk) && !/^\s*(?:- )?if:.*github\.ref == 'refs\/heads\/main'/m.test(chunk)) {
-      problems.push("ci.yml: an actions/cache/save step without \"if: github.ref == 'refs/heads/main'\" — only main writes the cache");
+    if (
+      /^\s*(?:- )?["']?uses["']?\s*:\s*actions\/cache\/save@/m.test(chunk) &&
+      !/^\s*(?:- )?if:.*github\.ref == 'refs\/heads\/main'/m.test(chunk)
+    ) {
+      problems.push(
+        'ci.yml: an actions/cache/save step without "if: github.ref == \'refs/heads/main\'" — only main writes the cache',
+      );
     }
+
     if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/setup-node@/m.test(chunk)) {
       const withBlock = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(chunk)?.[2] ?? '';
+
       if (!/^\s*package-manager-cache:\s*false\s*$/m.test(withBlock) || /^\s*cache:/m.test(withBlock)) {
-        problems.push('ci.yml: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — the store is restored by actions/cache/restore');
+        problems.push(
+          'ci.yml: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — the store is restored by actions/cache/restore',
+        );
       }
     }
   }
+
   // actions/cache itself saves on every run, a pull request's included; restore and save are the two halves.
-  if (/\bactions\/cache@/.test(code)) problems.push('ci.yml: actions/cache — a pull request would write the cache; use actions/cache/restore, and actions/cache/save only on main');
+  if (/\bactions\/cache@/.test(code))
+    problems.push(
+      'ci.yml: actions/cache — a pull request would write the cache; use actions/cache/restore, and actions/cache/save only on main',
+    );
   // The workflow reads the contents and nothing else: no job asks for more (zizmor uploads no SARIF, so it needs no write grant).
-  if (defaultGrantsOf(code)?.join() !== 'contents: read') problems.push('ci.yml: the workflow\'s default "permissions:" must be exactly "contents: read" — a wider default reaches every job');
+  if (defaultGrantsOf(code)?.join() !== 'contents: read')
+    problems.push(
+      'ci.yml: the workflow\'s default "permissions:" must be exactly "contents: read" — a wider default reaches every job',
+    );
   // Keys a reader cannot match as text (an explicit `? key`, an escaped quoted key) would hide a rule above; a top-level env or a ZIZMOR_ variable would reach the zizmor action.
-  if (hidesKeys(code)) problems.push('ci.yml: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text');
-  if (/^["']?env["']?\s*:/m.test(code) || /\bZIZMOR_/.test(code)) problems.push('ci.yml: an env for the whole workflow or a ZIZMOR_ variable — it would reach the zizmor action and could switch its audits off; set variables on the step that needs them');
+  if (hidesKeys(code))
+    problems.push('ci.yml: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text');
+  if (/^["']?env["']?\s*:/m.test(code) || /\bZIZMOR_/.test(code))
+    problems.push(
+      'ci.yml: an env for the whole workflow or a ZIZMOR_ variable — it would reach the zizmor action and could switch its audits off; set variables on the step that needs them',
+    );
   const extra = grantsOf(code).filter((grant) => grant !== 'contents: read');
-  if (extra.length > 0) problems.push(`ci.yml: a job asks for more than "contents: read" (${extra.join(', ')}) — the workflow is read-only`);
+
+  if (extra.length > 0)
+    problems.push(`ci.yml: a job asks for more than "contents: read" (${extra.join(', ')}) — the workflow is read-only`);
   // The job named "zizmor": the action pinned by SHA, an exact version (the local part compares against it), no SARIF upload.
   const zizmor = [...jobsOf(code).values()].find((job) => /^\s+name:\s*zizmor\s*$/m.test(job));
-  const action = zizmor === undefined ? undefined : stepsOf(zizmor).find((step) => /^\s*(?:- )?["']?uses["']?\s*:\s*zizmorcore\/zizmor-action@[0-9a-f]{40}\s*$/m.test(step));
-  if (action === undefined) problems.push('ci.yml: no job named "zizmor" that uses zizmorcore/zizmor-action pinned by its full SHA');
+  const action =
+    zizmor === undefined
+      ? undefined
+      : stepsOf(zizmor).find((step) => /^\s*(?:- )?["']?uses["']?\s*:\s*zizmorcore\/zizmor-action@[0-9a-f]{40}\s*$/m.test(step));
+
+  if (action === undefined)
+    problems.push('ci.yml: no job named "zizmor" that uses zizmorcore/zizmor-action pinned by its full SHA');
   if (zizmor !== undefined) {
     // Only these job keys and steps: anything else (an `if`, `continue-on-error`, `env`, a container) could let a finding pass.
     const keys = [...zizmor.matchAll(/^ {4}["']?([\w-]+)["']?\s*:/gm)].map((match) => match[1]!);
     const allowed = ['name', 'runs-on', 'timeout-minutes', 'steps'];
     const other = keys.filter((key) => !allowed.includes(key));
-    if (other.length > 0) problems.push(`ci.yml: the zizmor job has ${other.join(', ')} — it may only have ${allowed.join(', ')}, so that no finding is skipped or ignored`);
-    if (!/^ {4}runs-on:\s*ubuntu-latest\s*$/m.test(zizmor)) problems.push('ci.yml: the zizmor job must run on "runs-on: ubuntu-latest"');
-    if (/^\s*(?:- )?["']?(?:continue-on-error|if|env|permissions)["']?\s*:|\bsecrets\b/m.test(zizmor)) problems.push('ci.yml: the zizmor job has continue-on-error, if, env, permissions or a secret — a finding must turn it red, with no token of its own');
+
+    if (other.length > 0)
+      problems.push(
+        `ci.yml: the zizmor job has ${other.join(', ')} — it may only have ${allowed.join(', ')}, so that no finding is skipped or ignored`,
+      );
+    if (!/^ {4}runs-on:\s*ubuntu-latest\s*$/m.test(zizmor))
+      problems.push('ci.yml: the zizmor job must run on "runs-on: ubuntu-latest"');
+    if (/^\s*(?:- )?["']?(?:continue-on-error|if|env|permissions)["']?\s*:|\bsecrets\b/m.test(zizmor))
+      problems.push(
+        'ci.yml: the zizmor job has continue-on-error, if, env, permissions or a secret — a finding must turn it red, with no token of its own',
+      );
     const steps = stepsOf(zizmor);
+
     if (steps.length !== 2) problems.push('ci.yml: the zizmor job must have exactly two steps, the checkout and the action');
     // The checkout is what zizmor reads: a repository, ref or path of its own would audit something else.
     const checkout = steps[0] ?? '';
     const checkoutWith = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(checkout)?.[2] ?? '';
-    const checkoutKeys = [...checkoutWith.matchAll(/^\s*["']?([\w-]+)["']?\s*:\s*(.*?)\s*$/gm)].map((match) => `${match[1]}: ${match[2]}`);
-    if (!/^\s*- uses:\s*actions\/checkout@[0-9a-f]{40}\s*$/m.test(checkout) || checkoutKeys.join() !== 'persist-credentials: false') {
-      problems.push('ci.yml: the first step of the zizmor job must be actions/checkout with exactly "persist-credentials: false" — a repository, ref or path would have zizmor audit something else');
+    const checkoutKeys = [...checkoutWith.matchAll(/^\s*["']?([\w-]+)["']?\s*:\s*(.*?)\s*$/gm)].map(
+      (match) => `${match[1]}: ${match[2]}`,
+    );
+
+    if (
+      !/^\s*- uses:\s*actions\/checkout@[0-9a-f]{40}\s*$/m.test(checkout) ||
+      checkoutKeys.join() !== 'persist-credentials: false'
+    ) {
+      problems.push(
+        'ci.yml: the first step of the zizmor job must be actions/checkout with exactly "persist-credentials: false" — a repository, ref or path would have zizmor audit something else',
+      );
     }
   }
+
   if (action !== undefined) {
     const withBlock = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(action)?.[2] ?? '';
-    const wanted = new Map([['persona', 'regular'], ['online-audits', 'true'], ['advanced-security', 'false'], ['annotations', 'true']]);
-    const given = new Map([...withBlock.matchAll(/^\s*["']?([\w-]+)["']?\s*:\s*(.*?)\s*$/gm)].map((match) => [match[1]!, match[2]!] as const));
+    const wanted = new Map([
+      ['persona', 'regular'],
+      ['online-audits', 'true'],
+      ['advanced-security', 'false'],
+      ['annotations', 'true'],
+    ]);
+    const given = new Map(
+      [...withBlock.matchAll(/^\s*["']?([\w-]+)["']?\s*:\s*(.*?)\s*$/gm)].map((match) => [match[1]!, match[2]!] as const),
+    );
+
     for (const [key, value] of wanted) {
-      if (given.get(key) !== value) problems.push(`ci.yml: the zizmor action needs "${key}: ${value}"${key === 'advanced-security' ? ' — ci.yml holds no "security-events: write"' : ''}`);
+      if (given.get(key) !== value)
+        problems.push(
+          `ci.yml: the zizmor action needs "${key}: ${value}"${key === 'advanced-security' ? ' — ci.yml holds no "security-events: write"' : ''}`,
+        );
     }
-    if (!/^\d+\.\d+\.\d+$/.test(given.get('version') ?? '')) problems.push('ci.yml: the zizmor action needs an exact "version: X.Y.Z" — pnpm zizmor compares the installed version against it');
+
+    if (!/^\d+\.\d+\.\d+$/.test(given.get('version') ?? ''))
+      problems.push(
+        'ci.yml: the zizmor action needs an exact "version: X.Y.Z" — pnpm zizmor compares the installed version against it',
+      );
     const unknown = [...given.keys()].filter((key) => key !== 'version' && !wanted.has(key));
-    if (unknown.length > 0) problems.push(`ci.yml: the zizmor action has ${unknown.join(', ')} beyond version, persona, online-audits, advanced-security and annotations — each could hide findings`);
+
+    if (unknown.length > 0)
+      problems.push(
+        `ci.yml: the zizmor action has ${unknown.join(', ')} beyond version, persona, online-audits, advanced-security and annotations — each could hide findings`,
+      );
   }
+
   return problems;
 }
 
@@ -992,36 +1572,68 @@ export function checkCiWorkflow(repository: string): string[] {
 export function checkLabelWorkflow(repository: string): string[] {
   const where = 'pr-label.yml';
   const file = join(repository, '.github/workflows/pr-label.yml');
+
   if (!existsSync(file)) return [`${where}: .github/workflows/pr-label.yml is missing`];
   const problems: string[] = [];
   const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
 
   const events = eventsOf(code);
+
   if (events?.join() !== 'pull_request') {
-    problems.push(`${where}: "on:" must be exactly the pull_request event (found ${events?.join(', ') || 'no event block'}) — pull_request_target and every other event would hand a fork's code a token`);
+    problems.push(
+      `${where}: "on:" must be exactly the pull_request event (found ${events?.join(', ') || 'no event block'}) — pull_request_target and every other event would hand a fork's code a token`,
+    );
   }
-  const types = /^ {4}types:\s*\[([^\]]*)\]\s*$/m.exec(code)?.[1]?.split(',').map((type) => type.trim());
+
+  const types = /^ {4}types:\s*\[([^\]]*)\]\s*$/m
+    .exec(code)?.[1]
+    ?.split(',')
+    .map((type) => type.trim());
+
   if (!types || types.slice().sort().join() !== LABEL_EVENT_TYPES.slice().sort().join()) {
-    problems.push(`${where}: the pull_request types must be [${LABEL_EVENT_TYPES.join(', ')}] — the check has to follow every push and every label change`);
+    problems.push(
+      `${where}: the pull_request types must be [${LABEL_EVENT_TYPES.join(', ')}] — the check has to follow every push and every label change`,
+    );
   }
-  if (!/^permissions:\s*\{\}\s*$/m.test(code)) problems.push(`${where}: the workflow's "permissions:" must be "{}" — the labels are in the event, the job needs no token`);
+
+  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+    problems.push(`${where}: the workflow's "permissions:" must be "{}" — the labels are in the event, the job needs no token`);
   if (/^[ \t]+permissions:/m.test(code)) problems.push(`${where}: a job asks for permissions — it needs none`);
-  if (/["']?\buses["']?\s*:/.test(code)) problems.push(`${where}: a "uses:" step (a checkout or an action) — the check runs on untrusted pull requests and needs neither`);
-  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code)) problems.push(`${where}: a secret or the token — the check must hold none`);
+  if (/["']?\buses["']?\s*:/.test(code))
+    problems.push(
+      `${where}: a "uses:" step (a checkout or an action) — the check runs on untrusted pull requests and needs neither`,
+    );
+  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code))
+    problems.push(`${where}: a secret or the token — the check must hold none`);
   for (const script of runScripts(code)) {
-    if (script.includes('${{')) problems.push(`${where}: an expression inside a run script ("${script.trim().split('\n')[0]}") — pass it through env:, a label name could inject commands`);
+    if (script.includes('${{'))
+      problems.push(
+        `${where}: an expression inside a run script ("${script.trim().split('\n')[0]}") — pass it through env:, a label name could inject commands`,
+      );
   }
-  if (!/^\s+name:\s*release label\s*$/m.test(code)) problems.push(`${where}: the job must be named "release label" — that name is the required status check of the ruleset`);
+
+  if (!/^\s+name:\s*release label\s*$/m.test(code))
+    problems.push(`${where}: the job must be named "release label" — that name is the required status check of the ruleset`);
   if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(code)) {
     problems.push(`${where}: LABELS must be "\${{ toJSON(github.event.pull_request.labels.*.name) }}" in env`);
   }
-  const errorLine = runScripts(code).flatMap((script) => script.split('\n')).find((line) => line.includes('::error')) ?? '';
+
+  const errorLine =
+    runScripts(code)
+      .flatMap((script) => script.split('\n'))
+      .find((line) => line.includes('::error')) ?? '';
+
   for (const { label } of CATEGORIES) {
-    if (!new RegExp(`\\b${label} \\(`).test(errorLine)) problems.push(`${where}: the ::error message does not explain the label "${label}" (as "${label} (…)")`);
+    if (!new RegExp(`\\b${label} \\(`).test(errorLine))
+      problems.push(`${where}: the ::error message does not explain the label "${label}" (as "${label} (…)")`);
   }
+
   const wanted = CATEGORIES.map((category) => category.label).join(' ');
   const listed = /^\s+CATEGORIES:\s*(.*?)\s*$/m.exec(code)?.[1];
-  if (listed !== wanted) problems.push(`${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`);
+
+  if (listed !== wanted)
+    problems.push(`${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`);
+
   return problems;
 }
 
@@ -1034,22 +1646,27 @@ function hidesKeys(code: string): boolean {
 function grantsAt(code: string, end: number, inline: string | undefined, indent: number): string[] {
   if (inline !== undefined) return [inline.trim()];
   const own: string[] = [];
+
   for (const line of code.slice(end).split('\n').slice(1)) {
     if (line.trim() === '') continue;
     if (line.length - line.trimStart().length <= indent) break;
     own.push(line.trim());
   }
+
   return own;
 }
 
 /** Every indented `permissions:` of a workflow — a block of `scope: level` lines or an inline value — as the grants it lists. */
 function grantsOf(code: string): string[] {
-  return [...code.matchAll(/^([ \t]+)["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/gm)].flatMap((match) => grantsAt(code, match.index + match[0].length, match[2], match[1]!.length));
+  return [...code.matchAll(/^([ \t]+)["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/gm)].flatMap((match) =>
+    grantsAt(code, match.index + match[0].length, match[2], match[1]!.length),
+  );
 }
 
 /** The grants of the workflow-level `permissions:`; `undefined` when there is none. */
 function defaultGrantsOf(code: string): string[] | undefined {
   const match = /^["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/m.exec(code);
+
   return match === null ? undefined : grantsAt(code, match.index + match[0].length, match[1], 0);
 }
 
@@ -1060,61 +1677,107 @@ function defaultGrantsOf(code: string): string[] | undefined {
 export function checkCanaryWorkflow(repository: string): string[] {
   const where = 'kysely-canary.yml';
   const file = join(repository, '.github/workflows/kysely-canary.yml');
+
   if (!existsSync(file)) return [`${where}: .github/workflows/kysely-canary.yml is missing`];
   const problems: string[] = [];
   const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
 
   const events = eventsOf(code);
+
   if (events?.slice().sort().join() !== 'schedule,workflow_dispatch') {
-    problems.push(`${where}: "on:" must be exactly schedule and workflow_dispatch (found ${events?.join(', ') || 'no event block'}) — a pull request or a push would run the unreviewed version with its trigger`);
+    problems.push(
+      `${where}: "on:" must be exactly schedule and workflow_dispatch (found ${events?.join(', ') || 'no event block'}) — a pull request or a push would run the unreviewed version with its trigger`,
+    );
   }
-  if (!/^permissions:\s*\{\}\s*$/m.test(code)) problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
+
+  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+    problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
   const grants = grantsOf(code);
   const extra = grants.filter((grant) => grant !== 'contents: read');
-  if (extra.length > 0) problems.push(`${where}: a job asks for more than "contents: read" (${extra.join(', ')}) — the checkout is all it needs`);
-  if (!grants.includes('contents: read')) problems.push(`${where}: the job must say "permissions: contents: read" — the checkout needs it, and the workflow's own permissions are empty`);
+
+  if (extra.length > 0)
+    problems.push(`${where}: a job asks for more than "contents: read" (${extra.join(', ')}) — the checkout is all it needs`);
+  if (!grants.includes('contents: read'))
+    problems.push(
+      `${where}: the job must say "permissions: contents: read" — the checkout needs it, and the workflow's own permissions are empty`,
+    );
 
   for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
-    if (!/@[0-9a-f]{40}$/.test(action!)) problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
+    if (!/@[0-9a-f]{40}$/.test(action!))
+      problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
     if (!/^(?:actions\/(?:checkout|setup-node)|pnpm\/action-setup)@/.test(action!)) {
-      problems.push(`${where}: "${action}" — only actions/checkout, actions/setup-node and pnpm/action-setup; no action may save a cache here`);
+      problems.push(
+        `${where}: "${action}" — only actions/checkout, actions/setup-node and pnpm/action-setup; no action may save a cache here`,
+      );
     }
   }
+
   for (const chunk of code.split(/^(?=\s*- )/m)) {
-    if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk) && !/^\s*persist-credentials:\s*false\s*$/m.test(chunk)) {
-      problems.push(`${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`);
+    if (
+      /^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk) &&
+      !/^\s*persist-credentials:\s*false\s*$/m.test(chunk)
+    ) {
+      problems.push(
+        `${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`,
+      );
     }
+
     if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/setup-node@/m.test(chunk)) {
       const withBlock = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(chunk)?.[2] ?? '';
+
       if (!/^\s*package-manager-cache:\s*false\s*$/m.test(withBlock) || /^\s*cache:/m.test(withBlock)) {
-        problems.push(`${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — the run must not touch a cache`);
+        problems.push(
+          `${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — the run must not touch a cache`,
+        );
       }
     }
   }
-  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code)) problems.push(`${where}: a secret or the token — the canary must hold none`);
+
+  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code))
+    problems.push(`${where}: a secret or the token — the canary must hold none`);
   for (const script of runScripts(code)) {
-    if (script.includes('${{')) problems.push(`${where}: an expression inside a run script ("${script.trim().split('\n')[0]}") — pass it through env:`);
+    if (script.includes('${{'))
+      problems.push(`${where}: an expression inside a run script ("${script.trim().split('\n')[0]}") — pass it through env:`);
   }
+
   // The workflow may read pnpm-workspace.yaml (the age gate) but not change it: a deleted setting would be an override with no flag in it.
   for (const script of runScripts(code)) {
     for (const line of script.split('\n').filter((candidate) => candidate.includes('pnpm-workspace'))) {
-      if (/>\s*\S*pnpm-workspace|\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i|--in-place)|\b(?:tee|rm|mv|cp|truncate|ed|install|ln)\s|\b(?:perl|ruby|python3?)\b[^|;&]*\s-[a-zA-Z]*i/.test(line)) {
-        problems.push(`${where}: a run script changes pnpm-workspace.yaml ("${line.trim()}") — the canary may read the repository's settings, never weaken them`);
+      if (
+        />\s*\S*pnpm-workspace|\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i|--in-place)|\b(?:tee|rm|mv|cp|truncate|ed|install|ln)\s|\b(?:perl|ruby|python3?)\b[^|;&]*\s-[a-zA-Z]*i/.test(
+          line,
+        )
+      ) {
+        problems.push(
+          `${where}: a run script changes pnpm-workspace.yaml ("${line.trim()}") — the canary may read the repository's settings, never weaken them`,
+        );
       }
     }
   }
+
   // The only value an expression may carry is a step's output (the resolved version); `github`, `env`, `runner` … stay out.
   for (const [expression] of code.matchAll(/\$\{\{[\s\S]*?\}\}/g)) {
-    if (!/^\$\{\{\s*steps\.[\w-]+\.outputs\.[\w-]+\s*\}\}$/.test(expression)) problems.push(`${where}: the expression "${expression}" — only \${{ steps.<id>.outputs.<name> }} is allowed`);
+    if (!/^\$\{\{\s*steps\.[\w-]+\.outputs\.[\w-]+\s*\}\}$/.test(expression))
+      problems.push(`${where}: the expression "${expression}" — only \${{ steps.<id>.outputs.<name> }} is allowed`);
   }
+
   // Any key about a cache (an action's `cache` input too: pnpm/action-setup can restore and save one), except the setup-node switch that turns it off.
   for (const [, key, value] of code.matchAll(/^\s*(?:- )?["']?([\w-]*cache[\w-]*)["']?\s*:\s*(.*)$/gm)) {
-    if (!(key === 'package-manager-cache' && value!.trim() === 'false')) problems.push(`${where}: "${key}: ${value!.trim()}" — the canary may not read or write a cache`);
+    if (!(key === 'package-manager-cache' && value!.trim() === 'false'))
+      problems.push(`${where}: "${key}: ${value!.trim()}" — the canary may not read or write a cache`);
   }
+
   // The age gate and the trust policy of pnpm-workspace.yaml are why an install of an unreviewed version is safe at all.
-  if (/(?:minimum-?release-?age|trust-?policy)\w*\s*[:=]|--config\.|--(?:minimum|trust)|(?:npm|pnpm)_config_|\bconfig\s+set\b/i.test(code)) {
-    problems.push(`${where}: an override of the release-age gate, the trust policy or another pnpm setting — the install keeps the repository's settings`);
+  if (
+    /(?:minimum-?release-?age|trust-?policy)\w*\s*[:=]|--config\.|--(?:minimum|trust)|(?:npm|pnpm)_config_|\bconfig\s+set\b/i.test(
+      code,
+    )
+  ) {
+    problems.push(
+      `${where}: an override of the release-age gate, the trust policy or another pnpm setting — the install keeps the repository's settings`,
+    );
   }
+
   return problems;
 }
 
@@ -1130,11 +1793,11 @@ const CODEQL_SHAPE = [
   '    branches: [main]',
   '  pull_request:',
   '  schedule:',
-  '    - cron: \'23 4 * * 2\'',
+  "    - cron: '23 4 * * 2'",
   'permissions: {}',
   'concurrency:',
   '  group: codeql-${{ github.ref }}',
-  '  cancel-in-progress: ${{ github.event_name == \'pull_request\' }}',
+  "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
   'jobs:',
   '  analyze:',
   '    name: codeql (${{ matrix.language }})',
@@ -1189,24 +1852,40 @@ function configProblems(lines: string[]): string[] {
   const where = 'codeql-config.yml';
   const problems: string[] = [];
   const keys = ['name', 'queries', 'paths-ignore', 'query-filters'];
+
   for (const line of lines.filter((candidate) => !/^[ \t]/.test(candidate))) {
     const key = /^([\w-]+):/.exec(line)?.[1];
-    if (key === undefined || !keys.includes(key)) problems.push(`${where}: top-level "${key ?? line}:" — only ${keys.join(', ')}; "packs:" and "paths:" would add what the suite and the ignore list do not show`);
+
+    if (key === undefined || !keys.includes(key))
+      problems.push(
+        `${where}: top-level "${key ?? line}:" — only ${keys.join(', ')}; "packs:" and "paths:" would add what the suite and the ignore list do not show`,
+      );
   }
-  if (lines.filter((line) => line.startsWith('queries:')).length > 1) problems.push(`${where}: "queries:" twice — one list, so no reader takes the other one`);
+
+  if (lines.filter((line) => line.startsWith('queries:')).length > 1)
+    problems.push(`${where}: "queries:" twice — one list, so no reader takes the other one`);
   const start = lines.findIndex((line) => /^queries:[ \t]*$/.test(line));
   const rest = start < 0 ? [] : lines.slice(start + 1);
   const end = rest.findIndex((line) => !/^[ \t]/.test(line));
   const entries = end < 0 ? rest : rest.slice(0, end);
+
   if (start < 0 || entries.length !== 1 || !/^[ \t]+-[ \t]+uses:[ \t]*security-extended$/.test(entries[0]!)) {
-    problems.push(`${where}: "queries:" must be exactly one entry, "- uses: security-extended" — nothing other than security-extended (found ${entries.map((entry) => entry.trim()).join(' | ') || 'none'})`);
+    problems.push(
+      `${where}: "queries:" must be exactly one entry, "- uses: security-extended" — nothing other than security-extended (found ${entries.map((entry) => entry.trim()).join(' | ') || 'none'})`,
+    );
   }
+
   const plain = lines.map((line) => line.replace(/"[^"]*"|'[^']*'/g, '""'));
-  if (lines.some((line) => /^[ \t]*(?:-[ \t]+)*["'][^"']*["'][ \t]*:/.test(line))) problems.push(`${where}: a quoted key — keys are plain`);
-  if (plain.some((line) => /[{}[\]]/.test(line))) problems.push(`${where}: a flow collection ("{…}" or "[…]") — write the block form`);
+
+  if (lines.some((line) => /^[ \t]*(?:-[ \t]+)*["'][^"']*["'][ \t]*:/.test(line)))
+    problems.push(`${where}: a quoted key — keys are plain`);
+  if (plain.some((line) => /[{}[\]]/.test(line)))
+    problems.push(`${where}: a flow collection ("{…}" or "[…]") — write the block form`);
   if (plain.some((line) => /^[ \t]*(?:-[ \t]+)*\?([ \t]|$)/.test(line))) problems.push(`${where}: an explicit key ("? …")`);
-  if (plain.some((line) => /(?:^|[ \t:-])[&*!][^\s]/.test(line))) problems.push(`${where}: an anchor, an alias or a tag ("&x", "*x", "!x")`);
+  if (plain.some((line) => /(?:^|[ \t:-])[&*!][^\s]/.test(line)))
+    problems.push(`${where}: an anchor, an alias or a tag ("&x", "*x", "!x")`);
   if (plain.some((line) => /(?::|-)[ \t]*[|>][+-]?\d?$/.test(line))) problems.push(`${where}: a block scalar ("|" or ">")`);
+
   return problems;
 }
 
@@ -1217,85 +1896,137 @@ function configProblems(lines: string[]): string[] {
 export function checkCodeqlWorkflow(repository: string): string[] {
   const where = 'codeql.yml';
   const file = join(repository, '.github/workflows/codeql.yml');
+
   if (!existsSync(file)) return [`${where}: .github/workflows/codeql.yml is missing`];
   const problems: string[] = [];
   const code = yamlLines(readFileSync(file, 'utf8')).join('\n');
 
   const events = eventsOf(code);
+
   if (events?.slice().sort().join() !== 'pull_request,push,schedule') {
-    problems.push(`${where}: "on:" must be exactly pull_request, push and schedule (found ${events?.join(', ') || 'no event block'}) — never pull_request_target, which would hand a fork's pull request the write token`);
+    problems.push(
+      `${where}: "on:" must be exactly pull_request, push and schedule (found ${events?.join(', ') || 'no event block'}) — never pull_request_target, which would hand a fork's pull request the write token`,
+    );
   }
-  if (!/^permissions:\s*\{\}\s*$/m.test(code)) problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job holds grants`);
+
+  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+    problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job holds grants`);
   const grants = grantsOf(code);
   const extra = grants.filter((grant) => grant !== 'contents: read' && grant !== 'security-events: write');
-  if (extra.length > 0) problems.push(`${where}: a job asks for more than "contents: read" and "security-events: write" (${extra.join(', ')}) — reading the checkout and uploading the results is all it does`);
+
+  if (extra.length > 0)
+    problems.push(
+      `${where}: a job asks for more than "contents: read" and "security-events: write" (${extra.join(', ')}) — reading the checkout and uploading the results is all it does`,
+    );
   for (const wanted of ['contents: read', 'security-events: write']) {
     if (!grants.includes(wanted)) problems.push(`${where}: the job must say "permissions: ${wanted}"`);
   }
 
   const codeqlShas = new Set<string>();
+
   for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
-    if (!/@[0-9a-f]{40}$/.test(action!)) problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
+    if (!/@[0-9a-f]{40}$/.test(action!))
+      problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
     if (!/^(?:actions\/checkout|github\/codeql-action\/(?:init|analyze))@/.test(action!)) {
-      problems.push(`${where}: "${action}" — only actions/checkout and github/codeql-action/init and analyze; no autobuild, nothing that runs the repository`);
+      problems.push(
+        `${where}: "${action}" — only actions/checkout and github/codeql-action/init and analyze; no autobuild, nothing that runs the repository`,
+      );
     }
+
     if (action!.startsWith('github/codeql-action/')) codeqlShas.add(action!.slice(action!.indexOf('@') + 1));
   }
-  if (codeqlShas.size > 1) problems.push(`${where}: init and analyze must use the same commit of github/codeql-action (found ${[...codeqlShas].join(', ')})`);
+
+  if (codeqlShas.size > 1)
+    problems.push(
+      `${where}: init and analyze must use the same commit of github/codeql-action (found ${[...codeqlShas].join(', ')})`,
+    );
   // Every input of a step is listed: `tools`, `packs`, `queries` or `config` would run or load code the pin and the config file do not cover.
   const allowedInputs: Record<string, readonly string[]> = {
     'actions/checkout': ['persist-credentials'],
     'github/codeql-action/init': ['languages', 'build-mode', 'config-file'],
     'github/codeql-action/analyze': ['category'],
   };
+
   for (const chunk of code.split(/^(?=\s*- )/m)) {
     const action = /^\s*(?:- )?["']?uses["']?\s*:\s*["']?([^\s"'@]+)/m.exec(chunk)?.[1];
+
     if (action === undefined) continue;
     if (action === 'actions/checkout' && !/^\s*persist-credentials:\s*false\s*$/m.test(chunk)) {
-      problems.push(`${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`);
+      problems.push(
+        `${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`,
+      );
     }
+
     const lines = chunk.split('\n').filter((line) => line.trim() !== '');
     const stepIndent = lines[0]!.length - lines[0]!.trimStart().length + 2;
     let inWith = false;
+
     for (const line of lines) {
       const indent = line.length - line.trimStart().length;
       const key = /^\s*(?:- )?["']?([\w-]+)["']?\s*:(.*)$/.exec(line);
+
       if (!key) continue;
       const own = line.trimStart().startsWith('- ') ? indent + 2 : indent;
+
       if (own === stepIndent) {
         inWith = key[1] === 'with';
-        if (inWith && key[2]!.trim() !== '') problems.push(`${where}: "with:" of ${action} must be a block — its inputs are checked one by one`);
-        else if (!['uses', 'with', 'name', 'id'].includes(key[1]!)) problems.push(`${where}: "${key[1]}:" on a step of ${action} — only uses, with, name and id`);
+        if (inWith && key[2]!.trim() !== '')
+          problems.push(`${where}: "with:" of ${action} must be a block — its inputs are checked one by one`);
+        else if (!['uses', 'with', 'name', 'id'].includes(key[1]!))
+          problems.push(`${where}: "${key[1]}:" on a step of ${action} — only uses, with, name and id`);
       } else if (inWith && own > stepIndent && !(allowedInputs[action] ?? []).includes(key[1]!)) {
-        problems.push(`${where}: the input "${key[1]}" of ${action} — only ${(allowedInputs[action] ?? []).join(', ') || 'no input'}; a bundle, a pack or a query list would run code the pins and the config file do not cover`);
+        problems.push(
+          `${where}: the input "${key[1]}" of ${action} — only ${(allowedInputs[action] ?? []).join(', ') || 'no input'}; a bundle, a pack or a query list would run code the pins and the config file do not cover`,
+        );
       }
     }
   }
-  if (/^\s*(?:container|services)\s*:/m.test(code)) problems.push(`${where}: "container:" or "services:" — the job runs on the runner itself, in no image nobody pinned`);
+
+  if (/^\s*(?:container|services)\s*:/m.test(code))
+    problems.push(`${where}: "container:" or "services:" — the job runs on the runner itself, in no image nobody pinned`);
   if (/(?:^|[\s:{[,-])[&*][\w-]+/m.test(code.replace(/\$\{\{[\s\S]*?\}\}/g, '').replace(/'[^'\n]*'|"[^"\n]*"/g, ''))) {
     problems.push(`${where}: a YAML anchor or alias — it could hide a step or an input from this check`);
   }
-  if (runScripts(code).length > 0 || /(?:^|[{,\s])["']?run["']?\s*:/m.test(code)) problems.push(`${where}: a "run:" step — in the job that may write code-scanning results nothing of the repository runs`);
-  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code)) problems.push(`${where}: a secret or the token — the job must hold none beyond its own grants`);
+
+  if (runScripts(code).length > 0 || /(?:^|[{,\s])["']?run["']?\s*:/m.test(code))
+    problems.push(`${where}: a "run:" step — in the job that may write code-scanning results nothing of the repository runs`);
+  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code))
+    problems.push(`${where}: a secret or the token — the job must hold none beyond its own grants`);
   const buildModes = [...code.matchAll(/^\s*build-mode\s*:(.*)$/gm)].map((match) => match[1]!.trim());
-  if (buildModes.length === 0 || buildModes.some((mode) => mode !== 'none')) problems.push(`${where}: every "build-mode:" must be "none" — the analysis reads the source and builds nothing`);
+
+  if (buildModes.length === 0 || buildModes.some((mode) => mode !== 'none'))
+    problems.push(`${where}: every "build-mode:" must be "none" — the analysis reads the source and builds nothing`);
   if (!new RegExp(`^\\s*config-file:\\s*${RegExp.escape(CODEQL_CONFIG)}\\s*$`, 'm').test(code)) {
     problems.push(`${where}: "config-file: ${CODEQL_CONFIG}" — the scanned paths and the query suite live in the repository`);
   }
-  const languages = /^\s*language:\s*\[([^\]]*)\]\s*$/m.exec(code)?.[1]?.split(',').map((language) => language.trim()).sort().join();
-  if (languages !== 'actions,javascript-typescript') problems.push(`${where}: the matrix must be exactly javascript-typescript and actions (found ${languages || 'none'})`);
+
+  const languages = /^\s*language:\s*\[([^\]]*)\]\s*$/m
+    .exec(code)?.[1]
+    ?.split(',')
+    .map((language) => language.trim())
+    .sort()
+    .join();
+
+  if (languages !== 'actions,javascript-typescript')
+    problems.push(`${where}: the matrix must be exactly javascript-typescript and actions (found ${languages || 'none'})`);
 
   const shape = shapeOf(readFileSync(file, 'utf8'));
+
   if (shape.length !== CODEQL_SHAPE.length || shape.some((line, index) => line !== CODEQL_SHAPE[index])) {
     const first = shape.findIndex((line, index) => line !== CODEQL_SHAPE[index]);
-    problems.push(`${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — anything the checks above do not name (an env, a default, another runner, a second document, an input) fails here; a deliberate change goes into CODEQL_SHAPE too`);
+
+    problems.push(
+      `${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — anything the checks above do not name (an env, a default, another runner, a second document, an input) fails here; a deliberate change goes into CODEQL_SHAPE too`,
+    );
   }
 
   const config = join(repository, '.github/codeql/codeql-config.yml');
+
   if (!existsSync(config)) problems.push(`${where}: .github/codeql/codeql-config.yml is missing`);
   else {
     problems.push(...configProblems(yamlLines(readFileSync(config, 'utf8'))));
   }
+
   return problems;
 }
 
@@ -1310,7 +2041,7 @@ const SCORECARD_SHAPE = [
   '  push:',
   '    branches: [main]',
   '  schedule:',
-  '    - cron: \'41 5 * * 3\'',
+  "    - cron: '41 5 * * 3'",
   '  branch_protection_rule:',
   '  workflow_dispatch:',
   'permissions: {}',
@@ -1354,87 +2085,153 @@ const SCORECARD_SHAPE = [
 export function checkScorecardWorkflow(repository: string): string[] {
   const where = 'scorecard.yml';
   const file = join(repository, '.github/workflows/scorecard.yml');
+
   if (!existsSync(file)) return [`${where}: .github/workflows/scorecard.yml is missing`];
   const shape = shapeOf(readFileSync(file, 'utf8'));
+
   if (shape.length === SCORECARD_SHAPE.length && shape.every((line, index) => line === SCORECARD_SHAPE[index])) return [];
   const first = shape.findIndex((line, index) => line !== SCORECARD_SHAPE[index]);
-  return [`${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — the triggers (never a pull request), the permissions, the actions (each pinned by its full SHA), their inputs, an env, a default or a container are all listed; a deliberate change goes into SCORECARD_SHAPE too`];
+
+  return [
+    `${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — the triggers (never a pull request), the permissions, the actions (each pinned by its full SHA), their inputs, an env, a default or a container are all listed; a deliberate change goes into SCORECARD_SHAPE too`,
+  ];
 }
 
 /** The API label check: it checks out untrusted code, so it holds no token, installs nothing and runs one script of node-only imports. */
 export function checkApiLabelWorkflow(repository: string): string[] {
   const where = 'api-label.yml';
   const file = join(repository, '.github/workflows/api-label.yml');
+
   if (!existsSync(file)) return [`${where}: .github/workflows/api-label.yml is missing`];
   const problems: string[] = [];
   const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
 
   const events = eventsOf(code);
+
   if (events?.join() !== 'pull_request') {
-    problems.push(`${where}: "on:" must be exactly the pull_request event (found ${events?.join(', ') || 'no event block'}) — pull_request_target and every other event would hand a fork's code a token`);
+    problems.push(
+      `${where}: "on:" must be exactly the pull_request event (found ${events?.join(', ') || 'no event block'}) — pull_request_target and every other event would hand a fork's code a token`,
+    );
   }
-  const types = /^ {4}types:\s*\[([^\]]*)\]\s*$/m.exec(code)?.[1]?.split(',').map((type) => type.trim());
+
+  const types = /^ {4}types:\s*\[([^\]]*)\]\s*$/m
+    .exec(code)?.[1]
+    ?.split(',')
+    .map((type) => type.trim());
+
   if (!types || types.slice().sort().join() !== LABEL_EVENT_TYPES.slice().sort().join()) {
-    problems.push(`${where}: the pull_request types must be [${LABEL_EVENT_TYPES.join(', ')}] — the check has to follow every push and every label change`);
+    problems.push(
+      `${where}: the pull_request types must be [${LABEL_EVENT_TYPES.join(', ')}] — the check has to follow every push and every label change`,
+    );
   }
-  if (!/^permissions:\s*\{\}\s*$/m.test(code)) problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
+
+  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+    problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
   // Every job's `permissions:` may grant `contents: read` and nothing else.
   const grants = grantsOf(code);
   const extra = grants.filter((grant) => grant !== 'contents: read');
-  if (extra.length > 0) problems.push(`${where}: a job asks for more than "contents: read" (${extra.join(', ')}) — the checkout is all it needs`);
-  if (!grants.includes('contents: read')) problems.push(`${where}: the job must say "permissions: contents: read" — the checkout needs it, and the workflow's own permissions are empty`);
+
+  if (extra.length > 0)
+    problems.push(`${where}: a job asks for more than "contents: read" (${extra.join(', ')}) — the checkout is all it needs`);
+  if (!grants.includes('contents: read'))
+    problems.push(
+      `${where}: the job must say "permissions: contents: read" — the checkout needs it, and the workflow's own permissions are empty`,
+    );
 
   for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
-    if (!/@[0-9a-f]{40}$/.test(action!)) problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
-    if (!/^actions\/(?:checkout|setup-node)@/.test(action!)) problems.push(`${where}: "${action}" — only actions/checkout and actions/setup-node; the check runs on untrusted pull requests`);
+    if (!/@[0-9a-f]{40}$/.test(action!))
+      problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
+    if (!/^actions\/(?:checkout|setup-node)@/.test(action!))
+      problems.push(
+        `${where}: "${action}" — only actions/checkout and actions/setup-node; the check runs on untrusted pull requests`,
+      );
   }
+
   for (const chunk of code.split(/^(?=\s*- )/m)) {
     if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk)) {
-      if (!/^\s*persist-credentials:\s*false\s*$/m.test(chunk)) problems.push(`${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`);
-      if (!/^\s*fetch-depth:\s*0\s*$/m.test(chunk)) problems.push(`${where}: the checkout needs "fetch-depth: 0" — the script reads the base commit's api.md files`);
+      if (!/^\s*persist-credentials:\s*false\s*$/m.test(chunk))
+        problems.push(
+          `${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`,
+        );
+      if (!/^\s*fetch-depth:\s*0\s*$/m.test(chunk))
+        problems.push(`${where}: the checkout needs "fetch-depth: 0" — the script reads the base commit's api.md files`);
     }
+
     if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/setup-node@/m.test(chunk)) {
       const withBlock = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(chunk)?.[2] ?? '';
+
       if (!/^\s*package-manager-cache:\s*false\s*$/m.test(withBlock) || /^\s*cache:/m.test(withBlock)) {
-        problems.push(`${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — nothing is restored into a run of untrusted code`);
+        problems.push(
+          `${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — nothing is restored into a run of untrusted code`,
+        );
       }
     }
   }
-  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code)) problems.push(`${where}: a secret or the token — the check must hold none`);
+
+  if (/\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]token)|GITHUB_TOKEN/.test(code))
+    problems.push(`${where}: a secret or the token — the check must hold none`);
   const scripts = runScripts(code);
+
   for (const script of scripts) {
     const first = script.trim().split('\n')[0];
-    if (script.includes('${{')) problems.push(`${where}: an expression inside a run script ("${first}") — pass it through env:, a label name could inject commands`);
-    if (/\b(?:pnpm|npm|npx|yarn|bun|corepack)\b/.test(script)) problems.push(`${where}: a package manager in a run script ("${first}") — nothing of the pull request is installed, an install script would run its code`);
-    if (script.trim() !== 'node scripts/api-label.ts') problems.push(`${where}: a run script other than "node scripts/api-label.ts" ("${first}")`);
+
+    if (script.includes('${{'))
+      problems.push(
+        `${where}: an expression inside a run script ("${first}") — pass it through env:, a label name could inject commands`,
+      );
+    if (/\b(?:pnpm|npm|npx|yarn|bun|corepack)\b/.test(script))
+      problems.push(
+        `${where}: a package manager in a run script ("${first}") — nothing of the pull request is installed, an install script would run its code`,
+      );
+    if (script.trim() !== 'node scripts/api-label.ts')
+      problems.push(`${where}: a run script other than "node scripts/api-label.ts" ("${first}")`);
   }
-  if (scripts.length !== 1) problems.push(`${where}: exactly one run script, "node scripts/api-label.ts" (found ${scripts.length})`);
-  if (!/^\s+name:\s*api label\s*$/m.test(code)) problems.push(`${where}: the job must be named "api label" — that name is the required status check of the ruleset`);
+
+  if (scripts.length !== 1)
+    problems.push(`${where}: exactly one run script, "node scripts/api-label.ts" (found ${scripts.length})`);
+  if (!/^\s+name:\s*api label\s*$/m.test(code))
+    problems.push(`${where}: the job must be named "api label" — that name is the required status check of the ruleset`);
   if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(code)) {
     problems.push(`${where}: LABELS must be "\${{ toJSON(github.event.pull_request.labels.*.name) }}" in env`);
   }
+
   // The merge commit's first parent is the base of the merge commit GitHub built last; `base.sha` may date from another moment than that commit.
-  if (/\bbase\.sha\b|\bBASE_SHA\b/.test(code)) problems.push(`${where}: the script compares the merge commit with its first parent — base.sha may date from another moment than the merge commit and would show what merged in between as the pull request's change`);
+  if (/\bbase\.sha\b|\bBASE_SHA\b/.test(code))
+    problems.push(
+      `${where}: the script compares the merge commit with its first parent — base.sha may date from another moment than the merge commit and would show what merged in between as the pull request's change`,
+    );
   // The script runs next to the pull request's own code: what it imports is what it executes.
   for (const script of ['scripts/api-label.ts', 'scripts/api-snapshot.ts']) {
     const path = join(repository, script);
+
     if (!existsSync(path)) {
       problems.push(`${where}: ${script} is missing`);
       continue;
     }
+
     const withSnapshot = script === 'scripts/api-label.ts';
-    const source = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const source = readFileSync(path, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
     const specifiers = [...source.matchAll(/\b(?:from|import|require)\s*\(?\s*(['"`])(.+?)\1/g)].map((match) => match[2]!);
-    for (const name of specifiers.filter((specifier) => !specifier.startsWith('node:') && !(withSnapshot && specifier === './api-snapshot.ts'))) {
-      problems.push(`${where}: ${script} imports "${name}" — it may load only node:*${withSnapshot ? ' and ./api-snapshot.ts' : ''}, the workflow installs nothing`);
+
+    for (const name of specifiers.filter(
+      (specifier) => !specifier.startsWith('node:') && !(withSnapshot && specifier === './api-snapshot.ts'),
+    )) {
+      problems.push(
+        `${where}: ${script} imports "${name}" — it may load only node:*${withSnapshot ? ' and ./api-snapshot.ts' : ''}, the workflow installs nothing`,
+      );
     }
   }
+
   return problems;
 }
 
 /** `.github/release.yml` is what the release rules generate. */
 export function checkReleaseConfig(repository: string): string[] {
-  return releaseConfigCurrent(repository) ? [] : [`${RELEASE_CONFIG}: missing or out of date — run node scripts/release-rules.ts`];
+  return releaseConfigCurrent(repository)
+    ? []
+    : [`${RELEASE_CONFIG}: missing or out of date — run node scripts/release-rules.ts`];
 }
 
 /** 7 · licence and policies. */
@@ -1442,28 +2239,45 @@ export function checkPolicies(repository: string): string[] {
   const problems: string[] = [];
   const read = (file: string) => (existsSync(join(repository, file)) ? readFileSync(join(repository, file), 'utf8') : undefined);
   const license = read('LICENSE');
+
   if (!license?.startsWith('MIT License') || !/^Copyright \(c\) \d{4}(?:-\d{4})? BespokeCode\b/m.test(license)) {
     problems.push('LICENSE: MIT with "Copyright (c) <year> BespokeCode"');
   }
+
   const contributing = read('CONTRIBUTING.md');
-  if (!contributing || !/Developer Certificate of Origin/.test(contributing) || !/Signed-off-by:/.test(contributing) || !/git commit -s\b/.test(contributing)) {
+
+  if (
+    !contributing ||
+    !/Developer Certificate of Origin/.test(contributing) ||
+    !/Signed-off-by:/.test(contributing) ||
+    !/git commit -s\b/.test(contributing)
+  ) {
     problems.push('CONTRIBUTING.md: the DCO — "Developer Certificate of Origin", the Signed-off-by line, git commit -s');
   }
+
   const security = read('SECURITY.md');
-  if (!security || !/private\s+vulnerability\s+reporting/i.test(security)) problems.push('SECURITY.md: reports go through GitHub private vulnerability reporting');
+
+  if (!security || !/private\s+vulnerability\s+reporting/i.test(security))
+    problems.push('SECURITY.md: reports go through GitHub private vulnerability reporting');
   const readme = read('README.md');
-  if (!readme || !/^## Versions and deprecations$/m.test(readme)) problems.push('README.md: the deprecation policy, "## Versions and deprecations"');
+
+  if (!readme || !/^## Versions and deprecations$/m.test(readme))
+    problems.push('README.md: the deprecation policy, "## Versions and deprecations"');
+
   return problems;
 }
 
 function actionlint(repository: string): string | undefined {
   const result = spawnSync('actionlint', [], { cwd: repository, encoding: 'utf8' });
+
   if (result.error) return undefined;
+
   return result.status === 0 ? '' : (result.stdout + result.stderr).trim();
 }
 
 export function check(repository: string = root): string[] {
   const packages = frameworkPackages(repository);
+
   return [
     ...checkVersion(repository, packages),
     ...checkPackageNames(packages),
@@ -1486,8 +2300,10 @@ export function check(repository: string = root): string[] {
 if (import.meta.main) {
   const problems = check();
   const lint = actionlint(root);
+
   if (lint) problems.push(`actionlint:\n${lint.replace(/^/gm, '    ')}`);
   const packages = frameworkPackages(root);
+
   if (problems.length > 0) {
     for (const problem of problems) console.error(`✗ ${problem}`);
     console.error(`\ncheck-release: ${problems.length} problem${problems.length === 1 ? '' : 's'}.`);
@@ -1495,6 +2311,7 @@ if (import.meta.main) {
   } else {
     const upgrading = Object.values(UPGRADING_ANCHORS).reduce((sum, list) => sum + list.length, 0);
     const guide = Object.keys(UPGRADING_ANCHORS).length === 0 ? 'UPGRADING.md (no entry yet)' : `${upgrading} UPGRADING entries`;
+
     console.log(
       `check-release: ${packages.length} packages at ${packages[0]?.manifest.version}, their changelogs, release.yml, pr-label.yml, api-label.yml, kysely-canary.yml, codeql.yml, scorecard.yml, .github/release.yml,` +
         ` npm-trust.sh, ${guide} and the policies are in order${lint === undefined ? ' (actionlint not installed — skipped)' : ', actionlint clean'}.`,

@@ -7,10 +7,12 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8').repl
 function topLevel(source: string): { order: string; prelude: string; inside: string; outside: string } {
   const statement = /^\s*(@layer[^{;]*;)/.exec(source);
   const order = statement?.[1] ?? '';
+
   source = source.slice(statement ? statement[0].length : 0);
   const open = source.indexOf('{');
   let depth = 0;
   let close = -1;
+
   for (let i = open; i < source.length; i++) {
     if (source[i] === '{') depth++;
     else if (source[i] === '}' && --depth === 0) {
@@ -18,6 +20,7 @@ function topLevel(source: string): { order: string; prelude: string; inside: str
       break;
     }
   }
+
   return {
     order,
     prelude: source.slice(0, open).trim(),

@@ -10,6 +10,7 @@ export class CookieEncryption {
 
   except(...names: string[]): this {
     for (const name of names) this.#except.add(name);
+
     return this;
   }
 
@@ -40,7 +41,9 @@ export class EncryptCookies {
         try {
           if (!this.#encrypter.decryptWithAge) return await this.#encrypter.decrypt(value, `cookie:${name}`);
           const opened = await this.#encrypter.decryptWithAge(value, `cookie:${name}`);
+
           if (opened.stale) ctx.cookies.markStale(name);
+
           return opened.value;
         } catch (error) {
           if (error instanceof DecryptError) return undefined;
@@ -50,6 +53,7 @@ export class EncryptCookies {
       encode: (name, value) =>
         this.#settings.isEncrypted(name) ? this.#encrypter.encrypt(value, `cookie:${name}`) : Promise.resolve(value),
     });
+
     return next();
   }
 }

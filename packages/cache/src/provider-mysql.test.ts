@@ -8,57 +8,88 @@ import { CacheServiceProvider } from './index.ts';
 import { freshMysql } from './__fixtures__/stores.ts';
 
 // An app that selects MySQL with `DB_DRIVER=mysql`: the store the provider makes runs on it.
-describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('CACHE_DRIVER=database on MySQL, with the store the provider makes', () => {
-  let app: Application;
-  let cache: Cache;
-  let connections: Connections;
-  let drop: () => Promise<void>;
+describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)(
+  'CACHE_DRIVER=database on MySQL, with the store the provider makes',
+  () => {
+    let app: Application;
+    let cache: Cache;
+    let connections: Connections;
+    let drop: () => Promise<void>;
 
-  beforeAll(async () => {
-    const fresh = await freshMysql();
-    drop = fresh.close;
-    app = await createApplication(
-      { root: workspaceTempDir('marmeon-cache-provider-mysql-'), discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider, CacheServiceProvider] },
-      { env: { APP_KEY: generateKey(), CACHE_DRIVER: 'database', LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url } },
-    );
-    connections = app.container.make(Connections);
-    cache = app.container.make(Cache);
-  }, 60_000);
+    beforeAll(async () => {
+      const fresh = await freshMysql();
 
-  afterAll(async () => {
-    try {
-      await app?.shutdown();
-    } finally {
-      await drop?.();
-    }
-  });
+      drop = fresh.close;
+      app = await createApplication(
+        {
+          root: workspaceTempDir('marmeon-cache-provider-mysql-'),
+          discover: false,
+          providers: [EncryptionServiceProvider, DatabaseServiceProvider, CacheServiceProvider],
+        },
+        {
+          env: {
+            APP_KEY: generateKey(),
+            CACHE_DRIVER: 'database',
+            LOG_LEVEL: 'silent',
+            DB_MANAGED: 'false',
+            DB_DRIVER: 'mysql',
+            DB_URL: fresh.url,
+          },
+        },
+      );
+      connections = app.container.make(Connections);
+      cache = app.container.make(Cache);
+    }, 60_000);
 
-  it('puts, adds once, counts and locks through the MySQL connection', async () => {
-    await cache.put('greeting', { hello: 'world' }, 60);
-    expect(await cache.get('greeting')).toEqual({ hello: 'world' });
-    expect(await cache.add('once', 1, 60)).toBe(true);
-    expect(await cache.add('once', 2, 60)).toBe(false);
-    expect(await cache.get('once')).toBe(1);
-    await Promise.all(Array.from({ length: 10 }, () => cache.increment('hits', 1, 60)));
-    expect(await cache.get('hits')).toBe(10);
-    const first = cache.lock('job', 60, 'one');
-    expect(await first.get()).toBe(true);
-    expect(await cache.lock('job', 60, 'two').get()).toBe(false);
-    await first.release();
-    expect(await cache.lock('job', 60, 'two').get()).toBe(true);
-    expect(Number((await sql<{ count: number | string }>`select count(*) as count from cache`.execute(connections.get<any>())).rows[0]!.count)).toBeGreaterThan(0);
-  });
+    afterAll(async () => {
+      try {
+        await app?.shutdown();
+      } finally {
+        await drop?.();
+      }
+    });
 
-  it('keeps an entry written inside a transaction that rolls back, in the MySQL table', async () => {
-    expect(cache).toBeInstanceOf(StoreCache);
-    class Rollback extends Error {}
-    await expect(
-      connections.transaction(async () => {
-        await cache.put('survivor', 'data', 60);
-        throw new Rollback();
-      }),
-    ).rejects.toBeInstanceOf(Rollback);
-    expect(await cache.get('survivor')).toBe('data');
-    expect(Number((await sql<{ count: number | string }>`select count(*) as count from cache where ${sql.id('key')} like '%survivor'`.execute(connections.get<any>())).rows[0]!.count)).toBe(1);
-  });
-});
+    it('puts, adds once, counts and locks through the MySQL connection', async () => {
+      await cache.put('greeting', { hello: 'world' }, 60);
+      expect(await cache.get('greeting')).toEqual({ hello: 'world' });
+      expect(await cache.add('once', 1, 60)).toBe(true);
+      expect(await cache.add('once', 2, 60)).toBe(false);
+      expect(await cache.get('once')).toBe(1);
+      await Promise.all(Array.from({ length: 10 }, () => cache.increment('hits', 1, 60)));
+      expect(await cache.get('hits')).toBe(10);
+      const first = cache.lock('job', 60, 'one');
+
+      expect(await first.get()).toBe(true);
+      expect(await cache.lock('job', 60, 'two').get()).toBe(false);
+      await first.release();
+      expect(await cache.lock('job', 60, 'two').get()).toBe(true);
+      expect(
+        Number(
+          (await sql<{ count: number | string }>`select count(*) as count from cache`.execute(connections.get<any>())).rows[0]!
+            .count,
+        ),
+      ).toBeGreaterThan(0);
+    });
+
+    it('keeps an entry written inside a transaction that rolls back, in the MySQL table', async () => {
+      expect(cache).toBeInstanceOf(StoreCache);
+      class Rollback extends Error {}
+      await expect(
+        connections.transaction(async () => {
+          await cache.put('survivor', 'data', 60);
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      expect(await cache.get('survivor')).toBe('data');
+      expect(
+        Number(
+          (
+            await sql<{
+              count: number | string;
+            }>`select count(*) as count from cache where ${sql.id('key')} like '%survivor'`.execute(connections.get<any>())
+          ).rows[0]!.count,
+        ),
+      ).toBe(1);
+    });
+  },
+);

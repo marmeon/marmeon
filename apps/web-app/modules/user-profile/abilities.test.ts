@@ -75,11 +75,21 @@ describe('abilities in the frontend — an explicit, typed projection', () => {
   });
 
   it('a partial reload for other props runs no projection (lazy props)', async () => {
-    await app.actingAs(alan).reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] }).get(profile(ada)).assertOk();
+    await app
+      .actingAs(alan)
+      .reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] })
+      .get(profile(ada))
+      .assertOk();
     // `viewEmail` stays: the e-mail prop is decided eagerly in the controller (it is no projection) — every request pays it.
     expect(asked).toEqual(['profile.viewEmail']);
     asked = [];
-    const page = (await app.actingAs(alan).reloading<ShowUserProfileController>('user-profile/Show', { only: ['abilities'] }).get(profile(ada)).assertOk()).page()!;
+    const page = (
+      await app
+        .actingAs(alan)
+        .reloading<ShowUserProfileController>('user-profile/Show', { only: ['abilities'] })
+        .get(profile(ada))
+        .assertOk()
+    ).page()!;
     expect(page.props).toEqual({ abilities: { update: false }, errors: {}, _conflict: null });
     expect(asked.sort()).toEqual(['profile.update', 'profile.viewEmail']);
   });
@@ -88,17 +98,39 @@ describe('abilities in the frontend — an explicit, typed projection', () => {
     const [theirs] = linksOf((await app.actingAs(alan).navigating().get(profile(ada)).assertOk()).page()!.props);
     expect(theirs!.can.delete).toBe(false);
     // The devtools flip `can.delete` to true, or a script sends the request without the UI: refused all the same.
-    await app.actingAs(alan).acting().delete(`${profile(ada)}/links/${theirs!.id}`).assertForbidden();
-    await app.actingAs(alan).expectingJson().put(profile(ada), { json: { name: 'Mallory', bio: '' } }).assertForbidden();
-    await app.actingAs(alan).navigating().get(`${profile(ada)}/edit`).assertForbidden();
+    await app
+      .actingAs(alan)
+      .acting()
+      .delete(`${profile(ada)}/links/${theirs!.id}`)
+      .assertForbidden();
+    await app
+      .actingAs(alan)
+      .expectingJson()
+      .put(profile(ada), { json: { name: 'Mallory', bio: '' } })
+      .assertForbidden();
+    await app
+      .actingAs(alan)
+      .navigating()
+      .get(`${profile(ada)}/edit`)
+      .assertForbidden();
     await app.assertDatabaseHas('profile_links', { id: theirs!.id });
   });
 
   it('refreshes with the data it is about: a link added and the profile reloaded brings the new link’s `can`', async () => {
-    await app.actingAs(ada).acting().post(`${profile(ada)}/links`, { json: { label: 'Blog', url: 'https://blog.example' } }).assertActionRedirect(profile(ada));
+    await app
+      .actingAs(ada)
+      .acting()
+      .post(`${profile(ada)}/links`, { json: { label: 'Blog', url: 'https://blog.example' } })
+      .assertActionRedirect(profile(ada));
     asked = [];
     // What the action's `reload: router.reloading({ only: ['profile'] })` asks — the abilities live inside the prop.
-    const page = (await app.actingAs(ada).reloading<ShowUserProfileController>('user-profile/Show', { only: ['profile'] }).get(profile(ada)).assertOk()).page()!;
+    const page = (
+      await app
+        .actingAs(ada)
+        .reloading<ShowUserProfileController>('user-profile/Show', { only: ['profile'] })
+        .get(profile(ada))
+        .assertOk()
+    ).page()!;
     expect(linksOf(page.props).find((link) => link.label === 'Blog')?.can).toEqual({ delete: true });
     expect(asked.filter((name) => name === 'link.delete')).toHaveLength(3);
     // The page-level `abilities` is a prop of its own: not sent unless named (it does not depend on the links).
@@ -110,7 +142,9 @@ describe('abilities in the frontend — an explicit, typed projection', () => {
       .actingAs(ada)
       .navigating()
       .get(`${profile(ada)}/edit`)
-      .assertPage<EditUserProfileController>('user-profile/Edit', (props) => expect(props.profile.links.map((link) => link.can)).toEqual([{ delete: true }, { delete: true }]));
+      .assertPage<EditUserProfileController>('user-profile/Edit', (props) =>
+        expect(props.profile.links.map((link) => link.can)).toEqual([{ delete: true }, { delete: true }]),
+      );
   });
 
   it('an island projects its own: “Edit profile” only next to your own sign-in', async () => {

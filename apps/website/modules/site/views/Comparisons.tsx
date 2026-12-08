@@ -6,7 +6,14 @@ import { STATUSES, type FeatureKey, type FeatureStatus } from '../comparisons.ts
 import { comparisonsNodes } from '../structured-data.ts';
 
 /** `/compare`: the status matrix with its legend, then the comparison pages as cards, grouped. */
-export default function Comparisons({ description, path, features, marmeon, rows, groups }: PageProps<ShowComparisonsController>) {
+export default function Comparisons({
+  description,
+  path,
+  features,
+  marmeon,
+  rows,
+  groups,
+}: PageProps<ShowComparisonsController>) {
   const cell = (status: FeatureStatus, key: FeatureKey) => (
     <td key={key}>
       <span className={`compare-dot compare-dot-${status}`}>
@@ -16,15 +23,21 @@ export default function Comparisons({ description, path, features, marmeon, rows
   );
   return (
     <div className="compare-page">
-      <SiteHead title="Marmeon compared" description={description} path={path} nodes={(site) => comparisonsNodes(site, description)} />
+      <SiteHead
+        title="Marmeon compared"
+        description={description}
+        path={path}
+        nodes={(site) => comparisonsNodes(site, description)}
+      />
       <article className="compare-article">
         <header className="compare-head">
           <p className="compare-eyebrow">Compare</p>
           <h1>Marmeon compared</h1>
           <p className="compare-lead">
-            These pages set Marmeon next to tools you may know. Each one says what both are, where they differ, when Marmeon is the better choice and when the other tool is,
-            and what to know when you move over. The matrix shows at a glance what each brings; the facts about the other tool come from its official documentation and carry
-            the month they were checked.
+            These pages set Marmeon next to tools you may know. Each one says what both are, where they differ, when Marmeon is
+            the better choice and when the other tool is, and what to know when you move over. The matrix shows at a glance what
+            each brings; the facts about the other tool come from its official documentation and carry the month they were
+            checked.
           </p>
         </header>
         {rows.length > 0 && (
@@ -62,7 +75,8 @@ export default function Comparisons({ description, path, features, marmeon, rows
               {(Object.keys(STATUSES) as FeatureStatus[]).map((status) => (
                 <div key={status}>
                   <dt>
-                    <span className={`compare-dot compare-dot-${status}`} aria-hidden="true" />{` ${STATUSES[status].label}`}
+                    <span className={`compare-dot compare-dot-${status}`} aria-hidden="true" />
+                    {` ${STATUSES[status].label}`}
                   </dt>
                   <dd>{STATUSES[status].meaning}</dd>
                 </div>

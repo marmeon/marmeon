@@ -16,16 +16,22 @@ describe('the hero stack', () => {
     expect(stack.layers.at(-1)).toMatchObject({ title: 'Database', href: '/docs/migrations' });
     expect(stack.above[0]).toEqual({ title: 'Auth', href: '/docs/authentication' });
     const names = [...STACK_BATTERIES.above, ...STACK_BATTERIES.below].map((chip) => chip.name);
-    expect([...stack.above, ...stack.below].map((chip) => chip.href)).toEqual(names.map((name) => `/docs/${PACKAGES.find((entry) => entry.name === name)!.docs}`));
+    expect([...stack.above, ...stack.below].map((chip) => chip.href)).toEqual(
+      names.map((name) => `/docs/${PACKAGES.find((entry) => entry.name === name)!.docs}`),
+    );
   });
 
   it('throws for a docs slug that the docs do not list', () => {
     const layers = [...STACK_LAYERS, { title: 'Ghost', note: 'None', docs: 'no-such-page' }];
-    expect(() => buildStack(docs, PACKAGES, { layers, batteries: STACK_BATTERIES })).toThrow("the docs page 'no-such-page', which docs.config.ts does not list");
+    expect(() => buildStack(docs, PACKAGES, { layers, batteries: STACK_BATTERIES })).toThrow(
+      "the docs page 'no-such-page', which docs.config.ts does not list",
+    );
   });
 
   it('throws for a package that packages.ts does not list', () => {
     const batteries = { above: [{ name: '@marmeon/ghost', label: 'Ghost' }], below: [] };
-    expect(() => buildStack(docs, PACKAGES, { layers: STACK_LAYERS, batteries })).toThrow("the package '@marmeon/ghost', which packages.ts does not list");
+    expect(() => buildStack(docs, PACKAGES, { layers: STACK_LAYERS, batteries })).toThrow(
+      "the package '@marmeon/ghost', which packages.ts does not list",
+    );
   });
 });

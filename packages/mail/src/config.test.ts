@@ -11,6 +11,7 @@ describe('MailConfig: variable names', () => {
 
   it('stops the start when MAIL_MAILER is set, instead of falling back to the log', async () => {
     const error = await resolve({ MAIL_MAILER: 'smtp' }).catch((caught: unknown) => caught);
+
     expect(error).toBeInstanceOf(ConfigError);
     expect((error as ConfigError).message).toContain('MAIL_MAILER was renamed MAIL_DRIVER');
   });
@@ -20,7 +21,10 @@ describe('MailConfig: switches', () => {
   it('reads MAIL_SECURE and MAIL_REQUIRE_TLS as booleans, with their defaults', async () => {
     expect((await resolve({})).smtp).toMatchObject({ secure: false, requireTls: true });
     expect((await resolve({ MAIL_SECURE: '1', MAIL_REQUIRE_TLS: '0' })).smtp).toMatchObject({ secure: true, requireTls: false });
-    expect((await resolve({ MAIL_SECURE: 'TRUE', MAIL_REQUIRE_TLS: 'False' })).smtp).toMatchObject({ secure: true, requireTls: false });
+    expect((await resolve({ MAIL_SECURE: 'TRUE', MAIL_REQUIRE_TLS: 'False' })).smtp).toMatchObject({
+      secure: true,
+      requireTls: false,
+    });
   });
 
   it('refuses a spelling that is no boolean', async () => {

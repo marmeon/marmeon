@@ -23,10 +23,17 @@ export class ShowLineHomeController extends Controller {
     const { name, version, repository } = ctx.params.line;
     if (prefersMarkdown(ctx.request)) {
       const url = (path: string) => publicUrl(this.#app, path);
-      const header = llmsHeader({ version, docsUrl: url(`/docs/${name}`), fullUrl: url(`/docs/${name}/llms-full.txt`), line: { name, newestUrl: url('/docs') } });
+      const header = llmsHeader({
+        version,
+        docsUrl: url(`/docs/${name}`),
+        fullUrl: url(`/docs/${name}/llms-full.txt`),
+        line: { name, newestUrl: url('/docs') },
+      });
       return markdownResponse(llmsIndex(header, llmsSections(repository, url)), url('/docs'));
     }
-    const sections = repository.sections().map(({ title, pages }) => ({ title, pages: pages.map(({ label, path }) => ({ label, path })) }));
+    const sections = repository
+      .sections()
+      .map(({ title, pages }) => ({ title, pages: pages.map(({ label, path }) => ({ label, path })) }));
     return this.view('docs/LineHome', { line: { name, version }, sections });
   }
 }

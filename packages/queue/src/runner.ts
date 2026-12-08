@@ -1,9 +1,26 @@
-import { Application, Clock, durationToSeconds, outsideTransaction, type Container, type Duration, type StandardIssue } from '@marmeon/core';
+import {
+  Application,
+  Clock,
+  durationToSeconds,
+  outsideTransaction,
+  type Container,
+  type Duration,
+  type StandardIssue,
+} from '@marmeon/core';
 import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, JobContext, JobMiddleware, JobMiddlewareContext, PendingJob } from './job.ts';
-import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
+import {
+  JOB_LOCKS,
+  JOB_REGISTRY,
+  JOB_ATTEMPT_STATE,
+  JOB_RELEASE_UNCOUNTED,
+  runOnce,
+  type AttemptLocks,
+  type AttemptState,
+  type CacheSource,
+} from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
 
@@ -21,6 +38,7 @@ export interface PayloadCipher {
 export function cipherContext(name: string, version: number = RECORD_VERSION, uuid?: string): string {
   if (version === RECORD_VERSION) return `queue:v${version}:${name}`;
   if (uuid === undefined) throw new Error(`The context of a payload of version ${version} needs the id of its job.`);
+
   return `queue:v${version}:${name}:${uuid}`;
 }
 
@@ -49,6 +67,7 @@ export function describeIssues(issues: readonly StandardIssue[]): string {
   return issues
     .map((issue) => {
       const path = (issue.path ?? []).map((segment) => String(typeof segment === 'object' ? segment.key : segment)).join('.');
+
       return path ? `${path}: ${issue.message}` : issue.message;
     })
     .join('; ');
@@ -60,24 +79,41 @@ export function describeIssues(issues: readonly StandardIssue[]): string {
  */
 export function schemaMismatch(job: string, issues: readonly StandardIssue[], what: 'data' | 'result' = 'data'): Error {
   // A key of a record is data (an email address): only what looks like a declared field name stays, else `*`.
-  const segment = (key: unknown) => (typeof key === 'number' ? String(key) : /^[A-Za-z_$][\w$]{0,31}$/.test(String(key)) ? String(key) : '*');
-  const paths = [...new Set(issues.map((issue) => (issue.path ?? []).map((part) => segment(typeof part === 'object' ? part.key : part)).join('.') || '(root)'))];
+  const segment = (key: unknown) =>
+    typeof key === 'number' ? String(key) : /^[A-Za-z_$][\w$]{0,31}$/.test(String(key)) ? String(key) : '*';
+  const paths = [
+    ...new Set(
+      issues.map(
+        (issue) => (issue.path ?? []).map((part) => segment(typeof part === 'object' ? part.key : part)).join('.') || '(root)',
+      ),
+    ),
+  ];
+
   return new Error(`The ${what} of ${job} does not match its schema (fields: ${paths.join(', ')}).`);
 }
 
 /** Whether a job's payload is encrypted: any truthy `static encrypted`, as the queue encrypts it. @internal */
 export function isEncryptedJob(job: unknown): boolean {
   // Fails closed: anything with a truthy `encrypted` counts, whatever a JS caller passed; only null and primitives do not.
-  return job !== null && (typeof job === 'object' || typeof job === 'function') && Boolean((job as { encrypted?: unknown }).encrypted);
+  return (
+    job !== null && (typeof job === 'object' || typeof job === 'function') && Boolean((job as { encrypted?: unknown }).encrypted)
+  );
 }
 
 /** Validates a payload against a job's schema; the schema's output, or a {@link JobPayloadError}. */
-export async function validatePayload(job: JobClass, payload: unknown, when: 'dispatch' | 'run', encrypted: boolean = isEncryptedJob(job)): Promise<unknown> {
+export async function validatePayload(
+  job: JobClass,
+  payload: unknown,
+  when: 'dispatch' | 'run',
+  encrypted: boolean = isEncryptedJob(job),
+): Promise<unknown> {
   const result = await job.schema['~standard'].validate(payload);
+
   if (result.issues) {
     // The issues quote the values, and the message reaches retries, `failed_jobs` and reporters (a dispatch often runs inside
     // another job): for an encrypted payload — as stored, or as the class declares it — the message names the fields only.
     const detail = encrypted ? undefined : describeIssues(result.issues);
+
     throw new JobPayloadError(
       detail === undefined
         ? schemaMismatch(job.job, result.issues).message
@@ -87,18 +123,23 @@ export async function validatePayload(job: JobClass, payload: unknown, when: 'di
       result.issues,
     );
   }
+
   return result.value;
 }
 
 /** The payload as the queue stores it: JSON — what a worker will see is checked now, at dispatch. */
 export function toJson(job: JobClass, payload: unknown): unknown {
   let json: string | undefined;
+
   try {
     json = JSON.stringify(payload);
   } catch (error) {
     throw new JobPayloadError(`The payload of ${job.job} cannot be stored as JSON: ${(error as Error).message}`);
   }
-  if (json === undefined) throw new JobPayloadError(`The payload of ${job.job} cannot be stored as JSON (it is ${typeof payload}).`);
+
+  if (json === undefined)
+    throw new JobPayloadError(`The payload of ${job.job} cannot be stored as JSON (it is ${typeof payload}).`);
+
   return JSON.parse(json);
 }
 
@@ -106,9 +147,13 @@ export function toJson(job: JobClass, payload: unknown): unknown {
 export function delaySeconds(delay: Duration | undefined): number {
   if (delay === undefined) return 0;
   const seconds = durationToSeconds(delay);
+
   if (!Number.isFinite(seconds) || seconds < 0 || seconds > MAX_DELAY_SECONDS) {
-    throw new QueueError(`A delay must be seconds from 0 to ${MAX_DELAY_SECONDS} (or a duration), not ${typeof delay === 'number' ? String(delay) : `a duration of ${seconds} seconds`}.`);
+    throw new QueueError(
+      `A delay must be seconds from 0 to ${MAX_DELAY_SECONDS} (or a duration), not ${typeof delay === 'number' ? String(delay) : `a duration of ${seconds} seconds`}.`,
+    );
   }
+
   return seconds;
 }
 
@@ -118,14 +163,19 @@ export { PRIORITY_LIMIT };
 export function priorityOf(priority: unknown): number {
   if (priority === undefined) return 0;
   if (typeof priority !== 'number' || !Number.isInteger(priority) || Math.abs(priority) > PRIORITY_LIMIT) {
-    throw new QueueError(`A priority must be a whole number from -${PRIORITY_LIMIT} to ${PRIORITY_LIMIT}, not ${typeof priority === 'number' ? String(priority) : `a value of type ${priority === null ? 'null' : typeof priority}`}.`);
+    throw new QueueError(
+      `A priority must be a whole number from -${PRIORITY_LIMIT} to ${PRIORITY_LIMIT}, not ${typeof priority === 'number' ? String(priority) : `a value of type ${priority === null ? 'null' : typeof priority}`}.`,
+    );
   }
+
   return priority;
 }
 
 /** The priority a stored record carries: a whole number from -1000 to 1000 but 0; anything else is no priority. */
 export function storedPriority(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value !== 0 && Math.abs(value) <= PRIORITY_LIMIT ? value : undefined;
+  return typeof value === 'number' && Number.isInteger(value) && value !== 0 && Math.abs(value) <= PRIORITY_LIMIT
+    ? value
+    : undefined;
 }
 
 /** A queued job, ready to run — or why it cannot. */
@@ -135,12 +185,23 @@ export type Prepared =
    * Never runnable, by any worker: no job record, no version, a broken chain, an unreadable or forged payload — failed at once.
    * `identity`: what a payload that is no record still says about itself, to label the failure.
    */
-  | { readonly kind: 'poison'; readonly record: JobRecord | undefined; readonly reason: string; readonly identity?: RecordIdentity }
+  | {
+      readonly kind: 'poison';
+      readonly record: JobRecord | undefined;
+      readonly reason: string;
+      readonly identity?: RecordIdentity;
+    }
   /**
    * Not runnable by this worker, perhaps by another: a newer record version, no class for this name in this app, a payload the
    * schema rejects (a rolling deploy). Put back untouched until a worker can read it — see {@link FOREIGN_LIMIT_SECONDS}.
    */
-  | { readonly kind: 'foreign'; readonly reason: string; readonly envelope: RecordEnvelope; readonly record: JobRecord | undefined; readonly issues?: readonly StandardIssue[] };
+  | {
+      readonly kind: 'foreign';
+      readonly reason: string;
+      readonly envelope: RecordEnvelope;
+      readonly record: JobRecord | undefined;
+      readonly issues?: readonly StandardIssue[];
+    };
 
 /** What every version of the record keeps in place: the fields a worker may read of a record it does not understand. */
 export interface RecordEnvelope {
@@ -184,7 +245,11 @@ export interface RunAttempt {
    */
   readonly readCancelled?: (id: string) => Promise<boolean | undefined>;
   /** Queues jobs into the batch `id` for `job.batch.add()`, resolving with their ids. Without it the batch takes none: a connection that keeps no batches has nothing to add to. */
-  readonly addToBatch?: (id: string, jobs: readonly PendingJob[], inherit: { readonly priority: number | undefined }) => Promise<string[]>;
+  readonly addToBatch?: (
+    id: string,
+    jobs: readonly PendingJob[],
+    inherit: { readonly priority: number | undefined },
+  ) => Promise<string[]>;
   /** Reads the children of the flow `id` for `job.children()`. Without it `children()` of a parent throws a `QueueError`: a connection that keeps no flows. */
   readonly readChildren?: (id: string) => Promise<readonly ChildOutcome[]>;
   /** Reads the results of the children of the flow `id` that ran `job`, in the order of the children, for `job.childResults()`. Without it `childResults()` of a parent throws a `QueueError`. */
@@ -203,7 +268,15 @@ export interface Attempted {
 }
 
 /** The outcome a job chose through its `JobContext`, if any. */
-export type Requested = { readonly kind: 'discard'; readonly reason: string | undefined } | { readonly kind: 'release'; readonly delay: number; readonly uncounted?: true; readonly reason?: 'rate-limited' | 'throttled' } | { readonly kind: 'fail'; readonly reason: string | Error };
+export type Requested =
+  | { readonly kind: 'discard'; readonly reason: string | undefined }
+  | {
+      readonly kind: 'release';
+      readonly delay: number;
+      readonly uncounted?: true;
+      readonly reason?: 'rate-limited' | 'throttled';
+    }
+  | { readonly kind: 'fail'; readonly reason: string | Error };
 
 /**
  * Turns a queued payload into a job to run, and runs it — shared by the worker and the `sync` connection: the class from
@@ -221,7 +294,12 @@ export class JobRunner {
     this.#container = container;
     this.#registry = registry;
     this.#cipher = cipher;
-    this.#cache = cache ?? (() => Promise.reject(new QueueSetupError('job.once() and job middleware need the app\'s cache — this runner was built without one.')));
+    this.#cache =
+      cache ??
+      (() =>
+        Promise.reject(
+          new QueueSetupError("job.once() and job middleware need the app's cache — this runner was built without one."),
+        ));
   }
 
   /** The app's cipher, for the results of encrypted jobs. */
@@ -241,29 +319,66 @@ export class JobRunner {
 
   async prepare(payload: string): Promise<Prepared> {
     const parsed = parseRecord(payload);
-    if (parsed.kind === 'invalid') return { kind: 'poison', record: undefined, reason: parsed.reason, ...(parsed.identity ? { identity: parsed.identity } : {}) };
+
+    if (parsed.kind === 'invalid')
+      return {
+        kind: 'poison',
+        record: undefined,
+        reason: parsed.reason,
+        ...(parsed.identity ? { identity: parsed.identity } : {}),
+      };
     if (parsed.kind === 'foreign') {
-      return { kind: 'foreign', reason: `The record is version ${parsed.envelope.v}, newer than this worker reads (${supportedVersions()}).`, envelope: parsed.envelope, record: undefined };
+      return {
+        kind: 'foreign',
+        reason: `The record is version ${parsed.envelope.v}, newer than this worker reads (${supportedVersions()}).`,
+        envelope: parsed.envelope,
+        record: undefined,
+      };
     }
+
     const { record } = parsed;
     const job = this.#registry.get(record.job);
+
     if (!job) {
-      return { kind: 'foreign', reason: `No job named "${record.job}" is registered in this app (a deploy in progress, or a module's jobs: [...] is missing it).`, envelope: envelopeOf(record), record };
+      return {
+        kind: 'foreign',
+        reason: `No job named "${record.job}" is registered in this app (a deploy in progress, or a module's jobs: [...] is missing it).`,
+        envelope: envelopeOf(record),
+        record,
+      };
     }
 
     let data: unknown = record.data;
+
     if (isEncryptedJob(job) && !record.encrypted) {
-      return { kind: 'poison', record, reason: `${record.job} takes an encrypted payload (static encrypted), but this one is plain — not queued by this app.` };
+      return {
+        kind: 'poison',
+        record,
+        reason: `${record.job} takes an encrypted payload (static encrypted), but this one is plain — not queued by this app.`,
+      };
     }
+
     if (record.encrypted) {
-      if (typeof data !== 'string') return { kind: 'poison', record, reason: `The encrypted payload of ${record.job} is not a ciphertext.` };
+      if (typeof data !== 'string')
+        return { kind: 'poison', record, reason: `The encrypted payload of ${record.job} is not a ciphertext.` };
       let plain: string;
+
       try {
         plain = await (await this.#cipher()).decrypt(data, cipherContext(record.job, record.v, record.uuid));
       } catch (error) {
         // Only a failed decryption is held; any other error is a fault of this worker and fails the record at once.
-        const DecryptError = await import('@marmeon/encryption').then((module) => module.DecryptError, () => undefined);
-        if (DecryptError === undefined || !(error instanceof DecryptError)) return { kind: 'poison', record, reason: `The encrypted payload of ${record.job} could not be read: ${(error as Error).message}` };
+        const DecryptError = await import('@marmeon/encryption').then(
+          (module) => module.DecryptError,
+          () => undefined,
+        );
+
+        if (DecryptError === undefined || !(error instanceof DecryptError))
+          return {
+            kind: 'poison',
+            record,
+            reason: `The encrypted payload of ${record.job} could not be read: ${(error as Error).message}`,
+          };
+
         return {
           kind: 'foreign',
           reason: `The encrypted payload of ${record.job} cannot be decrypted with APP_KEY or APP_PREVIOUS_KEYS: a key this worker does not know yet (a rotation in progress), or not this app's.`,
@@ -271,6 +386,7 @@ export class JobRunner {
           record,
         };
       }
+
       try {
         data = JSON.parse(plain);
       } catch {
@@ -278,15 +394,26 @@ export class JobRunner {
         return { kind: 'poison', record, reason: `The encrypted payload of ${record.job} is not JSON after decryption.` };
       }
     }
+
     try {
       // `isEncryptedJob(job)` is defensive: a plain record for an encrypted class is poisoned above.
       const payload = await validatePayload(job, data, 'run', isEncryptedJob(job) || record.encrypted === true);
-      const unknown = await (job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> })[TARGET_UNKNOWN]?.(this.#container, payload);
+      const unknown = await (
+        job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> }
+      )[TARGET_UNKNOWN]?.(this.#container, payload);
+
       if (unknown) return { kind: 'foreign', reason: unknown, envelope: envelopeOf(record), record };
+
       return { kind: 'ready', record, job, payload };
     } catch (error) {
       // A newer release may have widened the schema (a new enum member): another worker may accept what this one rejects.
-      return { kind: 'foreign', reason: (error as Error).message, envelope: envelopeOf(record), record, ...(error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}) };
+      return {
+        kind: 'foreign',
+        reason: (error as Error).message,
+        envelope: envelopeOf(record),
+        record,
+        ...(error instanceof JobPayloadError && error.issues.length > 0 ? { issues: error.issues } : {}),
+      };
     }
   }
 
@@ -295,10 +422,7 @@ export class JobRunner {
    * the job asked for through its context (`discard`, `release`, `fail`), if anything, and what became of its result; rejects with what it threw.
    * Traced on the `queue.job` channel while something listens.
    */
-  run(
-    prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: RunAttempt,
-  ): Promise<Attempted> {
+  run(prepared: Extract<Prepared, { kind: 'ready' }>, attempt: RunAttempt): Promise<Attempted> {
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
     const { record } = prepared;
     const message: QueueJobMessage = {
@@ -314,15 +438,30 @@ export class JobRunner {
       // `isEncryptedJob(prepared.job)` is defensive: a plain record for an encrypted class is poisoned before a job is prepared.
       encrypted: isEncryptedJob(prepared.job) || prepared.record.encrypted === true,
     };
-    return trace(attempts, message, () => this.#run(prepared, attempt), (ended, { requested, resultError }) => {
-      if (resultError) {
-        // A result that cannot be kept fails the job like a throw does.
-        ended.outcome = 'failed';
-        ended.error = resultError;
-        return;
-      }
-      ended.outcome = requested === undefined ? 'done' : requested.kind === 'discard' ? 'discarded' : requested.kind === 'release' ? 'released' : 'failed';
-    });
+
+    return trace(
+      attempts,
+      message,
+      () => this.#run(prepared, attempt),
+      (ended, { requested, resultError }) => {
+        if (resultError) {
+          // A result that cannot be kept fails the job like a throw does.
+          ended.outcome = 'failed';
+          ended.error = resultError;
+
+          return;
+        }
+
+        ended.outcome =
+          requested === undefined
+            ? 'done'
+            : requested.kind === 'discard'
+              ? 'discarded'
+              : requested.kind === 'release'
+                ? 'released'
+                : 'failed';
+      },
+    );
   }
 
   /**
@@ -330,8 +469,20 @@ export class JobRunner {
    * worker's release or failure, with its log line) runs in the job's log context and, while something listens, as an attempt
    * on the `queue.job` channel that ends with `error` — so the devtools show it like any failed attempt, not only `failed_jobs`.
    */
-  async unrunnable<T>(record: JobRecord, attempt: { readonly attempt: number; readonly queue: string; readonly connection: string }, error: Error, then: () => Promise<T>): Promise<T> {
-    const info = { job: record.job, jobId: record.uuid, attempt: attempt.attempt, ...(record.requestId === undefined ? {} : { requestId: record.requestId }), ...(record.fromReporter ? { fromReporter: true as const } : {}) };
+  async unrunnable<T>(
+    record: JobRecord,
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string },
+    error: Error,
+    then: () => Promise<T>,
+  ): Promise<T> {
+    const info = {
+      job: record.job,
+      jobId: record.uuid,
+      attempt: attempt.attempt,
+      ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
+      ...(record.fromReporter ? { fromReporter: true as const } : {}),
+    };
+
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return runWithJob(info, then);
     // Encrypted as queued, or by the class registered now (a plain record for a class that took `static encrypted` since).
     const encrypted = record.encrypted === true || isEncryptedJob(this.#registry.get(record.job));
@@ -348,6 +499,7 @@ export class JobRunner {
       ...(encrypted ? { encrypted: true } : { payload: record.data }),
     };
     let result: { value: T } | undefined;
+
     try {
       await trace(attempts, message, () =>
         runWithJob(info, async () => {
@@ -358,6 +510,7 @@ export class JobRunner {
     } catch (thrown) {
       if (thrown !== error || !result) throw thrown;
     }
+
     return result!.value;
   }
 
@@ -381,21 +534,33 @@ export class JobRunner {
       children: async () => (record.parentOf === undefined ? [] : childrenOf(record, attempt)),
       childResults: (async (results: JobClass) => {
         refuseWithoutResult(results);
+
         return record.parentOf === undefined ? [] : childResultsOf(record, attempt, results);
       }) as JobContext['childResults'],
       discard: (reason) => request({ kind: 'discard', reason }),
       release: (delay) => request({ kind: 'release', delay: delaySeconds(delay) }),
       fail: (reason) => request({ kind: 'fail', reason }),
       once: (key, fn, options = {}) =>
-        runOnce(this.#cache, key, fn, { ...(options.for === undefined ? {} : { for: options.for }), lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60, ...(attempt.locks ? { locks: attempt.locks } : {}) }),
+        runOnce(this.#cache, key, fn, {
+          ...(options.for === undefined ? {} : { for: options.for }),
+          lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60,
+          ...(attempt.locks ? { locks: attempt.locks } : {}),
+        }),
     };
+
     // Not in the public type; enumerable, so a middleware's `{ ...context.job }` keeps it.
     return Object.assign(context, {
       [JOB_REGISTRY]: this.#registry,
       [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited' | 'throttled') => {
         // Only a middleware that holds the job back may give the attempt back: not the job (it ran), and no other reason than the two the events name.
-        if (running()) throw new QueueError('An attempt that has started its job cannot be given back without using it up: release it with job.release().');
-        if (reason !== 'rate-limited' && reason !== 'throttled') throw new QueueError(`An attempt is given back for the reason 'rate-limited' or 'throttled' only, not ${JSON.stringify(reason)}.`);
+        if (running())
+          throw new QueueError(
+            'An attempt that has started its job cannot be given back without using it up: release it with job.release().',
+          );
+        if (reason !== 'rate-limited' && reason !== 'throttled')
+          throw new QueueError(
+            `An attempt is given back for the reason 'rate-limited' or 'throttled' only, not ${JSON.stringify(reason)}.`,
+          );
         request({ kind: 'release', delay: delaySeconds(delay), uncounted: true, reason });
       },
       [JOB_ATTEMPT_STATE]: {
@@ -415,25 +580,39 @@ export class JobRunner {
    */
   async failed(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'>,
+    attempt: Pick<
+      RunAttempt,
+      'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'
+    >,
     error: unknown,
   ): Promise<void> {
     const { record, job, payload } = prepared;
+
     if (typeof (job.prototype as { failed?: unknown }).failed !== 'function') return;
     const context = this.#context(prepared, attempt, () => {});
     const cause = error instanceof Error ? error : new Error(String(error));
+
     await outsideTransaction(() =>
-      runWithJob({ job: record.job, jobId: record.uuid, attempt: attempt.attempt, ...(record.requestId === undefined ? {} : { requestId: record.requestId }), ...(record.fromReporter ? { fromReporter: true as const } : {}) }, async () => {
-        const instance = this.#container.createScope().make(job as never) as { failed(payload: unknown, error: Error, job: JobContext): unknown };
-        await instance.failed(payload, cause, context);
-      }),
+      runWithJob(
+        {
+          job: record.job,
+          jobId: record.uuid,
+          attempt: attempt.attempt,
+          ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
+          ...(record.fromReporter ? { fromReporter: true as const } : {}),
+        },
+        async () => {
+          const instance = this.#container.createScope().make(job as never) as {
+            failed(payload: unknown, error: Error, job: JobContext): unknown;
+          };
+
+          await instance.failed(payload, cause, context);
+        },
+      ),
     );
   }
 
-  async #run(
-    prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: RunAttempt,
-  ): Promise<Attempted> {
+  async #run(prepared: Extract<Prepared, { kind: 'ready' }>, attempt: RunAttempt): Promise<Attempted> {
     const { record, job, payload } = prepared;
     let requested: Requested | undefined;
     let returned: unknown;
@@ -451,60 +630,89 @@ export class JobRunner {
       () => requested !== undefined,
     );
     const middleware: readonly JobMiddleware[] = job.middleware ?? [];
+
     // A job is a boundary: it never runs inside a transaction that was open where it was dispatched or worked on.
-    await outsideTransaction(() => runWithJob({ job: record.job, jobId: record.uuid, attempt: attempt.attempt, ...(record.requestId === undefined ? {} : { requestId: record.requestId }), ...(record.fromReporter ? { fromReporter: true as const } : {}) }, async () => {
-      // One scope per attempt, like a request: scoped services (a Translator, a unit of work) start fresh each time.
-      const scope = this.#container.createScope();
-      const instance = scope.make(job as never) as { handle(payload: unknown, job: JobContext): unknown };
-      // The job's middleware, first to last, around handle(): each may run the rest (`next()`) or end the attempt.
-      const step = async (index: number): Promise<void> => {
-        // The attempt may have ended meanwhile (its timeout, a stop, a claim lost during the await of a middleware): the next layer, and the
-        // job, never start then. The worker gets this as the attempt's error.
-        if (attempt.signal.aborted) throw attempt.signal.reason;
-        const layer = middleware[index];
-        if (!layer) {
-          // The job starts here, after every middleware let it through: what a unique job waits for until `processing`.
-          await attempt.started?.();
-          // The claim may have been lost, or the timeout passed, while `started` waited for the cache: the job never starts then.
-          if (attempt.signal.aborted) throw attempt.signal.reason;
-          handling = true;
-          returned = await instance.handle(payload, context);
-          finished = true;
-          return;
-        }
-        let called = false;
-        const middlewareContext: JobMiddlewareContext = { payload, job: context, timeoutSeconds: timeoutOf(job), retryAfterSeconds: attempt.retryAfterSeconds, ...(attempt.holdSeconds === undefined ? {} : { holdSeconds: attempt.holdSeconds }), cache: this.#cache };
-        // `timeout` is `timeoutSeconds`: reading it throws instead of giving undefined.
-        Object.defineProperty(middlewareContext, 'timeout', {
-          get() {
-            throw new QueueError('context.timeout is context.timeoutSeconds: a middleware reads the job timeout in seconds.');
-          },
-        });
-        await layer.handle(
-          middlewareContext,
-          () => {
-            if (called) throw new QueueError(`A middleware of ${record.job} called next() twice — the job would run twice.`);
-            called = true;
-            return step(index + 1);
-          },
-        );
-      };
-      await step(0);
-      // Still inside the attempt, so its timeout bounds a schema or a cipher that does not answer.
-      if (finished && requested === undefined && job.result !== undefined) {
-        try {
-          result = await writeResult(prepared, returned, this.#cipher, (attempt.now ?? (() => this.#container.make(Clock).now()))());
-        } catch (error) {
-          if (!(error instanceof JobResultError)) throw error;
-          resultError = error;
-        }
-        // A discard, release or failure that the job asked for while the result was checked ends the attempt: nothing is kept, nothing fails.
-        if (requested !== undefined) {
-          result = undefined;
-          resultError = undefined;
-        }
-      }
-    }));
+    await outsideTransaction(() =>
+      runWithJob(
+        {
+          job: record.job,
+          jobId: record.uuid,
+          attempt: attempt.attempt,
+          ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
+          ...(record.fromReporter ? { fromReporter: true as const } : {}),
+        },
+        async () => {
+          // One scope per attempt, like a request: scoped services (a Translator, a unit of work) start fresh each time.
+          const scope = this.#container.createScope();
+          const instance = scope.make(job as never) as { handle(payload: unknown, job: JobContext): unknown };
+          // The job's middleware, first to last, around handle(): each may run the rest (`next()`) or end the attempt.
+          const step = async (index: number): Promise<void> => {
+            // The attempt may have ended meanwhile (its timeout, a stop, a claim lost during the await of a middleware): the next layer, and the
+            // job, never start then. The worker gets this as the attempt's error.
+            if (attempt.signal.aborted) throw attempt.signal.reason;
+            const layer = middleware[index];
+
+            if (!layer) {
+              // The job starts here, after every middleware let it through: what a unique job waits for until `processing`.
+              await attempt.started?.();
+              // The claim may have been lost, or the timeout passed, while `started` waited for the cache: the job never starts then.
+              if (attempt.signal.aborted) throw attempt.signal.reason;
+              handling = true;
+              returned = await instance.handle(payload, context);
+              finished = true;
+
+              return;
+            }
+
+            let called = false;
+            const middlewareContext: JobMiddlewareContext = {
+              payload,
+              job: context,
+              timeoutSeconds: timeoutOf(job),
+              retryAfterSeconds: attempt.retryAfterSeconds,
+              ...(attempt.holdSeconds === undefined ? {} : { holdSeconds: attempt.holdSeconds }),
+              cache: this.#cache,
+            };
+
+            // `timeout` is `timeoutSeconds`: reading it throws instead of giving undefined.
+            Object.defineProperty(middlewareContext, 'timeout', {
+              get() {
+                throw new QueueError('context.timeout is context.timeoutSeconds: a middleware reads the job timeout in seconds.');
+              },
+            });
+            await layer.handle(middlewareContext, () => {
+              if (called) throw new QueueError(`A middleware of ${record.job} called next() twice — the job would run twice.`);
+              called = true;
+
+              return step(index + 1);
+            });
+          };
+
+          await step(0);
+          // Still inside the attempt, so its timeout bounds a schema or a cipher that does not answer.
+          if (finished && requested === undefined && job.result !== undefined) {
+            try {
+              result = await writeResult(
+                prepared,
+                returned,
+                this.#cipher,
+                (attempt.now ?? (() => this.#container.make(Clock).now()))(),
+              );
+            } catch (error) {
+              if (!(error instanceof JobResultError)) throw error;
+              resultError = error;
+            }
+
+            // A discard, release or failure that the job asked for while the result was checked ends the attempt: nothing is kept, nothing fails.
+            if (requested !== undefined) {
+              result = undefined;
+              resultError = undefined;
+            }
+          }
+        },
+      ),
+    );
+
     return { requested, finished, result, resultError };
   }
 }
@@ -516,22 +724,33 @@ export const RECORD_VERSION = 1;
 export const COMPOSED_RECORD_VERSION = 2;
 
 /** What `job.batch` is for a record: the batch it counts to, or the one it follows; `undefined` for any other job. */
-function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'addToBatch'>): JobContext['batch'] {
+function batchOf(
+  record: JobRecord,
+  attempt: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'addToBatch'>,
+): JobContext['batch'] {
   const id = record.batch?.id ?? record.follows;
+
   if (id === undefined) return undefined;
+
   return {
     id,
     get: async () => attempt.readBatch?.(id),
     cancelled: async () => {
       if (attempt.readCancelled === undefined) return false;
       const cancelled = await attempt.readCancelled(id);
+
       // Gone: the gate drops a member of a batch that is gone, so a member that still runs stops; a continuation follows its batch, it does not count to it.
       return cancelled ?? record.batch !== undefined;
     },
     add: async (jobs) => {
       // A continuation runs once the jobs of its batch ran: adding then would reopen a batch whose `then` or `finally` is out already.
-      if (record.batch === undefined) throw new QueueError('Only a job that counts to a batch adds jobs to it: a then, catch or finally follows its batch and cannot.');
-      if (attempt.addToBatch === undefined) throw new QueueError('Jobs are added to a batch while its job runs, not from failed().');
+      if (record.batch === undefined)
+        throw new QueueError(
+          'Only a job that counts to a batch adds jobs to it: a then, catch or finally follows its batch and cannot.',
+        );
+      if (attempt.addToBatch === undefined)
+        throw new QueueError('Jobs are added to a batch while its job runs, not from failed().');
+
       return attempt.addToBatch(record.batch.id, jobs as readonly PendingJob[], { priority: record.priority });
     },
   };
@@ -540,19 +759,29 @@ function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'rea
 /** The class `childResults()` reads must keep a result: a `QueueError` for a class without `static result` and for a value that is no class, before anything is read. @internal */
 export function refuseWithoutResult(job: unknown): void {
   if (typeof job !== 'function' || (job as Partial<JobClass>).result === undefined) {
-    throw new QueueError(`${typeof job === 'function' ? job.name : 'This value'} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`);
+    throw new QueueError(
+      `${typeof job === 'function' ? job.name : 'This value'} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`,
+    );
   }
 }
 
 /** What `job.children()` is for the parent of a flow: its connection's store reads them. */
 async function childrenOf(record: JobRecord, attempt: Pick<RunAttempt, 'readChildren'>): Promise<readonly ChildOutcome[]> {
-  if (attempt.readChildren === undefined) throw new QueueError('The children of a flow are read on a connection that keeps flows.');
+  if (attempt.readChildren === undefined)
+    throw new QueueError('The children of a flow are read on a connection that keeps flows.');
+
   return attempt.readChildren(record.parentOf!);
 }
 
 /** What `job.childResults(Job)` is for the parent of a flow. */
-async function childResultsOf(record: JobRecord, attempt: Pick<RunAttempt, 'readChildResults'>, job: JobClass): Promise<unknown[]> {
-  if (attempt.readChildResults === undefined) throw new QueueError('The results of the children of a flow are read on a connection that keeps flows.');
+async function childResultsOf(
+  record: JobRecord,
+  attempt: Pick<RunAttempt, 'readChildResults'>,
+  job: JobClass,
+): Promise<unknown[]> {
+  if (attempt.readChildResults === undefined)
+    throw new QueueError('The results of the children of a flow are read on a connection that keeps flows.');
+
   return attempt.readChildResults(record.parentOf!, job);
 }
 
@@ -586,7 +815,10 @@ export const RECORD_READERS: Record<number, (value: Record<string, unknown>, dep
 };
 
 const NOT_A_RECORD = 'The payload is not a job record (expected JSON with "job" and "data").';
-const NO_VERSION = withCode('Q1', 'The record was queued by a release before job records carried a version — it cannot run; see docs/queues.md#deploying-while-jobs-wait.');
+const NO_VERSION = withCode(
+  'Q1',
+  'The record was queued by a release before job records carried a version — it cannot run; see docs/queues.md#deploying-while-jobs-wait.',
+);
 
 function supportedVersions(): string {
   return Object.keys(RECORD_READERS).join(', ');
@@ -603,14 +835,18 @@ function newestVersion(): number {
  */
 export function parseRecord(payload: string): ParsedRecord {
   let value: unknown;
+
   try {
     value = JSON.parse(payload);
   } catch {
     return { kind: 'invalid', reason: NOT_A_RECORD };
   }
+
   const read = readRecord(value, 0);
+
   if (read.kind !== 'invalid' || typeof value !== 'object' || value === null || Array.isArray(value)) return read;
   const identity = identityOf(value as Record<string, unknown>);
+
   return identity ? { ...read, identity } : read;
 }
 
@@ -622,24 +858,36 @@ function identityOf(object: Record<string, unknown>): RecordIdentity | undefined
     ...(typeof object.job === 'string' ? { job: object.job } : {}),
     ...(unique ? { unique } : {}),
   };
+
   return Object.keys(identity).length > 0 ? identity : undefined;
 }
 
 /** The deepest chain nesting a record may have — a bound on the recursion, far above anything the queue writes. */
 const MAX_CHAIN_DEPTH = 1000;
+
 /** The longest a record may be held: a dispatch time further ahead than this is a wrong clock or a forged record. */
 export const CLOCK_SKEW_MS = 5 * 60_000;
 
 function readRecord(value: unknown, depth: number): ParsedRecord {
-  if (depth > MAX_CHAIN_DEPTH) return { kind: 'invalid', reason: `The record's chain is nested deeper than ${MAX_CHAIN_DEPTH} links.` };
+  if (depth > MAX_CHAIN_DEPTH)
+    return { kind: 'invalid', reason: `The record's chain is nested deeper than ${MAX_CHAIN_DEPTH} links.` };
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return { kind: 'invalid', reason: NOT_A_RECORD };
   const object = value as Record<string, unknown>;
   const version = object.v;
-  if (version === undefined) return typeof object.job === 'string' && 'data' in object ? { kind: 'invalid', reason: NO_VERSION } : { kind: 'invalid', reason: NOT_A_RECORD };
+
+  if (version === undefined)
+    return typeof object.job === 'string' && 'data' in object
+      ? { kind: 'invalid', reason: NO_VERSION }
+      : { kind: 'invalid', reason: NOT_A_RECORD };
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
-    return { kind: 'invalid', reason: `The record's version (v) is ${JSON.stringify(version)}, not a positive integer — it cannot run.` };
+    return {
+      kind: 'invalid',
+      reason: `The record's version (v) is ${JSON.stringify(version)}, not a positive integer — it cannot run.`,
+    };
   }
+
   const reader = Object.hasOwn(RECORD_READERS, version) ? RECORD_READERS[version] : undefined;
+
   if (reader) return reader(object, depth);
   if (version > newestVersion()) {
     return {
@@ -653,7 +901,11 @@ function readRecord(value: unknown, depth: number): ParsedRecord {
       },
     };
   }
-  return { kind: 'invalid', reason: `The record's version (${version}) is older than this release reads (${supportedVersions()}) — it cannot run.` };
+
+  return {
+    kind: 'invalid',
+    reason: `The record's version (${version}) is older than this release reads (${supportedVersions()}) — it cannot run.`,
+  };
 }
 
 function timeOf(value: unknown): number | undefined {
@@ -661,60 +913,102 @@ function timeOf(value: unknown): number | undefined {
 }
 
 export function envelopeOf(record: JobRecord): RecordEnvelope {
-  return { v: record.v, uuid: record.uuid, job: record.job, dispatchedAt: timeOf(record.dispatchedAt), availableAt: timeOf(record.availableAt) };
+  return {
+    v: record.v,
+    uuid: record.uuid,
+    job: record.job,
+    dispatchedAt: timeOf(record.dispatchedAt),
+    availableAt: timeOf(record.availableAt),
+  };
 }
 
 /** The fields of a batch or a flow as a record carries them, checked: the one rule the reader and the writer share. */
 export function checkComposition(fields: { readonly batch?: unknown; readonly follows?: unknown; readonly parentOf?: unknown }):
-  | { readonly ok: true; readonly batch?: { readonly id: string; readonly member: string }; readonly follows?: string; readonly parentOf?: string }
+  | {
+      readonly ok: true;
+      readonly batch?: { readonly id: string; readonly member: string };
+      readonly follows?: string;
+      readonly parentOf?: string;
+    }
   | { readonly ok: false; readonly reason: string } {
   const { batch, follows, parentOf } = fields;
   let member: { readonly id: string; readonly member: string } | undefined;
+
   if (batch !== undefined) {
-    const value = typeof batch === 'object' && batch !== null && !Array.isArray(batch) ? (batch as Record<string, unknown>) : undefined;
-    if (!value || !isQueueId(value.id)) return { ok: false, reason: 'The record\'s "batch" has no readable id — it would run outside its batch.' };
-    if (!isQueueId(value.member)) return { ok: false, reason: 'The record\'s "batch" has no readable member — it would run outside its batch.' };
+    const value =
+      typeof batch === 'object' && batch !== null && !Array.isArray(batch) ? (batch as Record<string, unknown>) : undefined;
+
+    if (!value || !isQueueId(value.id))
+      return { ok: false, reason: 'The record\'s "batch" has no readable id — it would run outside its batch.' };
+    if (!isQueueId(value.member))
+      return { ok: false, reason: 'The record\'s "batch" has no readable member — it would run outside its batch.' };
     member = { id: value.id, member: value.member };
   }
+
   if (follows !== undefined && !isQueueId(follows)) return { ok: false, reason: 'The record\'s "follows" is not a batch id.' };
   if (parentOf !== undefined && !isQueueId(parentOf)) return { ok: false, reason: 'The record\'s "parentOf" is not a flow id.' };
-  if (follows !== undefined && parentOf !== undefined) return { ok: false, reason: 'The record names both "follows" and "parentOf" — it cannot follow a batch and be the parent of a flow.' };
-  return { ok: true, ...(member ? { batch: member } : {}), ...(follows === undefined ? {} : { follows: follows as string }), ...(parentOf === undefined ? {} : { parentOf: parentOf as string }) };
+  if (follows !== undefined && parentOf !== undefined)
+    return {
+      ok: false,
+      reason: 'The record names both "follows" and "parentOf" — it cannot follow a batch and be the parent of a flow.',
+    };
+
+  return {
+    ok: true,
+    ...(member ? { batch: member } : {}),
+    ...(follows === undefined ? {} : { follows: follows as string }),
+    ...(parentOf === undefined ? {} : { parentOf: parentOf as string }),
+  };
 }
 
 /** Version 2: version 1 and the fields of a batch or a flow. A field that is there and unreadable makes the record invalid — it would run outside its batch. */
 function readV2(record: Record<string, unknown>, depth = 0): ReadResult {
   // An encrypted payload of version 2 is bound to the record's id: one that is missing or unreadable is never replaced by an invented one.
-  if (!isQueueId(record.uuid)) return { kind: 'invalid', reason: 'The record has no id that is a lowercase UUID — its payload is bound to it.' };
+  if (!isQueueId(record.uuid))
+    return { kind: 'invalid', reason: 'The record has no id that is a lowercase UUID — its payload is bound to it.' };
   const read = readCore(record, depth, COMPOSED_RECORD_VERSION);
+
   if (read.kind !== 'record') return read;
   const checked = checkComposition(record);
+
   if (!checked.ok) return { kind: 'invalid', reason: checked.reason };
   const { ok: _ok, ...fields } = checked;
+
   return { kind: 'record', record: { ...read.record, ...fields } };
 }
 
 function readCore(record: Record<string, unknown>, depth: number, version: number): ReadResult {
   if (typeof record.job !== 'string' || !('data' in record)) return { kind: 'invalid', reason: NOT_A_RECORD };
   const tries = Number.isInteger(record.tries) && (record.tries as number) >= 1 ? (record.tries as number) : 1;
-  const backoff = Array.isArray(record.backoff) && record.backoff.every((delay) => typeof delay === 'number' && delay >= 0) ? (record.backoff as number[]) : [];
+  const backoff =
+    Array.isArray(record.backoff) && record.backoff.every((delay) => typeof delay === 'number' && delay >= 0)
+      ? (record.backoff as number[])
+      : [];
   let chain: JobRecord[] | undefined;
+
   if (Array.isArray(record.chain) && record.chain.length > 0) {
     chain = [];
     // A link is read with its own version, also a version 2 link under a version 1 head: the writer keeps one version per chain, and
     // refusing a mix would turn a record that is held into one that fails.
     for (const [index, link] of record.chain.entries()) {
       const read = readRecord(link, depth + 1);
+
       if (read.kind !== 'record') {
         // A chain that silently lost a link would run the rest without it.
-        return { kind: 'invalid', reason: `Link ${index + 1} of the record's chain cannot be read — ${read.kind === 'invalid' ? withoutCode(read.reason) : `it is version ${read.envelope.v}`}` };
+        return {
+          kind: 'invalid',
+          reason: `Link ${index + 1} of the record's chain cannot be read — ${read.kind === 'invalid' ? withoutCode(read.reason) : `it is version ${read.envelope.v}`}`,
+        };
       }
+
       chain.push(read.record);
     }
   }
+
   const unique = uniqueOf(record.unique);
   const { exceptions } = record;
   const priority = storedPriority(record.priority);
+
   return {
     kind: 'record',
     record: {
@@ -742,15 +1036,27 @@ function readCore(record: Record<string, unknown>, depth: number, version: numbe
 /** The unique lock of a record. An `until` this release does not know counts as `done`: the lock then holds longer, never shorter. */
 function uniqueOf(value: unknown): UniqueRecord | undefined {
   const unique = value as Partial<UniqueRecord> | undefined;
-  if (typeof unique !== 'object' || unique === null || typeof unique.lock !== 'string' || typeof unique.key !== 'string' || typeof unique.for !== 'number' || !(unique.for > 0)) return undefined;
+
+  if (
+    typeof unique !== 'object' ||
+    unique === null ||
+    typeof unique.lock !== 'string' ||
+    typeof unique.key !== 'string' ||
+    typeof unique.for !== 'number' ||
+    !(unique.for > 0)
+  )
+    return undefined;
+
   return { lock: unique.lock, key: unique.key, for: unique.for, until: unique.until === 'processing' ? 'processing' : 'done' };
 }
 
 /** The next job of a record's chain, as the queue stores it — carrying the rest of the chain; undefined at its end. */
 export function nextInChain(record: JobRecord, now: number): string | undefined {
   const [next, ...rest] = record.chain ?? [];
+
   if (!next) return undefined;
   const { chain: _ignored, ...link } = next;
+
   // It becomes claimable now — a worker that cannot read it counts its time held from here, not from the chain's dispatch.
   return JSON.stringify(rest.length > 0 ? { ...link, availableAt: now, chain: rest } : { ...link, availableAt: now });
 }

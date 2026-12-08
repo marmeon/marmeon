@@ -22,9 +22,15 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
   /** A new sign-in that holds a remember-me token; its id, and the cookie of the token. */
   const remembered = async (userId: number, userAgent: string | undefined, until = inAMonth()) => {
     const id = await signIns.create({ userId, userAgent });
+
     return { id, cookie: await signIns.issueToken(userId, id, { until, fingerprint: FINGERPRINT }) };
   };
-  const rows = () => connections.get<{ [SIGN_INS_TABLE]: SignInsTable }>().selectFrom(own.signIns as typeof SIGN_INS_TABLE).selectAll().execute();
+  const rows = () =>
+    connections
+      .get<{ [SIGN_INS_TABLE]: SignInsTable }>()
+      .selectFrom(own.signIns as typeof SIGN_INS_TABLE)
+      .selectAll()
+      .execute();
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
@@ -39,6 +45,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
     // The same account, signed in with a remember-me token, in the other set.
     const others = new DatabaseSignIns(connections, clock, optionsFor(other).signIns);
     const otherId = await others.create({ userId: 1, userAgent: 'other set' });
+
     await others.issueToken(1, otherId, { until: inAMonth(), fingerprint: FINGERPRINT });
     before = await snapshot(connections, [other.signIns]);
   });
@@ -46,6 +53,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
 
   it('creates a sign-in with a 128-bit id, which is then seen; ending it removes it', async () => {
     const id = await signIns.create({ userId: 1, userAgent: 'Agent' });
+
     expect(id).toMatch(/^[\w-]{22}$/);
     expect(await signIns.seen(1, id, false)).toBe(true);
     expect(await signIns.end(1, id)).toBe(true);
@@ -55,16 +63,27 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
 
   it('stores no address and no secret — only the columns of the table', async () => {
     await signIns.create({ userId: 1, userAgent: 'Agent' });
-    expect(Object.keys((await rows())[0]!).sort()).toEqual(
-      ['created_at', 'id', 'last_seen_at', 'remember_created_at', 'remember_fingerprint', 'remember_rotated_at', 'remember_until', 'signed_in_at', 'updated_at', 'user_agent', 'user_id'],
-    );
+    expect(Object.keys((await rows())[0]!).sort()).toEqual([
+      'created_at',
+      'id',
+      'last_seen_at',
+      'remember_created_at',
+      'remember_fingerprint',
+      'remember_rotated_at',
+      'remember_until',
+      'signed_in_at',
+      'updated_at',
+      'user_agent',
+      'user_id',
+    ]);
   });
 
   it('only ever touches the rows of the named user', async () => {
     const mine = await signIns.create({ userId: 1, userAgent: 'Agent' });
     const theirs = await signIns.create({ userId: 2, userAgent: 'Agent' });
+
     expect(await signIns.seen(1, theirs, true)).toBe(false);
-    expect(await signIns.end(1, theirs), 'another user\'s id is none').toBe(false);
+    expect(await signIns.end(1, theirs), "another user's id is none").toBe(false);
     expect(await signIns.endAll(1)).toBe(1);
     expect(await signIns.seen(2, theirs, false)).toBe(true);
     expect(await signIns.seen(1, mine, false)).toBe(false);
@@ -83,9 +102,11 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
 
   it('endAll keeps exactly the exception', async () => {
     const keep = await signIns.create({ userId: 1, userAgent: undefined });
+
     await signIns.create({ userId: 1, userAgent: undefined });
     await signIns.create({ userId: 1, userAgent: undefined });
     const other = await signIns.create({ userId: 2, userAgent: undefined });
+
     expect(await signIns.endAll(1, keep)).toBe(2);
     expect((await rows()).map((row) => row.id).sort()).toEqual([keep, other].sort());
     expect(await signIns.endAll(1, '../x'), 'a malformed exception keeps nothing').toBe(1);
@@ -93,8 +114,10 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
 
   it('a token makes the sign-in listed as remembered, and dropping it ends that — for its owner only', async () => {
     const id = await signIns.create({ userId: 1, userAgent: undefined });
+
     expect((await signIns.list(1, WINDOW))[0]!.remembered).toBe(false);
     const cookie = await signIns.issueToken(1, id, { until: inAMonth(), fingerprint: FINGERPRINT });
+
     expect((await signIns.list(1, WINDOW))[0]!.remembered).toBe(true);
     await signIns.dropToken(2, id); // not the owner: nothing changes
     expect((await signIns.list(1, WINDOW))[0]!.remembered).toBe(true);
@@ -110,6 +133,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
     it('writes last_seen_at only once the granularity has passed', async () => {
       const id = await signIns.create({ userId: 1, userAgent: undefined });
       const created = clock.now();
+
       clock.travel({ seconds: SEEN_GRANULARITY_SECONDS - 1 });
       expect(await signIns.seen(1, id, true)).toBe(true);
       expect(await lastSeen()).toBe(created);
@@ -121,6 +145,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
     it('never writes without touch', async () => {
       const id = await signIns.create({ userId: 1, userAgent: undefined });
       const created = clock.now();
+
       clock.travel({ hours: 1 });
       expect(await signIns.seen(1, id, false)).toBe(true);
       expect(await lastSeen()).toBe(created);
@@ -141,8 +166,10 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
       const { id: expiredRemember } = await remembered(1, 'expired remember', new Date(clock.now() + 3_600_000));
       const other = await signIns.create({ userId: 2, userAgent: 'other' });
       const db = connections.get<any>();
-      const set = (id: string, values: Record<string, Date>) => db.updateTable(own.signIns).set(values).where('id', '=', id).execute();
+      const set = (id: string, values: Record<string, Date>) =>
+        db.updateTable(own.signIns).set(values).where('id', '=', id).execute();
       const ago = (seconds: number) => new Date(clock.now() - seconds * 1000);
+
       await set(idle, { last_seen_at: ago(WINDOW.idleSeconds + SEEN_GRANULARITY_SECONDS + 60) });
       await set(old, { signed_in_at: ago(WINDOW.maxSeconds + 60) });
       await set(kept, { last_seen_at: ago(10 * 86_400), signed_in_at: ago(10 * 86_400) }); // the cookie, not the session, keeps it
@@ -152,6 +179,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
       await set(other, { last_seen_at: ago(60) });
 
       const listed = (await signIns.list(1, WINDOW)).map((record) => record.userAgent);
+
       expect(listed).toEqual(['fresh', 'remembered']); // most recently seen first
       expect((await signIns.list(2, WINDOW)).map((record) => record.userAgent)).toEqual(['other']);
 
@@ -163,6 +191,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
     it('lists the record as the store knows it', async () => {
       await remembered(1, 'Agent');
       const [record] = await signIns.list(1, WINDOW);
+
       expect(record).toMatchObject({ userId: 1, userAgent: 'Agent', remembered: true });
       expect(record!.signedInAt).toEqual(new Date(clock.now()));
       expect(record!.lastSeenAt).toEqual(new Date(clock.now()));
@@ -180,11 +209,13 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
   it('asks the database nothing for a malformed id', async () => {
     const queries: string[] = [];
     const stop = connections.onQuery((query) => queries.push(query.sql));
+
     for (const id of ['', '../x', 'a'.repeat(21), 'a'.repeat(23), "' or 1=1 --"]) {
       expect(await signIns.seen(1, id, true)).toBe(false);
       expect(await signIns.end(1, id)).toBe(false);
       await signIns.dropToken(1, id);
     }
+
     stop();
     expect(queries).toEqual([]);
   });
@@ -195,6 +226,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
     await signIns.create({ userId: 1, userAgent: '\n\u0000' });
     await signIns.create({ userId: 1, userAgent: undefined });
     const agents = (await rows()).map((row) => row.user_agent);
+
     expect(agents).toContain('EvilAgent');
     expect(agents).toContain('x'.repeat(255));
     expect(agents.filter((agent) => agent === null)).toHaveLength(2);
@@ -218,6 +250,7 @@ describe.each(drivers)('DatabaseSignIns on tables of its own on %s', (driver) =>
   it('keeps its rows in the table it was given and leaves the app table empty', async () => {
     const office = new DatabaseSignIns(connections, new TestClock(), { table: 'office_sign_ins' });
     const id = await office.create({ userId: 1, userAgent: 'Agent' });
+
     expect(await count('office_sign_ins')).toBe(1);
     expect(await count(SIGN_INS_TABLE)).toBe(0);
     expect(await office.seen(1, id, false)).toBe(true);
@@ -230,6 +263,7 @@ describe.each(drivers)('DatabaseSignIns on tables of its own on %s', (driver) =>
     const office = new DatabaseSignIns(connections, new TestClock(), { table: 'office_sign_ins' });
     const appId = await app.create({ userId: 1, userAgent: undefined });
     const officeId = await office.create({ userId: 1, userAgent: undefined });
+
     expect(await office.seen(1, appId, false)).toBe(false);
     expect(await app.seen(1, officeId, false)).toBe(false);
     expect(await office.end(1, appId)).toBe(false);

@@ -12,8 +12,12 @@ import { resourceFiles, type ResourceNames } from './make-resource-templates.ts'
  * not compile, so the generator refuses it before it writes anything.
  */
 const RESERVED = new Set([
-  ...'abstract await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield'.split(' '),
-  ...'app ada bob asAda fields form id mine page props title user users ctx everyone authenticate verified expect describe it beforeEach application can r defineRoutes defineMigration defineRequest'.split(' '),
+  ...'abstract await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield'.split(
+    ' ',
+  ),
+  ...'app ada bob asAda fields form id mine page props title user users ctx everyone authenticate verified expect describe it beforeEach application can r defineRoutes defineMigration defineRequest'.split(
+    ' ',
+  ),
 ]);
 
 /** `BlogPost` → `['blog', 'post']`, `HTMLPage` → `['html', 'page']`. */
@@ -31,6 +35,7 @@ const camel = (words: readonly string[]) => words[0]! + words.slice(1).map(upper
 export function pluralOf(name: string): string {
   if (/[^aeiou]y$/i.test(name)) return `${name.slice(0, -1)}ies`;
   if (/(?:s|x|z|ch|sh)$/i.test(name)) return `${name}es`;
+
   return `${name}s`;
 }
 
@@ -38,19 +43,23 @@ export function pluralOf(name: string): string {
 function layoutImport(root: string): string | undefined {
   if (existsSync(join(root, 'modules/auth/layouts/AppLayout.tsx'))) return '../../auth/layouts/AppLayout.tsx';
   if (existsSync(join(root, 'layouts/AppLayout.tsx'))) return '../../../layouts/AppLayout.tsx';
+
   return undefined;
 }
 
 /** Whether the app's `Tables` (bootstrap/database.d.ts, read as text — nothing boots) already declares this table. */
 export function tableDeclared(root: string, table: string): boolean {
   const file = join(root, 'bootstrap/database.d.ts');
+
   if (!existsSync(file)) return false;
   const text = readFileSync(file, 'utf8');
   const start = text.search(/interface Tables\s*\{/);
+
   if (start < 0) return false;
   const rest = text.slice(start);
   const end = rest.search(/\n {2}\}/);
   const body = end > 0 ? rest.slice(0, end) : rest;
+
   return new RegExp(`^\\s+${table}:\\s*\\{`, 'm').test(body);
 }
 
@@ -63,42 +72,67 @@ export class MakeResourceCommand {
 
   handle(input: CommandInput): number {
     const [name] = input.args;
+
     if (!name || !PASCAL.test(name)) {
       throw new CommandArgumentsError('Pass a PascalCase singular name, e.g. marmeon make:resource Bookmark');
     }
+
     const words = wordsOf(name);
     const plural = pluralOf(name);
     const pluralWords = wordsOf(plural);
     const requested = input.options.module;
+
     if (requested !== undefined && (typeof requested !== 'string' || !KEBAB.test(requested))) {
       throw new CommandArgumentsError('Pass the module as --module=<kebab-case-name>');
     }
+
     const module = requested ?? pluralWords.join('-');
+
     if (!KEBAB.test(module)) {
       throw new CommandArgumentsError(`${name} gives no module name (${module}); pass one: --module=<kebab-case-name>`);
     }
+
     const param = camel(words);
     const list = camel(pluralWords);
+
     if (RESERVED.has(param) || RESERVED.has(list)) {
-      throw new CommandArgumentsError(`${name} is a word the generated code uses itself (${param}): name the record more precisely, e.g. a Task of a project as ProjectTask.`);
+      throw new CommandArgumentsError(
+        `${name} is a word the generated code uses itself (${param}): name the record more precisely, e.g. a Task of a project as ProjectTask.`,
+      );
     }
 
     // Every precondition before the first byte is written.
     const dir = join(input.root, 'modules', module);
+
     if (existsSync(dir)) {
-      input.output.error(`modules/${module} already exists: make:resource writes a new module and changes nothing in an existing one.`);
+      input.output.error(
+        `modules/${module} already exists: make:resource writes a new module and changes nothing in an existing one.`,
+      );
+
       return 1;
     }
+
     const table = module.replaceAll('-', '_');
+
     if (tableDeclared(input.root, table)) {
-      input.output.error(`The table ${table} already exists in bootstrap/database.d.ts: pass another module, --module=<kebab-case-name>.`);
+      input.output.error(
+        `The table ${table} already exists in bootstrap/database.d.ts: pass another module, --module=<kebab-case-name>.`,
+      );
+
       return 1;
     }
+
     const layout = layoutImport(input.root);
-    if (!dependsOn(input.root, '@marmeon/auth') || !existsSync(join(input.root, 'modules/auth/index.ts')) || layout === undefined) {
+
+    if (
+      !dependsOn(input.root, '@marmeon/auth') ||
+      !existsSync(join(input.root, 'modules/auth/index.ts')) ||
+      layout === undefined
+    ) {
       input.output.error(
         "make:resource writes records that belong to a signed-in user, in the starter kit's layout: it needs the auth module (marmeon make:auth)",
       );
+
       return 1;
     }
 
@@ -114,9 +148,12 @@ export class MakeResourceCommand {
       layout,
     };
     const files = resourceFiles(names, nextStamp(input, dir));
-    if (leavesProject(input, [...files.keys()].map((path) => join(dir, path)).concat(join(input.root, 'bootstrap/app.ts')))) return 1;
+
+    if (leavesProject(input, [...files.keys()].map((path) => join(dir, path)).concat(join(input.root, 'bootstrap/app.ts'))))
+      return 1;
     for (const [path, contents] of files) {
       const file = join(dir, path);
+
       writeProjectFile(file, contents);
       input.output.success(`Created ${relative(input.root, file)}`);
     }
@@ -129,6 +166,7 @@ export class MakeResourceCommand {
     input.output.line(style('dim', '  marmeon route:types'));
     input.output.line(style('dim', `  pnpm test modules/${module}`));
     input.output.line(style('dim', 'See docs/starter-kit.md#adding-a-resource'));
+
     return 0;
   }
 }

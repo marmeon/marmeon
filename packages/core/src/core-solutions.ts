@@ -83,7 +83,8 @@ export const coreSolutions = defineSolutions([
   {
     // A module's entry (#modules/<name>) is loaded as server code; Node has no loader for a component file.
     for: Error,
-    when: (e) => (e as { code?: unknown }).code === 'ERR_UNKNOWN_FILE_EXTENSION' && /Unknown file extension "\.tsx"/.test(e.message),
+    when: (e) =>
+      (e as { code?: unknown }).code === 'ERR_UNKNOWN_FILE_EXTENSION' && /Unknown file extension "\.tsx"/.test(e.message),
     solve: (e) => ({
       title: "A module's entry reached a component",
       text:
@@ -120,16 +121,29 @@ export const coreSolutions = defineSolutions([
 /** What to do when the injection transform could not derive a list — by its reason. */
 function injectionSolution(key: string, reason: string | undefined): Solution {
   const docs = 'docs/container.md#constructor-injection';
+
   if (reason?.includes('"import type"')) {
-    return { title: 'Import the token as a value', text: `${reason} A type-only import is erased before the code runs, so there is nothing to inject.`, docs };
+    return {
+      title: 'Import the token as a value',
+      text: `${reason} A type-only import is erased before the code runs, so there is nothing to inject.`,
+      docs,
+    };
   }
+
   if (reason?.includes('is only a type')) {
     return { title: 'Declare a token for the interface', text: reason, docs };
   }
+
   if (reason?.includes('only classes and tokens can be injected') || reason?.includes('add a type annotation')) {
-    return { title: 'Inject a class or a token', text: `${reason} Primitives (a number, a string) come from configuration: inject the config object.`, docs };
+    return {
+      title: 'Inject a class or a token',
+      text: `${reason} Primitives (a number, a string) come from configuration: inject the config object.`,
+      docs,
+    };
   }
+
   if (reason) return { title: 'Fix the constructor parameter', text: reason, docs };
+
   return {
     title: `Give ${key} an injection list`,
     text:
@@ -148,6 +162,7 @@ function listedIssues(message: string): { variable: string | undefined; renamed:
     .map((line) => {
       // The whole path, `SMTP.HOST` of a nested schema too; an issue without one names none. A retired name's message starts with its own path.
       const match = /^\s*•\s*[\w.-]+:\s*([^\s—]+) — (?:(\1) was renamed \S+ — )?/.exec(line);
+
       return { variable: match?.[1], renamed: match?.[2] !== undefined };
     });
 }
@@ -157,7 +172,10 @@ function configSolution(message: string): Solution {
   const issues = listedIssues(message);
   const variables = [...new Set(issues.filter((issue) => !issue.renamed).flatMap((issue) => issue.variable ?? []))];
   const names = variables.length > 0 ? variables.join(', ') : 'the variables listed';
-  const renamed = issues.some((issue) => issue.renamed) ? ' Do not set the renamed variables above under their old name: their lines say the new name and how the value carries over.' : '';
+  const renamed = issues.some((issue) => issue.renamed)
+    ? ' Do not set the renamed variables above under their old name: their lines say the new name and how the value carries over.'
+    : '';
+
   return {
     title: `Set ${names} in .env`,
     text:

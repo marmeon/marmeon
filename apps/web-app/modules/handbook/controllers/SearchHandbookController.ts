@@ -15,7 +15,11 @@ export const SearchHandbookRequest = defineRequest({
     q: r.string().trim().max(100).default(''),
     ...pageQuery({ perPage: PER_PAGE }),
     // A search reaches its first 1000 hits: a page past them falls back to the first, like any invalid query field.
-    page: r.integer().min(1).max(1000 / PER_PAGE).default(1),
+    page: r
+      .integer()
+      .min(1)
+      .max(1000 / PER_PAGE)
+      .default(1),
   }),
 });
 

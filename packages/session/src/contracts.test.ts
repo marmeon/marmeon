@@ -21,15 +21,18 @@ const DEFAULTS: Record<string, Record<string, string>> = {
 // Reflect.ownKeys sees symbol-keyed members too. A default can also be an instance field (`readonly x = async () => 0`): the instance of
 // an instance of an empty subclass has no own key at all, since the private mark is invisible to it.
 const methodsOf = (base: abstract new () => object) => Reflect.ownKeys(base.prototype).filter((name) => name !== 'constructor');
-const fieldsOf = (base: abstract new () => object) => Reflect.ownKeys(Reflect.construct(base as new () => object, [], class extends (base as new () => object) {}));
+const fieldsOf = (base: abstract new () => object) =>
+  Reflect.ownKeys(Reflect.construct(base as new () => object, [], class extends (base as new () => object) {}));
 
 class PlainStore extends SessionStore {
   async read() {
     return undefined;
   }
+
   async write() {
     return 'written' as const;
   }
+
   async destroy() {}
   async gc() {
     return 0;
@@ -46,6 +49,7 @@ describe('the contract of the session stores', () => {
     expect(() => Reflect.construct(SessionStore as new () => object, [])).toThrow(/K1.*SessionStore is abstract: bind a store/);
     expect(new PlainStore()).toBeInstanceOf(SessionStore);
     const app = await createApplication({ root: import.meta.dirname, discover: false, providers: [] }, { env: {} });
+
     expect(() => app.container.make(SessionStore)).toThrow(/K1.*SessionStore is abstract/);
     expect(() => app.container.make(SessionStore)).toThrow(expect.objectContaining({ reason: 'unbound', key: 'SessionStore' }));
   });
@@ -62,8 +66,11 @@ describe('the contract of the session stores', () => {
     ['file', FileSessionStore, false],
     ['redis', RedisSessionStore, false],
     ['database', DatabaseSessionStore, true],
-  ] as const)('the %s store extends SessionStore and has destroyUser only if it can find a user’s sessions', (_name, store, finds) => {
-    expect(store.prototype).toBeInstanceOf(SessionStore);
-    expect('destroyUser' in store.prototype).toBe(finds);
-  });
+  ] as const)(
+    'the %s store extends SessionStore and has destroyUser only if it can find a user’s sessions',
+    (_name, store, finds) => {
+      expect(store.prototype).toBeInstanceOf(SessionStore);
+      expect('destroyUser' in store.prototype).toBe(finds);
+    },
+  );
 });

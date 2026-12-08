@@ -70,7 +70,10 @@ export class ShareAppProps {
       })
       // The same list on every page: sent with the first page, then kept by the browser — the server skips it while the
       // tab holds it. A language switch or signing in or out is a full load: it comes again then.
-      .share('locales', once(() => this.#locales.supported))
+      .share(
+        'locales',
+        once(() => this.#locales.supported),
+      )
       // Live: the bell reloads when a notification arrives (the `live` channel of NewSignInNotification) or one is
       // read in another tab — no polling. A guest follows nothing.
       .live(

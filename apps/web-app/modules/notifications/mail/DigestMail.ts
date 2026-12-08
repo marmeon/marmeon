@@ -30,7 +30,12 @@ export class DigestMail implements Mailable {
 
   /** The preview (`/_marmeon/mail/notifications/DigestMail`, development only). */
   static preview({ make, locale }: MailPreviewContext): DigestMail {
-    return new DigestMail('ada@example.com', DigestMail.unsubscribeUrl(make(UrlSigner), make(AppConfig), 'ada'), make(Translators).for(locale), ['New sign-in to your account', 'A note was shared with you']);
+    return new DigestMail(
+      'ada@example.com',
+      DigestMail.unsubscribeUrl(make(UrlSigner), make(AppConfig), 'ada'),
+      make(Translators).for(locale),
+      ['New sign-in to your account', 'A note was shared with you'],
+    );
   }
 
   envelope() {

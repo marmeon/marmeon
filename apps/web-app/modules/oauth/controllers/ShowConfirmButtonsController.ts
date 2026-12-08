@@ -15,6 +15,8 @@ export class ShowConfirmButtonsController extends Controller {
 
   async handle() {
     const accounts = await this.#accounts.list();
-    return this.island('oauth/ConfirmButtons', { providers: accounts.filter((account) => account.canConfirm).map(({ provider, label }) => ({ name: provider, label })) });
+    return this.island('oauth/ConfirmButtons', {
+      providers: accounts.filter((account) => account.canConfirm).map(({ provider, label }) => ({ name: provider, label })),
+    });
   }
 }

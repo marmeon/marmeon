@@ -14,7 +14,10 @@ export const ChatConfig = defineConfig('chat', {
      * brings. The format of the named destinations of `CHAT_WEBHOOKS` and of every address that names no driver of its own. A
      * name nobody brought stops the start.
      */
-    CHAT_DRIVER: env.string().regex(NAME, 'must be a driver name: lowercase letters, digits and dashes, starting with a letter').default('log'),
+    CHAT_DRIVER: env
+      .string()
+      .regex(NAME, 'must be a driver name: lowercase letters, digits and dashes, starting with a letter')
+      .default('log'),
     /**
      * Named destinations as `name=address` entries, comma-separated: `ops=https://…,alerts=https://…`. A webhook address is a
      * secret: whoever has it can post to the channel. It never appears in a log line or an error message.
@@ -34,7 +37,7 @@ export type ChatConfig = ConfigOf<typeof ChatConfig>;
 
 /** What the boot logs, once per process, when a protected environment (production, no `NODE_ENV`) runs on `CHAT_DRIVER=log`, the default. */
 export const CHAT_LOG_WARNING =
-  'CHAT_DRIVER=log outside development and tests: no chat message is sent — only each message\'s destination and title are written to the log. ' +
+  "CHAT_DRIVER=log outside development and tests: no chat message is sent — only each message's destination and title are written to the log. " +
   'Set CHAT_DRIVER=slack, discord or teams and CHAT_WEBHOOKS.';
 
 const ENTRY = /^([a-z][a-z0-9-]*)=(.+)$/;
@@ -46,16 +49,24 @@ const ENTRY = /^([a-z][a-z0-9-]*)=(.+)$/;
  */
 export function parseWebhooks(entries: readonly string[]): ReadonlyMap<string, string> {
   const webhooks = new Map<string, string>();
+
   entries.forEach((entry, index) => {
     const match = ENTRY.exec(entry);
+
     if (match === null) {
       throw new ChatSetupError(
-        withCode('S10', `CHAT_WEBHOOKS: entry ${index + 1} is not name=https://… — a name of lowercase letters, digits and dashes, starting with a letter, "=", then the address; entries are split at commas.`),
+        withCode(
+          'S10',
+          `CHAT_WEBHOOKS: entry ${index + 1} is not name=https://… — a name of lowercase letters, digits and dashes, starting with a letter, "=", then the address; entries are split at commas.`,
+        ),
       );
     }
+
     const [, name, address] = match as unknown as [string, string, string];
+
     if (webhooks.has(name)) throw new ChatSetupError(withCode('S10', `CHAT_WEBHOOKS: the name "${name}" is listed twice.`));
     webhooks.set(name, address);
   });
+
   return webhooks;
 }

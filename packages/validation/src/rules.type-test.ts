@@ -8,7 +8,11 @@ const same = <A, B>(proof: Equal<A, B>) => proof;
 
 /** A query as the repositories' are: its `where()` takes the columns of the rows and a value of the column's type. */
 interface UserQuery {
-  where<C extends 'id' | 'name' | 'email'>(column: C, operator: '=' | '<>', value: { id: number; name: string; email: string }[C]): UserQuery;
+  where<C extends 'id' | 'name' | 'email'>(
+    column: C,
+    operator: '=' | '<>',
+    value: { id: number; name: string; email: string }[C],
+  ): UserQuery;
 }
 
 /** A repository as @marmeon/database's are: `query()`, and `find()` says what a row has. */
@@ -16,6 +20,7 @@ class UserRepository {
   query(): UserQuery {
     throw new Error('never run');
   }
+
   find(_id: number): Promise<{ id: number; name: string; email: string } | undefined> {
     return Promise.resolve(undefined);
   }
@@ -26,7 +31,14 @@ class UserRepository {
 export const UpdateProfileRequest = defineRequest({
   schema: r.object({
     name: r.string().trim().required().max(255),
-    email: r.string().trim().lowercase().required().email().max(255).unique(UserRepository, 'email', { ignore: (ctx) => ctx.user.id }),
+    email: r
+      .string()
+      .trim()
+      .lowercase()
+      .required()
+      .email()
+      .max(255)
+      .unique(UserRepository, 'email', { ignore: (ctx) => ctx.user.id }),
     website: r.url().nullable(),
     tags: r.array(r.string().max(30)).max(10).default([]),
   }),
@@ -39,6 +51,7 @@ class UpdateProfileController {
   handle(ctx: ContextOf<typeof UpdateProfileRequest>) {
     // What the handler gets: the output — every field there, `tags` filled in.
     same<typeof ctx.body, { name: string; email: string; website: string | null; tags: string[] }>(true);
+
     return ctx.body;
   }
 }
@@ -47,7 +60,12 @@ class UpdateProfileController {
 same<FormOf<UpdateProfileController>, { name: string; email: string; website: string | null; tags?: string[] | undefined }>(true);
 
 export const ListPeopleRequest = defineRequest({
-  query: r.query({ sort: r.in(['name', '-name']).default('name'), page: r.integer().min(1).default(1), per_page: r.in([10, 25, 50]).default(10), q: r.string().optional() }),
+  query: r.query({
+    sort: r.in(['name', '-name']).default('name'),
+    page: r.integer().min(1).default(1),
+    per_page: r.in([10, 25, 50]).default(10),
+    q: r.string().optional(),
+  }),
 });
 
 class ListPeopleController {
@@ -58,7 +76,9 @@ class ListPeopleController {
 }
 
 // Strings in, typed values out: `page` a number, `per_page` one of the sizes — every field there but the optional one.
-same<QueryOf<ListPeopleController>, { sort: 'name' | '-name'; page: number; per_page: 10 | 25 | 50; q?: string | undefined }>(true);
+same<QueryOf<ListPeopleController>, { sort: 'name' | '-name'; page: number; per_page: 10 | 25 | 50; q?: string | undefined }>(
+  true,
+);
 
 // Type 'NumberRule' is not assignable to type 'NumberRule & "Query field 'page' needs .default(…) — …"'.
 //   Type 'NumberRule' is not assignable to type '"Query field 'page' needs .default(…) — a query is parsed field by field and never
@@ -75,32 +95,58 @@ r.query({ address: r.object({ city: r.string() }).optional() });
 
 same<ReturnType<typeof r.string>['~standard']['types'], { readonly input: string; readonly output: string } | undefined>(true);
 const optional = r.string().max(3).optional();
-same<NonNullable<(typeof optional)['~standard']['types']>, { readonly input: string | undefined; readonly output: string | undefined }>(true);
+
+same<
+  NonNullable<(typeof optional)['~standard']['types']>,
+  { readonly input: string | undefined; readonly output: string | undefined }
+>(true);
 const wellFormed = r.string().trim().wellFormed().max(3);
+
 same<NonNullable<(typeof wellFormed)['~standard']['types']>, { readonly input: string; readonly output: string }>(true);
 same<typeof wellFormed, StringRule>(true);
 const wellFormedOptional = r.string().wellFormed('Plain text only.').optional();
-same<NonNullable<(typeof wellFormedOptional)['~standard']['types']>, { readonly input: string | undefined; readonly output: string | undefined }>(true);
+
+same<
+  NonNullable<(typeof wellFormedOptional)['~standard']['types']>,
+  { readonly input: string | undefined; readonly output: string | undefined }
+>(true);
 // @ts-expect-error — only the string rule has wellFormed()
 r.integer().wellFormed();
 // @ts-expect-error — the message is a key, a text or a function, not an options object
 r.string().wellFormed({ message: 'x' });
 const nullable = r.integer().nullable();
-same<NonNullable<(typeof nullable)['~standard']['types']>, { readonly input: number | `${number}` | null; readonly output: number | null }>(true);
+
+same<
+  NonNullable<(typeof nullable)['~standard']['types']>,
+  { readonly input: number | `${number}` | null; readonly output: number | null }
+>(true);
 const filled = r.boolean().default(false);
+
 same<NonNullable<(typeof filled)['~standard']['types']>['output'], boolean>(true);
-const words = r.string().trim().transform((text) => text.split(' '));
+const words = r
+  .string()
+  .trim()
+  .transform((text) => text.split(' '));
+
 same<NonNullable<(typeof words)['~standard']['types']>, { readonly input: string; readonly output: string[] }>(true);
 const counted = r.string().transform(async (text) => text.length);
+
 same<NonNullable<(typeof counted)['~standard']['types']>['output'], number>(true);
 const either = r.union([r.literal('all'), r.integer()]);
+
 same<NonNullable<(typeof either)['~standard']['types']>['output'], 'all' | number>(true);
 const terms = r.accepted();
+
 same<NonNullable<(typeof terms)['~standard']['types']>['output'], true>(true);
 
 // Conditional fields are optional in what comes out.
-const company = r.object({ kind: r.in(['person', 'company']) }).when((data) => data.kind === 'company', { vat: r.string().required() });
-same<NonNullable<(typeof company)['~standard']['types']>['output'], { kind: 'person' | 'company'; vat?: string | undefined }>(true);
+const company = r
+  .object({ kind: r.in(['person', 'company']) })
+  .when((data) => data.kind === 'company', { vat: r.string().required() });
+
+same<NonNullable<(typeof company)['~standard']['types']>['output'], { kind: 'person' | 'company'; vat?: string | undefined }>(
+  true,
+);
 
 // Property 'max' does not exist on type 'Rule<string | undefined, string | undefined>'.
 // @ts-expect-error — the modifiers come last: after optional() the string's rules are gone
@@ -149,6 +195,7 @@ r.object({ count: r.integer() }).when((data) => data.count > 2, { reason: r.stri
 // An object's entries spread into another query keep their types.
 const paging = r.query({ page: r.integer().min(1).default(1) });
 const withTab = r.query({ ...paging.entries, tab: r.in(['all', 'mine']).default('all') });
+
 export const ListWithTabRequest = defineRequest({ query: withTab });
 same<NonNullable<(typeof withTab)['~standard']['types']>['output'], { page: number; tab: 'all' | 'mine' }>(true);
 
@@ -158,13 +205,17 @@ class Upload {
 }
 const file = r.value<Upload, string | null>((value) => (value instanceof Upload ? undefined : 'Choose a file.'));
 const avatarForm = r.object({ avatar: file, cover: file.nullable() });
+
 same<NonNullable<(typeof avatarForm)['~standard']['types']>['output'], { avatar: Upload; cover: Upload | null }>(true);
 type AvatarInput = NonNullable<(typeof avatarForm)['~standard']['types']>['input'];
 export const sent: AvatarInput = { avatar: 'token', cover: null };
 export const back: { avatar: string | null; cover: string | null } = sent;
 
 // A message may be a function (translatable()/trans()) — a number is none.
-r.string().custom((value) => value !== '', (_issue: object) => 'Fill this in.');
+r.string().custom(
+  (value) => value !== '',
+  (_issue: object) => 'Fill this in.',
+);
 // Argument of type '42' is not assignable to parameter of type 'RuleMessage | undefined'.
 // @ts-expect-error — a message is a key, a text or a message function
 r.string().regex(/x/, 42);
@@ -186,12 +237,19 @@ r.array(r.string().unique(UserRepository, 'email')).live();
 
 // ——— An empty string, by type: the types stay — '' is a string, and what a rule keeps is in its output ———
 
-export const BlockRequest = defineRequest({ schema: r.object({ title: r.string().trim().required(), subtitle: r.string().max(120).optional(), style: r.in(['', 'bold']).optional() }) });
+export const BlockRequest = defineRequest({
+  schema: r.object({
+    title: r.string().trim().required(),
+    subtitle: r.string().max(120).optional(),
+    style: r.in(['', 'bold']).optional(),
+  }),
+});
 class BlockController {
   static request = BlockRequest;
   handle(ctx: ContextOf<typeof BlockRequest>) {
     // A subtitle cleared on purpose arrives as '' — a string; left out it is undefined.
     same<typeof ctx.body, { title: string; subtitle?: string | undefined; style?: '' | 'bold' | undefined }>(true);
+
     return ctx.body;
   }
 }
@@ -199,11 +257,13 @@ class BlockController {
 export const cleared: FormOf<BlockController> = { title: 'Pricing', subtitle: '', style: '' };
 // r.in() without '' among its options never gives '' (an empty <select> is missing there).
 const align = r.in(['left', 'center']).optional();
+
 same<NonNullable<(typeof align)['~standard']['types']>['output'], 'left' | 'center' | undefined>(true);
 
 // ——— An object's custom() ———
 const ends = r.object({ starts_at: r.string(), ends_at: r.string() });
 const never = () => true;
+
 ends.custom(never, { field: 'ends_at' }); // fine
 ends.custom(never, { message: 'The end comes before the start.', field: 'starts_at' }); // fine
 ends.custom(never, 'The end comes before the start.'); // fine
@@ -216,15 +276,20 @@ r.string().custom(never, { message: 'x' });
 // A later condition sees the fields of the earlier blocks, optional; a field no block has stays an error.
 r.object({ kind: r.in(['a', 'b']) })
   .when((data) => data.kind === 'b', { mid: r.in(['yes', 'no']) })
-  .when((data) => {
-    const mid: 'yes' | 'no' | undefined = data.mid;
-    // @ts-expect-error — an earlier block's field may be absent
-    const sure: 'yes' | 'no' = data.mid;
-    void sure;
-    // @ts-expect-error — no block has this field
-    data.nothing;
-    return mid === 'yes';
-  }, { last: r.string() });
+  .when(
+    (data) => {
+      const mid: 'yes' | 'no' | undefined = data.mid;
+      // @ts-expect-error — an earlier block's field may be absent
+      const sure: 'yes' | 'no' = data.mid;
+
+      void sure;
+      // @ts-expect-error — no block has this field
+      data.nothing;
+
+      return mid === 'yes';
+    },
+    { last: r.string() },
+  );
 
 // A block that repeats a base key does not narrow it for the next condition: the block may have been skipped.
 r.object({ kind: r.in(['a', 'b']) })
@@ -233,19 +298,30 @@ r.object({ kind: r.in(['a', 'b']) })
 
 // A block that repeats a base key may replace its value: the output and the next condition see either type.
 const replaced = r.object({ n: r.string() }).when((d) => d.n === '5', { n: r.number() });
+
 same<NonNullable<(typeof replaced)['~standard']['types']>['output'], { n: string | number }>(true);
 same<NonNullable<(typeof replaced)['~standard']['types']>['input'], { n: string }>(true);
-replaced.when((d) => {
-  const n: string | number = d.n;
-  return n === 5;
-}, { m: r.string() });
+replaced.when(
+  (d) => {
+    const n: string | number = d.n;
+
+    return n === 5;
+  },
+  { m: r.string() },
+);
 // Two blocks that share a field: it is optional and either type.
-const twice = r.object({ k: r.string() }).when((d) => d.k === 'a', { x: r.literal('a') }).when((d) => d.k === 'b', { x: r.literal('b') });
+const twice = r
+  .object({ k: r.string() })
+  .when((d) => d.k === 'a', { x: r.literal('a') })
+  .when((d) => d.k === 'b', { x: r.literal('b') });
+
 same<NonNullable<(typeof twice)['~standard']['types']>['output'], { k: string; x?: 'a' | 'b' | undefined }>(true);
 
 // @ts-expect-error — a field of when() is not there before .when()
 ends.custom(never, { field: 'vat' });
-r.object({ kind: r.in(['a', 'b']) }).when((data) => data.kind === 'b', { vat: r.string() }).custom(never, { field: 'vat' }); // fine
+r.object({ kind: r.in(['a', 'b']) })
+  .when((data) => data.kind === 'b', { vat: r.string() })
+  .custom(never, { field: 'vat' }); // fine
 
 // ——— A check that reports below its value ———
 interface Doc {
@@ -253,10 +329,14 @@ interface Doc {
   title: string;
 }
 const docRule = r.value<Doc>(() => undefined);
+
 docRule.custom(() => ({ path: ['content', 1, 'marks', 0], message: 'x' })); // fine
 docRule.custom(() => ({ path: ['content', 0, 'child', 'id'], message: 'x' })); // fine: through an optional part
 docRule.custom(() => ({ path: [], message: 'x' })); // fine: the value itself
-docRule.custom(() => [{ path: ['title'], message: 'x' }, { path: ['content', 0], message: 'y' }]); // fine
+docRule.custom(() => [
+  { path: ['title'], message: 'x' },
+  { path: ['content', 0], message: 'y' },
+]); // fine
 docRule.custom(async () => ({ path: ['title'], message: 'x' })); // fine
 docRule.custom((doc) => (doc.title === '' ? { path: ['title'], message: 'x' } : undefined)); // fine
 docRule.custom(() => ({ path: ['content', 0, 'marks', 0], message: 'x' }) as const); // fine
@@ -271,7 +351,10 @@ docRule.custom(() => ({ path: 'title', message: 'x' }));
 // @ts-expect-error — a message is needed
 docRule.custom(() => ({ path: ['title'] }));
 // @ts-expect-error — a part of the second issue does not exist
-docRule.custom(() => [{ path: ['title'], message: 'x' }, { path: ['nope'], message: 'y' }]);
+docRule.custom(() => [
+  { path: ['title'], message: 'x' },
+  { path: ['nope'], message: 'y' },
+]);
 // A string has no parts; a value of unknown type takes any path.
 r.string().custom(() => ({ path: [], message: 'x' })); // fine
 // @ts-expect-error — a string has nothing below it
@@ -282,12 +365,14 @@ ends.custom(() => ({ path: ['ends_at'], message: 'x' })); // fine
 // @ts-expect-error — a typo in the field
 ends.custom(() => ({ path: ['end_at'], message: 'x' }));
 const exact: CheckPath<Doc> = ['content', 2, 'marks', 1];
+
 void exact;
 same<CheckPath<{ a: string }>, readonly [] | readonly ['a']>(true);
 same<CheckPath<string>, readonly []>(true);
 same<CheckPath<unknown>, readonly (string | number)[]>(true);
 // @ts-expect-error — not a path of the value
 const wrong: CheckPath<Doc> = ['content', 'marks'];
+
 void wrong;
 
 // A check annotated with the answer type compiles, whatever the value.
@@ -302,8 +387,16 @@ declare const literal: Rule<{ a: 'x' }>;
 export const loose: Rule<{ a: string }> = literal;
 
 // ——— A local date and time ———
-const zoned = r.object({ time_zone: r.timeZone(), starts_at: r.localDateTime({ field: 'time_zone' }), ends_at: r.localDateTime('Europe/Berlin').optional() });
-same<NonNullable<(typeof zoned)['~standard']['types']>['output'], { time_zone: string; starts_at: string; ends_at?: string | undefined }>(true);
+const zoned = r.object({
+  time_zone: r.timeZone(),
+  starts_at: r.localDateTime({ field: 'time_zone' }),
+  ends_at: r.localDateTime('Europe/Berlin').optional(),
+});
+
+same<
+  NonNullable<(typeof zoned)['~standard']['types']>['output'],
+  { time_zone: string; starts_at: string; ends_at?: string | undefined }
+>(true);
 r.localDateTime((request) => (request ? 'UTC' : undefined)); // fine
 // @ts-expect-error — a zone is a name, { field } or a function
 r.localDateTime(2);
@@ -312,7 +405,11 @@ r.localDateTime({ zone: 'time_zone' });
 
 // ——— A field an object spreads in only sometimes ———
 declare const withGuests: boolean;
-const registration = r.object({ name: r.string(), ...(withGuests ? { guests: r.array(r.object({ name: r.string(), email: r.string() })) } : {}) });
+const registration = r.object({
+  name: r.string(),
+  ...(withGuests ? { guests: r.array(r.object({ name: r.string(), email: r.string() })) } : {}),
+});
+
 type RegistrationTypes = NonNullable<(typeof registration)['~standard']['types']>;
 same<RegistrationTypes['output'], { name: string; guests?: { name: string; email: string }[] | undefined }>(true);
 same<RegistrationTypes['input'], { name: string; guests?: { name: string; email: string }[] | undefined }>(true);
@@ -336,13 +433,31 @@ const mergedWhens = r
   .object({ kind: r.in(['a', 'b']), ...(withGuests ? { note: r.string() } : {}) })
   .when((data) => data.kind === 'a', { extra: r.string(), ...(withGuests ? { size: r.integer() } : {}) })
   .when((data) => data.kind === 'b', { extra: r.integer(), ...(withGuests ? { size: r.string() } : {}) });
+
 type MergedTypes = NonNullable<(typeof mergedWhens)['~standard']['types']>;
-same<MergedTypes['output'], { kind: 'a' | 'b'; note?: string | undefined; extra?: string | number | undefined; size?: number | string | undefined }>(true);
-same<MergedTypes['input'], { kind: 'a' | 'b'; note?: string | undefined; extra?: string | number | undefined; size?: number | string | undefined }>(true);
+same<
+  MergedTypes['output'],
+  { kind: 'a' | 'b'; note?: string | undefined; extra?: string | number | undefined; size?: number | string | undefined }
+>(true);
+same<
+  MergedTypes['input'],
+  { kind: 'a' | 'b'; note?: string | undefined; extra?: string | number | undefined; size?: number | string | undefined }
+>(true);
 
 // ——— normalize() keeps the string's rules ———
 
-const cleaned = r.string().normalize((text) => text.trim()).trim().lowercase().required().min(1).max(120).email().regex(/./).optional();
+const cleaned = r
+  .string()
+  .normalize((text) => text.trim())
+  .trim()
+  .lowercase()
+  .required()
+  .min(1)
+  .max(120)
+  .email()
+  .regex(/./)
+  .optional();
+
 same<typeof cleaned, Rule<string | undefined, string | undefined>>(true);
 same<ReturnType<ReturnType<typeof r.string>['normalize']>, ReturnType<typeof r.string>>(true);
 // @ts-expect-error normalize() takes a function, not the name of a form
@@ -352,5 +467,7 @@ r.string().normalize((text) => text.length);
 // @ts-expect-error a number rule has no normalize()
 r.integer().normalize((text: string) => text);
 // A rule after transform() is no string rule any more — which normalize() is for.
-// @ts-expect-error
-r.string().transform((text) => text.trim()).normalize((text: string) => text);
+r.string()
+  .transform((text) => text.trim())
+  // @ts-expect-error
+  .normalize((text: string) => text);

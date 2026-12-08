@@ -10,10 +10,17 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notificati
   const opened: Connections[] = [];
   const drops: (() => Promise<void>)[] = [];
   const connect = (url: string, managed = false) => {
-    const connections = new Connections({ connections: { default: { driver: 'mysql', url, poolMax: 3, managed } }, root: '/', logger: silent });
+    const connections = new Connections({
+      connections: { default: { driver: 'mysql', url, poolMax: 3, managed } },
+      root: '/',
+      logger: silent,
+    });
+
     opened.push(connections);
+
     return connections;
   };
+
   afterAll(async () => {
     await Promise.all(opened.map((connections) => connections.destroy()));
     for (const drop of drops) await drop();
@@ -21,7 +28,9 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notificati
   // Another database each, made in the test: a run without MySQL skips the suite and leaves nothing behind.
   const fresh = async (options: Parameters<typeof freshMysql>[0] = {}) => {
     const database = await freshMysql(options);
+
     drops.push(database.drop);
+
     return database;
   };
 
@@ -32,6 +41,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notificati
     const { url } = await fresh();
     const store = new NotificationStore(connect(url), 'default', new TestClock());
     const id = crypto.randomUUID();
+
     await store.insert({ id, recipient: ada, type: 'shop.welcome', data: { code: 'a' } });
     for (const other of [lower, { type: 'member', id: 'Ab ' }, { type: 'Member', id: 'Ab' }]) {
       expect(await store.count(other), JSON.stringify(other)).toBe(0);
@@ -41,86 +51,191 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the notificati
       expect(await store.markAllRead(other)).toBe(0);
       expect(await store.deleteAll(other)).toBe(0);
     }
+
     expect(await store.count(ada)).toBe(1);
   });
 
-  it('refuses a recipient type that is a number, which MySQL would compare with every kind of recipient', { timeout: 60_000 }, async () => {
-    const { url } = await fresh();
-    const connections = connect(url);
-    const store = new NotificationStore(connections, 'default', new TestClock());
-    await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} });
-    // Without the refusal `recipient_type = 0` is true for every text that does not start with a digit.
-    expect((await sql<{ n: string | number }>`select count(*) as n from notifications where recipient_type = ${0}`.execute(connections.get<any>())).rows[0]!.n).toEqual(1);
-    await expect(store.count({ type: 0, id: 'Ab' } as never)).rejects.toBeInstanceOf(NotificationError);
-    await expect(store.deleteAll({ type: 0, id: 'Ab' } as never)).rejects.toBeInstanceOf(NotificationError);
-    expect(await store.count(ada)).toBe(1);
-  });
+  it(
+    'refuses a recipient type that is a number, which MySQL would compare with every kind of recipient',
+    { timeout: 60_000 },
+    async () => {
+      const { url } = await fresh();
+      const connections = connect(url);
+      const store = new NotificationStore(connections, 'default', new TestClock());
 
-  it('refuses a table whose recipient column compares loosely, before any statement, and works once it is put right', { timeout: 60_000 }, async () => {
-    const { url } = await fresh();
-    const connections = connect(url);
-    await sql`alter table notifications modify recipient_id varchar(64) not null collate utf8mb4_0900_ai_ci`.execute(connections.get<any>());
-    const store = new NotificationStore(connections, 'default', new TestClock());
-    const error = await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} }).then(() => undefined, (failure: unknown) => failure as Error);
-    expect(error?.message).toBe(
-      '[marmeon:D6] The table notifications has the column recipient_id with the collation "utf8mb4_0900_ai_ci", not utf8mb4_0900_bin: another collation makes values that differ in case or trailing spaces one, ' +
-        'and the database channel of notifications on MySQL needs it exactly as the migration of `marmeon make:notifications-table` creates it. To make it so, run alter table notifications modify `recipient_id` varchar(64) not null collate utf8mb4_0900_bin.',
-    );
-    expect((await sql<{ n: string | number }>`select count(*) as n from notifications`.execute(connections.get<any>())).rows[0]!.n).toEqual(0);
-    const statement = /To make it so, run (.+)\.$/.exec(error!.message)?.[1];
-    expect(statement, error!.message).toBeDefined();
-    await sql.raw(statement!).execute(connections.get<any>());
-    await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} });
-    expect(await store.count(lower)).toBe(0);
-  });
+      await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} });
+      // Without the refusal `recipient_type = 0` is true for every text that does not start with a digit.
+      expect(
+        (
+          await sql<{ n: string | number }>`select count(*) as n from notifications where recipient_type = ${0}`.execute(
+            connections.get<any>(),
+          )
+        ).rows[0]!.n,
+      ).toEqual(1);
+      await expect(store.count({ type: 0, id: 'Ab' } as never)).rejects.toBeInstanceOf(NotificationError);
+      await expect(store.deleteAll({ type: 0, id: 'Ab' } as never)).rejects.toBeInstanceOf(NotificationError);
+      expect(await store.count(ada)).toBe(1);
+    },
+  );
 
-  it('refuses a table whose recipient kind compares loosely, with the reason, before any statement', { timeout: 60_000 }, async () => {
-    const { url } = await fresh();
-    const connections = connect(url);
-    await sql`alter table notifications modify recipient_type varchar(64) not null collate utf8mb4_0900_ai_ci`.execute(connections.get<any>());
-    const store = new NotificationStore(connections, 'default', new TestClock());
-    const error = await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} }).then(() => undefined, (failure: unknown) => failure as Error);
-    expect(error?.message).toBe(
-      '[marmeon:D6] The table notifications has the column recipient_type with the collation "utf8mb4_0900_ai_ci", not utf8mb4_0900_bin: another collation makes values that differ in case or trailing spaces one, ' +
-        'and the database channel of notifications on MySQL needs it exactly as the migration of `marmeon make:notifications-table` creates it. To make it so, run alter table notifications modify `recipient_type` varchar(64) not null collate utf8mb4_0900_bin.',
-    );
-    expect((await sql<{ n: string | number }>`select count(*) as n from notifications`.execute(connections.get<any>())).rows[0]!.n).toEqual(0);
-  });
+  it(
+    'refuses a table whose recipient column compares loosely, before any statement, and works once it is put right',
+    { timeout: 60_000 },
+    async () => {
+      const { url } = await fresh();
+      const connections = connect(url);
+
+      await sql`alter table notifications modify recipient_id varchar(64) not null collate utf8mb4_0900_ai_ci`.execute(
+        connections.get<any>(),
+      );
+      const store = new NotificationStore(connections, 'default', new TestClock());
+      const error = await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} }).then(
+        () => undefined,
+        (failure: unknown) => failure as Error,
+      );
+
+      expect(error?.message).toBe(
+        '[marmeon:D6] The table notifications has the column recipient_id with the collation "utf8mb4_0900_ai_ci", not utf8mb4_0900_bin: another collation makes values that differ in case or trailing spaces one, ' +
+          'and the database channel of notifications on MySQL needs it exactly as the migration of `marmeon make:notifications-table` creates it. To make it so, run alter table notifications modify `recipient_id` varchar(64) not null collate utf8mb4_0900_bin.',
+      );
+      expect(
+        (await sql<{ n: string | number }>`select count(*) as n from notifications`.execute(connections.get<any>())).rows[0]!.n,
+      ).toEqual(0);
+      const statement = /To make it so, run (.+)\.$/.exec(error!.message)?.[1];
+
+      expect(statement, error!.message).toBeDefined();
+      await sql.raw(statement!).execute(connections.get<any>());
+      await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} });
+      expect(await store.count(lower)).toBe(0);
+    },
+  );
+
+  it(
+    'refuses a table whose recipient kind compares loosely, with the reason, before any statement',
+    { timeout: 60_000 },
+    async () => {
+      const { url } = await fresh();
+      const connections = connect(url);
+
+      await sql`alter table notifications modify recipient_type varchar(64) not null collate utf8mb4_0900_ai_ci`.execute(
+        connections.get<any>(),
+      );
+      const store = new NotificationStore(connections, 'default', new TestClock());
+      const error = await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} }).then(
+        () => undefined,
+        (failure: unknown) => failure as Error,
+      );
+
+      expect(error?.message).toBe(
+        '[marmeon:D6] The table notifications has the column recipient_type with the collation "utf8mb4_0900_ai_ci", not utf8mb4_0900_bin: another collation makes values that differ in case or trailing spaces one, ' +
+          'and the database channel of notifications on MySQL needs it exactly as the migration of `marmeon make:notifications-table` creates it. To make it so, run alter table notifications modify `recipient_type` varchar(64) not null collate utf8mb4_0900_bin.',
+      );
+      expect(
+        (await sql<{ n: string | number }>`select count(*) as n from notifications`.execute(connections.get<any>())).rows[0]!.n,
+      ).toEqual(0);
+    },
+  );
 
   it('is what the stub migration creates: the golden shape equals information_schema, exactly', { timeout: 60_000 }, async () => {
     // The database's own default is not the binary collation: what the table has is what the Migrator gave it.
     const { url } = await fresh({ collation: 'utf8mb4_0900_ai_ci' });
     const db = connect(url).get<any>();
     const [shape] = NOTIFICATIONS_TABLE_SHAPES;
-    const engine = await sql<{ engine: string }>`select engine as engine from information_schema.tables where table_schema = database() and table_name = 'notifications'`.execute(db);
+    const engine = await sql<{
+      engine: string;
+    }>`select engine as engine from information_schema.tables where table_schema = database() and table_name = 'notifications'`.execute(
+      db,
+    );
+
     expect(engine.rows).toEqual([{ engine: 'InnoDB' }]);
     const columns = (
-      await sql<{ column_name: string; column_type: string; character_set_name: string | null; collation_name: string | null; is_nullable: string; extra: string; column_default: string | null }>`
+      await sql<{
+        column_name: string;
+        column_type: string;
+        character_set_name: string | null;
+        collation_name: string | null;
+        is_nullable: string;
+        extra: string;
+        column_default: string | null;
+      }>`
         select column_name as column_name, column_type as column_type, character_set_name as character_set_name, collation_name as collation_name, is_nullable as is_nullable, extra as extra, column_default as column_default
         from information_schema.columns where table_schema = database() and table_name = 'notifications'`.execute(db)
     ).rows;
-    expect(columns.map((row) => [row.column_name, row.column_type, row.character_set_name, row.collation_name, row.is_nullable, row.extra, row.column_default]).sort()).toEqual(
-      shape!.columns.map((column) => [column.name, column.type, column.text ? 'utf8mb4' : null, column.text ? 'utf8mb4_0900_bin' : null, column.nullable ? 'YES' : 'NO', '', column.default ?? null]).sort(),
+
+    expect(
+      columns
+        .map((row) => [
+          row.column_name,
+          row.column_type,
+          row.character_set_name,
+          row.collation_name,
+          row.is_nullable,
+          row.extra,
+          row.column_default,
+        ])
+        .sort(),
+    ).toEqual(
+      shape!.columns
+        .map((column) => [
+          column.name,
+          column.type,
+          column.text ? 'utf8mb4' : null,
+          column.text ? 'utf8mb4_0900_bin' : null,
+          column.nullable ? 'YES' : 'NO',
+          '',
+          column.default ?? null,
+        ])
+        .sort(),
     );
-    const statistics = (await sql<{ index_name: string; non_unique: number | string; seq_in_index: number | string; column_name: string; sub_part: number | null }>`
+    const statistics = (
+      await sql<{
+        index_name: string;
+        non_unique: number | string;
+        seq_in_index: number | string;
+        column_name: string;
+        sub_part: number | null;
+      }>`
       select index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part
-      from information_schema.statistics where table_schema = database() and table_name = 'notifications' order by index_name, seq_in_index`.execute(db)).rows;
+      from information_schema.statistics where table_schema = database() and table_name = 'notifications' order by index_name, seq_in_index`.execute(
+        db,
+      )
+    ).rows;
     const indexes = new Map<string, string[]>();
+
     for (const row of statistics) {
       expect(row.sub_part).toBeNull();
       // Only the primary key is unique.
       expect(Number(row.non_unique) === 0, row.index_name).toBe(row.index_name === 'PRIMARY');
       indexes.set(row.index_name, [...(indexes.get(row.index_name) ?? []), row.column_name]);
     }
+
     expect([...indexes].filter(([name]) => name === 'PRIMARY').map(([, parts]) => parts)).toEqual([[...shape!.unique]]);
-    expect([...indexes].filter(([name]) => name !== 'PRIMARY').map(([, parts]) => parts.join(',')).sort()).toEqual(shape!.indexes.map((index) => (Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns).join(',')).sort());
+    expect(
+      [...indexes]
+        .filter(([name]) => name !== 'PRIMARY')
+        .map(([, parts]) => parts.join(','))
+        .sort(),
+    ).toEqual(
+      shape!.indexes
+        .map((index) =>
+          (Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns).join(','),
+        )
+        .sort(),
+    );
   });
 
   it('runs its migration up and down through the Migrator', { timeout: 60_000 }, async () => {
     const { url } = await fresh({ record: true });
     const connections = connect(url, true);
     const tables = async () =>
-      (await sql<{ name: string }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'notifications'`.execute(connections.get<any>())).rows.map((row) => row.name);
+      (
+        await sql<{
+          name: string;
+        }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'notifications'`.execute(
+          connections.get<any>(),
+        )
+      ).rows.map((row) => row.name);
+
     expect(await tables()).toEqual(['notifications']);
     expect((await notificationsMigrator(connections).rollback({ steps: 1 })).length).toBe(1);
     expect(await tables()).toEqual([]);

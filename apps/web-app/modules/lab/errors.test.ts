@@ -46,8 +46,15 @@ describe('the lab’s errors on the development error page', () => {
     const app = await createTestApp(application, { env: { LAB_PAGES: 'true' }, database: 'refresh', debug: true });
     // The migrations table forgets the last one: as if it had not run.
     const db = app.container.make((await import('@marmeon/database')).Database);
-    const last = await db.selectFrom('migrations' as never).select('name' as never).orderBy('id' as never, 'desc').executeTakeFirstOrThrow();
-    await db.deleteFrom('migrations' as never).where('name' as never, '=', (last as { name: string }).name as never).execute();
+    const last = await db
+      .selectFrom('migrations' as never)
+      .select('name' as never)
+      .orderBy('id' as never, 'desc')
+      .executeTakeFirstOrThrow();
+    await db
+      .deleteFrom('migrations' as never)
+      .where('name' as never, '=', (last as { name: string }).name as never)
+      .execute();
     const response = await app.get('/lab/errors/table', page).assertStatus(500);
     expect(response.body).toContain('Run the 1 pending migration</h2>');
     expect(response.body).toContain((last as { name: string }).name);
@@ -57,7 +64,10 @@ describe('the lab’s errors on the development error page', () => {
   it('a defaulted parameter of an injectable type: built with its default, the warning on the page', async () => {
     const app = await createTestApp(application, { env: { LAB_PAGES: 'true' }, database: 'refresh', debug: true });
     const response = await app.get('/lab/errors/optional-parameter', page).assertStatus(500);
-    const line = readFileSync(new URL('./errors.ts', import.meta.url), 'utf8').split('\n').findIndex((text) => text.includes('constructor(clock: Clock = new SystemClock())')) + 1;
+    const line =
+      readFileSync(new URL('./errors.ts', import.meta.url), 'utf8')
+        .split('\n')
+        .findIndex((text) => text.includes('constructor(clock: Clock = new SystemClock())')) + 1;
     expect(response.body).toContain('<h2>Injection warnings</h2>');
     expect(response.body).toContain(
       `ReminderSchedule (${application.root}/modules/lab/errors.ts:${line}): the parameter &quot;clock: Clock = new SystemClock()&quot; is defaulted, so the container never injects Clock`,
@@ -67,14 +77,23 @@ describe('the lab’s errors on the development error page', () => {
   it('the session cookie’s name is redacted like any credential', async () => {
     const app = await createTestApp(application, { env: { LAB_PAGES: 'true' }, database: 'refresh', debug: true });
     expect(app.container.make(Redactor).isSensitive('marmeon_session')).toBe(true);
-    const response = await app.get('/lab/errors/container-unbound', { headers: { accept: 'text/html', cookie: 'marmeon_session=0123456789abcdef; lang=de' } }).assertStatus(500);
+    const response = await app
+      .get('/lab/errors/container-unbound', {
+        headers: { accept: 'text/html', cookie: 'marmeon_session=0123456789abcdef; lang=de' },
+      })
+      .assertStatus(500);
     expect(response.body).not.toContain('0123456789abcdef');
   });
 
   it('without debug — as in production and tests — the plain error page, no solution, no stack', async () => {
     const app = await createTestApp(application, { env: { LAB_PAGES: 'true' }, database: 'refresh' });
     const response = await app.navigating().get('/lab/errors/container-unbound').assertStatus(500);
-    expect(response.page()?.props).toMatchObject({ status: 500, title: 'Server Error', message: 'Server Error', exception: null });
+    expect(response.page()?.props).toMatchObject({
+      status: 500,
+      title: 'Server Error',
+      message: 'Server Error',
+      exception: null,
+    });
     expect(response.body).not.toMatch(/PaymentGateway|solution|ShowLabPageController/);
   });
 });
@@ -105,7 +124,10 @@ describe('the lab lists the errors its reporter got', () => {
     const app = await createTestApp(application, { env: { LAB_PAGES: 'true' }, database: 'refresh' });
     // What the worker, the scheduler and the command line hand to ErrorReports when a job, a task or a command fails.
     const reports = app.container.make(ErrorReports);
-    reports.report(new Error('the mail server said no'), { source: 'job', context: { job: 'mail.send', queue: 'default', attempt: '3' } });
+    reports.report(new Error('the mail server said no'), {
+      source: 'job',
+      context: { job: 'mail.send', queue: 'default', attempt: '3' },
+    });
     reports.report(new Error('the export is down'), { source: 'schedule', context: { task: 'reports:nightly' } });
     reports.report(new Error('no disk'), { source: 'command', context: { command: 'backup' } });
     const response = await app.get('/lab/errors', page).assertStatus(200);

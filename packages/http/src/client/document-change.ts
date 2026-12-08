@@ -11,7 +11,8 @@ import { notify } from './notify.ts';
 import { atOrigin, navigable } from './request.ts';
 
 /** What a new build asks by default when loading it would lose unsaved changes. */
-export const DEFAULT_NEW_VERSION_MESSAGE = 'A new version of this app is available. Load it now? Your unsaved changes will be lost.';
+export const DEFAULT_NEW_VERSION_MESSAGE =
+  'A new version of this app is available. Load it now? Your unsaved changes will be lost.';
 
 /**
  * How the page loads fully: the URL of the 409 (`assign`, or `replace` the entry), or the page on screen again (`reload`).
@@ -47,6 +48,7 @@ export class DocumentChange {
   /** Follows {@link newVersion}. Returns the function that stops it. */
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   }
 
@@ -55,6 +57,7 @@ export class DocumentChange {
     if (this.#core.left) return;
     this.#core.fire('unload');
     const location = this.#newVersion ?? this.#core.window.location.href;
+
     this.#core.leave();
     this.#core.window.location.assign(location);
   }
@@ -69,11 +72,16 @@ export class DocumentChange {
     await response.body?.cancel();
     // Only http(s) loads — whatever the header holds. A change that cannot name a page to load (signing in or out) still ends
     // this document: the page on screen loads again. A new build waits for a page it can load.
-    const target = navigable(atOrigin(response.headers.get(LOCATION_HEADER)!, this.#core.window), this.#core.window.location.href);
+    const target = navigable(
+      atOrigin(response.headers.get(LOCATION_HEADER)!, this.#core.window),
+      this.#core.window.location.href,
+    );
+
     if (!target) {
       if (response.headers.get(RELOAD_HEADER) === 'version') return false;
       how = 'reload';
     }
+
     const href = target?.href ?? '';
     const go = () => {
       if (this.#core.left) return;
@@ -83,11 +91,14 @@ export class DocumentChange {
       else if (how === 'replace') this.#core.window.location.replace(href);
       else this.#core.window.location.assign(href);
     };
+
     // Only the exact `version` reason may wait (RELOAD_HEADER) — anything else is signing in or out: the full load wins.
     if (response.headers.get(RELOAD_HEADER) !== 'version') {
       go();
+
       return true;
     }
+
     if (this.#core.left) return true;
     // Postponed already: no new question for every request that finds out again (a poll, an island).
     if (this.#newVersion !== undefined) return false;
@@ -102,16 +113,24 @@ export class DocumentChange {
       },
       reload: () => go(),
     };
+
     this.#core.emit('version', undefined, event);
     if (this.#core.left) return true;
-    const stay = prevented || (unsaved.length > 0 && !(await this.#core.ask({ kind: 'leave', message: unsaved[0]!.message ?? DEFAULT_NEW_VERSION_MESSAGE })));
+    const stay =
+      prevented ||
+      (unsaved.length > 0 &&
+        !(await this.#core.ask({ kind: 'leave', message: unsaved[0]!.message ?? DEFAULT_NEW_VERSION_MESSAGE })));
+
     if (this.#core.left) return true;
     if (stay) {
       this.#newVersion = href;
       notify(this.#listeners);
+
       return false;
     }
+
     go();
+
     return true;
   }
 }

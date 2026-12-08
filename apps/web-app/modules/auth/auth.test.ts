@@ -26,7 +26,16 @@ import type { ShowLoginController } from './controllers/ShowLoginController.ts';
 import { WARM_UP_TIMEOUT, warmUp } from './warm-up.ts';
 
 /** How many sign-ins hold a remember-me token (the token hangs on the row of its sign-in). */
-const rememberTokens = async () => (await app.make(Connections).get<any>().selectFrom('sign_ins').select('id').where('remember_selector', 'is not', null).execute()).length;
+const rememberTokens = async () =>
+  (
+    await app
+      .make(Connections)
+      .get<any>()
+      .selectFrom('sign_ins')
+      .select('id')
+      .where('remember_selector', 'is not', null)
+      .execute()
+  ).length;
 
 // Cold starts in a hook with its own time, not in the first test's 5 s (the worker's database, the queues, mjml, the mails).
 beforeAll(warmUp, WARM_UP_TIMEOUT);
@@ -102,43 +111,73 @@ describe('auth module', () => {
 
   it('normalizes the e-mail in the request — never the password', async () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
-    await app.post('/login', { form: { email: '  ADA@Example.COM ', password: 'password' } }).assertRedirect('/users/me').assertAuthenticated(ada);
-    await app.post('/login', { form: { email: 'ada@example.com', password: ' password ' } }).assertInvalid<LoginController>(['email']).assertGuest();
+    await app
+      .post('/login', { form: { email: '  ADA@Example.COM ', password: 'password' } })
+      .assertRedirect('/users/me')
+      .assertAuthenticated(ada);
+    await app
+      .post('/login', { form: { email: 'ada@example.com', password: ' password ' } })
+      .assertInvalid<LoginController>(['email'])
+      .assertGuest();
   });
 
   it('validates the login (LoginRequest) next to the fields', async () => {
-    await app.post('/login', { form: { email: 'nope', password: '' } }).assertRedirect('/').assertInvalid<LoginController>({
-      email: 'Enter a valid e-mail address.',
-      password: 'Enter your password.',
-    });
-    await app.expectingJson().post('/login', { json: {} }).assertUnprocessable().assertInvalid<LoginController>(['email', 'password']);
+    await app
+      .post('/login', { form: { email: 'nope', password: '' } })
+      .assertRedirect('/')
+      .assertInvalid<LoginController>({
+        email: 'Enter a valid e-mail address.',
+        password: 'Enter your password.',
+      });
+    await app
+      .expectingJson()
+      .post('/login', { json: {} })
+      .assertUnprocessable()
+      .assertInvalid<LoginController>(['email', 'password']);
   });
 
   it('enumeration: an unknown e-mail is answered exactly like a wrong password', async () => {
     const ada = await app.factory(UserFactory).create();
     const answer = async (email: string) => {
-      const response = await app.post('/login', { form: { email, password: 'wrong' }, headers: { referer: 'http://localhost/login' } });
+      const response = await app.post('/login', {
+        form: { email, password: 'wrong' },
+        headers: { referer: 'http://localhost/login' },
+      });
       return { status: response.status, location: response.headers.get('location'), errors: response.session().errors };
     };
     const wrongPassword = await answer(ada.email);
-    expect(wrongPassword).toEqual({ status: 303, location: '/login', errors: { email: ['These credentials do not match our records.'] } });
-    expect(await answer('nobody@example.com')).toEqual(wrongPassword);
-    await app.expectingJson().post('/login', { json: { email: 'nobody@example.com', password: 'x' } }).assertUnprocessable().assertExactJson({
-      message: 'These credentials do not match our records.',
+    expect(wrongPassword).toEqual({
+      status: 303,
+      location: '/login',
       errors: { email: ['These credentials do not match our records.'] },
     });
+    expect(await answer('nobody@example.com')).toEqual(wrongPassword);
+    await app
+      .expectingJson()
+      .post('/login', { json: { email: 'nobody@example.com', password: 'x' } })
+      .assertUnprocessable()
+      .assertExactJson({
+        message: 'These credentials do not match our records.',
+        errors: { email: ['These credentials do not match our records.'] },
+      });
   });
 
   it('the password is never flashed — the form comes back with the e-mail only', async () => {
     const response = await app
-      .post('/login', { form: { email: 'nobody@example.com', password: 'hunter2' }, headers: { referer: 'http://localhost/login' } })
+      .post('/login', {
+        form: { email: 'nobody@example.com', password: 'hunter2' },
+        headers: { referer: 'http://localhost/login' },
+      })
       .assertSessionHas('_old_input', { email: 'nobody@example.com' });
     expect(JSON.stringify(response.session())).not.toContain('hunter2');
     await app
       .withCookie(SESSION, response.cookie(SESSION)!)
       .navigating()
       .get('/login')
-      .assertPage<ShowLoginController>('auth/Login', { old: { email: 'nobody@example.com' }, errors: { email: ['These credentials do not match our records.'] } });
+      .assertPage<ShowLoginController>('auth/Login', {
+        old: { email: 'nobody@example.com' },
+        errors: { email: ['These credentials do not match our records.'] },
+      });
   });
 
   it('signs out: a guest again, a new session, and a message on the login page', async () => {
@@ -186,29 +225,43 @@ describe('auth module', () => {
     const users = app.make(UserRepository);
     await users.updatePasswordHash(ada.id, await app.make(Hasher).make('changed on the phone'));
     await laptop.get('/users/me').assertRedirect(`/users/${ada.public_id}`);
-    await users.updatePasswordHash(ada.id, await app.make(Hasher).make('changed on the phone, again'), { sessionKey: 'n'.repeat(43) });
+    await users.updatePasswordHash(ada.id, await app.make(Hasher).make('changed on the phone, again'), {
+      sessionKey: 'n'.repeat(43),
+    });
     await laptop.get('/users/me').assertUnauthorized();
   });
 
   it('rehashes a password made with other costs at the next login', async () => {
-    const legacy = await new PasswordHasher({ driver: 'scrypt', argon2: { memory: 1024, time: 1, parallelism: 1 }, scrypt: { cost: 10, blockSize: 8, parallelism: 1 } }).make('password');
+    const legacy = await new PasswordHasher({
+      driver: 'scrypt',
+      argon2: { memory: 1024, time: 1, parallelism: 1 },
+      scrypt: { cost: 10, blockSize: 8, parallelism: 1 },
+    }).make('password');
     const ada = await app.factory(UserFactory).create({ password: legacy });
     await app.post('/login', credentials(ada)).assertAuthenticated(ada);
     expect(await storedHash(ada.id)).toMatch(/^\$argon2id\$v=19\$m=1024,t=1,p=1\$/);
   });
 
   it('a rehash at sign-in ends no other session', async () => {
-    const legacy = await new PasswordHasher({ driver: 'scrypt', argon2: { memory: 1024, time: 1, parallelism: 1 }, scrypt: { cost: 10, blockSize: 8, parallelism: 1 } }).make('password');
+    const legacy = await new PasswordHasher({
+      driver: 'scrypt',
+      argon2: { memory: 1024, time: 1, parallelism: 1 },
+      scrypt: { cost: 10, blockSize: 8, parallelism: 1 },
+    }).make('password');
     const ada = await app.factory(UserFactory).create();
     const phone = await app.post('/login', credentials(ada)).assertAuthenticated(ada);
     // The costs moved on since: the next sign-in with the password writes the hash anew — and leaves the phone signed in.
     await app.make(UserRepository).updatePasswordHash(ada.id, legacy);
     await app.post('/login', credentials(ada)).assertAuthenticated(ada);
     expect(await storedHash(ada.id)).toMatch(/^\$argon2id\$v=19\$m=1024,t=1,p=1\$/);
-    await app.withCookie(SESSION, phone.cookie(SESSION)!).expectingJson().get('/users/me').assertRedirect(`/users/${ada.public_id}`);
+    await app
+      .withCookie(SESSION, phone.cookie(SESSION)!)
+      .expectingJson()
+      .get('/users/me')
+      .assertRedirect(`/users/${ada.public_id}`);
   });
 
-  it('CSRF: a guest signs in by the browser\'s word — no session, no token; from elsewhere 403; without any word the token decides', async () => {
+  it("CSRF: a guest signs in by the browser's word — no session, no token; from elsewhere 403; without any word the token decides", async () => {
     await app.close(); // one database app per test
     const protectedApp = await createTestApp(application, { csrf: true, database: 'refresh' });
     const ada = await protectedApp.factory(UserFactory).create();
@@ -218,25 +271,38 @@ describe('auth module', () => {
     expect(page.headers.getSetCookie()).toEqual([]);
     // From another site: refused before anything else (stage 1 Fetch Metadata, stage 2 Origin).
     await protectedApp.post('/login', { ...credentials(ada), headers: { 'sec-fetch-site': 'cross-site' } }).assertStatus(403);
-    await protectedApp.post('/login', { ...credentials(ada), headers: { 'sec-fetch-site': 'same-site', origin: 'https://blog.localhost' } }).assertStatus(403);
+    await protectedApp
+      .post('/login', { ...credentials(ada), headers: { 'sec-fetch-site': 'same-site', origin: 'https://blog.localhost' } })
+      .assertStatus(403);
     await protectedApp.post('/login', { ...credentials(ada), headers: { origin: 'https://evil.example' } }).assertStatus(403);
     // Neither header (an old client, a script): the token — a guest has none.
     await protectedApp.post('/login', credentials(ada)).assertStatus(419);
     // The app's own page: in.
-    const response = await protectedApp.post('/login', { ...credentials(ada), headers: { 'sec-fetch-site': 'same-origin' } }).assertRedirect('/users/me').assertAuthenticated(ada);
+    const response = await protectedApp
+      .post('/login', { ...credentials(ada), headers: { 'sec-fetch-site': 'same-origin' } })
+      .assertRedirect('/users/me')
+      .assertAuthenticated(ada);
     // Signed in: the session has a token (the XSRF-TOKEN cookie, its pages); without the browser's word, only it works.
     const signedIn = protectedApp.withCookie(SESSION, response.cookie(SESSION)!);
     await signedIn.post('/logout').assertStatus(419);
-    await signedIn.post('/logout', { form: { _token: decodeURIComponent(response.cookie('XSRF-TOKEN')!) } }).assertRedirect('/login').assertGuest();
+    await signedIn
+      .post('/logout', { form: { _token: decodeURIComponent(response.cookie('XSRF-TOKEN')!) } })
+      .assertRedirect('/login')
+      .assertGuest();
   });
 
   it('throttles failed logins per e-mail and address — five a minute, keyed on the validated e-mail', async () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     for (let attempt = 1; attempt <= 5; attempt++) {
-      await app.post('/login', credentials(ada, 'wrong')).assertInvalid<LoginController>({ email: 'These credentials do not match our records.' });
+      await app
+        .post('/login', credentials(ada, 'wrong'))
+        .assertInvalid<LoginController>({ email: 'These credentials do not match our records.' });
     }
     // Writing the e-mail differently does not open a new budget (the key is the normalized e-mail) …
-    await app.post('/login', { form: { email: ' ADA@example.com', password: 'password' } }).assertInvalid<LoginController>({ email: /^Too many login attempts\. Please try again in \d+ seconds\.$/ }).assertGuest();
+    await app
+      .post('/login', { form: { email: ' ADA@example.com', password: 'password' } })
+      .assertInvalid<LoginController>({ email: /^Too many login attempts\. Please try again in \d+ seconds\.$/ })
+      .assertGuest();
     // … and even the right password waits.
     await app.post('/login', credentials(ada)).assertInvalid<LoginController>({ email: /^Too many login attempts/ });
     // Another person's budget is their own; a success clears it.
@@ -252,7 +318,11 @@ describe('auth module', () => {
     const signInFrom = async (remote: string, email: string, headers: Record<string, string> = {}) => {
       const response = await createHttpKernel(app.application).request(
         '/login',
-        { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', ...headers }, body: JSON.stringify({ email, password: 'wrong' }) },
+        {
+          method: 'POST',
+          headers: { accept: 'application/json', 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({ email, password: 'wrong' }),
+        },
         { remoteAddress: remote },
       );
       const errors = response.status === 422 ? ((await response.json()) as { errors: { email: string[] } }).errors.email[0]! : '';
@@ -268,7 +338,8 @@ describe('auth module', () => {
 
     it('treats an IPv4-mapped peer as its IPv4 address, and another /64 as another client', async () => {
       const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
-      for (const remote of ['203.0.113.9', '::ffff:203.0.113.9', '203.0.113.9', '::ffff:203.0.113.9', '203.0.113.9']) expect((await signInFrom(remote, ada.email)).throttled).toBe(false);
+      for (const remote of ['203.0.113.9', '::ffff:203.0.113.9', '203.0.113.9', '::ffff:203.0.113.9', '203.0.113.9'])
+        expect((await signInFrom(remote, ada.email)).throttled).toBe(false);
       expect((await signInFrom('::ffff:203.0.113.9', ada.email)).throttled).toBe(true);
       expect((await signInFrom('2001:db8:0:1::1', ada.email)).throttled).toBe(false);
     });
@@ -276,13 +347,15 @@ describe('auth module', () => {
     it('does not let X-Forwarded-For open a budget when no proxy is trusted', async () => {
       const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
       const answers = [];
-      for (let i = 1; i <= 6; i++) answers.push(await signInFrom('203.0.113.9', ada.email, { 'x-forwarded-for': `2001:db8:${i}::1` }));
+      for (let i = 1; i <= 6; i++)
+        answers.push(await signInFrom('203.0.113.9', ada.email, { 'x-forwarded-for': `2001:db8:${i}::1` }));
       expect(answers.map((answer) => answer.throttled)).toEqual([false, false, false, false, false, true]);
     });
 
     it('stops a client at 30 sign-ins a minute whatever e-mail addresses it names', async () => {
       const statuses = [];
-      for (let i = 1; i <= 31; i++) statuses.push((await signInFrom(`2001:db8:5:5::${i.toString(16)}`, `nobody${i}@example.com`)).status);
+      for (let i = 1; i <= 31; i++)
+        statuses.push((await signInFrom(`2001:db8:5:5::${i.toString(16)}`, `nobody${i}@example.com`)).status);
       expect(statuses.slice(0, 30).every((status) => status === 422)).toBe(true);
       expect(statuses[30]).toBe(429);
       // Another client is not held up by it.
@@ -300,14 +373,24 @@ describe('auth module', () => {
     ({ session: SESSION, remember: REMEMBER } = cookieNames(app));
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     withFactor = ada.id;
-    for (let attempt = 1; attempt <= 4; attempt++) await app.post('/login', credentials(ada, 'wrong')).assertInvalid<LoginController>({ email: 'These credentials do not match our records.' });
+    for (let attempt = 1; attempt <= 4; attempt++)
+      await app
+        .post('/login', credentials(ada, 'wrong'))
+        .assertInvalid<LoginController>({ email: 'These credentials do not match our records.' });
     const held = await app.post('/login', credentials(ada)).assertRedirect('/two-factor-challenge').assertGuest();
     // The waiting sign-in is a guest for the pages too: the shared props, and a route behind authenticate().
     const session = held.cookie(SESSION)!;
-    await app.withCookie(SESSION, session).navigating().get('/login').assertPage<ShowLoginController>('auth/Login', { auth: { user: null } });
+    await app
+      .withCookie(SESSION, session)
+      .navigating()
+      .get('/login')
+      .assertPage<ShowLoginController>('auth/Login', { auth: { user: null } });
     await app.withCookie(SESSION, session).get('/users/me').assertRedirect('/login');
     // The budget was cleared (as after a sign-in): five wrong guesses more are answered as failures, none as throttled.
-    for (let attempt = 1; attempt <= 5; attempt++) await app.post('/login', credentials(ada, 'wrong')).assertInvalid<LoginController>({ email: 'These credentials do not match our records.' });
+    for (let attempt = 1; attempt <= 5; attempt++)
+      await app
+        .post('/login', credentials(ada, 'wrong'))
+        .assertInvalid<LoginController>({ email: 'These credentials do not match our records.' });
   });
 
   it('ignores forged session cookies', async () => {
@@ -321,13 +404,27 @@ describe('auth module', () => {
 
 describe('registration', () => {
   const register = (form: Record<string, string>) =>
-    app.post('/register', { form: { name: 'Ada Lovelace', email: 'ada@example.com', password: 'correct horse', password_confirmation: 'correct horse', ...form }, headers: { referer: 'http://localhost/register' } });
+    app.post('/register', {
+      form: {
+        name: 'Ada Lovelace',
+        email: 'ada@example.com',
+        password: 'correct horse',
+        password_confirmation: 'correct horse',
+        ...form,
+      },
+      headers: { referer: 'http://localhost/register' },
+    });
 
   it('creates the user with a hashed password — and signs nobody in (private registration)', async () => {
     const response = await register({ email: '  Ada@Example.COM ' }).assertRedirect('/register/sent');
     expect(response.headers.getSetCookie()).toEqual([]); // no session: the same answer as for a known address
     await app.assertDatabaseHas('users', { name: 'Ada Lovelace', email: 'ada@example.com', email_verified_at: null });
-    const ada = await app.make(Database).selectFrom('users').select('id').where('email', '=', 'ada@example.com').executeTakeFirstOrThrow();
+    const ada = await app
+      .make(Database)
+      .selectFrom('users')
+      .select('id')
+      .where('email', '=', 'ada@example.com')
+      .executeTakeFirstOrThrow();
     expect(await app.make(Hasher).verify('correct horse', await storedHash(ada.id))).toBe(true);
     await app.post('/login', { form: { email: 'ada@example.com', password: 'correct horse' } }).assertRedirect('/users/me');
   });
@@ -339,7 +436,13 @@ describe('registration', () => {
     app.queue.assertDispatched(SendAccountExistsMailJob, { email: 'ada@example.com' });
     app.mail.assertNothingQueued(); // composed by a worker, never in the request (the time would show it)
     await app.queue.work();
-    app.mail.assertQueued(AccountExistsMail, (_mail, message) => message.to[0]!.address === ada.email && message.subject === 'Du hast schon ein Konto' && message.text.includes('http://localhost/forgot-password'));
+    app.mail.assertQueued(
+      AccountExistsMail,
+      (_mail, message) =>
+        message.to[0]!.address === ada.email &&
+        message.subject === 'Du hast schon ein Konto' &&
+        message.text.includes('http://localhost/forgot-password'),
+    );
     app.mail.assertNotQueued(VerifyEmailMail);
   });
 
@@ -349,7 +452,12 @@ describe('registration', () => {
     for (const email of ['ada@example.com', 'ADA@example.com', ' ada@example.com ', 'Ada@Example.com', 'ada@example.com']) {
       answers.push(await register({ email }).assertRedirect('/register/sent'));
     }
-    for (const each of answers) expect([each.status, each.headers.get('location'), each.body]).toEqual([answers[0]!.status, answers[0]!.headers.get('location'), answers[0]!.body]);
+    for (const each of answers)
+      expect([each.status, each.headers.get('location'), each.body]).toEqual([
+        answers[0]!.status,
+        answers[0]!.headers.get('location'),
+        answers[0]!.body,
+      ]);
     await app.queue.work();
     app.mail.assertQueuedCount(AccountExistsMail, 1);
     app.travel({ minutes: 61 });
@@ -378,7 +486,11 @@ describe('registration', () => {
     });
     for (const visit of [false, true]) {
       const client = visit ? app.navigating() : app;
-      const send = (email: string) => client.post('/register', { form: { name: 'Ada Lovelace', email, password: 'correct horse', password_confirmation: 'correct horse' }, headers: { referer: 'http://localhost/register' } });
+      const send = (email: string) =>
+        client.post('/register', {
+          form: { name: 'Ada Lovelace', email, password: 'correct horse', password_confirmation: 'correct horse' },
+          headers: { referer: 'http://localhost/register' },
+        });
       const fresh = answer(await send(visit ? 'grace@example.com' : 'alan@example.com'));
       const known = answer(await send('ada@example.com'));
       expect(known, 'a known address is answered differently from a new one').toEqual(fresh);
@@ -388,9 +500,12 @@ describe('registration', () => {
 
   it('opens the app only for a confirmed address: signed in, a new account reaches the notice, the link and sign-out — nothing else', async () => {
     await register({ email: 'grace@example.com' }).assertRedirect('/register/sent');
-    const login = await app.post('/login', { form: { email: 'grace@example.com', password: 'correct horse' } }).assertRedirect('/users/me');
+    const login = await app
+      .post('/login', { form: { email: 'grace@example.com', password: 'correct horse' } })
+      .assertRedirect('/users/me');
     const session = app.withCookie(SESSION, login.cookie(SESSION)!);
-    for (const path of ['/users/me', '/people', '/dashboard', '/notifications', '/settings/security', '/settings/tokens']) await session.get(path).assertRedirect('/email/verify');
+    for (const path of ['/users/me', '/people', '/dashboard', '/notifications', '/settings/security', '/settings/tokens'])
+      await session.get(path).assertRedirect('/email/verify');
     await session.expectingJson().get('/people').assertForbidden();
     await session.navigating().get('/email/verify').assertPage('auth/VerifyEmail');
     await app.queue.work();
@@ -413,7 +528,9 @@ describe('registration', () => {
       const grace = await app.make(UserRepository).findByEmail('grace@example.com');
       // Signed in, unconfirmed: the security settings stay open (a typo in the address can be fixed) — the profile pages ask for a confirmed address.
       const session = app.withCookie(SESSION, response.cookie(SESSION)!);
-      expect((await session.get('/settings/security', { headers: { accept: 'text/html' } })).headers.get('location')).not.toBe('/email/verify');
+      expect((await session.get('/settings/security', { headers: { accept: 'text/html' } })).headers.get('location')).not.toBe(
+        '/email/verify',
+      );
       await session.get('/users/me').assertRedirect('/email/verify');
       expect(grace).toMatchObject({ email_verified_at: null });
       await app.queue.work();
@@ -423,19 +540,31 @@ describe('registration', () => {
 
     it('says that an address is taken on submit — never when the field is checked live; no note to the owner', async () => {
       await app.factory(UserFactory).create({ email: 'ada@example.com' });
-      await register({ email: 'ADA@example.com' }).assertInvalid({ email: 'This e-mail address is already registered.' }).assertGuest();
+      await register({ email: 'ADA@example.com' })
+        .assertInvalid({ email: 'This e-mail address is already registered.' })
+        .assertGuest();
       // The schema asks no database: checked live, a taken and a free address get the same answer — the submit tells, behind the throttle.
-      await app.validating('email').post('/register', { json: { email: 'ada@example.com' } }).assertLiveValid('email');
-      await app.validating('email').post('/register', { json: { email: 'grace@example.com' } }).assertLiveValid('email');
+      await app
+        .validating('email')
+        .post('/register', { json: { email: 'ada@example.com' } })
+        .assertLiveValid('email');
+      await app
+        .validating('email')
+        .post('/register', { json: { email: 'grace@example.com' } })
+        .assertLiveValid('email');
       app.queue.assertNotDispatched(SendAccountExistsMailJob);
       await app.assertDatabaseCount('users', 1);
     });
   });
 
   it('checks the password: length, confirmation — and never flashes it', async () => {
-    const short = await register({ password: 'short', password_confirmation: 'short' }).assertInvalid<RegisterController>({ password: 'The password needs at least 8 characters.' });
+    const short = await register({ password: 'short', password_confirmation: 'short' }).assertInvalid<RegisterController>({
+      password: 'The password needs at least 8 characters.',
+    });
     expect(JSON.stringify(short.session())).not.toContain('short"');
-    await register({ password_confirmation: 'correct house' }).assertInvalid<RegisterController>({ password_confirmation: 'The passwords do not match.' });
+    await register({ password_confirmation: 'correct house' }).assertInvalid<RegisterController>({
+      password_confirmation: 'The passwords do not match.',
+    });
     await register({ name: 'A' }).assertInvalid<RegisterController>(['name']);
   });
 
@@ -452,7 +581,11 @@ describe('registration', () => {
       .assertRedirect('/register')
       .assertInvalid<RegisterController>(['password'])
       .assertGuest();
-    await app.expectingJson().post(url, { json: { name: 'Ada Lovelace', email: 'ada@example.com' } }).assertUnprocessable().assertInvalid<RegisterController>(['password']);
+    await app
+      .expectingJson()
+      .post(url, { json: { name: 'Ada Lovelace', email: 'ada@example.com' } })
+      .assertUnprocessable()
+      .assertInvalid<RegisterController>(['password']);
     await app.assertDatabaseCount('users', 0);
   });
 });
@@ -467,7 +600,11 @@ describe('remember me', () => {
     expect(cookie).toMatch(/^[\w-]{22}\.[\w-]{43}$/);
     expect(await rememberTokens(), 'sign-ins holding a remember-me token').toBe(1);
 
-    const later = await app.withCookie(REMEMBER, cookie).get('/users/me').assertRedirect(`/users/${ada.public_id}`).assertAuthenticated(ada);
+    const later = await app
+      .withCookie(REMEMBER, cookie)
+      .get('/users/me')
+      .assertRedirect(`/users/${ada.public_id}`)
+      .assertAuthenticated(ada);
     expect(later.cookie(REMEMBER)).not.toBe(cookie);
     expect(later.cookie(REMEMBER)!.split('.')[0]).toBe(cookie.split('.')[0]);
   });
@@ -518,7 +655,11 @@ describe('remember me', () => {
     const ada = await app.factory(UserFactory).create();
     const laptop = await rememberLogin(ada);
     const phone = await rememberLogin(ada);
-    await app.withCookie(SESSION, laptop.cookie(SESSION)!).withCookie(REMEMBER, laptop.cookie(REMEMBER)!).post('/logout').assertGuest();
+    await app
+      .withCookie(SESSION, laptop.cookie(SESSION)!)
+      .withCookie(REMEMBER, laptop.cookie(REMEMBER)!)
+      .post('/logout')
+      .assertGuest();
     expect(await rememberTokens(), 'sign-ins holding a remember-me token').toBe(1);
     await app.withCookie(REMEMBER, phone.cookie(REMEMBER)!).get('/users/me').assertAuthenticated(ada);
   });
@@ -527,13 +668,25 @@ describe('remember me', () => {
 describe('security settings', () => {
   it('asks for the password first ("sudo mode") and comes back to the page', async () => {
     const ada = await app.factory(UserFactory).create();
-    const away = await app.actingAs(ada).get('/settings/security', { headers: { accept: 'text/html' } }).assertRedirect('/confirm-password');
+    const away = await app
+      .actingAs(ada)
+      .get('/settings/security', { headers: { accept: 'text/html' } })
+      .assertRedirect('/confirm-password');
     const session = app.withCookie(SESSION, away.cookie(SESSION)!);
-    const wrong = await session.post('/confirm-password', { form: { password: 'wrong' }, headers: { referer: 'http://localhost/confirm-password' } });
+    const wrong = await session.post('/confirm-password', {
+      form: { password: 'wrong' },
+      headers: { referer: 'http://localhost/confirm-password' },
+    });
     wrong.assertInvalid<ConfirmPasswordController>({ password: 'The password is incorrect.' });
-    const right = await app.withCookie(SESSION, wrong.cookie(SESSION)!).post('/confirm-password', { form: { password: 'password' } });
+    const right = await app
+      .withCookie(SESSION, wrong.cookie(SESSION)!)
+      .post('/confirm-password', { form: { password: 'password' } });
     right.assertRedirect('/settings/security');
-    await app.withCookie(SESSION, right.cookie(SESSION)!).navigating().get('/settings/security').assertPage('auth/Security', { viaRemember: false });
+    await app
+      .withCookie(SESSION, right.cookie(SESSION)!)
+      .navigating()
+      .get('/settings/security')
+      .assertPage('auth/Security', { viaRemember: false });
   });
 
   it('a fresh sign-in counts as confirmation', async () => {
@@ -548,11 +701,20 @@ describe('security settings', () => {
     const laptop = await app.post('/login', credentialsOf(ada));
     const here = app.withCookie(SESSION, laptop.cookie(SESSION)!);
 
-    await here.put('/settings/password', { form: { current_password: 'wrong', password: 'a new password', password_confirmation: 'a new password' } }).assertInvalid<UpdatePasswordController>({
-      current_password: 'The password is incorrect.',
+    await here
+      .put('/settings/password', {
+        form: { current_password: 'wrong', password: 'a new password', password_confirmation: 'a new password' },
+      })
+      .assertInvalid<UpdatePasswordController>({
+        current_password: 'The password is incorrect.',
+      });
+    const changed = await here.put('/settings/password', {
+      form: { current_password: 'password', password: 'a new password', password_confirmation: 'a new password' },
     });
-    const changed = await here.put('/settings/password', { form: { current_password: 'password', password: 'a new password', password_confirmation: 'a new password' } });
-    changed.assertRedirect().assertFlashed('toast', { message: 'Password changed. You were signed out everywhere else.' }).assertAuthenticated(ada);
+    changed
+      .assertRedirect()
+      .assertFlashed('toast', { message: 'Password changed. You were signed out everywhere else.' })
+      .assertAuthenticated(ada);
 
     await app.withCookie(SESSION, phone.cookie(SESSION)!).expectingJson().get('/users/me').assertUnauthorized();
     await app.withCookie(REMEMBER, phone.cookie(REMEMBER)!).expectingJson().get('/users/me').assertUnauthorized();
@@ -565,7 +727,8 @@ describe('security settings', () => {
     const ada = await app.factory(UserFactory).create();
     const laptop = await app.post('/login', credentialsOf(ada));
     const here = app.withCookie(SESSION, laptop.cookie(SESSION)!).expectingJson();
-    const change = (password: string) => here.put('/settings/password', { form: { current_password: 'password', password, password_confirmation: password } });
+    const change = (password: string) =>
+      here.put('/settings/password', { form: { current_password: 'password', password, password_confirmation: password } });
     const responses = await Promise.all([change('the first new one'), change('the second new one')]);
     // Without the lock both would check the old password and both would write — the session then keeps whichever fingerprint saved
     // last, the database whichever hash it got last: a mismatch signs the session out.
@@ -582,7 +745,9 @@ describe('security settings', () => {
     const ada = await app.factory(UserFactory).create();
     const phone = await app.post('/login', { form: { ...credentialsOf(ada).form, remember: 'on' } });
     const laptop = await app.post('/login', credentialsOf(ada));
-    const done = await app.withCookie(SESSION, laptop.cookie(SESSION)!).post('/settings/devices/logout', { form: { password: 'password' } });
+    const done = await app
+      .withCookie(SESSION, laptop.cookie(SESSION)!)
+      .post('/settings/devices/logout', { form: { password: 'password' } });
     done.assertFlashed('toast', { message: 'Signed out on all other devices.' });
     await app.withCookie(SESSION, done.cookie(SESSION)!).get('/users/me').assertRedirect(`/users/${ada.public_id}`);
     await app.withCookie(SESSION, phone.cookie(SESSION)!).expectingJson().get('/users/me').assertUnauthorized();
@@ -599,31 +764,57 @@ describe('security settings', () => {
       for (let attempt = 0; attempt < 4; attempt++) await session().post('/confirm-password', { form: { password: 'wrong' } });
       cookie = (await session().post('/confirm-password', { form: { password: 'password' } })).cookie(SESSION) ?? cookie; // a right password gives the session a new id
     }
-    await session().post('/confirm-password', { form: { password: 'password' } }).assertInvalid<ConfirmPasswordController>({ password: /^Too many attempts/ });
+    await session()
+      .post('/confirm-password', { form: { password: 'password' } })
+      .assertInvalid<ConfirmPasswordController>({ password: /^Too many attempts/ });
   });
 
   it('throttles password checks of a signed-in user — a stolen session is no guessing oracle', async () => {
     const ada = await app.factory(UserFactory).create();
     const login = await app.post('/login', credentialsOf(ada));
     const session = app.withCookie(SESSION, login.cookie(SESSION)!);
-    for (let attempt = 1; attempt <= 5; attempt++) await session.post('/confirm-password', { form: { password: `guess ${attempt}` } });
-    await session.post('/confirm-password', { form: { password: 'password' } }).assertInvalid<ConfirmPasswordController>({ password: /^Too many attempts/ });
+    for (let attempt = 1; attempt <= 5; attempt++)
+      await session.post('/confirm-password', { form: { password: `guess ${attempt}` } });
+    await session
+      .post('/confirm-password', { form: { password: 'password' } })
+      .assertInvalid<ConfirmPasswordController>({ password: /^Too many attempts/ });
   });
 
   // Each form checks the password through `auth.checkPassword()`: the sixth try of a minute shows the wait, whatever the password.
   type Session = ReturnType<typeof app.withCookie>;
   const forms = [
-    { name: 'a new password', field: 'current_password', send: (s: Session, password: string) => s.put('/settings/password', { form: { current_password: password, password: 'a new password', password_confirmation: 'a new password' } }) },
-    { name: 'a new API token', field: 'current_password', send: (s: Session, password: string) => s.post('/settings/tokens', { json: { current_password: password, name: 'CLI', abilities: ['users:read'] } }) },
-    { name: 'turning the authenticator off', field: 'password', send: (s: Session, password: string) => s.post('/settings/two-factor/disable', { form: { password } }) },
-    { name: 'signing out the other devices', field: 'password', send: (s: Session, password: string) => s.post('/settings/devices/logout', { form: { password } }) },
+    {
+      name: 'a new password',
+      field: 'current_password',
+      send: (s: Session, password: string) =>
+        s.put('/settings/password', {
+          form: { current_password: password, password: 'a new password', password_confirmation: 'a new password' },
+        }),
+    },
+    {
+      name: 'a new API token',
+      field: 'current_password',
+      send: (s: Session, password: string) =>
+        s.post('/settings/tokens', { json: { current_password: password, name: 'CLI', abilities: ['users:read'] } }),
+    },
+    {
+      name: 'turning the authenticator off',
+      field: 'password',
+      send: (s: Session, password: string) => s.post('/settings/two-factor/disable', { form: { password } }),
+    },
+    {
+      name: 'signing out the other devices',
+      field: 'password',
+      send: (s: Session, password: string) => s.post('/settings/devices/logout', { form: { password } }),
+    },
   ];
   for (const { name, field, send } of forms) {
     it(`holds up the sixth wrong try of ${name}`, async () => {
       const ada = await app.factory(UserFactory).create();
       const login = await app.post('/login', credentialsOf(ada));
       const session = app.withCookie(SESSION, login.cookie(SESSION)!);
-      for (let attempt = 0; attempt < 5; attempt++) await send(session, 'wrong').assertInvalid({ [field]: /^The password is incorrect/ });
+      for (let attempt = 0; attempt < 5; attempt++)
+        await send(session, 'wrong').assertInvalid({ [field]: /^The password is incorrect/ });
       await send(session, 'password').assertInvalid({ [field]: /^Too many attempts/ });
     });
   }
@@ -632,7 +823,8 @@ describe('security settings', () => {
 describe('password reset', () => {
   const SENT = 'If an account exists for that address, we sent a link to reset its password.';
   const INVALID = 'This password reset link is invalid or has expired. Ask for a new one.';
-  const ask = (email: string) => app.post('/forgot-password', { form: { email }, headers: { referer: 'http://localhost/forgot-password' } });
+  const ask = (email: string) =>
+    app.post('/forgot-password', { form: { email }, headers: { referer: 'http://localhost/forgot-password' } });
   /** The link from the last reset mail — path and query, as a browser would open it. */
   const linkInMail = () => {
     const [sent] = app.mail.queued(ResetPasswordMail).slice(-1);
@@ -645,7 +837,10 @@ describe('password reset', () => {
     return (await app.get(linkInMail().path).assertRedirect('/reset-password')).cookie('password_reset')!;
   };
   const resetWith = (cookie: string, password = 'brand new password') =>
-    app.withCookie('password_reset', cookie).post('/reset-password', { form: { password, password_confirmation: password }, headers: { referer: 'http://localhost/reset-password' } });
+    app.withCookie('password_reset', cookie).post('/reset-password', {
+      form: { password, password_confirmation: password },
+      headers: { referer: 'http://localhost/reset-password' },
+    });
 
   it('mails a link, takes the token out of the URL, sets the new password — once', async () => {
     const ada = await app.factory(UserFactory).create({ name: 'Ada', email: 'ada@example.com' });
@@ -656,7 +851,12 @@ describe('password reset', () => {
     expect(app.queue.dispatched(SendPasswordResetLinkJob)[0]!.queue).toBe('mail');
     app.mail.assertNothingQueued();
     await app.queue.work();
-    app.mail.assertQueuedCount(ResetPasswordMail, 1).assertQueued(ResetPasswordMail, (_mail, message, options) => message.to[0]!.address === 'ada@example.com' && options.queue === 'mail');
+    app.mail
+      .assertQueuedCount(ResetPasswordMail, 1)
+      .assertQueued(
+        ResetPasswordMail,
+        (_mail, message, options) => message.to[0]!.address === 'ada@example.com' && options.queue === 'mail',
+      );
     const [mail] = app.mail.queued(ResetPasswordMail);
     expect(mail!.message.html).toContain('<!--[if mso'); // MJML: built for mail clients
     expect(mail!.message.html).not.toContain('fonts.googleapis.com');
@@ -664,10 +864,17 @@ describe('password reset', () => {
 
     const cookie = await open();
     // The page knows the address, not the token: it is in neither the URL nor the props.
-    const page = await app.withCookie('password_reset', cookie).navigating().get('/reset-password').assertPage('auth/ResetPassword', { email: 'ada@example.com' });
+    const page = await app
+      .withCookie('password_reset', cookie)
+      .navigating()
+      .get('/reset-password')
+      .assertPage('auth/ResetPassword', { email: 'ada@example.com' });
     expect(page.body).not.toContain(linkInMail().token);
 
-    await resetWith(cookie).assertRedirect('/login').assertFlashed('toast', { message: 'Your password has been reset. Sign in with the new one.' }).assertCookieExpired('password_reset');
+    await resetWith(cookie)
+      .assertRedirect('/login')
+      .assertFlashed('toast', { message: 'Your password has been reset. Sign in with the new one.' })
+      .assertCookieExpired('password_reset');
     await app.post('/login', credentialsOf(ada)).assertGuest();
     await app.post('/login', { form: { email: ada.email, password: 'brand new password' } }).assertAuthenticated(ada);
     await resetWith(cookie, 'yet another password').assertInvalid<ResetPasswordController>({ password: INVALID });
@@ -683,10 +890,16 @@ describe('password reset', () => {
 
     // Nothing signs it in: whatever is typed, the answer is the one a wrong password gets.
     const ada = await app.factory(UserFactory).create();
-    const answer = (response: TestResponse) => ({ status: response.status, location: response.headers.get('location'), errors: response.session().errors });
-    const login = (email: string, password: string) => app.post('/login', { form: { email, password }, headers: { referer: 'http://localhost/login' } });
+    const answer = (response: TestResponse) => ({
+      status: response.status,
+      location: response.headers.get('location'),
+      errors: response.session().errors,
+    });
+    const login = (email: string, password: string) =>
+      app.post('/login', { form: { email, password }, headers: { referer: 'http://localhost/login' } });
     const wrong = answer(await login(ada.email, 'wrong').assertGuest());
-    for (const password of ['password', 'null', 'wrong', ' ']) expect(answer(await login(none.email, password).assertGuest()), password).toEqual(wrong);
+    for (const password of ['password', 'null', 'wrong', ' '])
+      expect(answer(await login(none.email, password).assertGuest()), password).toEqual(wrong);
 
     // The reset link sets a password.
     await ask(none.email).assertRedirect('/forgot-password');
@@ -701,8 +914,15 @@ describe('password reset', () => {
     if (!made.ok) throw new Error('the account was not made');
     await users.markEmailVerified(made.value.id, new Date());
     const ada = await app.factory(UserFactory).create();
-    const answer = (response: TestResponse) => ({ status: response.status, location: response.headers.get('location'), errors: response.session().errors });
-    const confirm = (user: User, password: string) => app.actingAs(user).post('/confirm-password', { form: { password }, headers: { referer: 'http://localhost/confirm-password' } });
+    const answer = (response: TestResponse) => ({
+      status: response.status,
+      location: response.headers.get('location'),
+      errors: response.session().errors,
+    });
+    const confirm = (user: User, password: string) =>
+      app
+        .actingAs(user)
+        .post('/confirm-password', { form: { password }, headers: { referer: 'http://localhost/confirm-password' } });
     const wrong = await confirm(ada, 'wrong');
     const none = await confirm(made.value, 'password');
     expect(wrong.status).toBeLessThan(500);
@@ -731,7 +951,11 @@ describe('password reset', () => {
     await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const known = await ask('ada@example.com');
     const unknown = await ask('nobody@example.com');
-    expect([unknown.status, unknown.headers.get('location'), unknown.session().status]).toEqual([known.status, known.headers.get('location'), known.session().status]);
+    expect([unknown.status, unknown.headers.get('location'), unknown.session().status]).toEqual([
+      known.status,
+      known.headers.get('location'),
+      known.session().status,
+    ]);
     app.queue.assertDispatchedTimes(SendPasswordResetLinkJob, 2); // the request did the same for both
     await app.queue.work();
     app.mail.assertQueuedCount(ResetPasswordMail, 1);
@@ -752,7 +976,11 @@ describe('password reset', () => {
     await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const kernel = createHttpKernel(app.application); // its own kernel: TestApp waits for deferred work, a browser does not
     const forgot = async (email: string) => {
-      const response = await kernel.request('/forgot-password', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `email=${email}` });
+      const response = await kernel.request('/forgot-password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `email=${email}`,
+      });
       expect(response.status).toBe(303);
     };
     await forgot('ada@example.com');
@@ -771,7 +999,9 @@ describe('password reset', () => {
     const cookie = await open();
     const forAlan = JSON.stringify({ ...JSON.parse(cookie), email: 'alan@example.com' });
     await resetWith(forAlan).assertInvalid<ResetPasswordController>({ password: INVALID });
-    await app.post('/reset-password', { form: { password: 'brand new password', password_confirmation: 'brand new password' } }).assertInvalid<ResetPasswordController>({ password: INVALID });
+    await app
+      .post('/reset-password', { form: { password: 'brand new password', password_confirmation: 'brand new password' } })
+      .assertInvalid<ResetPasswordController>({ password: INVALID });
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61 * 60_000 });
     try {
       await resetWith(cookie).assertInvalid<ResetPasswordController>({ password: INVALID });
@@ -795,7 +1025,11 @@ describe('password reset', () => {
     await app.queue.work();
     const { token } = linkInMail();
     await open();
-    const rows = await app.make(Database).selectFrom('password_reset_tokens').select(['email', (eb) => secret(eb, 'token_hash')]).execute();
+    const rows = await app
+      .make(Database)
+      .selectFrom('password_reset_tokens')
+      .select(['email', (eb) => secret(eb, 'token_hash')])
+      .execute();
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(token);
     expect(lines.some((line) => line.includes('GET /reset-password'))).toBe(true); // the request was logged …
@@ -825,32 +1059,54 @@ describe('password reset', () => {
 describe('e-mail verification', () => {
   /** The link of the last verification mail (to `address`) — path and query. */
   const verificationLink = (address?: string) => {
-    const sent = app.mail.queued(VerifyEmailMail, (_mail, message) => address === undefined || message.to[0]!.address === address).at(-1);
+    const sent = app.mail
+      .queued(VerifyEmailMail, (_mail, message) => address === undefined || message.to[0]!.address === address)
+      .at(-1);
     const url = new URL(/https?:\/\/\S+\/email\/verify\/\S+(?=\))/.exec(sent!.message.text)![0]);
     return url.pathname + url.search;
   };
   /** Registers — and lets the worker run what the registration queued (the verification listener, which queues the mail). */
   const register = async (email = 'kj@example.com') => {
-    const response = await app.post('/register', { form: { name: 'Katherine Johnson', email, password: 'orbital mechanics', password_confirmation: 'orbital mechanics' } });
+    const response = await app.post('/register', {
+      form: { name: 'Katherine Johnson', email, password: 'orbital mechanics', password_confirmation: 'orbital mechanics' },
+    });
     await app.queue.work();
     return response;
   };
-  const userBy = (email: string) => app.make(UserRepository).query().selectAll().where('email', '=', email).executeTakeFirstOrThrow() as Promise<User>;
+  const userBy = (email: string) =>
+    app.make(UserRepository).query().selectAll().where('email', '=', email).executeTakeFirstOrThrow() as Promise<User>;
 
   it('mails a signed link after registration; signed in, the link verifies — then links may be published', async () => {
     (await register()).assertRedirect('/register/sent');
-    app.mail.assertQueued(VerifyEmailMail, (_mail, message, options) => message.to[0]!.address === 'kj@example.com' && options.queue === 'mail');
+    app.mail.assertQueued(
+      VerifyEmailMail,
+      (_mail, message, options) => message.to[0]!.address === 'kj@example.com' && options.queue === 'mail',
+    );
     const kj = await userBy('kj@example.com');
     expect(kj.email_verified_at).toBeNull();
     // Private registration signs nobody in: the new account signs in like any other.
-    const login = await app.post('/login', { form: { email: 'kj@example.com', password: 'orbital mechanics' } }).assertRedirect('/users/me');
+    const login = await app
+      .post('/login', { form: { email: 'kj@example.com', password: 'orbital mechanics' } })
+      .assertRedirect('/users/me');
     const session = app.withCookie(SESSION, login.cookie(SESSION)!);
 
-    await session.post(`/users/${kj.public_id}/links`, { form: { label: 'Blog', url: 'https://kj.example' } }).assertRedirect('/email/verify');
-    await session.expectingJson().post(`/users/${kj.public_id}/links`, { json: { label: 'Blog', url: 'https://kj.example' } }).assertForbidden();
-    const verifiedResponse = await session.get(verificationLink()).assertRedirect('/users/me').assertFlashed('toast', { message: 'Your e-mail address is verified.' });
+    await session
+      .post(`/users/${kj.public_id}/links`, { form: { label: 'Blog', url: 'https://kj.example' } })
+      .assertRedirect('/email/verify');
+    await session
+      .expectingJson()
+      .post(`/users/${kj.public_id}/links`, { json: { label: 'Blog', url: 'https://kj.example' } })
+      .assertForbidden();
+    const verifiedResponse = await session
+      .get(verificationLink())
+      .assertRedirect('/users/me')
+      .assertFlashed('toast', { message: 'Your e-mail address is verified.' });
     // The message waits through the hop via /users/me (a redirect takes none) and shows on the profile.
-    const hop = await app.withCookie(SESSION, verifiedResponse.cookie(SESSION)!).get('/users/me').assertRedirect(`/users/${kj.public_id}`).assertNoFlash();
+    const hop = await app
+      .withCookie(SESSION, verifiedResponse.cookie(SESSION)!)
+      .get('/users/me')
+      .assertRedirect(`/users/${kj.public_id}`)
+      .assertNoFlash();
     await app
       .withCookie(SESSION, hop.cookie(SESSION)!)
       .navigating()
@@ -858,13 +1114,17 @@ describe('e-mail verification', () => {
       .assertPage('user-profile/Show')
       .assertFlash('toast', { message: 'Your e-mail address is verified.' });
     expect((await userBy('kj@example.com')).email_verified_at).toMatch(/Z$/);
-    await session.post(`/users/${kj.public_id}/links`, { form: { label: 'Blog', url: 'https://kj.example' } }).assertRedirect(`/users/${kj.public_id}`);
+    await session
+      .post(`/users/${kj.public_id}/links`, { form: { label: 'Blog', url: 'https://kj.example' } })
+      .assertRedirect(`/users/${kj.public_id}`);
   });
 
-  it('the link stamps the confirmation with the app\'s clock — app.travel() moves it', async () => {
+  it("the link stamps the confirmation with the app's clock — app.travel() moves it", async () => {
     await register();
     const kj = await userBy('kj@example.com');
-    const login = await app.post('/login', { form: { email: 'kj@example.com', password: 'orbital mechanics' } }).assertRedirect('/users/me');
+    const login = await app
+      .post('/login', { form: { email: 'kj@example.com', password: 'orbital mechanics' } })
+      .assertRedirect('/users/me');
     app.freeze(); // one instant, so the stamps can be compared exactly
     app.travel({ minutes: 30 });
     await app.withCookie(SESSION, login.cookie(SESSION)!).get(verificationLink()).assertRedirect('/users/me');
@@ -885,9 +1145,14 @@ describe('e-mail verification', () => {
       return asKj.get(copy.pathname + copy.search);
     };
     await tampered((url) => (url.pathname = url.pathname.replace(`/${kj.id}/`, `/${dv.id}/`))).assertForbidden(); // id changed
-    await tampered((url) => url.searchParams.set('expires', String(Number(url.searchParams.get('expires')) + 86_400))).assertForbidden();
+    await tampered((url) =>
+      url.searchParams.set('expires', String(Number(url.searchParams.get('expires')) + 86_400)),
+    ).assertForbidden();
     // Dorothy's own, validly signed link — opened while signed in as Katherine:
-    await asKj.get(verificationLink('dv@example.com')).assertForbidden().assertExactJson({ message: 'This verification link is not for your account.' });
+    await asKj
+      .get(verificationLink('dv@example.com'))
+      .assertForbidden()
+      .assertExactJson({ message: 'This verification link is not for your account.' });
     // Katherine's signature on Dorothy's path:
     const dvPath = new URL(verificationLink('dv@example.com'), 'http://localhost').pathname;
     await app.actingAs(dv).expectingJson().get(`${dvPath}${link.search}`).assertForbidden();
@@ -900,10 +1165,15 @@ describe('e-mail verification', () => {
     await register();
     const kj = await userBy('kj@example.com');
     const away = await app.get(verificationLink(), { headers: { accept: 'text/html' } }).assertRedirect('/login');
-    const login = await app.withCookie(SESSION, away.cookie(SESSION)!).post('/login', { form: { email: kj.email, password: 'orbital mechanics' } });
+    const login = await app
+      .withCookie(SESSION, away.cookie(SESSION)!)
+      .post('/login', { form: { email: kj.email, password: 'orbital mechanics' } });
     const back = new URL(login.headers.get('location')!, 'http://localhost');
     expect(back.pathname).toBe(new URL(verificationLink(), 'http://localhost').pathname);
-    await app.withCookie(SESSION, login.cookie(SESSION)!).get(back.pathname + back.search).assertRedirect('/users/me');
+    await app
+      .withCookie(SESSION, login.cookie(SESSION)!)
+      .get(back.pathname + back.search)
+      .assertRedirect('/users/me');
     expect((await userBy('kj@example.com')).email_verified_at).not.toBeNull();
   });
 
@@ -917,12 +1187,25 @@ describe('e-mail verification', () => {
   it('changing the address needs a confirmed address and the password again — then it is pending (email-change.test.ts)', async () => {
     await register('kj@example.com');
     const kj = await userBy('kj@example.com');
-    await app.actingAs(kj).expectingJson().put('/settings/email', { json: { current_password: 'password', email: 'katherine@nasa.example' } }).assertForbidden(); // unconfirmed
+    await app
+      .actingAs(kj)
+      .expectingJson()
+      .put('/settings/email', { json: { current_password: 'password', email: 'katherine@nasa.example' } })
+      .assertForbidden(); // unconfirmed
     await app.actingAs(kj).get(verificationLink('kj@example.com')).assertRedirect('/users/me'); // confirmed: the app opens
-    await app.actingAs(kj).expectingJson().put('/settings/email', { json: { current_password: 'password', email: 'katherine@nasa.example' } }).assertStatus(423); // no recent confirmation
+    await app
+      .actingAs(kj)
+      .expectingJson()
+      .put('/settings/email', { json: { current_password: 'password', email: 'katherine@nasa.example' } })
+      .assertStatus(423); // no recent confirmation
     const login = await app.post('/login', { form: { email: kj.email, password: 'orbital mechanics' } });
     const session = app.withCookie(SESSION, login.cookie(SESSION)!);
-    await session.put('/settings/email', { form: { current_password: 'orbital mechanics', email: ' Katherine@NASA.example ' } }).assertFlashed('toast', { message: 'We sent a link to the new address. Your address changes once you click it there — within 60 minutes, signed in.' });
+    await session
+      .put('/settings/email', { form: { current_password: 'orbital mechanics', email: ' Katherine@NASA.example ' } })
+      .assertFlashed('toast', {
+        message:
+          'We sent a link to the new address. Your address changes once you click it there — within 60 minutes, signed in.',
+      });
     expect(await userBy('kj@example.com')).toMatchObject({ id: kj.id, email: 'kj@example.com' });
     await app.assertDatabaseHas('email_changes', { user_id: kj.id, email: 'katherine@nasa.example' });
   });
@@ -934,12 +1217,18 @@ describe('API tokens', () => {
     return app.withCookie(SESSION, login.cookie(SESSION)!);
   };
   const createToken = async (user: User, abilities: string[] = ['users:read']) => {
-    const page = await (await sudo(user)).navigating().post('/settings/tokens', { json: { current_password: 'password', name: 'CLI', abilities } }).assertOk();
+    const page = await (
+      await sudo(user)
+    )
+      .navigating()
+      .post('/settings/tokens', { json: { current_password: 'password', name: 'CLI', abilities } })
+      .assertOk();
     return (page.page()!.props as { plainText: string }).plainText;
   };
   /** The id of the user's one token — the token itself holds none. */
   const idOf = async (user: User) => (await app.make(AccessTokenStore).list(user.id))[0]!.id;
-  const api = (token?: string) => app.withHeaders(token === undefined ? {} : { authorization: `Bearer ${token}` }).expectingJson();
+  const api = (token?: string) =>
+    app.withHeaders(token === undefined ? {} : { authorization: `Bearer ${token}` }).expectingJson();
 
   it('creates a token in a layer over the list — its plain text is that answer only, a layer shown once — and the API takes it', async () => {
     const ada = await app.factory(UserFactory).create();
@@ -947,17 +1236,25 @@ describe('API tokens', () => {
     // The form: a layer over the list, its base the list (for a deep link).
     await session.layer('auth.tokens.create').assertOk().assertLayer('auth/CreateAccessToken');
     // Its answer, sent as the layer's request: the same layer key (it replaces the form), shown once — a POST answered it.
-    const created = await session.layering().post('/settings/tokens', { json: { current_password: 'password', name: 'Backup script', abilities: ['users:read'] } }).assertOk().assertLayer('auth/NewAccessToken');
+    const created = await session
+      .layering()
+      .post('/settings/tokens', { json: { current_password: 'password', name: 'Backup script', abilities: ['users:read'] } })
+      .assertOk()
+      .assertLayer('auth/NewAccessToken');
     expect(created.page()!.layer).toEqual({ key: 'tokens.create', base: '/settings/tokens', once: true });
     const plainText = (created.page()!.props as { plainText: string }).plainText;
     expect(plainText).toMatch(/^marmeon_[A-Za-z0-9]{40}[0-9a-f]{8}$/);
     expect(JSON.stringify(created.session())).not.toContain(plainText); // not flashed
     expect(created.headers.get('cache-control')).toContain('no-store');
     // Typing the password gave the session a new id: the list is asked with that one.
-    await app.withCookie(SESSION, created.cookie(SESSION)!).navigating().get('/settings/tokens').assertPage('auth/AccessTokens', (props) => {
-      expect(JSON.stringify(props)).not.toContain(plainText.slice(-48));
-      expect((props as { tokens: { name: string }[] }).tokens.map((token) => token.name)).toEqual(['Backup script']);
-    });
+    await app
+      .withCookie(SESSION, created.cookie(SESSION)!)
+      .navigating()
+      .get('/settings/tokens')
+      .assertPage('auth/AccessTokens', (props) => {
+        expect(JSON.stringify(props)).not.toContain(plainText.slice(-48));
+        expect((props as { tokens: { name: string }[] }).tokens.map((token) => token.name)).toEqual(['Backup script']);
+      });
     await api(plainText).get('/api/users').assertOk();
   });
 
@@ -966,7 +1263,10 @@ describe('API tokens', () => {
     const session = await sudo(ada);
     await session
       .layering()
-      .post('/settings/tokens', { json: { current_password: 'password', name: '', abilities: [] }, headers: { referer: 'http://localhost/settings/tokens/create' } })
+      .post('/settings/tokens', {
+        json: { current_password: 'password', name: '', abilities: [] },
+        headers: { referer: 'http://localhost/settings/tokens/create' },
+      })
       .assertRedirect('/settings/tokens/create');
   });
 
@@ -976,14 +1276,26 @@ describe('API tokens', () => {
     await api().get('/api/users').assertUnauthorized().assertHeader('www-authenticate', 'Bearer');
     const noAbility = await createToken(ada, []).catch(() => undefined); // abilities are required by the form …
     expect(noAbility).toBeUndefined();
-    await app.actingAs(ada, { guard: 'api', abilities: ['something:else'] }).expectingJson().get('/api/users').assertForbidden().assertExactJson({ message: 'This token may not: users:read.' });
+    await app
+      .actingAs(ada, { guard: 'api', abilities: ['something:else'] })
+      .expectingJson()
+      .get('/api/users')
+      .assertForbidden()
+      .assertExactJson({ message: 'This token may not: users:read.' });
     // A signed-in browser is no API client: the api group has no session.
     const login = await app.post('/login', credentialsOf(ada));
     await app.withCookie(SESSION, login.cookie(SESSION)!).expectingJson().get('/api/users').assertUnauthorized();
     // Revoked: dead at once.
     const id = Number(await idOf(ada));
     // An action: JSON back, never cached.
-    await (await sudo(ada)).acting().delete(`/settings/tokens/${id}`).assertOk().assertExactJson({ revoked: id }).assertHeader('cache-control', 'no-store');
+    await (
+      await sudo(ada)
+    )
+      .acting()
+      .delete(`/settings/tokens/${id}`)
+      .assertOk()
+      .assertExactJson({ revoked: id })
+      .assertHeader('cache-control', 'no-store');
     await api(plainText).get('/api/users').assertUnauthorized();
   });
 
@@ -994,7 +1306,12 @@ describe('API tokens', () => {
     const withChecksum = (body: string) => `${body}${crc32(body).toString(16).padStart(8, '0')}`;
     const secret = alansToken.slice('marmeon_'.length, -8);
     const typo = alansToken.slice(0, -9) + (alansToken.at(-9) === 'a' ? 'b' : 'a') + alansToken.slice(-8);
-    const presented = [withChecksum(`marmeon_${'x'.repeat(40)}`), typo, withChecksum(`marmeon_${await idOf(alan)}|${secret}`), alansToken.slice(0, -1)];
+    const presented = [
+      withChecksum(`marmeon_${'x'.repeat(40)}`),
+      typo,
+      withChecksum(`marmeon_${await idOf(alan)}|${secret}`),
+      alansToken.slice(0, -1),
+    ];
 
     const lookups: string[] = [];
     const stop = app.make(Connections).onQuery((query) => {
@@ -1044,7 +1361,10 @@ describe('API tokens', () => {
 
   it('the token page is sudo mode', async () => {
     const ada = await app.factory(UserFactory).create();
-    await app.actingAs(ada).get('/settings/tokens', { headers: { accept: 'text/html' } }).assertRedirect('/confirm-password');
+    await app
+      .actingAs(ada)
+      .get('/settings/tokens', { headers: { accept: 'text/html' } })
+      .assertRedirect('/confirm-password');
   });
 });
 
@@ -1052,7 +1372,14 @@ const credentialsOf = (user: User) => ({ form: { email: user.email, password: 'p
 
 /** The stored hash — read the one deliberate way. */
 const storedHash = async (id: number) =>
-  (await app.make(Database).selectFrom('users').select((eb) => secret(eb, 'password')).where('id', '=', id).executeTakeFirstOrThrow()).password as PasswordHash;
+  (
+    await app
+      .make(Database)
+      .selectFrom('users')
+      .select((eb) => secret(eb, 'password'))
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow()
+  ).password as PasswordHash;
 
 describe('the session key', () => {
   it('a new key signs out every session of the account but leaves other accounts alone', async () => {
@@ -1070,7 +1397,7 @@ describe('the session key', () => {
     await app.withCookie(SESSION, again.cookie(SESSION)!).expectingJson().get('/dashboard').assertOk();
   });
 
-  it('auth.updateSessionKey() in a signed-in request signs out the account\'s other sessions and remember-me devices', async () => {
+  it("auth.updateSessionKey() in a signed-in request signs out the account's other sessions and remember-me devices", async () => {
     const ada = await app.factory(UserFactory).create();
     const phone = await app.post('/login', { form: { ...credentialsOf(ada).form, remember: 'on' } });
     expect(phone.cookie(REMEMBER)).toBeDefined();
@@ -1088,12 +1415,17 @@ describe('the session key', () => {
     expect(await users.updateSessionKey(ada.id, first, 'not-the-stored-key'), 'wrong expectation on a fresh account').toBe(false);
     expect((await users.findById(ada.id))?.sessionKey).toBeNull();
     expect(await users.updateSessionKey(ada.id, first, null)).toBe(true);
-    expect(await users.updateSessionKey(ada.id, 'a-second-key-of-at-least-32-characters', null), 'null no longer matches').toBe(false);
+    expect(await users.updateSessionKey(ada.id, 'a-second-key-of-at-least-32-characters', null), 'null no longer matches').toBe(
+      false,
+    );
     expect(await users.updateSessionKey(ada.id, 'a-second-key-of-at-least-32-characters', 'another-key')).toBe(false);
     expect((await users.findById(ada.id))?.sessionKey).toBe(first);
     expect(await users.updateSessionKey(ada.id, 'a-second-key-of-at-least-32-characters', first)).toBe(true);
     expect((await users.findById(ada.id))?.sessionKey).toBe('a-second-key-of-at-least-32-characters');
-    expect(await users.updateSessionKey(ada.id, 'a-third-key-of-at-least-32-characters-x', undefined), 'undefined writes regardless').toBe(true);
+    expect(
+      await users.updateSessionKey(ada.id, 'a-third-key-of-at-least-32-characters-x', undefined),
+      'undefined writes regardless',
+    ).toBe(true);
     expect((await users.findById(ada.id))?.sessionKey).toBe('a-third-key-of-at-least-32-characters-x');
   });
 
@@ -1102,7 +1434,9 @@ describe('the session key', () => {
     const users = app.make(UserRepository);
     const stored = async () => (await users.findForSignIn(ada.email))?.passwordHash;
     const h1 = (await stored())!;
-    expect(await users.updatePasswordHash(ada.id, 'h2' as never, { expected: 'h0' as never }), 'a hash that is not stored').toBe(false);
+    expect(await users.updatePasswordHash(ada.id, 'h2' as never, { expected: 'h0' as never }), 'a hash that is not stored').toBe(
+      false,
+    );
     expect(await stored()).toBe(h1);
     expect(await users.updatePasswordHash(ada.id, 'h2' as never, { expected: h1 })).toBe(true);
     expect(await stored()).toBe('h2');
@@ -1111,12 +1445,20 @@ describe('the session key', () => {
     expect(await users.updatePasswordHash(ada.id, 'h4' as never), 'without an expectation it writes regardless').toBe(true);
     expect(await stored()).toBe('h4');
     const key = 'a-key-written-with-the-hash-of-at-least-32-characters';
-    expect(await users.updatePasswordHash(ada.id, 'h5' as never, { expected: 'h0' as never, sessionKey: key }), 'a hash that is not stored writes neither').toBe(false);
+    expect(
+      await users.updatePasswordHash(ada.id, 'h5' as never, { expected: 'h0' as never, sessionKey: key }),
+      'a hash that is not stored writes neither',
+    ).toBe(false);
     expect((await users.findById(ada.id))?.sessionKey).toBeNull();
-    expect(await users.updatePasswordHash(ada.id, 'h5' as never, { expected: 'h4' as never, sessionKey: key }), 'the hash and the key in one statement').toBe(true);
+    expect(
+      await users.updatePasswordHash(ada.id, 'h5' as never, { expected: 'h4' as never, sessionKey: key }),
+      'the hash and the key in one statement',
+    ).toBe(true);
     expect(await stored()).toBe('h5');
     expect((await users.findById(ada.id))?.sessionKey).toBe(key);
-    await expect(users.updatePasswordHash(ada.id, 'h6' as never, { sessionKey: 'too-short' })).rejects.toThrow(/at least 32 characters/);
+    await expect(users.updatePasswordHash(ada.id, 'h6' as never, { sessionKey: 'too-short' })).rejects.toThrow(
+      /at least 32 characters/,
+    );
     expect(await stored()).toBe('h5');
   });
 
@@ -1125,11 +1467,20 @@ describe('the session key', () => {
     const users = app.make(UserRepository);
     const kept = 'a-key-that-stays-of-at-least-32-characters-x';
     const next = 'a-key-written-with-the-hash-of-at-least-32-characters';
-    expect(await users.updatePasswordHash(none.id, 'h1' as never, { sessionKey: next, expectedSessionKey: kept }), 'the account has none').toBe(false);
+    expect(
+      await users.updatePasswordHash(none.id, 'h1' as never, { sessionKey: next, expectedSessionKey: kept }),
+      'the account has none',
+    ).toBe(false);
     expect((await users.findById(none.id))?.sessionKey).toBeNull();
-    expect(await users.updatePasswordHash(none.id, 'h1' as never, { sessionKey: next, expectedSessionKey: null }), 'NULL matches IS NULL').toBe(true);
+    expect(
+      await users.updatePasswordHash(none.id, 'h1' as never, { sessionKey: next, expectedSessionKey: null }),
+      'NULL matches IS NULL',
+    ).toBe(true);
     expect((await users.findById(none.id))?.sessionKey).toBe(next);
-    expect(await users.updatePasswordHash(none.id, 'h2' as never, { sessionKey: kept, expectedSessionKey: null }), 'a key is there now').toBe(false);
+    expect(
+      await users.updatePasswordHash(none.id, 'h2' as never, { sessionKey: kept, expectedSessionKey: null }),
+      'a key is there now',
+    ).toBe(false);
     expect((await users.findById(none.id))?.passwordHash).toBe('h1');
     expect(await users.updatePasswordHash(none.id, 'h2' as never, { sessionKey: kept, expectedSessionKey: next })).toBe(true);
     // A registration gives its account a key, as the factory does.
@@ -1163,7 +1514,12 @@ describe('passwords', () => {
     await app.close(); // one database app per test
     app = await createTestApp(application, { database: 'refresh', seed: true });
     ({ session: SESSION, remember: REMEMBER } = cookieNames(app));
-    const ada = await app.make(Database).selectFrom('users').select('id').where('email', '=', 'ada@example.com').executeTakeFirstOrThrow();
+    const ada = await app
+      .make(Database)
+      .selectFrom('users')
+      .select('id')
+      .where('email', '=', 'ada@example.com')
+      .executeTakeFirstOrThrow();
     const hash = await storedHash(ada.id);
     expect(hash).toMatch(/^\$argon2id\$v=19\$m=1024,t=1,p=1\$/); // .env.test
     expect(await app.make(Hasher).verify('password', hash)).toBe(true);
@@ -1178,7 +1534,11 @@ describe('passwords', () => {
     expect(await storedHash(user.id)).toMatch(/^\$argon2id\$/);
     // … and the column takes NULL.
     await db.updateTable('users').set({ password: null }).where('id', '=', user.id).execute();
-    const row = await db.selectFrom('users').select((eb) => secret(eb, 'password')).where('id', '=', user.id).executeTakeFirstOrThrow();
+    const row = await db
+      .selectFrom('users')
+      .select((eb) => secret(eb, 'password'))
+      .where('id', '=', user.id)
+      .executeTakeFirstOrThrow();
     expect(row.password).toBeNull();
     // The hash is secret still: select-all never returns it, and `Row<'users'>` does not have it.
     const all = await db.selectFrom('users').selectAll().where('id', '=', user.id).executeTakeFirstOrThrow();

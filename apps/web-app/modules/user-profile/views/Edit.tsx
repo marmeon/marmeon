@@ -20,7 +20,11 @@ export default function Edit({ profile, old }: Props) {
   // `validate`: a field is checked against the server's schema when you leave it — "too short" before you save.
   // `remember`: typed, closed by Back, opened again by Forward — the input (and its errors) is still there, still dirty.
   // In memory only, with the layer's history entry: a reload, signing out or a new build start over.
-  const form = useForm('user-profile.update', { name: old.name ?? profile.name, bio: old.bio ?? profile.bio }, { params: { user: profile.public_id }, guard: app('unsaved'), validate: true, remember: true });
+  const form = useForm(
+    'user-profile.update',
+    { name: old.name ?? profile.name, bio: old.bio ?? profile.bio },
+    { params: { user: profile.public_id }, guard: app('unsaved'), validate: true, remember: true },
+  );
 
   // The picture: a file input that uploads at once — to a target this route hands out for `avatar` (its policy decides),
   // with progress and cancel; the form sends only the token. On the server the file is checked again by its size and its
@@ -56,7 +60,9 @@ export default function Edit({ profile, old }: Props) {
         <p>
           <span id={`${id}-avatar-label`}>{t('edit.avatar')}</span>
           <br />
-          {(avatar?.preview ?? profile.avatar) && <img src={avatar?.preview ?? profile.avatar ?? undefined} alt="" width={96} height={96} className="avatar" />}
+          {(avatar?.preview ?? profile.avatar) && (
+            <img src={avatar?.preview ?? profile.avatar ?? undefined} alt="" width={96} height={96} className="avatar" />
+          )}
           <br />
           <label htmlFor={`${id}-avatar`}>{t('edit.avatar_choose')}</label>
           <br />
@@ -71,7 +77,8 @@ export default function Edit({ profile, old }: Props) {
         <p id={`${id}-avatar-status`} aria-live="polite">
           {avatar?.uploading && (
             <>
-              <progress value={avatar.progress} max={1} /> <small>{t('edit.avatar_uploading', { percent: Math.round(avatar.progress * 100) })}</small>{' '}
+              <progress value={avatar.progress} max={1} />{' '}
+              <small>{t('edit.avatar_uploading', { percent: Math.round(avatar.progress * 100) })}</small>{' '}
               <button type="button" onClick={() => avatar.cancel()}>
                 {t('edit.avatar_cancel')}
               </button>
@@ -80,7 +87,11 @@ export default function Edit({ profile, old }: Props) {
           {avatar?.status === 'uploaded' && <small>{t('edit.avatar_ready')}</small>}
           {(avatarForm.errors.avatar ?? avatar?.error) && <small role="alert">{avatarForm.errors.avatar ?? avatar?.error}</small>}
         </p>
-        <button type="submit" disabled={avatar?.status !== 'uploaded' || avatarForm.processing} data-pending={avatarForm.processing || undefined}>
+        <button
+          type="submit"
+          disabled={avatar?.status !== 'uploaded' || avatarForm.processing}
+          data-pending={avatarForm.processing || undefined}
+        >
           {avatarForm.processing ? t('edit.saving') : t('edit.avatar_save')}
         </button>
       </form>
@@ -96,7 +107,17 @@ export default function Edit({ profile, old }: Props) {
         <p>
           <label htmlFor={`${id}-name`}>{t('edit.name')}</label>
           <br />
-          <input id={`${id}-name`} autoFocus={layer.isLayer} data-dirty={form.isDirty('name') || undefined} value={form.data.name} onChange={(e) => form.set('name', e.target.value)} onBlur={() => form.validate('name')} aria-busy={form.validating('name') || undefined} aria-invalid={!!form.errors.name} aria-describedby={form.errors.name ? `${id}-name-error` : undefined} />
+          <input
+            id={`${id}-name`}
+            autoFocus={layer.isLayer}
+            data-dirty={form.isDirty('name') || undefined}
+            value={form.data.name}
+            onChange={(e) => form.set('name', e.target.value)}
+            onBlur={() => form.validate('name')}
+            aria-busy={form.validating('name') || undefined}
+            aria-invalid={!!form.errors.name}
+            aria-describedby={form.errors.name ? `${id}-name-error` : undefined}
+          />
           {form.validating('name') && <small> {t('edit.checking')}</small>}
           {form.errors.name && (
             <small id={`${id}-name-error`} role="alert">
@@ -108,7 +129,17 @@ export default function Edit({ profile, old }: Props) {
         <p>
           <label htmlFor={`${id}-bio`}>{t('edit.bio')}</label>
           <br />
-          <textarea id={`${id}-bio`} rows={3} data-dirty={form.isDirty('bio') || undefined} value={form.data.bio} onChange={(e) => form.set('bio', e.target.value)} onBlur={() => form.validate('bio')} aria-busy={form.validating('bio') || undefined} aria-invalid={!!form.errors.bio} aria-describedby={form.errors.bio ? `${id}-bio-error` : undefined} />
+          <textarea
+            id={`${id}-bio`}
+            rows={3}
+            data-dirty={form.isDirty('bio') || undefined}
+            value={form.data.bio}
+            onChange={(e) => form.set('bio', e.target.value)}
+            onBlur={() => form.validate('bio')}
+            aria-busy={form.validating('bio') || undefined}
+            aria-invalid={!!form.errors.bio}
+            aria-describedby={form.errors.bio ? `${id}-bio-error` : undefined}
+          />
           {form.errors.bio && (
             <small id={`${id}-bio-error`} role="alert">
               {' '}
@@ -140,7 +171,12 @@ export default function Edit({ profile, old }: Props) {
                 {link.label}{' '}
                 {/* A second layer over this one (depth 2): "Remove this link?" — offered when the policy allows it. */}
                 {link.can.delete && (
-                  <Link route="user-profile.links.remove" params={{ user: profile.public_id, link: link.id }} layer aria-label={t('show.remove_label', { label: link.label })}>
+                  <Link
+                    route="user-profile.links.remove"
+                    params={{ user: profile.public_id, link: link.id }}
+                    layer
+                    aria-label={t('show.remove_label', { label: link.label })}
+                  >
                     {t('show.remove')}
                   </Link>
                 )}

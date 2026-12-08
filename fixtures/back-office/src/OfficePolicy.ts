@@ -16,6 +16,7 @@ export class OfficePolicy {
   /** Enter the back office: a role of the two the package knows, and nothing else. */
   async open(user: EditorUser): Promise<boolean> {
     const role = await this.#roles.roleOf(user.id);
+
     return role === 'editor' || role === 'viewer';
   }
 

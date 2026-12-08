@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "url": "https://app.test/dashboard" }
 import type { RouteManifest } from '@marmeon/http/page';
-import { PAGE_HEADER, REGION_HEADER, REGION_STATUS_HEADER, type PageObject, type RegionObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import {
+  PAGE_HEADER,
+  REGION_HEADER,
+  REGION_STATUS_HEADER,
+  type PageObject,
+  type RegionObject,
+  PROTOCOL_VERSION,
+} from '@marmeon/http/protocol';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +38,7 @@ function Dashboard() {
 
 function SignIns({ entries }: { entries: string[] }) {
   const island = useIsland();
+
   return (
     <div data-testid="sign-ins">
       <span data-testid="entries">{entries.join(',')}</span>
@@ -56,6 +64,7 @@ function People() {
 
 function Outside() {
   useIsland();
+
   return null;
 }
 
@@ -64,13 +73,22 @@ function Lazy() {
 }
 
 const pages: Record<string, PageComponent> = { Dashboard, SignIns, Members, Thrower, People, Lazy, Outside };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const routes: RouteManifest = {
   'sign-ins': { method: 'get', path: '/islands/sign-ins' },
   members: { method: 'get', path: '/islands/members' },
   broken: { method: 'get', path: '/islands/broken' },
 };
-const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null });
+const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+});
 const island = (name: string, url: string, props: Record<string, unknown>, extra: Partial<RegionObject> = {}): RegionObject => ({
   component: `app/${name}`,
   props,
@@ -78,7 +96,8 @@ const island = (name: string, url: string, props: Record<string, unknown>, extra
   version: null,
   ...extra,
 });
-const respond = (body: object, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...headers } });
+const respond = (body: object, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, ...headers } });
 
 let server: (url: string, init: RequestInit) => Response | Promise<Response>;
 let requests: { url: string; headers: Record<string, string> }[];
@@ -91,18 +110,35 @@ beforeEach(() => {
   document.body.replaceChildren(container);
   requests = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
-    requests.push({ url: String(input).replace(window.location.origin, ''), headers: { ...(init.headers as Record<string, string>) } });
+    requests.push({
+      url: String(input).replace(window.location.origin, ''),
+      headers: { ...(init.headers as Record<string, string>) },
+    });
+
     return server(String(input).replace(window.location.origin, ''), init);
   });
   server = (url) => {
     const { pathname, searchParams } = new URL(url, location.href);
+
     if (pathname === '/islands/sign-ins') {
       const range = searchParams.get('range') ?? '30d';
-      return respond(island('SignIns', pathname, { entries: [`ada:${range}`] }, { query: Object.fromEntries(searchParams), queryDefaults: { range: '30d', limit: 5 } }), { [REGION_HEADER]: 'island' });
+
+      return respond(
+        island(
+          'SignIns',
+          pathname,
+          { entries: [`ada:${range}`] },
+          { query: Object.fromEntries(searchParams), queryDefaults: { range: '30d', limit: 5 } },
+        ),
+        { [REGION_HEADER]: 'island' },
+      );
     }
-    if (pathname === '/islands/members') return new Response(null, { status: 204, headers: { [REGION_STATUS_HEADER]: 'forbidden' } });
+
+    if (pathname === '/islands/members')
+      return new Response(null, { status: 204, headers: { [REGION_STATUS_HEADER]: 'forbidden' } });
     if (pathname === '/islands/broken') return respond(island('Thrower', pathname, {}), { [REGION_HEADER]: 'island' });
     if (pathname === '/people') return respond(page('People', '/people'));
+
     return new Response('not found', { status: 404 });
   };
 });
@@ -114,8 +150,13 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (selector: string) => container.querySelector(selector);
@@ -128,7 +169,11 @@ describe('<Island> and useIsland', () => {
     expect($('[data-island="sign-ins"]')?.getAttribute('data-status')).not.toBeNull();
     await wait();
     expect($('[data-testid="entries"]')!.textContent).toBe('ada:30d');
-    expect(islandRequests().map((request) => request.url).sort()).toEqual(['/islands/broken', '/islands/members', '/islands/sign-ins?limit=5']);
+    expect(
+      islandRequests()
+        .map((request) => request.url)
+        .sort(),
+    ).toEqual(['/islands/broken', '/islands/members', '/islands/sign-ins?limit=5']);
     expect($('[data-island="sign-ins"]')!.getAttribute('data-status')).toBe('ready');
   });
 
@@ -147,6 +192,7 @@ describe('<Island> and useIsland', () => {
     await mount(page('Dashboard', '/dashboard'));
     await wait();
     const before = requests.length;
+
     await act(async () => ($('[data-testid="week"]') as HTMLButtonElement).click());
     await wait();
     expect(requests.slice(before).map((request) => request.url)).toEqual(['/islands/sign-ins?range=7d&limit=5']);
@@ -163,6 +209,7 @@ describe('<Island> and useIsland', () => {
     await wait();
     expect($('[data-testid="people-page"]')).not.toBeNull();
     const before = requests.length;
+
     await act(async () => history.back());
     await wait(30);
     expect($('[data-testid="entries"]')!.textContent).toBe('ada:7d');
@@ -175,12 +222,14 @@ describe('<Island> and useIsland', () => {
 
   it('load="visible" waits until it scrolls into view', async () => {
     let observed: ((entries: { isIntersecting: boolean }[]) => void) | undefined;
+
     vi.stubGlobal(
       'IntersectionObserver',
       class {
         constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
           observed = callback;
         }
+
         observe() {}
         disconnect() {}
       },
@@ -198,6 +247,7 @@ describe('<Island> and useIsland', () => {
 
   it('useIsland outside an island says where it belongs', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     await mount(page('Outside', '/dashboard'));
     // The page that threw is shown by a chunk of its own (loaded when it happens): wait for it, not for one tick.
     for (let tries = 0; tries < 200 && !container.textContent?.includes('useIsland()'); tries++) await wait(5);

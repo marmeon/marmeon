@@ -4,7 +4,8 @@ import { BUILT_IN_DRIVERS } from './index.ts';
 
 const token = (...parts: string[]): string => parts.join('');
 const slackUrl = ['https://hooks.slack.com/services', 'T0', 'B0', token('x', 'x'.repeat(23))].join('/');
-const discordUrl = (host: string, prefix = '/api/webhooks'): string => `https://${host}${prefix}/${'1'.repeat(18)}/${token('t', 'k'.repeat(20))}`;
+const discordUrl = (host: string, prefix = '/api/webhooks'): string =>
+  `https://${host}${prefix}/${'1'.repeat(18)}/${token('t', 'k'.repeat(20))}`;
 const teamsUrl = (host: string): string =>
   `https://${host}/powerautomate/automations/direct/workflows/${'a'.repeat(32)}/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=${token('s', 'g'.repeat(20))}`;
 
@@ -31,13 +32,15 @@ describe('the built-in drivers', () => {
   it('refuses the address of another provider', () => {
     for (const [name, url] of accepted) {
       for (const other of Object.keys(BUILT_IN_DRIVERS) as (keyof typeof BUILT_IN_DRIVERS)[]) {
-        if (other !== name) expect(checkWebhook(url, BUILT_IN_DRIVERS[other]).ok, `${other} took the ${name} address`).toBe(false);
+        if (other !== name)
+          expect(checkWebhook(url, BUILT_IN_DRIVERS[other]).ok, `${other} took the ${name} address`).toBe(false);
       }
     }
   });
 
   it('refuses the old Teams trigger hosts, which stopped working', () => {
     const old = `https://prod-12.westeurope.logic.azure.com:443/workflows/${'a'.repeat(32)}/triggers/manual/paths/invoke?sig=${token('s', 'g'.repeat(20))}`;
+
     expect(checkWebhook(old, BUILT_IN_DRIVERS.teams).ok).toBe(false);
     expect(checkWebhook(teamsUrl('prod-12.westeurope.logic.azure.com'), BUILT_IN_DRIVERS.teams).ok).toBe(false);
     // the bare name is not a subdomain of it
@@ -58,6 +61,7 @@ describe('the built-in drivers', () => {
       expect(() => (driver.hosts as string[]).push('evil.example')).toThrow(TypeError);
       expect(() => (driver.paths as string[]).push('/')).toThrow(TypeError);
     }
+
     expect(() => {
       (BUILT_IN_DRIVERS as Record<string, unknown>).evil = {};
     }).toThrow(TypeError);

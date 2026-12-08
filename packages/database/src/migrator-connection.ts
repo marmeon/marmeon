@@ -1,5 +1,24 @@
 import { withCode } from '@marmeon/core/internal';
-import { createQueryId, type DeleteQueryNode, type InsertQueryNode, type MergeQueryNode, type UpdateQueryNode, type QueryCompiler, OperationNodeTransformer, RawNode, type Kysely, type KyselyPlugin, type OperationNode, type PluginTransformQueryArgs, type PluginTransformResultArgs, type QueryId, type QueryResult, type RootOperationNode, TableNode, type UnknownRow } from 'kysely';
+import {
+  createQueryId,
+  type DeleteQueryNode,
+  type InsertQueryNode,
+  type MergeQueryNode,
+  type UpdateQueryNode,
+  type QueryCompiler,
+  OperationNodeTransformer,
+  RawNode,
+  type Kysely,
+  type KyselyPlugin,
+  type OperationNode,
+  type PluginTransformQueryArgs,
+  type PluginTransformResultArgs,
+  type QueryId,
+  type QueryResult,
+  type RootOperationNode,
+  TableNode,
+  type UnknownRow,
+} from 'kysely';
 import type { Connections } from './connections.ts';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
 import { MarmeonPostgresCompiler } from './postgres.ts';
@@ -19,6 +38,7 @@ const MIGRATOR = new WeakMap<object, Map<string, Kysely<any>>>();
 /** Called by {@link Connections} for each connection it opens. */
 export function registerMigrator(connections: object, name: string, db: Kysely<any>): void {
   let byName = MIGRATOR.get(connections);
+
   if (!byName) MIGRATOR.set(connections, (byName = new Map()));
   byName.set(name, db);
 }
@@ -28,6 +48,7 @@ const AS_IS = new WeakMap<object, Map<string, Kysely<any>>>();
 /** Called by {@link Connections} for each connection it opens, with a Kysely that asks nothing of the migrations: no plugins, no schema metadata. */
 export function registerInspection(connections: object, name: string, db: Kysely<any>): void {
   let byName = AS_IS.get(connections);
+
   if (!byName) AS_IS.set(connections, (byName = new Map()));
   byName.set(name, db);
 }
@@ -38,6 +59,7 @@ export function registerInspection(connections: object, name: string, db: Kysely
  */
 export function inspectionConnection(connections: Connections, name = 'default'): Kysely<any> {
   connections.get(name); // opens the connection's entry
+
   return AS_IS.get(connections)!.get(name)!;
 }
 
@@ -48,6 +70,7 @@ export function inspectionConnection(connections: Connections, name = 'default')
  */
 export function migratorConnection(connections: Connections, name = 'default'): Kysely<any> {
   connections.get(name); // opens the connection's entry
+
   return MIGRATOR.get(connections)!.get(name)!;
 }
 
@@ -71,6 +94,7 @@ class Visit extends OperationNodeTransformer {
 
   protected override transformTable(node: TableNode): TableNode {
     this.#check(node);
+
     return super.transformTable(node);
   }
 }
@@ -86,6 +110,7 @@ class Plugin implements KyselyPlugin {
 
   transformQuery({ node }: PluginTransformQueryArgs): RootOperationNode {
     if (this.#kinds.has(node.kind)) new Visit(this.#check).transformNode(node);
+
     return node;
   }
 
@@ -135,11 +160,13 @@ class WriteVisit extends OperationNodeTransformer {
 
   protected override transformRaw(node: RawNode, queryId?: QueryId): RawNode {
     this.sawRaw = true;
+
     return super.transformRaw(node, queryId);
   }
 
   protected override transformTable(node: TableNode): TableNode {
     if (this.#depth > 0) this.#check(node);
+
     return super.transformTable(node);
   }
 }
@@ -152,6 +179,7 @@ export function onlyMigratorTables(driver: Driver): KyselyPlugin {
   return new Plugin(DATA, (table) => {
     const name = lastSegment(table.table.identifier.name);
     const schema = table.table.schema?.name;
+
     if (isMigratorTable(name, driver) || CATALOG_TABLES.has(name) || (schema !== undefined && CATALOG.has(schema))) return;
     throw new Error(`The migrator's connection reads and writes the migrator's tables only; "${name}" is not one of them.`);
   });
@@ -165,7 +193,10 @@ export function onlyMigratorTables(driver: Driver): KyselyPlugin {
 export function noMigratorWrites(driver: Driver): KyselyPlugin {
   const refuse = (name: string): never => {
     throw new SchemaError(
-      withCode('D4', `Cannot write to "${name}": the table belongs to the migrator, and changing it by hand would make it lose track of which migrations ran. See docs/migrations.md#how-the-migrator-keeps-track.`),
+      withCode(
+        'D4',
+        `Cannot write to "${name}": the table belongs to the migrator, and changing it by hand would make it lose track of which migrations ran. See docs/migrations.md#how-the-migrator-keeps-track.`,
+      ),
     );
   };
   const refuseRaw = (name: string): never => {
@@ -178,18 +209,25 @@ export function noMigratorWrites(driver: Driver): KyselyPlugin {
       ),
     );
   };
+
   return {
     transformQuery({ node }: PluginTransformQueryArgs): RootOperationNode {
       const visit = new WriteVisit((table) => {
         const name = lastSegment(table.table.identifier.name);
+
         if (mayBeMigratorTable(name, driver)) refuse(name);
       });
+
       visit.transformNode(node);
       // Raw SQL anywhere in the query: the whole text that is sent is read by its words (a read of the tables counts too, fail closed).
       if (visit.sawRaw) {
-        const named = statementWords(compilerOf(driver).compileQuery(node, createQueryId()).sql, driver).find((word) => mayBeMigratorTable(word, driver));
+        const named = statementWords(compilerOf(driver).compileQuery(node, createQueryId()).sql, driver).find((word) =>
+          mayBeMigratorTable(word, driver),
+        );
+
         if (named !== undefined) refuseRaw(named);
       }
+
       return node;
     },
     transformResult: ({ result }: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> => Promise.resolve(result),
@@ -201,8 +239,19 @@ const VALUES = new Set(['ValueNode', 'PrimitiveValueListNode']);
 
 /** The nodes of statements that create, change or drop schema objects. */
 const SCHEMA_CHANGES = new Set([
-  'CreateTableNode', 'AlterTableNode', 'DropTableNode', 'CreateIndexNode', 'DropIndexNode', 'CreateViewNode', 'DropViewNode',
-  'CreateSchemaNode', 'DropSchemaNode', 'CreateTypeNode', 'DropTypeNode', 'AlterTypeNode', 'RefreshMaterializedViewNode',
+  'CreateTableNode',
+  'AlterTableNode',
+  'DropTableNode',
+  'CreateIndexNode',
+  'DropIndexNode',
+  'CreateViewNode',
+  'DropViewNode',
+  'CreateSchemaNode',
+  'DropSchemaNode',
+  'CreateTypeNode',
+  'DropTypeNode',
+  'AlterTypeNode',
+  'RefreshMaterializedViewNode',
 ]);
 
 /**
@@ -219,6 +268,7 @@ const COMPILERS = new Map<Driver, QueryCompiler>();
 /** The compiler the connection's dialect sends with. */
 function compilerOf(driver: Driver): QueryCompiler {
   let compiler = COMPILERS.get(driver);
+
   if (compiler === undefined) {
     switch (driver) {
       case 'sqlite':
@@ -233,8 +283,10 @@ function compilerOf(driver: Driver): QueryCompiler {
       default:
         return unknownDriver(driver);
     }
+
     COMPILERS.set(driver, compiler);
   }
+
   return compiler;
 }
 
@@ -248,8 +300,10 @@ export function nestsSchemaChange(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(nestsSchemaChange);
   if (typeof node !== 'object' || node === null) return false;
   const kind = (node as OperationNode).kind;
+
   // A bound value is data: a JSON value that looks like a node is no node.
   if (VALUES.has(kind)) return false;
+
   return SCHEMA_CHANGES.has(kind) || Object.values(node).some(nestsSchemaChange);
 }
 
@@ -266,8 +320,16 @@ export function noSchemaChanges(driver: Driver): KyselyPlugin {
       text === undefined
         ? 'Cannot change the schema in a schema.data() step: the plan of a migration is made before it runs, and a change made here would not be part of it. '
         : 'Cannot run this statement in a schema.data() step: it ends or steers the transaction of the step, which the migrator controls, and a schema change would be missing from the plan of the migration. ' +
-          (hasExecutableComment(text) ? 'A statement with a /*! or /*+ comment is read with every word, those in strings and comments included. ' : '');
-    throw new SchemaError(withCode('D4', `${reason}Use schema.create(), schema.alter() or schema.raw() instead. See docs/migrations.md#changing-the-data.`));
+          (hasExecutableComment(text)
+            ? 'A statement with a /*! or /*+ comment is read with every word, those in strings and comments included. '
+            : '');
+
+    throw new SchemaError(
+      withCode(
+        'D4',
+        `${reason}Use schema.create(), schema.alter() or schema.raw() instead. See docs/migrations.md#changing-the-data.`,
+      ),
+    );
   };
   // The rules of the driver's own SQL, chosen once: a driver nobody knows is refused here, not read by the rules of another.
   const commits = ((): ((text: string) => boolean) => {
@@ -281,13 +343,16 @@ export function noSchemaChanges(driver: Driver): KyselyPlugin {
         return unknownDriver(driver);
     }
   })();
+
   return {
     transformQuery({ node }: PluginTransformQueryArgs): RootOperationNode {
       if (SCHEMA_CHANGES.has(node.kind) || nestsSchemaChange(node)) refuse();
       // The whole query as it is sent, whatever its root: raw SQL appended to a builder query (`modifyEnd(sql.raw('; drop table t'))`) is in it.
       // A query of the builder alone begins with select, insert, update, delete or with, and passes.
       const text = compilerOf(driver).compileQuery(node, createQueryId()).sql;
+
       if (commits(text)) refuse(driver === 'mysql' ? text : undefined);
+
       return node;
     },
     transformResult: ({ result }: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> => Promise.resolve(result),

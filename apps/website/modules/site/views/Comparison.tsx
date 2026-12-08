@@ -34,7 +34,13 @@ export default function Comparison({
   const titles = sectionTitles(name, plural);
   return (
     <div className="compare-page">
-      <SiteHead title={title} description={description} path={path} type="article" nodes={(site) => comparisonNodes(site, { title, description, path })} />
+      <SiteHead
+        title={title}
+        description={description}
+        path={path}
+        type="article"
+        nodes={(site) => comparisonNodes(site, { title, description, path })}
+      />
       <article className="compare-article">
         <header className="compare-head">
           <p className="compare-eyebrow">
@@ -86,7 +92,9 @@ export default function Comparison({
                       </Link>
                     </td>
                     <td>
-                      <span className={`compare-badge compare-badge-${feature.other.status}`}>{STATUSES[feature.other.status].label}</span>
+                      <span className={`compare-badge compare-badge-${feature.other.status}`}>
+                        {STATUSES[feature.other.status].label}
+                      </span>
                       {feature.other.note !== undefined && <span className="compare-status-note">{feature.other.note}</span>}
                     </td>
                   </tr>

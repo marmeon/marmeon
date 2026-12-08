@@ -7,7 +7,9 @@ import { HOME } from '../home.ts';
 export const PasskeySignInRequest = defineRequest({
   schema: r.object({
     // The browser's answer, checked by the passkeys service — here only that it is an object.
-    response: r.value<AuthenticationResponseJSON>((value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'auth.passkeys.failed')),
+    response: r.value<AuthenticationResponseJSON>((value) =>
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'auth.passkeys.failed',
+    ),
     remember: r.boolean().default(false),
   }),
 });
@@ -32,7 +34,11 @@ export class PasskeySignInController extends Controller {
   async handle(ctx: ContextOf<typeof PasskeySignInRequest>) {
     const done = await this.#passkeys.signIn(ctx.body.response, { remember: ctx.body.remember });
     if (done.ok) return this.redirect().intended().route(HOME);
-    if (done.error.kind === 'throttled') return this.json({ error: this.#translator.get('auth.two_factor.throttled', { seconds: done.error.retryAfterSeconds }) }, { status: 429 });
+    if (done.error.kind === 'throttled')
+      return this.json(
+        { error: this.#translator.get('auth.two_factor.throttled', { seconds: done.error.retryAfterSeconds }) },
+        { status: 429 },
+      );
     return this.json({ error: this.#translator.get('auth.passkeys.failed') }, { status: 422 });
   }
 }

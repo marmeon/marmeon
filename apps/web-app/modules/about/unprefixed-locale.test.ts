@@ -17,18 +17,29 @@ const document = { headers: { accept: 'text/html' } };
 
 describe('the default locale without a prefix', () => {
   it('answers the about page in the default language at /about, and the other language under its prefix', async () => {
-    const english = await app.navigating().get('/about', { headers: { 'accept-language': 'de' } }).assertOk().assertPage('about/Index');
+    const english = await app
+      .navigating()
+      .get('/about', { headers: { 'accept-language': 'de' } })
+      .assertOk()
+      .assertPage('about/Index');
     expect(english.page()!.locale).toBe('en');
     expect(english.page()!.alternates).toEqual({ en: '/about', de: '/de/about', 'x-default': '/about' });
     expect(english.headers.get('content-language')).toBe('en');
-    const german = await app.navigating().get('/de/about', { headers: { 'accept-language': 'en' } }).assertOk().assertPage('about/Index');
+    const german = await app
+      .navigating()
+      .get('/de/about', { headers: { 'accept-language': 'en' } })
+      .assertOk()
+      .assertPage('about/Index');
     expect(german.page()!.locale).toBe('de');
     expect(german.headers.get('content-language')).toBe('de');
     expect(german.page()!.alternates).toEqual({ en: '/about', de: '/de/about', 'x-default': '/about' });
   });
 
   it('does not ask the session or the browser for the language of /about', async () => {
-    const chosen = await app.withSession({ locale: 'de' }).get('/about', { headers: { 'accept-language': 'de' } }).assertOk();
+    const chosen = await app
+      .withSession({ locale: 'de' })
+      .get('/about', { headers: { 'accept-language': 'de' } })
+      .assertOk();
     expect(chosen.headers.get('content-language')).toBe('en');
     // The page is a localized page like /de/about: the same Vary and Cache-Control, no Vary on the language, no redirect's no-store.
     const prefixed = await app.withSession({ locale: 'de' }).get('/de/about', { headers: { 'accept-language': 'de' } });
@@ -91,7 +102,11 @@ describe('the default locale without a prefix', () => {
   it('serves the localized fallback of the help pages in the default language at /help, with the versions it names', async () => {
     const page = await app.navigating().get('/help/getting-started').assertOk().assertPage('help/Show');
     expect(page.page()!.locale).toBe('en');
-    expect(page.page()!.alternates).toEqual({ en: '/help/getting-started', de: '/de/help/erste-schritte', 'x-default': '/help/getting-started' });
+    expect(page.page()!.alternates).toEqual({
+      en: '/help/getting-started',
+      de: '/de/help/erste-schritte',
+      'x-default': '/help/getting-started',
+    });
     await app.navigating().get('/de/help/erste-schritte').assertOk().assertPage('help/Show');
     const moved = await app.get('/en/help/getting-started');
     expect([moved.status, moved.headers.get('location')]).toEqual([301, '/help/getting-started']);

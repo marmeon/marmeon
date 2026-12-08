@@ -17,6 +17,7 @@ const user = (): SocialUser => ({
 describe('verified users', () => {
   it('knows only the users the flow marked', () => {
     const marked = user();
+
     markVerified(marked, { intent: 'sign-in', flowUserId: undefined });
     expect(verifiedInfo(marked)?.intent).toBe('sign-in');
     expect(verifiedInfo({ ...marked })).toBeUndefined();
@@ -27,6 +28,7 @@ describe('verified users', () => {
 
   it('records the identity as it was when marked, and refuses a change afterwards', () => {
     const marked = user();
+
     markVerified(marked, { intent: 'link', flowUserId: '7', reauthenticatedAt: 1000 });
     expect(() => {
       (marked as { id: string }).id = '43';
@@ -39,6 +41,7 @@ describe('verified users', () => {
     }).toThrow(TypeError);
     expect(() => (marked.tokens.scopes as string[]).push('write')).toThrow(TypeError);
     const info = verifiedInfo(marked)!;
+
     expect(info.subject).toEqual({ provider: 'idp', id: '42', email: 'ada@example.com', emailVerified: true });
     expect(info).toMatchObject({ intent: 'link', flowUserId: '7', reauthenticatedAt: 1000 });
     expect(() => {
@@ -48,8 +51,10 @@ describe('verified users', () => {
 
   it('holds the time as a number that cannot be changed after marking', () => {
     const marked = user();
+
     markVerified(marked, { intent: 'confirm', flowUserId: '7', reauthenticatedAt: 1000 });
     const info = verifiedInfo(marked)!;
+
     expect(info.reauthenticatedAt).toBe(1000);
     expect(typeof info.reauthenticatedAt).toBe('number');
     expect(() => {
@@ -60,6 +65,7 @@ describe('verified users', () => {
 
   it('spends a result once when consumed', () => {
     const marked = user();
+
     markVerified(marked, { intent: 'sign-in', flowUserId: undefined });
     expect(consumeVerified(marked)?.subject.id).toBe('42');
     expect(consumeVerified(marked)).toBeUndefined();

@@ -26,7 +26,9 @@ export class ShowHelpPageController extends Controller {
     }
     // Each language names its own address; the address without a language keeps the slug it was given, which would be a 404 for a visitor of another language, so `x-default` names the English page.
     this.#alternates.replace({
-      ...Object.fromEntries(Object.entries(this.#pages.versionsOf(page)).map(([language, version]) => [language, { path: version.path }])),
+      ...Object.fromEntries(
+        Object.entries(this.#pages.versionsOf(page)).map(([language, version]) => [language, { path: version.path }]),
+      ),
       'x-default': { locale: 'en', path: (this.#pages.inLanguage(page, 'en') ?? page).path },
     });
     return this.view('help/Show', { page, pages });
@@ -34,7 +36,10 @@ export class ShowHelpPageController extends Controller {
 
   /** The pages of this route in /sitemap.xml: the overview once (listed in every language, as its head names them), every page per language with the versions it names itself. */
   sitemap(): SitemapEntries<{ locale?: string; path: string }> {
-    const entries: { params: { locale?: string; path: string }; alternates?: Record<string, { locale: string; path: string }> }[] = [{ params: { path: '' } }];
+    const entries: {
+      params: { locale?: string; path: string };
+      alternates?: Record<string, { locale: string; path: string }>;
+    }[] = [{ params: { path: '' } }];
     const add = (versions: Record<string, string>, standard: string) => {
       const alternates = {
         ...Object.fromEntries(Object.entries(versions).map(([locale, path]) => [locale, { locale, path }])),
@@ -43,7 +48,10 @@ export class ShowHelpPageController extends Controller {
       for (const [locale, path] of Object.entries(versions)) entries.push({ params: { locale, path }, alternates });
     };
     for (const page of this.#pages.all('en')) {
-      add(Object.fromEntries(Object.entries(this.#pages.versionsOf(page)).map(([locale, version]) => [locale, version.path])), page.path);
+      add(
+        Object.fromEntries(Object.entries(this.#pages.versionsOf(page)).map(([locale, version]) => [locale, version.path])),
+        page.path,
+      );
     }
     return entries;
   }

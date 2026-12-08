@@ -10,14 +10,32 @@ import { entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
 import { findLockfile, trustedTop } from './trusted-folders.ts';
-import { checkExportKeys, isNamespace, resolveSurface, resolveSurfaceEntry, resolveSurfaceTexts, type PackageSurface, type PackageUiField } from './surface.ts';
+import {
+  checkExportKeys,
+  isNamespace,
+  resolveSurface,
+  resolveSurfaceEntry,
+  resolveSurfaceTexts,
+  type PackageSurface,
+  type PackageUiField,
+} from './surface.ts';
 
 export { DiscoveryError };
 export type { PackageSurface };
@@ -45,8 +63,11 @@ const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock
 /** The entry a package names, which must lie in the package (also by its real path): discovery imports it and reads its types. */
 function contained(pkg: PackageInfo, entry: string | undefined): string | undefined {
   if (entry !== undefined && !entryInside(pkg.dir, entry)) {
-    throw new DiscoveryError(`${pkg.name} names an entry in its package.json ("main", "types" or "exports") that lies outside the package.`);
+    throw new DiscoveryError(
+      `${pkg.name} names an entry in its package.json ("main", "types" or "exports") that lies outside the package.`,
+    );
   }
+
   return entry;
 }
 
@@ -118,6 +139,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     // Kept relative to the app: the same manifest serves the app wherever it is copied to.
     const path = relative(root, fileURLToPath(url)).split(sep).join('/');
     const index = modules.indexOf(path);
+
     return index === -1 ? modules.push(path) - 1 : index;
   };
   const injections: Manifest['injections'][number][] = [];
@@ -137,6 +159,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const referenced = new Set<string>();
   const enqueue = (home: PackageInfo, declared: Location, ref: PublicRef) => {
     const key = `${declared.file}#${declared.name}`;
+
     if (listedDirs.has(home.dir) || referenced.has(key)) return;
     referenced.add(key);
     worklist.push({ home, declared, ref });
@@ -145,19 +168,25 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   /** Records the injection list of the class `location` of `pkg`, or why it has none. */
   const derive = (pkg: PackageInfo, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
     const required = params.slice(0, firstOptional(params));
+
     if (required.length === 0) return;
     // Handed on only when the whole list resolves: a class that cannot be built pulls nothing in.
     const resolved: Parameters<typeof enqueue>[] = [];
     const found = (...args: Parameters<typeof enqueue>) => void resolved.push(args);
+
     try {
       const inject = required.map((param): ExportRef => {
         const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
+
         if (!param.type) {
           throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
         }
+
         const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound, found });
+
         return [moduleIndex(ref.url), ref.exportName];
       });
+
       injections.push({ class: target, inject, package: pkg.name });
       for (const args of resolved) enqueue(...args);
     } catch (error) {
@@ -168,12 +197,15 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
 
   for (const pkg of ordered) {
     const ui = marmeonField(pkg);
+
     if (ui?.namespace !== undefined) {
       namespaces.push({ package: pkg.name, dir: pkg.dir, namespace: ui.namespace });
       // Only what holds under every condition: the keys the field names. Targets are resolved by whoever reads the surface, with its own conditions.
       checkExportKeys(pkg, ui as PackageUiField);
     }
+
     const rootEntry = jsEntryOf(pkg, '.', conditions);
+
     names.push(pkg.name);
 
     // Resolved to TypeScript sources (a workspace package in development): the load
@@ -183,13 +215,16 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       for (const provider of marmeonField(pkg)?.providers ?? []) {
         providers.push([moduleIndex(pathToFileURL(rootEntry).href), provider]);
       }
+
       continue;
     }
 
     const seen = new Set<string>();
+
     for (const subpath of exportedSubpaths(pkg)) {
       const jsEntry = jsEntryOf(pkg, subpath, conditions);
       const typesEntry = jsEntry && typesEntryOf(pkg, subpath, jsEntry);
+
       if (!jsEntry || !typesEntry) continue;
       // Listed (and imported at boot) only when one of its classes is injected: a subpath without any — the React adapter's
       // `./table`, whose optional peer an app without tables does not install — is never loaded on the server.
@@ -198,6 +233,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       for (const [publicName, location] of reader.read(typesEntry, pkg).exports) {
         const params = reader.read(location.file, pkg).classes.get(location.name);
         const key = `${location.file}#${location.name}`;
+
         if (!params || seen.has(key)) continue;
         seen.add(key);
 
@@ -208,18 +244,22 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     for (const provider of marmeonField(pkg)?.providers ?? []) {
       const typesEntry = rootEntry && typesEntryOf(pkg, '.', rootEntry);
       const entry = typesEntry ? reader.read(typesEntry, pkg) : undefined;
+
       if (!rootEntry || !entry || !(entry.names.has(provider) || entry.opaque)) {
         throw new DiscoveryError(`${pkg.name} lists provider "${provider}" in package.json, but its entry does not export it.`);
       }
+
       providers.push([moduleIndex(pathToFileURL(rootEntry).href), provider]);
     }
   }
 
   for (let next = worklist.shift(); next; next = worklist.shift()) {
     const { home, declared, ref } = next;
+
     // A workspace package resolved to TypeScript sources gets its lists from the load hook.
     if (/\.[cm]?tsx?$/.test(fileURLToPath(ref.url))) continue;
     const params = reader.read(declared.file, home).classes.get(declared.name);
+
     if (params) derive(home, declared, params, [moduleIndex(ref.url), ref.exportName]);
   }
 
@@ -232,9 +272,13 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     injections,
     providers,
     ...(dropped.length > 0 ? { dropped } : {}),
-    ...workspaceSources(root, [...visited, ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir))]),
+    ...workspaceSources(root, [
+      ...visited,
+      ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir)),
+    ]),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
+
   return {
     manifest,
     summary: { packages: names, injectable: injections.length - unresolvable, unresolvable, providers: providers.length },
@@ -245,7 +289,16 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
  * The keys of the `"marmeon"` field (docs/package-development.md#the-package-protocol); a new key is a minor release, so an older core refuses it.
  * `serverModules` is for the app's own package.json (`declaredServerModules`): in a dependency it is accepted and ignored.
  */
-export const MARMEON_KEYS = ['providers', 'browser', 'experimental', 'serverModules', 'namespace', 'entry', 'views', 'lang'] as const;
+export const MARMEON_KEYS = [
+  'providers',
+  'browser',
+  'experimental',
+  'serverModules',
+  'namespace',
+  'entry',
+  'views',
+  'lang',
+] as const;
 const CLASS_NAME = /^[A-Za-z_$][\w$]*$/;
 /** A key the message may repeat: short and identifier-shaped, so a hostile `package.json` cannot put text of its own into it. */
 const SHOWN_KEY = /^[A-Za-z_$][\w$]{0,63}$/;
@@ -256,20 +309,28 @@ const SHOWN_KEY = /^[A-Za-z_$][\w$]{0,63}$/;
  * providers out without a word. The messages name the package (from the dependency list) and, when it looks like an identifier,
  * the key — never a value of the field.
  */
-export function marmeonField(pkg: PackageInfo): ({ readonly providers: readonly string[] } & Partial<PackageUiField>) | undefined {
+export function marmeonField(
+  pkg: PackageInfo,
+): ({ readonly providers: readonly string[] } & Partial<PackageUiField>) | undefined {
   const json = pkg.json as { marmeon?: unknown };
+
   if (!Object.hasOwn(json, 'marmeon')) return undefined;
   const field = json.marmeon;
   const known = MARMEON_KEYS.join(', ');
+
   if (typeof field !== 'object' || field === null || Array.isArray(field)) {
     const kind = field === null ? 'null' : Array.isArray(field) ? 'an array' : `a ${typeof field}`;
+
     throw new DiscoveryError(`${pkg.name} has "marmeon" in its package.json, but it is ${kind}, not an object (keys: ${known}).`);
   }
 
   for (const key of Object.keys(field)) {
     if ((MARMEON_KEYS as readonly string[]).includes(key)) continue;
     const named = SHOWN_KEY.test(key) ? `an unknown key "${key}"` : 'a key that is not an identifier (not shown)';
-    throw new DiscoveryError(`${pkg.name} has ${named} in its "marmeon" field (known: ${known}) — a misspelt key would leave its providers out.`);
+
+    throw new DiscoveryError(
+      `${pkg.name} has ${named} in its "marmeon" field (known: ${known}) — a misspelt key would leave its providers out.`,
+    );
   }
 
   // Own properties only: a polluted Object.prototype must not supply a `providers` the file does not have.
@@ -277,16 +338,34 @@ export function marmeonField(pkg: PackageInfo): ({ readonly providers: readonly 
   const providers = own('providers');
   const browser = own('browser');
   const experimental = own('experimental');
-  if (providers !== undefined && (!Array.isArray(providers) || !providers.every((name) => typeof name === 'string' && CLASS_NAME.test(name)))) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field whose "providers" is not a list of class names — each entry is the name of an exported service provider class.`);
+
+  if (
+    providers !== undefined &&
+    (!Array.isArray(providers) || !providers.every((name) => typeof name === 'string' && CLASS_NAME.test(name)))
+  ) {
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "providers" is not a list of class names — each entry is the name of an exported service provider class.`,
+    );
   }
+
   if (browser !== undefined && (!Array.isArray(browser) || !browser.every((glob) => typeof glob === 'string'))) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field whose "browser" is not a list of globs — each entry is a string such as "src/client/**".`);
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "browser" is not a list of globs — each entry is a string such as "src/client/**".`,
+    );
   }
-  if (experimental !== undefined && experimental !== true && (!Array.isArray(experimental) || !experimental.every((subpath) => typeof subpath === 'string'))) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field whose "experimental" is neither true nor a list of subpaths of its exports.`);
+
+  if (
+    experimental !== undefined &&
+    experimental !== true &&
+    (!Array.isArray(experimental) || !experimental.every((subpath) => typeof subpath === 'string'))
+  ) {
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "experimental" is neither true nor a list of subpaths of its exports.`,
+    );
   }
+
   const ui = uiField(pkg, own);
+
   return { providers: (providers as string[] | undefined) ?? [], ...ui };
 }
 
@@ -305,36 +384,61 @@ function uiField(pkg: PackageInfo, own: (key: string) => unknown): PackageUiFiel
   const entry = own('entry');
   const views = own('views');
   const lang = own('lang');
+
   if (namespace === undefined && entry === undefined && views === undefined && lang === undefined) return undefined;
   if (namespace === undefined) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field with "entry", "views" or "lang" but no "namespace" — the namespace is the prefix of its pages and texts.`);
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field with "entry", "views" or "lang" but no "namespace" — the namespace is the prefix of its pages and texts.`,
+    );
   }
+
   if (!isNamespace(namespace)) {
     throw new DiscoveryError(
       `${pkg.name} has a "marmeon" field whose "namespace" is not valid: lowercase letters, digits and single hyphens, starting with a letter, at most 32 characters, and not "app" or "marmeon".`,
     );
   }
+
   let checked: PackageUiField['entry'];
+
   if (entry !== undefined) {
     const shape = typeof entry === 'object' && entry !== null && !Array.isArray(entry);
     const keys = shape ? Object.keys(entry) : [];
     const client = shape && Object.hasOwn(entry, 'client') ? (entry as Record<string, unknown>).client : undefined;
     const ssr = shape && Object.hasOwn(entry, 'ssr') ? (entry as Record<string, unknown>).ssr : undefined;
+
     if (!shape || keys.length !== 2 || !isSubpath(client) || !isSubpath(ssr)) {
-      throw new DiscoveryError(`${pkg.name} has a "marmeon" field whose "entry" is not an object with exactly "client" and "ssr", each a subpath of its exports such as "./area/client".`);
+      throw new DiscoveryError(
+        `${pkg.name} has a "marmeon" field whose "entry" is not an object with exactly "client" and "ssr", each a subpath of its exports such as "./area/client".`,
+      );
     }
+
     checked = { client, ssr };
   }
+
   if (views !== undefined && !isSubpath(views)) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field whose "views" is not a subpath of its exports such as "./views" (the pattern "./views/*" lists the files).`);
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "views" is not a subpath of its exports such as "./views" (the pattern "./views/*" lists the files).`,
+    );
   }
+
   if (lang !== undefined && !isSubpath(lang)) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field whose "lang" is not a subpath of its exports such as "./lang" (the pattern "./lang/*" lists the files).`);
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field whose "lang" is not a subpath of its exports such as "./lang" (the pattern "./lang/*" lists the files).`,
+    );
   }
+
   if ((checked === undefined) !== (views === undefined)) {
-    throw new DiscoveryError(`${pkg.name} has a "marmeon" field with only one of "entry" and "views" — a package's pages need both: the entry that renders them and the views it lists.`);
+    throw new DiscoveryError(
+      `${pkg.name} has a "marmeon" field with only one of "entry" and "views" — a package's pages need both: the entry that renders them and the views it lists.`,
+    );
   }
-  return { namespace, ...(checked ? { entry: checked } : {}), ...(views !== undefined ? { views } : {}), ...(lang !== undefined ? { lang } : {}) };
+
+  return {
+    namespace,
+    ...(checked ? { entry: checked } : {}),
+    ...(views !== undefined ? { views } : {}),
+    ...(lang !== undefined ? { lang } : {}),
+  };
 }
 
 /**
@@ -342,15 +446,20 @@ function uiField(pkg: PackageInfo, own: (key: string) => unknown): PackageUiFiel
  * (a workspace link) is one; two names the app lists that resolve to two copies are two. Both are named, the namespace is shown
  * (it passed the namespace check).
  */
-function checkNamespaces(declared: readonly { readonly package: string; readonly dir: string; readonly namespace: string }[]): void {
+function checkNamespaces(
+  declared: readonly { readonly package: string; readonly dir: string; readonly namespace: string }[],
+): void {
   const owners = new Map<string, { package: string; dir: string }>();
+
   for (const { package: name, dir, namespace } of declared) {
     const first = owners.get(namespace);
+
     if (first !== undefined && first.dir !== dir) {
       throw new DiscoveryError(
         `${first.package} and ${name} both declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`,
       );
     }
+
     owners.set(namespace, { package: name, dir });
   }
 }
@@ -363,13 +472,17 @@ function checkNamespaces(declared: readonly { readonly package: string; readonly
 export function packageSurfaces({ root, conditions = runtimeConditions() }: DiscoverOptions): readonly PackageSurface[] {
   const surfaces: PackageSurface[] = [];
   const declared: { package: string; dir: string; namespace: string }[] = [];
+
   for (const pkg of walkDependencies(root)) {
     const field = marmeonField(pkg);
+
     if (field?.namespace === undefined) continue;
     declared.push({ package: pkg.name, dir: pkg.dir, namespace: field.namespace });
     surfaces.push(resolveSurface(pkg, field as PackageUiField, conditions));
   }
+
   checkNamespaces(declared);
+
   return surfaces;
 }
 
@@ -380,11 +493,14 @@ export function packageSurfaces({ root, conditions = runtimeConditions() }: Disc
  */
 export function packageServerEntries({ root, conditions = runtimeConditions() }: DiscoverOptions): ReadonlyMap<string, string> {
   const entries = new Map<string, string>();
+
   for (const pkg of walkDependencies(root)) {
     const field = marmeonField(pkg);
+
     if (field?.namespace === undefined || field.entry === undefined) continue;
     entries.set(field.namespace, resolveSurfaceEntry(pkg, field.entry, 'ssr', conditions));
   }
+
   return entries;
 }
 
@@ -393,16 +509,24 @@ export function packageServerEntries({ root, conditions = runtimeConditions() }:
  * the package, its namespace and its locale → real path map, with the checks `packageSurfaces` makes of `lang`, and no other part of the
  * field resolved. A package whose client entry or views have no target under the server's conditions is no reason to refuse its texts.
  */
-export function packageTexts({ root, conditions = runtimeConditions() }: DiscoverOptions): readonly { readonly package: string; readonly namespace: string; readonly lang: Readonly<Record<string, string>> }[] {
+export function packageTexts({ root, conditions = runtimeConditions() }: DiscoverOptions): readonly {
+  readonly package: string;
+  readonly namespace: string;
+  readonly lang: Readonly<Record<string, string>>;
+}[] {
   const texts: { package: string; namespace: string; lang: Readonly<Record<string, string>> }[] = [];
   const declared: { package: string; dir: string; namespace: string }[] = [];
+
   for (const pkg of walkDependencies(root)) {
     const field = marmeonField(pkg);
+
     if (field?.namespace === undefined || field.lang === undefined) continue;
     declared.push({ package: pkg.name, dir: pkg.dir, namespace: field.namespace });
     texts.push({ package: pkg.name, namespace: field.namespace, lang: resolveSurfaceTexts(pkg, field.lang, conditions) });
   }
+
   checkNamespaces(declared);
+
   return texts.filter((entry) => Object.keys(entry.lang).length > 0);
 }
 
@@ -431,6 +555,7 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
     const { found, stoppedAt, above, outside, installedAt } = lookupPackage(dep, from, bound);
+
     if (!found && above === true && who) {
       const why =
         stoppedAt !== undefined
@@ -440,12 +565,17 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
             : refusedAt !== undefined
               ? `the search stopped at ${fromApp(bound.app, refusedAt)}, which everyone can write to or another user owns`
               : `it lies above ${fromApp(bound.app, bound.limit)}, the app's workspace`;
+
       who.unreached.push(`${dep} (${why})`);
     }
+
     return found;
   };
   const report = (who: { name: string; unreached: string[] }) => {
-    if (who.unreached.length > 0) dropped.push(`${who.name} depends on ${who.unreached.join(', ')}: installed, but out of reach of discovery, so not listed.`);
+    if (who.unreached.length > 0)
+      dropped.push(
+        `${who.name} depends on ${who.unreached.join(', ')}: installed, but out of reach of discovery, so not listed.`,
+      );
   };
 
   // A package's peers are what the package depending on it provides (as a package manager resolves them) — looked up from
@@ -453,6 +583,7 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   // dependencies, and an app with @marmeon/testing would otherwise discover every package testing is tested with.
   const record = (pkg: FoundPackage, kind: 'dependencies' | 'optionalDependencies', dep: string, to: FoundPackage) => {
     const list = edges.get(pkg.dir) ?? [];
+
     list.push({ to, dep, spec: ownRecord(pkg.json, kind)[dep] });
     edges.set(pkg.dir, list);
   };
@@ -461,20 +592,27 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     seen.add(pkg.dir);
     visited.push(pkg);
     const who = { name: pkg.name, unreached: [] as string[] };
+
     for (const dep of Object.keys(ownRecord(pkg.json, 'dependencies'))) {
       const found = find(dep, pkg.dir, who);
+
       if (found) record(pkg, 'dependencies', dep, found);
       if (found) visit(found, pkg.dir);
     }
+
     for (const dep of Object.keys(ownRecord(pkg.json, 'optionalDependencies'))) {
       const found = find(dep, pkg.dir, undefined);
+
       if (found) record(pkg, 'optionalDependencies', dep, found);
       if (found) visit(found, pkg.dir);
     }
+
     for (const dep of Object.keys(ownRecord(pkg.json, 'peerDependencies'))) {
       const found = find(dep, dependentDir, undefined);
+
       if (found) visit(found, dependentDir);
     }
+
     report(who);
     // Security invariant: a package the app does not list, and a second copy of one it does, is walked for the order only. Its
     // `marmeon` field is never parsed and its providers, pages and texts never register; a module of it is imported only as the
@@ -490,25 +628,39 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   // All names are resolved before any visit: visiting one can reach the directory of a later one through the graph.
   const direct = names.map((dep) => find(dep, root, hard.has(dep) ? app : undefined));
   const listed = new Set(direct.flatMap((found) => (found ? [found.dir] : [])));
+
   for (const found of direct) if (found) visit(found, root);
   report(app);
   const listedAs = new Map(names.flatMap((name, index) => (direct[index] ? [[name, direct[index]!.dir] as const] : [])));
-  const devOnly = new Set(Object.keys(ownRecord(rootJson, 'devDependencies')).filter((name) => !dependencyNames(rootJson).includes(name)));
+  const devOnly = new Set(
+    Object.keys(ownRecord(rootJson, 'devDependencies')).filter((name) => !dependencyNames(rootJson).includes(name)),
+  );
   const reached = unregisteredProviders({ visited, listed, listedAs, appLists: new Set(dependencyNames(rootJson)), edges });
+
   // Looking at `providers` is an existence check; nothing of the field is printed, and only validated lookup names are.
   for (const pkg of visited) {
     const reach = reached.get(pkg.dir);
+
     if (!reach) continue;
     if (reach.safe && devOnly.has(pkg.name) && !listedAs.has(pkg.name)) {
-      dropped.push(`${pkg.name} is listed under devDependencies but not installed here; ${reach.from} depends on it, so its providers are not registered — move it to dependencies.`);
+      dropped.push(
+        `${pkg.name} is listed under devDependencies but not installed here; ${reach.from} depends on it, so its providers are not registered — move it to dependencies.`,
+      );
     } else if (reach.safe) {
-      dropped.push(`${reach.from} depends on ${pkg.name}, which has service providers, but the app does not list it, so they are not registered. To register them, add ${pkg.name} to the app's dependencies.`);
+      dropped.push(
+        `${reach.from} depends on ${pkg.name}, which has service providers, but the app does not list it, so they are not registered. To register them, add ${pkg.name} to the app's dependencies.`,
+      );
     } else if (devOnly.has(pkg.name) && !listedAs.has(pkg.name)) {
-      dropped.push(`${pkg.name} is listed under devDependencies but not installed here, and comes with ${reach.from}, so its providers are not registered.`);
+      dropped.push(
+        `${pkg.name} is listed under devDependencies but not installed here, and comes with ${reach.from}, so its providers are not registered.`,
+      );
     } else {
-      dropped.push(`${pkg.name} has service providers but is not registered: the app does not list it (it comes with ${reach.from}).`);
+      dropped.push(
+        `${pkg.name} has service providers but is not registered: the app does not list it (it comes with ${reach.from}).`,
+      );
     }
   }
+
   return { ordered, visited, dropped };
 }
 
@@ -519,7 +671,13 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
  * with `.`; not ending in `.tgz`, `.tar` or `.tar.gz`) and not bundled, in every list that names it, because `pnpm add` would fetch a registry package of that name. Peers are
  * never followed: the app provides its peers. A copy of a listed name that the app resolves to another directory is no notice.
  */
-function unregisteredProviders({ visited, listed, listedAs, appLists, edges }: {
+function unregisteredProviders({
+  visited,
+  listed,
+  listedAs,
+  appLists,
+  edges,
+}: {
   visited: readonly FoundPackage[];
   listed: ReadonlySet<string>;
   listedAs: ReadonlyMap<string, string>;
@@ -529,27 +687,44 @@ function unregisteredProviders({ visited, listed, listedAs, appLists, edges }: {
   const reached = new Map<string, { from: string; safe: boolean }>();
   const roots = visited.filter((pkg) => listed.has(pkg.dir));
   // A name the app lists under `dependencies`, `optionalDependencies` or `peerDependencies` is the app's own business, found or not: only a name listed under `devDependencies` alone gets a notice.
-  const qualifies = (to: FoundPackage) => !listed.has(to.dir) && !appLists.has(to.name) && !(listedAs.has(to.name) && listedAs.get(to.name) !== to.dir) && listsProviders(to.json);
-  const plain = (spec: unknown) => typeof spec === 'string' && REGISTRY_SPEC.test(spec) && !spec.startsWith('.') && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(spec);
+  const qualifies = (to: FoundPackage) =>
+    !listed.has(to.dir) &&
+    !appLists.has(to.name) &&
+    !(listedAs.has(to.name) && listedAs.get(to.name) !== to.dir) &&
+    listsProviders(to.json);
+  const plain = (spec: unknown) =>
+    typeof spec === 'string' && REGISTRY_SPEC.test(spec) && !spec.startsWith('.') && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(spec);
   const bundled = (json: object, name: string) =>
     ['bundleDependencies', 'bundledDependencies'].some((key) => {
       if (!Object.hasOwn(json, key)) return false;
       const value = (json as Record<string, unknown>)[key];
-      return value === true || (Array.isArray(value) && value.includes(name)) || (typeof value === 'object' && value !== null && !Array.isArray(value) && Object.hasOwn(value, name));
+
+      return (
+        value === true ||
+        (Array.isArray(value) && value.includes(name)) ||
+        (typeof value === 'object' && value !== null && !Array.isArray(value) && Object.hasOwn(value, name))
+      );
     });
+
   for (const root of roots) {
     // Every edge from the listed package to a folder must pass: a registry spec under `dependencies` does not make safe a `https://…` one under `optionalDependencies`.
     const verdicts = new Map<string, { to: FoundPackage; safe: boolean }>();
+
     for (const { to, dep, spec } of edges.get(root.dir) ?? []) {
       const passes = Object.hasOwn(to.json, 'name') && to.json.name === dep && plain(spec) && !bundled(root.json, dep);
       const before = verdicts.get(to.dir);
+
       verdicts.set(to.dir, { to, safe: passes && (before?.safe ?? true) });
     }
-    for (const { to, safe } of verdicts.values()) if (safe && qualifies(to) && !reached.has(to.dir)) reached.set(to.dir, { from: root.name, safe: true });
+
+    for (const { to, safe } of verdicts.values())
+      if (safe && qualifies(to) && !reached.has(to.dir)) reached.set(to.dir, { from: root.name, safe: true });
   }
+
   for (const root of roots) {
     const seen = new Set<string>([root.dir]);
     const queue = [root];
+
     for (let at = queue.shift(); at; at = queue.shift()) {
       for (const { to } of edges.get(at.dir) ?? []) {
         if (listed.has(to.dir) || seen.has(to.dir)) continue;
@@ -559,6 +734,7 @@ function unregisteredProviders({ visited, listed, listedAs, appLists, edges }: {
       }
     }
   }
+
   return reached;
 }
 
@@ -572,21 +748,26 @@ const REGISTRY_SPEC = /^[\w.^~<>=|*+\s-]+$/;
 function listsProviders(json: object): boolean {
   if (!Object.hasOwn(json, 'marmeon')) return false;
   const field = (json as { marmeon: unknown }).marmeon;
+
   if (typeof field !== 'object' || field === null || Array.isArray(field) || !Object.hasOwn(field, 'providers')) return false;
   const providers = (field as { providers: unknown }).providers;
+
   return Array.isArray(providers) && providers.length > 0;
 }
 
 /** A dependency list of a `package.json`, from its own properties only — never one an altered Object.prototype supplies. */
 function ownRecord(json: object, key: string): Record<string, unknown> {
   const list = Object.hasOwn(json, key) ? (json as Record<string, unknown>)[key] : undefined;
+
   // Only an object counts: the keys of a string are one per character, so a 10 MB `dependencies` would take minutes to look up.
   return typeof list === 'object' && list !== null && !Array.isArray(list) ? (list as Record<string, unknown>) : {};
 }
 
 /** Whether `pkg` lists `name` where it is present at run time: `dependencies`, `optionalDependencies` or `peerDependencies`, never dev. */
 function listsAtRunTime(pkg: PackageInfo, name: string): boolean {
-  return ['dependencies', 'optionalDependencies', 'peerDependencies'].some((key) => Object.hasOwn(ownRecord(pkg.json, key), name));
+  return ['dependencies', 'optionalDependencies', 'peerDependencies'].some((key) =>
+    Object.hasOwn(ownRecord(pkg.json, key), name),
+  );
 }
 
 function dependencyNames(json: PackageInfo['json']): string[] {
@@ -599,6 +780,7 @@ function dependencyNames(json: PackageInfo['json']): string[] {
 
 function firstOptional(params: readonly { optional: boolean }[]): number {
   const index = params.findIndex((param) => param.optional);
+
   return index === -1 ? params.length : index;
 }
 
@@ -617,8 +799,10 @@ interface ResolveContext {
 /** `path` relative to the app, with `/`: the manifest holds no absolute path, it is copied between machines. */
 function fromApp(app: string, path: string): string {
   const inside = relative(app, path);
+
   // Another drive on Windows: no relative path exists, and an absolute one does not belong in the manifest.
   if (isAbsolute(inside)) return basename(path);
+
   return inside.split(sep).join('/') || '.';
 }
 
@@ -635,26 +819,32 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
     declared = { file: location.file, name: root! };
   } else {
     const imported = file.imports.get(root!);
+
     if (!imported) throw new DiscoveryError(`Cannot inject ${where}: "${root}" is not imported or declared.`);
     if (imported.typeOnly) {
       throw new DiscoveryError(`Cannot inject ${where}: "${root}" is imported with "import type" — it has no runtime value.`);
     }
+
     const name = imported.imported === '*' ? member : imported.imported;
+
     if (!name) throw new DiscoveryError(`Cannot inject ${where}: a namespace itself cannot be injected.`);
 
     if (imported.from.startsWith('.')) {
       const target = reader.relativeTarget(location.file, imported.from, pkg);
+
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
       // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` field that is not null.
       const ownName = Object.hasOwn(pkg.json, 'name') && pkg.json.name === packageName;
       const self = ownName && Object.hasOwn(pkg.json, 'exports') && pkg.json.exports != null;
+
       if (ownName && !self) {
         throw new DiscoveryError(
           `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" (or it is null), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
         );
       }
+
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
       // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
@@ -664,15 +854,22 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
           `Cannot inject ${where}: ${pkg.name} does not list "${printable(packageName)}" in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
         );
       }
-      const peerOnly = !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) && !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
+
+      const peerOnly =
+        !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
+        !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
       // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
       // workspace that lies below a folder named node_modules is not installed.
       const { limit } = context.bound;
       const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
       const installed = owned.split(sep).includes('node_modules');
-      const looked = self ? undefined : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+      const looked = self
+        ? undefined
+        : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+
       if (looked) {
         const { found, stoppedAt, above, outside, installedAt } = looked;
+
         if (!found) {
           const why =
             stoppedAt !== undefined
@@ -682,13 +879,17 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
                 : above
                   ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
                   : 'is not installed';
+
           throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
         }
+
         context.reached.set(found.dir, found);
         home = found;
       }
+
       const js = jsEntryOf(home, subpath, conditions);
       const types = js && typesEntryOf(home, subpath, js);
+
       declared = types ? reader.read(types, home).exports.get(name) : undefined;
     }
   }
@@ -698,18 +899,29 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
   }
 
   const ref = publicRef(home, declared, reader, conditions);
+
   if (!ref) {
-    throw new DiscoveryError(`Cannot inject ${where}: "${type}" is not exported by ${home.name}, so it cannot be imported from outside.`);
+    throw new DiscoveryError(
+      `Cannot inject ${where}: "${type}" is not exported by ${home.name}, so it cannot be imported from outside.`,
+    );
   }
+
   context.found(home, declared, ref);
+
   return ref;
 }
 
 /** Finds the public subpath + export name under which a declaration is importable. */
-function publicRef(pkg: PackageInfo, declared: Location, reader: DeclarationReader, conditions: readonly string[]): PublicRef | undefined {
+function publicRef(
+  pkg: PackageInfo,
+  declared: Location,
+  reader: DeclarationReader,
+  conditions: readonly string[],
+): PublicRef | undefined {
   for (const subpath of exportedSubpaths(pkg)) {
     const js = jsEntryOf(pkg, subpath, conditions);
     const types = js && typesEntryOf(pkg, subpath, js);
+
     if (!js || !types) continue;
     for (const [exportName, location] of reader.read(types, pkg).exports) {
       if (location.file === declared.file && location.name === declared.name) {
@@ -717,6 +929,7 @@ function publicRef(pkg: PackageInfo, declared: Location, reader: DeclarationRead
       }
     }
   }
+
   return undefined;
 }
 
@@ -732,16 +945,25 @@ const UNWRITABLE = new Set(['EACCES', 'EPERM', 'EROFS']);
 /** Changes whenever installed dependencies or resolution conditions change. */
 export function manifestHash(root: string, conditions: readonly string[]): string {
   // Resolution depends on the *set* of conditions, not their order or repetition.
-  const hash = createHash('sha256').update(MANIFEST_VERSION).update([...new Set(conditions)].sort().join('\0'));
+  const hash = createHash('sha256')
+    .update(MANIFEST_VERSION)
+    .update([...new Set(conditions)].sort().join('\0'));
+
   hash.update(readFileSync(join(root, 'package.json')));
   // The same rule as the way up to the workspace: a lockfile above the last trusted folder counts as absent, and so does one that is no regular file.
   const app = realRoot(root);
   const { limit, refusedAt } = workspaceLookup(root);
   const lockfile = findLockfile(app, LOCKFILES);
+
   hash.update(lockfile !== undefined && isFileAfterLinks(lockfile) ? readFileSync(lockfile) : 'no lockfile');
   // The boundary the package lookup uses: a marker added, moved or removed changes which packages are in reach, though neither package.json
   // nor the lockfile did, and so does the folder the way up ends below. Relative to the app, so a copy of the app at another path hashes alike.
-  hash.update('\0').update(relative(app, limit)).update('\0').update(refusedAt === undefined ? '' : relative(app, refusedAt));
+  hash
+    .update('\0')
+    .update(relative(app, limit))
+    .update('\0')
+    .update(refusedAt === undefined ? '' : relative(app, refusedAt));
+
   return hash.digest('hex').slice(0, 16);
 }
 
@@ -776,11 +998,16 @@ function isFileAfterLinks(path: string): boolean {
 function declaresWorkspace(dir: string): boolean {
   if (isRegularFile(join(dir, 'pnpm-workspace.yaml'))) return true;
   const file = join(dir, 'package.json');
+
   if (!isRegularFile(file)) return false;
   try {
     const { workspaces } = JSON.parse(readFileSync(file, 'utf8')) as { workspaces?: unknown };
+
     if (Array.isArray(workspaces)) return true;
-    return typeof workspaces === 'object' && workspaces !== null && Array.isArray((workspaces as { packages?: unknown }).packages);
+
+    return (
+      typeof workspaces === 'object' && workspaces !== null && Array.isArray((workspaces as { packages?: unknown }).packages)
+    );
   } catch {
     return false;
   }
@@ -805,6 +1032,7 @@ function workspaceRoot(root: string): string {
 function workspaceLookup(root: string): { limit: string; refusedAt?: string } {
   const app = realRoot(root);
   const top = trustedTop(app);
+
   for (let dir = app; ; dir = dirname(dir)) {
     if (declaresWorkspace(dir) || hasLockfile(dir)) return { limit: dir };
     if (dir === top) return dirname(top) === top ? { limit: app } : { limit: app, refusedAt: dirname(top) };
@@ -824,17 +1052,21 @@ function isWorkspaceFile(boundary: string, file: string): boolean {
 /** The `sources` and `sourcesHash` of a manifest: the packages of the walk that lie in the app's workspace, hashed from the bytes the walk parsed. */
 function workspaceSources(root: string, visited: readonly FoundPackage[]): Pick<Manifest, 'sources' | 'sourcesHash'> {
   const sources: string[] = [];
+
   // No package reached, nothing to place; the workspace is not searched again here.
   if (visited.length === 0) return { sources, sourcesHash: combineDigests([]) };
   const boundary = workspaceRoot(root);
   const base = realRoot(root);
   const digests: (string | undefined)[] = [];
+
   for (const pkg of visited) {
     const file = join(pkg.dir, 'package.json');
+
     if (!isWorkspaceFile(boundary, file)) continue;
     sources.push(relative(base, file).split(sep).join('/'));
     digests.push(pkg.digest);
   }
+
   return { sources, sourcesHash: combineDigests(digests) };
 }
 
@@ -849,9 +1081,11 @@ function currentSourcesHash(root: string, sources: unknown): string | undefined 
   const boundary = workspaceRoot(root);
   const base = realRoot(root);
   const digests: (string | undefined)[] = [];
+
   for (const entry of sources) {
     if (typeof entry !== 'string') return undefined;
     const file = resolvePath(base, entry);
+
     if (!isWorkspaceFile(boundary, file)) return undefined;
     try {
       digests.push(fileDigest(readFileSync(file)));
@@ -859,11 +1093,13 @@ function currentSourcesHash(root: string, sources: unknown): string | undefined 
       digests.push(undefined);
     }
   }
+
   return combineDigests(digests);
 }
 
 function sourcesFresh(root: string, manifest: Manifest): boolean {
   const current = currentSourcesHash(root, manifest.sources);
+
   return current !== undefined && current === manifest.sourcesHash;
 }
 
@@ -875,7 +1111,9 @@ export function fileDigest(bytes: Uint8Array): string {
 /** SHA-256 (16 hex digits) over the digests of the files in order; a fixed marker stands for a missing one. */
 export function combineDigests(digests: readonly (string | undefined)[]): string {
   const hash = createHash('sha256');
+
   for (const digest of digests) hash.update(digest ?? 'missing').update('\0');
+
   return hash.digest('hex').slice(0, 16);
 }
 
@@ -888,6 +1126,7 @@ export function manifestPath(root: string, conditions: readonly string[] = runti
   const own = [...new Set(conditions.filter((condition) => !NODE_CONDITIONS.has(condition)))].map((condition) =>
     condition === '@marmeon/source' ? 'source' : condition.replace(/[^\w.-]+/g, '_'),
   );
+
   return join(root, '.marmeon', own.length === 0 ? 'manifest.json' : `manifest.${own.sort().join('+')}.json`);
 }
 
@@ -895,7 +1134,9 @@ export function manifestPath(root: string, conditions: readonly string[] = runti
 export function writeManifest(options: DiscoverOptions): DiscoverySummary & { readonly path: string } {
   const conditions = options.conditions ?? runtimeConditions();
   const result = regenerate({ ...options, conditions });
+
   if (result.unwritable) throw result.unwritable;
+
   return { ...result.summary, path: manifestPath(options.root, conditions) };
 }
 
@@ -905,13 +1146,19 @@ export function writeManifest(options: DiscoverOptions): DiscoverySummary & { re
  * workers) — a reader must never see a half-written file. A directory that cannot be
  * written is no failure here: the manifest is returned with the error.
  */
-function regenerate(options: DiscoverOptions): { manifest: Manifest; summary: DiscoverySummary; unwritable?: NodeJS.ErrnoException } {
+function regenerate(options: DiscoverOptions): {
+  manifest: Manifest;
+  summary: DiscoverySummary;
+  unwritable?: NodeJS.ErrnoException;
+} {
   const conditions = options.conditions ?? runtimeConditions();
   const result = generateManifest({ ...options, conditions });
   const path = manifestPath(options.root, conditions);
   const refused = unsafeGeneratedPath(options.root, path);
+
   if (refused !== undefined) throw new ConfigError(refused);
   const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+
   try {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(temporary, `${JSON.stringify(result.manifest, null, 2)}\n`);
@@ -919,8 +1166,10 @@ function regenerate(options: DiscoverOptions): { manifest: Manifest; summary: Di
   } catch (error) {
     if (!UNWRITABLE.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
     rmSync(temporary, { force: true });
+
     return { ...result, unwritable: error as NodeJS.ErrnoException };
   }
+
   return result;
 }
 
@@ -955,14 +1204,22 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   let unwritable: NodeJS.ErrnoException | undefined;
   const discover = () => {
     const result = regenerate({ root: options.root, conditions });
+
     unwritable ??= result.unwritable;
+
     return result.manifest;
   };
 
   const unreadable = unreadableGeneratedPath(options.root, path);
+
   if (unreadable !== undefined) throw new ConfigError(unreadable);
   let manifest = readManifest(path);
-  let regenerated = options.force === true || manifest?.hash !== expected || manifest.version !== MANIFEST_VERSION || !sourcesFresh(options.root, manifest);
+  let regenerated =
+    options.force === true ||
+    manifest?.hash !== expected ||
+    manifest.version !== MANIFEST_VERSION ||
+    !sourcesFresh(options.root, manifest);
+
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();
 
@@ -970,15 +1227,19 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   let routed: boolean[] = [];
   const load = (current: Manifest) => {
     routed = [];
+
     return Promise.all(
       current.modules.map((file, index) => {
         const imported = importModule(pathToFileURL(resolvePath(options.root, file)).href);
+
         routed[index] = imported.routed;
+
         return imported.module;
       }),
     );
   };
   let modules: Record<string, any>[];
+
   try {
     modules = await load(manifest!);
   } catch (error) {
@@ -990,13 +1251,18 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     regenerated = true;
     modules = await load(manifest);
   }
+
   // Where the test's importer loaded a module (docs/vite.md#packages-of-your-workspace), a mock may leave out what discovery needs.
   const file = (module: number) => relative(options.root, resolvePath(options.root, manifest!.modules[module]!));
   const missing = ([module, name]: ExportRef) =>
-    new DiscoveryError(`${file(module)} has no export "${name}", which the app's packages need to boot. If a test mocks it, the mock must export it.`);
+    new DiscoveryError(
+      `${file(module)} has no export "${name}", which the app's packages need to boot. If a test mocks it, the mock must export it.`,
+    );
   const resolve = (ref: ExportRef) => {
     const value = modules[ref[0]]![ref[1]];
+
     if (value === undefined && routed[ref[0]]) throw missing(ref);
+
     return value;
   };
 
@@ -1009,9 +1275,11 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     );
   const unusable = () => manifest!.providers.find((ref) => !isConstructor(resolve(ref)));
   let bad = unusable();
+
   // The manifest may be stale (a package renamed a provider while package.json and the lockfile stayed): discover again once, as above.
   if (bad !== undefined && !regenerated && !routed[bad[0]]) {
     const refusal = refuse(bad);
+
     try {
       manifest = discover();
     } catch (error) {
@@ -1020,23 +1288,29 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
       refusal.cause = error;
       throw refusal;
     }
+
     regenerated = true;
     modules = await load(manifest);
     bad = unusable();
   }
+
   if (bad !== undefined) throw refuse(bad);
   if (routed.some(Boolean)) {
     for (const { class: ref } of manifest!.injections) {
       if (!routed[ref[0]]) continue;
       const target = resolve(ref);
+
       if (target === null || (typeof target !== 'object' && typeof target !== 'function')) {
-        throw new DiscoveryError(`${file(ref[0])} exports "${ref[1]}", which is no object or function, so it cannot take an injection list. If a test mocks it, the mock must export the class.`);
+        throw new DiscoveryError(
+          `${file(ref[0])} exports "${ref[1]}", which is no object or function, so it cannot take an injection list. If a test mocks it, the mock must export the class.`,
+        );
       }
     }
   }
 
   for (const entry of manifest!.injections) {
     const target = resolve(entry.class);
+
     // Own lists win: an explicit `static inject` or one embedded by `marmeon package:build`.
     if (Object.hasOwn(target, 'inject')) continue;
     if ('inject' in entry) target.inject = entry.inject.map(resolve);
@@ -1044,6 +1318,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   }
 
   const lines: string[] = [];
+
   if (unwritable && !warned.has(path)) {
     warned.add(path);
     lines.push(
@@ -1051,14 +1326,25 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
         'on every start and command run. Run `marmeon build` (or `marmeon discover`) where the app can write — in a Docker image, in its build stage.',
     );
   }
+
   // What the lookup left out: said once per process too, from the manifest, so a fresh one says it at every start.
-  const dropped = Array.isArray(manifest!.dropped) ? manifest!.dropped.filter((line): line is string => typeof line === 'string') : [];
+  const dropped = Array.isArray(manifest!.dropped)
+    ? manifest!.dropped.filter((line): line is string => typeof line === 'string')
+    : [];
+
   if (dropped.length > 0 && !warnedDropped.has(path)) {
     warnedDropped.add(path);
     lines.push(...dropped.map((line) => printable(line)));
   }
+
   const warning = lines.length > 0 ? lines.join('\n') : undefined;
-  return { providers: manifest!.providers.map(resolve), packages: manifest!.packages, regenerated, ...(warning ? { warning } : {}) };
+
+  return {
+    providers: manifest!.providers.map(resolve),
+    packages: manifest!.packages,
+    regenerated,
+    ...(warning ? { warning } : {}),
+  };
 }
 
 /** Whether a value can be called with `new`, found without running it. */
@@ -1066,6 +1352,7 @@ function isConstructor(value: unknown): boolean {
   if (typeof value !== 'function') return false;
   try {
     Reflect.construct(String, [], value);
+
     return true;
   } catch {
     return false;

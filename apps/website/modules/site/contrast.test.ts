@@ -13,7 +13,9 @@ type Theme = Map<string, string>;
 
 /** The custom properties declared in `block`, as name → hex colour. */
 function properties(block: string): Theme {
-  return new Map([...block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map(([, name, hex]) => [name!, hex!.toLowerCase()]));
+  return new Map(
+    [...block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map(([, name, hex]) => [name!, hex!.toLowerCase()]),
+  );
 }
 
 /** The three blocks, found by the comment that opens each. */
@@ -22,7 +24,12 @@ const at = (marker: string): number => {
   if (index < 0) throw new Error(`tokens.css has no block opened by ${marker}`);
   return index;
 };
-const [fixedAt, lightAt, darkAt, restAt] = [at('/* Fixed palette'), at('/* Themed, light'), at('/* Themed, dark'), at('/* Type, space')];
+const [fixedAt, lightAt, darkAt, restAt] = [
+  at('/* Fixed palette'),
+  at('/* Themed, light'),
+  at('/* Themed, dark'),
+  at('/* Type, space'),
+];
 const fixed = properties(css.slice(fixedAt, lightAt));
 const lightOnly = properties(css.slice(lightAt, darkAt));
 const darkOnly = properties(css.slice(darkAt, restAt));
@@ -51,7 +58,9 @@ const CALLOUT_KINDS = ['note', 'tip', 'important', 'warning', 'caution'];
  */
 const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   // Themed: the reading surfaces.
-  ...['--fg', '--fg-body', '--fg-2', '--muted', '--accent'].flatMap((text) => ['--bg', '--bg-raised'].map((ground) => [text, ground, 4.5] as const)),
+  ...['--fg', '--fg-body', '--fg-2', '--muted', '--accent'].flatMap((text) =>
+    ['--bg', '--bg-raised'].map((ground) => [text, ground, 4.5] as const),
+  ),
   ['--fg', '--bg-sunken', 4.5],
   ['--fg-body', '--bg-sunken', 4.5],
   ['--fg-2', '--bg-sunken', 4.5],
@@ -64,7 +73,9 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ['--teal', '--bg-raised', 3],
   ['--control-line', '--bg', 3],
   // The shapes of the comparison matrix (`.compare-dot-*` in compare.css) on a cell and on the Marmeon row's tint.
-  ...['--accent', '--fg-2', '--muted'].flatMap((shape) => ['--bg-raised', '--accent-tint'].map((ground) => [shape, ground, 3] as const)),
+  ...['--accent', '--fg-2', '--muted'].flatMap((shape) =>
+    ['--bg-raised', '--accent-tint'].map((ground) => [shape, ground, 3] as const),
+  ),
   ['--accent-bright', '--bg', 3],
   ['--button-fg', '--button-bg', 4.5],
   // The release-line banner is the one themed callout left: its text on its own tint. The docs' links and the draft mark
@@ -76,7 +87,9 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ...['--stage-fg', '--stage-soft', '--stage-muted'].map((text) => [text, '--panel-raised', 4.5] as const),
   ['--stage-soft', '--code-bg', 4.5],
   // The dark band's devtools window and cards, the final call's terminal and the secure icon tiles: text on the panel.
-  ...['--stage-fg', '--stage-fg-strong', '--stage-soft', '--stage-muted', '--stage-dim', '--thread', '--sand', '--error'].map((text) => [text, '--panel', 4.5] as const),
+  ...['--stage-fg', '--stage-fg-strong', '--stage-soft', '--stage-muted', '--stage-dim', '--thread', '--sand', '--error'].map(
+    (text) => [text, '--panel', 4.5] as const,
+  ),
   ['--stage-dim', '--stage', 4.5],
   ['--stage-fg-strong', '--stage', 4.5],
   ['--thread', '--panel-raised', 4.5],
@@ -84,7 +97,9 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ['--error', '--panel-raised', 4.5],
   ['--stage-fg', '--panel-raised', 4.5],
   // The copy button on a code panel (always dark): quiet text, its hover on the panel's edge tone, its copied state in Thread.
-  ...['--stage-muted', '--stage-fg', '--thread'].flatMap((text) => ['--panel-raised', '--code-bg'].map((ground) => [text, ground, 4.5] as const)),
+  ...['--stage-muted', '--stage-fg', '--thread'].flatMap((text) =>
+    ['--panel-raised', '--code-bg'].map((ground) => [text, ground, 4.5] as const),
+  ),
   ['--stage-fg', '--panel-edge', 4.5],
   ['--stage-fg-strong', '--panel-raised', 4.5],
   // The hero's layers (on the panel bar) and chips (on the raised panel).
@@ -111,11 +126,15 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ['--paper', '--teal-strong', 4.5],
   // Fixed, code panels and the dark callout panel (the docs' callouts and the agent's call beside the table of contents).
   ...[...SYNTAX_ROLES.map((role) => `--syn-${role}`), '--code-fg'].map((text) => [text, '--code-bg', 4.5] as const),
-  ...[...CALLOUT_KINDS.map((kind) => `--panel-${kind}-fg`), '--panel-callout-fg', '--stage-fg-2', '--thread'].map((text) => [text, '--panel-callout-bg', 4.5] as const),
+  ...[...CALLOUT_KINDS.map((kind) => `--panel-${kind}-fg`), '--panel-callout-fg', '--stage-fg-2', '--thread'].map(
+    (text) => [text, '--panel-callout-bg', 4.5] as const,
+  ),
   // The callout's inline code and the agent's call sit on the raised panel.
   ...['--stage-fg-strong', '--thread'].map((text) => [text, '--panel-raised', 4.5] as const),
   // Fixed, the landing's light sections.
-  ...['--ink', '--ink-soft', '--teal', '--muted-ink'].flatMap((text) => ['--stone', '--paper', '--card'].map((ground) => [text, ground, 4.5] as const)),
+  ...['--ink', '--ink-soft', '--teal', '--muted-ink'].flatMap((text) =>
+    ['--stone', '--paper', '--card'].map((ground) => [text, ground, 4.5] as const),
+  ),
   // The batteries' pictures: the error under a field and the retry dot on Paper, the mail's button, the chosen disk.
   ['--error-ink', '--paper', 4.5],
   ['--paper', '--teal', 4.5],
@@ -124,14 +143,17 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ['--term-fg', '--term-bg', 4.5],
   ['--term-dim', '--term-bg', 4.5],
   ['--term-dim-text', '--term-bg', 4.5],
-  ...['--editor-fg', '--editor-dim', ...SYNTAX_ROLES.map((role) => `--editor-syn-${role}`)].map((text) => [text, '--editor-bg', 4.5] as const),
+  ...['--editor-fg', '--editor-dim', ...SYNTAX_ROLES.map((role) => `--editor-syn-${role}`)].map(
+    (text) => [text, '--editor-bg', 4.5] as const,
+  ),
   ['--editor-dim', '--editor-chrome', 4.5],
   ['--editor-accent', '--editor-chrome', 3],
   ['--editor-accent', '--editor-bg', 3],
 ];
 
 const stylesDir = resolve(import.meta.dirname, '../../styles');
-const stylesheets = (): string[] => (readdirSync(stylesDir, { recursive: true }) as string[]).filter((file) => file.endsWith('.css'));
+const stylesheets = (): string[] =>
+  (readdirSync(stylesDir, { recursive: true }) as string[]).filter((file) => file.endsWith('.css'));
 
 describe('contrast', () => {
   it('measures contrast the WCAG way', () => {
@@ -168,7 +190,17 @@ describe('contrast', () => {
       .flatMap((line, index) => (/(#|%23)[0-9a-f]{3,8}\b/i.test(line) ? [index + 1] : []));
 
   it('finds a hex colour wherever a stylesheet could hide one, and not in a comment or a url fragment', () => {
-    const sample = ['a { color: var(--x, #fff); }', 'b { background: color-mix(in srgb, red, #fff); }', 'c { background: linear-gradient(#fff, #000); }', 'd { color: #abc; }', 'e { fill: url(#id); }', 'g { background: url("data:image/svg+xml,%3Csvg fill=%27%23fff%27/%3E"); }', '/* #fff', '#000 */', 'f { color: red; }'].join('\n');
+    const sample = [
+      'a { color: var(--x, #fff); }',
+      'b { background: color-mix(in srgb, red, #fff); }',
+      'c { background: linear-gradient(#fff, #000); }',
+      'd { color: #abc; }',
+      'e { fill: url(#id); }',
+      'g { background: url("data:image/svg+xml,%3Csvg fill=%27%23fff%27/%3E"); }',
+      '/* #fff',
+      '#000 */',
+      'f { color: red; }',
+    ].join('\n');
     expect(hexLines(sample)).toEqual([1, 2, 3, 4, 6]);
   });
 

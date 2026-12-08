@@ -43,17 +43,26 @@ interface SignInTarget {
 function targetOf(container: Container, guard: unknown): 'web' | Guard {
   if (isGuardSlot(guard)) {
     slotBindings(container);
+
     return slotTarget(guard, (key) => container.make(key as Key) as never);
   }
-  if (!(guard instanceof Guard)) throw new TypeError("actingAs(): `guard` is a guard made by defineGuard() or a guard slot made by defineGuardSlot(); leave `guard` out for the app's own users.");
+
+  if (!(guard instanceof Guard))
+    throw new TypeError(
+      "actingAs(): `guard` is a guard made by defineGuard() or a guard slot made by defineGuardSlot(); leave `guard` out for the app's own users.",
+    );
   if (!container.has(GuardRegistry) || !container.make(GuardRegistry).all().includes(guard)) {
-    throw new TypeError(`actingAs(): the guard '${guard.name}' is not registered in this app: its package's provider calls register() on it.`);
+    throw new TypeError(
+      `actingAs(): the guard '${guard.name}' is not registered in this app: its package's provider calls register() on it.`,
+    );
   }
+
   return guard;
 }
 
 function unixSeconds(name: string, at: unknown): number {
   if (!(at instanceof Date) || !Number.isFinite(at.getTime())) throw new TypeError(`actingAs(): \`${name}\` takes a valid Date.`);
+
   return Math.floor(at.getTime() / 1000);
 }
 
@@ -78,7 +87,11 @@ export async function authenticatedSession<U extends { readonly id: string | num
   proofs?: ActingAsProofs,
 ): Promise<Record<string, unknown>>;
 export async function authenticatedSession(container: Container, user: AuthUser): Promise<Record<string, unknown>>;
-export async function authenticatedSession(container: Container, user: AuthUser | { readonly id: string | number }, ...rest: unknown[]): Promise<Record<string, unknown>> {
+export async function authenticatedSession(
+  container: Container,
+  user: AuthUser | { readonly id: string | number },
+  ...rest: unknown[]
+): Promise<Record<string, unknown>> {
   // An absent guard is the app's; one passed as `undefined` (a variable that came up empty) is refused.
   const guard = rest[0];
   const proofs = (rest[1] ?? {}) as ActingAsProofs;
@@ -97,20 +110,32 @@ export async function authenticatedSession(container: Container, user: AuthUser 
         }
       : (() => {
           const context = scope.make(guarded.tokens.context);
-          return { names: context.names, users: context.users(), factors: context.factors(), fingerprints: context.fingerprints, clock: context.clock(), label: ` of the guard '${guarded.name}'` };
+
+          return {
+            names: context.names,
+            users: context.users(),
+            factors: context.factors(),
+            fingerprints: context.fingerprints,
+            clock: context.clock(),
+            label: ` of the guard '${guarded.name}'`,
+          };
         })();
   const credentials = await target.users.findById(id as never);
+
   if (!credentials) throw new Error(`actingAs(): there is no user ${id}${target.label} — create it first (e.g. with a factory).`);
   const keys = target.names.session;
   const session: Record<string, unknown> = { [keys.id]: id, [keys.password]: target.fingerprints.of(credentials) };
+
   if (proofs.twoFactorAt !== undefined) session[keys.twoFactorAt] = unixSeconds('twoFactorAt', proofs.twoFactorAt);
   else if ((await target.factors.factors(id)).length > 0) session[keys.twoFactorAt] = Math.floor(target.clock.now() / 1000);
   if (proofs.confirmedAt !== undefined) {
     // A confirmation counts only inside the sign-in it was typed for, so the sign-in is dated with it (never after the clock's now).
     const typed = unixSeconds('confirmedAt', proofs.confirmedAt);
+
     session[keys.confirmedAt] = typed;
     session[keys.signedInAt] = Math.min(typed, Math.floor(target.clock.now() / 1000));
   }
+
   return session;
 }
 
@@ -126,8 +151,14 @@ export function cookieNames(app: { container: Container }, ...rest: unknown[]): 
   const session = app.container.make(SessionConfig);
   // An absent guard is the app's; one passed as `undefined` (a variable that came up empty) is refused.
   const target = rest.length === 0 ? 'web' : targetOf(app.container, rest[0]);
-  if (target === 'web') return { session: sessionCookieName(session), remember: rememberCookieName(app.container.make(AuthConfig), session) };
-  return { session: sessionCookieName(session), remember: target.names.rememberCookie(app.container.make(target.tokens.settings), session) };
+
+  if (target === 'web')
+    return { session: sessionCookieName(session), remember: rememberCookieName(app.container.make(AuthConfig), session) };
+
+  return {
+    session: sessionCookieName(session),
+    remember: target.names.rememberCookie(app.container.make(target.tokens.settings), session),
+  };
 }
 
 /**
@@ -138,13 +169,17 @@ export function cookieNames(app: { container: Container }, ...rest: unknown[]): 
  */
 export function guardIdKey(container: Container, guard: unknown): string {
   const target = targetOf(container, guard);
+
   return (target === 'web' ? APP_GUARD_NAMES : target.names).session.id;
 }
 
 /** The code an authenticator app shows for `secret` (the key `TwoFactor.begin()` hands out) at `at` — for tests that sign in with a second factor. */
 export function twoFactorCode(secret: string, at: Date = new Date()): string {
   const key = base32Decode(secret);
-  if (key === undefined || key.length === 0) throw new Error('twoFactorCode() needs the Base32 key TwoFactor.begin() returned (the "secret" field).');
+
+  if (key === undefined || key.length === 0)
+    throw new Error('twoFactorCode() needs the Base32 key TwoFactor.begin() returned (the "secret" field).');
+
   return hotp(key, totpStep(at));
 }
 
@@ -232,17 +267,27 @@ export function softAuthenticator(config: SoftAuthenticatorConfig) {
   const algorithm = config.algorithm ?? 'ES256';
 
   const clientData = (type: string, challenge: string, overrides: SoftOverrides) =>
-    Buffer.from(JSON.stringify({ type, challenge, origin: overrides.origin ?? config.origin, crossOrigin: overrides.crossOrigin ?? false }));
+    Buffer.from(
+      JSON.stringify({ type, challenge, origin: overrides.origin ?? config.origin, crossOrigin: overrides.crossOrigin ?? false }),
+    );
   const header = (overrides: SoftOverrides, extra: number, counter: number) => {
     const head = Buffer.alloc(37);
+
     createHash('sha256')
       .update(overrides.rpId ?? config.rpId)
       .digest()
       .copy(head, 0);
     const eligible = overrides.backupEligible ?? config.synced === true;
+
     // A synchronised passkey is backup eligible and backed up (BE 0x08, BS 0x10).
-    head[32] = ((overrides.userPresent ?? true) ? 0x01 : 0) | ((overrides.userVerified ?? config.userVerified ?? true) ? 0x04 : 0) | (eligible ? 0x08 : 0) | (config.synced ? 0x10 : 0) | extra;
+    head[32] =
+      ((overrides.userPresent ?? true) ? 0x01 : 0) |
+      ((overrides.userVerified ?? config.userVerified ?? true) ? 0x04 : 0) |
+      (eligible ? 0x08 : 0) |
+      (config.synced ? 0x10 : 0) |
+      extra;
     head.writeUInt32BE(counter, 33);
+
     return head;
   };
 
@@ -257,26 +302,48 @@ export function softAuthenticator(config: SoftAuthenticatorConfig) {
         algorithm === 'EdDSA'
           ? generateKeyPairSync('ed25519')
           : algorithm === 'RS256'
-            ? generateKeyPairSync('rsa', { modulusLength: config.rsa?.modulusLength ?? 2048, publicExponent: config.rsa?.publicExponent ?? 65_537 })
+            ? generateKeyPairSync('rsa', {
+                modulusLength: config.rsa?.modulusLength ?? 2048,
+                publicExponent: config.rsa?.publicExponent ?? 65_537,
+              })
             : generateKeyPairSync('ec', { namedCurve: 'P-256' });
       const credentialId = randomBytes(overrides.credentialIdLength ?? 32);
       const idLength = Buffer.alloc(2);
+
       idLength.writeUInt16BE(credentialId.length);
-      const authData = Buffer.concat([header(overrides, 0x40, 0), Buffer.alloc(16), idLength, credentialId, coseKey(publicKey, algorithm)]);
+      const authData = Buffer.concat([
+        header(overrides, 0x40, 0),
+        Buffer.alloc(16),
+        idLength,
+        credentialId,
+        coseKey(publicKey, algorithm),
+      ]);
       const id = credentialId.toString('base64url');
+
       credentials.push({ id, key: privateKey, userHandle: options.user?.id, signCount: 0 });
+
       return {
         id,
         rawId: id,
         type: 'public-key',
         clientExtensionResults: {},
         response: {
-          clientDataJSON: clientData('webauthn.create', overrides.challenge ?? options.challenge, overrides).toString('base64url'),
+          clientDataJSON: clientData('webauthn.create', overrides.challenge ?? options.challenge, overrides).toString(
+            'base64url',
+          ),
           attestationObject: cbor(
             new Map<unknown, unknown>([
               ['fmt', overrides.attestation ?? 'none'],
               // A `packed` statement that proves nothing: the server must not depend on it.
-              ['attStmt', overrides.attestation === 'packed' ? new Map<unknown, unknown>([['alg', -7], ['sig', Buffer.from('not a signature')]]) : new Map()],
+              [
+                'attStmt',
+                overrides.attestation === 'packed'
+                  ? new Map<unknown, unknown>([
+                      ['alg', -7],
+                      ['sig', Buffer.from('not a signature')],
+                    ])
+                  : new Map(),
+              ],
               ['authData', authData],
             ]),
           ).toString('base64url'),
@@ -287,14 +354,26 @@ export function softAuthenticator(config: SoftAuthenticatorConfig) {
 
     authenticate(options: SoftOptions, overrides: SoftOverrides = {}): SoftAssertion {
       const allowed = options.allowCredentials?.map((credential) => credential.id);
-      const credential = [...credentials].reverse().find((candidate) => allowed === undefined || allowed.length === 0 || allowed.includes(candidate.id));
+      const credential = [...credentials]
+        .reverse()
+        .find((candidate) => allowed === undefined || allowed.length === 0 || allowed.includes(candidate.id));
+
       if (!credential) throw new Error('softAuthenticator: it holds no credential for these options — register() first.');
       credential.signCount += 1;
       const counter = overrides.signCount ?? (config.synced ? 0 : credential.signCount);
       const authData = header(overrides, 0, counter);
       const data = clientData('webauthn.get', overrides.challenge ?? options.challenge, overrides);
-      const message = Buffer.concat([overrides.badSignature ? Buffer.from('another message') : authData, createHash('sha256').update(data).digest()]);
-      const signature = algorithm === 'EdDSA' ? sign(null, message, credential.key) : algorithm === 'RS256' ? sign('sha256', message, credential.key) : sign('sha256', message, { key: credential.key, dsaEncoding: 'der' });
+      const message = Buffer.concat([
+        overrides.badSignature ? Buffer.from('another message') : authData,
+        createHash('sha256').update(data).digest(),
+      ]);
+      const signature =
+        algorithm === 'EdDSA'
+          ? sign(null, message, credential.key)
+          : algorithm === 'RS256'
+            ? sign('sha256', message, credential.key)
+            : sign('sha256', message, { key: credential.key, dsaEncoding: 'der' });
+
       return {
         id: credential.id,
         rawId: credential.id,
@@ -315,8 +394,33 @@ export function softAuthenticator(config: SoftAuthenticatorConfig) {
 function coseKey(publicKey: KeyObject, algorithm: 'ES256' | 'EdDSA' | 'RS256'): Buffer {
   const jwk = publicKey.export({ format: 'jwk' });
   const part = (name: 'x' | 'y' | 'n' | 'e') => Buffer.from(jwk[name] as string, 'base64url');
-  if (algorithm === 'RS256') return cbor(new Map<unknown, unknown>([[1, 3], [3, -257], [-1, part('n')], [-2, part('e')]]));
+
+  if (algorithm === 'RS256')
+    return cbor(
+      new Map<unknown, unknown>([
+        [1, 3],
+        [3, -257],
+        [-1, part('n')],
+        [-2, part('e')],
+      ]),
+    );
+
   return algorithm === 'EdDSA'
-    ? cbor(new Map<unknown, unknown>([[1, 1], [3, -8], [-1, 6], [-2, part('x')]]))
-    : cbor(new Map<unknown, unknown>([[1, 2], [3, -7], [-1, 1], [-2, part('x')], [-3, part('y')]]));
+    ? cbor(
+        new Map<unknown, unknown>([
+          [1, 1],
+          [3, -8],
+          [-1, 6],
+          [-2, part('x')],
+        ]),
+      )
+    : cbor(
+        new Map<unknown, unknown>([
+          [1, 2],
+          [3, -7],
+          [-1, 1],
+          [-2, part('x')],
+          [-3, part('y')],
+        ]),
+      );
 }

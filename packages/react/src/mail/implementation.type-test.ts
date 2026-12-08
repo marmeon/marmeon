@@ -99,7 +99,9 @@ export type Compatibility = [
   Assert<Compatible<Ours.MjmlNavbarProps, Impl.IMjmlNavbarProps, { omitted: Omitted['MjmlNavbar'] }>>,
   Assert<Compatible<Ours.MjmlNavbarLinkProps, Impl.IMjmlNavbarLinkProps, { omitted: Omitted['MjmlNavbarLink'] }>>,
   Assert<Compatible<Ours.MjmlAccordionProps, Impl.IMjmlAccordionProps, { omitted: Omitted['MjmlAccordion'] }>>,
-  Assert<Compatible<Ours.MjmlAccordionElementProps, Impl.IMjmlAccordionElementProps, { omitted: Omitted['MjmlAccordionElement'] }>>,
+  Assert<
+    Compatible<Ours.MjmlAccordionElementProps, Impl.IMjmlAccordionElementProps, { omitted: Omitted['MjmlAccordionElement'] }>
+  >,
   Assert<Compatible<Ours.MjmlAccordionTextProps, Impl.IMjmlAccordionTextProps, { omitted: Omitted['MjmlAccordionText'] }>>,
   Assert<Compatible<Ours.MjmlAccordionTitleProps, Impl.IMjmlAccordionTitleProps, { omitted: Omitted['MjmlAccordionTitle'] }>>,
   Assert<Compatible<Ours.MjmlCarouselProps, Impl.IMjmlCarouselProps, { omitted: Omitted['MjmlCarousel'] }>>,

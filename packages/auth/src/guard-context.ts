@@ -38,7 +38,11 @@ export interface GuardPasskeyKit {
   /** Whether `store` is what {@link store} makes, which is the check before it counts as a source of factors. */
   isStore(store: unknown): boolean;
   /** The store of the guard's passkeys on its own tables, which is also its source of the `passkey` factor. */
-  store(connections: Connections, clock: Clock, tables: { readonly passkeys: string; readonly twoFactor: string; readonly recoveryCodes: string }): TwoFactorState;
+  store(
+    connections: Connections,
+    clock: Clock,
+    tables: { readonly passkeys: string; readonly twoFactor: string; readonly recoveryCodes: string },
+  ): TwoFactorState;
 }
 
 /** The static field of `Passkeys` that holds its {@link GuardPasskeyKit}. @internal */
@@ -119,14 +123,20 @@ type Injectable<T> = (abstract new (...parameters: never[]) => T) & { readonly i
  */
 export function buildForGuard<T>(Class: Injectable<T>, resolver: Resolver, context: GuardContext): T {
   const inject = Class.inject;
+
   if (inject === undefined || inject[0] !== GuardContext) {
     throw new TypeError(`${Class.name} cannot be built for a guard: its first constructor parameter is not the GuardContext.`);
   }
+
   // An optional parameter (`?`) counts in `Class.length`, so it is caught here. A default (`= …`) does not count and is not injected
   // either: the structure test of the guard services rules defaults out in their sources.
   if (inject.length < Class.length) {
-    throw new TypeError(`${Class.name} cannot be built for a guard: ${Class.length - inject.length} of its constructor parameters would be left out (optional parameters are not injected).`);
+    throw new TypeError(
+      `${Class.name} cannot be built for a guard: ${Class.length - inject.length} of its constructor parameters would be left out (optional parameters are not injected).`,
+    );
   }
+
   const Concrete = Class as unknown as new (...parameters: unknown[]) => T;
+
   return new Concrete(context, ...inject.slice(1).map((dependency) => resolver.make(dependency)));
 }

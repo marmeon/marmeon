@@ -33,7 +33,6 @@ export const MAX_SCOPE_LENGTH = 255;
 /** The session key of the flow of `provider`: one slot per provider, so a flow of one never serves another. */
 export const flowKey = (provider: string): string => `_oauth_flow:${provider}`;
 
-
 const random = (): string => randomBytes(32).toString('base64url');
 
 /** The PKCE challenge of `verifier` (method `S256`). */
@@ -45,7 +44,16 @@ export const challengeOf = (verifier: string): string => createHash('sha256').up
  */
 export function issueFlow(
   session: Session,
-  input: { readonly provider: string; readonly intent: string; readonly userId?: string | number; readonly account?: string; readonly scopes: readonly string[]; readonly pkce: boolean; readonly nonce: boolean; readonly nowSeconds: number },
+  input: {
+    readonly provider: string;
+    readonly intent: string;
+    readonly userId?: string | number;
+    readonly account?: string;
+    readonly scopes: readonly string[];
+    readonly pkce: boolean;
+    readonly nonce: boolean;
+    readonly nowSeconds: number;
+  },
 ): OpenFlow {
   const flow: OpenFlow = {
     provider: input.provider,
@@ -59,7 +67,9 @@ export function issueFlow(
     issuedAt: input.nowSeconds,
     until: input.nowSeconds + FLOW_SECONDS,
   };
+
   session.put(flowKey(input.provider), flow);
+
   return flow;
 }
 
@@ -73,12 +83,15 @@ export function takeFlow(session: Session, provider: string, nowSeconds: number)
   if (!session.started || session.readOnly) return err({ kind: 'no-flow' });
   // The key is a name, not a `SessionData` field: what comes out of the store is untrusted until checked here.
   const open = session.pull(flowKey(provider)) as unknown;
+
   if (open === undefined || open === null) return err({ kind: 'no-flow' });
   if (typeof open !== 'object') return err({ kind: 'invalid' });
   const flow = open as Partial<Record<keyof OpenFlow, unknown>>;
+
   if (typeof flow.state !== 'string' || flow.state === '' || typeof flow.intent !== 'string') return err({ kind: 'invalid' });
   if (!Number.isSafeInteger(flow.until) || !Number.isSafeInteger(flow.issuedAt)) return err({ kind: 'invalid' });
   const { issuedAt, until } = flow as { issuedAt: number; until: number };
+
   // The record is untrusted, so its two times say nothing about each other alone: the span is the one this package gives, and the end
   // is not further away than that (a minute more for a node whose clock runs a little off).
   if (until - issuedAt !== FLOW_SECONDS || until - nowSeconds > FLOW_SECONDS + 60) return err({ kind: 'invalid' });
@@ -87,9 +100,16 @@ export function takeFlow(session: Session, provider: string, nowSeconds: number)
   if (flow.provider !== provider) return err({ kind: 'invalid' });
   if (flow.verifier !== undefined && (typeof flow.verifier !== 'string' || flow.verifier === '')) return err({ kind: 'invalid' });
   if (flow.nonce !== undefined && (typeof flow.nonce !== 'string' || flow.nonce === '')) return err({ kind: 'invalid' });
-  if (flow.userId !== undefined && typeof flow.userId !== 'string' && typeof flow.userId !== 'number') return err({ kind: 'invalid' });
+  if (flow.userId !== undefined && typeof flow.userId !== 'string' && typeof flow.userId !== 'number')
+    return err({ kind: 'invalid' });
   if (flow.account !== undefined && (typeof flow.account !== 'string' || flow.account === '')) return err({ kind: 'invalid' });
-  if (!Array.isArray(flow.scopes) || flow.scopes.length > MAX_SCOPES || !flow.scopes.every((scope) => typeof scope === 'string' && scope !== '' && scope.length <= MAX_SCOPE_LENGTH)) return err({ kind: 'invalid' });
+  if (
+    !Array.isArray(flow.scopes) ||
+    flow.scopes.length > MAX_SCOPES ||
+    !flow.scopes.every((scope) => typeof scope === 'string' && scope !== '' && scope.length <= MAX_SCOPE_LENGTH)
+  )
+    return err({ kind: 'invalid' });
+
   return ok({
     provider,
     state: flow.state,

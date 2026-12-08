@@ -17,7 +17,8 @@ export function mysqlWords(text: string): string[] {
   // `/*!` and `/*+` open text the server may read as code or skip as a comment, by its version and by where a hint may stand; a string
   // inside it can then start or end somewhere else than this scanner thinks. Without a scan, every word of the text counts.
   if (hasExecutableComment(text)) return text.match(WORD) ?? [];
-  return (mysqlCode(text).match(WORD) ?? []);
+
+  return mysqlCode(text).match(WORD) ?? [];
 }
 
 const WORD = /[A-Za-z_][\w$]*/g;
@@ -35,47 +36,59 @@ export function mysqlCode(text: string, names: 'words' | 'masked' | 'kept' = 'wo
   let code = '';
   const end = text.length;
   let i = 0;
+
   while (i < end) {
     const char = text[i]!;
+
     if (char === "'") {
       const close = endOfString(text, i);
+
       // Unterminated: MySQL refuses the statement, and a guard that skips the rest would be fooled by a quote it never closed.
       if (close < 0) {
         code += text.slice(i + 1);
         break;
       }
+
       code += ' ';
       i = close + 1;
     } else if (char === '"' || char === '`') {
       // An identifier: its words count. Skipped as a unit so that a quote or `--` inside it does not start anything.
       const close = endOfName(text, i, char);
+
       if (close < 0) {
         code += text.slice(i + 1);
         break;
       }
+
       // Only the words of the name: a `;` or a quote in it starts nothing. Straight after a single `@` they follow it, which is the user variable `@name`.
       if (names === 'kept') {
         code += ` ${text.slice(i, close + 1)} `;
         i = close + 1;
         continue;
       }
+
       const named = names === 'masked' ? '_' : (text.slice(i + 1, close).match(/[A-Za-z0-9_$]+/g) ?? []).join(' ');
+
       code += /(?<!@)@$/.test(code) ? named : ` ${named} `;
       i = close + 1;
     } else if (char === '#') {
       const newline = text.indexOf('\n', i);
+
       code += ' ';
       i = newline < 0 ? end : newline + 1;
     } else if (char === '-' && text[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : text.charCodeAt(i + 2))) {
       const newline = text.indexOf('\n', i);
+
       code += ' ';
       i = newline < 0 ? end : newline + 1;
     } else if (char === '/' && text[i + 1] === '*') {
       const close = text.indexOf('*/', i + 2);
+
       if (close < 0) {
         code += text.slice(i + 2);
         break;
       }
+
       code += ' ';
       i = close + 2;
     } else {
@@ -83,6 +96,7 @@ export function mysqlCode(text: string, names: 'words' | 'masked' | 'kept' = 'wo
       i++;
     }
   }
+
   return code;
 }
 
@@ -95,6 +109,7 @@ function endOfString(text: string, start: number): number {
       else return i;
     }
   }
+
   return -1;
 }
 
@@ -105,13 +120,40 @@ function endOfName(text: string, start: number, quote: string): number {
     if (text[i + 1] === quote) i++;
     else return i;
   }
+
   return -1;
 }
 
 /** Statements that end the open transaction by themselves, by their first word (MySQL's "statements that cause an implicit commit"). */
 const COMMITS = new Set([
-  'create', 'alter', 'drop', 'rename', 'truncate', 'lock', 'unlock', 'grant', 'revoke', 'analyze', 'optimize', 'repair', 'begin', 'start',
-  'install', 'uninstall', 'cache', 'flush', 'reset', 'purge', 'change', 'stop', 'shutdown', 'restart', 'import', 'check', 'commit', 'rollback',
+  'create',
+  'alter',
+  'drop',
+  'rename',
+  'truncate',
+  'lock',
+  'unlock',
+  'grant',
+  'revoke',
+  'analyze',
+  'optimize',
+  'repair',
+  'begin',
+  'start',
+  'install',
+  'uninstall',
+  'cache',
+  'flush',
+  'reset',
+  'purge',
+  'change',
+  'stop',
+  'shutdown',
+  'restart',
+  'import',
+  'check',
+  'commit',
+  'rollback',
 ]);
 
 /**
@@ -133,16 +175,27 @@ const LOOSE_PASSWORD = /(?<![\w$])(?<!(?<!@)@)password/i;
 export function mysqlCommits(text: string, unsplittable = false): boolean {
   if (unsplittable || hasExecutableComment(text)) {
     const words = (text.match(WORD) ?? []).map((word) => word.toLowerCase());
-    return words.some((word) => COMMITS.has(word)) || LOOSE_AUTOCOMMIT.test(text) || (words.includes('set') && (LOOSE_PASSWORD.test(text) || words.includes('role')));
+
+    return (
+      words.some((word) => COMMITS.has(word)) ||
+      LOOSE_AUTOCOMMIT.test(text) ||
+      (words.includes('set') && (LOOSE_PASSWORD.test(text) || words.includes('role')))
+    );
   }
+
   return mysqlCode(text)
     .split(';')
     .some((statement) => {
       const [first, second, third] = (statement.match(WORD) ?? []).map((word) => word.toLowerCase());
+
       if (first === undefined) return false;
       if (COMMITS.has(first)) return true;
       if (first === 'load') return second === 'index';
+
       // `set default role …` commits; `set role …` does not.
-      return first === 'set' && ((second === 'default' && third === 'role') || SETS_AUTOCOMMIT.test(statement) || SETS_PASSWORD.test(statement));
+      return (
+        first === 'set' &&
+        ((second === 'default' && third === 'role') || SETS_AUTOCOMMIT.test(statement) || SETS_PASSWORD.test(statement))
+      );
     });
 }

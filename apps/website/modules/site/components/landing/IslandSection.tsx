@@ -8,7 +8,11 @@ const clock = (
     route="site.render-clock"
     load="visible"
     pollMs={10_000}
-    fallback={<p className="island-fallback">With JavaScript, the browser loads an island here: a part of the page the server renders on its own.</p>}
+    fallback={
+      <p className="island-fallback">
+        With JavaScript, the browser loads an island here: a part of the page the server renders on its own.
+      </p>
+    }
     className="island-frame"
   />
 );
@@ -22,7 +26,8 @@ export function IslandSection({ snippets }: Pick<PageProps<ShowLandingController
         A part of the page <span className="serif-accent">that loads on its own.</span>
       </h2>
       <p>
-        An island is the view of another route, with its own controller, middleware and query. The one under the code is live: the server renders it, and the browser reloads only this region every ten seconds.
+        An island is the view of another route, with its own controller, middleware and query. The one under the code is live: the
+        server renders it, and the browser reloads only this region every ten seconds.
       </p>
       <Editor
         label="The island's controller and the element that loads it"

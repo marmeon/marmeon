@@ -19,10 +19,12 @@ const registry = new WeakMap<object, { readonly hooks: Map<string, PasswordReset
 
 const entryOf = (root: object) => {
   let found = registry.get(root);
+
   if (found === undefined) {
     found = { hooks: new Map(), sealed: false };
     registry.set(root, found);
   }
+
   return found;
 };
 
@@ -43,11 +45,30 @@ export function sealPasswordResetHooks(root: object): void {
  * @internal
  */
 export function onPasswordReset(container: Container, name: string, hook: PasswordResetHook): void {
-  if (!NAME.test(name)) throw new Error(withCode('A12', `A password reset hook name is lower case letters, digits and hyphens, starting with a letter, at most 32 long: got ${JSON.stringify(name)}.`));
-  if (container.isScope) throw new Error(withCode('A12', `The password reset hook "${name}" is claimed on a request's scope: claim it on the app's container, in a provider's register().`));
+  if (!NAME.test(name))
+    throw new Error(
+      withCode(
+        'A12',
+        `A password reset hook name is lower case letters, digits and hyphens, starting with a letter, at most 32 long: got ${JSON.stringify(name)}.`,
+      ),
+    );
+  if (container.isScope)
+    throw new Error(
+      withCode(
+        'A12',
+        `The password reset hook "${name}" is claimed on a request's scope: claim it on the app's container, in a provider's register().`,
+      ),
+    );
   if (typeof hook !== 'function') throw new TypeError(withCode('A12', `The password reset hook "${name}" must be a function.`));
   const entry = entryOf(container);
-  if (entry.sealed) throw new Error(withCode('A12', `The password reset hook "${name}" is claimed after the auth provider booted: claim it in a provider's register().`));
+
+  if (entry.sealed)
+    throw new Error(
+      withCode(
+        'A12',
+        `The password reset hook "${name}" is claimed after the auth provider booted: claim it in a provider's register().`,
+      ),
+    );
   if (entry.hooks.has(name)) throw new Error(withCode('A12', `The password reset hook "${name}" is claimed already.`));
   entry.hooks.set(name, hook);
 }
@@ -59,5 +80,6 @@ export function onPasswordReset(container: Container, name: string, hook: Passwo
  */
 export function passwordResetHooks(root: object | undefined): readonly PasswordResetHook[] {
   const entry = root === undefined ? undefined : registry.get(root);
+
   return entry === undefined ? [] : [...entry.hooks.values()];
 }

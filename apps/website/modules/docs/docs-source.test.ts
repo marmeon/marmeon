@@ -40,8 +40,12 @@ describe('/docs/<slug>.md', () => {
     const upgrading = (await app.get('/docs/upgrading.md').assertOk()).body;
     expect(upgrading).toContain('](releases.md#what-a-version-promises)');
     expect(upgrading).not.toContain('](docs/');
-    expect((await app.get('/docs/contributing.md').assertOk()).body).toContain('](https://github.com/marmeon/marmeon/blob/main/README.md#principles)');
-    const withSecurity = ENTRIES.find((entry) => !entry.file && readFileSync(join(repo, `docs/${entry.slug}.md`), 'utf8').includes('](../SECURITY.md'))!;
+    expect((await app.get('/docs/contributing.md').assertOk()).body).toContain(
+      '](https://github.com/marmeon/marmeon/blob/main/README.md#principles)',
+    );
+    const withSecurity = ENTRIES.find(
+      (entry) => !entry.file && readFileSync(join(repo, `docs/${entry.slug}.md`), 'utf8').includes('](../SECURITY.md'),
+    )!;
     const body = (await app.get(`/docs/${withSecurity.slug}.md`).assertOk()).body;
     expect(body).not.toContain('](../SECURITY.md');
     expect(body).toContain('](security-policy.md');
@@ -61,7 +65,8 @@ describe('/docs/<slug>.md', () => {
         const slug = /^\/docs\/([a-z0-9-]+)\.md$/.exec(url.pathname)?.[1];
         const page = slug ? docs.doc(slug) : undefined;
         if (!page) broken.push(`${entry.slug}: ${href} — no such page`);
-        else if (url.hash && !page.anchors.includes(decodeURIComponent(url.hash.slice(1)))) broken.push(`${entry.slug}: ${href} — no such anchor`);
+        else if (url.hash && !page.anchors.includes(decodeURIComponent(url.hash.slice(1))))
+          broken.push(`${entry.slug}: ${href} — no such anchor`);
       }
     }
     expect(broken, broken.join('\n')).toEqual([]);
@@ -81,19 +86,42 @@ describe('/docs/<slug>.md', () => {
     mkdirSync(join(source, 'docs'));
     writeFileSync(join(source, 'docs/one.md'), '# One\n\n| a | b |\n| - | - |\n| x | [u](../UPGRADING.md) |\n');
     writeFileSync(join(source, 'UPGRADING.md'), '# Upgrading\n');
-    const docs = { sections: [{ title: 'Basics', pages: [{ slug: 'one', label: 'One' }, { slug: 'upgrading', label: 'Up', file: 'UPGRADING.md' }] }] };
+    const docs = {
+      sections: [
+        {
+          title: 'Basics',
+          pages: [
+            { slug: 'one', label: 'One' },
+            { slug: 'upgrading', label: 'Up', file: 'UPGRADING.md' },
+          ],
+        },
+      ],
+    };
     const repository = await new DocsRepository({ source, docs }).load();
     expect(repository.doc('one')!.markdown).toContain('[u](upgrading.md)');
   });
 
   it('is a 404 for anything that is not a listed page', async () => {
-    for (const path of ['/docs/search.md', '/docs/no-such-page.md', '/docs/Routing.md', '/docs/routing.md.md', '/docs/..%2FREADME.md', '/docs/.md', '/README.md', '/UPGRADING.md']) {
+    for (const path of [
+      '/docs/search.md',
+      '/docs/no-such-page.md',
+      '/docs/Routing.md',
+      '/docs/routing.md.md',
+      '/docs/..%2FREADME.md',
+      '/docs/.md',
+      '/README.md',
+      '/UPGRADING.md',
+    ]) {
       await app.get(path).assertNotFound();
     }
   });
 
   it('builds the canonical link from APP_URL, never from the request’s host', async () => {
-    await expectOriginFromAppUrl('/docs/routing.md', (response) => response.headers.get('link'), '<https://docs.example/docs/routing>; rel="canonical"');
+    await expectOriginFromAppUrl(
+      '/docs/routing.md',
+      (response) => response.headers.get('link'),
+      '<https://docs.example/docs/routing>; rel="canonical"',
+    );
   });
 
   it('stops the start when a page has a link the scanner cannot place', async () => {
@@ -108,18 +136,29 @@ describe('/docs/<slug>.md', () => {
 });
 
 describe('the "View as Markdown" link (server-rendered)', () => {
-  const link = (body: string) => [...body.matchAll(/<a [^>]*class="doc-source"[^>]*>(?:<svg[\s\S]*?<\/svg>)?[^<]*<\/a>/g)].map((match) => match[0]);
+  const link = (body: string) =>
+    [...body.matchAll(/<a [^>]*class="doc-source"[^>]*>(?:<svg[\s\S]*?<\/svg>)?[^<]*<\/a>/g)].map((match) => match[0]);
 
-  it('names the page\'s Markdown on a docs page, as a plain link that opens the Markdown', async () => {
+  it("names the page's Markdown on a docs page, as a plain link that opens the Markdown", async () => {
     const ssr = await createTestApp(application, { ssr: true, ssrServer: server });
-    const links = link((await ssr.get('/docs/routing', { headers: { accept: 'text/html' } }).assertOk().assertServerRendered()).body);
+    const links = link(
+      (
+        await ssr
+          .get('/docs/routing', { headers: { accept: 'text/html' } })
+          .assertOk()
+          .assertServerRendered()
+      ).body,
+    );
     expect(links).toHaveLength(1);
     expect(links[0]).toMatch(/href="\/docs\/routing\.md"/);
     expect(links[0]).toMatch(/type="text\/markdown"/);
     expect(links[0]).toMatch(/>View as Markdown<\/a>$/);
     expect(links[0]).not.toMatch(/data-internal|download|target=/);
     expect((await ssr.get('/docs/routing.md').assertOk()).headers.get('content-type')).toBe('text/markdown; charset=utf-8');
-    expect(link((await ssr.get('/docs/upgrading', { headers: { accept: 'text/html' } }).assertOk()).body)[0]).toContain('href="/docs/upgrading.md"');
-    for (const path of ['/docs', '/docs/search']) expect(link((await ssr.get(path, { headers: { accept: 'text/html' } }).assertOk()).body)).toEqual([]);
+    expect(link((await ssr.get('/docs/upgrading', { headers: { accept: 'text/html' } }).assertOk()).body)[0]).toContain(
+      'href="/docs/upgrading.md"',
+    );
+    for (const path of ['/docs', '/docs/search'])
+      expect(link((await ssr.get(path, { headers: { accept: 'text/html' } }).assertOk()).body)).toEqual([]);
   });
 });

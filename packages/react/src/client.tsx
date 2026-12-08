@@ -1,4 +1,12 @@
-import { hasServerMarkup, loadHistoryFallback, loadPageMessages, loadTabSync, readInitialPage, rootElement, type Feature } from '@marmeon/http/client/adapter';
+import {
+  hasServerMarkup,
+  loadHistoryFallback,
+  loadPageMessages,
+  loadTabSync,
+  readInitialPage,
+  rootElement,
+  type Feature,
+} from '@marmeon/http/client/adapter';
 import type { ProgressIndicator, TitleTemplate, ViewTransitionOption } from '@marmeon/http/client';
 import type { DevtoolsGlobal } from '@marmeon/http/client/adapter';
 import type { RouteManifest } from '@marmeon/http/page';
@@ -72,7 +80,20 @@ export interface CreateMarmeonAppOptions {
  * Client entry point: hydrates the server-rendered page and takes over navigation. Without server markup — server
  * rendering failed (the server logged why) or the page has `ssr = false` — it renders the page itself.
  */
-export async function createMarmeonApp({ resolve, rootId = 'app', title, routes, layout, messages, progress, layer, confirm, tabSync, viewTransition, onRecoverableError }: CreateMarmeonAppOptions): Promise<void> {
+export async function createMarmeonApp({
+  resolve,
+  rootId = 'app',
+  title,
+  routes,
+  layout,
+  messages,
+  progress,
+  layer,
+  confirm,
+  tabSync,
+  viewTransition,
+  onRecoverableError,
+}: CreateMarmeonAppOptions): Promise<void> {
   const page = readInitialPage();
 
   // Resolve before hydrating so the first client render matches the server HTML: the component, the messages of the
@@ -106,8 +127,10 @@ export async function createMarmeonApp({ resolve, rootId = 'app', title, routes,
 
   if (!hasServerMarkup(root)) {
     createRoot(root).render(app);
+
     return;
   }
+
   hydrateRoot(root, app, { onRecoverableError: onRecoverableError ?? ((error) => reportRecoverable(error, page.component)) });
 }
 
@@ -117,14 +140,17 @@ function reportRecoverable(error: unknown, component: string): void {
   // bundle drops them); any other NODE_ENV, or none, reports like production.
   if (!(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')) {
     globalThis.reportError?.(error);
+
     return;
   }
+
   const server = (error as { digest?: unknown } | null)?.digest === SSR_ERROR_DIGEST;
   const message = server
     ? `[marmeon] A part of [${component}] failed on the server (see the server log); the browser rendered it instead.`
     : `[marmeon] Hydration mismatch in [${component}]: the server rendered other markup than the browser, so React rendered it ` +
       'again in the browser. Common causes: values that differ between server and browser (Date.now(), Math.random(), ' +
       'locale formatting, `typeof window` branches) — render those in an effect, or set the page’s ssr = false.';
+
   console.error(message, error);
   showNotice(message);
   // The devtools' bar lists it in its SSR tab — `__MARMEON_DEVTOOLS_HOOK__` exists only where its client was served.
@@ -137,6 +163,7 @@ const NOTICE_ATTRIBUTE = 'data-marmeon-hydration';
 function showNotice(message: string): void {
   if (document.querySelector(`[${NOTICE_ATTRIBUTE}]`)) return;
   const notice = document.createElement('div');
+
   notice.setAttribute('role', 'alert');
   notice.setAttribute(NOTICE_ATTRIBUTE, '');
   // Inline style properties: a strict Content-Security-Policy does not block them (no <style> element).
@@ -154,6 +181,7 @@ function showNotice(message: string): void {
   });
   notice.textContent = `${message} (development only — details in the console)`;
   const dismiss = document.createElement('button');
+
   dismiss.type = 'button';
   dismiss.textContent = 'Dismiss';
   Object.assign(dismiss.style, { marginInlineStart: '8px', font: 'inherit', cursor: 'pointer' });

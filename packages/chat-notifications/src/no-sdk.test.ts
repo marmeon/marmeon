@@ -9,7 +9,9 @@ const PACKAGE = join(SRC, '..', 'package.json');
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
+
     if (entry.isDirectory()) return sources(path);
+
     return /\.tsx?$/.test(entry.name) && !/\.(test|type-test)\.tsx?$/.test(entry.name) ? [path] : [];
   });
 }
@@ -30,6 +32,7 @@ const REFERENCE = '(reference directive)';
 /** `require` or `<anything>.require`. */
 function isRequire(callee: Node): boolean {
   if (callee.type === 'Identifier') return callee.name === 'require';
+
   return callee.type === 'MemberExpression' && (callee.property as Node).name === 'require';
 }
 
@@ -40,17 +43,24 @@ function isRequire(callee: Node): boolean {
  */
 function specifiers(source: string, path = 'source.ts'): string[] {
   const { program, comments, errors } = parseSync(path, source);
+
   if (errors.length > 0) throw new Error(`${path}: ${errors[0]?.message}`);
   const found: string[] = [];
   const literal = (node: unknown): string => {
     const value = node as Node | null | undefined;
+
     return value?.type === 'Literal' && typeof value.value === 'string' ? value.value : NOT_A_LITERAL;
   };
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(visit);
     if (node === null || typeof node !== 'object') return;
     const current = node as Node;
-    if ((current.type === 'ImportDeclaration' || current.type === 'ExportAllDeclaration') || (current.type === 'ExportNamedDeclaration' && current.source)) {
+
+    if (
+      current.type === 'ImportDeclaration' ||
+      current.type === 'ExportAllDeclaration' ||
+      (current.type === 'ExportNamedDeclaration' && current.source)
+    ) {
       found.push(literal(current.source));
     } else if (current.type === 'ImportExpression' || current.type === 'TSImportType') {
       found.push(literal(current.source));
@@ -61,20 +71,30 @@ function specifiers(source: string, path = 'source.ts'): string[] {
     } else if (current.type === 'Identifier' && current.name === 'createRequire') {
       found.push(CREATE_REQUIRE);
     }
+
     for (const value of Object.values(current)) visit(value);
   };
+
   visit(program);
   for (const comment of comments) if (/^\/\s*<reference\s/.test(comment.value)) found.push(REFERENCE);
+
   return found;
 }
 
 const allowed = (specifier: string): boolean =>
-  specifier.startsWith('./') || specifier.startsWith('../') || specifier.startsWith('node:') || specifier.startsWith('@marmeon/') || specifier === 'valibot';
+  specifier.startsWith('./') ||
+  specifier.startsWith('../') ||
+  specifier.startsWith('node:') ||
+  specifier.startsWith('@marmeon/') ||
+  specifier === 'valibot';
 
 describe('no provider SDK', () => {
   it('finds the sources it is meant to check', () => {
     const files = sources(SRC).map((path) => path.slice(SRC.length + 1));
-    expect(files).toEqual(expect.arrayContaining(['raw.ts', 'escape.ts', 'drivers/slack.ts', 'drivers/discord.ts', 'drivers/teams.ts']));
+
+    expect(files).toEqual(
+      expect.arrayContaining(['raw.ts', 'escape.ts', 'drivers/slack.ts', 'drivers/discord.ts', 'drivers/teams.ts']),
+    );
   });
 
   it('imports only the package itself, node:, @marmeon/* and valibot', () => {
@@ -86,7 +106,18 @@ describe('no provider SDK', () => {
   });
 
   it('refuses what is outside the allow-list', () => {
-    for (const specifier of ['@slack/webhook', 'discord.js', 'axios', 'node-fetch', 'undici', 'slack', 'valibot/x', 'marmeon', '/abs/path', 'http://x']) {
+    for (const specifier of [
+      '@slack/webhook',
+      'discord.js',
+      'axios',
+      'node-fetch',
+      'undici',
+      'slack',
+      'valibot/x',
+      'marmeon',
+      '/abs/path',
+      'http://x',
+    ]) {
       expect(allowed(specifier), specifier).toBe(false);
     }
   });
@@ -102,7 +133,7 @@ describe('no provider SDK', () => {
       "const d = require('node-fetch');",
       "import e from 'one'; import f from 'two';",
       "// import g from 'in-a-comment';",
-      "const text = \"import h from 'in-a-string'\";",
+      'const text = "import h from \'in-a-string\'";',
       'const e2 = await import(name);',
       "type B = import('@slack/types').Block;",
       "type C = typeof import('discord.js');",
@@ -113,8 +144,29 @@ describe('no provider SDK', () => {
       '/// <reference types="node" />',
       '/// <reference path="./x.d.ts" />',
     ].join('\n');
+
     expect(specifiers(source).sort()).toEqual(
-      ['@slack/types', 'axios', 'discord.js', 'node-fetch', 'node:module', 'one', 'sdk-a', 'sdk-b', 'sdk-c', 'side-effect', 'slack', 'two', 'undici', 'ws', NOT_A_LITERAL, CREATE_REQUIRE, CREATE_REQUIRE, REFERENCE, REFERENCE].sort(),
+      [
+        '@slack/types',
+        'axios',
+        'discord.js',
+        'node-fetch',
+        'node:module',
+        'one',
+        'sdk-a',
+        'sdk-b',
+        'sdk-c',
+        'side-effect',
+        'slack',
+        'two',
+        'undici',
+        'ws',
+        NOT_A_LITERAL,
+        CREATE_REQUIRE,
+        CREATE_REQUIRE,
+        REFERENCE,
+        REFERENCE,
+      ].sort(),
     );
   });
 
@@ -126,8 +178,17 @@ describe('no provider SDK', () => {
 
   it('declares no dependency outside @marmeon/* and valibot', () => {
     const manifest = JSON.parse(readFileSync(PACKAGE, 'utf8')) as Record<string, Record<string, string> | string[] | undefined>;
-    for (const section of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies', 'bundleDependencies', 'bundledDependencies']) {
+
+    for (const section of [
+      'dependencies',
+      'peerDependencies',
+      'optionalDependencies',
+      'devDependencies',
+      'bundleDependencies',
+      'bundledDependencies',
+    ]) {
       const listed = manifest[section] ?? {};
+
       // the bundled lists are arrays of names, the others objects keyed by name
       for (const name of Array.isArray(listed) ? listed : Object.keys(listed)) {
         expect(name === 'valibot' || name.startsWith('@marmeon/'), `${section}: ${name}`).toBe(true);

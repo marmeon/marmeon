@@ -58,7 +58,7 @@ export declare class AccountSessions {
     }): Promise<Result<EndedSessions, {
         readonly kind: 'missing';
     }>>;
-    endEveryone({ accessTokens, resetTokens }?: {
+    endEveryone({ accessTokens, resetTokens, }?: {
         readonly accessTokens?: boolean;
         readonly resetTokens?: boolean;
     }): Promise<EveryoneEnded>;
@@ -480,9 +480,9 @@ export interface GuardGuestOptions<N extends string = string> {
 // GuardOptions
 export type GuardOptions<U, TF extends typeof TwoFactor | undefined = undefined, PK extends GuardPasskeysClass | undefined = undefined> = GuardBaseOptions<U> & (TF extends typeof TwoFactor ? GuardTwoFactorOption<TF> : {
     readonly twoFactor?: undefined;
-}) & (PK extends GuardPasskeysClass ? (TF extends typeof TwoFactor ? GuardPasskeysOption<PK> : {
+}) & (PK extends GuardPasskeysClass ? TF extends typeof TwoFactor ? GuardPasskeysOption<PK> : {
     readonly passkeys?: undefined;
-}) : {
+} : {
     readonly passkeys?: undefined;
 });
 // GuardPasskeys
@@ -1295,7 +1295,7 @@ export type GuardEventClass<C extends EventConstructor, U> = (new (...parameters
 }) & GuardStatics<C, U>;
 // GuardParameters
 type GuardParameters<P extends readonly unknown[], U> = {
-    [I in keyof P]: [P[I]] extends [AuthUser] ? U : [P[I]] extends [AuthUser | undefined] ? ([P[I]] extends [undefined] ? P[I] : U | undefined) : P[I];
+    [I in keyof P]: [P[I]] extends [AuthUser] ? U : [P[I]] extends [AuthUser | undefined] ? [P[I]] extends [undefined] ? P[I] : U | undefined : P[I];
 };
 // GuardPasskeysClass
 type GuardPasskeysClass = abstract new (...parameters: never[]) => {
@@ -1382,7 +1382,7 @@ type Swapped<T, U> = {
     readonly [K in keyof T]: K extends 'user' ? (undefined extends T[K] ? U | undefined : U) : K extends 'userId' ? IdOf<U> : T[K];
 };
 // Takes
-type Takes<M, U> = M extends (user: infer X, ...resources: any[]) => PolicyResult | Promise<PolicyResult> ? ([U] extends [never] ? false : [U] extends [X] ? true : false) : false;
+type Takes<M, U> = M extends (user: infer X, ...resources: any[]) => PolicyResult | Promise<PolicyResult> ? [U] extends [never] ? false : [U] extends [X] ? true : false : false;
 // TotpSetup
 export interface TotpSetup {
     readonly secret: string;
@@ -1906,7 +1906,7 @@ export declare class AccountSessions {
     }): Promise<Result<EndedSessions, {
         readonly kind: 'missing';
     }>>;
-    endEveryone({ accessTokens, resetTokens }?: {
+    endEveryone({ accessTokens, resetTokens, }?: {
         readonly accessTokens?: boolean;
         readonly resetTokens?: boolean;
     }): Promise<EveryoneEnded>;
@@ -2097,7 +2097,7 @@ export interface GuardGuestOptions<N extends string = string> {
 }
 // GuardParameters
 type GuardParameters<P extends readonly unknown[], U> = {
-    [I in keyof P]: [P[I]] extends [AuthUser] ? U : [P[I]] extends [AuthUser | undefined] ? ([P[I]] extends [undefined] ? P[I] : U | undefined) : P[I];
+    [I in keyof P]: [P[I]] extends [AuthUser] ? U : [P[I]] extends [AuthUser | undefined] ? [P[I]] extends [undefined] ? P[I] : U | undefined : P[I];
 };
 // GuardPasswordBroker
 export type GuardPasswordBroker<U> = Omit<PasswordBroker, 'createToken' | 'deviceCookie' | 'reset'> & {

@@ -43,6 +43,7 @@ const DEFAULT_RESPONSE_TIMEOUT = 10_000;
 
 async function systemResolve(host: string): Promise<readonly string[]> {
   const answers = await dnsLookup(host, { all: true, verbatim: true });
+
   return answers.map((answer) => answer.address);
 }
 
@@ -53,21 +54,27 @@ function refused(host: string, addresses: readonly string[]): FetchError {
 /** A lookup that answers with the checked addresses only, ignores DNS and fails for any other name. */
 function pinnedLookup(host: string, addresses: readonly string[]): LookupFunction {
   const entries = addresses.map((address) => ({ address, family: isIP(address) }));
+
   return (name, options, callback) => {
     if (name !== host) {
       callback(Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), { code: 'ENOTFOUND' }), '', 4);
+
       return;
     }
+
     if (options.all) {
       (callback as unknown as (error: null, all: typeof entries) => void)(null, entries);
+
       return;
     }
+
     callback(null, entries[0]!.address, entries[0]!.family);
   };
 }
 
 function toHeaders(response: IncomingMessage): Headers {
   const headers = new Headers();
+
   for (let index = 0; index + 1 < response.rawHeaders.length; index += 2) {
     try {
       headers.append(response.rawHeaders[index]!, response.rawHeaders[index + 1]!);
@@ -75,6 +82,7 @@ function toHeaders(response: IncomingMessage): Headers {
       // A header the platform refuses to represent is dropped.
     }
   }
+
   return headers;
 }
 
@@ -83,7 +91,8 @@ export function trustedAuthorities(extra: string | undefined): string[] | undefi
   return extra === undefined ? undefined : [...getCACertificates('default'), extra];
 }
 
-const asFetchError = (error: unknown, message: string): FetchError => (error instanceof FetchError ? error : new FetchError('network', message, { cause: error }));
+const asFetchError = (error: unknown, message: string): FetchError =>
+  error instanceof FetchError ? error : new FetchError('network', message, { cause: error });
 
 /**
  * Resolves the host once, checks every address and connects only to the checked ones, so a name that answers differently
@@ -93,18 +102,25 @@ export async function send(request: DirectRequest, options: DirectOptions): Prom
   const { url } = request;
   const stop = new AbortController();
   const aborted = () => new FetchError('aborted', 'The request was aborted.', { cause: request.signal?.reason });
+
   if (request.signal?.aborted) throw aborted();
   const secure = url.protocol === 'https:';
+
   if (!secure && url.protocol !== 'http:') throw new FetchError('refused', 'Only http and https addresses can be fetched.');
   if (url.username !== '' || url.password !== '') {
     throw new FetchError('refused', 'The address carries a user name or a password. Send credentials in a header instead.');
   }
+
   const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
   const connectTimeout = options.timeouts?.connect ?? DEFAULT_CONNECT_TIMEOUT;
   const responseTimeout = options.timeouts?.response ?? DEFAULT_RESPONSE_TIMEOUT;
   const timeout = (message: string) => stop.abort(new FetchError('timeout', message));
-  let timer: NodeJS.Timeout | undefined = setTimeout(() => timeout('The connection was not established in time.'), connectTimeout);
+  let timer: NodeJS.Timeout | undefined = setTimeout(
+    () => timeout('The connection was not established in time.'),
+    connectTimeout,
+  );
   const onCallerAbort = () => stop.abort(aborted());
+
   request.signal?.addEventListener('abort', onCallerAbort, { once: true });
   const release = () => {
     clearTimeout(timer);
@@ -113,10 +129,12 @@ export async function send(request: DirectRequest, options: DirectOptions): Prom
   const stopped = new Promise<never>((_, reject) => {
     stop.signal.addEventListener('abort', () => reject(stop.signal.reason), { once: true });
   });
+
   stopped.catch(() => {});
 
   try {
     let addresses: readonly string[];
+
     if (isIP(host) !== 0) {
       addresses = [host];
     } else {
@@ -126,25 +144,33 @@ export async function send(request: DirectRequest, options: DirectOptions): Prom
         throw asFetchError(error, `The host "${host}" could not be resolved.`);
       }
     }
+
     if (addresses.length === 0) throw new FetchError('network', `The host "${host}" could not be resolved.`);
     for (const text of addresses) {
       const address = parseAddress(text);
-      if (!address || !(options.isPublic ? options.isPublic(text) : isPublic(address, options.allow))) throw refused(host, addresses);
+
+      if (!address || !(options.isPublic ? options.isPublic(text) : isPublic(address, options.allow)))
+        throw refused(host, addresses);
     }
+
     stop.signal.throwIfAborted();
 
     const agent = secure ? new HttpsAgent({ keepAlive: false }) : new HttpAgent({ keepAlive: false });
     // No prototype: a header named `__proto__` is a header, not the prototype setter.
     const headers: Record<string, string> = Object.create(null);
+
     for (const [name, value] of Object.entries(request.headers ?? {})) {
       const lower = name.toLowerCase();
+
       if (lower !== 'host' && lower !== 'accept-encoding') headers[lower] = value;
     }
+
     headers['accept-encoding'] = 'identity';
     // Node frames a body itself only for methods that usually carry one; a DELETE, GET or OPTIONS body would go out unframed.
     if (request.body !== undefined && headers['content-length'] === undefined && headers['transfer-encoding'] === undefined) {
       headers['content-length'] = String(Buffer.byteLength(request.body));
     }
+
     const requestOptions: HttpsRequestOptions = {
       host,
       port: url.port === '' ? undefined : Number(url.port),
@@ -158,26 +184,32 @@ export async function send(request: DirectRequest, options: DirectOptions): Prom
 
     return await new Promise<DirectResponse>((resolve, reject) => {
       let outgoing: ClientRequest;
+
       try {
         outgoing = (secure ? httpsRequest : httpRequest)(requestOptions);
       } catch (error) {
         agent.destroy();
         reject(new FetchError('refused', 'The request cannot be sent: its method or a header is not valid.', { cause: error }));
+
         return;
       }
+
       let incoming: IncomingMessage | undefined;
       const onStop = () => {
         const reason = stop.signal.reason as FetchError;
+
         outgoing.destroy(reason);
         incoming?.destroy(reason);
         reject(reason);
       };
+
       stop.signal.addEventListener('abort', onStop, { once: true });
       outgoing.on('socket', (socket) => {
         const connected = () => {
           clearTimeout(timer);
           timer = setTimeout(() => timeout('The response did not arrive in time.'), responseTimeout);
         };
+
         // For https the connect deadline also covers the TLS handshake: a peer that accepts the TCP connection and stalls is not a response wait.
         if (secure) socket.once('secureConnect', connected);
         else if (socket.connecting) socket.once('connect', connected);
@@ -196,11 +228,13 @@ export async function send(request: DirectRequest, options: DirectOptions): Prom
           release();
           agent.destroy();
         };
+
         response.once('close', finish);
         const body = new ReadableStream<Uint8Array>({
           async pull(controller) {
             try {
               const next = await iterator.next();
+
               if (next.done) controller.close();
               else controller.enqueue(next.value as Uint8Array);
             } catch (error) {
@@ -211,6 +245,7 @@ export async function send(request: DirectRequest, options: DirectOptions): Prom
             response.destroy();
           },
         });
+
         resolve({ status: response.statusCode ?? 0, headers: toHeaders(response), body });
       });
       try {
@@ -239,6 +274,10 @@ export class DirectTransport implements FetchTransport {
 
   send(request: TransportRequest, context: TransportContext): Promise<TransportResponse> {
     const { url, method, headers, body } = request;
-    return send({ url, method, headers, body, signal: context.signal }, { ...this.#options, allow: [], isPublic: context.isPublic, timeouts: context.timeouts });
+
+    return send(
+      { url, method, headers, body, signal: context.signal },
+      { ...this.#options, allow: [], isPublic: context.isPublic, timeouts: context.timeouts },
+    );
   }
 }

@@ -12,7 +12,14 @@ import type { RegionResult } from '../page.ts';
 import type { PageObject, RegionObject } from '../protocol.ts';
 import { mergePage, pick, resetOf, type ResetProps } from './merge.ts';
 import { notify } from './notify.ts';
-import { PatchQueue, type OptimisticUpdate, type PatchTarget, type PropsPatch, type Reloading, type ReloadSpec } from './optimistic.ts';
+import {
+  PatchQueue,
+  type OptimisticUpdate,
+  type PatchTarget,
+  type PropsPatch,
+  type Reloading,
+  type ReloadSpec,
+} from './optimistic.ts';
 import { pageQueryOf, queryUrl } from './query.ts';
 import type { RegionOwner } from './owner.ts';
 import { partialReloadHeaders } from './request.ts';
@@ -106,7 +113,9 @@ export function regionInitial(result: RegionResult): RegionInitial | undefined {
 /** A region's identity: its URL with the query sorted (`?b=2&a=1` and `?a=1&b=2` are one island). */
 export function regionId(url: string): string {
   const parsed = new URL(url, 'http://marmeon.invalid');
+
   parsed.searchParams.sort();
+
   return parsed.pathname + parsed.search;
 }
 
@@ -123,15 +132,34 @@ export type DeclaredOnBack = (component: string) => Promise<ReloadSpec | undefin
  * loaded one — or an `exception`, shown but not kept), else `loading` until `load()`. Closed with its owner: requests under
  * way are aborted, nothing lands any more.
  */
-export function ownedRegion(owner: RegionOwner, kept: Map<string, KeptRegion>, transport: RegionTransport, url: string, initial?: RegionInitial, onBack?: DeclaredOnBack): Region {
+export function ownedRegion(
+  owner: RegionOwner,
+  kept: Map<string, KeptRegion>,
+  transport: RegionTransport,
+  url: string,
+  initial?: RegionInitial,
+  onBack?: DeclaredOnBack,
+): Region {
   const id = regionId(url);
   const live = owner.live.get(id);
+
   if (live) return live as Region;
   const known = kept.get(id);
+
   if (initial && !('failure' in initial) && !known) kept.set(id, initial);
   // Back/Forward brought what it kept: its view may declare props to reload then.
-  const region = new Region(owner, kept, transport, id, url, known ?? initial, known && isRegionObject(known) ? onBack : undefined);
+  const region = new Region(
+    owner,
+    kept,
+    transport,
+    id,
+    url,
+    known ?? initial,
+    known && isRegionObject(known) ? onBack : undefined,
+  );
+
   owner.keep(id, region);
+
   return region;
 }
 
@@ -168,7 +196,9 @@ export class Region {
   readonly #target: PatchTarget = {
     add: (patch) => {
       const id = this.#patches.add(patch);
+
       this.#emit();
+
       return id;
     },
     settle: (ids, commit, { quiet = false } = {}) => {
@@ -177,24 +207,36 @@ export class Region {
         this.#region = this.#patches.fold(this.#region, ids);
         this.#kept.set(this.id, this.#region);
       }
+
       this.#patches.remove(ids);
       if (!quiet) this.#emit();
     },
     revalidate: (spec, ids) => {
       const done = new Promise<void>((resolve) => this.#drops.push({ ids, done: resolve }));
+
       void this.#revalidate(spec);
+
       return done;
     },
   };
 
   /** @internal */
-  constructor(owner: RegionOwner, regions: Map<string, KeptRegion>, transport: RegionTransport, id: string, url: string, kept?: RegionInitial, onBack?: DeclaredOnBack) {
+  constructor(
+    owner: RegionOwner,
+    regions: Map<string, KeptRegion>,
+    transport: RegionTransport,
+    id: string,
+    url: string,
+    kept?: RegionInitial,
+    onBack?: DeclaredOnBack,
+  ) {
     this.#owner = owner;
     this.#kept = regions;
     this.#transport = transport;
     this.#onBack = onBack;
     this.id = id;
     const region = isRegionObject(kept) ? kept : undefined;
+
     this.#url = region?.url ?? url;
     this.#region = region;
     this.#status = region ? 'ready' : kept && !isRegionObject(kept) ? kept.status : 'loading';
@@ -229,6 +271,7 @@ export class Region {
   /** Follows the snapshot. Returns the function that stops it. */
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   };
 
@@ -240,19 +283,24 @@ export class Region {
     if (this.#region) {
       this.#loadDeferred();
       const onBack = this.#onBack;
+
       this.#onBack = undefined;
       // Shown from memory by Back/Forward: what its view declares reloads in the background.
       if (onBack) {
         const component = this.#region.component;
+
         void onBack(component).then((spec) => {
           if (spec && !this.#owner.closed && this.#region?.component === component) void this.#revalidate(spec);
         });
       }
+
       return Promise.resolve();
     }
+
     if (this.#loading) return this.#loading;
     if (this.#status === 'unauthorized' || this.#status === 'forbidden' || this.#status === 'exception') return Promise.resolve();
     this.#loading = this.#fetch(this.#url, {}).finally(() => (this.#loading = undefined));
+
     return this.#loading;
   }
 
@@ -262,45 +310,59 @@ export class Region {
    */
   reload({ query, only, except, reset }: RegionReloadOptions = {}): Promise<void> {
     let url = this.#url;
+
     if (query) {
       const current = this.#region;
       const values: Record<string, unknown> = { ...(current ? pageQueryOf(current) : {}) };
+
       for (const [key, value] of Object.entries(query)) {
         if (value !== undefined) values[key] = value;
         else if (current?.queryDefaults && Object.hasOwn(current.queryDefaults, key)) values[key] = current.queryDefaults[key];
         else delete values[key];
       }
+
       url = queryUrl(current ?? { url: this.#url }, values);
     }
+
     // Another query is another list: merged props start over (`reset`), unless said otherwise.
     const changed = url !== this.#url;
     const partial = only !== undefined || (except?.length ?? 0) > 0;
+
     return this.#fetch(url, partial ? { only, except, reset: reset ?? (changed ? only : undefined) } : {});
   }
 
   /** Its props again, as they are now (an action's reload, Back's): what comes replaces merged props (`ReloadSpec.reset`). */
   #revalidate(spec: ReloadSpec): Promise<void> {
     const partial = spec.only !== undefined || (spec.except?.length ?? 0) > 0;
+
     return this.#fetch(this.#url, partial ? { only: spec.only, except: spec.except, reset: resetOf(spec) } : {});
   }
 
-  async #fetch(url: string, { only, except, reset }: Pick<RegionReloadOptions, 'only' | 'except'> & { reset?: ResetProps | undefined }): Promise<void> {
+  async #fetch(
+    url: string,
+    { only, except, reset }: Pick<RegionReloadOptions, 'only' | 'except'> & { reset?: ResetProps | undefined },
+  ): Promise<void> {
     if (this.#owner.closed) return this.#settleDrops(false);
     this.#request?.abort();
     const controller = new AbortController();
+
     this.#request = controller;
     const signal = AbortSignal.any([controller.signal, this.#owner.signal]);
     const current = this.#region;
-    const headers = current && (only !== undefined || (except?.length ?? 0) > 0) ? partialReloadHeaders(current.component, only, except) : {};
+    const headers =
+      current && (only !== undefined || (except?.length ?? 0) > 0) ? partialReloadHeaders(current.component, only, except) : {};
+
     this.#pending++;
     this.#emit();
     try {
       const response = await this.#transport.request(url, headers, signal);
+
       if (this.#owner.closed) return this.#settleDrops(false);
       // Replaced by a newer request of the region: that one settles the patches waiting for an answer.
       if (signal.aborted || response.kind === 'cancelled') return;
       if (response.kind === 'region') {
         const partial = Object.keys(headers).length > 0 && this.#region && response.region.component === this.#region.component;
+
         this.#land(partial ? (mergePage(this.#region as PageObject, response.region, reset) as RegionObject) : response.region);
         this.#settleDrops(true);
       } else {
@@ -328,8 +390,10 @@ export class Region {
       this.#failure = response.failure;
       // A failed reload keeps what the region shows (a poll while offline); a failed first load has nothing to show.
       if (!this.#region) this.#status = 'exception';
+
       return;
     }
+
     // Not (or no longer) allowed: what it showed goes — from the screen and from memory (which keeps only that).
     this.#region = undefined;
     this.#kept.set(this.id, { status: response.kind });
@@ -340,6 +404,7 @@ export class Region {
   /** The deferred props of the region, one partial request per group — each merged in as it arrives. */
   #loadDeferred(): void {
     const region = this.#region;
+
     if (!region?.deferredProps || this.#owner.closed) return;
     for (const [group, props] of Object.entries(region.deferredProps)) {
       if (props.length === 0 || this.#deferred.has(group)) continue;
@@ -351,15 +416,24 @@ export class Region {
   async #loadGroup(region: RegionObject, props: readonly string[]): Promise<void> {
     const signal = this.#owner.signal;
     const response = await this.#transport.request(region.url, partialReloadHeaders(region.component, props, undefined), signal);
+
     // Moved on meanwhile (another query, another component): these props are not for what the region shows.
-    if (signal.aborted || response.kind !== 'region' || this.#region?.url !== region.url || this.#region.component !== region.component) {
+    if (
+      signal.aborted ||
+      response.kind !== 'region' ||
+      this.#region?.url !== region.url ||
+      this.#region.component !== region.component
+    ) {
       if (response.kind === 'unauthorized' || response.kind === 'forbidden') this.#fail(response);
       this.#emit();
+
       return;
     }
+
     const loaded = response.region;
     const only = { ...loaded, props: pick(loaded.props, props) };
     const merged = mergePage(this.#region as PageObject, only) as RegionObject;
+
     this.#region = merged;
     this.#kept.set(this.id, merged);
     this.#emit();
@@ -372,22 +446,37 @@ export class Region {
   #settleDrops(landed: boolean): void {
     const waiting = this.#drops.splice(0);
     const ids = waiting.flatMap((entry) => entry.ids);
+
     if (ids.length > 0) {
       if (landed || this.#owner.closed) this.#patches.remove(ids);
       else this.#target.settle(ids, true, { quiet: true });
     }
+
     for (const entry of waiting) entry.done();
   }
 
   #take(): RegionSnapshot {
     const region = this.#region ? this.#patches.apply(this.#region as PageObject) : undefined;
-    return { status: this.#status, region: region as RegionObject | undefined, pending: this.#pending > 0, failure: this.#failure };
+
+    return {
+      status: this.#status,
+      region: region as RegionObject | undefined,
+      pending: this.#pending > 0,
+      failure: this.#failure,
+    };
   }
 
   #emit(): void {
     const next = this.#take();
     const previous = this.#snapshot;
-    if (next.status === previous.status && next.region === previous.region && next.pending === previous.pending && next.failure === previous.failure) return;
+
+    if (
+      next.status === previous.status &&
+      next.region === previous.region &&
+      next.pending === previous.pending &&
+      next.failure === previous.failure
+    )
+      return;
     this.#snapshot = next;
     notify(this.#listeners);
   }

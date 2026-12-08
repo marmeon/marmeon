@@ -31,7 +31,15 @@ afterAll(() => app?.close());
 const repo = resolve(import.meta.dirname, '../../../..');
 
 const DOCS = docsConfig.sections.flatMap((section) => section.pages.map((entry) => `/docs/${entry.slug}`));
-const PAGES = ['/', '/docs', '/imprint', '/privacy', COMPARE_URL, ...COMPARISONS.map((comparison) => comparisonPath(comparison.slug)), ...DOCS];
+const PAGES = [
+  '/',
+  '/docs',
+  '/imprint',
+  '/privacy',
+  COMPARE_URL,
+  ...COMPARISONS.map((comparison) => comparisonPath(comparison.slug)),
+  ...DOCS,
+];
 /** Routes that answer text, not a page: the test fetches each one and requires 200, instead of reporting "no such page". */
 const TEXT_ROUTES = ['/llms.txt', '/llms-full.txt'];
 /** Pages besides the docs' own: the search, with and without a query, and the 404 — scanned for inline scripts and styles only. */
@@ -46,12 +54,20 @@ function scan(body: string): { hrefs: string[]; ids: Set<string> } {
   return { hrefs, ids };
 }
 
-const decode = (value: string) => value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+const decode = (value: string) =>
+  value
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
 
 /** The scripts of a document the browser would run: every `<script>` but inert data blocks (JSON, and the structured data) — and every `on…=` handler. */
 function executableInline(body: string): string[] {
   const scripts = [...body.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
-    .filter(([, attributes = '']) => !/(?:^|\s)src=/.test(attributes) && !/(?:^|\s)type="application\/(?:ld\+)?json"/.test(attributes))
+    .filter(
+      ([, attributes = '']) => !/(?:^|\s)src=/.test(attributes) && !/(?:^|\s)type="application\/(?:ld\+)?json"/.test(attributes),
+    )
     .map(([script]) => script.slice(0, 120));
   const handlers = [...body.matchAll(/<[a-z][^>]*\son[a-z]+=/gi)].map(([tag]) => tag.slice(0, 120));
   return [...scripts, ...handlers];
@@ -90,7 +106,8 @@ function checkLinks(
         if (page !== '/docs/search') broken.push(`${path}: ${href} — no such page`);
         continue;
       }
-      if (anchor !== undefined && anchor !== '' && !found.ids.has(anchor)) broken.push(`${path}: ${href} — no #${anchor} on ${page}`);
+      if (anchor !== undefined && anchor !== '' && !found.ids.has(anchor))
+        broken.push(`${path}: ${href} — no #${anchor} on ${page}`);
     }
   }
   return { broken, internal };
@@ -122,7 +139,9 @@ describe('every page', () => {
     expect(inline.size).toBe(PAGES.length + EXTRA.length);
     expect([...inline].filter(([, found]) => found.length > 0)).toEqual([]);
     // One policy for every page, without a nonce: the body — and so the ETag — is the same for everybody.
-    expect([...policies]).toEqual(["script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'"]);
+    expect([...policies]).toEqual([
+      "script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'",
+    ]);
     expect(SITE_CSP.scriptSrc).toEqual(["'self'"]);
   });
 
@@ -144,7 +163,14 @@ describe('every page', () => {
 
   it('links only to pages and anchors that exist (links as on GitHub)', () => {
     expect(rendered.size).toBe(PAGES.length);
-    const { broken, internal } = checkLinks(rendered, app.make(DocsLines).all().map((line) => line.name), new Set(TEXT_ROUTES));
+    const { broken, internal } = checkLinks(
+      rendered,
+      app
+        .make(DocsLines)
+        .all()
+        .map((line) => line.name),
+      new Set(TEXT_ROUTES),
+    );
     // The broken links as the message too: Vitest shortens the list in its own ("[ Array(1) ]").
     expect(broken, broken.join('\n')).toEqual([]);
     // Measured 24 286 (the landing, the start page, the legal pages and the pages of the docs; the header's, the footer's and the navigation's
@@ -153,23 +179,36 @@ describe('every page', () => {
     expect(internal).toBeGreaterThan(21_850);
   });
 
-  it.each(TEXT_ROUTES)('%s, which pages link as a plain <a>, answers 200 as plain text that starts with its title', async (path) => {
-    const response = await app.get(path).assertOk();
-    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
-    expect(response.body.split('\n')[0]).toBe('# Marmeon');
-  });
+  it.each(TEXT_ROUTES)(
+    '%s, which pages link as a plain <a>, answers 200 as plain text that starts with its title',
+    async (path) => {
+      const response = await app.get(path).assertOk();
+      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect(response.body.split('\n')[0]).toBe('# Marmeon');
+    },
+  );
 
   it('names only files that exist where a page points at the code (`src/kernel.ts` — code text, no link) — no directory', () => {
     // A directory is no file to name: a link to `../packages/queue/` would stay code text that says nothing — link the docs page.
-    const what = (file: string) => (!existsSync(join(repo, file)) ? 'no such file' : statSync(join(repo, file)).isFile() ? undefined : 'a directory, not a file');
-    const missing = app.make(DocsRepository).pages().flatMap((page) => page.fileLinks.flatMap((file) => (what(file) ? [`${page.file}: ${file} — ${what(file)}`] : [])));
+    const what = (file: string) =>
+      !existsSync(join(repo, file))
+        ? 'no such file'
+        : statSync(join(repo, file)).isFile()
+          ? undefined
+          : 'a directory, not a file';
+    const missing = app
+      .make(DocsRepository)
+      .pages()
+      .flatMap((page) => page.fileLinks.flatMap((file) => (what(file) ? [`${page.file}: ${file} — ${what(file)}`] : [])));
     expect(missing, missing.join('\n')).toEqual([]);
   });
 });
 
 describe('the link check', () => {
   it('passes a text route only when it is on the list', () => {
-    const pages = new Map([['/', { hrefs: ['/llms.txt', '/llms-nope.txt', '/llms.txt#x', '/llms.txt?q=a'], ids: new Set<string>() }]]);
+    const pages = new Map([
+      ['/', { hrefs: ['/llms.txt', '/llms-nope.txt', '/llms.txt#x', '/llms.txt?q=a'], ids: new Set<string>() }],
+    ]);
     expect(checkLinks(pages, [], new Set(['/llms.txt'])).broken).toEqual([
       '/: /llms-nope.txt — no such page',
       '/: /llms.txt#x — no anchors on a text route',
@@ -179,12 +218,29 @@ describe('the link check', () => {
 
   it('finds a link to an anchor or a page that does not exist, and passes one that does', () => {
     const pages = new Map([
-      ['/', { hrefs: ['/docs/queries#table-types', '/docs/queries#table-typo', '/docs/nowhere', '/docs/queries.md', '/docs/no-such-page.md', 'https://example.org/x'], ids: new Set<string>() }],
+      [
+        '/',
+        {
+          hrefs: [
+            '/docs/queries#table-types',
+            '/docs/queries#table-typo',
+            '/docs/nowhere',
+            '/docs/queries.md',
+            '/docs/no-such-page.md',
+            'https://example.org/x',
+          ],
+          ids: new Set<string>(),
+        },
+      ],
       ['/docs/queries', { hrefs: [], ids: new Set(['table-types']) }],
     ]);
     const { broken, internal } = checkLinks(pages);
     expect(internal).toBe(5);
-    expect(broken).toEqual(['/: /docs/queries#table-typo — no #table-typo on /docs/queries', '/: /docs/nowhere — no such page', '/: /docs/no-such-page.md — no such page']);
+    expect(broken).toEqual([
+      '/: /docs/queries#table-typo — no #table-typo on /docs/queries',
+      '/: /docs/nowhere — no such page',
+      '/: /docs/no-such-page.md — no such page',
+    ]);
   });
 });
 
@@ -199,27 +255,35 @@ describe('the docs the framework names', () => {
     for (const { path, text } of namingFiles()) {
       text.split('\n').forEach((line, index) => {
         const at = `${path}:${index + 1}`;
-        for (const [github] of line.matchAll(GITHUB_DOCS)) problems.push(`${at}: ${github} — link the page on the website: https://marmeon.com/docs/<slug>#<anchor>`);
+        for (const [github] of line.matchAll(GITHUB_DOCS))
+          problems.push(`${at}: ${github} — link the page on the website: https://marmeon.com/docs/<slug>#<anchor>`);
         for (const [url, slug, hash] of line.matchAll(SITE_DOCS)) {
           named++;
           const anchor = hash?.replace(/[.:!?]+$/, '');
           const anchors = slug === undefined ? undefined : anchorsOfSlug.get(slug);
           if (slug !== undefined && !anchors) problems.push(`${at}: ${url} — no such page of the docs`);
           else if (slug === undefined && anchor !== undefined) problems.push(`${at}: ${url} — an anchor needs a page`);
-          else if (anchor === undefined && slug !== undefined && !CARD.test(path)) problems.push(`${at}: ${url} — name the section too (#<anchor>): a whole page is no answer`);
-          else if (anchor !== undefined && !SLUG.test(anchor)) problems.push(`${at}: ${url} — no anchor GitHub makes (lower-case letters, digits, - and _)`);
-          else if (anchor !== undefined && anchors && !anchors.has(anchor)) problems.push(`${at}: ${url} — no #${anchor} on that page`);
+          else if (anchor === undefined && slug !== undefined && !CARD.test(path))
+            problems.push(`${at}: ${url} — name the section too (#<anchor>): a whole page is no answer`);
+          else if (anchor !== undefined && !SLUG.test(anchor))
+            problems.push(`${at}: ${url} — no anchor GitHub makes (lower-case letters, digits, - and _)`);
+          else if (anchor !== undefined && anchors && !anchors.has(anchor))
+            problems.push(`${at}: ${url} — no #${anchor} on that page`);
         }
-        for (const [readme] of line.matchAll(README_PATH)) problems.push(`${at}: ${readme} names a README — the docs live in docs/`);
+        for (const [readme] of line.matchAll(README_PATH))
+          problems.push(`${at}: ${readme} names a README — the docs live in docs/`);
         for (const [, file = '', hash] of line.matchAll(DOCS_PATH)) {
           named++;
           // What follows `#` up to the end of the reference, a sentence's last full stop or colon aside.
           const anchor = hash?.replace(/[.:!?]+$/, '');
           const anchors = anchorsOf.get(file);
           if (!anchors) problems.push(`${at}: ${file} — no such page of the docs`);
-          else if (anchor === undefined && !CARD.test(path)) problems.push(`${at}: ${file} — name the section too (${file}#<anchor>): a whole page is no answer`);
-          else if (anchor !== undefined && !SLUG.test(anchor)) problems.push(`${at}: ${file}#${anchor} — no anchor GitHub makes (lower-case letters, digits, - and _)`);
-          else if (anchor !== undefined && !anchors.has(anchor)) problems.push(`${at}: ${file}#${anchor} — no #${anchor} on that page`);
+          else if (anchor === undefined && !CARD.test(path))
+            problems.push(`${at}: ${file} — name the section too (${file}#<anchor>): a whole page is no answer`);
+          else if (anchor !== undefined && !SLUG.test(anchor))
+            problems.push(`${at}: ${file}#${anchor} — no anchor GitHub makes (lower-case letters, digits, - and _)`);
+          else if (anchor !== undefined && !anchors.has(anchor))
+            problems.push(`${at}: ${file}#${anchor} — no #${anchor} on that page`);
         }
       });
     }
@@ -255,11 +319,26 @@ const README_PATH = /packages\/[a-z-]+\/README\.md/g;
  * {@link SITE_DOCS}); a GitHub URL of a docs page is refused ({@link GITHUB_DOCS}).
  */
 function namingFiles(): { path: string; text: string }[] {
-  const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'packages', 'apps/web-app', 'apps/blank-app', 'README.md'], {
-    cwd: repo,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  const listed = spawnSync(
+    'git',
+    [
+      'ls-files',
+      '-z',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '--',
+      'packages',
+      'apps/web-app',
+      'apps/blank-app',
+      'README.md',
+    ],
+    {
+      cwd: repo,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
   // The skills installed in an app are copies of the ones in packages/cli/skills (folders `marmeon-*`), which this scan does not read; they name a page
   // as the file in `node_modules/marmeon/docs/` the person opens.
@@ -267,9 +346,9 @@ function namingFiles(): { path: string; text: string }[] {
     /^apps\/[^/]+\/\.(?:claude|agents)\/skills\/marmeon-[^/]+\//.test(path)
       ? false
       : /^packages\/[^/]+\/src\/.+\.tsx?$/.test(path)
-      ? !/\.(?:test|type-test)\.tsx?$|__fixtures__\//.test(path)
-      : /^(?:packages\/[^/]+\/stubs|packages\/create-marmeon\/template|apps\/web-app|apps\/blank-app)\//.test(path) ||
-        /^(?:packages\/[^/]+\/)?README\.md$/.test(path);
+        ? !/\.(?:test|type-test)\.tsx?$|__fixtures__\//.test(path)
+        : /^(?:packages\/[^/]+\/stubs|packages\/create-marmeon\/template|apps\/web-app|apps\/blank-app)\//.test(path) ||
+          /^(?:packages\/[^/]+\/)?README\.md$/.test(path);
   return [...new Set(listed.stdout.split('\0').filter(Boolean))]
     .filter((path) => wanted(path) && existsSync(join(repo, path)))
     .map((path) => ({ path, bytes: readFileSync(join(repo, path)) }))

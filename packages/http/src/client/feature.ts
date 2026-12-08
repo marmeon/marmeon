@@ -42,14 +42,21 @@ const made = new WeakMap<object, Feature>();
 /** @internal A feature of the client core — `defineFeature('islands', (host) => ({ region: … }), 7)`. */
 export function defineFeature<API>(name: string, setup: (host: FeatureHost) => API, order?: number): Feature<API> {
   const feature: Feature<API> = Object.freeze({ name, setup, order });
+
   made.set(feature, feature);
+
   return feature;
 }
 
 /** The feature behind a handle. Throws for an object `defineFeature` did not make. */
 export function featureOf<API>(handle: FeatureHandle<API>): Feature<API> {
   const feature = typeof handle === 'object' && handle !== null ? made.get(handle) : undefined;
-  if (!feature) throw new TypeError(`Not a feature of the client core: ${String((handle as { name?: unknown } | null)?.name ?? handle)}. Features come from defineFeature().`);
+
+  if (!feature)
+    throw new TypeError(
+      `Not a feature of the client core: ${String((handle as { name?: unknown } | null)?.name ?? handle)}. Features come from defineFeature().`,
+    );
+
   return feature as Feature<API>;
 }
 
@@ -68,7 +75,9 @@ export interface Slot<T> {
 }
 
 /** What a slot's value must be when the slot names no `clear`: something that empties itself. */
-type Emptiable<T> = T extends { clear(): void } ? unknown : "a slot's value must empty itself (clear()) — or say how to empty it: slot(name, create, clear)";
+type Emptiable<T> = T extends { clear(): void }
+  ? unknown
+  : "a slot's value must empty itself (clear()) — or say how to empty it: slot(name, create, clear)";
 
 /**
  * A slot whose value empties itself (`Map`, `Set`, …).
@@ -79,8 +88,18 @@ export function slot<T>(name: string, create: () => T & Emptiable<T>): Slot<T>;
  * A slot with its own way of emptying the value — it must leave nothing of what the value held.
  * @internal
  */
-export function slot<T>(name: string, create: () => T, clear: (value: T) => void, along?: (value: T) => Iterable<string> | undefined): Slot<T>;
-export function slot<T>(name: string, create: () => T, clear?: (value: T) => void, along?: (value: T) => Iterable<string> | undefined): Slot<T> {
+export function slot<T>(
+  name: string,
+  create: () => T,
+  clear: (value: T) => void,
+  along?: (value: T) => Iterable<string> | undefined,
+): Slot<T>;
+export function slot<T>(
+  name: string,
+  create: () => T,
+  clear?: (value: T) => void,
+  along?: (value: T) => Iterable<string> | undefined,
+): Slot<T> {
   return { name, create, clear, along };
 }
 

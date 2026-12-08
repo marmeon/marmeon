@@ -1,5 +1,16 @@
 import { Link } from '@marmeon/react';
-import { COMPANY_URL, DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GITHUB_URL, LICENSE_URL, PACKAGES_URL, RELEASE_POLICY_URL, SECURITY_POLICY_URL, YOUTUBE_URL } from '../links.ts';
+import {
+  COMPANY_URL,
+  DISCORD_URL,
+  DISCUSSIONS_URL,
+  DOCS_URL,
+  GITHUB_URL,
+  LICENSE_URL,
+  PACKAGES_URL,
+  RELEASE_POLICY_URL,
+  SECURITY_POLICY_URL,
+  YOUTUBE_URL,
+} from '../links.ts';
 import { Wordmark } from './Wordmark.tsx';
 
 /** MIT licence · © BespokeCode · Made with ❤️ in Munich. */

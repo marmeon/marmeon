@@ -11,7 +11,13 @@ function part(late: Late): Promise<string> {
   if (!promise) {
     const server = typeof window === 'undefined';
     promise = new Promise((resolve, reject) =>
-      setTimeout(() => (server ? reject(new Error('The lab’s late part fails on the server, after the shell was sent.')) : resolve('Rendered by the browser.')), server ? late.delayMs : 0),
+      setTimeout(
+        () =>
+          server
+            ? reject(new Error('The lab’s late part fails on the server, after the shell was sent.'))
+            : resolve('Rendered by the browser.'),
+        server ? late.delayMs : 0,
+      ),
     );
     pending.set(late, promise);
   }

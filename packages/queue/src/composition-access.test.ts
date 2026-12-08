@@ -33,6 +33,7 @@ function fresh() {
     actions: new Map<string, (job: JobContext) => Promise<void>>(),
   };
 }
+
 type Recording = ReturnType<typeof fresh>;
 
 /** The jobs of one test, writing into its own recording. */
@@ -53,6 +54,7 @@ function jobsOf(recording: Recording) {
       recording.timeline.push(`run:${payload.name}`);
       await recording.actions.get(payload.name)?.(job);
     }
+
     async failed(payload: JobPayload<typeof ActionMemberJob>, _error: Error, job: JobContext): Promise<void> {
       recording.answers.set(`${payload.name}:failed:cancelled`, await job.batch!.cancelled());
     }
@@ -100,6 +102,7 @@ function jobsOf(recording: Recording) {
     handle(): void {
       recording.timeline.push('run:section');
     }
+
     failed(_payload: unknown, error: Error): void {
       recording.failures.push({ job: 'section', error });
     }
@@ -112,6 +115,7 @@ function jobsOf(recording: Recording) {
     handle(): void {
       recording.timeline.push('run:summary');
     }
+
     failed(_payload: unknown, error: Error): void {
       recording.failures.push({ job: 'summary', error });
     }
@@ -142,7 +146,19 @@ function jobsOf(recording: Recording) {
     }
   }
 
-  return { BulkActionJob, QueuedRecorder, MemberJob, ActionMemberJob, CatchJob, ThenJob, FinallyJob, ChartJob, SectionJob, SummaryJob, ElsewhereJob };
+  return {
+    BulkActionJob,
+    QueuedRecorder,
+    MemberJob,
+    ActionMemberJob,
+    CatchJob,
+    ThenJob,
+    FinallyJob,
+    ChartJob,
+    SectionJob,
+    SummaryJob,
+    ElsewhereJob,
+  };
 }
 
 type Path = 'sync' | 'worker';
@@ -154,12 +170,46 @@ async function boot(under: QueueUnderTest, path: Path, options: { database?: boo
     static queueDrivers = { 'batch-x': () => ({ driver: under.driver, queue: 'default', retryAfterSeconds: 90 }) };
     static failedJobDrivers = { 'failed-x': () => under.failed };
   };
+
   Object.defineProperty(Package, 'name', { value: 'CompositionAccessPackage' });
   const root = tempDir('marmeon-queue-composition-access-');
   const application = await createApplication(
-    { root, discover: false, providers: [EncryptionServiceProvider, ...(options.database ? [DatabaseServiceProvider] : []), QueueServiceProvider, Package as unknown as ServiceProviderClass], modules: [{ name: 'test', jobs: [jobs.BulkActionJob, jobs.ElsewhereJob, jobs.MemberJob, jobs.ActionMemberJob, jobs.CatchJob, jobs.ThenJob, jobs.FinallyJob, jobs.ChartJob, jobs.SectionJob, jobs.SummaryJob], listeners: [listen(JobQueued, jobs.QueuedRecorder)] }] },
     {
-      env: { APP_KEY: KEY, NODE_ENV: 'test', QUEUE_DRIVER: path === 'sync' ? 'sync' : 'batch-x', QUEUE_FAILED_DRIVER: 'failed-x', ...(options.database ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'app.sqlite') } : {}) },
+      root,
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        ...(options.database ? [DatabaseServiceProvider] : []),
+        QueueServiceProvider,
+        Package as unknown as ServiceProviderClass,
+      ],
+      modules: [
+        {
+          name: 'test',
+          jobs: [
+            jobs.BulkActionJob,
+            jobs.ElsewhereJob,
+            jobs.MemberJob,
+            jobs.ActionMemberJob,
+            jobs.CatchJob,
+            jobs.ThenJob,
+            jobs.FinallyJob,
+            jobs.ChartJob,
+            jobs.SectionJob,
+            jobs.SummaryJob,
+          ],
+          listeners: [listen(JobQueued, jobs.QueuedRecorder)],
+        },
+      ],
+    },
+    {
+      env: {
+        APP_KEY: KEY,
+        NODE_ENV: 'test',
+        QUEUE_DRIVER: path === 'sync' ? 'sync' : 'batch-x',
+        QUEUE_FAILED_DRIVER: 'failed-x',
+        ...(options.database ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'app.sqlite') } : {}),
+      },
       override: (container) => {
         container.instance(Logger, silent);
         container.instance(Clock, under.clock);
@@ -168,6 +218,7 @@ async function boot(under: QueueUnderTest, path: Path, options: { database?: boo
   );
   const connections = application.container.make(QueueConnections);
   const queue = application.container.make(Queue);
+
   return {
     queue,
     recording,
@@ -189,25 +240,39 @@ function watchAdds(): { queue: string; payload: string; priority?: number }[] {
   const spy = vi.spyOn(MemoryQueueDriver.prototype, 'composition').mockImplementation(async function (this: MemoryQueueDriver) {
     const store = (await composition.call(this))!;
     const add = store.add.bind(store);
+
     return Object.create(store, {
       add: {
         value: async (id: string, pushes: Parameters<typeof add>[1]) => {
           const taken = await add(id, pushes);
-          if (taken) added.push(...pushes.map(({ queue, payload, priority }) => ({ queue, payload, ...(priority === undefined ? {} : { priority }) })));
+
+          if (taken)
+            added.push(
+              ...pushes.map(({ queue, payload, priority }) => ({
+                queue,
+                payload,
+                ...(priority === undefined ? {} : { priority }),
+              })),
+            );
+
           return taken;
         },
       },
     }) as QueueComposition;
   });
+
   onTestFinished(() => spy.mockRestore());
+
   return added;
 }
 
 describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch and adds to it, on the %s path', (path) => {
   async function setup(options: { database?: boolean } = {}) {
     const under = await queueUnderTest('memory');
+
     under.clock.freeze(new Date('2031-01-01T00:00:00Z'));
     const app = await boot(under, path, options);
+
     return {
       ...app,
       under,
@@ -223,15 +288,32 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
     ctx.recording.actions.set('break', async () => {
       throw new Error('member broke');
     });
-    const dispatched = await ctx.queue.batch([[ctx.jobs.ActionMemberJob, { name: 'break' }], [ctx.jobs.MemberJob, { n: 1 }], [ctx.jobs.MemberJob, { n: 2 }], [ctx.jobs.MemberJob, { n: 3 }]], { then: [ctx.jobs.ThenJob, {}], catch: [ctx.jobs.CatchJob, {}], finally: [ctx.jobs.FinallyJob, {}] });
+    const dispatched = await ctx.queue.batch(
+      [
+        [ctx.jobs.ActionMemberJob, { name: 'break' }],
+        [ctx.jobs.MemberJob, { n: 1 }],
+        [ctx.jobs.MemberJob, { n: 2 }],
+        [ctx.jobs.MemberJob, { n: 3 }],
+      ],
+      { then: [ctx.jobs.ThenJob, {}], catch: [ctx.jobs.CatchJob, {}], finally: [ctx.jobs.FinallyJob, {}] },
+    );
+
     await ctx.drain();
     const ended = path === 'sync' ? dispatched : await ctx.queue.findBatch(dispatched.id);
+
     // The three members after the failed one ended unrun and are counted; `then` never ran, `catch` and `finally` ran and saw the cancel.
     expect(ctx.recording.timeline.filter((entry) => entry.startsWith('run:'))).toEqual(['run:break', 'run:catch', 'run:finally']);
     expect(ctx.recording.answers.get('break:failed:cancelled')).toBe(true);
     expect(ctx.recording.answers.get('catch:cancelled')).toBe(true);
     expect(ctx.recording.answers.get('finally:cancelled')).toBe(true);
-    expect(ended).toMatchObject({ totalJobs: 4, pendingJobs: 1, processedJobs: 3, failedJobs: 1, cancelled: true, finished: true });
+    expect(ended).toMatchObject({
+      totalJobs: 4,
+      pendingJobs: 1,
+      processedJobs: 3,
+      failedJobs: 1,
+      cancelled: true,
+      finished: true,
+    });
   });
 
   it('reads an open batch as not cancelled inside its member', async () => {
@@ -240,8 +322,10 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
       ctx.recording.answers.set('ask:cancelled', await job.batch!.cancelled());
     });
     const dispatched = await ctx.queue.batch([[ctx.jobs.ActionMemberJob, { name: 'ask' }]]);
+
     await ctx.drain();
     const ended = path === 'sync' ? dispatched : await ctx.queue.findBatch(dispatched.id);
+
     expect(ctx.recording.answers.get('ask:cancelled')).toBe(false);
     expect(ended).toMatchObject({ totalJobs: 1, processedJobs: 1, cancelled: false, finished: true });
   });
@@ -252,12 +336,14 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
     const dispatching = ctx.queue.flow(ctx.jobs.SummaryJob, {}, [[ctx.jobs.ChartJob, { n: 5 }]], { flows: [node] });
     // The sync connection throws the failure of the outer parent; a worker leaves it to `failed()` and the failed jobs.
     const flow = path === 'sync' ? undefined : await dispatching;
+
     if (path === 'sync') await expect(dispatching).rejects.toBeInstanceOf(FlowFailedError);
     await ctx.drain();
     // Neither parent ran, in that order each failed once, and the other child ran.
     expect(ctx.recording.timeline.filter((entry) => entry.startsWith('run:')).toSorted()).toEqual(['run:chart:0', 'run:chart:5']);
     expect(ctx.recording.failures.map((entry) => entry.job)).toEqual(['section', 'summary']);
     const [section, summary] = ctx.recording.failures.map((entry) => entry.error);
+
     expect(section).toBeInstanceOf(FlowFailedError);
     expect(summary).toBeInstanceOf(FlowFailedError);
     expect((section as FlowFailedError).message).toContain('test.section did not run');
@@ -267,6 +353,7 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
     // The outer parent names the inner parent, and the inner parent the child.
     if (flow !== undefined) {
       const inner = flow.flows[0]!;
+
       expect((section as FlowFailedError).failedJobIds).toEqual([inner.childIds[0]]);
       expect((summary as FlowFailedError).failedJobIds).toEqual([inner.jobId]);
     } else {
@@ -279,30 +366,48 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
   it('queues the jobs a member adds, counts them, and runs them before then', async () => {
     await using ctx = await setup();
     let ids: string[] = [];
+
     ctx.recording.actions.set('add', async (job) => {
-      ids = await job.batch!.add([[ctx.jobs.MemberJob, { n: 10 }], [ctx.jobs.MemberJob, { n: 11 }]]);
+      ids = await job.batch!.add([
+        [ctx.jobs.MemberJob, { n: 10 }],
+        [ctx.jobs.MemberJob, { n: 11 }],
+      ]);
       ctx.recording.timeline.push('added');
       expect(await job.batch!.get()).toMatchObject({ totalJobs: 3 });
     });
     const dispatched = await ctx.queue.batch([[ctx.jobs.ActionMemberJob, { name: 'add' }]], { then: [ctx.jobs.ThenJob, {}] });
+
     await ctx.drain();
     const ended = path === 'sync' ? dispatched : await ctx.queue.findBatch(dispatched.id);
+
     expect(ids).toHaveLength(2);
     // The jobs are told as queued before the member returns, and both run before then.
     const afterAdd = ctx.recording.timeline.slice(ctx.recording.timeline.indexOf('run:add'));
-    expect(afterAdd).toEqual(['run:add', `queued:${ids[0]}`, `queued:${ids[1]}`, 'added', 'run:member:10', 'run:member:11', 'run:then']);
+
+    expect(afterAdd).toEqual([
+      'run:add',
+      `queued:${ids[0]}`,
+      `queued:${ids[1]}`,
+      'added',
+      'run:member:10',
+      'run:member:11',
+      'run:then',
+    ]);
     expect(ended).toMatchObject({ totalJobs: 3, pendingJobs: 0, processedJobs: 3, finished: true, cancelled: false });
   });
 
   it('queues the jobs a member adds on the queue and with the priority of that member', async () => {
     await using ctx = await setup();
     const pushes = watchAdds();
+
     ctx.recording.actions.set('add', async (job) => {
       await job.batch!.add([[ctx.jobs.MemberJob, { n: 10 }]]);
     });
     const dispatched = await ctx.queue.batch([[ctx.jobs.BulkActionJob, { name: 'add' }]], { priority: -7 });
+
     await ctx.drain();
     const ended = path === 'sync' ? dispatched : await ctx.queue.findBatch(dispatched.id);
+
     // The added job has no queue of its own: it goes where the member that added it runs, not to the default queue.
     expect(pushes).toMatchObject([{ queue: 'bulk', priority: -7 }]);
     expect(JSON.parse(pushes[0]!.payload)).toMatchObject({ job: 'test.member', priority: -7 });
@@ -314,6 +419,7 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
     await using ctx = await setup({ database: true });
     const connections = ctx.application.container.make(Connections);
     const thrown: unknown[] = [];
+
     ctx.recording.actions.set('in-transaction', async (job) => {
       await connections
         .transaction(async () => {
@@ -322,11 +428,15 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
         .catch((error: unknown) => void thrown.push(error));
     });
     const dispatched = await ctx.queue.batch([[ctx.jobs.ActionMemberJob, { name: 'in-transaction' }]]);
+
     await ctx.drain();
     const ended = path === 'sync' ? dispatched : await ctx.queue.findBatch(dispatched.id);
+
     expect(thrown).toHaveLength(1);
     expect(thrown[0]).toBeInstanceOf(QueueError);
-    expect((thrown[0] as Error).message).toBe('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');
+    expect((thrown[0] as Error).message).toBe(
+      'job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.',
+    );
     expect(ctx.recording.timeline.filter((entry) => entry.startsWith('run:'))).toEqual(['run:in-transaction']);
     expect(ctx.recording.timeline.filter((entry) => entry.startsWith('queued:'))).toHaveLength(1);
     expect(ended).toMatchObject({ totalJobs: 1, finished: true });
@@ -336,6 +446,7 @@ describe.each<Path>(['sync', 'worker'])('what a running job reads of its batch a
 describe('the access of a running job, asked of the source directly', () => {
   async function setup(kept = true) {
     const under = await queueUnderTest('memory');
+
     under.clock.freeze(new Date('2031-01-01T00:00:00Z'));
     const app = await boot(under, 'worker', { database: true });
     const store = (await under.driver.composition!()) as QueueComposition;
@@ -350,8 +461,10 @@ describe('the access of a running job, asked of the source directly', () => {
       clock: under.clock,
       warn: () => {},
       // What the store counted when the event went out: a job told as queued must already be written.
-      emit: async (event) => void events.push({ connection: event.connection, job: event.job, totalJobsThen: (await store.find(batchId))?.totalJobs }),
+      emit: async (event) =>
+        void events.push({ connection: event.connection, job: event.job, totalJobsThen: (await store.find(batchId))?.totalJobs }),
     };
+
     return {
       ...app,
       under,
@@ -369,41 +482,69 @@ describe('the access of a running job, asked of the source directly', () => {
   it('adds to an open batch: the jobs count, the ids come back, and each JobQueued goes out after the store holds the jobs', async () => {
     await using ctx = await setup();
     const dispatched = await ctx.queue.batch([[ctx.jobs.MemberJob, { n: 1 }]]);
+
     ctx.watching(dispatched.id);
-    const ids = await addToBatch(ctx.source, 'default', dispatched.id, [[ctx.jobs.MemberJob, { n: 10 }], [ctx.jobs.MemberJob, { n: 11 }]], undefined);
+    const ids = await addToBatch(
+      ctx.source,
+      'default',
+      dispatched.id,
+      [
+        [ctx.jobs.MemberJob, { n: 10 }],
+        [ctx.jobs.MemberJob, { n: 11 }],
+      ],
+      undefined,
+    );
+
     expect(ids).toHaveLength(2);
     expect((await ctx.store.find(dispatched.id))?.totalJobs).toBe(3);
     expect(await ctx.queue.size('default')).toBe(3);
     // The store counted both jobs when the first event went out.
-    expect(ctx.events).toEqual([{ connection: 'batch-x', job: 'test.member', totalJobsThen: 3 }, { connection: 'batch-x', job: 'test.member', totalJobsThen: 3 }]);
+    expect(ctx.events).toEqual([
+      { connection: 'batch-x', job: 'test.member', totalJobsThen: 3 },
+      { connection: 'batch-x', job: 'test.member', totalJobsThen: 3 },
+    ]);
   });
 
-  it.each(['cancelled', 'finished', 'missing', 'flow'] as const)('refuses to add to a %s batch with a QueueError, tells nothing, queues nothing and leaves the batch as it was', async (kind) => {
-    await using ctx = await setup();
-    let id: string = crypto.randomUUID();
-    if (kind === 'flow') id = (await ctx.queue.flow(ctx.jobs.SummaryJob, {}, [[ctx.jobs.MemberJob, { n: 1 }]])).id;
-    else if (kind !== 'missing') {
-      id = (await ctx.queue.batch([[ctx.jobs.MemberJob, { n: 1 }]])).id;
-      if (kind === 'cancelled') await ctx.queue.cancelBatch(id);
-      else await ctx.drain();
-    }
-    ctx.watching(id);
-    const before = await ctx.store.find(id);
-    const sizeBefore = await ctx.queue.size('default');
-    await expect(addToBatch(ctx.source, 'default', id, [[ctx.jobs.MemberJob, { n: 10 }]], undefined)).rejects.toThrow(new QueueError(`The batch ${id} takes no more jobs: it is finished, cancelled, a flow or gone.`));
-    expect(ctx.events).toEqual([]);
-    expect(await ctx.queue.size('default')).toBe(sizeBefore);
-    expect((await ctx.store.find(id))?.totalJobs).toBe(before?.totalJobs);
-    if (kind === 'cancelled') expect(sizeBefore).toBe(1);
-    if (kind === 'finished') expect(sizeBefore).toBe(0);
-  });
+  it.each(['cancelled', 'finished', 'missing', 'flow'] as const)(
+    'refuses to add to a %s batch with a QueueError, tells nothing, queues nothing and leaves the batch as it was',
+    async (kind) => {
+      await using ctx = await setup();
+      let id: string = crypto.randomUUID();
+
+      if (kind === 'flow') id = (await ctx.queue.flow(ctx.jobs.SummaryJob, {}, [[ctx.jobs.MemberJob, { n: 1 }]])).id;
+      else if (kind !== 'missing') {
+        id = (await ctx.queue.batch([[ctx.jobs.MemberJob, { n: 1 }]])).id;
+        if (kind === 'cancelled') await ctx.queue.cancelBatch(id);
+        else await ctx.drain();
+      }
+
+      ctx.watching(id);
+      const before = await ctx.store.find(id);
+      const sizeBefore = await ctx.queue.size('default');
+
+      await expect(addToBatch(ctx.source, 'default', id, [[ctx.jobs.MemberJob, { n: 10 }]], undefined)).rejects.toThrow(
+        new QueueError(`The batch ${id} takes no more jobs: it is finished, cancelled, a flow or gone.`),
+      );
+      expect(ctx.events).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(sizeBefore);
+      expect((await ctx.store.find(id))?.totalJobs).toBe(before?.totalJobs);
+      if (kind === 'cancelled') expect(sizeBefore).toBe(1);
+      if (kind === 'finished') expect(sizeBefore).toBe(0);
+    },
+  );
 
   it('refuses inside connections.transaction() before it touches the store, with nothing written or told', async () => {
     await using ctx = await setup();
     const dispatched = await ctx.queue.batch([[ctx.jobs.MemberJob, { n: 1 }]]);
+
     ctx.watching(dispatched.id);
     const connections = ctx.application.container.make(Connections);
-    await expect(connections.transaction(() => addToBatch(ctx.source, 'default', dispatched.id, [[ctx.jobs.MemberJob, { n: 10 }]], undefined))).rejects.toThrow('after connections.transaction() has returned');
+
+    await expect(
+      connections.transaction(() =>
+        addToBatch(ctx.source, 'default', dispatched.id, [[ctx.jobs.MemberJob, { n: 10 }]], undefined),
+      ),
+    ).rejects.toThrow('after connections.transaction() has returned');
     expect(ctx.events).toEqual([]);
     expect((await ctx.store.find(dispatched.id))?.totalJobs).toBe(1);
     expect(await ctx.queue.size('default')).toBe(1);
@@ -412,18 +553,31 @@ describe('the access of a running job, asked of the source directly', () => {
   it('checks a job that names another connection against the connection the batch was dispatched on, and tells the connection the adding job runs on, not the one of the batch', async () => {
     await using ctx = await setup();
     const dispatched = await ctx.queue.batch([[ctx.jobs.MemberJob, { n: 1 }]]);
+
     ctx.watching(dispatched.id);
-    await expect(addToBatch(ctx.source, 'default', dispatched.id, [[ctx.jobs.ElsewhereJob, {}]], undefined)).rejects.toThrow(new QueueError('test.elsewhere runs on the queue connection "other-x", but the batch lives on "batch-x": a batch keeps its jobs on one connection.'));
+    await expect(addToBatch(ctx.source, 'default', dispatched.id, [[ctx.jobs.ElsewhereJob, {}]], undefined)).rejects.toThrow(
+      new QueueError(
+        'test.elsewhere runs on the queue connection "other-x", but the batch lives on "batch-x": a batch keeps its jobs on one connection.',
+      ),
+    );
     expect((await ctx.store.find(dispatched.id))?.totalJobs).toBe(1);
     expect(ctx.events).toEqual([]);
-    await addToBatch({ ...ctx.source, batchConnection: () => 'other-x' }, 'default', dispatched.id, [[ctx.jobs.ElsewhereJob, {}]], undefined);
+    await addToBatch(
+      { ...ctx.source, batchConnection: () => 'other-x' },
+      'default',
+      dispatched.id,
+      [[ctx.jobs.ElsewhereJob, {}]],
+      undefined,
+    );
     expect((await ctx.store.find(dispatched.id))?.totalJobs).toBe(2);
     expect(ctx.events).toEqual([{ connection: 'batch-x', job: 'test.elsewhere', totalJobsThen: 2 }]);
   });
 
   it('refuses to add on a connection that keeps no batches, with the reason', async () => {
     await using ctx = await setup(false);
-    await expect(addToBatch(ctx.source, 'default', crypto.randomUUID(), [[ctx.jobs.MemberJob, { n: 10 }]], undefined)).rejects.toThrow('The batch-x queue connection keeps no batches: this driver keeps none. There is no batch to add jobs to.');
+    await expect(
+      addToBatch(ctx.source, 'default', crypto.randomUUID(), [[ctx.jobs.MemberJob, { n: 10 }]], undefined),
+    ).rejects.toThrow('The batch-x queue connection keeps no batches: this driver keeps none. There is no batch to add jobs to.');
     expect(ctx.events).toEqual([]);
   });
 
@@ -431,21 +585,32 @@ describe('the access of a running job, asked of the source directly', () => {
     await using ctx = await setup(false);
     const reads = compositionReads(ctx.source);
     const id = crypto.randomUUID();
+
     expect(await reads.readBatch(id)).toBeUndefined();
     expect(await reads.readCancelled(id)).toBe(false);
-    await expect(reads.readChildren(id)).rejects.toThrow(new QueueError(`The batch-x queue connection keeps no flows: this driver keeps none. The children of ${id} cannot be read.`));
-    await expect(reads.readChildResults(id, ctx.jobs.MemberJob)).rejects.toThrow(new QueueError(`The batch-x queue connection keeps no flows: this driver keeps none. The children of ${id} cannot be read.`));
+    await expect(reads.readChildren(id)).rejects.toThrow(
+      new QueueError(
+        `The batch-x queue connection keeps no flows: this driver keeps none. The children of ${id} cannot be read.`,
+      ),
+    );
+    await expect(reads.readChildResults(id, ctx.jobs.MemberJob)).rejects.toThrow(
+      new QueueError(
+        `The batch-x queue connection keeps no flows: this driver keeps none. The children of ${id} cannot be read.`,
+      ),
+    );
   });
 
   it('reads a batch that is there, and says undefined for a batch that is gone, and an error for a flow that is gone', async () => {
     await using ctx = await setup();
     const dispatched = await ctx.queue.batch([[ctx.jobs.MemberJob, { n: 1 }]]);
     const reads = compositionReads(ctx.source);
+
     expect(await reads.readBatch(dispatched.id)).toMatchObject({ id: dispatched.id, totalJobs: 1 });
     expect(await reads.readCancelled(dispatched.id)).toBe(false);
     await ctx.queue.cancelBatch(dispatched.id);
     expect(await reads.readCancelled(dispatched.id)).toBe(true);
     const gone = crypto.randomUUID();
+
     expect(await reads.readBatch(gone)).toBeUndefined();
     expect(await reads.readCancelled(gone)).toBeUndefined();
     await expect(reads.readChildren(gone)).rejects.toBeInstanceOf(QueueError);

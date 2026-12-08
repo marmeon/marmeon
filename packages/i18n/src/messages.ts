@@ -11,7 +11,18 @@ export type { Formatter } from './catalog.ts';
 export { MessageSyntaxError } from './format.ts';
 export { createMessageLoader } from './loader.ts';
 export type { LangFiles, MessageLoader } from './loader.ts';
-export type { CheckMessageKey, MessageAt, MessageKeyOf, MessageOverrides, MessageParamsOf, Messages, MessageTree, Namespace, TranslateArgs, Translations } from './types.ts';
+export type {
+  CheckMessageKey,
+  MessageAt,
+  MessageKeyOf,
+  MessageOverrides,
+  MessageParamsOf,
+  Messages,
+  MessageTree,
+  Namespace,
+  TranslateArgs,
+  Translations,
+} from './types.ts';
 
 /**
  * The framework's own texts (namespace `marmeon`) in English — what `lang/marmeon/<locale>.ts` of an app may reword
@@ -28,7 +39,10 @@ export type MessagesOf<N extends string> = N extends keyof Translations ? Transl
  * checked against the namespace's source file. The result is plain text: render it as text, never as HTML.
  */
 export interface Translate<N extends string = Namespace> {
-  <K extends MessageKeyOf<MessagesOf<N>> | (string & {})>(key: CheckMessageKey<K, MessagesOf<N>, N>, ...params: TranslateArgs<MessageAt<MessagesOf<N>, K>>): string;
+  <K extends MessageKeyOf<MessagesOf<N>> | (string & {})>(
+    key: CheckMessageKey<K, MessagesOf<N>, N>,
+    ...params: TranslateArgs<MessageAt<MessagesOf<N>, K>>
+  ): string;
   /** The locale of the messages (the page's). */
   readonly locale: string;
   readonly namespace: N;

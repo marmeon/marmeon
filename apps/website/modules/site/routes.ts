@@ -21,7 +21,11 @@ export default defineRoutes((Route) => {
   open.get('/compare', ShowComparisonsController).name('site.compare').sitemap();
   // `public: true` on the binding: it finds a page the boot read (a map lookup by the slug, no record, no user), and that page is the same
   // for every visitor. A route you add needs its own decision.
-  open.bind('comparison', ComparisonBinding, { public: true }).get('/compare/:comparison{[a-z0-9-]+}', ShowComparisonController).name('site.comparison').sitemap();
+  open
+    .bind('comparison', ComparisonBinding, { public: true })
+    .get('/compare/:comparison{[a-z0-9-]+}', ShowComparisonController)
+    .name('site.comparison')
+    .sitemap();
   // An island, never visited (a direct request is a 404): the landing page loads it, public like the pages around it. Not in the sitemap.
   open.get('/islands/render-clock', ShowRenderClockController).name('site.render-clock');
   // Its own robots.txt, which wins over the framework's: the search is an endless URL space that crawlers should leave alone. The

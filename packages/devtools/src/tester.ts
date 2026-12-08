@@ -43,19 +43,39 @@ export class DevtoolsTester {
   }
 
   /** The first entry of `type` whose content passes `predicate` — or an assertion error listing what was recorded. */
-  assertRecorded<T extends EntryType>(type: T, predicate: (content: EntryContents[T], entry: Entry<T>) => boolean = () => true): Entry<T> {
+  assertRecorded<T extends EntryType>(
+    type: T,
+    predicate: (content: EntryContents[T], entry: Entry<T>) => boolean = () => true,
+  ): Entry<T> {
     const found = this.entries(type).find((entry) => predicate(entry.content, entry));
+
     if (found) return found;
     const recorded = this.entries(type);
+
     throw new AssertionError({
-      message: `Expected the devtools to have recorded a ${type}${predicate.length > 0 ? ' matching the predicate' : ''}. Recorded ${recorded.length} ${type} ${recorded.length === 1 ? 'entry' : 'entries'}${recorded.length > 0 ? `:\n${recorded.slice(0, 10).map((entry) => `  ${JSON.stringify(entry.content).slice(0, 200)}`).join('\n')}` : '.'}`,
+      message: `Expected the devtools to have recorded a ${type}${predicate.length > 0 ? ' matching the predicate' : ''}. Recorded ${recorded.length} ${type} ${recorded.length === 1 ? 'entry' : 'entries'}${
+        recorded.length > 0
+          ? `:\n${recorded
+              .slice(0, 10)
+              .map((entry) => `  ${JSON.stringify(entry.content).slice(0, 200)}`)
+              .join('\n')}`
+          : '.'
+      }`,
     });
   }
 
   /** No entry of `type` passes `predicate`. */
-  assertNotRecorded<T extends EntryType>(type: T, predicate: (content: EntryContents[T], entry: Entry<T>) => boolean = () => true): this {
+  assertNotRecorded<T extends EntryType>(
+    type: T,
+    predicate: (content: EntryContents[T], entry: Entry<T>) => boolean = () => true,
+  ): this {
     const found = this.entries(type).find((entry) => predicate(entry.content, entry));
-    if (found) throw new AssertionError({ message: `Expected the devtools not to have recorded this ${type}: ${JSON.stringify(found.content).slice(0, 300)}` });
+
+    if (found)
+      throw new AssertionError({
+        message: `Expected the devtools not to have recorded this ${type}: ${JSON.stringify(found.content).slice(0, 300)}`,
+      });
+
     return this;
   }
 

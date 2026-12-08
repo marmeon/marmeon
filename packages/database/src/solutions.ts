@@ -16,8 +16,7 @@ export const databaseSolutions = defineSolutions([
     code: 'D9',
     solve: () => ({
       title: 'Name the columns and read a secret one with secret()',
-      text:
-        'Select the columns the query needs, and read a secret one with secret(eb, …) where it is needed. A relation never loads one.',
+      text: 'Select the columns the query needs, and read a secret one with secret(eb, …) where it is needed. A relation never loads one.',
       docs: 'docs/migrations.md#secret-columns',
     }),
   },
@@ -27,7 +26,7 @@ export const databaseSolutions = defineSolutions([
     solve: () => ({
       title: 'Check the connection and start the database',
       text:
-        'The app has no connection to the database. Start the database, check DB_URL (or the DB_* variables) and the connection\'s name, ' +
+        "The app has no connection to the database. Start the database, check DB_URL (or the DB_* variables) and the connection's name, " +
         'and for SQLite that the directory of the file exists.',
       docs: 'docs/database.md#configuration',
     }),
@@ -36,8 +35,8 @@ export const databaseSolutions = defineSolutions([
     for: Error,
     code: 'D6',
     solve: () => ({
-      title: "Copy the migrations of your packages into the app",
-      text: "A table of a package lacks what the installed release needs. The command lists the packages whose migrations your app does not have yet and, at a terminal, asks which to copy; name one (marmeon publish <package>) to copy without asking. Then migrate. It needs no database.",
+      title: 'Copy the migrations of your packages into the app',
+      text: 'A table of a package lacks what the installed release needs. The command lists the packages whose migrations your app does not have yet and, at a terminal, asks which to copy; name one (marmeon publish <package>) to copy without asking. Then migrate. It needs no database.',
       command: 'marmeon publish',
       docs: 'docs/migrations.md#publishing-the-migrations-of-a-package',
     }),
@@ -78,11 +77,16 @@ export const databaseSolutions = defineSolutions([
     solve: async (e, { app }) => {
       const table = missingTable(e)!;
       let pending: string[] | undefined;
+
       try {
-        if (app?.container.has(Migrator)) pending = (await app.container.make(Migrator).status()).filter((migration) => migration.batch === undefined).map((migration) => migration.name);
+        if (app?.container.has(Migrator))
+          pending = (await app.container.make(Migrator).status())
+            .filter((migration) => migration.batch === undefined)
+            .map((migration) => migration.name);
       } catch {
         // No migrations table yet, or the connection is in a failed transaction: say what to run anyway.
       }
+
       if (pending?.length === 0) {
         return {
           title: `Create the table "${table}" in a migration`,
@@ -91,12 +95,18 @@ export const databaseSolutions = defineSolutions([
           docs: 'docs/migrations.md#generating-migrations',
         };
       }
-      const list = pending ? `${pending.slice(0, 5).join(', ')}${pending.length > 5 ? `, and ${pending.length - 5} more` : ''}` : undefined;
+
+      const list = pending
+        ? `${pending.slice(0, 5).join(', ')}${pending.length > 5 ? `, and ${pending.length - 5} more` : ''}`
+        : undefined;
+
       return {
         title: pending ? `Run the ${pending.length} pending migration${pending.length === 1 ? '' : 's'}` : 'Run the migrations',
         text:
           `The table "${table}" does not exist in the database. ` +
-          (list ? `These migrations have not run yet: ${list}. ` : 'Its migration has probably not run yet ("marmeon migrate:status" lists them). ') +
+          (list
+            ? `These migrations have not run yet: ${list}. `
+            : 'Its migration has probably not run yet ("marmeon migrate:status" lists them). ') +
           'In development, "marmeon migrate:fresh --seed" starts over with the seeders.',
         command: 'marmeon migrate',
         docs: 'docs/migrations.md#running-migrations',
@@ -141,14 +151,21 @@ export const databaseSolutions = defineSolutions([
     for: MigrationStateError,
     code: 'D1',
     solve: (e) => ({
-      title: e.reason === 'newer' ? 'Update Marmeon' : e.reason === 'unmanaged' ? 'Remove managed: false' : 'Migrate the database, or tell Marmeon another tool manages it',
+      title:
+        e.reason === 'newer'
+          ? 'Update Marmeon'
+          : e.reason === 'unmanaged'
+            ? 'Remove managed: false'
+            : 'Migrate the database, or tell Marmeon another tool manages it',
       text:
         e.reason === 'newer'
           ? 'The record of migrations has columns this release does not read: a newer Marmeon migrated this database. Update @marmeon/* to the release that migrated it. Every query on the connection is refused until then.'
           : e.reason === 'unmanaged'
             ? 'The connection is set to `managed: false`, but the database has the record of migrations Marmeon writes, so Marmeon migrates it. Remove the option (DB_MANAGED=false): with it no secret column and no soft delete would be known.'
             : 'The database has tables and no record of migrations, so Marmeon cannot tell which ran. If Marmeon migrates this database, run the command; if another tool manages it, set `managed: false` on the connection (DB_MANAGED=false). A database with marmeon_ tables was migrated by a build that was never released: start it over with "marmeon migrate:fresh".',
-      ...(e.reason === 'unmigrated' ? { command: e.message.includes('marmeon_migrations') ? 'marmeon migrate:fresh' : 'marmeon migrate' } : {}),
+      ...(e.reason === 'unmigrated'
+        ? { command: e.message.includes('marmeon_migrations') ? 'marmeon migrate:fresh' : 'marmeon migrate' }
+        : {}),
       docs: 'docs/migrations.md#how-the-migrator-keeps-track',
     }),
   },

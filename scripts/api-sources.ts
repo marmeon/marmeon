@@ -17,42 +17,77 @@ const DYNAMIC = /\bimport\(\s*(['"])([^'"\n]+)\1\s*\)(?:\.([\w$]+))?/g;
 const DESTRUCTURED = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?(?:import|require)\(\s*(['"])([^'"\n]+)\2\s*\)/g;
 /** `require('x')`, with the member when it is read directly. */
 const REQUIRE = /\brequire\(\s*(['"])([^'"\n]+)\1\s*\)(?:\.([\w$]+))?/g;
+
 /** Files that are no source of ours: build output, installed packages, what the framework generates. */
 export const NOT_SOURCE = /(^|\/)(?:dist|node_modules|\.marmeon)\//;
 
 /** The name a `{ … }` item takes from the module: `type A as B` is `A`. */
 export function importedName(part: string): string {
-  return part.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim();
+  return part
+    .trim()
+    .replace(/^type\s+/, '')
+    .split(/\s+as\s+/)[0]!
+    .trim();
 }
 
 /** The imports and re-exports in a file's text (a Markdown page's code blocks included). */
 export function importsOf(text: string): Import[] {
   const found: Import[] = [];
+
   for (const match of text.matchAll(STATEMENT)) {
     const clause = match[1]!.trim();
     const specifier = match[3]!;
     const braces = /\{([^}]*)\}/.exec(clause);
-    const names = braces ? braces[1]!.split(',').map(importedName).filter((name) => name !== '') : [];
-    const outside = clause.replace(/\{[^}]*\}/, '').replace(/,/g, ' ').trim();
+    const names = braces
+      ? braces[1]!
+          .split(',')
+          .map(importedName)
+          .filter((name) => name !== '')
+      : [];
+    const outside = clause
+      .replace(/\{[^}]*\}/, '')
+      .replace(/,/g, ' ')
+      .trim();
     const namespace = match[0].startsWith('import') ? /^\*\s*as\s+([\w$]+)$/.exec(outside)?.[1] : undefined;
+
     if (outside.startsWith('*')) found.push({ specifier, names: undefined, ...(namespace !== undefined && { namespace }) });
     else if (/^[\w$]+$/.test(outside)) names.push('default');
     if (names.length > 0) found.push({ specifier, names });
   }
+
   // A destructured import is read as names; what is left of the text is checked for whole and member imports.
   const rest = text.replace(DESTRUCTURED, (_, clause: string, _quote: string, specifier: string) => {
     // `a: b` and `a = 1` take `a`; a `...rest` or a computed key takes the module as a whole.
-    const parts = clause.split(',').map((part) => part.trim().split(/\s*[:=]\s*/)[0]!.trim()).filter((part) => part !== '');
+    const parts = clause
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .split(/\s*[:=]\s*/)[0]!
+          .trim(),
+      )
+      .filter((part) => part !== '');
     const whole = parts.some((part) => !/^[\w$]+$/.test(part));
+
     found.push({ specifier, names: whole || parts.length === 0 ? undefined : parts });
+
     return '';
   });
+
   for (const regexp of [DYNAMIC, REQUIRE]) {
     for (const match of rest.matchAll(regexp)) {
-      const namespace = match[3] ? undefined : /\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?$/.exec(rest.slice(0, match.index))?.[1];
-      found.push({ specifier: match[2]!, names: match[3] ? [match[3]] : undefined, ...(namespace !== undefined && { namespace }) });
+      const namespace = match[3]
+        ? undefined
+        : /\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?$/.exec(rest.slice(0, match.index))?.[1];
+
+      found.push({
+        specifier: match[2]!,
+        names: match[3] ? [match[3]] : undefined,
+        ...(namespace !== undefined && { namespace }),
+      });
     }
   }
+
   return found;
 }
 
@@ -71,18 +106,31 @@ export function namespaceUseOf(source: string, ns: string): NamespaceUse {
   const standalone = `(?<![\\w$])(?<!(?<!\\.)\\.)${ns.replaceAll('$', '\\$')}(?![\\w$])`;
   let accounted = 1; // the declaration
   let whole = false;
+
   for (const match of text.matchAll(new RegExp(`${standalone}\\??\\.([\\w$]+)`, 'g'))) {
     names.add(match[1]!);
     accounted += 1;
   }
+
   for (const match of text.matchAll(new RegExp(`\\{([^}]*)\\}\\s*=\\s*${standalone}`, 'g'))) {
     // `a: b` and `a = 1` take `a`; a `...rest` or a computed key takes the namespace as a whole.
-    const parts = match[1]!.split(',').map((part) => part.trim().split(/\s*[:=]\s*/)[0]!.trim()).filter((part) => part !== '');
+    const parts = match[1]!
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .split(/\s*[:=]\s*/)[0]!
+          .trim(),
+      )
+      .filter((part) => part !== '');
+
     if (parts.some((part) => !/^[\w$]+$/.test(part))) whole = true;
     for (const part of parts) names.add(part);
     accounted += 1;
   }
+
   const occurrences = [...text.matchAll(new RegExp(standalone, 'g'))].length;
+
   return { names, whole: whole || names.size === 0 || occurrences > accounted };
 }
 

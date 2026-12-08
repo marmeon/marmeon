@@ -35,14 +35,20 @@ export interface ComparisonSections {
   readonly movingFrom: CompareSection;
 }
 
-export const elementOf = (node: DocNode): DocElement | undefined => (typeof node === 'string' || 'html' in node ? undefined : node);
+export const elementOf = (node: DocNode): DocElement | undefined =>
+  typeof node === 'string' || 'html' in node ? undefined : node;
 const isAnchor = (node: DocNode) => elementOf(node)?.t === 'a' && elementOf(node)?.a?.['class'] === 'anchor';
 /** A heading's content without the "#" link the renderer appends. */
 const titleNodes = (heading: DocElement): DocNode[] => (heading.c ?? []).filter((node) => !isAnchor(node));
-const plain = (nodes: readonly DocNode[]): string => nodes.map((node) => (typeof node === 'string' ? node : 'html' in node ? '' : plain(node.c ?? []))).join('');
+const plain = (nodes: readonly DocNode[]): string =>
+  nodes.map((node) => (typeof node === 'string' ? node : 'html' in node ? '' : plain(node.c ?? []))).join('');
 
 /** The id of a section the file lacks: only a page the content test refuses gets here, and nothing links to it. */
-const kebab = (text: string) => text.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '');
+const kebab = (text: string) =>
+  text
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replaceAll(/^-|-$/g, '');
 
 /** The H2 headings the template has, by their text, for the other tool called `name`; `plural` when `name` names more than one tool: "are the better choice". */
 export const sectionTitles = (name: string, plural = false) => ({

@@ -5,7 +5,15 @@ import { DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, freshTarget, silent, targetEnv, type MysqlTarget, type SharedTarget } from './__fixtures__/targets.ts';
+import {
+  connectionOptions,
+  databaseConnections,
+  freshTarget,
+  silent,
+  targetEnv,
+  type MysqlTarget,
+  type SharedTarget,
+} from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { Queue, QueueServiceProvider, rateLimited, type JobPayload } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -34,6 +42,7 @@ class ResultJob {
   static readonly result = v.object({ n: v.number() });
   handle(payload: JobPayload<typeof ResultJob>): { n: number } {
     resultRuns++;
+
     return { n: payload.n };
   }
 }
@@ -49,6 +58,7 @@ class NoteJob {
 /** The rows of the cache table of the target's database: what the cache of MySQL really holds. */
 async function cacheKeys(target: MysqlTarget): Promise<string[]> {
   const own = databaseConnections(connectionOptions(target, 1));
+
   try {
     return (await sql<{ k: string }>`select "key" as k from cache`.execute(own.get())).rows.map((row) => row.k);
   } finally {
@@ -61,9 +71,18 @@ async function withApp(test: (application: Application, target: MysqlTarget) => 
   resultRuns = 0;
   const { target, drop } = await freshTarget('mysql');
   const application = await createApplication(
-    { root: tempDir('marmeon-queue-mysql-cache-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [NoteJob, LimitedJob, ResultJob] }] },
-    { env: { APP_KEY: KEY, NODE_ENV: 'test', ...targetEnv(target as SharedTarget) }, override: (container) => container.instance(Logger, silent) },
+    {
+      root: tempDir('marmeon-queue-mysql-cache-'),
+      discover: false,
+      providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
+      modules: [{ name: 'test', jobs: [NoteJob, LimitedJob, ResultJob] }],
+    },
+    {
+      env: { APP_KEY: KEY, NODE_ENV: 'test', ...targetEnv(target as SharedTarget) },
+      override: (container) => container.instance(Logger, silent),
+    },
   );
+
   try {
     await test(application, target as MysqlTarget);
   } finally {
@@ -77,6 +96,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the queue on M
     await withApp(async (application, target) => {
       const queue = application.container.make(Queue);
       const queues = application.container.make(QueueConnections);
+
       await queues.pause('a');
       expect(await queues.paused()).toEqual(['a']);
       expect(await cacheKeys(target)).toEqual([expect.stringContaining(`queue:paused:database`)]);
@@ -97,10 +117,12 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the queue on M
     await withApp(async (application, target) => {
       const queue = application.container.make(Queue);
       const queues = application.container.make(QueueConnections);
+
       expect(queues.limit('default', Limit.perMinute(2), { connection: 'database' })).toBe(queues);
       for (let n = 0; n < 4; n++) await queue.dispatch(NoteJob, { label: `n${n}` });
       const stop = new AbortController();
       const run = queues.worker('database', 1).run({ queues: ['default'], sleep: 0.01, signal: stop.signal });
+
       while (started.length < 2) await sleep(20);
       await sleep(400);
       expect(started).toHaveLength(2);
@@ -116,9 +138,11 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the queue on M
     await withApp(async (application, target) => {
       const queue = application.container.make(Queue);
       const queues = application.container.make(QueueConnections);
+
       await queue.dispatch(LimitedJob, { label: 'one' });
       await queue.dispatch(LimitedJob, { label: 'two' });
       const result = await queues.worker('database', 1).run({ queues: ['default'], stopWhenEmpty: true, maxJobs: 2 });
+
       expect(started).toEqual(['one']);
       expect(result).toMatchObject({ released: 1 });
       expect(await queue.size('default')).toBe(1);
@@ -132,11 +156,16 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the queue on M
       const queues = application.container.make(QueueConnections);
       const id = await queue.dispatch(ResultJob, { n: 7 });
       const outcome = await queues.worker('database', 1).run({ queues: ['default'], stopWhenEmpty: true });
+
       expect(outcome).toMatchObject({ processed: 1, failed: 0 });
       expect(resultRuns).toBe(1);
       expect(await queue.size('default')).toBe(0);
       expect(await queues.failed().all()).toEqual([]);
-      const refused = await queue.result(ResultJob, id!).then(() => undefined, (error: unknown) => error as Error);
+      const refused = await queue.result(ResultJob, id!).then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+
       expect(refused?.message).toMatch(/cannot keep job results yet: the tables .*make:queue-table/s);
     });
   });

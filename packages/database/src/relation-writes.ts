@@ -83,7 +83,13 @@ export interface WriteContext {
    * Runs `work` in a transaction of the repository — with the loaded metadata and a reader of the row's `column` (`undefined` when
    * there is no row, or it is soft-deleted).
    */
-  run<R>(work: (db: Connection<any>, key: (column: string) => Promise<{ value: unknown } | undefined>, metadata: SchemaMetadata) => Promise<R>): Promise<R>;
+  run<R>(
+    work: (
+      db: Connection<any>,
+      key: (column: string) => Promise<{ value: unknown } | undefined>,
+      metadata: SchemaMetadata,
+    ) => Promise<R>,
+  ): Promise<R>;
   /** The error for a row that is not there (a 404). */
   missing(): Error;
 }
@@ -92,34 +98,54 @@ type Kind = Relation['kind'];
 type Method = 'sync' | 'attach' | 'detach' | 'create' | 'createMany';
 
 /** The writer `relation(id, name)` returns — every method at runtime; the types offer those of the relation's kind. */
-export function relationWriter(context: WriteContext): LinkWriter<unknown> & { create(values: object): Promise<unknown>; createMany(values: readonly object[]): Promise<unknown[]> } {
+export function relationWriter(
+  context: WriteContext,
+): LinkWriter<unknown> & { create(values: object): Promise<unknown>; createMany(values: readonly object[]): Promise<unknown[]> } {
   const { table, name } = context;
   const label = `relation('${name}')`;
 
   /** `nothing`: what a write of an empty list answers — after the parent row was found, so a missing one is a 404 either way. */
-  const write = <R>(method: Method, work: (db: Connection<any>, relation: Relation, key: unknown, metadata: SchemaMetadata) => Promise<R>, nothing?: { readonly value: R }): Promise<R> =>
+  const write = <R>(
+    method: Method,
+    work: (db: Connection<any>, relation: Relation, key: unknown, metadata: SchemaMetadata) => Promise<R>,
+    nothing?: { readonly value: R },
+  ): Promise<R> =>
     context.run(async (db, key, metadata) => {
       const relation = metadata.relations.get(table)?.get(name);
+
       if (!relation) {
         const known = [...(metadata.relations.get(table)?.keys() ?? [])];
+
         throw new Error(`${label}: ${table} has no relation "${name}"${known.length ? ` — it has ${known.join(', ')}` : ''}.`);
       }
+
       refuseKind(relation.kind, method, table, label, name, relation);
       if (relation.pivot && metadata.softDeletes.has(relation.pivot)) {
-        throw new Error(`${label} writes the links in ${relation.pivot}, which has soft deletes — write them with a query of your own.`);
+        throw new Error(
+          `${label} writes the links in ${relation.pivot}, which has soft deletes — write them with a query of your own.`,
+        );
       }
+
       const row = await key(relation.localKey);
+
       if (!row) throw context.missing();
       if (nothing) return nothing.value;
+
       return work(db, relation, row.value, metadata);
     });
 
   /** The related rows among `ids` that are there and not soft-deleted — the only ones a link may point at. */
   const refuseGone = async (db: Connection<any>, relation: Relation, key: unknown, method: Method, ids: readonly unknown[]) => {
     if (ids.length === 0) return;
-    const found = await db.selectFrom(relation.table).select(relation.targetKey).where(relation.targetKey, 'in', ids).where(softDeleteFilter(relation.table)).execute();
+    const found = await db
+      .selectFrom(relation.table)
+      .select(relation.targetKey)
+      .where(relation.targetKey, 'in', ids)
+      .where(softDeleteFilter(relation.table))
+      .execute();
     const there = new Set(found.map((target) => same((target as Record<string, unknown>)[relation.targetKey])));
     const gone = ids.filter((id) => !there.has(same(id)));
+
     if (gone.length > 0) {
       throw new Error(
         `${label}.${method}() would link the ${table} row ${String(key)} to the ${relation.table} ${gone.length > 1 ? 'rows' : 'row'} ${gone.map(String).join(', ')}, ` +
@@ -130,17 +156,30 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
   };
 
   const linked = async (db: Connection<any>, relation: Relation, key: unknown): Promise<unknown[]> =>
-    (await db.selectFrom(relation.pivot!).select(relation.relatedKey!).where(relation.foreignKey, '=', key).execute()).map((link) => (link as Record<string, unknown>)[relation.relatedKey!]);
+    (await db.selectFrom(relation.pivot!).select(relation.relatedKey!).where(relation.foreignKey, '=', key).execute()).map(
+      (link) => (link as Record<string, unknown>)[relation.relatedKey!],
+    );
 
   /**
    * Inserts the links, and returns the ids it linked: a link another transaction made meanwhile is left alone. Only a conflict on the
    * pivot's two keys is skipped — a pivot is read as one because they are unique together — so another unique index that refuses
    * a link throws instead of the link going missing.
    */
-  const link = async (db: Connection<any>, relation: Relation, key: unknown, ids: readonly unknown[], metadata: SchemaMetadata): Promise<unknown[]> => {
+  const link = async (
+    db: Connection<any>,
+    relation: Relation,
+    key: unknown,
+    ids: readonly unknown[],
+    metadata: SchemaMetadata,
+  ): Promise<unknown[]> => {
     if (ids.length === 0) return [];
     // A pivot with `timestamps()` keeps the time of its links: the app's clock, like every row a repository writes.
-    const rows = await stampTimestamps(db, relation.pivot!, ids.map((id) => ({ [relation.foreignKey]: key, [relation.relatedKey!]: id })));
+    const rows = await stampTimestamps(
+      db,
+      relation.pivot!,
+      ids.map((id) => ({ [relation.foreignKey]: key, [relation.relatedKey!]: id })),
+    );
+
     if (metadata.driver === 'mysql') {
       // One insert per id. A duplicate is skipped as `insertMissing()` skips one (`skipsDuplicate`): on the pivot's unique index over exactly the two
       // keys, or when the pivot holds that very link. `INSERT IGNORE` would skip a foreign-key or other unique violation too. With no such index
@@ -148,6 +187,7 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
       const on = [relation.foreignKey, relation.relatedKey!];
       const names = uniqueIndexNames(metadata, relation.pivot!, on);
       const done: unknown[] = [];
+
       for (const [at, id] of ids.entries()) {
         try {
           await db.insertInto(relation.pivot!).values(rows[at]!).execute();
@@ -156,8 +196,10 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
           if (names.size === 0 || !(await skipsDuplicate(db, error, relation.pivot!, names, on, rows[at]!))) throw error;
         }
       }
+
       return done;
     }
+
     const inserted = await db
       .insertInto(relation.pivot!)
       .values(rows)
@@ -165,23 +207,38 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
       .returning(relation.relatedKey!)
       .execute();
     const linkedNow = new Set(inserted.map((row) => same((row as Record<string, unknown>)[relation.relatedKey!])));
+
     return ids.filter((id) => linkedNow.has(same(id)));
   };
 
-  const insert = async (db: Connection<any>, relation: Relation, key: unknown, method: Method, values: object, metadata: SchemaMetadata): Promise<unknown> => {
+  const insert = async (
+    db: Connection<any>,
+    relation: Relation,
+    key: unknown,
+    method: Method,
+    values: object,
+    metadata: SchemaMetadata,
+  ): Promise<unknown> => {
     // SQLite reads `POST_ID` as `post_id` and keeps the first of two values for one column — the caller's. Postgres tells them apart,
     // so a spelling the table has as a column of its own is left alone.
     const columns = metadata.kinds.get(relation.table);
     const foreign = fold(relation.foreignKey);
+
     if (Object.keys(values).some((name) => name === relation.foreignKey || (fold(name) === foreign && !columns?.has(name)))) {
-      throw new TypeError(`${label}.${method}() sets ${relation.table}.${relation.foreignKey} itself — leave it out of the values.`);
+      throw new TypeError(
+        `${label}.${method}() sets ${relation.table}.${relation.foreignKey} itself — leave it out of the values.`,
+      );
     }
+
     // `returningAll()` is spelled out without the secret columns by the connection, like every select of all columns.
     const [row] = await stampTimestamps(db, relation.table, [{ ...values, [relation.foreignKey]: key }]);
+
     if (metadata.driver === 'mysql') {
       const readBack = readBackKey(metadata, relation.table, method);
+
       return insertAndRead(db, readBack, keyedRow(readBack, row!, method), 'all', method);
     }
+
     return db.insertInto(relation.table).values(row!).returningAll().executeTakeFirstOrThrow();
   };
 
@@ -192,41 +249,68 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
         const current = await linked(db, relation, key);
         const missing = without(wanted, current);
         const detached = without(current, wanted);
+
         // Refused before anything changes: a sync either happens whole, or not at all.
         await refuseGone(db, relation, key, 'sync', missing);
         const attached = await link(db, relation, key, missing, metadata);
-        if (detached.length > 0) await db.deleteFrom(relation.pivot!).where(relation.foreignKey, '=', key).where(relation.relatedKey!, 'in', detached).execute();
+
+        if (detached.length > 0)
+          await db
+            .deleteFrom(relation.pivot!)
+            .where(relation.foreignKey, '=', key)
+            .where(relation.relatedKey!, 'in', detached)
+            .execute();
+
         return { attached, detached };
       }),
     attach: (ids) =>
       write('attach', async (db, relation, key, metadata) => {
         const missing = without(distinct(list(ids)), await linked(db, relation, key));
+
         await refuseGone(db, relation, key, 'attach', missing);
+
         return link(db, relation, key, missing, metadata);
       }),
     detach: (...given: [] | [unknown]) => {
       const ids = given[0];
+
       // An ids argument that is undefined (a field a request did not send) is a mistake — never "unlink every one".
       if (given.length > 0 && ids === undefined) {
-        return Promise.reject(new TypeError(`${label}.detach() was given undefined — that is no list of ids. Call detach() without an argument to unlink every one.`));
+        return Promise.reject(
+          new TypeError(
+            `${label}.detach() was given undefined — that is no list of ids. Call detach() without an argument to unlink every one.`,
+          ),
+        );
       }
+
       // An empty list is no list: it unlinks nothing, never everything.
       const only = ids === undefined ? undefined : distinct(list(ids));
+
       return write(
         'detach',
         async (db, relation, key, metadata) => {
           let query = db.deleteFrom(relation.pivot!).where(relation.foreignKey, '=', key);
+
           if (only !== undefined) {
             // MySQL compares a number with text as numbers (`5` is `'05'` and `'5abc'`): an id unlinks the links whose stored key is
             // exactly that id, and the links are deleted by the keys they store.
             const kind = metadata.kinds.get(relation.pivot!)?.get(relation.relatedKey!);
             const decimal = typeof kind === 'object';
             const stored = metadata.driver === 'mysql' ? exactly(await linked(db, relation, key), only, decimal) : only;
+
             if (stored.length === 0) return 0;
             // A decimal is bound as one: the cast makes the comparison independent of how the server types a parameter.
-            const bind = metadata.driver === 'mysql' && decimal ? decimalBound(metadata.types.get(relation.pivot!)?.get(relation.relatedKey!) ?? '', `${relation.pivot}.${relation.relatedKey}`) : undefined;
+            const bind =
+              metadata.driver === 'mysql' && decimal
+                ? decimalBound(
+                    metadata.types.get(relation.pivot!)?.get(relation.relatedKey!) ?? '',
+                    `${relation.pivot}.${relation.relatedKey}`,
+                  )
+                : undefined;
+
             query = query.where(relation.relatedKey!, 'in', bind ? stored.map(bind) : stored);
           }
+
           return Number((await query.executeTakeFirst()).numDeletedRows);
         },
         only?.length === 0 ? { value: 0 } : undefined,
@@ -238,8 +322,10 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
         'createMany',
         async (db, relation, key, metadata) => {
           const rows: unknown[] = [];
+
           // One insert per row: the rows come back in the order they were given (a multi-row RETURNING has no order on SQLite).
           for (const item of values) rows.push(await insert(db, relation, key, 'createMany', item, metadata));
+
           return rows;
         },
         values.length === 0 ? { value: [] } : undefined,
@@ -249,16 +335,26 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
 
 function refuseKind(kind: Kind, method: Method, table: string, label: string, name: string, relation: Relation): void {
   const links = method === 'sync' || method === 'attach' || method === 'detach';
+
   if (kind === 'belongsTo') {
-    throw new Error(`${label} writes through a hasMany, a hasOne or a belongsToMany — ${name} is a belongsTo of ${table}: set ${relation.foreignKey} with update() instead.`);
+    throw new Error(
+      `${label} writes through a hasMany, a hasOne or a belongsToMany — ${name} is a belongsTo of ${table}: set ${relation.foreignKey} with update() instead.`,
+    );
   }
-  if (links && kind !== 'belongsToMany') throw new Error(`${label}.${method}() links the rows of a belongsToMany — ${name} is a ${kind} of ${table}: use create().`);
-  if (!links && kind === 'belongsToMany') throw new Error(`${label}.${method}() adds a row to a hasMany or a hasOne — ${name} is a belongsToMany of ${table}: use attach().`);
+
+  if (links && kind !== 'belongsToMany')
+    throw new Error(`${label}.${method}() links the rows of a belongsToMany — ${name} is a ${kind} of ${table}: use create().`);
+  if (!links && kind === 'belongsToMany')
+    throw new Error(
+      `${label}.${method}() adds a row to a hasMany or a hasOne — ${name} is a belongsToMany of ${table}: use attach().`,
+    );
 }
 
 /** A key as a set compares it: `4` and `'4'` (a form's value) are one key; a `Uint8Array` (or `Buffer`) id compares by its bytes, never as text. */
 function same(value: unknown): string {
-  return value instanceof Uint8Array ? `hex:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('hex')}` : String(value);
+  return value instanceof Uint8Array
+    ? `hex:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('hex')}`
+    : String(value);
 }
 
 function list<K>(ids: K | readonly K[]): readonly K[] {
@@ -267,17 +363,20 @@ function list<K>(ids: K | readonly K[]): readonly K[] {
 
 /** The stored keys among `stored` that one of `ids` names exactly — `5` and `'5'` are one key, `'05'`, `' 5'` and `'5.0'` are others. */
 function exactly(stored: readonly unknown[], ids: readonly unknown[], decimal: boolean): unknown[] {
-  const named = (key: unknown) => (decimal ? canonicalDecimal(String(key)) ?? `?${same(key)}` : same(key));
+  const named = (key: unknown) => (decimal ? (canonicalDecimal(String(key)) ?? `?${same(key)}`) : same(key));
   const wanted = new Set(ids.map(named));
+
   return stored.filter((key) => wanted.has(named(key)));
 }
 
 function distinct<K>(ids: readonly K[]): K[] {
   const seen = new Set<string>();
+
   return ids.filter((id) => !seen.has(same(id)) && Boolean(seen.add(same(id))));
 }
 
 function without<K>(ids: readonly K[], others: readonly unknown[]): K[] {
   const drop = new Set(others.map(same));
+
   return ids.filter((id) => !drop.has(same(id)));
 }

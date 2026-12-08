@@ -40,7 +40,9 @@ function randomName(): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
   const bytes = randomBytes(26);
   let name = '';
+
   for (const byte of bytes) name += alphabet[byte & 31];
+
   return name;
 }
 
@@ -73,7 +75,10 @@ export class TemporaryUpload {
   #stored = false;
 
   /** @internal The uploads service makes them. */
-  constructor(details: { id: string; field: string; name: string; size: number; mime: string; extension: string; plainText?: boolean }, source: UploadSource) {
+  constructor(
+    details: { id: string; field: string; name: string; size: number; mime: string; extension: string; plainText?: boolean },
+    source: UploadSource,
+  ) {
     this.id = details.id;
     this.field = details.field;
     this.name = details.name;
@@ -90,8 +95,12 @@ export class TemporaryUpload {
    * before `store()`, which moves the file — afterwards it throws: keep the size with the record (`docs/images.md#images-from-the-server`).
    */
   async dimensions(): Promise<ImageDimensions | undefined> {
-    if (this.#stored) throw new Error('TemporaryUpload.dimensions() was called after store(), which moves the file — read the size before storing it.');
+    if (this.#stored)
+      throw new Error(
+        'TemporaryUpload.dimensions() was called after store(), which moves the file — read the size before storing it.',
+      );
     if (!this.mime.startsWith('image/')) return undefined;
+
     return imageDimensions(await this.#source.readStart(DIMENSION_BYTES), this.mime);
   }
 
@@ -103,14 +112,22 @@ export class TemporaryUpload {
    * needs (`docs/storage.md#reading-an-upload`).
    */
   async bytes(): Promise<Uint8Array> {
-    if (this.#stored) throw new Error('TemporaryUpload.bytes() was called after store(), which moves the file — read it before storing it.');
+    if (this.#stored)
+      throw new Error('TemporaryUpload.bytes() was called after store(), which moves the file — read it before storing it.');
     const bytes = await this.#source.read(this.size);
+
     if (bytes === undefined) {
       throw ValidationError.fromIssues(
-        [Object.assign({ message: 'The file did not arrive — choose it again.', path: this.field.split('.') }, { [TRANSLATION]: { key: 'marmeon.validation.upload.invalid' } })],
+        [
+          Object.assign(
+            { message: 'The file did not arrive — choose it again.', path: this.field.split('.') },
+            { [TRANSLATION]: { key: 'marmeon.validation.upload.invalid' } },
+          ),
+        ],
         {},
       );
     }
+
     return bytes;
   }
 
@@ -121,11 +138,17 @@ export class TemporaryUpload {
    */
   async text(): Promise<string> {
     const bytes = await this.bytes();
+
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
       throw ValidationError.fromIssues(
-        [Object.assign({ message: 'The file is not UTF-8 text — save it as UTF-8.', path: this.field.split('.') }, { [TRANSLATION]: { key: 'marmeon.validation.upload.encoding' } })],
+        [
+          Object.assign(
+            { message: 'The file is not UTF-8 text — save it as UTF-8.', path: this.field.split('.') },
+            { [TRANSLATION]: { key: 'marmeon.validation.upload.encoding' } },
+          ),
+        ],
         {},
       );
     }
@@ -142,17 +165,22 @@ export class TemporaryUpload {
    */
   async keep(options: { scope: string; minutes: number }): Promise<string> {
     const { scope, minutes } = options;
-    if (!STAGED_SCOPE.test(scope)) throw new TypeError('TemporaryUpload.keep() needs a scope of letters, digits, ".", "-" and "_", at most 100 characters.');
-    if (!Number.isInteger(minutes) || minutes < 1 || minutes > KEEP_MAX_MINUTES) throw new TypeError(`TemporaryUpload.keep() holds an upload for 1 to ${KEEP_MAX_MINUTES} minutes.`);
+
+    if (!STAGED_SCOPE.test(scope))
+      throw new TypeError('TemporaryUpload.keep() needs a scope of letters, digits, ".", "-" and "_", at most 100 characters.');
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > KEEP_MAX_MINUTES)
+      throw new TypeError(`TemporaryUpload.keep() holds an upload for 1 to ${KEEP_MAX_MINUTES} minutes.`);
     if (this.#stored || !(await this.#source.keep(scope, minutes))) {
       throw new TypeError('TemporaryUpload.keep() was called on an upload that was used or has expired.');
     }
+
     return this.id;
   }
 
   /** Deletes the upload and its file, so nothing is left to prune; `false` when it was used already. A kept upload that is not wanted any more. A file that cannot be deleted throws: the upload is unusable already, and the next `uploads:prune` deletes file and row. */
   async discard(): Promise<boolean> {
     if (this.#stored) return false;
+
     return this.#source.discard();
   }
 
@@ -168,20 +196,30 @@ export class TemporaryUpload {
     if (typeof disk !== 'object' || disk === null || typeof disk.put !== 'function') {
       throw new TypeError("TemporaryUpload.store() needs a disk, such as storage.disk('public').");
     }
+
     const dir = normalizeDirectory(directory);
     const key = normalizeKey(`${dir === '' ? '' : `${dir}/`}${randomName()}.${this.extension}`);
+
     this.#stored = true;
     if (!(await this.#source.consume())) {
       throw ValidationError.fromIssues(
-        [Object.assign({ message: 'This file was saved already — choose it again.', path: this.field.split('.') }, { [TRANSLATION]: { key: 'marmeon.validation.upload.used' } })],
+        [
+          Object.assign(
+            { message: 'This file was saved already — choose it again.', path: this.field.split('.') },
+            { [TRANSLATION]: { key: 'marmeon.validation.upload.used' } },
+          ),
+        ],
         {},
       );
     }
+
     const source = this.#source.disk;
     const { etag } = this.#source;
+
     if (source instanceof S3Disk && etag !== undefined) {
       // The file the check saw, or nothing: a second POST to the same policy changes the object, and with it the ETag.
       let body: ReadableStream<Uint8Array> | undefined;
+
       try {
         if (disk instanceof S3Disk && source.sharesStoreWith(disk)) {
           await disk.copyIfMatch(source, this.#source.key, key, { etag, contentType: this.mime });
@@ -195,16 +233,25 @@ export class TemporaryUpload {
         await source.delete(this.#source.key).catch(() => false);
         if (error instanceof ObjectChangedError) {
           throw ValidationError.fromIssues(
-            [Object.assign({ message: 'The file did not arrive — choose it again.', path: this.field.split('.') }, { [TRANSLATION]: { key: 'marmeon.validation.upload.invalid' } })],
+            [
+              Object.assign(
+                { message: 'The file did not arrive — choose it again.', path: this.field.split('.') },
+                { [TRANSLATION]: { key: 'marmeon.validation.upload.invalid' } },
+              ),
+            ],
             {},
           );
         }
+
         // The upload stays used: a used token never becomes usable again.
         throw error;
       }
+
       await source.delete(this.#source.key).catch(() => false);
+
       return key;
     }
+
     // If the move or the put fails, the upload stays used and its row lets `uploads:prune` take the temporary file once it is old enough.
     if (source === disk) {
       await source.move(this.#source.key, key);
@@ -213,6 +260,7 @@ export class TemporaryUpload {
       // The temporary file goes now; if that fails, `uploads:prune` takes it with its row.
       await source.delete(this.#source.key).catch(() => false);
     }
+
     return key;
   }
 

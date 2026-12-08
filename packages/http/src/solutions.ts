@@ -16,7 +16,7 @@ export const httpSolutions = defineSolutions([
     solve: () => ({
       title: 'Say who may call each route',
       text:
-        'Every route needs a decision: Route.authorize(can(Policy, \'ability\', \'param\')) for a policy, Route.authorize((ctx) => …) for a check of your own, ' +
+        "Every route needs a decision: Route.authorize(can(Policy, 'ability', 'param')) for a policy, Route.authorize((ctx) => …) for a check of your own, " +
         'or Route.authorize(everyone) when anyone its middleware lets through may call it. The error lists each route and where it was registered.',
       command: 'marmeon route:list',
       docs: 'docs/authorization.md#every-route-decides',
@@ -29,6 +29,7 @@ export const httpSolutions = defineSolutions([
       const name = UNDEFINED_ROUTE.exec(e.message)![1]!;
       const names = app?.container.has(Router) ? app.container.make(Router).routes.flatMap((route) => route.routeName ?? []) : [];
       const close = closest(name, names);
+
       return {
         title: close.length > 0 ? `Did you mean "${close[0]}"?` : `Name a route "${name}"`,
         text:
@@ -45,8 +46,10 @@ export const httpSolutions = defineSolutions([
     code: 'R2',
     solve: (e) => {
       const name = MISSING_PAGE.exec(e.message)![1]!;
+
       if (isPackagePageName(name)) {
         const [namespace, view] = name.split('::') as [string, string];
+
         return {
           title: `Ship the view ${view} in the package "${namespace}"`,
           text:
@@ -56,8 +59,10 @@ export const httpSolutions = defineSolutions([
           docs: 'docs/pages.md#pages-of-a-package',
         };
       }
+
       const [module, ...rest] = name.split('/');
       const file = `modules/${module}/views/${rest.join('/') || 'Index'}.tsx`;
+
       return {
         title: `Create ${file}`,
         text:
@@ -74,6 +79,7 @@ export const httpSolutions = defineSolutions([
 /** Up to three names close to `name` (edit distance), closest first. */
 function closest(name: string, known: readonly string[]): string[] {
   const limit = Math.max(2, Math.floor(name.length / 3));
+
   return [...new Set(known)]
     .map((candidate) => ({ candidate, d: distance(name, candidate) }))
     .filter(({ d }) => d <= limit)
@@ -84,14 +90,18 @@ function closest(name: string, known: readonly string[]): string[] {
 
 function distance(a: string, b: string): number {
   const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+
   for (let i = 1; i <= a.length; i++) {
     let previous = row[0]!;
+
     row[0] = i;
     for (let j = 1; j <= b.length; j++) {
       const current = row[j]!;
+
       row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
       previous = current;
     }
   }
+
   return row[b.length]!;
 }

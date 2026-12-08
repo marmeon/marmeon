@@ -8,7 +8,9 @@ export class StatusAccessServiceProvider implements ServiceProvider {
   register(container: Container): void {
     container.singleton(StatusAccess, (resolver) => {
       const { admins } = resolver.make(DashboardConfig);
-      return { allows: (user) => (user as VerifiableUser).email_verified_at != null && admins.includes(user.email.toLowerCase()) };
+      return {
+        allows: (user) => (user as VerifiableUser).email_verified_at != null && admins.includes(user.email.toLowerCase()),
+      };
     });
   }
 }

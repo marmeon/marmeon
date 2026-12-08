@@ -13,6 +13,7 @@ describe('check:source — the real-path rule reads a hostile file in linear tim
     ['many realpath imports, each on its own line', "import { realpath } from 'fs';\n".repeat(20_000)],
   ])('%s', (_name, text) => {
     const start = performance.now();
+
     jsRealpathHits([{ path: 'packages/x/src/a.ts', text }]);
     expect(performance.now() - start).toBeLessThan(200);
   });

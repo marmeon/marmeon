@@ -1,4 +1,15 @@
-import { Clock, EventDispatcher, Logger, Redactor, token, type Concrete, type Container, type Duration, type Resolver, type Token } from '@marmeon/core';
+import {
+  Clock,
+  EventDispatcher,
+  Logger,
+  Redactor,
+  token,
+  type Concrete,
+  type Container,
+  type Duration,
+  type Resolver,
+  type Token,
+} from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { Connections } from '@marmeon/database';
 import { RateLimiter, throttle } from '@marmeon/cache';
@@ -24,7 +35,13 @@ import { DatabasePasswordResetTokens, PasswordBroker, type PasswordResetTokenSto
 import { DatabaseSignIns, type SignInStore } from './sign-ins.ts';
 import { SignInThrottle } from './sign-in-throttle.ts';
 import type { AccessTokenStore } from './tokens.ts';
-import { combineFactors, NoSecondFactorPasskeys, NoTwoFactorState, type SecondFactorPasskeys, type TwoFactorState } from './two-factor/state.ts';
+import {
+  combineFactors,
+  NoSecondFactorPasskeys,
+  NoTwoFactorState,
+  type SecondFactorPasskeys,
+  type TwoFactorState,
+} from './two-factor/state.ts';
 import { confirmedSecondFactorFor } from './two-factor/confirmed.ts';
 import { twoFactorFor } from './two-factor/middleware.ts';
 import { TwoFactorStore } from './two-factor/store.ts';
@@ -80,9 +97,17 @@ type GuardPasskeysClass = abstract new (...parameters: never[]) => { signIn(...p
  * What `defineGuard()` takes: where the guard's users come from, which tables it owns, and what it sets for itself. With `TF` the `TwoFactor`
  * class, `twoFactor` is required, and with `PK` the `Passkeys` class, `passkeys` is, so the type never promises a guard that has none.
  */
-export type GuardOptions<U, TF extends typeof TwoFactor | undefined = undefined, PK extends GuardPasskeysClass | undefined = undefined> = GuardBaseOptions<U> &
+export type GuardOptions<
+  U,
+  TF extends typeof TwoFactor | undefined = undefined,
+  PK extends GuardPasskeysClass | undefined = undefined,
+> = GuardBaseOptions<U> &
   (TF extends typeof TwoFactor ? GuardTwoFactorOption<TF> : { readonly twoFactor?: undefined }) &
-  (PK extends GuardPasskeysClass ? (TF extends typeof TwoFactor ? GuardPasskeysOption<PK> : { readonly passkeys?: undefined }) : { readonly passkeys?: undefined });
+  (PK extends GuardPasskeysClass
+    ? TF extends typeof TwoFactor
+      ? GuardPasskeysOption<PK>
+      : { readonly passkeys?: undefined }
+    : { readonly passkeys?: undefined });
 
 /** The `passkeys` option of {@link GuardOptions}. */
 interface GuardPasskeysOption<PK> {
@@ -177,9 +202,13 @@ export interface GuardTwoFactorDefinition<U> {
    * Only for the guard's users with a second factor proven within `maxAge` (24 hours): one without a factor goes to `setup`, one that has not
    * proven it to `verify`. Needs the guard's `authenticate()` before it; the app's `twoFactor()` is refused on the guard's routes (error A9).
    */
-  twoFactor<const S extends RouteNameInput, const V extends RouteNameInput>(options: GuardTwoFactorOptions<S, V>): MiddlewareClass<{ readonly user: U }, {}>;
+  twoFactor<const S extends RouteNameInput, const V extends RouteNameInput>(
+    options: GuardTwoFactorOptions<S, V>,
+  ): MiddlewareClass<{ readonly user: U }, {}>;
   /** For the routes that change the guard's factors: a session that has not proven its second factor lately goes to `verify`; an account without a factor passes. */
-  confirmedSecondFactor<const V extends RouteNameInput>(options: GuardConfirmedSecondFactorOptions<V>): MiddlewareClass<{ readonly user: U }, {}>;
+  confirmedSecondFactor<const V extends RouteNameInput>(
+    options: GuardConfirmedSecondFactorOptions<V>,
+  ): MiddlewareClass<{ readonly user: U }, {}>;
 }
 
 /**
@@ -203,7 +232,9 @@ export interface GuardDefinition<U> {
   /** Only for guests of the guard: its signed-in users are sent to `homeRoute`; the app's users are guests here. */
   guest<const N extends RouteNameInput>(options: GuardGuestOptions<N>): MiddlewareClass<{}, {}>;
   /** "Sudo mode" for the guard: asks its users for their password again; the app's confirmation opens nothing here (error A9 without the guard's `authenticate()` before it). */
-  confirmedPassword<const N extends RouteNameInput>(options: GuardConfirmedPasswordOptions<N>): MiddlewareClass<{ readonly user: U }, {}>;
+  confirmedPassword<const N extends RouteNameInput>(
+    options: GuardConfirmedPasswordOptions<N>,
+  ): MiddlewareClass<{ readonly user: U }, {}>;
   /** `throttle()` of the guard's own copy of an auth route's limit, counted apart from the app's (`throttle('auth.office.login')` for `'login'`). */
   throttle(name: GuardRouteLimit): MiddlewareClass<{}, {}>;
   /** The guard's own event classes (`OfficeGuard.events.SignedIn`; the queueable ones are named `office.auth.signed-in` and so on): the app's listeners of `SignedIn` never hear a sign-in of the guard. See `docs/authentication.md#events-of-a-guard`. */
@@ -233,35 +264,59 @@ const refuse = (message: string): never => {
 
 /** A guard's settings as `settings` (the app's) with the guard's own over them, each checked against its limits. */
 function overlay(name: string, base: AuthConfig, given: unknown): AuthConfig {
-  if (typeof given !== 'object' || given === null || Array.isArray(given)) refuse(`defineGuard('${name}'): settings must be an object of ${Object.keys(LIMITS).join(', ')}.`);
+  if (typeof given !== 'object' || given === null || Array.isArray(given))
+    refuse(`defineGuard('${name}'): settings must be an object of ${Object.keys(LIMITS).join(', ')}.`);
   const settings = given as Record<string, unknown>;
+
   for (const key of Object.keys(settings)) {
-    if (!Object.hasOwn(LIMITS, key) && key !== 'twoFactorIssuer') refuse(`defineGuard('${name}'): settings.${key} is not a setting of a guard (${[...Object.keys(LIMITS), 'twoFactorIssuer'].join(', ')}); twoFactorIssuer is the only one without an AUTH_ variable.`);
+    if (!Object.hasOwn(LIMITS, key) && key !== 'twoFactorIssuer')
+      refuse(
+        `defineGuard('${name}'): settings.${key} is not a setting of a guard (${[...Object.keys(LIMITS), 'twoFactorIssuer'].join(', ')}); twoFactorIssuer is the only one without an AUTH_ variable.`,
+      );
   }
+
   const issuer = settings.twoFactorIssuer;
+
   if (issuer !== undefined && (typeof issuer !== 'string' || issuer.trim() === '' || issuer.length > ISSUER_MAX)) {
     refuse(`defineGuard('${name}'): settings.twoFactorIssuer must be a text of 1 to ${ISSUER_MAX} characters.`);
   }
+
   const checked: Partial<Record<keyof GuardSettings, number>> = {};
+
   for (const [key, [min, max]] of Object.entries(LIMITS) as [keyof GuardSettings, readonly [number, number]][]) {
     const value = settings[key];
+
     if (value === undefined) continue;
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
-      refuse(`defineGuard('${name}'): settings.${key} must be a whole number from ${min} to ${max === Number.MAX_SAFE_INTEGER ? 'any larger' : max}.`);
+      refuse(
+        `defineGuard('${name}'): settings.${key} must be a whole number from ${min} to ${max === Number.MAX_SAFE_INTEGER ? 'any larger' : max}.`,
+      );
     }
+
     checked[key] = value as number;
   }
+
   const out: { -readonly [K in keyof AuthConfig]: AuthConfig[K] } = { ...base };
+
   if (checked.rememberDays !== undefined) {
     out.rememberDays = checked.rememberDays;
     out.remember = checked.rememberDays > 0;
   }
+
   // Its own field: `appName` stays the app's, which other services (a passkey's relying-party name) read.
   if (issuer !== undefined) out.twoFactorIssuer = issuer as string;
   if (checked.sessionMaxHours !== undefined) out.sessionMaxSeconds = checked.sessionMaxHours * 3600;
-  for (const key of ['passwordTimeoutSeconds', 'loginAttemptsPerMinute', 'accountSignInsPerDay', 'deviceCookieDays', 'resetMinutes', 'resetThrottleSeconds'] as const) {
+  for (const key of [
+    'passwordTimeoutSeconds',
+    'loginAttemptsPerMinute',
+    'accountSignInsPerDay',
+    'deviceCookieDays',
+    'resetMinutes',
+    'resetThrottleSeconds',
+  ] as const) {
     if (checked[key] !== undefined) out[key] = checked[key];
   }
+
   return out;
 }
 
@@ -315,12 +370,19 @@ export class GuardRegistry {
   /** Adds `guard`: a no-op for the one registered already, A8 for another guard with its name or its table prefix, or for a new guard once the auth provider has booted. */
   add(guard: Guard): void {
     const known = this.#guards.get(guard.name);
+
     if (known === guard) return;
-    if (known === undefined && this.#booted) refuse(`The guard '${guard.name}' is registered after the auth provider has booted (for instance in a later provider's boot()), so it would miss the boot checks (its settings, tables, sign-in finder, remember-me cookie and route limits): call register() in the package provider's register().`);
-    if (known !== undefined) refuse(`Two guards are named '${guard.name}': a guard's name is unique, as it keeps the session keys and counters apart.`);
+    if (known === undefined && this.#booted)
+      refuse(
+        `The guard '${guard.name}' is registered after the auth provider has booted (for instance in a later provider's boot()), so it would miss the boot checks (its settings, tables, sign-in finder, remember-me cookie and route limits): call register() in the package provider's register().`,
+      );
+    if (known !== undefined)
+      refuse(`Two guards are named '${guard.name}': a guard's name is unique, as it keeps the session keys and counters apart.`);
     for (const other of this.#guards.values()) {
-      if (other.tablePrefix === guard.tablePrefix) refuse(`The guards '${other.name}' and '${guard.name}' both keep their tables under the prefix '${guard.tablePrefix}'.`);
+      if (other.tablePrefix === guard.tablePrefix)
+        refuse(`The guards '${other.name}' and '${guard.name}' both keep their tables under the prefix '${guard.tablePrefix}'.`);
     }
+
     this.#guards.set(guard.name, guard);
   }
 
@@ -333,7 +395,9 @@ export class GuardRegistry {
 export function guardRegistry(container: Container): GuardRegistry {
   if (container.has(GuardRegistry)) return container.make(GuardRegistry);
   const registry = new GuardRegistry();
+
   container.instance(GuardRegistry, registry);
+
   return registry;
 }
 
@@ -364,24 +428,51 @@ export class Guard {
   readonly #settings: unknown;
 
   constructor(name: string, options: GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>) {
-    if (!isGuardName(name)) refuse(`defineGuard() takes a name of lower case letters, digits and single hyphens, starting with a letter, at most 32 characters and none of web, api, app, auth, marmeon; got ${JSON.stringify(name)}.`);
-    const { users, tablePrefix, settings, twoFactor, passkeys } = options ?? ({} as GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>);
+    if (!isGuardName(name))
+      refuse(
+        `defineGuard() takes a name of lower case letters, digits and single hyphens, starting with a letter, at most 32 characters and none of web, api, app, auth, marmeon; got ${JSON.stringify(name)}.`,
+      );
+    const { users, tablePrefix, settings, twoFactor, passkeys } =
+      options ?? ({} as GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>);
+
     if (typeof tablePrefix !== 'string' || tablePrefix.length > 32 || !PREFIX.test(tablePrefix)) {
-      refuse(`defineGuard('${name}'): tablePrefix is lower case letters, digits and underscores, starts with a letter, ends with an underscore (office_) and has at most 32 characters.`);
+      refuse(
+        `defineGuard('${name}'): tablePrefix is lower case letters, digits and underscores, starts with a letter, ends with an underscore (office_) and has at most 32 characters.`,
+      );
     }
+
     // The container builds a class and calls anything else as a factory, so a factory here would build a provider of no table of the package's.
     if (typeof users !== 'function' || !/^class[\s{]/.test(Function.prototype.toString.call(users))) {
       refuse(`defineGuard('${name}'): users is a class that implements UserProvider, not an instance or a function.`);
     }
+
     // The class is built for the guard (`buildForGuard`), so anything else is refused here, not at the first request.
-    if (twoFactor !== undefined && (typeof twoFactor !== 'function' || (twoFactor as { [GUARD_FEATURE]?: unknown })[GUARD_FEATURE] !== 'two-factor')) refuse(`defineGuard('${name}'): twoFactor is the TwoFactor class of @marmeon/auth/two-factor.`);
+    if (
+      twoFactor !== undefined &&
+      (typeof twoFactor !== 'function' || (twoFactor as { [GUARD_FEATURE]?: unknown })[GUARD_FEATURE] !== 'two-factor')
+    )
+      refuse(`defineGuard('${name}'): twoFactor is the TwoFactor class of @marmeon/auth/two-factor.`);
     // The brand and the kit it carries, both: a class that only claims the brand would fail at the first request, not here.
-    const kit = typeof passkeys === 'function' ? (passkeys as { [GUARD_PASSKEYS]?: Partial<GuardPasskeyKit> })[GUARD_PASSKEYS] : undefined;
-    if (passkeys !== undefined && (typeof passkeys !== 'function' || (passkeys as { [GUARD_FEATURE]?: unknown })[GUARD_FEATURE] !== 'passkeys' || typeof kit?.store !== 'function' || typeof kit.isStore !== 'function' || !Array.isArray(kit.columns) || kit.config === undefined)) {
+    const kit =
+      typeof passkeys === 'function' ? (passkeys as { [GUARD_PASSKEYS]?: Partial<GuardPasskeyKit> })[GUARD_PASSKEYS] : undefined;
+
+    if (
+      passkeys !== undefined &&
+      (typeof passkeys !== 'function' ||
+        (passkeys as { [GUARD_FEATURE]?: unknown })[GUARD_FEATURE] !== 'passkeys' ||
+        typeof kit?.store !== 'function' ||
+        typeof kit.isStore !== 'function' ||
+        !Array.isArray(kit.columns) ||
+        kit.config === undefined)
+    ) {
       refuse(`defineGuard('${name}'): passkeys is the Passkeys class from the passkeys subpath of @marmeon/auth.`);
     }
+
     // A passkey is a second factor: the codes, the recovery codes and the challenge after the password are `TwoFactor`'s, and a guard with passkeys alone would lock its users out.
-    if (passkeys !== undefined && twoFactor === undefined) refuse(`defineGuard('${name}'): passkeys needs twoFactor: TwoFactor as well, because a passkey is a second factor and the challenge after the password belongs to TwoFactor.`);
+    if (passkeys !== undefined && twoFactor === undefined)
+      refuse(
+        `defineGuard('${name}'): passkeys needs twoFactor: TwoFactor as well, because a passkey is a second factor and the challenge after the password belongs to TwoFactor.`,
+      );
     if (settings !== undefined && typeof settings !== 'function') overlay(name, {} as AuthConfig, settings);
     this.name = name;
     this.tablePrefix = tablePrefix;
@@ -391,7 +482,14 @@ export class Guard {
     this.tables = {
       signIns: `${tablePrefix}sign_ins`,
       passwordResets: `${tablePrefix}password_reset_tokens`,
-      ...(twoFactor === undefined ? {} : { twoFactor: { factor: `${tablePrefix}two_factor_authentications`, recoveryCodes: `${tablePrefix}two_factor_recovery_codes` } }),
+      ...(twoFactor === undefined
+        ? {}
+        : {
+            twoFactor: {
+              factor: `${tablePrefix}two_factor_authentications`,
+              recoveryCodes: `${tablePrefix}two_factor_recovery_codes`,
+            },
+          }),
       ...(passkeys === undefined ? {} : { passkeys: `${tablePrefix}passkeys` }),
     };
     this.passkeys = passkeys === undefined ? undefined : (kit as GuardPasskeyKit);
@@ -400,6 +498,7 @@ export class Guard {
     this.#users = users as Concrete<UserProvider>;
     this.#settings = settings;
     const key = <T>(what: string) => token<T>(`${name}.${what}`);
+
     this.tokens = {
       settings: key('settings'),
       users: key('users'),
@@ -427,40 +526,75 @@ export class Guard {
 
   register(container: Container): void {
     const registry = guardRegistry(container);
+
     if (registry.all().includes(this)) return;
     registry.add(this);
     bindRequestGuard(container);
     bindIntendedKey(container);
     const { tokens } = this;
     const context = (resolver: Resolver) => new PackageGuardContext(this, resolver, container);
+
     // For the middleware of the guard, which the router makes in the request's scope.
     container.bind(tokens.context, (c) => context(c));
     container.singleton(tokens.settings, (c) => this.settings(c));
     container.bind(tokens.users, this.#users as never);
     // Each store on the guard's own table: the same id in the app's table is another account.
-    container.singleton(tokens.signIns, (c) => new DatabaseSignIns(c.make(Connections), c.make(Clock), { table: this.tables.signIns }));
-    container.singleton(tokens.passwordResets, (c) => new DatabasePasswordResetTokens(c.make(Connections), c.make(Clock), { table: this.tables.passwordResets }));
+    container.singleton(
+      tokens.signIns,
+      (c) => new DatabaseSignIns(c.make(Connections), c.make(Clock), { table: this.tables.signIns }),
+    );
+    container.singleton(
+      tokens.passwordResets,
+      (c) => new DatabasePasswordResetTokens(c.make(Connections), c.make(Clock), { table: this.tables.passwordResets }),
+    );
     container.singleton(tokens.fingerprints, (c) => new SessionFingerprints(c.make(EncryptionConfig), this.names));
-    container.singleton(tokens.signInThrottle, (c) => new SignInThrottle(c.make(RateLimiter), c.make(EncryptionConfig), c.make(tokens.settings), c.make(SessionConfig), c.make(Clock), c.make(Logger), this.names));
+    container.singleton(
+      tokens.signInThrottle,
+      (c) =>
+        new SignInThrottle(
+          c.make(RateLimiter),
+          c.make(EncryptionConfig),
+          c.make(tokens.settings),
+          c.make(SessionConfig),
+          c.make(Clock),
+          c.make(Logger),
+          this.names,
+        ),
+    );
     // A singleton and a command use these without a request: the context reads from the container that makes them, never from a scope.
     container.singleton(tokens.newPassword, (c) => buildForGuard(NewPassword, c, context(c)));
     container.bind(this.AccountSessions, (c) => buildForGuard(AccountSessions, c, context(c)));
     container.bind(this.PasswordBroker, (c) => buildForGuard(PasswordBroker, c, context(c)));
     container.scoped(this.Auth, (c) => buildForGuard(Auth, c, context(c)));
     const twoFactor = this.#twoFactor;
+
     if (twoFactor !== undefined) {
       // The guard's own tables: the same id in the app's `two_factor_*` tables is another account. The store is the guard's source of factors.
-      container.singleton(tokens.totp, (c) => new TwoFactorStore(c.make(Connections), c.make(Clock), { tables: { twoFactor: this.tables.twoFactor!.factor, recoveryCodes: this.tables.twoFactor!.recoveryCodes } }));
+      container.singleton(
+        tokens.totp,
+        (c) =>
+          new TwoFactorStore(c.make(Connections), c.make(Clock), {
+            tables: { twoFactor: this.tables.twoFactor!.factor, recoveryCodes: this.tables.twoFactor!.recoveryCodes },
+          }),
+      );
       container.scoped(this.TwoFactor, (c) => buildForGuard(twoFactor, c, context(c)));
     }
+
     const passkeys = this.#passkeyClass;
     const kit = this.passkeys;
+
     if (passkeys !== undefined && kit !== undefined) {
       // The guard's own tables again, the recovery codes and the authenticator ones included: removing the last factor reaches those, never the app's.
       container.singleton(tokens.passkeyStore, (c) => {
-        const store = kit.store(c.make(Connections), c.make(Clock), { passkeys: this.tables.passkeys!, twoFactor: this.tables.twoFactor!.factor, recoveryCodes: this.tables.twoFactor!.recoveryCodes });
+        const store = kit.store(c.make(Connections), c.make(Clock), {
+          passkeys: this.tables.passkeys!,
+          twoFactor: this.tables.twoFactor!.factor,
+          recoveryCodes: this.tables.twoFactor!.recoveryCodes,
+        });
+
         // The store is also the guard's source of the passkey factor: anything else would let a user with passkeys sign in without being asked for one.
         if (!kit.isStore(store)) refuse(`Guard '${this.name}': the passkey store its Passkeys class made is not a PasskeyStore.`);
+
         return store;
       });
       container.singleton(tokens.factors, (c) => combineFactors(c.make(tokens.totp), c.make(tokens.passkeyStore)));
@@ -482,11 +616,19 @@ export class Guard {
   }
 
   confirmedPassword(options: GuardConfirmedPasswordOptions): MiddlewareClass<{ readonly user: unknown }, {}> {
-    return confirmedPasswordFor(this.#acting, this.#route('confirmedPassword', 'confirmRoute', options?.confirmRoute, true), options) as never;
+    return confirmedPasswordFor(
+      this.#acting,
+      this.#route('confirmedPassword', 'confirmRoute', options?.confirmRoute, true),
+      options,
+    ) as never;
   }
 
   throttle(name: GuardRouteLimit): MiddlewareClass<{}, {}> {
-    if (!isGuardRouteLimit(name)) throw new TypeError(`Guard '${this.name}'.throttle() takes the name of an auth route's limit (login, password-reset, …); got ${JSON.stringify(name)}.`);
+    if (!isGuardRouteLimit(name))
+      throw new TypeError(
+        `Guard '${this.name}'.throttle() takes the name of an auth route's limit (login, password-reset, …); got ${JSON.stringify(name)}.`,
+      );
+
     return throttle(guardLimiterName(this.name, name));
   }
 
@@ -494,30 +636,40 @@ export class Guard {
     this.#requireTwoFactor('twoFactor');
     this.#route('twoFactor', 'setup', options?.setup, false);
     this.#route('twoFactor', 'verify', options?.verify, false);
+
     return twoFactorFor(this.#acting, undefined, options) as never;
   }
 
   confirmedSecondFactor(options: GuardConfirmedSecondFactorOptions): MiddlewareClass<{ readonly user: unknown }, {}> {
     this.#requireTwoFactor('confirmedSecondFactor');
     this.#route('confirmedSecondFactor', 'verify', options?.verify, false);
+
     return confirmedSecondFactorFor(this.#acting, undefined, options) as never;
   }
 
   /** Without `twoFactor` the guard has no factors, and a middleware that asked for one would send everybody to a setup page that cannot work. */
   #requireTwoFactor(method: string): void {
-    if (this.#twoFactor === undefined) refuse(`Guard '${this.name}'.${method}() needs the guard to be defined with \`twoFactor: TwoFactor\`.`);
+    if (this.#twoFactor === undefined)
+      refuse(`Guard '${this.name}'.${method}() needs the guard to be defined with \`twoFactor: TwoFactor\`.`);
   }
 
   /** The route a guard's middleware sends to: the app's defaults are the app's pages, so a guard names its own. */
   #route(method: string, option: string, route: unknown, appHasDefault: boolean): string {
     const why = appHasDefault ? ": the app's default page belongs to the app" : '';
-    if (typeof route !== 'string' || route === '') throw new TypeError(`Guard '${this.name}'.${method}() needs \`${option}\`, the named route of the guard's own page${why}.`);
+
+    if (typeof route !== 'string' || route === '')
+      throw new TypeError(`Guard '${this.name}'.${method}() needs \`${option}\`, the named route of the guard's own page${why}.`);
+
     return route;
   }
 
   /** The app's `AuthConfig` with the guard's settings over it; A8 for a setting outside its limits. */
   settings(resolver: Resolver): AuthConfig {
-    const given = typeof this.#settings === 'function' ? (this.#settings as (resolver: Resolver) => unknown)(resolver) : (this.#settings ?? {});
+    const given =
+      typeof this.#settings === 'function'
+        ? (this.#settings as (resolver: Resolver) => unknown)(resolver)
+        : (this.#settings ?? {});
+
     return overlay(this.name, resolver.make(AuthConfig), given);
   }
 }
@@ -534,11 +686,17 @@ export class Guard {
  * export const OfficeAuth = OfficeGuard.Auth; // a controller takes `auth: OfficeAuth`
  * ```
  */
-export function defineGuard<U extends { readonly id: string | number }, TF extends typeof TwoFactor | undefined = undefined, PK extends GuardPasskeysClass | undefined = undefined>(
+export function defineGuard<
+  U extends { readonly id: string | number },
+  TF extends typeof TwoFactor | undefined = undefined,
+  PK extends GuardPasskeysClass | undefined = undefined,
+>(
   name: string,
   // `TF` and `PK` are read from the options; the last part only makes `twoFactor` and `passkeys` required once they are the classes.
   options: GuardBaseOptions<U> & { readonly twoFactor?: TF; readonly passkeys?: PK } & GuardOptions<U, NoInfer<TF>, NoInfer<PK>>,
-): GuardDefinition<U> & (TF extends undefined ? unknown : GuardTwoFactorDefinition<U>) & (PK extends GuardPasskeysClass ? GuardPasskeysDefinition<U, InstanceType<PK>> : unknown) {
+): GuardDefinition<U> &
+  (TF extends undefined ? unknown : GuardTwoFactorDefinition<U>) &
+  (PK extends GuardPasskeysClass ? GuardPasskeysDefinition<U, InstanceType<PK>> : unknown) {
   return new Guard(name, options as GuardOptions<unknown, typeof TwoFactor | undefined, GuardPasskeysClass | undefined>) as never;
 }
 
@@ -600,7 +758,9 @@ class PackageGuardContext extends GuardContext {
   // The guard's own store where it has two-factor authentication, nobody's factors where not: never the app's.
   factors(): TwoFactorState {
     const { tables, tokens } = this.#guard;
+
     if (tables.twoFactor === undefined) return this.#factors;
+
     return this.#resolver.make(tables.passkeys === undefined ? tokens.totp : tokens.factors);
   }
 
@@ -652,6 +812,7 @@ class PackageGuardContext extends GuardContext {
   // The guard's own classes, never the app's: the app's listeners mail the user of the same id in the app's table. Then the slots bound to this guard.
   dispatched(event: object): readonly object[] {
     const mapped = this.#guard.mapEvent(event);
+
     return mapped === undefined ? [] : [mapped, ...slotEventsFor(this.#container, this.#guard, event)];
   }
 }
@@ -663,34 +824,48 @@ class PackageGuardContext extends GuardContext {
 export async function bootGuards(container: Container): Promise<void> {
   if (!container.has(GuardRegistry)) return;
   const guards = container.make(GuardRegistry).all();
+
   if (guards.length === 0) return;
   const settings = guards.map((guard) => ({ guard, settings: container.make(guard.tokens.settings) }));
+
   if (container.has(Redactor) && container.has(SessionConfig)) {
     const redactor = container.make(Redactor);
-    for (const { guard, settings: own } of settings) redactor.addKeys(guard.names.rememberCookie(own, container.make(SessionConfig)));
+
+    for (const { guard, settings: own } of settings)
+      redactor.addKeys(guard.names.rememberCookie(own, container.make(SessionConfig)));
   }
+
   for (const { guard } of settings) {
     let users: UserProvider;
+
     try {
       users = container.make(guard.tokens.users);
     } catch {
       continue; // a provider that cannot be built here depends on something scoped: no concern of this check
     }
+
     assertSignInFinder(users);
   }
+
   // At boot, after every provider registered and `override` ran, so a binding made anywhere counts; a build never boots.
   for (const guard of guards) {
     if (guard.passkeys !== undefined && !container.has(guard.passkeys.config)) {
-      refuse(`Guard '${guard.name}' has passkeys, but no provider carries PasskeyConfig: add \`static config = [PasskeyConfig]\` (from the passkeys subpath of @marmeon/auth) to the provider that registers the guard.`);
+      refuse(
+        `Guard '${guard.name}' has passkeys, but no provider carries PasskeyConfig: add \`static config = [PasskeyConfig]\` (from the passkeys subpath of @marmeon/auth) to the provider that registers the guard.`,
+      );
     }
   }
+
   if (!container.has(Connections)) return;
   const { SchemaRequirements } = await import('@marmeon/database');
   const { requireDriver } = await import('@marmeon/database/internal');
+
   requireDriver(container.make(Connections).options('default').driver, AUTH_STORE_DRIVERS, { what: 'The table of a guard' });
   const requirements = container.make(SchemaRequirements);
+
   for (const { guard } of settings) {
     requireStoreTables(requirements, { connection: 'default', tables: guard.tables });
-    if (guard.tables.passkeys !== undefined && guard.passkeys !== undefined) requirements.require({ connection: 'default', table: guard.tables.passkeys, columns: guard.passkeys.columns, secrets: [] });
+    if (guard.tables.passkeys !== undefined && guard.passkeys !== undefined)
+      requirements.require({ connection: 'default', table: guard.tables.passkeys, columns: guard.passkeys.columns, secrets: [] });
   }
 }

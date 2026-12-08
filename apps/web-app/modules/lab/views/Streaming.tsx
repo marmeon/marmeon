@@ -32,7 +32,8 @@ export default function Streaming({ slow, now }: Props) {
       <Head title="Streaming" />
       <h1>Streaming</h1>
       <p>
-        This paragraph is in the shell: the server sends it right away. Requested at <time dateTime={now}>{now.slice(11, 19)}</time> UTC.
+        This paragraph is in the shell: the server sends it right away. Requested at{' '}
+        <time dateTime={now}>{now.slice(11, 19)}</time> UTC.
       </p>
       <Suspense fallback={<p aria-busy="true">Loading the slow part…</p>}>
         <SlowPart slow={slow} />

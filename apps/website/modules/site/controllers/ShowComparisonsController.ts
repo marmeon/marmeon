@@ -17,11 +17,24 @@ export class ShowComparisonsController extends Controller {
     const pages = this.#pages.all();
     const features = FEATURES.map(({ key, label }) => ({ key, label }));
     const marmeon = FEATURES.map(({ key }) => MARMEON_FEATURES[key]);
-    const rows = pages.map((page) => ({ label: page.label ?? page.name, path: page.path, statuses: FEATURES.map(({ key }) => page.features[key].status) }));
+    const rows = pages.map((page) => ({
+      label: page.label ?? page.name,
+      path: page.path,
+      statuses: FEATURES.map(({ key }) => page.features[key].status),
+    }));
     const groups = GROUPS.map((title) => ({
       title,
-      comparisons: pages.filter((page) => page.group === title).map(({ name, kind, summary, path }) => ({ name, kind, summary, path })),
+      comparisons: pages
+        .filter((page) => page.group === title)
+        .map(({ name, kind, summary, path }) => ({ name, kind, summary, path })),
     })).filter((group) => group.comparisons.length > 0);
-    return this.view('site/Comparisons', { description: DESCRIPTIONS.compare, path: COMPARE_URL, features, marmeon, rows, groups });
+    return this.view('site/Comparisons', {
+      description: DESCRIPTIONS.compare,
+      path: COMPARE_URL,
+      features,
+      marmeon,
+      rows,
+      groups,
+    });
   }
 }

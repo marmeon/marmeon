@@ -42,13 +42,18 @@ export function dockerfile(app: DockerApp): string {
   const pnpm = app.packageManager === 'pnpm';
   const lockfile = pnpm ? 'pnpm-lock.yaml' : 'package-lock.json';
   const manifests = ['package.json', lockfile, ...app.installFiles].join(' ');
-  const cache = pnpm ? '--mount=type=cache,id=pnpm-store,target=/pnpm/store' : '--mount=type=cache,id=npm-cache,target=/root/.npm';
+  const cache = pnpm
+    ? '--mount=type=cache,id=pnpm-store,target=/pnpm/store'
+    : '--mount=type=cache,id=npm-cache,target=/root/.npm';
   // The user's npmrc (registry auth) as a BuildKit secret: no layer keeps it, and BuildKit skips it when the build is not given one.
   const secret = '--mount=type=secret,id=npmrc,target=/root/.npmrc';
   const install = pnpm ? 'pnpm install --frozen-lockfile --store-dir /pnpm/store' : 'npm ci --no-audit --no-fund';
   // A fresh install of the production dependencies — \`pnpm install --prod\` over the full one unlinks the dev dependencies but
   // leaves them in node_modules/.pnpm.
-  const prune = pnpm ? 'rm -rf node_modules \\\n && pnpm install --prod --frozen-lockfile --prefer-offline --store-dir /pnpm/store' : 'npm prune --omit=dev --no-audit --no-fund';
+  const prune = pnpm
+    ? 'rm -rf node_modules \\\n && pnpm install --prod --frozen-lockfile --prefer-offline --store-dir /pnpm/store'
+    : 'npm prune --omit=dev --no-audit --no-fund';
+
   return `# syntax=docker/dockerfile:1
 # Written by \`marmeon make:docker\` — yours from now on. One image for every role: \`start\` (the web server, the default),
 # \`queue:work\` and \`schedule:work\` — compose.production.yaml runs each in a container of its own.
@@ -147,9 +152,7 @@ export function compose(app: DockerApp, { proxy, systemd = false }: DockerOption
     '  web:',
     '    <<: *app',
     "    command: ['start']",
-    ...(proxied
-      ? []
-      : ['    ports:', systemd || proxy ? "      - '127.0.0.1:3000:3000'" : "      - '3000:3000'"]),
+    ...(proxied ? [] : ['    ports:', systemd || proxy ? "      - '127.0.0.1:3000:3000'" : "      - '3000:3000'"]),
     '    environment:',
     ...(proxied
       ? [
@@ -158,7 +161,10 @@ export function compose(app: DockerApp, { proxy, systemd = false }: DockerOption
           "      SERVER_TRUSTED_PROXIES: '*'",
         ]
       : proxy
-        ? ["      # The proxy on this host connects through Docker's port forwarding: its address as the container sees it, e.g.", "      # SERVER_TRUSTED_PROXIES: 172.17.0.1"]
+        ? [
+            "      # The proxy on this host connects through Docker's port forwarding: its address as the container sees it, e.g.",
+            '      # SERVER_TRUSTED_PROXIES: 172.17.0.1',
+          ]
         : []),
     '      # Behind a load balancer that learns from /up/ready that a container stops: answer a few more seconds.',
     "      SERVER_SHUTDOWN_DELAY_SECONDS: '0'",
@@ -186,10 +192,11 @@ export function compose(app: DockerApp, { proxy, systemd = false }: DockerOption
     '    # SIGTERM: no new run; the running ones get --stop-timeout (30 s), then their locks are freed (a hung one ends 10 s plus APP_SHUTDOWN_TIMEOUT_SECONDS, 10 s, later).',
     '    stop_grace_period: 60s',
   ];
+
   if (proxied && proxy === 'caddy') {
     services.push(
       '',
-      '  # TLS (certificates from Let\'s Encrypt), HTTP/2 and HTTP/3 — and live streams (SSE) unbuffered (deploy/Caddyfile).',
+      "  # TLS (certificates from Let's Encrypt), HTTP/2 and HTTP/3 — and live streams (SSE) unbuffered (deploy/Caddyfile).",
       '  caddy:',
       '    image: caddy:2',
       '    restart: unless-stopped',
@@ -207,6 +214,7 @@ export function compose(app: DockerApp, { proxy, systemd = false }: DockerOption
       '      - web',
     );
   }
+
   if (proxied && proxy === 'nginx') {
     services.push(
       '',
@@ -224,7 +232,9 @@ export function compose(app: DockerApp, { proxy, systemd = false }: DockerOption
       '      - web',
     );
   }
+
   const volumes = ['  storage:', ...(proxied && proxy === 'caddy' ? ['  caddy_data:', '  caddy_config:'] : [])];
+
   return `# Written by \`marmeon make:docker\` — one image, a role per container: the web server, the queue worker, the scheduler.
 #
 #   docker compose -f compose.production.yaml up -d --build
@@ -258,6 +268,7 @@ ${volumes.join('\n')}
 
 export function caddyfile({ systemd = false }: DockerOptions): string {
   const upstream = systemd ? '127.0.0.1:3000' : 'web:3000';
+
   return `# Written by \`marmeon make:docker --caddy\`. Caddy fetches the certificate for {$APP_DOMAIN} and speaks HTTP/1.1, HTTP/2 and
 # HTTP/3: a browser opens at most 6 HTTP/1.1 connections per host, so live streams (SSE) in more tabs need HTTP/2.
 # It sets X-Forwarded-For/-Proto/-Host itself (and drops a client's), which the app trusts from SERVER_TRUSTED_PROXIES.
@@ -299,6 +310,7 @@ export function nginxConf({ systemd = false }: DockerOptions): string {
 ${proxy}
 	}
 `;
+
   return `# Written by \`marmeon make:docker --nginx\`. Replace example.com; the certificates (fullchain.pem, privkey.pem) are yours to
 # provide — ${systemd ? 'e.g. from certbot' : 'deploy/certs is mounted at /etc/nginx/certs'}.
 upstream marmeon {
@@ -343,7 +355,14 @@ ${proxy}
 /** The systemd units of the three roles — the app in /srv/<name>, run as the user <name>. */
 export function systemdUnits(app: DockerApp): Record<'web' | 'worker' | 'scheduler', string> {
   // `key` names the unit file (deploy/systemd/<key>.service → <app>-<key>.service), `role` is what the comment calls it.
-  const unit = (key: string, role: string, description: string, command: string, stop: number, extra: string[] = []) => `# Written by \`marmeon make:docker --systemd\`: the ${role} of ${app.name}. Copy to /etc/systemd/system/${app.name}-${key}.service, then
+  const unit = (
+    key: string,
+    role: string,
+    description: string,
+    command: string,
+    stop: number,
+    extra: string[] = [],
+  ) => `# Written by \`marmeon make:docker --systemd\`: the ${role} of ${app.name}. Copy to /etc/systemd/system/${app.name}-${key}.service, then
 #   systemctl daemon-reload && systemctl enable --now ${app.name}-${key}
 # The app lives in /srv/${app.name} (marmeon build and a production install done there), runs as the user ${app.name}, and reads
 # its configuration from /etc/${app.name}/env (APP_KEY, APP_URL, DB_*, MAIL_DRIVER=smtp, LIVE_DRIVER=database, … — chmod 600). Node must be on PATH.
@@ -373,6 +392,7 @@ ReadWritePaths=/srv/${app.name}/storage
 [Install]
 WantedBy=multi-user.target
 `;
+
   return {
     web: unit('web', 'web server', 'web server (marmeon start)', 'start', 35, [
       '# Only the proxy on this machine connects: listen on loopback, trust its X-Forwarded-*.',

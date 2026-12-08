@@ -57,18 +57,25 @@ export class LogTransport implements MailTransport {
 
   async send(message: MailMessage): Promise<MailReceipt> {
     const to = message.to.map((recipient) => recipient.address).join(', ');
+
     if (!this.#text) {
       // Security invariant: whoever reads the log has fewer rights than the app and must not get the tokens in its mails
       // (reset, verification, signed links). The loggers redact the context, never the message, and a queued mail is
       // decrypted by the worker before it gets here, so the text stays out entirely.
-      this.#logger.info(`Mail to ${to}: ${message.subject} — the text is left out outside development and tests (it can hold reset and sign-in links).`, {
-        to,
-        subject: message.subject,
-      });
+      this.#logger.info(
+        `Mail to ${to}: ${message.subject} — the text is left out outside development and tests (it can hold reset and sign-in links).`,
+        {
+          to,
+          subject: message.subject,
+        },
+      );
+
       return NO_RECEIPT;
     }
+
     // The text version in full: in development, links in mails (password reset, verification) are clicked from here.
     this.#logger.info(`Mail to ${to}: ${message.subject}\n\n${message.text}\n`, { to, subject: message.subject });
+
     return NO_RECEIPT;
   }
 }
@@ -79,6 +86,7 @@ export class ArrayTransport implements MailTransport {
 
   async send(message: MailMessage): Promise<MailReceipt> {
     this.messages.push(message);
+
     return NO_RECEIPT;
   }
 
@@ -119,7 +127,8 @@ export class SmtpTransport implements MailTransport {
 
   async send(message: MailMessage): Promise<MailReceipt> {
     const transporter = await (this.#transporter ??= this.#connect());
-    const address = (recipient: { address: string; name?: string }) => (recipient.name ? { name: recipient.name, address: recipient.address } : recipient.address);
+    const address = (recipient: { address: string; name?: string }) =>
+      recipient.name ? { name: recipient.name, address: recipient.address } : recipient.address;
     const info = await transporter.sendMail({
       from: address(message.from),
       to: message.to.map(address),
@@ -136,6 +145,7 @@ export class SmtpTransport implements MailTransport {
         ...(attachment.contentType ? { contentType: attachment.contentType } : {}),
       })),
     });
+
     return { messageId: typeof info?.messageId === 'string' ? info.messageId : undefined };
   }
 
@@ -146,8 +156,19 @@ export class SmtpTransport implements MailTransport {
 
   async #connect(): Promise<NodemailerTransporter> {
     // `as string`: nodemailer ships no types (and @types/nodemailer would be one more dependency for one call).
-    const nodemailer = ((await import('nodemailer' as string)) as { default: { createTransport(options: Record<string, unknown>): NodemailerTransporter } }).default;
+    const nodemailer = (
+      (await import('nodemailer' as string)) as {
+        default: { createTransport(options: Record<string, unknown>): NodemailerTransporter };
+      }
+    ).default;
     const { host, port, secure, requireTls = true, username, password } = this.#options;
-    return nodemailer.createTransport({ host, port, secure, requireTLS: !secure && requireTls, ...(username ? { auth: { user: username, pass: password ?? '' } } : {}) });
+
+    return nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      requireTLS: !secure && requireTls,
+      ...(username ? { auth: { user: username, pass: password ?? '' } } : {}),
+    });
   }
 }

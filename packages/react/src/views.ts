@@ -2,7 +2,11 @@ import { use } from 'react';
 import type { PageComponent, ResolvePage } from './pages.ts';
 
 /** A view being loaded or loaded — marked the way React reads a settled promise (`use()` returns at once, no suspending). */
-type ViewPromise = Promise<PageComponent> & { status?: 'pending' | 'fulfilled' | 'rejected'; value?: PageComponent; reason?: unknown };
+type ViewPromise = Promise<PageComponent> & {
+  status?: 'pending' | 'fulfilled' | 'rejected';
+  value?: PageComponent;
+  reason?: unknown;
+};
 
 /**
  * Views of regions (islands, layers) by `resolve` and name — one promise each (loaded once per app, like a module): a view
@@ -13,12 +17,16 @@ const views = new WeakMap<ResolvePage, Map<string, ViewPromise>>();
 /** The view `name`, loading — or loaded already (then `use()` reads it without suspending). */
 export function loadView(resolve: ResolvePage, name: string): Promise<PageComponent> {
   let known = views.get(resolve);
+
   if (!known) views.set(resolve, (known = new Map()));
   let view = known.get(name);
+
   if (!view) {
     const loading: ViewPromise = resolve(name);
+
     loading.status = 'pending';
     const cache = known;
+
     loading.then(
       (Component) => {
         loading.status = 'fulfilled';
@@ -32,6 +40,7 @@ export function loadView(resolve: ResolvePage, name: string): Promise<PageCompon
     );
     known.set(name, (view = loading));
   }
+
   return view;
 }
 

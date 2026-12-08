@@ -1,4 +1,16 @@
-import { accessSync, closeSync, constants, fsyncSync, lstatSync, openSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -13,6 +25,7 @@ export function isUnreadable(problem: string | undefined): boolean {
 export function exists(file: string): boolean {
   try {
     lstatSync(file);
+
     return true;
   } catch {
     return false;
@@ -24,19 +37,24 @@ export function unsafe(root: string, file: string): string | undefined {
   if (!exists(file)) return undefined;
   const name = file.slice(root.length + 1);
   let real: string;
+
   try {
     real = realpathSync.native(file);
   } catch {
     return `${name} is a link that leads nowhere. Remove it or fix it, then run marmeon agents:sync again. Nothing was written.`;
   }
+
   const inside = realpathSync.native(root);
-  if (real !== inside && !real.startsWith(inside + sep)) return `${name} is a link to ${real}, outside the app. Nothing was written.`;
+
+  if (real !== inside && !real.startsWith(inside + sep))
+    return `${name} is a link to ${real}, outside the app. Nothing was written.`;
   if (!statSync(real).isFile()) return `${name} is not a file. Nothing was written.`;
   try {
     accessSync(real, constants.R_OK);
   } catch {
     return `${name} ${UNREADABLE}`;
   }
+
   return undefined;
 }
 
@@ -48,27 +66,37 @@ export function unsafe(root: string, file: string): string | undefined {
  */
 export function unsafePath(root: string, file: string, kind: 'file' | 'directory' = 'file'): string | undefined {
   const parts = relative(root, file).split(sep);
+
   if (parts[0] === '..' || parts[0] === '') return `${file} is outside the app. Nothing was written.`;
   const inside = realpathSync.native(root);
   let current = root;
+
   for (const [index, part] of parts.entries()) {
     current = join(current, part);
     const name = parts.slice(0, index + 1).join('/');
+
     try {
       lstatSync(current);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+
       return `${name} cannot be inspected. Nothing was written.`;
     }
+
     let real: string;
+
     try {
       real = realpathSync.native(current);
     } catch {
       return `${name} is a link that leads nowhere. Remove it or fix it. Nothing was written.`;
     }
-    if (real !== inside && !real.startsWith(inside + sep)) return `${name} is a link to ${real}, outside the app. Nothing was written.`;
+
+    if (real !== inside && !real.startsWith(inside + sep))
+      return `${name} is a link to ${real}, outside the app. Nothing was written.`;
     const wantsFile = index === parts.length - 1 && kind === 'file';
-    if (wantsFile ? !statSync(real).isFile() : !statSync(real).isDirectory()) return `${name} is not a ${wantsFile ? 'file' : 'directory'}. Nothing was written.`;
+
+    if (wantsFile ? !statSync(real).isFile() : !statSync(real).isDirectory())
+      return `${name} is not a ${wantsFile ? 'file' : 'directory'}. Nothing was written.`;
     if (wantsFile) {
       try {
         accessSync(real, constants.R_OK);
@@ -77,6 +105,7 @@ export function unsafePath(root: string, file: string, kind: 'file' | 'directory
       }
     }
   }
+
   return undefined;
 }
 
@@ -86,15 +115,19 @@ export function unsafePath(root: string, file: string, kind: 'file' | 'directory
  */
 export function unwritablePath(root: string, file: string): string | undefined {
   let directory = dirname(file);
+
   while (!exists(directory) && directory !== root && directory !== dirname(directory)) directory = dirname(directory);
   // Each directory with the path the message shows: the target's is made relative to the real root, as its own path is real.
   const directories: (readonly [string, string])[] = [[directory, relative(root, directory)]];
+
   try {
     const target = dirname(realpathSync.native(file));
+
     if (target !== realpathSync.native(directory)) directories.push([target, relative(realpathSync.native(root), target)]);
   } catch {
     // A file that is not there, or a link that leads nowhere, is judged elsewhere.
   }
+
   for (const [candidate, shown] of directories) {
     try {
       accessSync(candidate, constants.W_OK | constants.X_OK);
@@ -102,6 +135,7 @@ export function unwritablePath(root: string, file: string): string | undefined {
       return `${shown || '.'} is not writable. Nothing was written.`;
     }
   }
+
   return undefined;
 }
 
@@ -113,14 +147,17 @@ export function unwritablePath(root: string, file: string): string | undefined {
 export function writeAtomic(file: string, text: string): void {
   let target = file;
   let mode = 0o666;
+
   try {
     target = realpathSync.native(file);
     mode = statSync(target).mode & 0o777;
   } catch {
     // A new file takes the default permissions.
   }
+
   const temporary = join(dirname(target), `.${basename(target)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   const descriptor = openSync(temporary, 'wx', mode);
+
   try {
     writeFileSync(descriptor, text);
     fsyncSync(descriptor);
@@ -132,6 +169,7 @@ export function writeAtomic(file: string, text: string): void {
     } catch {
       // Already closed.
     }
+
     rmSync(temporary, { force: true });
     throw error;
   }

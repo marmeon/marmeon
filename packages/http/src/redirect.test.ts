@@ -9,7 +9,9 @@ import type { PageProps } from './view.ts';
 const router = new Router().load(
   defineRoutes((Route) => {
     Route.get('/users/:id', () => 'user').name('user-profile.show');
-    Route.localized().get('/about/:feature?', () => 'about').name('about');
+    Route.localized()
+      .get('/about/:feature?', () => 'about')
+      .name('about');
   }),
 );
 
@@ -21,18 +23,28 @@ describe('RedirectResult', () => {
   it('redirects to a URL or a named route', () => {
     expect(new RedirectResult('/login').toResponse(request(), { routes: router }).headers.get('location')).toBe('/login');
     const toRoute = new RedirectResult().route('user-profile.show', { id: 7 }).toResponse(request(), { routes: router });
+
     expect(toRoute.headers.get('location')).toBe('/users/7');
   });
 
   it('takes the request’s locale for a localized route that is given none — and keeps one it is given', () => {
     const to = (params: Record<string, string>, locale?: string) =>
-      new RedirectResult().route('about' as never, params as never).toResponse(request(), { routes: router, locale: locale }).headers.get('location');
+      new RedirectResult()
+        .route('about' as never, params as never)
+        .toResponse(request(), { routes: router, locale: locale })
+        .headers.get('location');
+
     expect(to({}, 'de')).toBe('/de/about');
     expect(to({ feature: 'x y' }, 'de')).toBe('/de/about/x%20y');
     expect(to({ locale: 'en' }, 'de')).toBe('/en/about');
     expect(() => to({}, undefined)).toThrow('Missing required parameter [locale]');
     // A route that is not localized takes no locale.
-    expect(new RedirectResult().route('user-profile.show', { id: 7 }).toResponse(request(), { routes: router, locale: 'de' }).headers.get('location')).toBe('/users/7');
+    expect(
+      new RedirectResult()
+        .route('user-profile.show', { id: 7 })
+        .toResponse(request(), { routes: router, locale: 'de' })
+        .headers.get('location'),
+    ).toBe('/users/7');
   });
 
   it('answers GET with 302 and other methods with 303, unless told otherwise', () => {
@@ -57,25 +69,52 @@ describe('RedirectResult', () => {
   });
 
   it('never turns the referring page into a location on another host', () => {
-    const back = (referer: string) => new RedirectResult().back('/dashboard').toResponse(request('POST', { referer }), { routes: router }).headers.get('location');
-    for (const referer of ['https://app.test//evil.example', 'http://app.test/\\evil.example', 'http://app.test\\\\evil.example', 'http://app.test/\t/evil.example']) {
+    const back = (referer: string) =>
+      new RedirectResult()
+        .back('/dashboard')
+        .toResponse(request('POST', { referer }), { routes: router })
+        .headers.get('location');
+
+    for (const referer of [
+      'https://app.test//evil.example',
+      'http://app.test/\\evil.example',
+      'http://app.test\\\\evil.example',
+      'http://app.test/\t/evil.example',
+    ]) {
       expect(back(referer), referer).toBe('/evil.example');
     }
+
     expect(back('http://app.test///evil.example/x?a=1')).toBe('/evil.example/x?a=1');
     expect(back('http://app.test//%2f/evil.example')).toBe('/%2f/evil.example');
     expect(back('http://app.test/%2f/evil.example')).toBe('/%2f/evil.example');
   });
 
   it('carries extra headers and fails loudly without a target', () => {
-    expect(new RedirectResult('/').header('x-reason', 'moved').toResponse(request(), { routes: router }).headers.get('x-reason')).toBe('moved');
+    expect(
+      new RedirectResult('/').header('x-reason', 'moved').toResponse(request(), { routes: router }).headers.get('x-reason'),
+    ).toBe('moved');
     expect(() => new RedirectResult().toResponse(request(), { routes: router })).toThrow('redirect() needs a target');
-    expect(() => new RedirectResult().route('nope').toResponse(request(), { routes: router })).toThrow('Route [nope] is not defined.');
+    expect(() => new RedirectResult().route('nope').toResponse(request(), { routes: router })).toThrow(
+      'Route [nope] is not defined.',
+    );
   });
 
   it('flashes with() data through the Flasher — and refuses to drop it silently without one', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
-    new RedirectResult('/').with('status', 'Saved.').with({ count: 2 }).toResponse(request(), { routes: router, flasher: flasher });
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
+
+    new RedirectResult('/')
+      .with('status', 'Saved.')
+      .with({ count: 2 })
+      .toResponse(request(), { routes: router, flasher: flasher });
     expect(flashed).toEqual({ status: 'Saved.', count: 2 });
 
     expect(() => new RedirectResult('/').with('status', 'x').toResponse(request(), { routes: router })).toThrow(
@@ -85,27 +124,84 @@ describe('RedirectResult', () => {
 
   it('queues flash() messages — each with an id of its own, the same message twice is two — and needs a session for them', () => {
     const queued: { id: string; key: string; data: unknown }[] = [];
-    const flasher = { flashData: () => {}, pull: () => undefined, queueFlash: (message: { id: string; key: string; data: unknown }) => void queued.push(message), queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false, flashed: () => undefined };
+    const flasher = {
+      flashData: () => {},
+      pull: () => undefined,
+      queueFlash: (message: { id: string; key: string; data: unknown }) => void queued.push(message),
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+      flashed: () => undefined,
+    };
     const saved = { kind: 'success', message: 'Saved.' };
-    new RedirectResult('/').flash('toast', saved).flash('toast', saved).toResponse(request('POST'), { routes: router, flasher: flasher });
-    expect(queued.map(({ key, data }) => ({ key, data }))).toEqual([{ key: 'toast', data: saved }, { key: 'toast', data: saved }]);
+
+    new RedirectResult('/')
+      .flash('toast', saved)
+      .flash('toast', saved)
+      .toResponse(request('POST'), { routes: router, flasher: flasher });
+    expect(queued.map(({ key, data }) => ({ key, data }))).toEqual([
+      { key: 'toast', data: saved },
+      { key: 'toast', data: saved },
+    ]);
     expect(new Set(queued.map((message) => message.id)).size).toBe(2);
-    expect(() => new RedirectResult('/').flash('toast', saved).toResponse(request(), { routes: router })).toThrow('redirect().flash() needs a session');
+    expect(() => new RedirectResult('/').flash('toast', saved).toResponse(request(), { routes: router })).toThrow(
+      'redirect().flash() needs a session',
+    );
   });
 
   it('goes to the intended page once (authenticate() stored it), else to the fallback target', () => {
     const stored: Record<string, unknown> = { [INTENDED_KEY]: '/users/7/edit?tab=links' };
-    const flasher = { flashData: () => {}, pull: (key: string) => { const value = stored[key]; delete stored[key]; return value; }, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false, flashed: () => undefined };
-    const intended = () => new RedirectResult().intended().route('user-profile.show', { id: 1 }).toResponse(request('POST'), { routes: router, flasher: flasher });
+    const flasher = {
+      flashData: () => {},
+      pull: (key: string) => {
+        const value = stored[key];
+
+        delete stored[key];
+
+        return value;
+      },
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+      flashed: () => undefined,
+    };
+    const intended = () =>
+      new RedirectResult()
+        .intended()
+        .route('user-profile.show', { id: 1 })
+        .toResponse(request('POST'), { routes: router, flasher: flasher });
+
     expect(intended().headers.get('location')).toBe('/users/7/edit?tab=links');
     expect(intended().headers.get('location')).toBe('/users/1'); // pulled: used once
-    expect(new RedirectResult('/home').intended().toResponse(request(), { routes: router }).headers.get('location')).toBe('/home'); // no session
+    expect(new RedirectResult('/home').intended().toResponse(request(), { routes: router }).headers.get('location')).toBe(
+      '/home',
+    ); // no session
   });
 
   it('reads the key of the context, and the default key without one', () => {
     const stored: Record<string, unknown> = { [INTENDED_KEY]: '/app-page', '_auth:office:intended': '/office-page' };
-    const flasher = { flashData: () => {}, pull: (key: string) => { const value = stored[key]; delete stored[key]; return value; }, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false, flashed: () => undefined };
-    const intended = (intendedKey?: string | null) => new RedirectResult('/home').intended().toResponse(request(), { routes: router, flasher: flasher, intendedKey }).headers.get('location');
+    const flasher = {
+      flashData: () => {},
+      pull: (key: string) => {
+        const value = stored[key];
+
+        delete stored[key];
+
+        return value;
+      },
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+      flashed: () => undefined,
+    };
+    const intended = (intendedKey?: string | null) =>
+      new RedirectResult('/home')
+        .intended()
+        .toResponse(request(), { routes: router, flasher: flasher, intendedKey })
+        .headers.get('location');
+
     expect(intended('_auth:office:intended')).toBe('/office-page');
     expect(intended('_auth:office:intended')).toBe('/home'); // pulled: used once, and the app's page was never read
     expect(intended(null)).toBe('/home'); // null: no key is read
@@ -116,9 +212,24 @@ describe('RedirectResult', () => {
   it('an intended URL pointing elsewhere is never followed (open redirect)', () => {
     for (const evil of ['//evil.test/phish', '/\\evil.test', 'https://evil.test/', '/\tevil', 'javascript:alert(1)', '', 42]) {
       expect(isLocalPath(evil), String(evil)).toBe(false);
-      const flasher = { flashData: () => {}, pull: () => evil, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false, flashed: () => undefined };
-      expect(new RedirectResult('/home').intended().toResponse(request(), { routes: router, flasher: flasher }).headers.get('location')).toBe('/home');
+      const flasher = {
+        flashData: () => {},
+        pull: () => evil,
+        queueFlash: () => {},
+        queueSentBack: () => {},
+        takeFlash: () => [],
+        hasFlash: () => false,
+        flashed: () => undefined,
+      };
+
+      expect(
+        new RedirectResult('/home')
+          .intended()
+          .toResponse(request(), { routes: router, flasher: flasher })
+          .headers.get('location'),
+      ).toBe('/home');
     }
+
     expect(isLocalPath('/users/1?q=a//b')).toBe(true);
     expect(isLocalPath('/a/..//evil.example')).toBe(false);
     expect(isLocalPath('/a/%2e%2e//evil.example')).toBe(false);
@@ -128,7 +239,15 @@ describe('RedirectResult', () => {
 
   it('never flashes a field with "password" in its name, files or the CSRF token', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const input = {
       email: 'ada@example.com',
       password: 'secret',
@@ -140,23 +259,42 @@ describe('RedirectResult', () => {
       avatar: new File(['x'], 'a.png'),
       nested: { password: 'deep', name: 'n' },
     };
+
     new RedirectResult('/').withInput(input).toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual({ email: 'ada@example.com', nested: { name: 'n' } });
   });
 
   it('drops a `__proto__` input and keeps one named like another Object member', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const input = JSON.parse('{"__proto__":{"admin":"yes"},"toString":"x"}') as Record<string, unknown>;
+
     new RedirectResult('/').withInput(input).toResponse(request('POST'), { routes: router, flasher: flasher });
     const old = flashed._old_input as Record<string, unknown>;
+
     expect(Object.keys(old)).toEqual(['toString']);
     expect(JSON.parse(JSON.stringify(old))).toEqual({ toString: 'x' });
   });
 
   it('flashes no one-time code, token, recovery code or card detail — but a zip code', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const input = {
       email: 'ada@example.com',
       otp: '123456',
@@ -179,42 +317,95 @@ describe('RedirectResult', () => {
       coupon_code: 'SAVE',
       payment: { card_number: '4242', city: 'Berlin' },
     };
+
     new RedirectResult('/').withInput(input).toResponse(request('POST'), { routes: router, flasher: flasher });
-    expect(flashed._old_input).toEqual({ email: 'ada@example.com', zip_code: '10115', footprint: 'f', rootPath: '/', language_code: 'de', promoCode: 'P', postalCode: '10115', country_code: 'DE', coupon_code: 'SAVE', payment: { city: 'Berlin' } });
+    expect(flashed._old_input).toEqual({
+      email: 'ada@example.com',
+      zip_code: '10115',
+      footprint: 'f',
+      rootPath: '/',
+      language_code: 'de',
+      promoCode: 'P',
+      postalCode: '10115',
+      country_code: 'DE',
+      coupon_code: 'SAVE',
+      payment: { city: 'Berlin' },
+    });
   });
 
   it('keeps a long field and the short ones — and leaves out only a string that alone cannot fit in 64 KiB', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const long = 'x'.repeat(5000);
-    const input = { email: 'ada@example.com', message: long, list: ['a', 'z'.repeat(1024 * 1024)], nested: { note: 'n', big: 'b'.repeat(70_000) }, body: 'x'.repeat(8 * 1024 * 1024) };
+    const input = {
+      email: 'ada@example.com',
+      message: long,
+      list: ['a', 'z'.repeat(1024 * 1024)],
+      nested: { note: 'n', big: 'b'.repeat(70_000) },
+      body: 'x'.repeat(8 * 1024 * 1024),
+    };
+
     new RedirectResult('/').withInput(input).toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual({ email: 'ada@example.com', message: long, list: ['a'], nested: { note: 'n' } });
   });
 
   it('leaves out a multi-byte string that alone exceeds 64 KiB as JSON, and keeps the short fields', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const input = { email: 'ada@example.com', euros: '€'.repeat(30_000), controls: '\u0001'.repeat(12_000) };
+
     new RedirectResult('/').withInput(input).toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual({ email: 'ada@example.com' });
   });
 
   it('bounds the flashed errors to 64 KiB: all while they fit, else the first message per field, else the first fields', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const flash = (errors: Record<string, string[]>) => {
       new RedirectResult('/').withErrors(errors).toResponse(request('POST'), { routes: router, flasher: flasher });
+
       return flashed.errors as Record<string, string[]>;
     };
     const normal = { email: ['Required.', 'Must be an email.'], name: ['Required.'] };
+
     expect(flash(normal)).toEqual(normal);
     // 30,000 invalid items of one list: one field with thousands of messages.
-    const list = { tags: Array.from({ length: 30_000 }, (_, index) => `Item ${index} must be a string.`), other: ['Bad.', 'Worse.'] };
+    const list = {
+      tags: Array.from({ length: 30_000 }, (_, index) => `Item ${index} must be a string.`),
+      other: ['Bad.', 'Worse.'],
+    };
+
     expect(flash(list)).toEqual({ tags: ['Item 0 must be a string.'], other: ['Bad.'] });
     // Thousands of fields: the first ones stay, in order, within the cap.
-    const wide = Object.fromEntries(Array.from({ length: 5000 }, (_, index) => [`items.${index}`, ['Must be a string.', 'Again.']]));
+    const wide = Object.fromEntries(
+      Array.from({ length: 5000 }, (_, index) => [`items.${index}`, ['Must be a string.', 'Again.']]),
+    );
     const kept = flash(wide);
+
     expect(Object.keys(kept).length).toBeGreaterThan(0);
     expect(Object.keys(kept).length).toBeLessThan(5000);
     expect(Object.keys(kept)[0]).toBe('items.0');
@@ -223,22 +414,48 @@ describe('RedirectResult', () => {
 
   it('flashes no input at all above 64 KiB — and keeps the errors', () => {
     const flashed: Record<string, unknown> = {};
-    const flasher = { flashData: (key: string, value: unknown) => (flashed[key] = value), flashed: (key: string) => flashed[key], pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false };
+    const flasher = {
+      flashData: (key: string, value: unknown) => (flashed[key] = value),
+      flashed: (key: string) => flashed[key],
+      pull: () => undefined,
+      queueFlash: () => {},
+      queueSentBack: () => {},
+      takeFlash: () => [],
+      hasFlash: () => false,
+    };
     const input = Object.fromEntries(Array.from({ length: 70 }, (_, index) => [`field${index}`, 'v'.repeat(1000)]));
-    new RedirectResult('/').withInput(input).withErrors({ field0: ['Required.'] }).toResponse(request('POST'), { routes: router, flasher: flasher });
+
+    new RedirectResult('/')
+      .withInput(input)
+      .withErrors({ field0: ['Required.'] })
+      .toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual({});
     expect(flashed.errors).toEqual({ field0: ['Required.'] });
     // Just below the cap everything stays; multi-byte text counts by its bytes.
     const small = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}`, 'v'.repeat(1000)]));
+
     new RedirectResult('/').withInput(small).toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual(small);
     const wide = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`f${index}`, '€'.repeat(1500)]));
+
     new RedirectResult('/').withInput(wide).toResponse(request('POST'), { routes: router, flasher: flasher });
     expect(flashed._old_input).toEqual({});
   });
 
   it('hides every clearly secret name the log redactor hides — the two lists name the same terms', () => {
-    const secret = ['password', 'new_password', 'passcode', 'token', 'api_token', 'secret', 'client_secret', 'api_key', 'apiKey', 'signature'];
+    const secret = [
+      'password',
+      'new_password',
+      'passcode',
+      'token',
+      'api_token',
+      'secret',
+      'client_secret',
+      'api_key',
+      'apiKey',
+      'signature',
+    ];
+
     expect(secret.filter((name) => !REDACTED_KEYS.test(name))).toEqual([]);
     expect(secret.filter((name) => !isSensitiveField(name))).toEqual([]);
   });
@@ -256,8 +473,10 @@ describe('RedirectResult', () => {
 class UpdateThingController extends Controller {
   async handle(ctx: HttpContext) {
     const input = await ctx.input();
+
     if (!input.name) return this.back();
     if (input.name === 'x') return this.redirect().route('things.show', { id: 1 });
+
     return this.view('things/Edit', { saved: true });
   }
 }
@@ -278,6 +497,7 @@ describe('types', () => {
   it('guards input, cookies and redirects', () => {
     const check = async (ctx: HttpContext) => {
       const input = await ctx.input();
+
       // @ts-expect-error -- input values are unknown until validated, not any
       input.name.toUpperCase();
       // @ts-expect-error -- cookie values are strings
@@ -287,6 +507,7 @@ describe('types', () => {
       // @ts-expect-error -- 304 is not a redirect status
       new RedirectResult('/').status(304);
     };
+
     expect(check).toBeTypeOf('function');
   });
 });

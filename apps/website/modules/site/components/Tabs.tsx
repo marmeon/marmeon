@@ -26,7 +26,16 @@ export interface TabsProps {
  * Tabs as progressive enhancement: the server's HTML stacks every item under its heading, so nothing depends on JavaScript. After hydration
  * the same items become an ARIA tablist (automatic activation, arrow keys by orientation, `Home` and `End`).
  */
-export function Tabs({ label, items, idPrefix, orientation = 'horizontal', stackAs = 'div', itemClassName, headingLevel = 3, className }: TabsProps) {
+export function Tabs({
+  label,
+  items,
+  idPrefix,
+  orientation = 'horizontal',
+  stackAs = 'div',
+  itemClassName,
+  headingLevel = 3,
+  className,
+}: TabsProps) {
   const hydrated = useHydrated();
   const [selected, setSelected] = useState(0);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -55,7 +64,9 @@ export function Tabs({ label, items, idPrefix, orientation = 'horizontal', stack
   const onKeyDown = (event: KeyboardEvent) => {
     const [previous, next] = orientation === 'vertical' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
     const last = items.length - 1;
-    const target = { [previous]: (selected + last) % items.length, [next]: (selected + 1) % items.length, Home: 0, End: last }[event.key];
+    const target = { [previous]: (selected + last) % items.length, [next]: (selected + 1) % items.length, Home: 0, End: last }[
+      event.key
+    ];
     if (target === undefined) return;
     event.preventDefault();
     select(target);

@@ -1,6 +1,17 @@
 // Type guarantees of the query builder's names — checked by `tsc` (pnpm build / typecheck), never run.
 import type { Kysely, Transaction as KyselyTransaction } from 'kysely';
-import type { Connection, Generated, NewRow, NewRowOf, Row, RowOf, RowUpdate, RowUpdateOf, SelectQuery, Transaction } from './index.ts';
+import type {
+  Connection,
+  Generated,
+  NewRow,
+  NewRowOf,
+  Row,
+  RowOf,
+  RowUpdate,
+  RowUpdateOf,
+  SelectQuery,
+  Transaction,
+} from './index.ts';
 // @ts-expect-error — the builder's own names are not exported
 import type { Insertable, Selectable, Updateable } from './index.ts';
 // @ts-expect-error — `Kysely` is not exported either; `Connection` is the same type
@@ -20,7 +31,11 @@ function assert<T extends true>(): T | undefined {
   return undefined;
 }
 
-export function builderTypes(db: Connection<Tables>, trx: Transaction<Tables>, select: SelectQuery<Tables, 'users', { id: number }>) {
+export function builderTypes(
+  db: Connection<Tables>,
+  trx: Transaction<Tables>,
+  select: SelectQuery<Tables, 'users', { id: number }>,
+) {
   assert<Equal<RowOf<Users>, { id: number; name: string; email: string | null }>>();
   assert<Equal<Connection<Tables>, Kysely<Tables>>>();
   assert<Equal<Transaction<Tables>, KyselyTransaction<Tables>>>();
@@ -36,6 +51,7 @@ export function builderTypes(db: Connection<Tables>, trx: Transaction<Tables>, s
 
   void db.selectFrom('users').selectAll().execute();
   void trx.updateTable('users').set(change);
+
   return [added, withId, missing, wrong];
 }
 

@@ -31,10 +31,14 @@ export interface SearchIndexStatics {
 export type SearchIndexClass<I extends SearchIndex<any> = SearchIndex<any>> = SearchIndexStatics & (new (...args: any[]) => I);
 
 /** The row type an index class reads from its source, taken from its `toDocument()`. */
-export type IndexRowOf<I extends SearchIndexClass> = InstanceType<I>['toDocument'] extends (row: infer Row) => unknown ? Row : never;
+export type IndexRowOf<I extends SearchIndexClass> = InstanceType<I>['toDocument'] extends (row: infer Row) => unknown
+  ? Row
+  : never;
 
 /** The type of an index's key: the type of the key column in its rows, narrowed to a string or a number. */
-export type KeyOf<I extends SearchIndexClass> = I['key'] extends keyof IndexRowOf<I> ? Extract<IndexRowOf<I>[I['key']], string | number> : string | number;
+export type KeyOf<I extends SearchIndexClass> = I['key'] extends keyof IndexRowOf<I>
+  ? Extract<IndexRowOf<I>[I['key']], string | number>
+  : string | number;
 
 /**
  * The names of the filters an index declares; for a union of indexes, the names of any of them. A list written without `as const`
@@ -45,14 +49,24 @@ export type FilterNamesOf<I extends SearchIndexClass> = DeclaredFilters<I>;
 // The two below read the statics structurally, without the constraint `SearchIndexClass`: checking that constraint inside the
 // return type of a class's own toDocument() compares the class with itself and never ends.
 type DeclaredFields<I> = I extends { readonly fields: infer Fields } ? keyof Fields & string : never;
-type DeclaredFilters<I> = I extends { readonly filters: infer List } ? (List extends readonly unknown[] ? KnownNames<List[number]> : never) : never;
+type DeclaredFilters<I> = I extends { readonly filters: infer List }
+  ? List extends readonly unknown[]
+    ? KnownNames<List[number]>
+    : never
+  : never;
 
 /** The literal names of a declared filter list; `string`, from a list written without `as const`, is none. */
 type KnownNames<Name> = string extends Name ? never : Name & string;
 
 /** The filter names every index of the union `I` declares. */
 type CommonFilterNames<I extends SearchIndexClass> =
-  FilterNamesOf<I> extends infer Name ? (Name extends string ? (false extends (I extends SearchIndexClass ? (Name extends FilterNamesOf<I> ? true : false) : never) ? never : Name) : never) : never;
+  FilterNamesOf<I> extends infer Name
+    ? Name extends string
+      ? false extends (I extends SearchIndexClass ? (Name extends FilterNamesOf<I> ? true : false) : never)
+        ? never
+        : Name
+      : never
+    : never;
 
 /**
  * The filters a search over the indexes `I` takes: only names every one of them declares, each with one value or a non-empty list of

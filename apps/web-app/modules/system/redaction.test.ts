@@ -24,7 +24,11 @@ describe('what bootstrap/app.ts adds to the redactor', () => {
       },
     });
     const app = await createTestApp(application, {
-      override: (container) => container.instance(Logger, createPinoLogger({ level: 'info', format: 'json' }, { destination: stream, app: container.make(Application) })),
+      override: (container) =>
+        container.instance(
+          Logger,
+          createPinoLogger({ level: 'info', format: 'json' }, { destination: stream, app: container.make(Application) }),
+        ),
     });
     const logger = app.application.container.make(Logger);
     logger.info('Payout sent', { iban: 'DE89370400440532013000', note: `partner answered with ${partnerKey}` });
@@ -40,11 +44,18 @@ describe('what bootstrap/app.ts adds to the redactor', () => {
     // The core's field list knows `iban`; `national_id` is a name only the app added, so only the session's filter can drop it.
     const nationalId = 'ID-7741-0093';
     const failed = await app
-      .post('/register', { form: { name: 'Ada Lovelace', email: 'nope', national_id: nationalId }, headers: { referer: 'http://localhost/register' } })
+      .post('/register', {
+        form: { name: 'Ada Lovelace', email: 'nope', national_id: nationalId },
+        headers: { referer: 'http://localhost/register' },
+      })
       .assertRedirect('/register')
       .assertSessionHas('_old_input', { name: 'Ada Lovelace', email: 'nope' });
     expect(JSON.stringify(failed.session())).not.toContain(nationalId);
-    await app.withCookie(session, failed.cookie(session)!).navigating().get('/register').assertPage('auth/Register', { old: { name: 'Ada Lovelace', email: 'nope' } });
+    await app
+      .withCookie(session, failed.cookie(session)!)
+      .navigating()
+      .get('/register')
+      .assertPage('auth/Register', { old: { name: 'Ada Lovelace', email: 'nope' } });
   });
 
   it("gives the same redactor to the app's stored errors", async () => {

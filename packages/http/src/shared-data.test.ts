@@ -12,6 +12,7 @@ describe('SharedData', () => {
   it('resolves plain and lazy values — a lazy one at most once per request', async () => {
     let evaluated = 0;
     const shared = new SharedData().share('locale', 'de').share('counter', async () => ++evaluated);
+
     expect(shared.has('counter')).toBe(true);
     expect(await shared.resolve()).toEqual({ locale: 'de', counter: 1 });
     expect(await shared.resolve()).toEqual({ locale: 'de', counter: 1 });
@@ -27,8 +28,10 @@ describe('SharedData', () => {
       .share('counter', async () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
         events.push('counter settled');
+
         return 1;
       });
+
     await expect(shared.resolve()).rejects.toThrow('locale failed');
     events.push('rejected');
     expect(events).toEqual(['counter settled', 'rejected']);
@@ -36,6 +39,7 @@ describe('SharedData', () => {
 
   it('checks keys and values against SharedProps', () => {
     const shared = new SharedData();
+
     // @ts-expect-error -- `locale` is a string
     shared.share('locale', 1);
     // @ts-expect-error -- `theme` is not a shared prop

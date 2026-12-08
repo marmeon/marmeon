@@ -2,7 +2,18 @@ import type { InferInput, InferOutput } from '@marmeon/core';
 import * as engine from './engine.ts';
 import type { RuleMessage } from './engine.ts';
 import type { ValidationContext } from '@marmeon/router';
-import { ArrayRule, definition, holding, NumberRule, objectRule, Rule, StringRule, ZONE_FIELD, type ObjectRule, type Shape } from './rule.ts';
+import {
+  ArrayRule,
+  definition,
+  holding,
+  NumberRule,
+  objectRule,
+  Rule,
+  StringRule,
+  ZONE_FIELD,
+  type ObjectRule,
+  type Shape,
+} from './rule.ts';
 
 /** A number option of `r.in()` as a form or a URL sends it: `25` → `'25'`. */
 type Spelled<T> = T extends number ? `${T}` : never;
@@ -33,24 +44,37 @@ export type CheckQueryFields<S extends Shape> = {
  * field of the object holds (the object reads it once that field is valid) — or a function of the request's context, for a zone
  * the request knows (the signed-in user's).
  */
-export type LocalDateTimeZone = string | { readonly field: string } | ((request: ValidationContext | undefined) => string | undefined);
+export type LocalDateTimeZone =
+  | string
+  | { readonly field: string }
+  | ((request: ValidationContext | undefined) => string | undefined);
 
 function localDateTime(zone: LocalDateTimeZone): Rule<string, string> {
   if (typeof zone === 'string') {
-    if (!engine.isTimeZone(zone)) throw new RangeError(`r.localDateTime() needs a time zone like 'Europe/Berlin', got ${JSON.stringify(zone)}.`);
+    if (!engine.isTimeZone(zone))
+      throw new RangeError(`r.localDateTime() needs a time zone like 'Europe/Berlin', got ${JSON.stringify(zone)}.`);
+
     return new Rule(definition(() => engine.localDateTimeEngine(zone)));
   }
+
   if (typeof zone === 'function') {
     return new Rule(definition((context) => engine.localDateTimeEngine(zone(context.request)), { contextual: true }));
   }
+
   const { field } = zone;
-  if (typeof field !== 'string' || field === '') throw new TypeError('r.localDateTime({ field }) needs the name of the field that holds the zone.');
+
+  if (typeof field !== 'string' || field === '')
+    throw new TypeError('r.localDateTime({ field }) needs the name of the field that holds the zone.');
+
   return new Rule(
     definition(
       (context) => {
         if (context.zoneSibling !== true) {
-          throw new TypeError(`r.localDateTime({ field: '${field}' }) reads the zone of another field — put it directly in an r.object({ … }) next to that field.`);
+          throw new TypeError(
+            `r.localDateTime({ field: '${field}' }) reads the zone of another field — put it directly in an r.object({ … }) next to that field.`,
+          );
         }
+
         return engine.pendingLocalDateTimeEngine();
       },
       // Built per object (it asks for the flag), never once for all.
@@ -70,15 +94,30 @@ function stringRule(): StringRule {
   return new StringRule(definition(engine.stringEngine, { keepsEmpty: true }));
 }
 
-function choice<const T extends readonly (string | number)[]>(values: T, key: 'in'): Rule<T[number], T[number] | Spelled<T[number]>> {
+function choice<const T extends readonly (string | number)[]>(
+  values: T,
+  key: 'in',
+): Rule<T[number], T[number] | Spelled<T[number]>> {
   if (values.length === 0) throw new RangeError('r.in() needs at least one value.');
   const spelled = new Map<unknown, T[number]>();
+
   for (const value of values) {
     spelled.set(value, value);
     if (typeof value === 'number') spelled.set(String(value), value);
   }
+
   // `''` is a value only where it is one of the options; else it is a form's empty field — missing (a `<select>`'s placeholder).
-  return new Rule(definition(() => engine.typed(key, (value) => spelled.has(value), (value) => spelled.get(value)), { keepsEmpty: spelled.has('') }));
+  return new Rule(
+    definition(
+      () =>
+        engine.typed(
+          key,
+          (value) => spelled.has(value),
+          (value) => spelled.get(value),
+        ),
+      { keepsEmpty: spelled.has('') },
+    ),
+  );
 }
 
 /**
@@ -97,34 +136,58 @@ export const rules = {
   integer: (): NumberRule => numberRule().integer(),
 
   /** true or false — and `1`/`0`, `'on'`/`'off'`, `'yes'`/`'no'`, `'true'`/`'false'` (forms, URLs). */
-  boolean: (): Rule<boolean, BooleanInput> => new Rule(definition(() => engine.typed('boolean', (value) => engine.toBoolean(value) !== undefined, engine.toBoolean))),
+  boolean: (): Rule<boolean, BooleanInput> =>
+    new Rule(definition(() => engine.typed('boolean', (value) => engine.toBoolean(value) !== undefined, engine.toBoolean))),
 
   /** Accepted — a ticked checkbox (`on`), `yes`, `1`, `true` (terms of service). Becomes `true`. */
   accepted: (): Rule<true, AcceptedInput> =>
     // Missing is "must be accepted" too (an unticked checkbox sends nothing), not "required".
-    new Rule(definition(() => engine.runsWhenMissing(engine.typed('accepted', (value) => engine.toBoolean(value) === true, () => true, engine.message('accepted'))))),
+    new Rule(
+      definition(() =>
+        engine.runsWhenMissing(
+          engine.typed(
+            'accepted',
+            (value) => engine.toBoolean(value) === true,
+            () => true,
+            engine.message('accepted'),
+          ),
+        ),
+      ),
+    ),
 
   /**
    * One of `values`. Numbers are taken as a form or a URL spells them too (`'25'` for `25`). `''` is a value only
    * when it is one of them; else an empty field (a `<select>`'s placeholder) counts as missing for `.optional()`/`.default()`.
    */
-  in: <const T extends readonly [string | number, ...(string | number)[]]>(values: T): Rule<T[number], T[number] | Spelled<T[number]>> => choice(values, 'in'),
+  in: <const T extends readonly [string | number, ...(string | number)[]]>(
+    values: T,
+  ): Rule<T[number], T[number] | Spelled<T[number]>> => choice(values, 'in'),
 
   /** Exactly `value`. */
   literal: <const T extends string | number>(value: T): Rule<T, T | Spelled<T>> => choice([value] as const, 'in') as never,
 
   /** One of the rules — the first that takes the value. */
-  union: <const R extends readonly [Rule<any, any>, ...Rule<any, any>[]]>(options: R): Rule<OutputOf<R[number]>, InputOf<R[number]>> => {
+  union: <const R extends readonly [Rule<any, any>, ...Rule<any, any>[]]>(
+    options: R,
+  ): Rule<OutputOf<R[number]>, InputOf<R[number]>> => {
     const async = options.some((option) => option['~rule'].async);
+
     return new Rule(
       holding(
-        definition((context) => engine.unionEngine(options.map((option) => option['~engine'](context)), async), {
-          async,
-          contextual: options.some((option) => option['~rule'].contextual),
-          container: true,
-          // `''` is a value when one of the rules takes it.
-          keepsEmpty: options.some((option) => option['~rule'].keepsEmpty),
-        }),
+        definition(
+          (context) =>
+            engine.unionEngine(
+              options.map((option) => option['~engine'](context)),
+              async,
+            ),
+          {
+            async,
+            contextual: options.some((option) => option['~rule'].contextual),
+            container: true,
+            // `''` is a value when one of the rules takes it.
+            keepsEmpty: options.some((option) => option['~rule'].keepsEmpty),
+          },
+        ),
         { kind: 'union', options },
       ),
     );
@@ -140,8 +203,10 @@ export const rules = {
    * const slug = r.value<string>((value) => (typeof value === 'string' && /^[a-z0-9-]{1,40}$/.test(value) ? undefined : 'teams.validation.slug'));
    * ```
    */
-  value: <Output, Input = Output>(check: (value: unknown) => RuleMessage | undefined | void, options: { readonly meta?: Readonly<Record<symbol, unknown>> } = {}): Rule<Output, Input> =>
-    new Rule(definition(() => engine.valueEngine(check), { meta: options.meta ?? {} })),
+  value: <Output, Input = Output>(
+    check: (value: unknown) => RuleMessage | undefined | void,
+    options: { readonly meta?: Readonly<Record<symbol, unknown>> } = {},
+  ): Rule<Output, Input> => new Rule(definition(() => engine.valueEngine(check), { meta: options.meta ?? {} })),
 
   /** An object of fields — a form's body. Fields the shape does not name are left out. */
   object: <const S extends Shape>(shape: S): ObjectRule<S> => objectRule(shape),
@@ -203,7 +268,13 @@ export const rules = {
   /** A port number, 1–65535. */
   port: (): Rule<number, number | `${number}`> =>
     new Rule(
-      definition(() => engine.pipeEngine(numberEngine(), [engine.check((value: number) => Number.isSafeInteger(value) && value >= 1 && value <= 65535, engine.message('port'))], false)),
+      definition(() =>
+        engine.pipeEngine(
+          numberEngine(),
+          [engine.check((value: number) => Number.isSafeInteger(value) && value >= 1 && value <= 65535, engine.message('port'))],
+          false,
+        ),
+      ),
     ),
 
   /** A comma-separated list (`ada@example.com, alan@example.com`) or a list — each item checked by `item`. */

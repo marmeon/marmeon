@@ -7,7 +7,18 @@ import { pageQuery } from '@marmeon/http/client/adapter';
 
 describe('the entries of the client core', () => {
   it('keeps what only a UI adapter builds on out of @marmeon/http/client', () => {
-    for (const name of ['Navigator', 'defineFeature', 'Region', 'RegionOwner', 'readInitialPage', 'hasServerMarkup', 'loadHistoryFallback', 'formEntries', 'pageInfo', 'scriptJson']) {
+    for (const name of [
+      'Navigator',
+      'defineFeature',
+      'Region',
+      'RegionOwner',
+      'readInitialPage',
+      'hasServerMarkup',
+      'loadHistoryFallback',
+      'formEntries',
+      'pageInfo',
+      'scriptJson',
+    ]) {
       expect(client, name).not.toHaveProperty(name);
       expect(adapter, name).toHaveProperty(name);
     }
@@ -20,7 +31,24 @@ describe('the entries of the client core', () => {
   });
 
   it('keeps the features only an adapter attaches in @marmeon/http/client/adapter', () => {
-    for (const name of ['actions', 'islands', 'layers', 'live', 'liveValidation', 'prefetch', 'optimistic', 'remember', 'guard', 'instant', 'revalidateOnBack', 'queryState', 'selection', 'uploads', 'viewTransitions', 'devtools']) {
+    for (const name of [
+      'actions',
+      'islands',
+      'layers',
+      'live',
+      'liveValidation',
+      'prefetch',
+      'optimistic',
+      'remember',
+      'guard',
+      'instant',
+      'revalidateOnBack',
+      'queryState',
+      'selection',
+      'uploads',
+      'viewTransitions',
+      'devtools',
+    ]) {
       expect(client, name).not.toHaveProperty(name);
       expect(adapter, name).toHaveProperty(name);
     }

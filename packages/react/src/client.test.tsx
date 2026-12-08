@@ -21,11 +21,14 @@ function Profile({ name, lastLoginAt }: { name: string; lastLoginAt: string }) {
 }
 
 let onServer = true;
+
 /** A part that fails on the server (after the shell) and renders in the browser. */
 function Part() {
   if (onServer) throw new Error('the database went away');
+
   return <b>in the browser</b>;
 }
+
 function WithPart() {
   return (
     <main>
@@ -62,7 +65,8 @@ async function start() {
 const notice = () => document.querySelector('[data-marmeon-hydration]');
 
 /** Console errors — but not React's warning about two renderers in one process (the test renders server and browser side by side). */
-const reported = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'));
+const reported = (spy: { mock: { calls: unknown[][] } }) =>
+  spy.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'));
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -76,6 +80,7 @@ describe('createMarmeonApp — hydration', () => {
   it('hydrates markup rendered from the page object the browser gets — no mismatch, nothing reported', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sent = page({ name: 'Ada', lastLoginAt: at.toISOString() });
+
     serve(sent, await ssr(sent));
     await start();
     expect(document.querySelector('time')?.textContent).toBe('2026-10-01T12:00:00.600Z');
@@ -85,21 +90,32 @@ describe('createMarmeonApp — hydration', () => {
 
   it('makes a hydration mismatch visible in development: the page named on the console and in a notice', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     // The server renders a Date, the browser the string of its page object.
-    serve(page({ name: 'Ada', lastLoginAt: at.toISOString() }), await ssr(page({ name: 'Ada', lastLoginAt: at as unknown as string })));
+    serve(
+      page({ name: 'Ada', lastLoginAt: at.toISOString() }),
+      await ssr(page({ name: 'Ada', lastLoginAt: at as unknown as string })),
+    );
     await start();
-    expect(errors).toHaveBeenCalledWith(expect.stringContaining('[marmeon] Hydration mismatch in [users/Profile]'), expect.anything());
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining('[marmeon] Hydration mismatch in [users/Profile]'),
+      expect.anything(),
+    );
     expect(notice()?.textContent).toContain('Hydration mismatch in [users/Profile]');
     // React rendered it again in the browser — from the page object.
     expect(document.querySelector('time')?.textContent).toBe('2026-10-01T12:00:00.600Z');
   });
 
-  it('hands the mismatch to the devtools\' dev hook — and the navigator when it is made — where the bar set one', async () => {
+  it("hands the mismatch to the devtools' dev hook — and the navigator when it is made — where the bar set one", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const hook = { navigator: vi.fn(), recoverable: vi.fn() };
+
     (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__ = hook;
     try {
-      serve(page({ name: 'Ada', lastLoginAt: at.toISOString() }), await ssr(page({ name: 'Ada', lastLoginAt: at as unknown as string })));
+      serve(
+        page({ name: 'Ada', lastLoginAt: at.toISOString() }),
+        await ssr(page({ name: 'Ada', lastLoginAt: at as unknown as string })),
+      );
       await start();
       // React renders the tree again after the mismatch — with a navigator of its own each time.
       expect(hook.navigator).toHaveBeenCalled();
@@ -110,16 +126,21 @@ describe('createMarmeonApp — hydration', () => {
     }
   });
 
-  it('reports a mismatch like production without NODE_ENV: no notice, no explanation, no devtools hook — React\'s report only', async () => {
+  it("reports a mismatch like production without NODE_ENV: no notice, no explanation, no devtools hook — React's report only", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const reportError = vi.fn();
+
     vi.stubGlobal('reportError', reportError);
     const hook = { navigator: vi.fn(), recoverable: vi.fn() };
+
     (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__ = hook;
     try {
       // Server and browser render without NODE_ENV — production: a negative check (`!== 'production'`) would take the development branch.
       vi.stubEnv('NODE_ENV', undefined);
-      serve(page({ name: 'Ada', lastLoginAt: at.toISOString() }), await ssr(page({ name: 'Ada', lastLoginAt: at as unknown as string })));
+      serve(
+        page({ name: 'Ada', lastLoginAt: at.toISOString() }),
+        await ssr(page({ name: 'Ada', lastLoginAt: at as unknown as string })),
+      );
       await start();
       expect(notice()?.textContent ?? null, 'the development notice').toBeNull();
       expect(hook.recoverable).not.toHaveBeenCalled();
@@ -135,6 +156,7 @@ describe('createMarmeonApp — hydration', () => {
 
   it('renders the page itself when the server sent no markup (SSR failed or is off) — no hydration, no mismatch', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     serve(page({ name: 'Ada', lastLoginAt: at.toISOString() }), '');
     await start();
     expect(document.querySelector('p')?.textContent).toBe('Ada 2026-10-01T12:00:00.600Z');
@@ -145,16 +167,21 @@ describe('createMarmeonApp — hydration', () => {
   it('takes over a part that failed on the server — and says so, not "mismatch"', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sent: PageObject = { component: 'users/WithPart', props: {}, url: '/', version: null };
+
     serve(sent, await ssr(sent));
     onServer = false;
     await start();
     expect(document.querySelector('b')?.textContent).toBe('in the browser');
-    expect(errors).toHaveBeenCalledWith(expect.stringContaining('[marmeon] A part of [users/WithPart] failed on the server'), expect.anything());
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining('[marmeon] A part of [users/WithPart] failed on the server'),
+      expect.anything(),
+    );
   });
 });
 
 describe('createMarmeonApp — tab sync', () => {
-  const attached = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map(([feature]) => (feature as { name: string }).name);
+  const attached = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.map(([feature]) => (feature as { name: string }).name);
 
   it('attaches tab sync by default — loaded with the first page, before hydrating: the navigator has it from the start', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -162,6 +189,7 @@ describe('createMarmeonApp — tab sync', () => {
     vi.spyOn(window, 'fetch').mockImplementation(async () => Response.json({ epoch: 'e1' }));
     const use = vi.spyOn(Navigator.prototype, 'use');
     const sent = { ...page({ name: 'Ada', lastLoginAt: at.toISOString() }), epoch: 'e1' };
+
     serve(sent, await ssr(sent));
     await start();
     expect(attached(use)).toContain('tabSync');
@@ -169,7 +197,13 @@ describe('createMarmeonApp — tab sync', () => {
     // (The test's own server render made a navigator too — happy-dom has a window.) The app's first features: the History fallback
     // (happy-dom has no Navigation API), then tab sync.
     const app = use.mock.contexts[use.mock.calls.findIndex(([feature]) => (feature as { name: string }).name === 'tabSync')];
-    expect(use.mock.calls.filter((_, index) => use.mock.contexts[index] === app).map(([feature]) => (feature as { name: string }).name).slice(0, 2)).toEqual(['history', 'tabSync']);
+
+    expect(
+      use.mock.calls
+        .filter((_, index) => use.mock.contexts[index] === app)
+        .map(([feature]) => (feature as { name: string }).name)
+        .slice(0, 2),
+    ).toEqual(['history', 'tabSync']);
   });
 
   it('tabSync: false leaves it out — and its chunk is never loaded', async () => {
@@ -177,6 +211,7 @@ describe('createMarmeonApp — tab sync', () => {
     const use = vi.spyOn(Navigator.prototype, 'use');
     const lazy = await import('@marmeon/http/client/adapter');
     const sent = page({ name: 'Ada', lastLoginAt: at.toISOString() });
+
     serve(sent, await ssr(sent));
     await act(async () => {
       await createMarmeonApp({ resolve, tabSync: false });
@@ -188,12 +223,14 @@ describe('createMarmeonApp — tab sync', () => {
 });
 
 describe('createMarmeonApp — the History fallback', () => {
-  const attached = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map(([feature]) => (feature as { name: string }).name);
+  const attached = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.map(([feature]) => (feature as { name: string }).name);
 
   it('loads it beside the first page where the browser has no Navigation API — attached from the start', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const use = vi.spyOn(Navigator.prototype, 'use');
     const sent = page({ name: 'Ada', lastLoginAt: at.toISOString() });
+
     serve(sent, await ssr(sent));
     await start();
     expect(window.navigation).toBeUndefined();
@@ -212,10 +249,12 @@ describe('createMarmeonApp — the History fallback', () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     };
+
     Object.defineProperty(window, 'navigation', { value: navigation, configurable: true });
     try {
       const use = vi.spyOn(Navigator.prototype, 'use');
       const sent = page({ name: 'Ada', lastLoginAt: at.toISOString() });
+
       serve(sent, await ssr(sent));
       await start();
       expect(attached(use)).not.toContain('history');

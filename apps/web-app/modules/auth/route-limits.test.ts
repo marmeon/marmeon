@@ -27,11 +27,28 @@ beforeEach(async () => {
 describe('the limits of the auth routes', () => {
   it('puts a throttle on every route that changes something and that a guest can reach', () => {
     const router = app.make(Router);
-    const names = (route: (typeof router.routes)[number]) => router.middlewareFor(route).map((middleware) => (middleware as { name: string }).name);
-    const guestPosts = router.routes.filter((route) => route.methods.some((method) => method !== 'GET' && method !== 'HEAD') && !names(route).some((name) => name.startsWith('authenticate')) && !OUTSIDE_THE_MODULE.some((path) => path.test(route.path)));
+    const names = (route: (typeof router.routes)[number]) =>
+      router.middlewareFor(route).map((middleware) => (middleware as { name: string }).name);
+    const guestPosts = router.routes.filter(
+      (route) =>
+        route.methods.some((method) => method !== 'GET' && method !== 'HEAD') &&
+        !names(route).some((name) => name.startsWith('authenticate')) &&
+        !OUTSIDE_THE_MODULE.some((path) => path.test(route.path)),
+    );
     // The guest routes of the module are among them: a test that finds none would pass for nothing.
-    expect(guestPosts.map((route) => route.path)).toEqual(expect.arrayContaining(['/login', '/register', '/forgot-password', '/reset-password', '/two-factor-challenge', '/passkeys/sign-in']));
-    const unthrottled = guestPosts.filter((route) => !names(route).some((name) => name.startsWith('throttle:'))).map((route) => `${route.methods.join(',')} ${route.path}`);
+    expect(guestPosts.map((route) => route.path)).toEqual(
+      expect.arrayContaining([
+        '/login',
+        '/register',
+        '/forgot-password',
+        '/reset-password',
+        '/two-factor-challenge',
+        '/passkeys/sign-in',
+      ]),
+    );
+    const unthrottled = guestPosts
+      .filter((route) => !names(route).some((name) => name.startsWith('throttle:')))
+      .map((route) => `${route.methods.join(',')} ${route.path}`);
     expect(unthrottled).toEqual([]);
   });
 

@@ -17,7 +17,7 @@ function find(node: ReactNode, name: string): ReactElement<Record<string, unknow
   return find(element.props.children as ReactNode, name);
 }
 
-describe('the landing\'s Agents section tells the truth about the CLI', () => {
+describe("the landing's Agents section tells the truth about the CLI", () => {
   it('shows exactly the skills the CLI ships', () => {
     const shipped = readdirSync(join(cli, 'skills'), { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && existsSync(join(cli, 'skills', entry.name, 'SKILL.md')))
@@ -32,7 +32,9 @@ describe('the landing\'s Agents section tells the truth about the CLI', () => {
 
   it('prints the lines docs/agents.md shows, which a test of the CLI holds to the command', () => {
     const docs = readFileSync(join(cli, '../../docs/agents.md'), 'utf8');
-    expect(docs).toContain(`\`\`\`sh\n${AGENTS_INSTALL_COMMAND}\n\`\`\`\n\n\`\`\`txt\n${AGENTS_INSTALL_OUTPUT.join('\n')}\n\`\`\``);
+    expect(docs).toContain(
+      `\`\`\`sh\n${AGENTS_INSTALL_COMMAND}\n\`\`\`\n\n\`\`\`txt\n${AGENTS_INSTALL_OUTPUT.join('\n')}\n\`\`\``,
+    );
   });
 });
 

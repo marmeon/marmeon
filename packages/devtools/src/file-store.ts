@@ -3,7 +3,16 @@ import { appendFile, chmod, mkdir, open, readdir, rm, stat, type FileHandle } fr
 import { constants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AnyEntry } from './entry.ts';
-import { limitOf, matchesHead, type DevtoolsStore, type EntryHead, type EntryQuery, type EntryTail, type PruneResult, type StoreUsage } from './store.ts';
+import {
+  limitOf,
+  matchesHead,
+  type DevtoolsStore,
+  type EntryHead,
+  type EntryQuery,
+  type EntryTail,
+  type PruneResult,
+  type StoreUsage,
+} from './store.ts';
 
 /** What the file store takes: its directory and its size and age limits. See docs/devtools.md#where-the-entries-live. */
 export interface FileDevtoolsStoreOptions {
@@ -98,28 +107,39 @@ export class FileDevtoolsStore implements DevtoolsStore {
   write(entries: readonly AnyEntry[]): Promise<void> {
     if (entries.length === 0) return this.#writes;
     let data: string;
+
     try {
       data = `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
     } catch (error) {
       this.#onError(error, 'write');
+
       return this.#writes;
     }
+
     const bytes = Buffer.byteLength(data);
+
     this.#writes = this.#writes.then(async () => {
       try {
         if (!this.#directoryMade) {
           await this.#makeDirectory();
           this.#directoryMade = true;
         }
+
         const { target, rotated } = this.#target(bytes);
+
         if (!target.created) {
           // `ax` fails on an existing path (a planted symlink included); the entries hold mail bodies and job payloads, so owner-only.
           const handle = await open(target.path, 'ax', 0o600);
+
           await handle.close();
           target.created = true;
         }
+
         // Created again owner-only when another process removed the file meanwhile; never through a symlink.
-        await appendFile(target.path, data, { flag: constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, mode: 0o600 });
+        await appendFile(target.path, data, {
+          flag: constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+          mode: 0o600,
+        });
         target.bytes += bytes;
         this.#since += bytes;
         if (rotated || this.#checked + this.#since > this.maxBytes) await this.#prune();
@@ -130,6 +150,7 @@ export class FileDevtoolsStore implements DevtoolsStore {
         this.#onError(error, 'write');
       }
     });
+
     return this.#writes;
   }
 
@@ -141,7 +162,8 @@ export class FileDevtoolsStore implements DevtoolsStore {
     });
     try {
       await chmod(this.directory, 0o700);
-      for (const file of await readdir(this.directory)) if (file.endsWith('.ndjson')) await closeToOthers(join(this.directory, file));
+      for (const file of await readdir(this.directory))
+        if (file.endsWith('.ndjson')) await closeToOthers(join(this.directory, file));
     } catch (error) {
       // A directory of another owner (EPERM): the entries still work, only the mode stays as it is.
       this.#onError(error, 'write');
@@ -152,10 +174,14 @@ export class FileDevtoolsStore implements DevtoolsStore {
   #target(bytes: number): { target: Segment; rotated: boolean } {
     const hour = hourOf(this.#now());
     const current = this.#current;
-    if (current && current.hour === hour && (current.bytes === 0 || current.bytes + bytes <= this.#segmentMax)) return { target: current, rotated: false };
+
+    if (current && current.hour === hour && (current.bytes === 0 || current.bytes + bytes <= this.#segmentMax))
+      return { target: current, rotated: false };
     this.#segment++;
     const name = `${hour}-${this.#process}-${String(this.#segment).padStart(4, '0')}.ndjson`;
+
     this.#current = { path: join(this.directory, name), name, hour, bytes: 0, created: false };
+
     return { target: this.#current, rotated: current === undefined || current.hour !== hour };
   }
 
@@ -164,19 +190,25 @@ export class FileDevtoolsStore implements DevtoolsStore {
     const limit = limitOf(query);
     const cutoff = this.#now() - this.maxAgeMs;
     let start = this.#index.length - 1;
+
     if (query.before !== undefined) {
       const before = this.#byId.get(query.before);
+
       if (before) start = this.#position(before) - 1;
     }
+
     const term = query.search ? query.search.toLowerCase() : undefined;
     const reader = new LineReader(this.directory);
     const found: AnyEntry[] = [];
+
     try {
       for (let i = start; i >= 0 && found.length < limit; i--) {
         const head = this.#index[i]!;
+
         if (head.at < cutoff) break;
         if (!matchesHead(head, query)) continue;
         const entry = await reader.read(head);
+
         if (!entry) continue;
         if (term !== undefined && !JSON.stringify(entry).toLowerCase().includes(term)) continue;
         found.push(entry);
@@ -184,14 +216,17 @@ export class FileDevtoolsStore implements DevtoolsStore {
     } finally {
       await reader.close();
     }
+
     return found;
   }
 
   async get(id: string): Promise<AnyEntry | undefined> {
     await this.#sync();
     const head = this.#byId.get(id);
+
     if (!head || head.at < this.#now() - this.maxAgeMs) return undefined;
     const reader = new LineReader(this.directory);
+
     try {
       return await reader.read(head);
     } finally {
@@ -205,14 +240,17 @@ export class FileDevtoolsStore implements DevtoolsStore {
     const fresh = this.#arrivals.filter((head) => head.seq > cursor).slice(0, 1000);
     const reader = new LineReader(this.directory);
     const entries: AnyEntry[] = [];
+
     try {
       for (const head of fresh) {
         const entry = await reader.read(head);
+
         if (entry) entries.push(entry);
       }
     } finally {
       await reader.close();
     }
+
     return { entries, cursor: fresh.length > 0 ? fresh.at(-1)!.seq : Math.max(cursor, this.#seq) };
   }
 
@@ -230,10 +268,12 @@ export class FileDevtoolsStore implements DevtoolsStore {
 
   async prune(): Promise<PruneResult> {
     let result: PruneResult = { files: 0, bytes: 0 };
+
     this.#writes = this.#writes.then(async () => {
       result = await this.#prune();
     });
     await this.#writes;
+
     return result;
   }
 
@@ -241,7 +281,9 @@ export class FileDevtoolsStore implements DevtoolsStore {
     await this.#sync();
     let bytes = 0;
     const names = await this.#names();
+
     for (const name of names) bytes += (await stat(join(this.directory, name)).catch(() => undefined))?.size ?? 0;
+
     return { bytes, files: names.length, entries: this.#index.length };
   }
 
@@ -249,16 +291,21 @@ export class FileDevtoolsStore implements DevtoolsStore {
   async #prune(): Promise<PruneResult> {
     let removed = 0;
     let removedBytes = 0;
+
     try {
       const files: { name: string; size: number; mtime: number; end: number }[] = [];
+
       for (const name of await this.#names()) {
         const info = await stat(join(this.directory, name)).catch(() => undefined);
+
         // A file's entries are of the hour in its name (by the store's clock); a file named otherwise counts by its mtime.
         if (info) files.push({ name, size: info.size, mtime: info.mtimeMs, end: hourEnd(name) ?? info.mtimeMs });
       }
+
       files.sort((a, b) => a.end - b.end || a.mtime - b.mtime || (a.name < b.name ? -1 : 1));
       const cutoff = this.#now() - this.maxAgeMs;
       let total = files.reduce((sum, file) => sum + file.size, 0);
+
       for (const file of files) {
         if (file.end > cutoff && total <= this.maxBytes) break;
         await rm(join(this.directory, file.name), { force: true });
@@ -267,11 +314,13 @@ export class FileDevtoolsStore implements DevtoolsStore {
         removed++;
         removedBytes += file.size;
       }
+
       this.#checked = total;
       this.#since = 0;
     } catch (error) {
       this.#onError(error, 'prune');
     }
+
     return { files: removed, bytes: removedBytes };
   }
 
@@ -294,19 +343,24 @@ export class FileDevtoolsStore implements DevtoolsStore {
   async #refresh(): Promise<void> {
     const names = await this.#names();
     const present = new Set(names);
+
     for (const file of [...this.#files.keys()]) if (!present.has(file)) this.#forget(file);
     for (const name of names) {
       const info = await stat(join(this.directory, name)).catch(() => undefined);
+
       if (!info) {
         this.#forget(name);
         continue;
       }
+
       let state = this.#files.get(name);
+
       if (state && (state.ino !== info.ino || info.size < state.offset)) {
         // Removed and written anew (`devtools:clear` while a process writes): read it from the start.
         this.#forget(name);
         state = undefined;
       }
+
       state ??= { offset: 0, ino: info.ino };
       this.#files.set(name, state);
       if (info.size > state.offset) await this.#readAppended(name, state, info.size);
@@ -316,19 +370,24 @@ export class FileDevtoolsStore implements DevtoolsStore {
   /** Reads what was appended to `file` since `state.offset` — up to its last complete line. */
   async #readAppended(file: string, state: FileState, size: number): Promise<void> {
     const handle = await open(join(this.directory, file), 'r');
+
     try {
       const length = size - state.offset;
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await handle.read(buffer, 0, length, state.offset);
       const end = buffer.lastIndexOf(0x0a, bytesRead - 1);
+
       if (end === -1) return; // not one whole line yet
       let start = 0;
+
       while (start <= end) {
         const newline = buffer.indexOf(0x0a, start);
         const line = buffer.subarray(start, newline);
+
         if (line.length > 0) this.#add(file, state.offset + start, line);
         start = newline + 1;
       }
+
       state.offset += end + 1;
     } finally {
       await handle.close();
@@ -337,12 +396,15 @@ export class FileDevtoolsStore implements DevtoolsStore {
 
   #add(file: string, offset: number, line: Buffer): void {
     let entry: AnyEntry;
+
     try {
       entry = JSON.parse(line.toString('utf8')) as AnyEntry;
     } catch {
       this.#corrupt++;
+
       return;
     }
+
     if (typeof entry?.id !== 'string' || typeof entry.at !== 'number' || this.#byId.has(entry.id)) return;
     const head: Indexed = {
       id: entry.id,
@@ -357,10 +419,12 @@ export class FileDevtoolsStore implements DevtoolsStore {
       length: line.length,
       seq: ++this.#seq,
     };
+
     this.#byId.set(head.id, head);
     this.#arrivals.push(head);
     // Mostly the newest: insert from the end.
     let i = this.#index.length;
+
     while (i > 0 && compare(this.#index[i - 1]!, head) > 0) i--;
     this.#index.splice(i, 0, head);
   }
@@ -377,11 +441,14 @@ export class FileDevtoolsStore implements DevtoolsStore {
   #position(head: Indexed): number {
     let low = 0;
     let high = this.#index.length;
+
     while (low < high) {
       const middle = (low + high) >>> 1;
+
       if (compare(this.#index[middle]!, head) < 0) low = middle + 1;
       else high = middle;
     }
+
     return low;
   }
 }
@@ -394,6 +461,7 @@ function compare(a: EntryHead, b: EntryHead): number {
 /** Makes a regular file owner-only through a handle that does not follow links; anything else (a symlink, a pipe) stays as it is. */
 async function closeToOthers(path: string): Promise<void> {
   let handle: FileHandle | undefined;
+
   try {
     handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     if ((await handle.stat()).isFile()) await handle.chmod(0o600);
@@ -412,6 +480,7 @@ function hourOf(ms: number): string {
 /** The end of the hour a file's name starts with (`2026100414-…` → 15:00 UTC), if it does. */
 function hourEnd(name: string): number | undefined {
   const match = /^(\d{4})(\d{2})(\d{2})(\d{2})-/.exec(name);
+
   return match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]) + 1) : undefined;
 }
 
@@ -426,13 +495,16 @@ class LineReader {
 
   async read(head: Indexed): Promise<AnyEntry | undefined> {
     let handle = this.#handles.get(head.file);
+
     if (!this.#handles.has(head.file)) {
       handle = await open(join(this.#directory, head.file), 'r').catch(() => undefined);
       this.#handles.set(head.file, handle);
     }
+
     if (!handle) return undefined;
     const buffer = Buffer.alloc(head.length);
     const { bytesRead } = await handle.read(buffer, 0, head.length, head.offset);
+
     try {
       return JSON.parse(buffer.subarray(0, bytesRead).toString('utf8')) as AnyEntry;
     } catch {
@@ -449,10 +521,15 @@ class LineReader {
 /** A process warning per kind of failure — the first one only (a full disk would warn for every request). */
 function warnOnce(): (error: unknown, during: string) => void {
   const warned = new Set<string>();
+
   return (error, during) => {
     const key = `${during}:${(error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : String(error))}`;
+
     if (warned.has(key)) return;
     warned.add(key);
-    process.emitWarning(`The devtools could not ${during} their entries (storage/framework/devtools): ${error instanceof Error ? error.message : String(error)}`, 'MarmeonDevtoolsWarning');
+    process.emitWarning(
+      `The devtools could not ${during} their entries (storage/framework/devtools): ${error instanceof Error ? error.message : String(error)}`,
+      'MarmeonDevtoolsWarning',
+    );
   };
 }

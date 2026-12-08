@@ -18,6 +18,7 @@ const scenarios: Record<string, (args: string[]) => Promise<number>> = {
 
 const [name, ...args] = process.argv.slice(2);
 const scenario = name === undefined ? undefined : scenarios[name];
+
 if (!scenario) {
   process.stderr.write(`Usage: pnpm bench <scenario> [options] — scenarios: ${Object.keys(scenarios).join(', ')}\n`);
   process.exitCode = 2;

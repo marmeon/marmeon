@@ -51,13 +51,22 @@ function textsOf(root: string, conditions: readonly string[]): ReturnType<typeof
   } catch {
     return [];
   }
+
   return packageTexts({ root, conditions });
 }
 
 /** `compose(...)` for one package: its files by locale, and the app's `lang/<namespace>/` laid over them. */
 function composed(namespace: string, lang: Readonly<Record<string, string>>): string {
-  const own = Object.entries(lang).map(([locale, file]) => `${codeString(locale)}: () => import(${codeString(normalizePath(realpathSync.native(file)))})`);
-  const overrides = [`/lang/${namespace}/*.{js,ts}`, `!/lang/${namespace}/*.test.ts`, `!/lang/${namespace}/*.type-test.ts`, `!/lang/${namespace}/*.d.ts`];
+  const own = Object.entries(lang).map(
+    ([locale, file]) => `${codeString(locale)}: () => import(${codeString(normalizePath(realpathSync.native(file)))})`,
+  );
+  const overrides = [
+    `/lang/${namespace}/*.{js,ts}`,
+    `!/lang/${namespace}/*.test.ts`,
+    `!/lang/${namespace}/*.type-test.ts`,
+    `!/lang/${namespace}/*.d.ts`,
+  ];
+
   return `compose(${codeString(namespace)}, { ${own.join(', ')} }, import.meta.glob(${JSON.stringify(overrides)}))`;
 }
 
@@ -76,7 +85,9 @@ export interface PackageLangOptions {
 export function packageLangExtension(options: PackageLangOptions): { imports: string; entries: string } | undefined {
   const withEntry = new Set(options.packages().flatMap((surface) => (surface.entry === undefined ? [] : [surface.namespace])));
   const shared = textsOf(options.root(), options.conditions()).filter((texts) => !withEntry.has(texts.namespace));
+
   if (shared.length === 0) return undefined;
+
   return { imports: COMPOSE, entries: shared.map((texts) => `...${composed(texts.namespace, texts.lang)}`).join(', ') };
 }
 
@@ -91,20 +102,29 @@ export function packageLang(options: PackageLangOptions): Plugin {
     isNamespace(namespace) &&
     options.packages().some((surface) => surface.namespace === namespace && surface.entry !== undefined) &&
     textsOf(options.root(), options.conditions()).some((texts) => texts.namespace === namespace);
+
   return {
     name: 'marmeon:package-lang',
     resolveId(source) {
       if (!source.startsWith(LANG_PREFIX)) return undefined;
       if (!known(source.slice(LANG_PREFIX.length))) {
-        this.error(`${JSON.stringify(source)}: no package the app lists declares that namespace together with an entry and texts in its "marmeon" field.`);
+        this.error(
+          `${JSON.stringify(source)}: no package the app lists declares that namespace together with an entry and texts in its "marmeon" field.`,
+        );
       }
+
       return `\0${source}`;
     },
     load(id) {
       if (!id.startsWith(`\0${LANG_PREFIX}`)) return undefined;
       const namespace = id.slice(LANG_PREFIX.length + 1);
-      if (!known(namespace)) this.error(`${JSON.stringify(id.slice(1))}: no package the app lists declares that namespace together with an entry and texts in its "marmeon" field.`);
+
+      if (!known(namespace))
+        this.error(
+          `${JSON.stringify(id.slice(1))}: no package the app lists declares that namespace together with an entry and texts in its "marmeon" field.`,
+        );
       const lang = textsOf(options.root(), options.conditions()).find((texts) => texts.namespace === namespace)?.lang ?? {};
+
       return `${COMPOSE}export default ${composed(namespace, lang)};\n`;
     },
   };
