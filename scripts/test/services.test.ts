@@ -46,14 +46,27 @@ describe('the services a test file needs', () => {
     expect(servicesOf(files, 'packages/b/src/b.test.ts')).toEqual(['pgsql']);
   });
 
-  it('selects a file that reads the MySQL URL for mysql only — rules 2 to 4 stay Postgres\'s', () => {
+  it('selects a file that reads the MySQL URL for mysql only', () => {
     const files = {
       'packages/a/src/a.test.ts': "import { url } from './__fixtures__/url.ts';",
       'packages/a/src/__fixtures__/url.ts': `export const url = process.env.${SERVICE_VARIABLES.mysql};`,
-      'packages/a/src/b.test.ts': `const app = { database: '${REFRESH}' };`,
     };
     expect(servicesOf(files, 'packages/a/src/a.test.ts')).toEqual(['mysql']);
-    expect(servicesOf(files, 'packages/a/src/b.test.ts')).toEqual(['pgsql']);
+  });
+
+  it('selects a refreshed test app and a nested Vitest for Postgres and MySQL, and an app that depends on @marmeon/database for Postgres only', () => {
+    const files = {
+      'packages/a/src/b.test.ts': `const app = { database: '${REFRESH}' };`,
+      'packages/a/src/nested.test.ts': `spawn('node_modules/.bin/${VITEST}', ['run']);`,
+      'apps/with/package.json': JSON.stringify({ dependencies: { '@marmeon/database': 'workspace:*' } }),
+      'apps/with/modules/a/a.test.ts': `const app = { database: '${REFRESH}' };`,
+      'apps/with/modules/a/nested.test.ts': `spawn('node_modules/.bin/${VITEST}', ['run']);`,
+    };
+    expect(servicesOf(files, 'packages/a/src/b.test.ts')).toEqual(['mysql', 'pgsql']);
+    expect(servicesOf(files, 'packages/a/src/nested.test.ts')).toEqual(['mysql', 'pgsql']);
+    // Apps stay on Postgres, with a refreshed app or a nested Vitest as well.
+    expect(servicesOf(files, 'apps/with/modules/a/a.test.ts')).toEqual(['pgsql']);
+    expect(servicesOf(files, 'apps/with/modules/a/nested.test.ts')).toEqual(['pgsql']);
   });
 
   it('follows import type, a dynamic import with a literal and an index file', () => {
@@ -111,7 +124,7 @@ describe('the services a test file needs', () => {
 
   it('selects a test that starts a nested Vitest: its refresh tests inherit DB_DRIVER', () => {
     const files = { 'packages/a/src/nested.test.ts': `spawn('node_modules/.bin/${VITEST}', ['run']);` };
-    expect(servicesOf(files, 'packages/a/src/nested.test.ts')).toEqual(['pgsql']);
+    expect(servicesOf(files, 'packages/a/src/nested.test.ts')).toEqual(['mysql', 'pgsql']);
   });
 
   it('throws on a package specifier that reaches into a fixtures directory', () => {

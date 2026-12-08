@@ -92,7 +92,7 @@ export class AccountDeletion {
    * Deletes the accounts `ids`. Each account is read with a lock; then, in id order and after the accounts before it are deleted,
    * the listeners of {@link AccountDeleting} are asked about it. One that a listener refuses stays, with its reasons in `refused`,
    * and the others go. `unconfirmedSince`: only those that never confirmed
-   * an address and were made before then, decided in the statement that deletes (one confirmed a moment ago stays). A listener that
+   * an address and were made before then, decided by a locking read and a delete that repeats the conditions, in one transaction (one confirmed a moment ago stays). A listener that
    * throws stops the call and rolls everything back: nothing is deleted.
    */
   async delete(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<DeletionOutcome> {

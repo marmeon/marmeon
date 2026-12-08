@@ -95,13 +95,13 @@ function usesDatabase(directory: string, cache: Map<string, boolean>): boolean {
  *
  * Postgres:
  * 1. A file in the import closure reads the Postgres URL variable — its cases run when it is set.
- * 2. A test or helper file in the closure builds a refreshed test app — with `DB_DRIVER=pgsql` in the environment such an
- *    app uses Postgres, whatever the file says about it.
+ * 2. A test or helper file in the closure builds a refreshed test app — with `DB_DRIVER=pgsql` or `mysql` in the environment
+ *    such an app uses that server, whatever the file says about it. A test in `apps/` is selected for Postgres only: apps stay on it.
  * 3. The test sits in an app that depends on `@marmeon/database` — `loadEnv` lets `DB_DRIVER` from the environment win over
  *    the app's `.env`, so the app's own database is Postgres.
- * 4. A test or helper file starts a nested Vitest — its refresh tests inherit `DB_DRIVER`.
+ * 4. A test or helper file starts a nested Vitest — its refresh tests inherit `DB_DRIVER`; for the servers as rule 2.
  *
- * Redis, S3 and MySQL: rule 1 with their variables.
+ * MySQL: rules 1, 2 and 4 (2 and 4 only outside `apps/`). Redis and S3: rule 1 with their variables.
  *
  * Throws on a package specifier that names a `__fixtures__` directory: the closure cannot follow it, and a fixture left out
  * would drop its service from the selection.
@@ -113,13 +113,17 @@ export function serviceFiles(root: string, files: readonly string[]): Map<string
   const result = new Map<string, ReadonlySet<Service>>();
   for (const file of files) {
     const needed = new Set<Service>();
+    const [top, app] = file.split('/');
+    const inApp = top === 'apps';
     for (const absolute of graph.closure(file)) {
       const text = graph.read(absolute);
       for (const service of SERVICES) if (text.includes(SERVICE_VARIABLES[service])) needed.add(service);
-      if (isTestOrHelper(graph.pathOf(absolute)) && (REFRESH.test(text) || NESTED_VITEST.test(text))) needed.add('pgsql');
+      if (isTestOrHelper(graph.pathOf(absolute)) && (REFRESH.test(text) || NESTED_VITEST.test(text))) {
+        needed.add('pgsql');
+        if (!inApp) needed.add('mysql');
+      }
     }
-    const [top, app] = file.split('/');
-    if (top === 'apps' && app && usesDatabase(join(root, top, app), manifests)) needed.add('pgsql');
+    if (inApp && app && usesDatabase(join(root, top, app), manifests)) needed.add('pgsql');
     result.set(file, needed);
   }
   return result;
