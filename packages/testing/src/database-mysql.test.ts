@@ -170,6 +170,44 @@ describe.runIf(MYSQL_URL !== undefined)('the worker database on MySQL', () => {
       }
     });
 
+    it('empties a table whose name only looks like the migrator’s under a wider fold', async () => {
+      const { worker: wide, name } = await worker('/mysql-fullwidth');
+      await recreateMysqlDatabase(module_, admin, name, 'marmeon');
+      const only = connect(wide.key, { managed: false });
+      // Fullwidth letters: a table of its own for the server (case-sensitive table names), so the app's, not the migrator's.
+      const lookalike = '\uff4d\uff49\uff47\uff52\uff41\uff54\uff49\uff4f\uff4e\uff53';
+      try {
+        for (const table of ['migrations', lookalike]) {
+          await sql`create table ${sql.id(table)} (name varchar(20) primary key) engine = InnoDB`.execute(only.get());
+          await sql`insert into ${sql.id(table)} (name) values ('row')`.execute(only.get());
+        }
+        await emptyWorkerDatabase(module_, appOf(only), wide);
+        expect((await sql`select name from migrations`.execute(only.get())).rows).toEqual([{ name: 'row' }]);
+        expect((await sql`select name from ${sql.id(lookalike)}`.execute(only.get())).rows).toEqual([]);
+      } finally {
+        await only.destroy();
+      }
+    });
+
+    it('empties a table named MIGRATIONS where table names keep their case: it is the app’s, not the migrator’s', async (context) => {
+      const { worker: upper, name } = await worker('/mysql-uppercase');
+      await recreateMysqlDatabase(module_, admin, name, 'marmeon');
+      const only = connect(upper.key, { managed: false });
+      try {
+        const setting = (await sql<{ v: string }>`select @@lower_case_table_names as v`.execute(only.get())).rows[0]!.v;
+        if (String(setting) !== '0') return context.skip();
+        for (const table of ['migrations', 'MIGRATIONS']) {
+          await sql`create table ${sql.id(table)} (name varchar(20) primary key) engine = InnoDB`.execute(only.get());
+          await sql`insert into ${sql.id(table)} (name) values ('row')`.execute(only.get());
+        }
+        await emptyWorkerDatabase(module_, appOf(only), upper);
+        expect((await sql`select name from migrations`.execute(only.get())).rows).toEqual([{ name: 'row' }]);
+        expect((await sql`select name from ${sql.id('MIGRATIONS')}`.execute(only.get())).rows).toEqual([]);
+      } finally {
+        await only.destroy();
+      }
+    });
+
     it('refuses a connection that names another database of the same server, which is never emptied', async () => {
       const { name: otherName } = await worker('/mysql-elsewhere');
       await create(otherName);

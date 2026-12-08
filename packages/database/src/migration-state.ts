@@ -52,7 +52,21 @@ const UNRELEASED_TABLE = 'marmeon_migrations';
  * {@link INTERRUPTION_TABLE}, which is the app's own name on SQLite and Postgres.
  */
 export function isMigratorTable(name: string, driver: Driver | undefined): boolean {
-  const lower = driver === 'mysql' ? refusalFold(name) : name.toLowerCase();
+  // MySQL and Postgres keep a table of another spelling (`MIGRATIONS`, a quoted "MIGRATIONS") as a table of its own, and Marmeon creates the lowercase names:
+  // the name the catalog returns is compared as it is. SQLite folds ASCII case, and `undefined` (a plan for any driver) is read like it.
+  return reserved(driver === 'mysql' || driver === 'pgsql' ? name : name.toLowerCase(), driver);
+}
+
+/**
+ * Whether `name` may be taken for a table of the migrator, for a check that refuses (a write, raw SQL, a name in a plan): on MySQL, and for
+ * `undefined` (a plan is checked for every driver), a name is folded further than MySQL folds it, so `ｍｉｇｒａｔｉｏｎｓ` is refused too.
+ * Never for a check that lets a table through, skips it or counts it out: those use {@link isMigratorTable}, which is the table itself.
+ */
+export function mayBeMigratorTable(name: string, driver: Driver | undefined): boolean {
+  return reserved(driver === 'mysql' || driver === undefined ? refusalFold(name) : name.toLowerCase(), driver);
+}
+
+function reserved(lower: string, driver: Driver | undefined): boolean {
   return lower === MIGRATIONS_TABLE || lower === LOCK_TABLE || (driver === 'mysql' && lower === INTERRUPTION_TABLE);
 }
 

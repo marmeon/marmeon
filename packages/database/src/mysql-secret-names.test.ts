@@ -5,7 +5,7 @@ import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompile
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { Migrator, type Connections } from './index.ts';
-import { isMigratorTable } from './migration-state.ts';
+import { mayBeMigratorTable } from './migration-state.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { hasNonAscii, isUnknownNonAscii, refusalFold } from './mysql-names.ts';
 import { guardSecrets } from './secret-guard.ts';
@@ -39,13 +39,13 @@ describe('the names MySQL may read as another spelling', () => {
     expect(refusalFold('Users_2')).toBe('users_2');
   });
 
-  it('keeps the migrator tables to the migrator on MySQL whatever the spelling, and the other drivers as they were', () => {
+  it('refuses a name that may be a table of the migrator on MySQL whatever the spelling, and leaves the other drivers as they were', () => {
     for (const name of ['migrations', 'MIGRATIONS', `MIGRAT${DOTTED_I}ONS`, 'MIGRATION_LOCK', `MIGRAT${DOTTED_I}ON_LOCK`]) {
-      expect(isMigratorTable(name, 'mysql'), name).toBe(true);
+      expect(mayBeMigratorTable(name, 'mysql'), name).toBe(true);
     }
-    expect(isMigratorTable(`MIGRAT${DOTTED_I}ONS`, 'pgsql')).toBe(false);
-    expect(isMigratorTable(`MIGRAT${DOTTED_I}ONS`, 'sqlite')).toBe(false);
-    expect(isMigratorTable('MIGRATIONS', 'pgsql')).toBe(true);
+    expect(mayBeMigratorTable(`MIGRAT${DOTTED_I}ONS`, 'pgsql')).toBe(false);
+    expect(mayBeMigratorTable(`MIGRAT${DOTTED_I}ONS`, 'sqlite')).toBe(false);
+    expect(mayBeMigratorTable('MIGRATIONS', 'pgsql')).toBe(true);
   });
 });
 

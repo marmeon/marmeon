@@ -227,6 +227,20 @@ describe('DatabaseConfig: the Postgres database has no default name', () => {
     }
   });
 
+  // pg-connection-string reads the database with decodeURI: a `#` or `?` written as %23 or %3F would arrive as the text "%23", another database.
+  it.each(['a#b', 'a?b', 'a#', '?x'])('refuses the database %j, which pg would read as another name', async (DB_DATABASE) => {
+    await expect(resolve({ DB_DATABASE })).rejects.toThrow('that do not make one url');
+    const connection = () => defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'pgsql', database: DB_DATABASE }) }).resolve({});
+    expect(connection).toThrow(new TypeError('The Postgres connection "reporting" has parts (host, port, username, password or database) that do not make one url.'));
+  });
+
+  it.each(['shop', 'my shop', '100%', 'a%41', 'a%23b', 'caf\u00e9'])('hands pg the database %j as the same name', async (DB_DATABASE) => {
+    const { parse } = createRequire(createRequire(import.meta.url).resolve('pg'))('pg-connection-string') as { parse(url: string): { database: string } };
+    expect(parse(await urlOf({ DB_DATABASE })).database).toBe(DB_DATABASE);
+    const viaDefinition = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'pgsql', database: DB_DATABASE }) }).resolve({}) as { url: string };
+    expect(parse(viaDefinition.url).database).toBe(DB_DATABASE);
+  });
+
   it('refuses a connect_timeout in DB_URL that is not whole seconds a timer can wait', async () => {
     for (const value of ['nope', '30s', '-1', '1.5', '', '2147484']) {
       expect(await message({ DB_URL: `postgres://app@db/shop?connect_timeout=${value}` })).toContain('connect_timeout in DB_URL');

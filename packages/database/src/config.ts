@@ -166,7 +166,9 @@ function urlOfParts(name: string, driver: 'pgsql' | 'mysql', options: PostgresCo
   // Encoded here: the setters leave a `%` alone, and the drivers decode what they read, so `100%` or `%41` would arrive as another text.
   url.username = encodeURIComponent(username);
   url.password = encodeURIComponent(password);
-  url.pathname = driver === 'mysql' ? `/${encodeURIComponent(database)}` : `/${database}`;
+  // Postgres: pg-connection-string reads the database with `decodeURI`, which leaves `%23` and `%3F` as they are, so only the `%` is encoded here; a `#` or `?` in the name is
+  // then written as `%23` or `%3F` by the setter and read back as another name, which the check below refuses.
+  url.pathname = driver === 'mysql' ? `/${encodeURIComponent(database)}` : `/${database.replaceAll('%', '%25')}`;
   // The URL read again says what the parts said: its host, port, account and database, and no fragment or parameter but the socket.
   const read = URL.parse(url.href);
   const keys = read === null ? [] : [...read.searchParams.keys()];
@@ -180,10 +182,19 @@ function urlOfParts(name: string, driver: 'pgsql' | 'mysql', options: PostgresCo
       : read.search === '' && (wire.includes(':') ? isIPv6(read.hostname.slice(1, -1)) : read.hostname === wire)) &&
     safeDecode(read.username) === username &&
     safeDecode(read.password) === password &&
-    safeDecode(read.pathname) === `/${database}`;
+    (driver === 'mysql' ? safeDecode(read.pathname) : safeDecodeUri(read.pathname)) === `/${database}`;
   if (!same) throw new TypeError(`The ${server.label} connection "${name}" has parts (host, port, username, password or database) that do not make one url.`);
   if (driver === 'mysql') parseMysqlUrl(url.href);
   return url.href;
+}
+
+/** The database as pg-connection-string (2.x) reads it from the path: `decodeURI`, not `decodeURIComponent`. */
+function safeDecodeUri(text: string): string | undefined {
+  try {
+    return decodeURI(text);
+  } catch {
+    return undefined;
+  }
 }
 
 function safeDecode(text: string): string | undefined {

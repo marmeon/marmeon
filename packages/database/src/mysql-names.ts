@@ -13,7 +13,8 @@ export function isUnknownNonAscii(name: string, known: { has(name: string): bool
 }
 
 /**
- * A name folded further than MySQL folds it: `İ` as `i`, then the compatibility form (a Kelvin sign is a `k`) in lower case. For
+ * A name folded further than MySQL folds it, for a check that only refuses (never for one that lets a table through, skips it or counts it
+ * out): `İ` as `i`, then the compatibility form (a Kelvin sign is a `k`) in lower case. For
  * a check that only refuses, two names that this makes one are refused as one, whatever the server's own folding turns out to be.
  */
 export function refusalFold(name: string): string {
