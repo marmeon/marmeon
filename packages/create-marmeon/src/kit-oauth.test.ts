@@ -30,8 +30,8 @@ function snapshot(root: string, dir = ''): Map<string, string> {
  * The starter kit with `make:oauth`, as an app developer gets it: the generator adds the module and changes nothing else; then the
  * app places the islands as docs/oauth.md shows, writes the migration with `make:social-accounts-table`, and `migrate`, the route
  * types, the table types, the type check, the lint preset (with module boundaries) and the module's own tests pass. The framework
- * comes from the workspace, and `@marmeon/oauth` is linked into the app like a dependency (`workspace:*`). On Postgres too when
- * `pnpm test:pgsql` runs: only the nested Vitest sees the `DB_*` variables.
+ * comes from the workspace, and `@marmeon/oauth` is linked into the app like a dependency (`workspace:*`). On Postgres and MySQL too when
+ * `pnpm test:pgsql` and `pnpm test:mysql` run: only the nested Vitest sees the `DB_*` variables.
  */
 it(
   'the starter kit with make:oauth: only new files and the module entry, then migrate, typecheck, lint and the oauth tests pass',
@@ -70,7 +70,7 @@ it(
       const result = spawnSync(command, args, { cwd: root, env: { ...base, NO_COLOR: '1', FORCE_COLOR: '0', ...extra }, encoding: 'utf8', timeout: 240_000 });
       return { code: result.status, out: stripVTControlCharacters(`${result.stdout}${result.stderr}`) };
     };
-    // The CLI steps stay on the app's SQLite file; under `pnpm test:pgsql` only the generated tests use Postgres (their own worker databases).
+    // The CLI steps stay on the app's SQLite file; under `pnpm test:pgsql` and `pnpm test:mysql` only the generated tests use Postgres or MySQL (their own worker databases).
     const { DB_DRIVER: _connection, DB_URL: _url, ...sqliteEnv } = env;
     const marmeon = (...args: string[]) => run(process.execPath, [join(repo, 'packages/cli/bin/marmeon.js'), ...args], {}, sqliteEnv);
 

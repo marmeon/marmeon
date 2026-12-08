@@ -269,6 +269,13 @@ describe('create-marmeon — the app', () => {
     expect(readFileSync(join(cwd, 'one/.gitignore'), 'utf8')).toMatch(/^\.env\*$/m);
   });
 
+  it('documents MySQL next to Postgres in the .env.example of a new app, as the blank app does', () => {
+    const example = readFileSync(join(TEMPLATE, 'base/.env.example'), 'utf8');
+    expect(example).toMatch(/^# Database: sqlite \(default\) \| pgsql .*\| mysql .*pnpm add mysql2@\^3/m);
+    expect(example).toMatch(/^# DB_URL=mysql:\/\/user:secret@localhost:3306\/app$/m);
+    expect(readFileSync(join(blank, '.env.example'), 'utf8')).toBe(example);
+  });
+
   it('ignores every .env file of a new app except .env.example and .env.test', async () => {
     const cwd = workspace();
     expect((await create(cwd, ['ignored', '--minimal', '--no-install', '--no-git'])).code).toBe(0);

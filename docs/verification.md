@@ -231,7 +231,7 @@ all three hold:
 - `first_verified_at` is empty: the account was never confirmed, not even once before a later change of address,
 - the account was made more than `AUTH_UNVERIFIED_DAYS` days ago, 7 by default. A later change does not extend it.
 
-The delete checks all three again in the same statement, so an account confirmed a moment ago stays. `AUTH_UNVERIFIED_DAYS=0`
+The deletion reads the accounts with a lock, and its delete checks all three again in the same transaction, so an account confirmed a moment ago stays. `AUTH_UNVERIFIED_DAYS=0`
 deletes none. The command works in batches of 100 accounts and logs how many it deleted.
 
 Each deletion goes through the module's `AccountDeletion`: the row, with its remember-me and API tokens, its reset token, and what
