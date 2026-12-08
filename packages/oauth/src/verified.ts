@@ -7,7 +7,12 @@ export interface VerifiedInfo {
   /** Milliseconds since the epoch — a number, because a frozen `Date` can still be changed with `setTime`. */
   readonly reauthenticatedAt?: number;
   /** The identity as it was when the flow marked it. Read this, never the user object, which the caller holds. */
-  readonly subject: { readonly provider: string; readonly id: string; readonly email: string | null; readonly emailVerified: boolean };
+  readonly subject: {
+    readonly provider: string;
+    readonly id: string;
+    readonly email: string | null;
+    readonly emailVerified: boolean;
+  };
 }
 
 // Keyed by the object the flow handed out. The entry holds a copy of the identity and the user is frozen, so what the verdict
@@ -25,7 +30,12 @@ export function markVerified(user: SocialUser, info: Pick<VerifiedInfo, 'intent'
       intent: info.intent,
       flowUserId: info.flowUserId,
       ...(info.reauthenticatedAt === undefined ? {} : { reauthenticatedAt: info.reauthenticatedAt }),
-      subject: Object.freeze({ provider: user.provider, id: user.id, email: user.email, emailVerified: user.emailVerified === true }),
+      subject: Object.freeze({
+        provider: user.provider,
+        id: user.id,
+        email: user.email,
+        emailVerified: user.emailVerified === true,
+      }),
     }),
   );
 }
@@ -38,6 +48,8 @@ export function verifiedInfo(user: unknown): VerifiedInfo | undefined {
 /** Like {@link verifiedInfo}, and forgets the entry: a result is spent once. */
 export function consumeVerified(user: unknown): VerifiedInfo | undefined {
   const info = verifiedInfo(user);
+
   if (info !== undefined) verified.delete(user as object);
+
   return info;
 }

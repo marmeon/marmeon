@@ -69,20 +69,25 @@ export class StartSession {
 
   async handle(ctx: HttpContext, next: Next<{}>) {
     const cookie = sessionCookieName(this.#config);
+
     if (this.#readOnly.active) {
       // An island resolved while its page renders reads the page request's session as it is now — whoever the page
       // signed in (a remember-me sign-in included, which the cookie does not know yet) — as a copy.
       const page = this.#parent.resolve(Session);
+
       if (page?.started) this.#session.adopt(page);
       else await this.#session.start(ctx.cookies.get(cookie));
       // An island: it reads the session, never writes it — no save, no cookie, flash data stays for the page.
       if (this.#session.exists) ctx.cookies.markPrivate();
       this.#session.lock((what) => this.#readOnly.permit(what));
+
       return next();
     }
+
     const id = ctx.cookies.get(cookie);
     // A route that blocks: one request of this session at a time — from before it is read until it is saved.
     const lock = ctx.route?.blocking ? await this.#block(ctx, id) : undefined;
+
     try {
       await this.#session.start(id);
       // Marked before anything can fail: the error page of an existing session is private too. A session created by this
@@ -91,6 +96,7 @@ export class StartSession {
       let response: Response | undefined;
       let routeFailed = false;
       let routeError: unknown;
+
       try {
         response = await next();
         // An asset-version reload (409): the page is requested again, so flash data must survive it.
@@ -98,6 +104,7 @@ export class StartSession {
           this.#session.reflash();
           // What a form was sent back with waits for this submit's follow-up: the browser loads the document anew, with no submit id.
           const submit = ctx.request.headers.get(SUBMIT_HEADER);
+
           if (submit !== null) this.#session.releaseSentBack(ctx.request.headers.get(DOCUMENT_HEADER) ?? undefined, submit);
         }
       } catch (error) {
@@ -105,7 +112,9 @@ export class StartSession {
         routeFailed = true;
         routeError = error;
       }
+
       let settled: SessionSettlement;
+
       try {
         try {
           settled = await this.#session.settle();
@@ -114,12 +123,14 @@ export class StartSession {
           this.#expireCookies(ctx, cookie, this.#session.boundCookies, true);
           throw error;
         }
+
         await this.#afterSettlement(ctx, id, cookie, settled);
       } finally {
         // Saved: nothing that still runs in this request — a streamed page's deferred props — reaches the store any
         // more. Once the headers are out, the kernel makes the request read-only, and a write throws (or is dropped).
         this.#session.lock((what) => this.#readOnly.permit(what));
       }
+
       // A failed save always answers with the store's error, also over a route's response or error: a redirect or a 422 would
       // flash into a session that cannot be saved.
       if (settled.outcome === 'failed') {
@@ -127,7 +138,9 @@ export class StartSession {
         void response?.body?.cancel().catch(() => {}); // the answer is dropped: its stream is not left open, nor waited for
         throw settled.error;
       }
+
       if (routeFailed) throw routeError;
+
       return response!;
     } finally {
       await lock?.release();
@@ -140,18 +153,24 @@ export class StartSession {
    */
   async #afterSettlement(ctx: HttpContext, id: string | undefined, cookie: string, settled: SessionSettlement): Promise<void> {
     const { secure, sameSite } = this.#config;
+
     try {
       // Only a written session gets a cookie: when a sign-out of the same browser overtook this request, the browser keeps the one the sign-out sent.
       if (settled.outcome === 'written') {
         // No Max-Age: the browser drops the cookie when it closes; the store's lifetime ends the session on the server either way.
         // Sent when the browser does not hold it yet: a cookie on every response would let a shared cache that stores one hand a session to a stranger.
         // Also when the browser's copy was sealed with a key that is retired since: the cookie must not outlive that key.
-        if (this.#session.id !== id || ctx.cookies.isStale(cookie)) ctx.cookies.set(cookie, this.#session.id, { secure, sameSite });
+        if (this.#session.id !== id || ctx.cookies.isStale(cookie))
+          ctx.cookies.set(cookie, this.#session.id, { secure, sameSite });
       } else if (settled.outcome === 'not-written' && settled.abandoned) {
-        this.#logger.warn('The session was not saved: other requests of the same session wrote it on every attempt — Route.block() serialises such a route', {
-          route: ctx.route?.routeName ?? ctx.route?.path,
-        });
+        this.#logger.warn(
+          'The session was not saved: other requests of the same session wrote it on every attempt — Route.block() serialises such a route',
+          {
+            route: ctx.route?.routeName ?? ctx.route?.path,
+          },
+        );
       }
+
       // The answer of an existing session carries its data (CSRF token, flash data, who is signed in): the kernel keeps it
       // from shared caches, also when it is an error page.
       // A failed settlement marks it in `#expireCookies`, existing session or not.
@@ -172,6 +191,7 @@ export class StartSession {
   #expireCookies(ctx: HttpContext, cookie: string, bound: readonly BoundCookie[], session: boolean): void {
     ctx.cookies.markPrivate();
     const gone = { maxAge: 0, expires: new Date(0) };
+
     for (const entry of bound) {
       try {
         ctx.cookies.set(entry.name, '', { ...entry.options, ...gone });
@@ -179,10 +199,12 @@ export class StartSession {
         this.#report(`The cookie ${entry.name} could not be expired after the session failed to save`, error);
       }
     }
+
     if (session && ctx.cookies.get(cookie) !== undefined) {
       try {
         // Explicit options: a `__Host-` name needs `secure`, which `CookieJar.delete()` does not take.
         const { secure, sameSite } = this.#config;
+
         ctx.cookies.set(cookie, '', { secure, sameSite, ...gone });
       } catch (error) {
         this.#report('The session cookie could not be expired after the session failed to save', error);
@@ -196,7 +218,9 @@ export class StartSession {
     try {
       const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
       const written: unknown = this.#logger.warn(message, { exception: redactor.text(String(error)) });
-      if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function') (written as PromiseLike<unknown>).then(undefined, () => {});
+
+      if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function')
+        (written as PromiseLike<unknown>).then(undefined, () => {});
     } catch {
       // the entry is lost; the effect it reports stands
     }
@@ -209,13 +233,19 @@ export class StartSession {
    */
   async #block(ctx: HttpContext, id: string | undefined): Promise<{ release(): Promise<boolean> } | undefined> {
     const blocking = ctx.route?.blocking;
+
     if (!blocking || !id || !SESSION_ID.test(id)) return undefined;
     const cache = await import('@marmeon/cache').catch(() => undefined);
+
     if (!cache || !this.#container.has(cache.Cache)) {
-      throw new Error(`Route ${ctx.route.path} uses block(): that needs the cache's atomic locks — install @marmeon/cache (marmeon add cache; if the app does not boot yet: pnpm add -E @marmeon/cache@<version of your app>).`);
+      throw new Error(
+        `Route ${ctx.route.path} uses block(): that needs the cache's atomic locks — install @marmeon/cache (marmeon add cache; if the app does not boot yet: pnpm add -E @marmeon/cache@<version of your app>).`,
+      );
     }
+
     const lock = this.#container.make(cache.Cache).lock(`session:${sessionKey(id)}`, blocking.lockSeconds);
     const internal = await import('@marmeon/cache/internal');
+
     if (!(await internal.waitForLock(lock, blocking.waitSeconds))) {
       // Busy longer than the route waits: 423 Locked — the browser may try again. The error page may read the session (who is
       // signed in), never write it.
@@ -223,6 +253,7 @@ export class StartSession {
       this.#session.lock((what) => this.#readOnly.permit(what));
       throw new HttpError(423, undefined, { 'retry-after': String(Math.ceil(blocking.lockSeconds)) });
     }
+
     return lock;
   }
 
@@ -234,6 +265,7 @@ export class StartSession {
     } catch (error) {
       // Masked by the app's Redactor: the names its packages add (this one's cookie) count too.
       const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
+
       this.#logger.warn('Session garbage collection failed', { exception: redactor.text(String(error)) });
     }
   }

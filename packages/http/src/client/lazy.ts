@@ -33,16 +33,19 @@ export const loadTabSync = (): Promise<Feature<TabSync>> => import('./features/t
  * entry and attaches it from the start (`NavigatorOptions.features`; createMarmeonApp loads it beside the first page's component,
  * only when `window.navigation` is missing).
  */
-export const loadHistoryFallback = (): Promise<Feature> => import('./features/history-fallback.ts').then((module) => module.historyFallback);
+export const loadHistoryFallback = (): Promise<Feature> =>
+  import('./features/history-fallback.ts').then((module) => module.historyFallback);
 
 /**
  * View transitions — the navigator loads them before the first page change that asks for one (a visit's `viewTransition`, or
  * the app's); an adapter whose app turns them on for every page change loads them with the first page.
  */
-export const loadViewTransitions = (): Promise<Feature<ViewTransitions>> => import('./features/view-transitions.ts').then((module) => module.viewTransitions);
+export const loadViewTransitions = (): Promise<Feature<ViewTransitions>> =>
+  import('./features/view-transitions.ts').then((module) => module.viewTransitions);
 
 /** The optimistic patches of the pages — loaded with the first `router.optimistic()`/`reloading()` of an adapter. */
-export const loadOptimistic = (): Promise<Feature<PagePatches>> => import('./features/optimistic.ts').then((module) => module.optimistic);
+export const loadOptimistic = (): Promise<Feature<PagePatches>> =>
+  import('./features/optimistic.ts').then((module) => module.optimistic);
 
 /**
  * A patch target whose code is still loading (`loadOptimistic`): what is asked of it happens once it is there, in order — the
@@ -54,10 +57,13 @@ export function laterTarget(loading: Promise<PatchTarget>): PatchTarget {
   const ids: number[] = [];
   const later = <T>(run: (target: PatchTarget) => T): Promise<T | undefined> => loading.then(run, () => undefined);
   const own = (list: readonly number[]) => list.map((id) => (id < 0 ? ids[-id - 1]! : id));
+
   return {
     add: (patch) => {
       const id = -ids.push(0);
+
       void later((target) => (ids[-id - 1] = target.add(patch)));
+
       return id;
     },
     settle: (list, commit, options) => void later((target) => target.settle(own(list), commit, options)),
@@ -66,10 +72,12 @@ export function laterTarget(loading: Promise<PatchTarget>): PatchTarget {
 }
 
 /** Live validation — `navigator.load(loadLiveValidation)`. */
-export const loadLiveValidation = (): Promise<Feature<LiveValidationFeature>> => import('./features/live-validation.ts').then((module) => module.liveValidation);
+export const loadLiveValidation = (): Promise<Feature<LiveValidationFeature>> =>
+  import('./features/live-validation.ts').then((module) => module.liveValidation);
 
 /** Prefetching — `navigator.load(loadPrefetch)`. */
-export const loadPrefetch = (): Promise<Feature<Prefetches>> => import('./features/prefetch.ts').then((module) => module.prefetch);
+export const loadPrefetch = (): Promise<Feature<Prefetches>> =>
+  import('./features/prefetch.ts').then((module) => module.prefetch);
 
 /**
  * Fetches the page of `url` ahead (a hovered link, `router.prefetch`), loading the prefetch code first the first time:
@@ -77,10 +85,19 @@ export const loadPrefetch = (): Promise<Feature<Prefetches>> => import('./featur
  * finds the page fetched while hovering before its click takes it. A chunk that cannot load fetches nothing: the visit asks
  * the server, as for any prefetch that fails.
  */
-export function prefetchWith(navigator: Pick<Navigator, 'load' | 'loaded'>, url: string, options?: PrefetchOptions): Promise<void> {
+export function prefetchWith(
+  navigator: Pick<Navigator, 'load' | 'loaded'>,
+  url: string,
+  options?: PrefetchOptions,
+): Promise<void> {
   const loaded = navigator.loaded(loadPrefetch);
+
   if (loaded) return loaded.prefetch(url, options);
-  return navigator.load(loadPrefetch).then((feature) => feature.prefetch(url, options), () => undefined);
+
+  return navigator.load(loadPrefetch).then(
+    (feature) => feature.prefetch(url, options),
+    () => undefined,
+  );
 }
 
 /**
@@ -101,8 +118,10 @@ export function observeWith(
     if (!gone) stop = prefetches.observe(element, url, options, preload);
   };
   const loaded = navigator.loaded(loadPrefetch);
+
   if (loaded) attach(loaded);
   else navigator.load(loadPrefetch).then(attach, () => undefined);
+
   return () => {
     gone = true;
     stop?.();
@@ -113,10 +132,14 @@ export function observeWith(
  * Instant visits — `navigator.load(loadInstant)`: an adapter loads it where a link with a placeholder renders, before
  * anyone clicks it. A visit with `instant` before the code is there goes without its placeholder (the page comes as always).
  */
-export const loadInstant = (): Promise<Feature<InstantVisits>> => import('./features/instant.ts').then((module) => module.instant);
+export const loadInstant = (): Promise<Feature<InstantVisits>> =>
+  import('./features/instant.ts').then((module) => module.instant);
 
 /** What a form uses of its live validation. */
-export type FormLiveValidation = Pick<LiveValidation, 'changed' | 'blurred' | 'validate' | 'cancel' | 'reset' | 'pending' | 'subscribe'>;
+export type FormLiveValidation = Pick<
+  LiveValidation,
+  'changed' | 'blurred' | 'validate' | 'cancel' | 'reset' | 'pending' | 'subscribe'
+>;
 
 const NOTHING: readonly string[] = [];
 
@@ -127,8 +150,13 @@ const NOTHING: readonly string[] = [];
  * that cannot load checks nothing — the server validates the form when it is sent — and is asked for again on the next
  * change.
  */
-export function liveValidationOnFirstUse(navigator: Pick<Navigator, 'load'>, url: string, options: Omit<LiveValidationOptions, 'send'>): FormLiveValidation {
+export function liveValidationOnFirstUse(
+  navigator: Pick<Navigator, 'load'>,
+  url: string,
+  options: Omit<LiveValidationOptions, 'send'>,
+): FormLiveValidation {
   let live: LiveValidation | undefined;
+
   type Waiting = (loaded: LiveValidation | undefined) => unknown;
   let waiting: Waiting[] | undefined;
   const listeners = new Set<() => void>();
@@ -140,22 +168,29 @@ export function liveValidationOnFirstUse(navigator: Pick<Navigator, 'load'>, url
         waiting = undefined;
         for (const next of ran.splice(0)) next(loaded);
       };
-      navigator.load(loadLiveValidation).then((feature) => {
-        live = feature.form(url, options);
-        live.subscribe(() => listeners.forEach((listener) => listener()));
-        replay(live);
-      }, () => replay(undefined));
+
+      navigator.load(loadLiveValidation).then(
+        (feature) => {
+          live = feature.form(url, options);
+          live.subscribe(() => listeners.forEach((listener) => listener()));
+          replay(live);
+        },
+        () => replay(undefined),
+      );
     }
+
     waiting.push(run);
   };
   // Before the code is there: what waits for it is dropped (a `validate()` ends cancelled).
   const forget = () => {
     for (const run of waiting?.splice(0) ?? []) run(undefined);
   };
+
   return {
     changed: (field) => call((loaded) => loaded?.changed(field)),
     blurred: (field) => call((loaded) => loaded?.blurred(field)),
-    validate: (...fields) => new Promise((done) => call((loaded) => (loaded ? loaded.validate(...fields).then(done) : done({ kind: 'cancelled' })))),
+    validate: (...fields) =>
+      new Promise((done) => call((loaded) => (loaded ? loaded.validate(...fields).then(done) : done({ kind: 'cancelled' })))),
     cancel: () => (live ? live.cancel() : forget()),
     reset: () => (live ? live.reset() : forget()),
     get pending() {
@@ -163,6 +198,7 @@ export function liveValidationOnFirstUse(navigator: Pick<Navigator, 'load'>, url
     },
     subscribe: (listener) => {
       listeners.add(listener);
+
       return () => void listeners.delete(listener);
     },
   };

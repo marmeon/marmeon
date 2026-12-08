@@ -32,5 +32,6 @@ export function ask({ prompt }: CommandInput): Promise<readonly number[]> {
   prompt.interactive = true;
   // @ts-expect-error choices are text
   void prompt.choose('Which?', [1, 2]);
+
   return prompt.choose('Which?', ['a', 'b'], { multiple: true });
 }

@@ -10,10 +10,12 @@ const en = {
     unavailable: 'That provider cannot be reached right now. Try again in a moment, or sign in another way.',
     cancelled: 'The sign-in was cancelled. Nothing has changed.',
     failed: 'The sign-in did not work. Try again, or sign in another way.',
-    account_exists: 'An account with this address exists already. Sign in the usual way, then connect the provider from your account settings.',
+    account_exists:
+      'An account with this address exists already. Sign in the usual way, then connect the provider from your account settings.',
     registration_closed: 'New accounts cannot be created with a provider here. Sign in with an account you have.',
     email_required: 'The provider shared no e-mail address, and this app needs one. Sign in another way.',
-    email_unverified: 'The provider has not verified your e-mail address. Verify it there and try again, or sign in the usual way.',
+    email_unverified:
+      'The provider has not verified your e-mail address. Verify it there and try again, or sign in the usual way.',
     signed_in: 'You are signed in already.',
     session_ended: 'You were signed out meanwhile. Sign in and try again.',
     flow_failed: 'That did not work. Try again.',
@@ -49,7 +51,8 @@ const en = {
     confirm_needed: 'Confirm it is you to connect or remove an account.',
     confirm_with: 'Confirm with {provider}',
     confirm_with_password: 'Confirm on the confirmation page',
-    no_confirmation: 'You have no password, and none of your accounts can confirm it is you. Sign out and use "Forgot your password?" on the sign-in page to set one.',
+    no_confirmation:
+      'You have no password, and none of your accounts can confirm it is you. Sign out and use "Forgot your password?" on the sign-in page to set one.',
   },
   confirm: {
     title: 'Or confirm with a connected account',
@@ -59,9 +62,11 @@ const en = {
       subject: 'Someone used your address to sign in',
       preview: 'A sign-in with {provider} used your address',
       hello: 'Hello,',
-      intro: 'someone signed in to {app} with a {provider} account that has your e-mail address. {provider} had not verified the address, so nothing was linked and nobody was signed in.',
+      intro:
+        'someone signed in to {app} with a {provider} account that has your e-mail address. {provider} had not verified the address, so nothing was linked and nobody was signed in.',
       button: 'Sign in',
-      outro: 'If that was you, sign in the usual way and connect {provider} from your account settings. If it was not, ignore this mail: nothing has changed.',
+      outro:
+        'If that was you, sign in the usual way and connect {provider} from your account settings. If it was not, ignore this mail: nothing has changed.',
     },
     linked: {
       subject: 'An account was connected to your account',
@@ -69,7 +74,8 @@ const en = {
       hello: 'Hello,',
       intro: 'a {provider} account{who} was connected to your {app} account on {time}.',
       who: ' ({account})',
-      outro: 'If this was you, nothing more to do. If it was not, sign in, remove the account from your connected accounts and change your password: someone else has access to your account.',
+      outro:
+        'If this was you, nothing more to do. If it was not, sign in, remove the account from your connected accounts and change your password: someone else has access to your account.',
     },
   },
 } as const;

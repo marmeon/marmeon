@@ -36,6 +36,7 @@ export interface CalendarEvent {
  */
 export function calendarEvent(event: CalendarEvent): Attachment {
   const method = event.method ?? 'PUBLISH';
+
   if (method === 'REQUEST' && !event.organizer) throw new MailError('An invitation (method REQUEST) needs an organizer.');
   const lines = [
     'BEGIN:VCALENDAR',
@@ -57,6 +58,7 @@ export function calendarEvent(event: CalendarEvent): Attachment {
     'END:VEVENT',
     'END:VCALENDAR',
   ];
+
   return {
     filename: single(event.filename ?? 'event.ics', 'filename'),
     content: `${lines.map(fold).join('\r\n')}\r\n`,
@@ -67,22 +69,31 @@ export function calendarEvent(event: CalendarEvent): Attachment {
 function times(event: CalendarEvent): string[] {
   if (event.allDay) {
     const end = event.end ?? new Date(event.start.getTime() + 86_400_000);
+
     if (end.getTime() <= event.start.getTime()) throw new MailError('A calendar event ends after it starts.');
+
     return [`DTSTART;VALUE=DATE:${date(event.start, 'start')}`, `DTEND;VALUE=DATE:${date(end, 'end')}`];
   }
+
   if (!event.end) throw new MailError('A calendar event with a time needs an end (or allDay: true).');
   if (event.end.getTime() <= event.start.getTime()) throw new MailError('A calendar event ends after it starts.');
+
   return [`DTSTART:${dateTime(event.start, 'start')}`, `DTEND:${dateTime(event.end, 'end')}`];
 }
 
 function valid(value: Date, what: string): Date {
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) throw new MailError(`The calendar event's ${what} is not a valid date.`);
+  if (!(value instanceof Date) || Number.isNaN(value.getTime()))
+    throw new MailError(`The calendar event's ${what} is not a valid date.`);
+
   return value;
 }
 
 /** `20261224T180000Z` — UTC. */
 function dateTime(value: Date, what: string): string {
-  return valid(value, what).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  return valid(value, what)
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
 }
 
 /** `20261224` — the UTC calendar day. */
@@ -91,31 +102,43 @@ function date(value: Date, what: string): string {
 }
 
 function sequence(value: number): number {
-  if (!Number.isInteger(value) || value < 0) throw new MailError(`A calendar event's sequence is a whole number ≥ 0, not ${value}.`);
+  if (!Number.isInteger(value) || value < 0)
+    throw new MailError(`A calendar event's sequence is a whole number ≥ 0, not ${value}.`);
+
   return value;
 }
 
 /** TEXT (RFC 5545 3.3.11): backslash, semicolon, comma and line breaks escaped. */
 function text(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n');
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r\n|\r|\n/g, '\\n');
 }
 
 function single(value: string, what: string): string {
   if (/[\r\n]/.test(value) || value === '') throw new MailError(`The calendar event's ${what} must be a single, non-empty line.`);
+
   return value;
 }
 
 function link(value: string): string {
   single(value, 'url');
-  if (!/^https?:\/\//i.test(value)) throw new MailError(`The calendar event's url must be an absolute http(s) link (from APP_URL), not "${value}".`);
+  if (!/^https?:\/\//i.test(value))
+    throw new MailError(`The calendar event's url must be an absolute http(s) link (from APP_URL), not "${value}".`);
+
   return value;
 }
 
 function organizer(value: { readonly address: string; readonly name?: string }): string {
   const address = single(value.address, 'organizer address');
-  if (!/^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+$/.test(address)) throw new MailError(`Invalid organizer address "${address}".`);
+
+  if (!/^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+$/.test(address))
+    throw new MailError(`Invalid organizer address "${address}".`);
   // A parameter value: quoted, without quotes and control characters.
   const name = value.name === undefined ? '' : `;CN="${single(value.name, 'organizer name').replace(/["\p{Cc}]/gu, '')}"`;
+
   return `ORGANIZER${name}:mailto:${address}`;
 }
 
@@ -124,17 +147,22 @@ function fold(line: string): string {
   const parts: string[] = [];
   let current = '';
   let size = 0;
+
   for (const char of line) {
     const bytes = Buffer.byteLength(char);
     const limit = parts.length === 0 ? 75 : 74; // a continuation starts with a space
+
     if (size + bytes > limit) {
       parts.push(current);
       current = '';
       size = 0;
     }
+
     current += char;
     size += bytes;
   }
+
   parts.push(current);
+
   return parts.join('\r\n ');
 }

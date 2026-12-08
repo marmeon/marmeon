@@ -33,7 +33,13 @@ const routes: RouteManifest = {
   'auth.tokens': { method: 'get', path: '/settings/tokens' },
   'auth.tokens.store': { method: 'post', path: '/settings/tokens' },
 };
-const page = (component: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component, props, url, version: null, locale: 'en' });
+const page = (component: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component,
+  props,
+  url,
+  version: null,
+  locale: 'en',
+});
 const asLayer = (object: PageObject): PageObject => ({ ...object, layer: { key: 'tokens.create', base: '/settings/tokens' } });
 
 beforeEach(() => {

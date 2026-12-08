@@ -38,6 +38,7 @@ export class StorageFake implements Storage {
   /** @internal Built by the container. */
   constructor(container: Container) {
     const setup = container.make(StorageSetup);
+
     this.#manager = new FakeManager(setup.options, setup.dependencies);
   }
 

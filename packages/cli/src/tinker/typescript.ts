@@ -19,6 +19,7 @@ export function toJavaScript(code: string): Input {
     return { code: strip(code) };
   } catch (error) {
     const { code: reason, message } = error as { code?: string; message: string };
+
     if (reason === 'ERR_INVALID_TYPESCRIPT_SYNTAX' && message.includes("got '<eof>'")) return { incomplete: error as Error };
     if (reason === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') return { error: new SyntaxError(message.split('\n')[0]) };
     // `{ a: 1 as const }` is an object literal to the REPL, a block to the parser.
@@ -29,6 +30,7 @@ export function toJavaScript(code: string): Input {
         // Not an object literal either.
       }
     }
+
     return { code };
   }
 }

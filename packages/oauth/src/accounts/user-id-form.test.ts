@@ -18,12 +18,18 @@ describe.each(drivers)('a user id in another form than the users table stores it
   let rowId: number;
   const loose = '05' as unknown as AuthUserId;
   const exact = 5 as AuthUserId;
-  const rows = async () => (await connections.get<any>().selectFrom('social_accounts').select(['id', 'user_id']).execute()).length;
+  const rows = async () =>
+    (await connections.get<any>().selectFrom('social_accounts').select(['id', 'user_id']).execute()).length;
   const refused = (promise: Promise<unknown>) => expect(promise).rejects.toThrow(OAuthSetupError);
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver));
-    store = new SocialAccountStore(connections, new TestClock(), new AesGcmEncrypter(Buffer.from(generateKey().replace('base64:', ''), 'base64')), { registration: true, storeTokens: true });
+    store = new SocialAccountStore(
+      connections,
+      new TestClock(),
+      new AesGcmEncrypter(Buffer.from(generateKey().replace('base64:', ''), 'base64')),
+      { registration: true, storeTokens: true },
+    );
   });
   afterAll(() => close());
   beforeEach(async () => {
@@ -31,6 +37,7 @@ describe.each(drivers)('a user id in another form than the users table stores it
     await connections.get<any>().deleteFrom('users').execute();
     for (const id of [5, 6]) await connections.get<any>().insertInto('users').values({ id }).execute();
     const created = await store.create(exact, marked('link', { id: 'gh-5' }, '5'));
+
     if (!created.ok) throw new Error(created.error.kind);
     rowId = created.value.id;
   });
@@ -51,7 +58,7 @@ describe.each(drivers)('a user id in another form than the users table stores it
     expect(await store.removeAll(exact)).toBe(1);
   });
 
-  it('refuses removeLinkById() with A10 for a row that is not the id\'s in that form, and deletes nothing', async () => {
+  it("refuses removeLinkById() with A10 for a row that is not the id's in that form, and deletes nothing", async () => {
     await refused(removeLinkById(connections, loose, rowId));
     expect(await rows()).toBe(1);
     expect(await removeLinkById(connections, exact, rowId)).toBe(true);
@@ -66,6 +73,9 @@ describe.each(drivers)('a user id in another form than the users table stores it
       }),
     ).rejects.toThrow(OAuthSetupError);
     const left = await connections.get<any>().selectFrom('social_accounts').select(['id', 'provider_id']).execute();
-    expect(left.map((row: { id: number | string; provider_id: string }) => [Number(row.id), row.provider_id])).toEqual([[rowId, 'gh-5']]);
+
+    expect(left.map((row: { id: number | string; provider_id: string }) => [Number(row.id), row.provider_id])).toEqual([
+      [rowId, 'gh-5'],
+    ]);
   });
 });

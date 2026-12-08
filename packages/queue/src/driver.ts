@@ -48,7 +48,9 @@ export function withReleaseFields(payload: string, fields: Pick<ReleaseOptions, 
   if (fields.availableAt === undefined && fields.exceptions === undefined) return payload;
   try {
     const value: unknown = JSON.parse(payload);
+
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return payload;
+
     return JSON.stringify({
       ...value,
       ...(fields.availableAt === undefined ? {} : { availableAt: fields.availableAt }),
@@ -65,8 +67,11 @@ export function withReleaseFields(payload: string, fields: Pick<ReleaseOptions, 
  */
 export function availableAtOf(now: number, delaySeconds: number): number {
   if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds > MAX_DELAY_SECONDS) {
-    throw new QueueError(`A delay must be a finite number of seconds up to ${MAX_DELAY_SECONDS}, not ${typeof delaySeconds === 'number' ? String(delaySeconds) : `a value of type ${delaySeconds === null ? 'null' : typeof delaySeconds}`}.`);
+    throw new QueueError(
+      `A delay must be a finite number of seconds up to ${MAX_DELAY_SECONDS}, not ${typeof delaySeconds === 'number' ? String(delaySeconds) : `a value of type ${delaySeconds === null ? 'null' : typeof delaySeconds}`}.`,
+    );
   }
+
   return now + Math.round(Math.max(0, delaySeconds) * 1000);
 }
 
@@ -488,6 +493,7 @@ export interface UniqueRecord {
 /** Seconds before attempt `attempt + 1`, after attempt `attempt` failed: the attempt's entry of `backoff`, else its last. */
 export function backoffDelay(backoff: readonly number[], attempt: number): number {
   if (backoff.length === 0) return 0;
+
   return backoff[Math.min(attempt - 1, backoff.length - 1)] ?? 0;
 }
 

@@ -25,6 +25,7 @@ function Avatar() {
   const form = useForm('avatar', { avatar: null, name: 'Ada' });
   const avatar = form.data.avatar as Upload | null;
   const action = useAction('avatar');
+
   return (
     <form
       onSubmit={(event) => {
@@ -39,7 +40,11 @@ function Avatar() {
         Cancel
       </button>
       <button data-testid="save">Save</button>
-      <button type="button" data-testid="act" onClick={() => void action.submit({ data: { avatar: form.data.avatar, name: 'Ada' } })}>
+      <button
+        type="button"
+        data-testid="act"
+        onClick={() => void action.submit({ data: { avatar: form.data.avatar, name: 'Ada' } })}
+      >
         Act
       </button>
     </form>
@@ -47,7 +52,11 @@ function Avatar() {
 }
 
 const pages: Record<string, PageComponent> = { Avatar };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const routes: RouteManifest = { avatar: { method: 'put', path: '/avatar' } };
 const page = (): PageObject => ({ component: 'app/Avatar', props: {}, url: '/avatar', version: null });
 const TOKEN = `tu_00000000-0000-4000-8000-000000000000.${'b'.repeat(43)}`;
@@ -65,9 +74,14 @@ beforeEach(() => {
   xhrs = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (_input, init = {}) => {
     const headers = new Headers(init.headers as Record<string, string>);
-    if (headers.get(UPLOAD_HEADER) === 'avatar') return Response.json({ token: TOKEN, upload: { method: 'PUT', url: '/_marmeon/uploads/1?signature=x' } });
+
+    if (headers.get(UPLOAD_HEADER) === 'avatar')
+      return Response.json({ token: TOKEN, upload: { method: 'PUT', url: '/_marmeon/uploads/1?signature=x' } });
     submitted.push(JSON.parse(String(init.body)));
-    return new Response(JSON.stringify(page()), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
+
+    return new Response(JSON.stringify(page()), {
+      headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION },
+    });
   });
   // The bytes go over XHR (progress): one that answers when the test says so.
   class FakeXhr extends EventTarget {
@@ -78,6 +92,7 @@ beforeEach(() => {
     responseURL = '';
     open(_method: string, url: string) {
       const xhr = this;
+
       xhrs.push({
         url,
         aborted: false,
@@ -87,13 +102,16 @@ beforeEach(() => {
         },
       });
     }
+
     setRequestHeader() {}
     getAllResponseHeaders() {
       return '';
     }
+
     send() {
       this.upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: true, loaded: 2, total: 4 }));
     }
+
     abort() {
       xhrs.at(-1)!.aborted = true;
       this.dispatchEvent(new Event('abort'));
@@ -111,8 +129,13 @@ afterEach(async () => {
 async function mount() {
   const initial = page();
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (testId: string) => container.querySelector(`[data-testid="${testId}"]`)! as HTMLInputElement;

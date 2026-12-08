@@ -15,13 +15,16 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** The notes of `version`; throws when a package lacks the section, the sections differ or the section is empty. */
 export function releaseNotes(repository: string, version: string): string {
   const section = releaseSection(repository, version);
+
   if (section === '') throw new Error(`the "## ${version}" section holds no changes`);
+
   return `${section}\n`;
 }
 
 if (import.meta.main) {
   try {
     const version = process.argv[2] ?? frameworkPackages(root)[0]?.manifest.version;
+
     if (!version) throw new Error('no version given and no package to read one from');
     process.stdout.write(releaseNotes(root, version));
   } catch (error) {

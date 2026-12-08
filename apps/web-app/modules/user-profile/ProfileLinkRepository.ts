@@ -2,7 +2,10 @@ import { err, ok, type Result } from '@marmeon/core';
 import { Repository, type ExposedTables, type ModuleTables, type Row, type TableOwners, type Tables } from '@marmeon/database';
 
 /** The links on people's profiles — this module's own table, seen through the module's view. Bound scoped to its user in the routes. */
-export class ProfileLinkRepository extends Repository<'profile_links', ModuleTables<Tables, TableOwners, ExposedTables, 'user-profile'>> {
+export class ProfileLinkRepository extends Repository<
+  'profile_links',
+  ModuleTables<Tables, TableOwners, ExposedTables, 'user-profile'>
+> {
   static table = 'profile_links' as const;
 
   /** Removes every link of these users (moderation, the members table) — how many there were. */
@@ -50,7 +53,12 @@ export class ProfileLinkRepository extends Repository<'profile_links', ModuleTab
    * The version is a timestamp compared to the millisecond: the advance keeps two saves through this method apart, but a write from
    * outside that lands in the same millisecond as the link's stamp is not seen.
    */
-  renameIfCurrent(id: Row<'profile_links'>['id'], label: string, seen: Date, now: Date): Promise<Result<Row<'profile_links'>, { readonly kind: 'stale'; readonly current: Row<'profile_links'> }> | undefined> {
+  renameIfCurrent(
+    id: Row<'profile_links'>['id'],
+    label: string,
+    seen: Date,
+    now: Date,
+  ): Promise<Result<Row<'profile_links'>, { readonly kind: 'stale'; readonly current: Row<'profile_links'> }> | undefined> {
     return this.transaction(async (links) => {
       const current = await links.query().selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
       if (!current) return undefined;

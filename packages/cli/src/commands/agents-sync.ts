@@ -23,45 +23,68 @@ export class AgentsSyncCommand {
     const claude = join(root, 'CLAUDE.md');
     // Both files are judged before anything is written, so a refusal never leaves half a run.
     const problem = unsafe(root, agents) ?? unsafe(root, claude);
+
     if (problem) {
       output.error(problem);
+
       return 1;
     }
+
     // What is installed decides which lines the block has; what cannot be read is refused, not guessed (also with --check).
     const tools = installedTools(root);
+
     if (!tools.ok) {
       output.error(tools.error.message);
+
       return 1;
     }
+
     const hasAgents = exists(agents);
     const result = syncAgents(hasAgents ? readFileSync(agents, 'utf8') : undefined, agentsBlock(tools.value), appName(root));
+
     if (!result.ok) {
       output.error(result.error.message);
+
       return 1;
     }
+
     const { text, change } = result.value;
 
     if (options.check === true) {
       if (change === 'unchanged') {
         output.success('The block of AGENTS.md is current.');
+
         return 0;
       }
-      output.error(change === 'replaced' ? 'The block of AGENTS.md is out of date. Run marmeon agents:sync.' : 'AGENTS.md has no block of marmeon. Run marmeon agents:sync.');
+
+      output.error(
+        change === 'replaced'
+          ? 'The block of AGENTS.md is out of date. Run marmeon agents:sync.'
+          : 'AGENTS.md has no block of marmeon. Run marmeon agents:sync.',
+      );
+
       return 1;
     }
 
     if (change === 'unchanged') output.success('The block of AGENTS.md is current.');
     else {
       writeFileSync(agents, text, hasAgents ? undefined : { flag: 'wx' });
-      output.success({ created: 'Wrote AGENTS.md.', replaced: 'Updated the block of AGENTS.md.', appended: 'Added the block to AGENTS.md.' }[change]);
+      output.success(
+        { created: 'Wrote AGENTS.md.', replaced: 'Updated the block of AGENTS.md.', appended: 'Added the block to AGENTS.md.' }[
+          change
+        ],
+      );
     }
 
     if (!exists(claude)) {
       writeFileSync(claude, '@AGENTS.md\n', { flag: 'wx' });
       output.success('Wrote CLAUDE.md.');
     } else if (!/^@AGENTS\.md\s*$/m.test(readFileSync(claude, 'utf8'))) {
-      output.warn('CLAUDE.md does not import AGENTS.md; add the line "@AGENTS.md" so Claude Code reads it. The file is yours and was left as it is.');
+      output.warn(
+        'CLAUDE.md does not import AGENTS.md; add the line "@AGENTS.md" so Claude Code reads it. The file is yours and was left as it is.',
+      );
     }
+
     return 0;
   }
 }
@@ -70,6 +93,7 @@ export class AgentsSyncCommand {
 function appName(root: string): string | undefined {
   try {
     const name = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: unknown }).name;
+
     return typeof name === 'string' && name !== '' && !/[\r\n]/.test(name) ? name : undefined;
   } catch {
     return undefined;

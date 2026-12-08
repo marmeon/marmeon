@@ -11,6 +11,7 @@ const root = resolve(import.meta.dirname, '../..');
  */
 export function writeMissingHook(directory: string, names: readonly string[], importedFrom = ''): string {
   const file = join(directory, `hook-${names.length}-${Math.random().toString(36).slice(2)}.mjs`);
+
   writeFileSync(
     file,
     `
@@ -27,18 +28,33 @@ registerHooks({
 });
 `,
   );
+
   return file;
 }
 
 /** Runs `body` (an async module body) in a fresh Node process under the hook; a hanging child is killed and fails. */
 export function runWithHook(hook: string, body: string): { status: number | null; stdout: string; stderr: string } {
   const code = `try { ${body} } catch (error) { console.error(error.code, error.stack); process.exit(1); }`;
-  const run = spawnSync(process.execPath, ['--conditions=@marmeon/source', '--import', '@marmeon/core/register', '--import', pathToFileURL(hook).href, '--input-type=module', '-e', code], {
-    cwd: root,
-    env: { ...process.env, NODE_ENV: 'test' },
-    encoding: 'utf8',
-    timeout: 30_000,
-    killSignal: 'SIGKILL',
-  });
+  const run = spawnSync(
+    process.execPath,
+    [
+      '--conditions=@marmeon/source',
+      '--import',
+      '@marmeon/core/register',
+      '--import',
+      pathToFileURL(hook).href,
+      '--input-type=module',
+      '-e',
+      code,
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, NODE_ENV: 'test' },
+      encoding: 'utf8',
+      timeout: 30_000,
+      killSignal: 'SIGKILL',
+    },
+  );
+
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }

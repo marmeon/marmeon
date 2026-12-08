@@ -18,7 +18,7 @@ const GROUPS = ['columns', 'indexes', 'alter', 'rename', 'drop', 'checks', 'part
 // MySQL has no partial index, so that group is held as a refusal (see mysql-limits.test.ts), not as DDL.
 const GROUPS_OF = { sqlite: GROUPS, pgsql: GROUPS, mysql: GROUPS.filter((group) => group !== 'partial-indexes') } as const;
 const POSTGRES_MAJOR = 18;
-const MYSQL_MAJOR_MINOR = '8.4';
+const MYSQL_VERSIONS = /^(8\.4|9)\./;
 
 const directory = (driver: string) => new URL(`../__fixtures__/formats/ddl/${driver}/`, import.meta.url);
 const update = process.env.MARMEON_UPDATE_DDL === '1';
@@ -26,18 +26,29 @@ const update = process.env.MARMEON_UPDATE_DDL === '1';
 /** What the fixture migrations wrote, per group: the statements that change the schema. */
 async function record(driver: 'sqlite' | 'pgsql' | 'mysql'): Promise<Map<string, string>> {
   const { connections, close } = await freshConnections(driver);
+
   try {
     if (driver === 'pgsql') {
-      const version = Number((await sql<{ v: string }>`select current_setting('server_version_num') as v`.execute(connections.get())).rows[0]!.v);
-      if (Math.floor(version / 10000) !== POSTGRES_MAJOR) throw new Error(`the pgsql DDL fixtures are written against Postgres ${POSTGRES_MAJOR} (compose.yaml), not ${version}`);
+      const version = Number(
+        (await sql<{ v: string }>`select current_setting('server_version_num') as v`.execute(connections.get())).rows[0]!.v,
+      );
+
+      if (Math.floor(version / 10000) !== POSTGRES_MAJOR)
+        throw new Error(`the pgsql DDL fixtures are written against Postgres ${POSTGRES_MAJOR} (compose.yaml), not ${version}`);
     }
+
     if (driver === 'mysql') {
       const version = (await sql<{ v: string }>`select version() as v`.execute(connections.get())).rows[0]!.v;
-      if (!version.startsWith(`${MYSQL_MAJOR_MINOR}.`)) throw new Error(`the mysql DDL fixtures are written against MySQL ${MYSQL_MAJOR_MINOR} (compose.yaml), not ${version}`);
+
+      if (!MYSQL_VERSIONS.test(version))
+        throw new Error(`the mysql DDL fixtures are written for MySQL 8.4 and 9 (compose.yaml and CI), not ${version}`);
     }
+
     let statements: string[] = [];
+
     connections.onQuery((query) => {
       const text = query.sql.trim();
+
       // Reads are not what a migration writes, and neither are the transaction, the record of migrations, its marker and the migration lock.
       if (/^(select|with|begin|commit|rollback|savepoint|release|pragma)\b/i.test(text)) return;
       if (/\b(migration_lock|migration_interruption|migrations)\b/i.test(text)) return;
@@ -45,16 +56,23 @@ async function record(driver: 'sqlite' | 'pgsql' | 'mysql'): Promise<Map<string,
     });
     const written = new Map<string, string>();
     const groups = GROUPS_OF[driver];
+
     for (const group of groups) {
       // The groups before it are included: they ran already, and the migrator needs them to know the tables this one changes.
       const included = groups.slice(0, groups.indexOf(group) + 1);
-      const sibling = (name: string) => driver !== 'sqlite' && existsSync(new URL(`../__fixtures__/migrations/ddl/${name}-${driver}/`, import.meta.url));
+      const sibling = (name: string) =>
+        driver !== 'sqlite' && existsSync(new URL(`../__fixtures__/migrations/ddl/${name}-${driver}/`, import.meta.url));
       const directories = included.flatMap((name) => [name, ...(sibling(name) ? [`${name}-${driver}`] : [])]);
-      const modules: ModuleDefinition[] = directories.map((directory) => ({ name: 'ddl', migrations: new URL(`../__fixtures__/migrations/ddl/${directory}/`, import.meta.url) }));
+      const modules: ModuleDefinition[] = directories.map((directory) => ({
+        name: 'ddl',
+        migrations: new URL(`../__fixtures__/migrations/ddl/${directory}/`, import.meta.url),
+      }));
+
       statements = [];
       await new Migrator({ modules, root: '/' } as unknown as Application, connections).migrate();
       written.set(group, `${statements.join('\n')}\n`);
     }
+
     return written;
   } finally {
     await close();
@@ -63,18 +81,26 @@ async function record(driver: 'sqlite' | 'pgsql' | 'mysql'): Promise<Map<string,
 
 describe.each(['sqlite', 'pgsql', 'mysql'] as const)('the DDL the schema builder writes on %s', (driver) => {
   // A skipped test is listed as skipped: a run without Postgres or MySQL does not pass for it.
-  it.skipIf((driver === 'pgsql' && !PGSQL_URL) || (driver === 'mysql' && !MYSQL_URL))('is the one an earlier release wrote, byte for byte', async () => {
-    const written = await record(driver);
-    const files = directory(driver);
-    if (update) {
-      mkdirSync(files, { recursive: true });
-      for (const [name, text] of written) writeFileSync(new URL(`v1-${name}.sql`, files), text);
-    }
-    expect(readdirSync(files).sort()).toEqual([...written.keys()].map((name) => `v1-${name}.sql`).sort());
-    const message = 'the schema builder writes other SQL than an earlier release — an old migration would build another database; add a new option instead';
-    for (const [name, text] of written) {
-      expect(text, `${message} (v1-${name}.sql on ${driver})`).toBe(readFileSync(new URL(`v1-${name}.sql`, files), 'utf8'));
-    }
-    // The migrations of every group run again on a database of its own: longer than the default of a test on MySQL.
-  }, 60_000);
+  it.skipIf((driver === 'pgsql' && !PGSQL_URL) || (driver === 'mysql' && !MYSQL_URL))(
+    'is the one an earlier release wrote, byte for byte',
+    async () => {
+      const written = await record(driver);
+      const files = directory(driver);
+
+      if (update) {
+        mkdirSync(files, { recursive: true });
+        for (const [name, text] of written) writeFileSync(new URL(`v1-${name}.sql`, files), text);
+      }
+
+      expect(readdirSync(files).sort()).toEqual([...written.keys()].map((name) => `v1-${name}.sql`).sort());
+      const message =
+        'the schema builder writes other SQL than an earlier release — an old migration would build another database; add a new option instead';
+
+      for (const [name, text] of written) {
+        expect(text, `${message} (v1-${name}.sql on ${driver})`).toBe(readFileSync(new URL(`v1-${name}.sql`, files), 'utf8'));
+      }
+      // The migrations of every group run again on a database of its own: longer than the default of a test on MySQL.
+    },
+    60_000,
+  );
 });

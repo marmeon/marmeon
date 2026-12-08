@@ -29,30 +29,44 @@ class GateMemberJob {
 /** Runs a batch of `size` jobs, every second one failing, and reports what its gates and `cancelled()` calls read. */
 async function run(size: number): Promise<{ finds: number; entries: number; states: number; failed: number }> {
   const queue = await queueUnderTest('memory');
+
   try {
     const store = (await queue.driver.composition!())!;
     const seen = { finds: 0, entries: 0, states: 0 };
     const find = store.find.bind(store);
+
     store.find = async (id) => {
       const found = await find(id);
+
       seen.finds++;
       seen.entries += (found?.failedJobIds.length ?? 0) + (found?.members?.length ?? 0);
+
       return found;
     };
+
     const state = store.state?.bind(store);
+
     if (state !== undefined) {
       store.state = async (id) => {
         seen.states++;
+
         return state(id);
       };
     }
+
     const Package = class {
       static queueDrivers = { 'gate-x': () => ({ driver: queue.driver, queue: 'default', retryAfterSeconds: 90 }) };
       static failedJobDrivers = { 'failed-x': () => queue.failed };
     };
+
     Object.defineProperty(Package, 'name', { value: 'GatePackage' });
     const application = await createApplication(
-      { root: tempDir('marmeon-queue-gate-'), discover: false, providers: [EncryptionServiceProvider, QueueServiceProvider, Package as unknown as ServiceProviderClass], modules: [{ name: 'test', jobs: [GateMemberJob] }] },
+      {
+        root: tempDir('marmeon-queue-gate-'),
+        discover: false,
+        providers: [EncryptionServiceProvider, QueueServiceProvider, Package as unknown as ServiceProviderClass],
+        modules: [{ name: 'test', jobs: [GateMemberJob] }],
+      },
       {
         env: { APP_KEY: KEY, NODE_ENV: 'test', QUEUE_DRIVER: 'gate-x', QUEUE_FAILED_DRIVER: 'failed-x' },
         override: (container) => {
@@ -61,14 +75,23 @@ async function run(size: number): Promise<{ finds: number; entries: number; stat
         },
       },
     );
+
     try {
       const dispatched = await application.container.make(Queue).batch(
         Array.from({ length: size }, (_, n) => [GateMemberJob, { fail: n % 2 === 0 }] as const),
         { allowFailures: true },
       );
-      const result = await application.container.make(QueueConnections).worker('gate-x', 10).run({ queues: ['default'], stopWhenEmpty: true });
+      const result = await application.container
+        .make(QueueConnections)
+        .worker('gate-x', 10)
+        .run({ queues: ['default'], stopWhenEmpty: true });
       const counted = { ...seen };
-      expect(await application.container.make(Queue).findBatch(dispatched.id)).toMatchObject({ pendingJobs: size / 2, failedJobs: size / 2 });
+
+      expect(await application.container.make(Queue).findBatch(dispatched.id)).toMatchObject({
+        pendingJobs: size / 2,
+        failedJobs: size / 2,
+      });
+
       return { ...counted, failed: result.failed };
     } finally {
       await application[Symbol.asyncDispose]();
@@ -82,6 +105,7 @@ describe('the gate of a batch member and job.batch.cancelled()', () => {
   it('read no member list and no failed id, however many members ended: the work per member is the same for 20 and for 200 jobs', async () => {
     const small = await run(20);
     const large = await run(200);
+
     expect(small.failed).toBe(10);
     expect(large.failed).toBe(100);
     // Nothing read the lists of ended members, and every member went through the cheap read twice: its gate, and its own cancelled().

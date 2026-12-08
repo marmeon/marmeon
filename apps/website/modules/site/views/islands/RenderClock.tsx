@@ -26,16 +26,27 @@ export default function RenderClock({ renderedAt }: IslandProps<ShowRenderClockC
     <div className={`island-clock island-clock--flash-${seen.loads % 2 === 1 ? 'a' : 'b'}`}>
       <p className="island-age">
         Rendered on the server <strong>{age === null ? 'a moment' : `${age} s`}</strong> ago
-        <span className="island-at"> (<time dateTime={renderedAt}>{renderedAt}</time>)</span>
+        <span className="island-at">
+          {' '}
+          (<time dateTime={renderedAt}>{renderedAt}</time>)
+        </span>
       </p>
-      <p className="island-loads">Loaded {seen.loads} {seen.loads === 1 ? 'time' : 'times'} on this page</p>
+      <p className="island-loads">
+        Loaded {seen.loads} {seen.loads === 1 ? 'time' : 'times'} on this page
+      </p>
       {request ? (
         <p className="island-request">
-          GET {path} · {(request.bytes / 1024).toFixed(1)} KB · {Math.round(request.duration)} ms{request.cached ? ' · from the browser cache' : ''}
+          GET {path} · {(request.bytes / 1024).toFixed(1)} KB · {Math.round(request.duration)} ms
+          {request.cached ? ' · from the browser cache' : ''}
         </p>
       ) : null}
       {/* aria-disabled, not disabled: a poll raises `pending` too, and a disabled button would drop a keyboard user's focus. */}
-      <button type="button" className="button button--secondary" aria-disabled={island.pending} onClick={() => (island.pending ? undefined : void island.reload())}>
+      <button
+        type="button"
+        className="button button--secondary"
+        aria-disabled={island.pending}
+        onClick={() => (island.pending ? undefined : void island.reload())}
+      >
         {island.pending ? 'Loading…' : 'Reload now'}
       </button>
     </div>
@@ -59,9 +70,19 @@ function useRequest(path: string): Request | null {
   useEffect(() => {
     if (typeof PerformanceObserver === 'undefined') return;
     const observer = new PerformanceObserver((list) => {
-      const entries = list.getEntries().filter((entry): entry is PerformanceResourceTiming => entry.entryType === 'resource' && new URL(entry.name, location.href).pathname === path);
+      const entries = list
+        .getEntries()
+        .filter(
+          (entry): entry is PerformanceResourceTiming =>
+            entry.entryType === 'resource' && new URL(entry.name, location.href).pathname === path,
+        );
       const last = entries.at(-1);
-      if (last) setRequest({ bytes: last.encodedBodySize, duration: last.duration, cached: last.transferSize === 0 && last.encodedBodySize > 0 });
+      if (last)
+        setRequest({
+          bytes: last.encodedBodySize,
+          duration: last.duration,
+          cached: last.transferSize === 0 && last.encodedBodySize > 0,
+        });
     });
     observer.observe({ type: 'resource', buffered: true });
     return () => observer.disconnect();

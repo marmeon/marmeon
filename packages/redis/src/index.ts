@@ -1,4 +1,16 @@
-import { Application, defineConfig, env, Logger, Redactor, type ConfigDefinition, type ConfigOf, type Container, type InferOutput, type ServiceProvider, type StandardSchemaV1 } from '@marmeon/core';
+import {
+  Application,
+  defineConfig,
+  env,
+  Logger,
+  Redactor,
+  type ConfigDefinition,
+  type ConfigOf,
+  type Container,
+  type InferOutput,
+  type ServiceProvider,
+  type StandardSchemaV1,
+} from '@marmeon/core';
 import { RedisConnections, type RedisConnectionOptions } from './connections.ts';
 import { RedisHealthCheck } from './health.ts';
 
@@ -13,11 +25,13 @@ function prefixOf(name: string | undefined): string | undefined {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|(?<!-)-+$/g, '');
+
   return slug === '' ? undefined : `${slug}:`;
 }
 
 /** An explicit `REDIS_PREFIX`, else the app's name as a slug. There is no default: two apps on one Redis must never share a key. */
-const prefixFrom = (e: { REDIS_PREFIX: string | undefined; APP_NAME: string | undefined }): string | undefined => e.REDIS_PREFIX ?? prefixOf(e.APP_NAME);
+const prefixFrom = (e: { REDIS_PREFIX: string | undefined; APP_NAME: string | undefined }): string | undefined =>
+  e.REDIS_PREFIX ?? prefixOf(e.APP_NAME);
 
 /**
  * The default connection, from the environment:
@@ -31,7 +45,9 @@ const prefixFrom = (e: { REDIS_PREFIX: string | undefined; APP_NAME: string | un
  */
 export const RedisConfig = defineConfig('redis', {
   env: env({
-    REDIS_URL: env.url({ protocols: ['redis', 'rediss'], message: 'Expected a redis:// or rediss:// URL' }).default('redis://127.0.0.1:6379'),
+    REDIS_URL: env
+      .url({ protocols: ['redis', 'rediss'], message: 'Expected a redis:// or rediss:// URL' })
+      .default('redis://127.0.0.1:6379'),
     REDIS_PREFIX: env.string().optional(),
     APP_NAME: env.string().optional(),
   }).check(
@@ -67,12 +83,24 @@ export function defineRedisConnection<const Schema extends StandardSchemaV1>(
       vendor: inner.vendor,
       validate: async (value, options) => {
         const result = await inner.validate(value, options);
+
         if (result.issues || definition.resolve(result.value as InferOutput<Schema>).prefix !== '') return result;
-        return { issues: [{ message: `the prefix is empty — set one in its resolve, e.g. 'myapp:' — apps on one Redis share their keys otherwise (docs/redis.md#more-connections)` }] };
+
+        return {
+          issues: [
+            {
+              message: `the prefix is empty — set one in its resolve, e.g. 'myapp:' — apps on one Redis share their keys otherwise (docs/redis.md#more-connections)`,
+            },
+          ],
+        };
       },
     },
   };
-  return Object.freeze({ ...defineConfig(`redis.${name}`, { env: checked, resolve: definition.resolve as (env: unknown) => RedisConnectionOptions }), redisConnection: name });
+
+  return Object.freeze({
+    ...defineConfig(`redis.${name}`, { env: checked, resolve: definition.resolve as (env: unknown) => RedisConnectionOptions }),
+    redisConnection: name,
+  });
 }
 
 function isRedisConnectionDefinition(value: unknown): value is RedisConnectionDefinition {
@@ -88,9 +116,13 @@ export class RedisServiceProvider implements ServiceProvider {
   register(container: Container): void {
     container.singleton(RedisConnections, (c) => {
       const app = c.make(Application);
-      const named = [...(app.definition.config ?? []), ...app.modules.flatMap((module) => module.config ?? [])].filter(isRedisConnectionDefinition);
+      const named = [...(app.definition.config ?? []), ...app.modules.flatMap((module) => module.config ?? [])].filter(
+        isRedisConnectionDefinition,
+      );
       const connections: Record<string, RedisConnectionOptions> = { default: c.make(RedisConfig).default };
+
       for (const definition of named) connections[definition.redisConnection] = c.make(definition);
+
       return new RedisConnections({ connections, logger: c.make(Logger), redactor: c.make(Redactor) });
     });
   }

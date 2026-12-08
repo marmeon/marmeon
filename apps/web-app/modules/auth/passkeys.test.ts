@@ -32,9 +32,15 @@ async function enrol(user: User, authenticator = device()) {
   const options = await app.withCookie(SESSION, cookie).post('/settings/passkeys/options', { json: {} }).assertOk();
   const registered = await app
     .withCookie(SESSION, cookie)
-    .post('/settings/passkeys', { json: { response: authenticator.register(options.json() as never), name: 'Laptop', password: 'password' } })
+    .post('/settings/passkeys', {
+      json: { response: authenticator.register(options.json() as never), name: 'Laptop', password: 'password' },
+    })
     .assertOk();
-  return { cookie: registered.cookie(SESSION) ?? cookie, authenticator, recoveryCodes: (registered.json() as { recoveryCodes: string[] }).recoveryCodes };
+  return {
+    cookie: registered.cookie(SESSION) ?? cookie,
+    authenticator,
+    recoveryCodes: (registered.json() as { recoveryCodes: string[] }).recoveryCodes,
+  };
 }
 
 describe('passkeys', () => {
@@ -51,7 +57,10 @@ describe('passkeys', () => {
       .withCookie(SESSION, guest)
       .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
       .assertRedirect('/users/me');
-    await app.withCookie(SESSION, signedIn.cookie(SESSION) ?? guest).get('/users/me').assertAuthenticated(ada);
+    await app
+      .withCookie(SESSION, signedIn.cookie(SESSION) ?? guest)
+      .get('/users/me')
+      .assertAuthenticated(ada);
   });
 
   it('a session that got in with a passkey alone still types the password to change the address, make a token or remove a passkey', async () => {
@@ -59,14 +68,21 @@ describe('passkeys', () => {
     const { authenticator } = await enrol(ada);
     const options = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
     const guest = options.cookie(SESSION)!;
-    const signedIn = await app.withCookie(SESSION, guest).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/users/me');
+    const signedIn = await app
+      .withCookie(SESSION, guest)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/users/me');
     let cookie = signedIn.cookie(SESSION) ?? guest;
     const as = () => app.withCookie(SESSION, cookie).expectingJson();
     const token = { name: 'CI', abilities: ['users:read'] };
 
     // Sudo mode is open (the passkey confirmed it), and the form still asks for the password.
-    await as().put('/settings/email', { json: { email: 'new@example.com' } }).assertStatus(422);
-    await as().put('/settings/email', { json: { email: 'new@example.com', current_password: 'wrong' } }).assertStatus(422);
+    await as()
+      .put('/settings/email', { json: { email: 'new@example.com' } })
+      .assertStatus(422);
+    await as()
+      .put('/settings/email', { json: { email: 'new@example.com', current_password: 'wrong' } })
+      .assertStatus(422);
     await as().post('/settings/tokens', { json: token }).assertStatus(422);
     const [{ id }] = (await app.make(Connections).get<any>().selectFrom('passkeys').select('id').execute()) as [{ id: number }];
     await as().post(`/settings/passkeys/${id}/remove`, { json: {} }).assertStatus(422);
@@ -74,33 +90,59 @@ describe('passkeys', () => {
     await app.assertDatabaseCount('personal_access_tokens', 0);
 
     // Each right password gives the session a new id.
-    cookie = (await as().put('/settings/email', { json: { email: 'new@example.com', current_password: 'password' } }).assertStatus(303)).cookie(SESSION) ?? cookie;
-    cookie = (await as().post('/settings/tokens', { json: { ...token, current_password: 'password' } }).assertOk()).cookie(SESSION) ?? cookie;
+    cookie =
+      (
+        await as()
+          .put('/settings/email', { json: { email: 'new@example.com', current_password: 'password' } })
+          .assertStatus(303)
+      ).cookie(SESSION) ?? cookie;
+    cookie =
+      (
+        await as()
+          .post('/settings/tokens', { json: { ...token, current_password: 'password' } })
+          .assertOk()
+      ).cookie(SESSION) ?? cookie;
     // Another device that signed in with the same passkey: removing the passkey signs it out (a thief with a clone would keep it otherwise).
     const secondOptions = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
     const secondGuest = secondOptions.cookie(SESSION)!;
-    const second = await app.withCookie(SESSION, secondGuest).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(secondOptions.json() as never) } }).assertRedirect('/users/me');
+    const second = await app
+      .withCookie(SESSION, secondGuest)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(secondOptions.json() as never) } })
+      .assertRedirect('/users/me');
     const otherDevice = second.cookie(SESSION) ?? secondGuest;
     await app.withCookie(SESSION, otherDevice).get('/users/me').assertRedirect(`/users/${ada.public_id}`); // a signed-in session is sent on to its own page
-    await as().post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } }).assertOk();
+    await as()
+      .post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } })
+      .assertOk();
     await app.assertDatabaseCount('passkeys', 0);
     await app.withCookie(SESSION, otherDevice).expectingJson().get('/users/me').assertUnauthorized();
   });
 
-  it('a session that got in with a passkey alone types the password to make new recovery codes — the owner\'s codes stay otherwise', async () => {
+  it("a session that got in with a passkey alone types the password to make new recovery codes — the owner's codes stay otherwise", async () => {
     const ada = await app.factory(UserFactory).create();
     const { authenticator } = await enrol(ada);
     const options = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
     const guest = options.cookie(SESSION)!;
-    const signedIn = await app.withCookie(SESSION, guest).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect();
+    const signedIn = await app
+      .withCookie(SESSION, guest)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect();
     const as = () => app.withCookie(SESSION, signedIn.cookie(SESSION) ?? guest);
     const codes = await app.make(Connections).get<any>().selectFrom('two_factor_recovery_codes').select('id').execute();
 
     await as().expectingJson().post('/settings/two-factor/recovery-codes', { json: {} }).assertStatus(422);
-    await as().expectingJson().post('/settings/two-factor/recovery-codes', { json: { password: 'wrong' } }).assertStatus(422);
+    await as()
+      .expectingJson()
+      .post('/settings/two-factor/recovery-codes', { json: { password: 'wrong' } })
+      .assertStatus(422);
     expect(await app.make(Connections).get<any>().selectFrom('two_factor_recovery_codes').select('id').execute()).toEqual(codes);
-    await as().layering().post('/settings/two-factor/recovery-codes', { form: { password: 'password' } }).assertLayer('auth/RecoveryCodes');
-    expect(await app.make(Connections).get<any>().selectFrom('two_factor_recovery_codes').select('id').execute()).not.toEqual(codes);
+    await as()
+      .layering()
+      .post('/settings/two-factor/recovery-codes', { form: { password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
+    expect(await app.make(Connections).get<any>().selectFrom('two_factor_recovery_codes').select('id').execute()).not.toEqual(
+      codes,
+    );
   });
 
   it('removing a passkey signs out the other devices, and an account whose passkey-only count is used up tells to sign in with the password', async () => {
@@ -108,20 +150,35 @@ describe('passkeys', () => {
     const { cookie, authenticator } = await enrol(ada);
     const options = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
     const guest = options.cookie(SESSION)!;
-    const other = await app.withCookie(SESSION, guest).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect();
+    const other = await app
+      .withCookie(SESSION, guest)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect();
     const otherCookie = other.cookie(SESSION) ?? guest;
     await app.withCookie(SESSION, otherCookie).get('/users/me').assertAuthenticated(ada);
 
     // The account's count for sessions that did not begin with the password is used up: that session is told how to go on.
     const limiter = app.make(RateLimiter);
     for (let attempt = 0; attempt < 20; attempt++) await limiter.hit(`password-check-hour:account:${ada.id}`, 3600);
-    const id = (await app.make(Connections).get<any>().selectFrom('passkeys').select('id').execute() as [{ id: number }])[0].id;
-    const held = await app.withCookie(SESSION, otherCookie).expectingJson().post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } }).assertStatus(429);
-    expect(held.json()).toEqual({ field: 'password', error: 'Too many password checks for this account. Please try again in 3,600 seconds, or sign in again with your password if you signed in without it.' });
+    const id = ((await app.make(Connections).get<any>().selectFrom('passkeys').select('id').execute()) as [{ id: number }])[0].id;
+    const held = await app
+      .withCookie(SESSION, otherCookie)
+      .expectingJson()
+      .post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } })
+      .assertStatus(429);
+    expect(held.json()).toEqual({
+      field: 'password',
+      error:
+        'Too many password checks for this account. Please try again in 3,600 seconds, or sign in again with your password if you signed in without it.',
+    });
     await app.withCookie(SESSION, otherCookie).get('/users/me').assertAuthenticated(ada);
 
     // The owner typed the password to sign in: removing the passkey works, and the other device is out.
-    await app.withCookie(SESSION, cookie).expectingJson().post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } }).assertOk();
+    await app
+      .withCookie(SESSION, cookie)
+      .expectingJson()
+      .post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } })
+      .assertOk();
     await app.withCookie(SESSION, otherCookie).get('/users/me').assertGuest();
   });
 
@@ -130,13 +187,20 @@ describe('passkeys', () => {
     const { authenticator } = await enrol(ada);
     const login = await app.post('/login', credentialsOf(ada)).assertRedirect('/two-factor-challenge').assertGuest();
     const cookie = login.cookie(SESSION)!;
-    await app.withCookie(SESSION, cookie).navigating().get('/two-factor-challenge').assertPage('auth/TwoFactorChallenge', { passkey: true, totp: false });
+    await app
+      .withCookie(SESSION, cookie)
+      .navigating()
+      .get('/two-factor-challenge')
+      .assertPage('auth/TwoFactorChallenge', { passkey: true, totp: false });
     const options = await app.withCookie(SESSION, cookie).post('/two-factor-challenge/passkey/options', { json: {} }).assertOk();
     const done = await app
       .withCookie(SESSION, cookie)
       .post('/two-factor-challenge/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
       .assertRedirect('/users/me');
-    await app.withCookie(SESSION, done.cookie(SESSION) ?? cookie).get('/users/me').assertAuthenticated(ada);
+    await app
+      .withCookie(SESSION, done.cookie(SESSION) ?? cookie)
+      .get('/users/me')
+      .assertAuthenticated(ada);
   });
 
   describe('as a step-up', () => {
@@ -153,11 +217,20 @@ describe('passkeys', () => {
       const { cookie, authenticator } = await stale(ada); // the registration proved the factor, 15 minutes ago
       const as = () => app.withCookie(SESSION, cookie);
       await as().get('/settings/sensitive').assertRedirect('/settings/two-factor/verify');
-      await as().navigating().get('/settings/two-factor/verify').assertPage('auth/TwoFactorVerify', { passkey: true, totp: false });
+      await as()
+        .navigating()
+        .get('/settings/two-factor/verify')
+        .assertPage('auth/TwoFactorVerify', { passkey: true, totp: false });
       const options = await as().post('/settings/two-factor/verify/passkey/options', { json: {} }).assertOk();
       expect(options.json()).toMatchObject({ userVerification: 'required' });
-      const done = await as().post('/settings/two-factor/verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/settings/sensitive');
-      await app.withCookie(SESSION, done.cookie(SESSION) ?? cookie).navigating().get('/settings/sensitive').assertPage('auth/Sensitive');
+      const done = await as()
+        .post('/settings/two-factor/verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+        .assertRedirect('/settings/sensitive');
+      await app
+        .withCookie(SESSION, done.cookie(SESSION) ?? cookie)
+        .navigating()
+        .get('/settings/sensitive')
+        .assertPage('auth/Sensitive');
     });
 
     it('says nothing about why a response did not count, and leaves the session signed in', async () => {
@@ -166,7 +239,9 @@ describe('passkeys', () => {
       const as = () => app.withCookie(SESSION, cookie);
       const options = await as().post('/settings/two-factor/verify/passkey/options', { json: {} }).assertOk();
       const refused = await as()
-        .post('/settings/two-factor/verify/passkey', { json: { response: authenticator.authenticate(options.json() as never, { origin: 'https://evil.example' }) } })
+        .post('/settings/two-factor/verify/passkey', {
+          json: { response: authenticator.authenticate(options.json() as never, { origin: 'https://evil.example' }) },
+        })
         .assertStatus(422);
       expect(refused.json()).toEqual({ error: 'That passkey did not work.' });
       await as().get('/settings/sensitive').assertRedirect('/settings/two-factor/verify');
@@ -176,7 +251,8 @@ describe('passkeys', () => {
     it('limits the options per user, and keeps guests out', async () => {
       const ada = await app.factory(UserFactory).create();
       const { cookie } = await enrol(ada);
-      for (let i = 0; i < 10; i++) await app.withCookie(SESSION, cookie).post('/settings/two-factor/verify/passkey/options', { json: {} }).assertOk();
+      for (let i = 0; i < 10; i++)
+        await app.withCookie(SESSION, cookie).post('/settings/two-factor/verify/passkey/options', { json: {} }).assertOk();
       await app.withCookie(SESSION, cookie).post('/settings/two-factor/verify/passkey/options', { json: {} }).assertStatus(429);
       for (const path of ['/settings/two-factor/verify/passkey/options', '/settings/two-factor/verify/passkey']) {
         await app.post(path, { json: {} }).assertRedirect('/login');
@@ -197,7 +273,9 @@ describe('passkeys', () => {
     const guest = options.cookie(SESSION)!;
     const refused = await app
       .withCookie(SESSION, guest)
-      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never, { origin: 'https://evil.example' }) } })
+      .post('/passkeys/sign-in', {
+        json: { response: authenticator.authenticate(options.json() as never, { origin: 'https://evil.example' }) },
+      })
       .assertStatus(422);
     expect(refused.json()).toEqual({ error: 'That passkey did not work.' });
   });
@@ -211,10 +289,19 @@ describe('passkeys', () => {
       const as = () => app.withCookie(SESSION, confirmed.cookie(SESSION) ?? cookie);
       const json = { accept: 'application/json' };
       await as().get('/settings/passkeys').assertRedirect('/settings/two-factor/verify');
-      await as().post('/settings/passkeys/options', { json: {}, headers: json }).assertForbidden().assertJson({ error: 'two_factor_unverified' });
-      await as().post('/settings/passkeys', { json: { response: {}, name: 'x', password: 'password' }, headers: json }).assertForbidden();
-      await as().post('/settings/passkeys/1/remove', { json: { password: 'password' }, headers: json }).assertForbidden();
-      await as().post('/settings/passkeys/1/release', { json: { password: 'password' }, headers: json }).assertForbidden();
+      await as()
+        .post('/settings/passkeys/options', { json: {}, headers: json })
+        .assertForbidden()
+        .assertJson({ error: 'two_factor_unverified' });
+      await as()
+        .post('/settings/passkeys', { json: { response: {}, name: 'x', password: 'password' }, headers: json })
+        .assertForbidden();
+      await as()
+        .post('/settings/passkeys/1/remove', { json: { password: 'password' }, headers: json })
+        .assertForbidden();
+      await as()
+        .post('/settings/passkeys/1/release', { json: { password: 'password' }, headers: json })
+        .assertForbidden();
       await app.assertDatabaseCount('passkeys', 1);
     } finally {
       vi.useRealTimers();
@@ -226,7 +313,10 @@ describe('passkeys', () => {
     const { cookie } = await enrol(ada);
     const options = await app.withCookie(SESSION, cookie).post('/settings/passkeys/options', { json: {} }).assertOk();
     const response = device().register(options.json() as never);
-    const refused = await app.withCookie(SESSION, cookie).post('/settings/passkeys', { json: { response, name: 'Phone', password: 'wrong' } }).assertStatus(422);
+    const refused = await app
+      .withCookie(SESSION, cookie)
+      .post('/settings/passkeys', { json: { response, name: 'Phone', password: 'wrong' } })
+      .assertStatus(422);
     expect(refused.json()).toMatchObject({ field: 'password' });
     await app.assertDatabaseCount('passkeys', 1);
   });
@@ -239,7 +329,10 @@ describe('passkeys', () => {
     const [{ id }] = (await app.make(Connections).get<any>().selectFrom('passkeys').select('id').execute()) as [{ id: number }];
     await app.withCookie(SESSION, cookie).post(`/settings/passkeys/${id}/remove`, { json: {} }).assertStatus(422);
     await app.assertDatabaseCount('passkeys', 1);
-    await app.withCookie(SESSION, cookie).post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } }).assertOk();
+    await app
+      .withCookie(SESSION, cookie)
+      .post(`/settings/passkeys/${id}/remove`, { json: { password: 'password' } })
+      .assertOk();
     await app.assertDatabaseCount('passkeys', 0);
     await app.assertDatabaseCount('two_factor_recovery_codes', 0);
   });
@@ -247,7 +340,11 @@ describe('passkeys', () => {
   it('shows the list on the settings page, but only within the password confirmation', async () => {
     const ada = await app.factory(UserFactory).create();
     const { cookie } = await enrol(ada);
-    await app.withCookie(SESSION, cookie).navigating().get('/settings/passkeys').assertPage('auth/Passkeys', { lastFactor: true, passkeys: [{ name: 'Laptop', suspended: false }] });
+    await app
+      .withCookie(SESSION, cookie)
+      .navigating()
+      .get('/settings/passkeys')
+      .assertPage('auth/Passkeys', { lastFactor: true, passkeys: [{ name: 'Laptop', suspended: false }] });
     // A session that did not type the password recently is sent to confirm it.
     await app.actingAs(ada).get('/settings/passkeys').assertRedirect('/confirm-password');
   });
@@ -256,13 +353,21 @@ describe('passkeys', () => {
     const ada = await app.factory(UserFactory).create();
     const json = { accept: 'application/json' };
     await app.actingAs(ada).post('/settings/passkeys/options', { json: {}, headers: json }).assertStatus(423);
-    await app.actingAs(ada).post('/settings/passkeys', { json: { response: {}, name: 'x', password: 'password' }, headers: json }).assertStatus(423);
+    await app
+      .actingAs(ada)
+      .post('/settings/passkeys', { json: { response: {}, name: 'x', password: 'password' }, headers: json })
+      .assertStatus(423);
     await app.assertDatabaseCount('passkeys', 0);
   });
 
   it('keeps a signed-in session out of the guest routes', async () => {
     const ada = await app.factory(UserFactory).create();
-    for (const path of ['/passkeys/sign-in/options', '/passkeys/sign-in', '/two-factor-challenge/passkey/options', '/two-factor-challenge/passkey']) {
+    for (const path of [
+      '/passkeys/sign-in/options',
+      '/passkeys/sign-in',
+      '/two-factor-challenge/passkey/options',
+      '/two-factor-challenge/passkey',
+    ]) {
       await app.actingAs(ada).post(path, { json: {} }).assertRedirect('/users/me');
     }
   });
@@ -274,7 +379,9 @@ describe('passkeys', () => {
     const options = await app.withCookie(SESSION, cookie).post('/settings/passkeys/options', { json: {} }).assertOk();
     await app
       .withCookie(SESSION, cookie)
-      .post('/settings/passkeys', { json: { response: device().register(options.json() as never), name: 'Laptop', password: 'password' } })
+      .post('/settings/passkeys', {
+        json: { response: device().register(options.json() as never), name: 'Laptop', password: 'password' },
+      })
       .assertOk()
       .assertHeader('cache-control', 'no-store, private');
   });
@@ -286,11 +393,18 @@ describe('passkeys', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1800_000 });
     try {
       const as = (value = cookie) => app.withCookie(SESSION, value);
-      await as().get('/settings/passkeys', { headers: { accept: 'text/html' } }).assertRedirect('/confirm-password');
+      await as()
+        .get('/settings/passkeys', { headers: { accept: 'text/html' } })
+        .assertRedirect('/confirm-password');
       await as().navigating().get('/confirm-password').assertPage('auth/ConfirmPassword', { passkey: true });
       const options = await as().post('/confirm-password/passkey/options', { json: {} }).assertOk();
-      const done = await as().post('/confirm-password/passkey', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/settings/passkeys');
-      await as(done.cookie(SESSION) ?? cookie).navigating().get('/settings/passkeys').assertPage('auth/Passkeys', { passkeys: [{ name: 'Laptop' }] });
+      const done = await as()
+        .post('/confirm-password/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+        .assertRedirect('/settings/passkeys');
+      await as(done.cookie(SESSION) ?? cookie)
+        .navigating()
+        .get('/settings/passkeys')
+        .assertPage('auth/Passkeys', { passkeys: [{ name: 'Laptop' }] });
     } finally {
       vi.useRealTimers();
     }
@@ -326,8 +440,15 @@ describe('passkeys', () => {
     try {
       const as = () => app.withCookie(SESSION, cookie);
       const options = await as().post('/confirm-password/passkey/options', { json: {} }).assertOk();
-      await as().post('/confirm-password/passkey', { json: { response: authenticator.authenticate(options.json() as never, { origin: 'https://evil.example' }) }, headers: json }).assertStatus(422);
-      await as().get('/settings/passkeys', { headers: { accept: 'text/html' } }).assertRedirect('/confirm-password');
+      await as()
+        .post('/confirm-password/passkey', {
+          json: { response: authenticator.authenticate(options.json() as never, { origin: 'https://evil.example' }) },
+          headers: json,
+        })
+        .assertStatus(422);
+      await as()
+        .get('/settings/passkeys', { headers: { accept: 'text/html' } })
+        .assertRedirect('/confirm-password');
     } finally {
       vi.useRealTimers();
     }
@@ -345,13 +466,16 @@ describe('passkeys', () => {
     await app.withCookie(SESSION, bobs).post('/confirm-password/passkey/options', { json: {} }).assertOk();
   });
 
-  it('answers a passkey confirmation from another site with 403, and one without the browser\'s word or a token with 419', async () => {
+  it("answers a passkey confirmation from another site with 403, and one without the browser's word or a token with 419", async () => {
     await app.close(); // one database app per test
     app = await createTestApp(application, { csrf: true, database: 'refresh' });
     ({ session: SESSION } = cookieNames(app));
     const ada = await app.factory(UserFactory).create();
     const body = { json: { response: {} } };
-    await app.actingAs(ada).post('/confirm-password/passkey', { ...body, headers: { 'sec-fetch-site': 'cross-site' } }).assertStatus(403);
+    await app
+      .actingAs(ada)
+      .post('/confirm-password/passkey', { ...body, headers: { 'sec-fetch-site': 'cross-site' } })
+      .assertStatus(403);
     await app.actingAs(ada).post('/confirm-password/passkey', body).assertStatus(419);
   });
 
@@ -365,8 +489,14 @@ describe('passkeys', () => {
     const ada = await app.factory(UserFactory).create();
     const { cookie } = await enrol(ada);
     const as = () => app.withCookie(SESSION, cookie);
-    await as().navigating().get('/settings/two-factor').assertPage('auth/TwoFactor', { enabled: false, secured: true, recoveryCodesLeft: 10 });
-    const made = await as().layering().post('/settings/two-factor/recovery-codes', { form: { password: 'password' } }).assertLayer('auth/RecoveryCodes');
+    await as()
+      .navigating()
+      .get('/settings/two-factor')
+      .assertPage('auth/TwoFactor', { enabled: false, secured: true, recoveryCodesLeft: 10 });
+    const made = await as()
+      .layering()
+      .post('/settings/two-factor/recovery-codes', { form: { password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
     expect(made.page()!.props.codes).toHaveLength(10);
   });
 
@@ -376,13 +506,22 @@ describe('passkeys', () => {
     const as = () => app.withCookie(SESSION, cookie);
     await as().post('/settings/two-factor/setup');
     const setup = (await as().navigating().get('/settings/two-factor')).page()!.props.setup as { secret: string };
-    const confirmed = await as().layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } });
+    const confirmed = await as()
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } });
     cookie = confirmed.cookie(SESSION) ?? cookie; // typing the password gives the session a new id
     await as().navigating().get('/settings/two-factor').assertPage('auth/TwoFactor', { enabled: true, passkey: true });
-    const done = await as().post('/settings/two-factor/disable', { form: { password: 'password' } }).assertRedirect('/settings/two-factor');
+    const done = await as()
+      .post('/settings/two-factor/disable', { form: { password: 'password' } })
+      .assertRedirect('/settings/two-factor');
     cookie = done.cookie(SESSION) ?? cookie;
-    expect(done.flashed().map((message) => JSON.stringify(message.data))).toEqual([expect.stringContaining('Your passkeys still protect the account')]);
-    await as().navigating().get('/settings/two-factor').assertPage('auth/TwoFactor', { enabled: false, secured: true, passkey: true });
+    expect(done.flashed().map((message) => JSON.stringify(message.data))).toEqual([
+      expect.stringContaining('Your passkeys still protect the account'),
+    ]);
+    await as()
+      .navigating()
+      .get('/settings/two-factor')
+      .assertPage('auth/TwoFactor', { enabled: false, secured: true, passkey: true });
   });
 
   it('releases a suspended passkey only with the right password', async () => {
@@ -390,17 +529,30 @@ describe('passkeys', () => {
     const { cookie: ownerCookie, authenticator, recoveryCodes } = await enrol(ada);
     // A counter that does not move forward suspends the passkey, and ends every session of the account, the owner's too.
     const first = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
-    await app.withCookie(SESSION, first.cookie(SESSION)!).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(first.json() as never) } }).assertRedirect('/users/me');
+    await app
+      .withCookie(SESSION, first.cookie(SESSION)!)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(first.json() as never) } })
+      .assertRedirect('/users/me');
     const second = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
-    await app.withCookie(SESSION, second.cookie(SESSION)!).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(second.json() as never, { signCount: 1 }) } }).assertStatus(422);
+    await app
+      .withCookie(SESSION, second.cookie(SESSION)!)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(second.json() as never, { signCount: 1 }) } })
+      .assertStatus(422);
     await app.withCookie(SESSION, ownerCookie).get('/users/me').assertGuest();
     const waiting = (await app.post('/login', credentialsOf(ada)).assertRedirect('/two-factor-challenge')).cookie(SESSION)!;
-    let cookie = (await app.withCookie(SESSION, waiting).post('/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]! } }).assertRedirect('/users/me')).cookie(SESSION) ?? waiting;
+    let cookie =
+      (
+        await app
+          .withCookie(SESSION, waiting)
+          .post('/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]! } })
+          .assertRedirect('/users/me')
+      ).cookie(SESSION) ?? waiting;
     const [{ id }] = (await app.make(Connections).get<any>().selectFrom('passkeys').select('id').execute()) as [{ id: number }];
     const page = () => app.withCookie(SESSION, cookie).navigating().get('/settings/passkeys');
     await page().assertPage('auth/Passkeys', { passkeys: [{ suspended: true }] });
 
-    const release = (json: Record<string, unknown>) => app.withCookie(SESSION, cookie).post(`/settings/passkeys/${id}/release`, { json, headers: { accept: 'application/json' } });
+    const release = (json: Record<string, unknown>) =>
+      app.withCookie(SESSION, cookie).post(`/settings/passkeys/${id}/release`, { json, headers: { accept: 'application/json' } });
     await release({}).assertStatus(422);
     expect((await release({ password: 'wrong' }).assertStatus(422)).json()).toMatchObject({ field: 'password' });
     cookie = (await release({ password: 'password' }).assertOk()).cookie(SESSION) ?? cookie; // the right password gives the session a new id
@@ -411,7 +563,10 @@ describe('passkeys', () => {
     const ada = await app.factory(UserFactory).create();
     const { authenticator } = await enrol(ada);
     const options = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
-    await app.withCookie(SESSION, options.cookie(SESSION)!).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/users/me');
+    await app
+      .withCookie(SESSION, options.cookie(SESSION)!)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/users/me');
     app.queue.assertListenerQueued(NotifyAboutNewSignIn, (payload) => payload.userId === ada.id && payload.via === 'passkey');
     await app.queue.work();
     app.notifications.assertSent({ type: 'user', id: ada.id }, NewSignInNotification);
@@ -428,7 +583,12 @@ describe('a session that ends while a passkey is added', () => {
     // The moment after the other devices are signed out, an operator ends the account's sessions.
     const write = UserRepository.prototype.updateSessionKey;
     let ended = false;
-    const spy = vi.spyOn(UserRepository.prototype, 'updateSessionKey').mockImplementation(async function (this: UserRepository, id, key, expected) {
+    const spy = vi.spyOn(UserRepository.prototype, 'updateSessionKey').mockImplementation(async function (
+      this: UserRepository,
+      id,
+      key,
+      expected,
+    ) {
       const wrote = await write.call(this, id, key, expected);
       if (wrote && !ended) {
         ended = true;
@@ -437,7 +597,10 @@ describe('a session that ends while a passkey is added', () => {
       return wrote;
     });
     try {
-      await app.withCookie(SESSION, cookie).post('/settings/passkeys', { json: { response, name: 'Laptop', password: 'password' } }).assertStatus(401);
+      await app
+        .withCookie(SESSION, cookie)
+        .post('/settings/passkeys', { json: { response, name: 'Laptop', password: 'password' } })
+        .assertStatus(401);
     } finally {
       spy.mockRestore();
     }

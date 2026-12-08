@@ -7,7 +7,9 @@ import { DocsLines } from './DocsLines.ts';
 
 // The lines the repository pins (docs-lines.json) with the snapshots it holds — none until the first release of a major line is pinned.
 const appRoot = join(import.meta.dirname, '../..');
-const pinned = existsSync(join(appRoot, 'docs-lines.json')) ? Object.keys((JSON.parse(readFileSync(join(appRoot, 'docs-lines.json'), 'utf8')) as { lines: Record<string, unknown> }).lines) : [];
+const pinned = existsSync(join(appRoot, 'docs-lines.json'))
+  ? Object.keys((JSON.parse(readFileSync(join(appRoot, 'docs-lines.json'), 'utf8')) as { lines: Record<string, unknown> }).lines)
+  : [];
 
 let app: TestApp;
 beforeAll(async () => {
@@ -18,7 +20,11 @@ afterAll(() => app?.close());
 describe('the pinned release lines', () => {
   it('are exactly the lines the website boots with', () => {
     expect(
-      app.make(DocsLines).all().map((line) => line.name).sort(),
+      app
+        .make(DocsLines)
+        .all()
+        .map((line) => line.name)
+        .sort(),
     ).toEqual([...pinned].sort());
   });
 

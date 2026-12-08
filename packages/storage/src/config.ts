@@ -29,7 +29,9 @@ export interface S3DiskOptions extends DiskBase {
   /** `bucket` in the path instead of the host name (most S3-compatible stores; default: `true` with an `endpoint`). */
   readonly forcePathStyle?: boolean | undefined;
   /** Without them the SDK's default chain applies (environment, instance role, …). */
-  readonly credentials?: { readonly accessKeyId: string; readonly secretAccessKey: string; readonly sessionToken?: string } | undefined;
+  readonly credentials?:
+    | { readonly accessKeyId: string; readonly secretAccessKey: string; readonly sessionToken?: string }
+    | undefined;
   /** A prefix inside the bucket: several disks (or apps) in one bucket. */
   readonly root?: string | undefined;
   /** Public disks: the base URL of the files (a CDN or the bucket's public URL). Default: endpoint/bucket. */
@@ -81,14 +83,19 @@ export interface DiskDriverContext {
 export type DiskDriverFactory<O = any> = (options: O, context: DiskDriverContext) => DiskDriver;
 
 /** The resolved configuration: the default disk's name and every disk. */
-export interface StorageOptions<D extends Readonly<Record<string, DiskOptions>> = Readonly<Record<string, DiskOptions>>, Default extends string = string> {
+export interface StorageOptions<
+  D extends Readonly<Record<string, DiskOptions>> = Readonly<Record<string, DiskOptions>>,
+  Default extends string = string,
+> {
   readonly default: Default;
   readonly disks: D;
 }
 
 /** The app's `defineStorage(…)` — a config definition (list it in `config`) that keeps the disks' types. */
-export interface StorageDefinition<D extends Readonly<Record<string, DiskOptions>> = Readonly<Record<string, DiskOptions>>, Default extends string = string>
-  extends ConfigDefinition<StorageOptions<D, Default>> {
+export interface StorageDefinition<
+  D extends Readonly<Record<string, DiskOptions>> = Readonly<Record<string, DiskOptions>>,
+  Default extends string = string,
+> extends ConfigDefinition<StorageOptions<D, Default>> {
   readonly storage: true;
 }
 
@@ -99,12 +106,17 @@ const NO_ENV = env({});
  * {@link StorageTypes}. Without one the app has `local` (private, the default), `public` (served under `/storage`) and
  * `uploads` (private, where uploaded files wait for their form). See `docs/storage.md#configuration`.
  */
-export function defineStorage<const D extends Readonly<Record<string, DiskOptions>>, const Default extends keyof D & string, const Schema extends StandardSchemaV1 = typeof NO_ENV>(definition: {
+export function defineStorage<
+  const D extends Readonly<Record<string, DiskOptions>>,
+  const Default extends keyof D & string,
+  const Schema extends StandardSchemaV1 = typeof NO_ENV,
+>(definition: {
   readonly env?: Schema;
   readonly default: Default;
   readonly disks: D | ((env: InferOutput<Schema>) => D);
 }): StorageDefinition<D, Default> {
   const { disks } = definition;
+
   return Object.freeze({
     ...defineConfig('storage', {
       env: (definition.env ?? NO_ENV) as Schema,
@@ -143,7 +155,9 @@ export const DEFAULT_STORAGE: StorageOptions = {
  */
 export interface StorageTypes {}
 
-type Configured = StorageTypes extends { storage: StorageDefinition<infer D, infer Default> } ? { disks: D; default: Default } : undefined;
+type Configured = StorageTypes extends { storage: StorageDefinition<infer D, infer Default> }
+  ? { disks: D; default: Default }
+  : undefined;
 
 /** The app's disk names — any string until the app registers `StorageTypes`. */
 export type DiskName = Configured extends { disks: infer D } ? keyof D & string : string;
@@ -170,7 +184,7 @@ export type CheckDiskName<N extends string> = string extends DiskName
   : string extends N
     ? DiskName
     : N extends DiskName
-    ? N
+      ? N
       : [Near<N>] extends [never]
         ? `'${N}' is not a disk of this app — its disks: ${Join<DiskName>}`
         : `'${N}' is not a disk of this app — did you mean ${Join<Near<N>>}?`;

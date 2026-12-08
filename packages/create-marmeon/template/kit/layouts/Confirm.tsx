@@ -9,6 +9,7 @@ export function Confirm(props: ConfirmProps) {
   const t = useTranslation('app');
   // Another tab signed in or out, or switched the language (tab sync): load this page again, or stay with the unsaved changes.
   const session = props.request.reason === 'session';
+
   return (
     <ConfirmDialog
       {...props}

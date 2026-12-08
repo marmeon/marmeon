@@ -6,6 +6,7 @@ export class MemoryUsers<U extends { readonly id: number; readonly email: string
 
   add(user: U, hash: PasswordHash | null = null): U {
     this.rows.set(user.id, { user, hash, key: null });
+
     return user;
   }
 
@@ -17,24 +18,34 @@ export class MemoryUsers<U extends { readonly id: number; readonly email: string
     return this.#credentials([...this.rows.values()].find((row) => row.user.email === identifier));
   }
 
-  async updatePasswordHash(id: number, hash: PasswordHash, options: { readonly expected?: PasswordHash; readonly sessionKey?: string; readonly expectedSessionKey?: string | null } = {}): Promise<boolean> {
+  async updatePasswordHash(
+    id: number,
+    hash: PasswordHash,
+    options: { readonly expected?: PasswordHash; readonly sessionKey?: string; readonly expectedSessionKey?: string | null } = {},
+  ): Promise<boolean> {
     const row = this.rows.get(id);
+
     if (!row || (options.expected !== undefined && row.hash !== options.expected)) return false;
-    if (options.sessionKey !== undefined && options.expectedSessionKey !== undefined && row.key !== options.expectedSessionKey) return false;
+    if (options.sessionKey !== undefined && options.expectedSessionKey !== undefined && row.key !== options.expectedSessionKey)
+      return false;
     row.hash = hash;
     if (options.sessionKey !== undefined) row.key = options.sessionKey;
+
     return true;
   }
 
   async updateSessionKey(id: number, key: string, expected: string | null | undefined): Promise<boolean> {
     const row = this.rows.get(id);
+
     if (!row || (expected !== undefined && row.key !== expected)) return false;
     row.key = key;
+
     return true;
   }
 
   async updateEverySessionKey(key: string): Promise<Awaited<ReturnType<UserProvider<U>['updateEverySessionKey']>>> {
     for (const row of this.rows.values()) row.key = key;
+
     return { accounts: this.rows.size, sampleId: this.rows.keys().next().value } as never;
   }
 

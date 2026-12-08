@@ -8,7 +8,19 @@ const brotli = promisify(brotliCompress);
 const gzipped = promisify(gzip);
 
 /** What is worth compressing — text, scripts, styles, JSON, SVG, WebAssembly; never images, fonts or what is compressed already. */
-export const COMPRESSIBLE_EXTENSIONS = new Set(['.js', '.mjs', '.css', '.html', '.json', '.map', '.svg', '.txt', '.xml', '.wasm', '.webmanifest']);
+export const COMPRESSIBLE_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.css',
+  '.html',
+  '.json',
+  '.map',
+  '.svg',
+  '.txt',
+  '.xml',
+  '.wasm',
+  '.webmanifest',
+]);
 
 export interface PrecompressResult {
   /** The files a `.br` and a `.gz` were written for. */
@@ -31,15 +43,23 @@ export async function precompressAssets(dir: string): Promise<PrecompressResult>
       const path = join(dir, name);
       const source = await readFile(path);
       const [br, gz] = await Promise.all([
-        brotli(source, { params: { [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY, [constants.BROTLI_PARAM_SIZE_HINT]: source.length } }),
+        brotli(source, {
+          params: {
+            [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
+            [constants.BROTLI_PARAM_SIZE_HINT]: source.length,
+          },
+        }),
         gzipped(source, { level: constants.Z_BEST_COMPRESSION }),
       ]);
+
       if (br.length >= source.length) return undefined;
       await Promise.all([writeFile(`${path}.br`, br), gz.length < source.length ? writeFile(`${path}.gz`, gz) : undefined]);
+
       return { bytes: source.length, brotliBytes: br.length };
     }),
   );
   const written = results.filter((result) => result !== undefined);
+
   return {
     files: written.length,
     bytes: written.reduce((sum, result) => sum + result.bytes, 0),

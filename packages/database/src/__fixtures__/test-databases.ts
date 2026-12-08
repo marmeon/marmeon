@@ -7,7 +7,13 @@ import { Connections } from '../connections.ts';
 import { PGSQL_URL } from './databases.ts';
 
 /** Its statements are not worth a line; a failure is. */
-const quiet: Logger = { debug() {}, info() {}, warn: (message) => console.warn(message), error: (message) => console.error(message), child: () => quiet };
+const quiet: Logger = {
+  debug() {},
+  info() {},
+  warn: (message) => console.warn(message),
+  error: (message) => console.error(message),
+  child: () => quiet,
+};
 
 /** Where the sweep looks for a run's tag in a database name: `_<6 hex of the host>p<pid>_`; a longer pid is none (it is kept). */
 const RUN_TAG = /_([0-9a-f]{6})p([1-9]\d{0,6})_/;
@@ -17,13 +23,18 @@ const RUN_TAG = /_([0-9a-f]{6})p([1-9]\d{0,6})_/;
  * network on a laptop, `….fritz.box` or `….local`) and, where there is one, the pid namespace (a container on the host network shares
  * the name but not the processes, so it must not judge this host's runs dead).
  */
-export function hostIdentity(readLink: (path: string) => string = (path) => readlinkSync(path, 'utf8'), host: string = hostname()): string {
+export function hostIdentity(
+  readLink: (path: string) => string = (path) => readlinkSync(path, 'utf8'),
+  host: string = hostname(),
+): string {
   let namespace = '';
+
   try {
     namespace = readLink('/proc/self/ns/pid');
   } catch {
     // No such file (macOS, Windows): one pid space per host name.
   }
+
   return `${host.split('.')[0]}|${namespace}`;
 }
 
@@ -41,6 +52,7 @@ const TAG = runTag();
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
+
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== 'ESRCH';
@@ -56,12 +68,20 @@ export function ownDatabases(databases: readonly string[], name: string, tag: st
  * Of the server's databases, the ones of a run on this host (`host` is the 6-hex hash, not the host name) whose process is gone and is
  * not `own`. A database of another host, an older tag format or no tag stays: whether its run is over is unknown.
  */
-export function abandonedDatabases(databases: readonly string[], name: string, host: string, isAlive: (pid: number) => boolean, own: number = process.pid): string[] {
+export function abandonedDatabases(
+  databases: readonly string[],
+  name: string,
+  host: string,
+  isAlive: (pid: number) => boolean,
+  own: number = process.pid,
+): string[] {
   return databases.filter((database) => {
     if (database === name || !database.startsWith(`${name}_`)) return false;
     const match = RUN_TAG.exec(database);
+
     if (!match || match[1] !== host) return false;
     const pid = Number(match[2]);
+
     return pid !== own && !isAlive(pid);
   });
 }
@@ -95,9 +115,11 @@ export function setup(): void {
 export async function teardown(): Promise<void> {
   const failures: unknown[] = [];
   const sweep: Sweep = { host: HOST, isAlive: alive };
+
   for (const drop of [
     async () => {
       const mysqlUrl = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
+
       if (mysqlUrl) await dropRunMysqlDatabases(mysqlUrl, TAG, sweep);
     },
     async () => {
@@ -110,6 +132,7 @@ export async function teardown(): Promise<void> {
       failures.push(error);
     }
   }
+
   if (failures.length > 0) throw failures[0];
 }
 
@@ -119,10 +142,13 @@ export async function teardown(): Promise<void> {
  */
 export async function dropRunMysqlDatabases(url: string, tag: string, sweep?: Sweep): Promise<void> {
   const name = new URL(url).pathname.slice(1) || 'marmeon';
+
   await dropMysqlDatabases(
     url,
     (databases) => ownDatabases(databases, name, tag).filter((database) => database.includes(`_${tag}_`)),
-    sweep && ((databases) => abandonedDatabases(databases, name, sweep.host, sweep.isAlive).filter((database) => taggedFor(database, sweep.host))),
+    sweep &&
+      ((databases) =>
+        abandonedDatabases(databases, name, sweep.host, sweep.isAlive).filter((database) => taggedFor(database, sweep.host))),
   );
 }
 
@@ -132,16 +158,26 @@ export async function dropRunMysqlDatabases(url: string, tag: string, sweep?: Sw
  * depends on a MySQL connection layer. The callback API, in a promise of its own: the promise API of `mysql2` captures a stack on a
  * failed connect, which crashes Vite's source-map handling in a global setup and hides the cause (`code.charCodeAt is not a function`).
  */
-async function dropMysqlDatabases(url: string, pick: (databases: readonly string[]) => string[], sweep?: (databases: readonly string[]) => string[]): Promise<void> {
+async function dropMysqlDatabases(
+  url: string,
+  pick: (databases: readonly string[]) => string[],
+  sweep?: (databases: readonly string[]) => string[],
+): Promise<void> {
   const { createConnection } = await import('mysql2');
   const connection = createConnection(url);
   const query = <Row>(statement: string) =>
-    new Promise<Row[]>((resolve, reject) => connection.query(statement, (error, rows) => (error ? reject(new Error(error.message, { cause: error })) : resolve(rows as Row[]))));
+    new Promise<Row[]>((resolve, reject) =>
+      connection.query(statement, (error, rows) =>
+        error ? reject(new Error(error.message, { cause: error })) : resolve(rows as Row[]),
+      ),
+    );
   const drop = async (databases: string[]) => {
     for (const database of databases) await query(`drop database if exists ${connection.escapeId(database)}`);
   };
+
   try {
     const own = (await query<{ Database: string }>('show databases')).map((row) => row.Database);
+
     await drop(pick(own));
     if (sweep) {
       try {
@@ -159,15 +195,19 @@ async function dropMysqlDatabases(url: string, pick: (databases: readonly string
 export async function dropRunPgsqlDatabases(url: string, tag: string, sweep?: Sweep): Promise<void> {
   const name = new URL(url).pathname.slice(1) || 'marmeon';
   const admin = new Connections({ connections: { default: { driver: 'pgsql', url, poolMax: 1 } }, root: '/', logger: quiet });
-  const list = async () => (await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get())).rows.map((row) => row.datname);
+  const list = async () =>
+    (await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get())).rows.map((row) => row.datname);
   const drop = async (databases: string[]) => {
     for (const datname of databases) await sql`drop database if exists ${sql.id(datname)} with (force)`.execute(admin.get());
   };
+
   try {
     await drop(ownDatabases(await list(), name, tag).filter((database) => database.includes(`_${tag}_`)));
     if (sweep) {
       try {
-        await drop(abandonedDatabases(await list(), name, sweep.host, sweep.isAlive).filter((database) => taggedFor(database, sweep.host)));
+        await drop(
+          abandonedDatabases(await list(), name, sweep.host, sweep.isAlive).filter((database) => taggedFor(database, sweep.host)),
+        );
       } catch (error) {
         console.warn(`Sweeping abandoned test databases failed: ${error instanceof Error ? error.message : String(error)}`);
       }

@@ -27,7 +27,8 @@ afterAll(() => {
   propagation.disable();
 });
 
-const dump = (span: ReadableSpan) => JSON.stringify({ name: span.name, attributes: span.attributes, events: span.events, status: span.status });
+const dump = (span: ReadableSpan) =>
+  JSON.stringify({ name: span.name, attributes: span.attributes, events: span.events, status: span.status });
 const parentOf = (span: ReadableSpan | undefined) => span?.parentSpanContext?.spanId;
 
 describe('OpenTelemetry in the web app', () => {
@@ -42,12 +43,19 @@ describe('OpenTelemetry in the web app', () => {
     const app = await createTestApp(application, {
       database: 'refresh',
       mail: 'real',
-      override: (container) => container.instance(Logger, createPinoLogger({ level: 'info', format: 'json' }, { destination: stream, app: container.make(Application) })),
+      override: (container) =>
+        container.instance(
+          Logger,
+          createPinoLogger({ level: 'info', format: 'json' }, { destination: stream, app: container.make(Application) }),
+        ),
     });
     exporter.reset();
     const password = 'correct horse battery staple';
     await app
-      .post('/register', { form: { name: 'Ada Lovelace', email: 'ada@example.com', password, password_confirmation: password }, headers: { referer: 'http://localhost/register' } })
+      .post('/register', {
+        form: { name: 'Ada Lovelace', email: 'ada@example.com', password, password_confirmation: password },
+        headers: { referer: 'http://localhost/register' },
+      })
       .assertRedirect('/register/sent');
     await app.queue.work();
     await provider.forceFlush();
@@ -56,7 +64,12 @@ describe('OpenTelemetry in the web app', () => {
     const request = spans.find((span) => span.name === 'POST /register')!;
     expect(request).toBeDefined();
     expect(request.kind).toBe(SpanKind.SERVER);
-    expect(request.attributes).toMatchObject({ 'http.route': '/register', 'http.response.status_code': 303, 'marmeon.route.name': 'auth.register.store', 'marmeon.controller': 'RegisterController' });
+    expect(request.attributes).toMatchObject({
+      'http.route': '/register',
+      'http.response.status_code': 303,
+      'marmeon.route.name': 'auth.register.store',
+      'marmeon.controller': 'RegisterController',
+    });
     const traceId = request.spanContext().traceId;
 
     // The account's insert: a child of the request, without its parameters (the Argon2 hash, the e-mail address).

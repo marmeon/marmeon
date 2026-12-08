@@ -40,6 +40,7 @@ export class FileStore implements CacheStore, LockStore {
 
   async read(key: string): Promise<CacheEntry | undefined> {
     const entry = await this.#readFile(this.#path(key));
+
     return entry && hasValue(entry) && this.#isAlive(entry) ? entry : undefined;
   }
 
@@ -50,22 +51,28 @@ export class FileStore implements CacheStore, LockStore {
   add(key: string, entry: CacheEntry): Promise<boolean> {
     const text = encodeValue(entry.value, key);
     const file = this.#path(key);
+
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
+
       if (current && hasValue(current) && this.#isAlive(current)) return false;
       await this.#writeFile(file, text, entry.expires);
+
       return true;
     });
   }
 
   increment(key: string, by: number, expires: number | null): Promise<number> {
     const file = this.#path(key);
+
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
       const counting = current && this.#isAlive(current) && Number.isSafeInteger(current.value);
       const next = counting ? (current.value as number) + by : by;
+
       if (!Number.isSafeInteger(next)) return next; // refused: nothing written
       await this.#writeFile(file, JSON.stringify(next), counting ? current.expires : expires);
+
       return next;
     });
   }
@@ -83,20 +90,26 @@ export class FileStore implements CacheStore, LockStore {
 
   lock(name: string, owner: string, expires: number): Promise<boolean> {
     const file = this.#lockPath(name);
+
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
+
       if (current && this.#isAlive(current) && current.value !== owner) return false;
       await this.#writeFile(file, JSON.stringify(owner), expires);
+
       return true;
     });
   }
 
   unlock(name: string, owner: string): Promise<boolean> {
     const file = this.#lockPath(name);
+
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
+
       if (!current || !this.#isAlive(current) || current.value !== owner) return false;
       await rm(file, { force: true });
+
       return true;
     });
   }
@@ -107,6 +120,7 @@ export class FileStore implements CacheStore, LockStore {
 
   async lockOwner(name: string): Promise<string | undefined> {
     const current = await this.#readFile(this.#lockPath(name));
+
     return current && this.#isAlive(current) ? (current.value as string) : undefined;
   }
 
@@ -116,6 +130,7 @@ export class FileStore implements CacheStore, LockStore {
    */
   async prune(): Promise<number> {
     let removed = 0;
+
     for (const [directory, test] of [
       [this.#directory, ENTRY],
       [this.#locks, ENTRY],
@@ -125,13 +140,17 @@ export class FileStore implements CacheStore, LockStore {
         const file = join(directory, name);
         const gone = await this.#guarded(file, async () => {
           const entry = await this.#readFile(file);
+
           if (!entry || this.#isAlive(entry)) return false;
           await rm(file, { force: true });
+
           return true;
         });
+
         if (gone) removed++;
       }
     }
+
     return removed;
   }
 
@@ -151,13 +170,18 @@ export class FileStore implements CacheStore, LockStore {
   async #writeFile(file: string, text: string, expires: number | null): Promise<void> {
     if (typeof text !== 'string') throw new TypeError('A cache file holds JSON text.');
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+
     await writeFile(temporary, `{"value":${text},"expires":${JSON.stringify(expires)}}`, { mode: 0o600 });
     await rename(temporary, file);
   }
 
   /** Runs `work` while holding the guard of `file` — one process (and one call) at a time per key. */
   async #guarded<T>(file: string, work: () => Promise<T>): Promise<T> {
-    return withFileGuard(file, work, { staleMs: STALE_GUARD_MS, timeoutMs: GUARD_TIMEOUT_MS, busy: (seconds) => `The cache file ${file} stayed busy for ${seconds} s.` });
+    return withFileGuard(file, work, {
+      staleMs: STALE_GUARD_MS,
+      timeoutMs: GUARD_TIMEOUT_MS,
+      busy: (seconds) => `The cache file ${file} stayed busy for ${seconds} s.`,
+    });
   }
 
   #path(key: string): string {

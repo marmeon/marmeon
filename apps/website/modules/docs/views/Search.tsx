@@ -71,7 +71,11 @@ export default function Search({ results }: PageProps<SearchController>) {
     }
   };
 
-  const count = pending ? 'Searching…' : !searched ? 'Type to search' : `${rows.length} ${rows.length === 1 ? 'result' : 'results'}`;
+  const count = pending
+    ? 'Searching…'
+    : !searched
+      ? 'Type to search'
+      : `${rows.length} ${rows.length === 1 ? 'result' : 'results'}`;
   let number = 0;
 
   return (
@@ -81,13 +85,28 @@ export default function Search({ results }: PageProps<SearchController>) {
       </Head>
       <div className="search-main">
         <Title className="visually-hidden">Search</Title>
-        <form className="search-form" method="get" action={route('docs.search')} role="search" onSubmit={(event) => event.preventDefault()}>
+        <form
+          className="search-form"
+          method="get"
+          action={route('docs.search')}
+          role="search"
+          onSubmit={(event) => event.preventDefault()}
+        >
           <label htmlFor={`${uid}-q`} className="visually-hidden">
             Search the docs
           </label>
           <div className="search-row">
             <div className="search-field">
-              <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                focusable="false"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+              >
                 <circle cx="11" cy="11" r="7" />
                 <path d="m20 20-3.5-3.5" />
               </svg>
@@ -126,7 +145,13 @@ export default function Search({ results }: PageProps<SearchController>) {
               <legend className="visually-hidden">Search in</legend>
               {SEARCH_SCOPES.map((scope) => (
                 <label key={scope} className="search-chip">
-                  <input type="radio" name="scope" value={scope} checked={query.scope === scope} onChange={() => setQuery({ scope })} />
+                  <input
+                    type="radio"
+                    name="scope"
+                    value={scope}
+                    checked={query.scope === scope}
+                    onChange={() => setQuery({ scope })}
+                  />
                   <span>{SCOPE_LABELS[scope]}</span>
                 </label>
               ))}
@@ -148,7 +173,11 @@ export default function Search({ results }: PageProps<SearchController>) {
               aria-labelledby={hydrated ? undefined : `${uid}-group-${groupIndex}`}
               {...(hydrated ? { role: 'group', 'aria-label': group.title } : {})}
             >
-              <GroupTitle id={`${uid}-group-${groupIndex}`} className="search-group-title" aria-hidden={hydrated ? true : undefined}>
+              <GroupTitle
+                id={`${uid}-group-${groupIndex}`}
+                className="search-group-title"
+                aria-hidden={hydrated ? true : undefined}
+              >
                 {group.title}
               </GroupTitle>
               <ul role={hydrated ? 'presentation' : undefined}>
@@ -206,7 +235,8 @@ export default function Search({ results }: PageProps<SearchController>) {
         </footer>
         {isLayer ? null : (
           <p className="search-note">
-            Results come from the server and work without JavaScript. Press <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> on any docs page to search.
+            Results come from the server and work without JavaScript. Press <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> on any docs page to
+            search.
           </p>
         )}
       </div>
@@ -219,16 +249,36 @@ Search.layer = SearchFrame;
 /** What the list shows: the start pages for an empty query; else the pages by title, then the sections by text. */
 function groupsOf(searched: boolean, results: PageProps<SearchController>['results'], uid: string): Group[] {
   if (!searched) {
-    return [{ title: 'Where to start', rows: START.map((page, index) => ({ id: `${uid}-option-${index}`, href: page.path, title: page.label, meta: page.section })) }];
+    return [
+      {
+        title: 'Where to start',
+        rows: START.map((page, index) => ({
+          id: `${uid}-option-${index}`,
+          href: page.path,
+          title: page.label,
+          meta: page.section,
+        })),
+      },
+    ];
   }
   let at = 0;
   const id = () => `${uid}-option-${at++}`;
   const groups: Group[] = [];
-  if (results.pages.length > 0) groups.push({ title: 'Pages', rows: results.pages.map((page) => ({ id: id(), href: page.href, title: page.page, meta: page.section })) });
+  if (results.pages.length > 0)
+    groups.push({
+      title: 'Pages',
+      rows: results.pages.map((page) => ({ id: id(), href: page.href, title: page.page, meta: page.section })),
+    });
   if (results.sections.length > 0) {
     groups.push({
       title: 'On a page',
-      rows: results.sections.map((hit) => ({ id: id(), href: hit.href, title: hit.heading || hit.page, meta: `${hit.page} › ${hit.section}`, excerpt: hit.excerpt })),
+      rows: results.sections.map((hit) => ({
+        id: id(),
+        href: hit.href,
+        title: hit.heading || hit.page,
+        meta: `${hit.page} › ${hit.section}`,
+        excerpt: hit.excerpt,
+      })),
     });
   }
   return groups;

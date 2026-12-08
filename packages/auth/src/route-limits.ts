@@ -1,13 +1,20 @@
 import { clientKey, Limit, type LimiterCallback, type RateLimiter } from '@marmeon/cache';
 
 /** Every request from one client counts together: an IPv6 address counts as its /64, the block one connection gets. */
-const perClient = (attempts: number): LimiterCallback => (ctx) => Limit.perMinute(attempts).by(clientKey(ctx.ip));
+const perClient =
+  (attempts: number): LimiterCallback =>
+  (ctx) =>
+    Limit.perMinute(attempts).by(clientKey(ctx.ip));
 /**
  * Per signed-in user (the route is behind `authenticate()`); the client's key is the fallback for a route that is not. The cast: an app that
  * has not declared its user type (`AuthTypes`) has no `id` to read here.
  */
-const userKey = (ctx: Parameters<LimiterCallback>[0]) => String((ctx.user as { id?: unknown } | undefined)?.id ?? clientKey(ctx.ip));
-const perUser = (attempts: number): LimiterCallback => (ctx) => Limit.perMinute(attempts).by(userKey(ctx));
+const userKey = (ctx: Parameters<LimiterCallback>[0]) =>
+  String((ctx.user as { id?: unknown } | undefined)?.id ?? clientKey(ctx.ip));
+const perUser =
+  (attempts: number): LimiterCallback =>
+  (ctx) =>
+    Limit.perMinute(attempts).by(userKey(ctx));
 
 /** Every limit of the auth routes, without `auth.`: a limit added to `LIMITS` fails to compile until it is named here. */
 type AuthRouteLimit =
@@ -120,6 +127,7 @@ export function guardLimiterName(guard: string, name: GuardRouteLimit): string {
 export function defineGuardRouteLimits(limiter: RateLimiter, guard: string): void {
   for (const name of GUARD_LIMITS) {
     const own = guardLimiterName(guard, name);
+
     if (!limiter.limiter(own)) limiter.for(own, LIMITS[`auth.${name}`]);
   }
 }

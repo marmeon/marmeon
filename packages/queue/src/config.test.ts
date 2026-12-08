@@ -15,15 +15,25 @@ describe('QueueConfig: variable names', () => {
       QUEUE_REDIS_QUEUE: 'urgent',
       QUEUE_REDIS_RETRY_AFTER_SECONDS: '30',
     });
+
     expect(config.default).toBe('redis');
-    expect(config.connections.database).toEqual({ driver: 'database', queue: 'mail', connection: 'jobs', retryAfterSeconds: 120 });
+    expect(config.connections.database).toEqual({
+      driver: 'database',
+      queue: 'mail',
+      connection: 'jobs',
+      retryAfterSeconds: 120,
+    });
     expect(config.connections.redis).toEqual({ driver: 'redis', queue: 'urgent', connection: 'cache', retryAfterSeconds: 30 });
     expect(config.failed.connection).toBe('jobs');
   });
 
   it('names the new variable in the message of a bad number of seconds', async () => {
-    await expect(resolve({ QUEUE_DATABASE_RETRY_AFTER_SECONDS: 'soon' })).rejects.toThrow('QUEUE_DATABASE_RETRY_AFTER_SECONDS must be a number of seconds');
-    await expect(resolve({ QUEUE_REDIS_RETRY_AFTER_SECONDS: 'soon' })).rejects.toThrow('QUEUE_REDIS_RETRY_AFTER_SECONDS must be a number of seconds');
+    await expect(resolve({ QUEUE_DATABASE_RETRY_AFTER_SECONDS: 'soon' })).rejects.toThrow(
+      'QUEUE_DATABASE_RETRY_AFTER_SECONDS must be a number of seconds',
+    );
+    await expect(resolve({ QUEUE_REDIS_RETRY_AFTER_SECONDS: 'soon' })).rejects.toThrow(
+      'QUEUE_REDIS_RETRY_AFTER_SECONDS must be a number of seconds',
+    );
   });
 
   it.each([
@@ -36,6 +46,7 @@ describe('QueueConfig: variable names', () => {
     ['REDIS_QUEUE_RETRY_AFTER', 'QUEUE_REDIS_RETRY_AFTER_SECONDS', '90'],
   ])('stops the start when %s is set, naming %s', async (from, to, value) => {
     const error = await resolve({ [from]: value }).catch((caught: unknown) => caught);
+
     expect(error).toBeInstanceOf(ConfigError);
     expect((error as ConfigError).message).toContain(`${from} was renamed ${to}`);
   });

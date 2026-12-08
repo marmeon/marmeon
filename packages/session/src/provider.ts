@@ -46,7 +46,13 @@ export class SessionServiceProvider implements ServiceProvider {
     // The redactor is optional: a bare container (a test) has none, and only the core's field list applies to flashed input then.
     container.scoped(
       Session,
-      (c) => new Session(c.make(SessionStore), c.make(SessionConfig), c.make(SessionCodec), container.has(Redactor) ? container.make(Redactor) : undefined),
+      (c) =>
+        new Session(
+          c.make(SessionStore),
+          c.make(SessionConfig),
+          c.make(SessionCodec),
+          container.has(Redactor) ? container.make(Redactor) : undefined,
+        ),
     );
     // `redirect().with(…)` flashes into the request's session.
     container.scoped(Flasher, (c) => c.make(Session));
@@ -54,6 +60,7 @@ export class SessionServiceProvider implements ServiceProvider {
     container.scoped(PageSession, (c) => pageSessionOf(c.make(Session)));
 
     const config = container.make(SessionConfig);
+
     // Every cookie of a request gets `Secure` with the session's — the reset cookie, an app's own —
     // unless its `set` says otherwise.
     container.instance(CookieDefaults, { secure: config.secure });
@@ -77,32 +84,62 @@ export class SessionServiceProvider implements ServiceProvider {
 
     // A driver whose package is missing fails the start with what to install — not the first request with a stack trace.
     const { driver, connection, secure, secureFrom } = app.container.make(SessionConfig);
+
     // Protected (production, no NODE_ENV) and cookies without Secure: said once, at boot.
-    if (app.container.make(SessionConfig).protected && !secure) app.container.make(Logger).warn(insecureCookieWarning(secureFrom), { secureFrom });
+    if (app.container.make(SessionConfig).protected && !secure)
+      app.container.make(Logger).warn(insecureCookieWarning(secureFrom), { secureFrom });
     if (driver === 'redis') {
       const redis = await importRedis();
+
       if (!app.container.has(redis.RedisConnections)) {
-        throw new SessionSetupError(withCode('A3', 'SESSION_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).'));
+        throw new SessionSetupError(
+          withCode(
+            'A3',
+            'SESSION_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).',
+          ),
+        );
       }
+
       const connections = app.container.make(redis.RedisConnections);
+
       connections.options(connection);
       await connections.verify();
     } else if (driver === 'database') {
       const database = await importDatabase();
+
       if (!app.container.has(database.Connections)) {
-        throw new SessionSetupError(withCode('A3', 'SESSION_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).'));
+        throw new SessionSetupError(
+          withCode(
+            'A3',
+            'SESSION_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).',
+          ),
+        );
       }
+
       // An unknown connection name (D11) or a driver the store has no SQL for (D29) fails the start.
       const { requireDriver } = await import('@marmeon/database/internal');
-      requireDriver(app.container.make(database.Connections).options(connection).driver, DATABASE_SESSION_DRIVERS, SESSION_DATABASE_DRIVER);
+
+      requireDriver(
+        app.container.make(database.Connections).options(connection).driver,
+        DATABASE_SESSION_DRIVERS,
+        SESSION_DATABASE_DRIVER,
+      );
       // /up/ready is red until the table has the new name and every column the store writes.
       const { SchemaRequirements } = await import('@marmeon/database');
-      app.container.make(SchemaRequirements).require({ connection, table: SESSIONS_TABLE, columns: SESSIONS_COLUMNS, secrets: ['payload'] });
+
+      app.container
+        .make(SchemaRequirements)
+        .require({ connection, table: SESSIONS_TABLE, columns: SESSIONS_COLUMNS, secrets: ['payload'] });
     }
 
     // The scheduler runs `marmeon session:prune`: then it is the one sweeper, and requests no longer draw the lottery.
     const scheduler = await import('@marmeon/scheduler').catch(() => undefined);
-    if (scheduler && app.container.has(scheduler.Scheduler) && app.container.make(scheduler.Scheduler).schedules(PruneSessionsCommand.command)) {
+
+    if (
+      scheduler &&
+      app.container.has(scheduler.Scheduler) &&
+      app.container.make(scheduler.Scheduler).schedules(PruneSessionsCommand.command)
+    ) {
       app.container.make(SessionLottery).chance = 0;
     }
   }
@@ -118,9 +155,13 @@ async function importOptional<T>(load: () => Promise<T>, name: string, driver: s
     return await load();
   } catch (error) {
     const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+
     if (code === 'ERR_MODULE_NOT_FOUND' && typeof message === 'string' && message.includes(name)) {
-      throw new SessionSetupError(withCode('A3', `SESSION_DRIVER=${driver} needs ${name}, which is not installed in this app: ${install}`));
+      throw new SessionSetupError(
+        withCode('A3', `SESSION_DRIVER=${driver} needs ${name}, which is not installed in this app: ${install}`),
+      );
     }
+
     throw error;
   }
 }
@@ -139,11 +180,24 @@ const SESSION_INFRASTRUCTURE = {
  */
 export function sessionTableConnection(container: Resolver): string {
   const config = container.make(SessionConfig);
+
   return config.driver === 'database' ? config.connection : 'default';
 }
 
-const importDatabase = () => importOptional(() => import('@marmeon/database'), '@marmeon/database', 'database', 'marmeon add database (or pnpm add -E @marmeon/database@<version of your app>)');
-const importRedis = () => importOptional(() => import('@marmeon/redis'), '@marmeon/redis', 'redis', 'marmeon add redis (or pnpm add -E @marmeon/redis@<version of your app>)');
+const importDatabase = () =>
+  importOptional(
+    () => import('@marmeon/database'),
+    '@marmeon/database',
+    'database',
+    'marmeon add database (or pnpm add -E @marmeon/database@<version of your app>)',
+  );
+const importRedis = () =>
+  importOptional(
+    () => import('@marmeon/redis'),
+    '@marmeon/redis',
+    'redis',
+    'marmeon add redis (or pnpm add -E @marmeon/redis@<version of your app>)',
+  );
 
 /** What `SESSION_DRIVER=database` says of a connection on a driver the store has no SQL for. */
 const SESSION_DATABASE_DRIVER = { what: 'SESSION_DRIVER=database', instead: 'use SESSION_DRIVER=redis, file or memory' };
@@ -152,6 +206,7 @@ const SESSION_DATABASE_DRIVER = { what: 'SESSION_DRIVER=database', instead: 'use
 function storeFor(config: SessionConfig, container: Resolver): SessionStore {
   const clock = container.make(Clock);
   const lifetime = config.lifetimeMinutes * 60;
+
   switch (config.driver) {
     case 'memory':
       return new MemorySessionStore(clock);
@@ -162,7 +217,12 @@ function storeFor(config: SessionConfig, container: Resolver): SessionStore {
           const connections = container.make((await importDatabase()).Connections);
           // Before the connection is opened: a driver the store has no SQL for gets none.
           const { requireDriver } = await import('@marmeon/database/internal');
-          const driver = requireDriver(connections.options(config.connection).driver, DATABASE_SESSION_DRIVERS, SESSION_DATABASE_DRIVER);
+          const driver = requireDriver(
+            connections.options(config.connection).driver,
+            DATABASE_SESSION_DRIVERS,
+            SESSION_DATABASE_DRIVER,
+          );
+
           return { db: connections.infrastructure(config.connection, SESSION_INFRASTRUCTURE), driver };
         },
         lifetime,
@@ -172,6 +232,7 @@ function storeFor(config: SessionConfig, container: Resolver): SessionStore {
       return new RedisSessionStore(async () => container.make((await importRedis()).RedisConnections).get(config.connection));
     case 'file': {
       const { root } = container.make(Application);
+
       return new FileSessionStore(isAbsolute(config.files) ? config.files : join(root, config.files), clock);
     }
   }
@@ -190,6 +251,7 @@ export function pageSessionOf(session: Session): PageSession {
       return undefined; // not started (no session on this request)
     }
   };
+
   return {
     started: () => session.started,
     readAt: () => session.readAt,
@@ -202,8 +264,10 @@ export function pageSessionOf(session: Session): PageSession {
       // A session that is not kept has an id nobody will see again: no scope — unless the caller binds something to it.
       const id = started(() => {
         if (options?.keep && !session.readOnly) session.persist();
+
         return session.exists ? session.id : undefined;
       });
+
       return id ? sessionScope(id) : undefined;
     },
     // The tab-sync epoch's part: a signed-in user's session — its scope (new with every regenerated id) and the user's id.
@@ -213,9 +277,12 @@ export function pageSessionOf(session: Session): PageSession {
         // The app guard's id as it always was; a package guard's id with its key, so two guards never produce the same text.
         const users = session.identityKeys().flatMap((key) => {
           const user: unknown = session.get(key);
+
           if (typeof user !== 'string' && typeof user !== 'number' && typeof user !== 'bigint') return [];
+
           return [key === SESSION_USER_KEY ? String(user) : `${key}=${String(user)}`];
         });
+
         return users.length === 0 ? undefined : [sessionScope(session.id), ...users].join('\n');
       }),
   };

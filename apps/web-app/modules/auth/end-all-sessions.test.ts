@@ -44,8 +44,9 @@ describe('UserRepository.updateEverySessionKey()', () => {
   });
 });
 
-describe('AccountSessions.endEveryone() with the app\'s repository', () => {
-  const signIn = (email: string, extra: Record<string, string> = {}) => app.post('/login', { form: { email, password: 'password', ...extra } });
+describe("AccountSessions.endEveryone() with the app's repository", () => {
+  const signIn = (email: string, extra: Record<string, string> = {}) =>
+    app.post('/login', { form: { email, password: 'password', ...extra } });
 
   it('signs two browsers of two accounts out, remember-me included, and lets a new sign-in through', async () => {
     const ada = await app.factory(UserFactory).create();

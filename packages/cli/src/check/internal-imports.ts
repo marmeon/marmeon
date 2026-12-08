@@ -24,15 +24,20 @@ export const INSTALLED_MESSAGE =
  */
 function forbidden(value: string): string | undefined {
   const path = value.replaceAll('\\', '/');
-  if (FORBIDDEN.some((pattern) => pattern.test(path))) return /\/internal(?:[/?#]|$)/.test(path) ? INTERNAL_MESSAGE : INSTALLED_MESSAGE;
+
+  if (FORBIDDEN.some((pattern) => pattern.test(path)))
+    return /\/internal(?:[/?#]|$)/.test(path) ? INTERNAL_MESSAGE : INSTALLED_MESSAGE;
   const segments = path.split('/');
   const modules = segments.findIndex((segment) => segment.toLowerCase() === 'node_modules');
+
   if (modules === -1) return undefined;
   for (let index = modules + 1; index < segments.length - 1; index++) {
     const segment = segments[index]!.toLowerCase();
+
     if (segment === '@marmeon' || segment === 'marmeon') return INSTALLED_MESSAGE;
     if (segment === '.vite' && path.toLowerCase().includes('marmeon')) return INSTALLED_MESSAGE;
   }
+
   return undefined;
 }
 
@@ -45,28 +50,43 @@ function forbidden(value: string): string | undefined {
  */
 export function internalImports(root: string): CheckProblem[] {
   const problems: CheckProblem[] = [];
+
   for (const path of sourceFiles(root, { tests: true, configs: true })) {
     const name = path.slice(path.lastIndexOf('/') + 1);
     let text: string;
+
     try {
       text = readFileSync(path, 'utf8');
     } catch {
       continue;
     }
+
     // Every pattern contains "marmeon"; a backslash is the only way to write it without spelling it.
     if (!/marmeon|\\/i.test(text)) continue;
     const file = relative(root, path).split('\\').join('/');
     let literals: { value: string; line: number; column: number }[] | undefined;
+
     if (isSource(name)) {
       literals = stringLiterals(text, name);
     } else if (/^tsconfig.*\.json$/.test(name)) {
       literals = jsonLiterals(text, name);
     } else if (name === 'package.json') {
       const span = importsSpan(text);
-      literals = span && jsonLiterals(text, name)?.filter((literal) => literal.line >= span.from.line && literal.line <= span.to.line && (literal.line !== span.from.line || literal.column >= span.from.column) && (literal.line !== span.to.line || literal.column <= span.to.column));
+
+      literals =
+        span &&
+        jsonLiterals(text, name)?.filter(
+          (literal) =>
+            literal.line >= span.from.line &&
+            literal.line <= span.to.line &&
+            (literal.line !== span.from.line || literal.column >= span.from.column) &&
+            (literal.line !== span.to.line || literal.column <= span.to.column),
+        );
     }
+
     for (const literal of literals ?? []) {
       const message = forbidden(literal.value);
+
       if (message === undefined) continue;
       problems.push({
         severity: 'error',
@@ -79,31 +99,38 @@ export function internalImports(root: string): CheckProblem[] {
       });
     }
   }
+
   return problems;
 }
 
 /** The strings of a JSON file with comments and trailing commas (tsconfig), read as the object literal it is. */
 function jsonLiterals(text: string, name: string): { value: string; line: number; column: number }[] | undefined {
   const found = stringLiterals(`(${text}\n)`, `${name}.js`);
+
   return found?.map((literal) => (literal.line === 1 ? { ...literal, column: literal.column - 1 } : literal));
 }
 
 /** Where the top-level `imports` value of a package.json starts and ends (1-based), found without trusting a lookalike inside a string. */
 function importsSpan(text: string): { from: { line: number; column: number }; to: { line: number; column: number } } | undefined {
   let expected: string;
+
   try {
     const imports = (JSON.parse(text) as { imports?: unknown }).imports;
+
     if (imports === undefined) return undefined;
     expected = JSON.stringify(imports);
   } catch {
     return undefined; // Not JSON: npm refuses it too.
   }
+
   for (const match of text.matchAll(/"imports"\s*:\s*/g)) {
     const from = match.index + match[0].length;
     let depth = 0;
     let inString = false;
+
     for (let index = from; index < text.length; index++) {
       const character = text[index]!;
+
       if (inString) {
         if (character === '\\') index++;
         else if (character === '"') inString = false;
@@ -116,14 +143,17 @@ function importsSpan(text: string): { from: { line: number; column: number }; to
         } catch {
           break;
         }
+
         return { from: position(text, from), to: position(text, index) };
       }
     }
   }
+
   return undefined;
 }
 
 function position(text: string, offset: number): { line: number; column: number } {
   const before = text.slice(0, offset);
+
   return { line: before.split('\n').length, column: offset - before.lastIndexOf('\n') };
 }

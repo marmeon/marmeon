@@ -34,7 +34,13 @@ async function mount(props: Partial<Parameters<typeof Tabs>[0]> = {}) {
 
 const tabs = () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
 const panels = () => [...container.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
-const press = (key: string) => act(async () => void tabs().find((tab) => tab.tabIndex === 0)!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+const press = (key: string) =>
+  act(
+    async () =>
+      void tabs()
+        .find((tab) => tab.tabIndex === 0)!
+        .dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })),
+  );
 
 describe('Tabs without JavaScript', () => {
   it('stacks every item under its heading, with no tablist and no buttons', () => {
@@ -47,7 +53,9 @@ describe('Tabs without JavaScript', () => {
   });
 
   it('stacks as list items of the given class', () => {
-    const html = renderToString(<Tabs label="Parts" items={items} idPrefix="parts" stackAs="ol" itemClassName="chain-step" headingLevel={4} />);
+    const html = renderToString(
+      <Tabs label="Parts" items={items} idPrefix="parts" stackAs="ol" itemClassName="chain-step" headingLevel={4} />,
+    );
     expect(html).toMatch(/^<ol class="tabs tabs--stack"/);
     expect(html.match(/<li class="chain-step">/g)).toHaveLength(3);
     expect(html).toContain('<h4 class="tabs-heading">');

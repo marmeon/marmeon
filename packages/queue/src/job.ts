@@ -230,10 +230,17 @@ type Returned<J extends JobClass> = Awaited<ReturnType<InstanceType<J>['handle']
  */
 type ReturnFailure<J extends JobClass> = J extends { readonly result: StandardSchemaV1 }
   ? IsJson<Returned<J>> extends false
-    ? { readonly 'A job result is stored as JSON — return strings, numbers, booleans, null, arrays, plain objects (null, not undefined)': Returned<J> }
+    ? {
+        readonly 'A job result is stored as JSON — return strings, numbers, booleans, null, arrays, plain objects (null, not undefined)': Returned<J>;
+      }
     : [Returned<J>] extends [SchemaInput<J['result']>]
       ? never
-      : { readonly 'handle() returns another value than static result accepts': { result: SchemaInput<J['result']>; handle: Returned<J> } }
+      : {
+          readonly 'handle() returns another value than static result accepts': {
+            result: SchemaInput<J['result']>;
+            handle: Returned<J>;
+          };
+        }
   : [Returned<J>] extends [void | undefined]
     ? never
     : { readonly 'handle() returns a value, but the class keeps none — add static result or return nothing': Returned<J> };
@@ -241,7 +248,9 @@ type ReturnFailure<J extends JobClass> = J extends { readonly result: StandardSc
 /** `handle()` returns JSON that `static result` accepts — or, without one, nothing. */
 type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
 
-type ResultFailure<J extends JobClass> = J extends { readonly result: StandardSchemaV1 } ? never : { readonly 'This job keeps no result — add static result to its class': J };
+type ResultFailure<J extends JobClass> = J extends { readonly result: StandardSchemaV1 }
+  ? never
+  : { readonly 'This job keeps no result — add static result to its class': J };
 
 /** Checks where a job's result is read: the class must have a `static result`. */
 export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
@@ -258,19 +267,19 @@ export type CheckJob<J extends JobClass> =
       ? unknown
       : CheckReturn<J>
     : IsJson<JobInput<J>> extends false
-    ? {
-        readonly 'A job payload is stored as JSON — its schema must describe JSON (strings, numbers, booleans, null, arrays, plain objects); pass IDs, not records, Dates or Maps': JobInput<J>;
-      }
-    : Parameters<InstanceType<J>['handle']> extends []
-      ? CheckReturn<J>
-      : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0]
+      ? {
+          readonly 'A job payload is stored as JSON — its schema must describe JSON (strings, numbers, booleans, null, arrays, plain objects); pass IDs, not records, Dates or Maps': JobInput<J>;
+        }
+      : Parameters<InstanceType<J>['handle']> extends []
         ? CheckReturn<J>
-        : {
-            readonly 'handle() expects another payload than static schema yields — type it as JobPayload<typeof YourJob>': {
-              schema: JobPayload<J>;
-              handle: Parameters<InstanceType<J>['handle']>[0];
+        : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0]
+          ? CheckReturn<J>
+          : {
+              readonly 'handle() expects another payload than static schema yields — type it as JobPayload<typeof YourJob>': {
+                schema: JobPayload<J>;
+                handle: Parameters<InstanceType<J>['handle']>[0];
+              };
             };
-          };
 
 /** One job of `queue.bulk([...])`: the class and its payload. */
 export type PendingJob<J extends JobClass = JobClass> = readonly [job: J, payload: JobInput<J>];
@@ -301,7 +310,11 @@ type Continuation<J extends JobClass> = readonly [job: J & CheckJob<J>, payload:
  * Options of `batch()`: where and when the jobs run (never a unique key), a name, and the jobs that follow the batch. `then` runs once every job has
  * succeeded, `catch` at the first failure, `finally` once every job has run. See `docs/queues.md#batches`.
  */
-export interface BatchDispatchOptions<T extends JobClass = never, C extends JobClass = never, F extends JobClass = never> extends Omit<BatchOptions, 'unique'> {
+export interface BatchDispatchOptions<
+  T extends JobClass = never,
+  C extends JobClass = never,
+  F extends JobClass = never,
+> extends Omit<BatchOptions, 'unique'> {
   /** A batch queues no unique jobs: any value is refused, by the type and with a `QueueError` at run time. */
   readonly unique?: 'batch() queues no unique jobs — dispatch them one by one';
   /** A label for the batch, at most 255 characters. */

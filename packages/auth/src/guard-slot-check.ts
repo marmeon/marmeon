@@ -7,6 +7,7 @@ import { slotOfEvent } from './slot-events.ts';
 /** A listener's name for a message: never its value, and never a `static name` that is no string. */
 function listenerName(listener: unknown): string {
   const name = typeof listener === 'function' ? (listener as { name?: unknown }).name : undefined;
+
   return typeof name === 'string' && name !== '' ? name : '(anonymous)';
 }
 
@@ -19,20 +20,28 @@ function listenerName(listener: unknown): string {
 export function guardSlotProblems(container: Container): string[] {
   // By the slot object, not its name: two slots may share one.
   const slots = new Map<object, { name: string; listeners: string[] }>();
+
   for (const { event, listener } of container.make(EventRegistry).all()) {
     const owner = slotOfEvent(event);
+
     if (owner === undefined) continue;
     const found = slots.get(owner.slot) ?? { name: owner.name, listeners: [] };
+
     found.listeners.push(listenerName(listener));
     slots.set(owner.slot, found);
   }
+
   const bindings = container.has(SlotBindings) ? container.make(SlotBindings) : undefined;
   const messages: string[] = [];
+
   for (const [slot, { name, listeners }] of slots) {
     if (bindings?.target(slot) === undefined) {
-      messages.push(`The guard slot '${name}' has listeners (${listeners.join(', ')}) but is not bound, so its events are never dispatched: register the provider of the package that defines the slot, or bind it there in register() or boot()`);
+      messages.push(
+        `The guard slot '${name}' has listeners (${listeners.join(', ')}) but is not bound, so its events are never dispatched: register the provider of the package that defines the slot, or bind it there in register() or boot()`,
+      );
       continue;
     }
+
     // The resolution the gate and the middleware make, so a slot bound to a guard nobody registered is found as well.
     try {
       slotTarget(slot, (key) => container.make(key as never));
@@ -41,6 +50,7 @@ export function guardSlotProblems(container: Container): string[] {
       messages.push(`${error.detail} Its listeners (${listeners.join(', ')}) never hear an event.`);
     }
   }
+
   return messages;
 }
 
@@ -59,12 +69,10 @@ export class GuardSlotsCheck implements AppCheck {
   }
 
   handle(): readonly CheckProblem[] {
-    return guardSlotProblems(this.#app.container).map(
-      (message): CheckProblem => ({
-        severity: 'error',
-        code: 'A8',
-        message,
-      }),
-    );
+    return guardSlotProblems(this.#app.container).map((message): CheckProblem => ({
+      severity: 'error',
+      code: 'A8',
+      message,
+    }));
   }
 }

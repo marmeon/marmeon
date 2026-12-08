@@ -19,6 +19,7 @@ const instant = '2026-10-14T05:00:00Z';
 /** Prints an instant without a zone of its own — the app's zone decides. */
 function Opening() {
   const { format } = useLocale();
+
   return <time>{format.date(instant, { dateStyle: 'medium', timeStyle: 'short' })}</time>;
 }
 
@@ -28,11 +29,19 @@ const resolve = resolveModulePages({
 });
 const messages = createMessageLoader({});
 
-const page = (timeZone?: string): PageObject => ({ component: 'shop/Opening', props: {}, url: '/', version: null, locale: 'en', ...(timeZone ? { timeZone } : {}) });
+const page = (timeZone?: string): PageObject => ({
+  component: 'shop/Opening',
+  props: {},
+  url: '/',
+  version: null,
+  locale: 'en',
+  ...(timeZone ? { timeZone } : {}),
+});
 
 /** Runs `run` with another process zone: the server and the browser of a real app sit in zones the app does not choose. */
 async function inProcessZone<T>(zone: string, run: () => Promise<T>): Promise<T> {
   const before = process.env.TZ;
+
   process.env.TZ = zone;
   try {
     return await run();
@@ -53,10 +62,12 @@ async function browser(sent: PageObject, markup: string): Promise<string | undef
     await createMarmeonApp({ resolve, messages });
     await new Promise((done) => setTimeout(done, 20));
   });
+
   return document.querySelector('time')?.textContent ?? undefined;
 }
 
-const reported = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'));
+const reported = (spy: { mock: { calls: unknown[][] } }) =>
+  spy.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -65,8 +76,10 @@ describe('the app time zone in the page', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sent = page('America/Los_Angeles');
     const markup = await inProcessZone('Pacific/Kiritimati', () => serverMarkup(sent));
+
     expect(markup.replaceAll(' ', ' ')).toContain('Oct 13, 2026, 10:00 PM');
     const shown = await inProcessZone('Asia/Tokyo', () => browser(sent, markup));
+
     expect(shown?.replaceAll(' ', ' ')).toBe('Oct 13, 2026, 10:00 PM');
     expect(reported(errors)).toEqual([]);
     expect(document.querySelector('[data-marmeon-hydration]')).toBeNull();
@@ -74,6 +87,7 @@ describe('the app time zone in the page', () => {
 
   it('shows the visitor’s own zone when the page names none — as before', async () => {
     const markup = await inProcessZone('Asia/Tokyo', () => serverMarkup(page()));
+
     expect(markup.replaceAll(' ', ' ')).toContain('Oct 14, 2026, 2:00 PM');
   });
 });
@@ -81,11 +95,26 @@ describe('the app time zone in the page', () => {
 describe('the app time zone in a layer', () => {
   it('is the zone of the layer’s own page, the messages and locale those of the page beneath', async () => {
     const catalog = await createMessageLoader({}).load('en');
-    const layer: PageObject = { ...page('Asia/Tokyo'), component: 'shop/Door', url: '/door', layer: { key: 'shop/Door', base: '/' } };
+    const layer: PageObject = {
+      ...page('Asia/Tokyo'),
+      component: 'shop/Door',
+      url: '/door',
+      layer: { key: 'shop/Door', base: '/' },
+    };
     const document: PageObject = { ...page('America/Los_Angeles'), layers: [layer] };
+
     await Promise.all([loadLayerStack(), loadView(resolve, 'shop/Door')]);
     const Base = (await resolve('shop/Opening')) as never;
-    const html = renderToString(<MarmeonApp initialPage={document} initialComponent={Base} resolve={resolve} messages={messages} initialCatalog={catalog} />).replaceAll('\u202f', ' ');
+    const html = renderToString(
+      <MarmeonApp
+        initialPage={document}
+        initialComponent={Base}
+        resolve={resolve}
+        messages={messages}
+        initialCatalog={catalog}
+      />,
+    ).replaceAll('\u202f', ' ');
+
     expect(html).toContain('Oct 13, 2026, 10:00 PM'); // the page: Los Angeles
     expect(html).toContain('Oct 14, 2026, 2:00 PM'); // its layer: Tokyo
   });

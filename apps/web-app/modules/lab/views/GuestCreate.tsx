@@ -23,7 +23,12 @@ export default function GuestCreate(_props: PageProps<CreateGuestLabController>)
         <p>
           <label htmlFor="invite">Invitation code</label>
           <br />
-          <input id="invite" name="invite" value={form.data.invite ?? ''} onChange={(event) => form.set('invite', event.target.value)} />
+          <input
+            id="invite"
+            name="invite"
+            value={form.data.invite ?? ''}
+            onChange={(event) => form.set('invite', event.target.value)}
+          />
         </p>
         <button type="submit" disabled={form.processing}>
           Add

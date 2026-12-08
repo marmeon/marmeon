@@ -52,7 +52,12 @@ export class Guards {
    * @internal
    */
   check({ options: { ignoreGuards }, keeps, leaving }: PendingVisit): boolean | Promise<boolean> {
-    return keeps || ignoreGuards === true || this.blocking(leaving, ignoreGuards).length === 0 || this.#core.mayLeave(leaving, ignoreGuards);
+    return (
+      keeps ||
+      ignoreGuards === true ||
+      this.blocking(leaving, ignoreGuards).length === 0 ||
+      this.#core.mayLeave(leaving, ignoreGuards)
+    );
   }
 
   /**
@@ -63,8 +68,10 @@ export class Guards {
    */
   add(guard: NavigationGuard): () => void {
     const { window } = this.#core;
+
     this.#guards.add(guard);
     if (this.#guards.size === 1 && this.#core.started) window.addEventListener('beforeunload', this.#onBeforeUnload);
+
     return () => {
       if (!this.#guards.delete(guard)) return;
       if (this.#guards.size === 0) window.removeEventListener('beforeunload', this.#onBeforeUnload);
@@ -88,9 +95,11 @@ export class Guards {
   /** The active guards on the levels `leaving` says go — but `ignore`. */
   blocking(leaving: (level: number) => boolean, ignore: readonly NavigationGuard[] = []): NavigationGuard[] {
     if (this.#core.left) return [];
+
     return [...this.#guards].filter((guard) => {
       if (ignore.includes(guard) || !(guard.active?.() ?? true)) return false;
       const level = this.#levelOf(guard);
+
       return level >= 0 && leaving(level);
     });
   }
@@ -107,24 +116,30 @@ export class Guards {
     const { window, layers, key } = this.#core;
     const to = event.destination.key;
     const passing = this.#passing === to;
+
     this.#passing = undefined;
     if (closing || passing) return false;
     const target = new Set<string>([state.key, ...(state.layer?.below ?? [])]);
     const blocking = this.blocking((level) => !target.has(level === 0 ? key! : layers[level - 1]!.entry));
+
     if (blocking.length === 0) return false;
     const navigation = window.navigation!;
+
     if (event.cancelable) event.preventDefault();
     else {
       // It commits first — then back where it was (the navigator lets that traversal pass: the entry is on screen).
       const from = navigation.currentEntry!.key;
+
       event.intercept({ scroll: 'manual', focusReset: 'manual', handler: () => navigation.traverseTo(from) });
     }
+
     void this.#core.ask({ kind: 'leave', message: blocking[0]!.message ?? DEFAULT_LEAVE_MESSAGE }).then((leave) => {
       if (!leave || this.#core.left) return;
       this.#passing = to;
       // A task later: a traversal the browser is still cancelling refuses another one (`InvalidStateError`, Chrome 154).
       setTimeout(() => navigation.traverseTo(to));
     });
+
     return true;
   }
 
@@ -132,6 +147,7 @@ export class Guards {
   #levelOf(guard: NavigationGuard): number {
     if (!guard.layer) return 0;
     const index = this.#core.layers.indexOf(guard.layer);
+
     return index < 0 ? -1 : index + 1;
   }
 
@@ -148,13 +164,19 @@ export class Guards {
  * Back/Forward it stops, says what is unsaved to the core (a postponed new build, closing a layer) and the browser's own question. Holds no
  * data — only the guards the app registers.
  */
-export const guard = /* @__PURE__ */ defineFeature('guard', (host) => {
-  const guards = new Guards(host);
-  host.on('visit', (visit) => guards.check(visit));
-  host.on('unsaved', (leaving, ignore) => guards.blocking(leaving, ignore));
-  host.on('navigate', (event, state, own) => guards.navigate(event, state, own) || undefined);
-  host.on('started', () => guards.start());
-  host.on('stopped', () => guards.stop());
-  host.on('unload', () => guards.allowUnload());
-  return guards;
-}, 1);
+export const guard = /* @__PURE__ */ defineFeature(
+  'guard',
+  (host) => {
+    const guards = new Guards(host);
+
+    host.on('visit', (visit) => guards.check(visit));
+    host.on('unsaved', (leaving, ignore) => guards.blocking(leaving, ignore));
+    host.on('navigate', (event, state, own) => guards.navigate(event, state, own) || undefined);
+    host.on('started', () => guards.start());
+    host.on('stopped', () => guards.stop());
+    host.on('unload', () => guards.allowUnload());
+
+    return guards;
+  },
+  1,
+);

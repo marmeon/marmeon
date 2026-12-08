@@ -25,7 +25,10 @@ describe('pages', () => {
 
   it('a path without a route is a 404 page in the site layout — without the navigation (no shared props there), rendered on the server', async () => {
     const ssr = await createTestApp(application, { ssr: true, ssrServer: server });
-    const response = await ssr.get('/no/such/page', { headers: { accept: 'text/html' } }).assertNotFound().assertServerRendered();
+    const response = await ssr
+      .get('/no/such/page', { headers: { accept: 'text/html' } })
+      .assertNotFound()
+      .assertServerRendered();
     expect(response.body).toContain('Not Found');
     expect(response.body).toContain('class="site-header stage"');
     expect(response.body).not.toContain('id="sidebar"');
@@ -35,8 +38,15 @@ describe('pages', () => {
     const page = (await app.navigating().get('/docs/routing').assertOk()).page()!;
     const nav = page.props.nav as Navigation;
     expect(nav.groups.map((group) => group.title)).toEqual(SECTIONS);
-    expect(nav.groups.flatMap((group) => group.pages.map((entry) => entry.path))).toEqual(ENTRIES.map((entry) => `/docs/${entry.slug}`));
+    expect(nav.groups.flatMap((group) => group.pages.map((entry) => entry.path))).toEqual(
+      ENTRIES.map((entry) => `/docs/${entry.slug}`),
+    );
     expect(nav.groups.flatMap((group) => group.pages.map((entry) => entry.label))).toEqual(ENTRIES.map((entry) => entry.label));
-    expect(page.props).toMatchObject({ previous: { path: '/docs/context' }, next: { path: '/docs/middleware' }, section: 'The Basics', title: 'Routing' });
+    expect(page.props).toMatchObject({
+      previous: { path: '/docs/context' },
+      next: { path: '/docs/middleware' },
+      section: 'The Basics',
+      title: 'Routing',
+    });
   });
 });

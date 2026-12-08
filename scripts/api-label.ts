@@ -39,6 +39,7 @@ const LISTED = 10;
 const label = (item: ApiItem) => (item.entry === '' ? `${item.section} ${item.name}` : `${item.entry} ${item.name}`);
 const names = (items: readonly ApiItem[]) => {
   const shown = items.slice(0, LISTED).map(label).join(', ');
+
   return items.length > LISTED ? `${shown} and ${items.length - LISTED} more` : shown;
 };
 
@@ -50,16 +51,29 @@ export function labelProblems(changes: ApiChanges, labels: readonly string[], wh
   // A helper type that a public signature names is part of that signature's shape, not of the names an app can import: when
   // one goes (renamed, or a same-named `X (2)` slides down), the signature changes — it is not a removal.
   const removed = changes.removed.filter((item) => item.section !== 'referenced');
-  const changed = [...changes.changed.map((change) => change.after), ...changes.removed.filter((item) => item.section === 'referenced')];
+  const changed = [
+    ...changes.changed.map((change) => change.after),
+    ...changes.removed.filter((item) => item.section === 'referenced'),
+  ];
+
   if (removed.length > 0 && !breaking) {
-    problems.push(`${prefix}removes ${names(removed)} from the public API — this needs the label "breaking" (a removal is never "api-compatible")`);
+    problems.push(
+      `${prefix}removes ${names(removed)} from the public API — this needs the label "breaking" (a removal is never "api-compatible")`,
+    );
   }
+
   if (changed.length > 0 && !breaking && !labels.includes('api-compatible')) {
-    problems.push(`${prefix}changes ${names(changed)} in the public API — this needs the label "breaking", or "api-compatible" when no app breaks`);
+    problems.push(
+      `${prefix}changes ${names(changed)} in the public API — this needs the label "breaking", or "api-compatible" when no app breaks`,
+    );
   }
+
   if (changes.added.length > 0 && (labels.includes('docs') || labels.includes('internal'))) {
-    problems.push(`${prefix}adds ${names(changes.added)} to the public API — a new entry needs a release label other than "docs" and "internal"`);
+    problems.push(
+      `${prefix}adds ${names(changes.added)} to the public API — a new entry needs a release label other than "docs" and "internal"`,
+    );
   }
+
   return problems;
 }
 
@@ -71,11 +85,19 @@ const FORMAT_FIXTURES = 'packages/*/src/__fixtures__/formats/**';
  * (a rename carries its old path). An added fixture is free, and so is one that no release ships: `released` says whether a release ships the file
  * (an old node or old data may still read it); without it every fixture counts as released.
  */
-export function formatProblems(changes: readonly { status: string; path: string }[], labels: readonly string[], released: (path: string) => boolean = () => true): string[] {
+export function formatProblems(
+  changes: readonly { status: string; path: string }[],
+  labels: readonly string[],
+  released: (path: string) => boolean = () => true,
+): string[] {
   if (labels.includes('breaking')) return [];
+
   return changes
     .filter((change) => !change.status.startsWith('A') && released(change.path))
-    .map((change) => `changes the fixture ${change.path} of a stored or wire format that a release ships — this needs the label "breaking" (add a fixture for the new version instead, and keep the old one)`);
+    .map(
+      (change) =>
+        `changes the fixture ${change.path} of a stored or wire format that a release ships — this needs the label "breaking" (add a fixture for the new version instead, and keep the old one)`,
+    );
 }
 
 /**
@@ -85,12 +107,15 @@ export function formatProblems(changes: readonly { status: string; path: string 
 export function fixtureChanges(output: string): { status: string; path: string }[] {
   const tokens = output.split('\0');
   const changes: { status: string; path: string }[] = [];
-  for (let at = 0; at < tokens.length && tokens[at] !== ''; ) {
+
+  for (let at = 0; at < tokens.length && tokens[at] !== '';) {
     const status = tokens[at]!;
     const moved = status.startsWith('R') || status.startsWith('C');
+
     changes.push({ status, path: tokens[at + 1] ?? '' });
     at += moved ? 3 : 2;
   }
+
   return changes;
 }
 
@@ -121,28 +146,42 @@ const identity = (name: string) => name.replace(/^\d{4}_\d{2}_\d{2}_\d{6}_/, '')
  * that sorts before a shipped one runs in the wrong order, and one that repeats the name of a shipped file in its directory is taken for it (the kit and `stubs/migrations` may share names). No label applies.
  * Only a change of content is free for a file no release has: a rename or a deletion moves a name that `main` already carries.
  */
-export function migrationProblems(changes: readonly { status: string; path: string; mode?: string }[], shipped: (directory: string) => readonly string[], released: (path: string) => boolean = () => true): string[] {
+export function migrationProblems(
+  changes: readonly { status: string; path: string; mode?: string }[],
+  shipped: (directory: string) => readonly string[],
+  released: (path: string) => boolean = () => true,
+): string[] {
   const problems: string[] = [];
+
   for (const { status, path, mode } of changes) {
     if (status === 'M' && mode !== '120000' && mode !== '160000' && !released(path)) continue;
     if (!status.startsWith('A')) {
-      problems.push(`${path}: a migration a package ships never changes or goes — add a new file after it (CONTRIBUTING.md › Changing a stored or wire format)`);
+      problems.push(
+        `${path}: a migration a package ships never changes or goes — add a new file after it (CONTRIBUTING.md › Changing a stored or wire format)`,
+      );
       continue;
     }
+
     if (mode === '120000' || mode === '160000') {
       problems.push(`${path}: a migration is a regular file, not a symlink or a submodule`);
       continue;
     }
+
     const slash = path.lastIndexOf('/');
     const name = path.slice(slash + 1);
     const inDirectory = shipped(path.slice(0, slash));
-    const later = inDirectory
-      .filter((other) => other > name)
-      .sort()[0];
-    if (later !== undefined) problems.push(`${path} sorts before ${later}, which is already shipped: name it after every file in its directory`);
+    const later = inDirectory.filter((other) => other > name).sort()[0];
+
+    if (later !== undefined)
+      problems.push(`${path} sorts before ${later}, which is already shipped: name it after every file in its directory`);
     const same = inDirectory.find((other) => identity(other) === identity(name));
-    if (same !== undefined) problems.push(`${path} repeats the name of ${same}, which its directory already ships: an app matches a migration by its name without the timestamp — choose another name`);
+
+    if (same !== undefined)
+      problems.push(
+        `${path} repeats the name of ${same}, which its directory already ships: an app matches a migration by its name without the timestamp — choose another name`,
+      );
   }
+
   return problems;
 }
 
@@ -152,24 +191,34 @@ export function migrationProblems(changes: readonly { status: string; path: stri
  * the directories of a package in the base that hold a shipped migration. The first `stubs/migrations` of a package that ships
  * none is free.
  */
-export function migrationDirectoryProblems(added: readonly string[], shippedDirectories: (pkg: string) => readonly string[]): string[] {
+export function migrationDirectoryProblems(
+  added: readonly string[],
+  shippedDirectories: (pkg: string) => readonly string[],
+): string[] {
   const problems: string[] = [];
+
   for (const path of added) {
     const pkg = path.split('/')[1] ?? '';
     const directory = path.slice(0, path.lastIndexOf('/'));
     const shipped = shippedDirectories(pkg);
+
     if (shipped.includes(directory)) continue;
     const first = `packages/${pkg}/stubs/migrations`;
+
     if (shipped.length === 0 && directory === first) continue;
     problems.push(
       `${path}: ${pkg} ships its migrations from ${shipped.length === 0 ? first : shipped.join(', ')}, and a package never moves them or adds a directory — add the file there (CONTRIBUTING.md › Changing a stored or wire format)`,
     );
   }
+
   return problems;
 }
 
 /** The items a label is owed for: not the experimental and not the hidden ones. */
-export const stable = (items: readonly ApiItem[]) => items.filter((item) => item.section !== 'experimental' && item.section !== 'experimentalReferenced' && item.section !== 'hidden');
+export const stable = (items: readonly ApiItem[]) =>
+  items.filter(
+    (item) => item.section !== 'experimental' && item.section !== 'experimentalReferenced' && item.section !== 'hidden',
+  );
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -183,16 +232,20 @@ function git(...args: string[]): string {
  */
 function shippedInRelease(base: string): (path: string) => boolean {
   let releases: string[];
+
   try {
     releases = releaseTags(git('tag', '--list').split('\n'));
     if (releases.length > 0) {
       const commit = git('log', '-1', '--first-parent', '--format=%H', base, '--', RELEASE_BASE).trim();
+
       if (commit !== '') releases.push(commit);
     }
   } catch {
     releases = [];
   }
+
   if (releases.length === 0) return () => true;
+
   return (path) =>
     releases.some((release) => {
       try {
@@ -208,9 +261,13 @@ function shippedInRelease(base: string): (path: string) => boolean {
 /** The first parent of `HEAD` — what the pull request merges into — or an error saying why `HEAD` has none. */
 function firstParent(): string {
   const [commit, ...parents] = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ');
+
   if (parents.length !== 2) {
-    throw new Error(`HEAD (${commit}) is not a merge commit with two parents (it has ${parents.length}): this check runs on the merge commit GitHub builds for a pull_request event`);
+    throw new Error(
+      `HEAD (${commit}) is not a merge commit with two parents (it has ${parents.length}): this check runs on the merge commit GitHub builds for a pull_request event`,
+    );
   }
+
   return parents[0]!;
 }
 
@@ -218,10 +275,13 @@ function firstParent(): string {
 function rawChanges(output: string): { status: string; path: string; mode: string }[] {
   const tokens = output.split('\0');
   const changes: { status: string; path: string; mode: string }[] = [];
+
   for (let at = 0; at + 1 < tokens.length; at += 2) {
     const [, mode = '', , , status = ''] = tokens[at]!.slice(1).split(' ');
+
     changes.push({ status, path: tokens[at + 1]!, mode });
   }
+
   return changes;
 }
 
@@ -232,15 +292,19 @@ export function apiLabelProblems(labels: readonly string[]): { files: number; pr
     .split('\n')
     .filter((file) => file !== '');
   const problems: string[] = [];
+
   for (const file of files) {
     // Only a path the base does not have is a new file; any other failure of git throws and fails the check.
     const before = git('ls-tree', '--name-only', base, '--', file).trim() === '' ? '' : git('show', `${base}:${file}`);
     const after = existsSync(file) ? readFileSync(file, 'utf8') : '';
     const where = /^# (.+)$/m.exec(after)?.[1] ?? /^# (.+)$/m.exec(before)?.[1] ?? file;
+
     problems.push(...labelProblems(compareSnapshots(stable(parseSnapshot(before)), stable(parseSnapshot(after))), labels, where));
   }
+
   const fixtures = fixtureChanges(git('diff', '--name-status', '-z', '-M', base, 'HEAD', '--', FORMAT_FIXTURES));
   const released = shippedInRelease(base);
+
   problems.push(...formatProblems(fixtures, labels, released));
   const migrations = rawChanges(git('diff', '--raw', '-z', '--no-renames', base, 'HEAD', '--', `:(glob)${SHIPPED_MIGRATIONS}`));
   const blobs = (revision: string, directory: string) =>
@@ -249,7 +313,17 @@ export function apiLabelProblems(labels: readonly string[]): { files: number; pr
       .map((entry) => /^(\d+) blob [0-9a-f]+\t(.+)$/.exec(entry))
       .filter((match): match is RegExpExecArray => match !== null && match[1] !== '120000')
       .map((match) => match[2]!);
-  problems.push(...migrationProblems(migrations, (directory) => blobs(base, directory).filter((path) => path.endsWith('.ts')).map((path) => path.slice(path.lastIndexOf('/') + 1)), released));
+
+  problems.push(
+    ...migrationProblems(
+      migrations,
+      (directory) =>
+        blobs(base, directory)
+          .filter((path) => path.endsWith('.ts'))
+          .map((path) => path.slice(path.lastIndexOf('/') + 1)),
+      released,
+    ),
+  );
   const shippedDirectories = (pkg: string) => [
     ...new Set(
       git('ls-tree', '-r', '-z', base, `packages/${pkg}/stubs/`)
@@ -259,33 +333,50 @@ export function apiLabelProblems(labels: readonly string[]): { files: number; pr
         .map((match) => match[2]!.slice(0, match[2]!.lastIndexOf('/'))),
     ),
   ];
-  problems.push(...migrationDirectoryProblems(migrations.filter((change) => change.status.startsWith('A')).map((change) => change.path), shippedDirectories));
+
+  problems.push(
+    ...migrationDirectoryProblems(
+      migrations.filter((change) => change.status.startsWith('A')).map((change) => change.path),
+      shippedDirectories,
+    ),
+  );
+
   return { files: files.length, problems };
 }
 
 if (import.meta.main) {
   let labels: unknown;
+
   try {
     labels = JSON.parse(process.env.LABELS ?? '');
   } catch {
     labels = undefined;
   }
+
   if (!Array.isArray(labels) || !labels.every((name) => typeof name === 'string')) {
     console.error('::error title=API label::LABELS (a JSON array of names) is required.');
     process.exit(1);
   }
+
   let result: ReturnType<typeof apiLabelProblems>;
+
   try {
     result = apiLabelProblems(labels as string[]);
   } catch (error) {
     console.error(`::error title=API label::${String(error instanceof Error ? error.message : error).replace(/[\r\n%]/g, ' ')}`);
     process.exit(1);
   }
+
   const { files, problems } = result;
+
   if (problems.length > 0) {
     for (const problem of problems) console.log(`::error title=API label::${problem.replace(/[\r\n%]/g, ' ')}`);
     process.exitCode = 1;
   } else {
-    console.log(files === 0 ? 'api.md: no public change.' : `api.md: ${files} file${files === 1 ? '' : 's'} changed, and the labels cover it.`);
+    console.log(
+      files === 0
+        ? 'api.md: no public change.'
+        : `api.md: ${files} file${files === 1 ? '' : 's'} changed, and the labels cover it.`,
+    );
   }
 }

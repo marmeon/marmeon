@@ -20,7 +20,11 @@ export class ShowLlmsFullController extends Controller {
   }
 
   handle() {
-    const header = llmsHeader({ version: this.#site.version, docsUrl: publicUrl(this.#app, '/docs'), fullUrl: publicUrl(this.#app, '/llms-full.txt') });
+    const header = llmsHeader({
+      version: this.#site.version,
+      docsUrl: publicUrl(this.#app, '/docs'),
+      fullUrl: publicUrl(this.#app, '/llms-full.txt'),
+    });
     const pages = this.#docs
       .markdownPages((path) => publicUrl(this.#app, path), this.#app.url)
       .filter(({ page }) => !page.pending)

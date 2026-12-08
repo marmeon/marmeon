@@ -13,7 +13,9 @@ const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 const optional = Object.entries(manifest.peerDependenciesMeta)
   .filter(([, meta]) => meta.optional)
   .map(([name]) => name);
-const entries = Object.entries(manifest.exports).map(([key, target]) => [key, resolve(root, target['@marmeon/source']!)] as const);
+const entries = Object.entries(manifest.exports).map(
+  ([key, target]) => [key, resolve(root, target['@marmeon/source']!)] as const,
+);
 
 const directory = tempDir('marmeon-optional-peers-');
 const hook = writeMissingHook(directory, optional);
@@ -27,8 +29,13 @@ function loadWithoutPeers(target: string): { status: number | null; stderr: stri
  * Boots Encryption, Database (SQLite in memory), Http and Storage in a child where `missing` is refused to modules under `from`, then
  * reports whether uploads are on or off with the message S2 gives. With nothing refused, uploads are on.
  */
-function bootWithout(missing: readonly string[], from: string, { database = true } = {}): { status: number | null; stdout: string; stderr: string } {
+function bootWithout(
+  missing: readonly string[],
+  from: string,
+  { database = true } = {},
+): { status: number | null; stdout: string; stderr: string } {
   const refusing = writeMissingHook(directory, missing, from);
+
   return runWithHook(
     refusing,
     `
@@ -65,6 +72,7 @@ describe('storage without its optional peers installed', () => {
   it('refuses an optional peer under the hook, so the hook cannot pass by blocking nothing', () => {
     for (const name of ['@marmeon/database', '@marmeon/database/internal']) {
       const run = loadWithoutPeers(name);
+
       expect(run.status).toBe(1);
       expect(run.stderr).toContain('ERR_MODULE_NOT_FOUND');
     }
@@ -72,12 +80,14 @@ describe('storage without its optional peers installed', () => {
 
   it.each(entries)('the entry "%s" of @marmeon/storage loads with every optional peer missing', (_key, entry) => {
     const run = loadWithoutPeers(pathToFileURL(entry).href);
+
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
   });
 
   it('boots with uploads on when nothing is refused, so the cases below judge the refusal', () => {
     const run = bootWithout([], STORAGE);
+
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('uploads on');
@@ -86,16 +96,20 @@ describe('storage without its optional peers installed', () => {
 
   it.each(['@marmeon/database', '@marmeon/encryption'])('boots without %s and says what uploads need', (name) => {
     const run = bootWithout([name], STORAGE);
+
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
     expect(run.stdout).toContain(`refused ${name}`);
-    expect(run.stdout).toContain('uploads off: [marmeon:S2] Uploads need @marmeon/http, @marmeon/database and @marmeon/encryption in the app (add them: marmeon add http database encryption, or add HttpServiceProvider, DatabaseServiceProvider and EncryptionServiceProvider to the app\'s providers).');
+    expect(run.stdout).toContain(
+      "uploads off: [marmeon:S2] Uploads need @marmeon/http, @marmeon/database and @marmeon/encryption in the app (add them: marmeon add http database encryption, or add HttpServiceProvider, DatabaseServiceProvider and EncryptionServiceProvider to the app's providers).",
+    );
   });
 
   it('stops the boot when @marmeon/database is installed but one of its own dependencies is missing', () => {
     // The query builder that the database package loads first (named at run time: only that package may name it in source).
     const dependency = ['kys', 'ely'].join('');
     const run = bootWithout([dependency], '/packages/database/', { database: false });
+
     expect(run.stdout).toContain(`refused ${dependency}`);
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(`Cannot find package '${dependency}'`);

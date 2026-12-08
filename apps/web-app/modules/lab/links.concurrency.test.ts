@@ -21,6 +21,8 @@ describe('a limit checked before the write, under real contention', () => {
     const ada = await app.factory(UserFactory).create();
     const labLinks = app.make(LabLinks);
     await Promise.all(Array.from({ length: 5 }, () => labLinks.add(ada.id)));
-    expect((await app.make(Connections).get().selectFrom('profile_links').select('id').where('user_id', '=', ada.id).execute()).length).toBe(LAB_LINK_LIMIT);
+    expect(
+      (await app.make(Connections).get().selectFrom('profile_links').select('id').where('user_id', '=', ada.id).execute()).length,
+    ).toBe(LAB_LINK_LIMIT);
   });
 });

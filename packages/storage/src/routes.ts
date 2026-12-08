@@ -12,7 +12,9 @@ type Http = typeof import('@marmeon/http');
 /** `/storage` → the public disks the app serves under a path: local or memory, public, with a `url` that is a path. */
 export function servedPublicDisks(options: StorageOptions): { name: string; path: string }[] {
   return Object.entries(options.disks).flatMap(([name, disk]) =>
-    (disk.driver === 'local' || disk.driver === 'memory') && visibilityOf(disk) === 'public' && disk.url?.startsWith('/') ? [{ name, path: disk.url.replace(/(?<!\/)\/+$/, '') }] : [],
+    (disk.driver === 'local' || disk.driver === 'memory') && visibilityOf(disk) === 'public' && disk.url?.startsWith('/')
+      ? [{ name, path: disk.url.replace(/(?<!\/)\/+$/, '') }]
+      : [],
   );
 }
 
@@ -34,13 +36,20 @@ export function registerStorageRoutes(http: Http, container: Container, options:
   const publicDisks = http.defineRoutes((Root) => {
     // A public disk is public by its configuration: anyone may fetch its files, as the app said when it made the disk public.
     const disks = servedPublicDisks(options);
+
     if (disks.length === 0) return; // an unused `authorize` fails the load
     const Route = Root.authorize(http.everyone);
+
     for (const { name, path } of disks) {
       Route.get(`${path}/:path{.+}`, async (ctx) => {
         const key = keyFromPath(new URL(ctx.request.url).pathname, path);
+
         if (key === undefined) return notFound();
-        return serveFile(storage().named(name), key, ctx.request, { cacheControl: 'public, max-age=0, must-revalidate', ranges: true });
+
+        return serveFile(storage().named(name), key, ctx.request, {
+          cacheControl: 'public, max-age=0, must-revalidate',
+          ranges: true,
+        });
       });
     }
   });
@@ -50,19 +59,25 @@ export function registerStorageRoutes(http: Http, container: Container, options:
       // A link signed with the same key by other means (or before the cap) is refused too: no link outlives seven days
       // (60 seconds of tolerance for clock skew between servers).
       const lasts = Number(url.searchParams.get('expires')) - Math.floor(container.make(Clock).now() / 1000);
-      if (!(lasts <= MAX_TEMPORARY_URL_SECONDS + 60)) throw new http.HttpError(403, 'Invalid signature.', {}, { key: 'marmeon.errors.signature' });
+
+      if (!(lasts <= MAX_TEMPORARY_URL_SECONDS + 60))
+        throw new http.HttpError(403, 'Invalid signature.', {}, { key: 'marmeon.errors.signature' });
       const rest = url.pathname.slice(TEMPORARY_PREFIX.length + 1);
       const slash = rest.indexOf('/');
       let disk: string;
+
       try {
         disk = decodeURIComponent(rest.slice(0, slash));
       } catch {
         return notFound();
       }
+
       // Only disks the app serves itself: other drivers (S3, a provider's) answer for their own URLs.
       if (!Object.hasOwn(options.disks, disk) || !['local', 'memory'].includes(options.disks[disk]!.driver)) return notFound();
       const key = keyFromPath(url.pathname, `${TEMPORARY_PREFIX}/${rest.slice(0, slash)}`);
+
       if (key === undefined) return notFound();
+
       return serveFile(storage().named(disk), key, ctx.request, {
         cacheControl: 'private, no-store',
         ranges: true,
@@ -71,6 +86,7 @@ export function registerStorageRoutes(http: Http, container: Container, options:
     });
   });
   const router = container.make(http.Router);
+
   router.load(publicDisks);
   router.load({ framework: FRAMEWORK_ROUTES }, temporary);
 }

@@ -23,7 +23,16 @@ export default defineRoutes((Route) => {
   // the ticket, and it is why the post needs neither a CSRF token nor a `csrfExcept`: a post without a valid signature meets the CSRF
   // check first, and then `signed()`. The page (GET) leaves nothing, so only the post needs `withoutCsrf`. The address is a credential:
   // `credentialPage()` keeps every answer of it out of caches and indexes.
-  const mail = Route.prefix('/notifications/unsubscribe').middleware(credentialPage()).middleware(throttle('notifications.unsubscribe')).authorize(everyone);
-  mail.middleware(signed({ forever: true })).get('/:user', ConfirmUnsubscribeController).name('notifications.unsubscribe.confirm');
-  mail.middleware(signed({ forever: true, withoutCsrf: true })).post('/:user', UnsubscribeController).name('notifications.unsubscribe');
+  const mail = Route.prefix('/notifications/unsubscribe')
+    .middleware(credentialPage())
+    .middleware(throttle('notifications.unsubscribe'))
+    .authorize(everyone);
+  mail
+    .middleware(signed({ forever: true }))
+    .get('/:user', ConfirmUnsubscribeController)
+    .name('notifications.unsubscribe.confirm');
+  mail
+    .middleware(signed({ forever: true, withoutCsrf: true }))
+    .post('/:user', UnsubscribeController)
+    .name('notifications.unsubscribe');
 });

@@ -51,6 +51,7 @@ describe('leadingWords()', () => {
     ]) {
       expect(words(sql), sql).toEqual(['begin']);
     }
+
     // What stands behind the nested comment is still inside the skipped one.
     expect(words('/*!99999 x /* y */ begin */ do 0')).toEqual(['do']);
     // One that runs reads a comment inside it as a comment.
@@ -66,7 +67,9 @@ describe('leadingWords()', () => {
 
 describe('leadingReadings()', () => {
   it('gives every reading when the server is not known: a keyword in any version comment, and the one behind them', () => {
-    expect(leadingReadings('/*!99999 commit */ select 1', 3).map((reading) => reading[0])).toEqual(expect.arrayContaining(['commit', 'select']));
+    expect(leadingReadings('/*!99999 commit */ select 1', 3).map((reading) => reading[0])).toEqual(
+      expect.arrayContaining(['commit', 'select']),
+    );
     expect(leadingReadings('select 1', 3)).toEqual([['select']]);
   });
 });

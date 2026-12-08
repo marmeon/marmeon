@@ -18,7 +18,8 @@ export default defineRoutes((Route) => {
   // them: the same middleware and checks as the page — a guest or an unconfirmed account never reaches them. CSRF as for every POST of
   // the `web` group. Throttled (60 a minute per user, MembersServiceProvider), the export further (ten a minute): it reads the whole
   // filtered table.
-  const endpoints = () => MembersTable.endpoints({ middleware: [throttle('members-table')], export: { middleware: [throttle('members-export')] } });
+  const endpoints = () =>
+    MembersTable.endpoints({ middleware: [throttle('members-table')], export: { middleware: [throttle('members-export')] } });
   readers.get('/', ListMembersController).name('index').attach(endpoints());
   // The same table on a second page: its endpoints hang under this page's own path too (/members/directory/_tables/members/…),
   // and each page's props link its own.

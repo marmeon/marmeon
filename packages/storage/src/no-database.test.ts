@@ -14,7 +14,15 @@ afterAll(removeDirectories);
 
 describe('storage with an @marmeon/database that fails to load', () => {
   it('stops the boot with that error instead of treating it as absent', async () => {
-    const start = createApplication({ root: freshDirectory(), discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider, StorageServiceProvider] as never }, { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' } });
+    const start = createApplication(
+      {
+        root: freshDirectory(),
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, StorageServiceProvider] as never,
+      },
+      { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent' } },
+    );
+
     // Vitest wraps what a mock factory throws and keeps the original as the cause.
     await expect(start).rejects.toMatchObject({ cause: { message: 'boom' } });
   });

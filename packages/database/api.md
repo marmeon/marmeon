@@ -57,7 +57,7 @@ export interface ChangedMigration {
     readonly current: string;
 }
 // CheckPageRequest
-export type CheckPageRequest<Q> = [keyof Q & keyof PageRequest] extends [never] ? 'this query has no page — spread pageQuery() into the route\'s query schema: r.query({ ...pageQuery({ perPage: [25, 50] }), … }), or pass { page, perPage }' : Q extends PageRequest ? Q : PageRequest;
+export type CheckPageRequest<Q> = [keyof Q & keyof PageRequest] extends [never] ? "this query has no page — spread pageQuery() into the route's query schema: r.query({ ...pageQuery({ perPage: [25, 50] }), … }), or pass { page, perPage }" : Q extends PageRequest ? Q : PageRequest;
 // Column
 export declare class Column<T> {
     #private;
@@ -680,7 +680,7 @@ export { afterCommit } from '@marmeon/core';
 // afterRollback
 export { afterRollback } from '@marmeon/core';
 // cursorPaginate
-export declare function cursorPaginate<DB, TB extends keyof DB, O extends Record<string, unknown>>(query: SelectQuery<DB, TB, O>, { column, key, cursor, perPage, direction, encrypter, name }: CursorOptions<keyof O & string>): Promise<CursorPaginated<O>>;
+export declare function cursorPaginate<DB, TB extends keyof DB, O extends Record<string, unknown>>(query: SelectQuery<DB, TB, O>, { column, key, cursor, perPage, direction, encrypter, name, }: CursorOptions<keyof O & string>): Promise<CursorPaginated<O>>;
 // defineConnection
 export declare function defineConnection<const Schema extends StandardSchemaV1>(name: string, definition: {
     env: Schema;
@@ -753,7 +753,7 @@ export type ForeignTables<Foreign> = 0 extends 1 & Foreign ? {} : [Foreign] exte
     [T in keyof Foreign]: ReadOnlyTable<Foreign[T]>;
 };
 // IsSecret
-type IsSecret<C> = [C] extends [ColumnType<infer S, any, infer U>] ? ([S] extends [never] ? ([U] extends [never] ? false : true) : false) : false;
+type IsSecret<C> = [C] extends [ColumnType<infer S, any, infer U>] ? [S] extends [never] ? [U] extends [never] ? false : true : false : false;
 // JsonValue
 type JsonValue<K extends string> = [K] extends [never] ? Json : K extends keyof JsonTypes ? [NotJson<JsonTypes[K]>] extends [never] ? JsonTypes[K] : `'${K}' in JsonTypes is not JSON: a Date, class, function, bigint, unknown or undefined field cannot be stored` : Json;
 // KnownColumns
@@ -764,7 +764,7 @@ type KnownColumns<O, Row> = {
 type ListNamesOf<DB, T> = T extends keyof Relations ? {
     [N in keyof Relations[T]]: Relations[T][N] extends {
         readonly kind: 'hasMany' | 'belongsToMany';
-    } ? (Sees<DB, Relations[T][N]> extends true ? N : never) : never;
+    } ? Sees<DB, Relations[T][N]> extends true ? N : never : never;
 }[keyof Relations[T]] & string : never;
 // Loaded
 type Loaded<DB, T extends keyof DB, O> = Simplify<[Extract<keyof O, keyof RowOf<DB[T]>>] extends [never] ? RowOf<DB[T]> & O : O>;
@@ -813,15 +813,15 @@ type ReturnableColumn<Table> = keyof RowOf<Table> & string;
 // SecretName
 type SecretName<R extends string> = R extends `${string}.${infer C}` ? C : R;
 // SecretValue
-type SecretValue<DB, TB extends keyof DB, R extends string> = R extends `${infer T}.${infer C}` ? T extends TB ? (C extends keyof DB[T] ? UpdateType<DB[T][C]> : never) : never : {
+type SecretValue<DB, TB extends keyof DB, R extends string> = R extends `${infer T}.${infer C}` ? T extends TB ? C extends keyof DB[T] ? UpdateType<DB[T][C]> : never : never : {
     [T in TB]: R extends keyof DB[T] ? UpdateType<DB[T][R]> : never;
 }[TB];
 // Sees
 type Sees<DB, R> = R extends {
     readonly table: infer T;
-} ? (T extends keyof DB ? (R extends {
+} ? T extends keyof DB ? R extends {
     readonly pivot: infer P;
-} ? (P extends keyof DB ? true : false) : true) : false) : false;
+} ? P extends keyof DB ? true : false : true : false : false;
 // Shaped
 type Shaped<R, V> = R extends {
     readonly kind: 'hasMany' | 'belongsToMany';
@@ -829,7 +829,7 @@ type Shaped<R, V> = R extends {
     readonly nullable: false;
 } ? V : V | null;
 // Synchronous
-type Synchronous<F> = F extends (...args: never[]) => infer R ? ([R] extends [never] ? F : [R] extends [PromiseLike<unknown>] ? never : F) : F;
+type Synchronous<F> = F extends (...args: never[]) => infer R ? [R] extends [never] ? F : [R] extends [PromiseLike<unknown>] ? never : F : F;
 // TableMarker
 export type TableMarker = 'soft_deletes' | 'timestamps';
 // TargetKey

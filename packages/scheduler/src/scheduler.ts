@@ -1,13 +1,28 @@
 import { hostname } from 'node:os';
 import { Cache, CacheConfig, type Lock } from '@marmeon/cache';
 import type { CommandClass } from 'marmeon';
-import { Application, Clock, ErrorReports, EventDispatcher, Logger, outsideTransaction, Redactor, type Container } from '@marmeon/core';
+import {
+  Application,
+  Clock,
+  ErrorReports,
+  EventDispatcher,
+  Logger,
+  outsideTransaction,
+  Redactor,
+  type Container,
+} from '@marmeon/core';
 import { messageBase, runWithTask, trace } from '@marmeon/core/internal';
 import { channels, type ScheduleTaskMessage } from '@marmeon/core/diagnostics';
 import type { JobClass } from '@marmeon/queue';
 import { ScheduleConfig } from './config.ts';
 import { CronExpression, ScheduleError } from './cron.ts';
-import { ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting, type ScheduledTaskEvent } from './events.ts';
+import {
+  ScheduledTaskFailed,
+  ScheduledTaskFinished,
+  ScheduledTaskSkipped,
+  ScheduledTaskStarting,
+  type ScheduledTaskEvent,
+} from './events.ts';
 import { collectTasks, type ScheduleDefinition } from './schedule.ts';
 import type { CallableTaskClass, TaskDefinition } from './task.ts';
 import { checkTimeZone, isDue, lastDue, MINUTE, minuteOf, nextDue } from './time.ts';
@@ -64,13 +79,26 @@ export interface TaskRun {
 }
 
 /** The output of a scheduled command goes to the log, as the task's. */
-type OutputLike = { line(text?: string): void; info(text: string): void; success(text: string): void; warn(text: string): void; error(text: string): void; json(document: { readonly format: number; readonly [key: string]: unknown }): void; table(header: readonly string[], rows: readonly (readonly string[])[]): void };
+type OutputLike = {
+  line(text?: string): void;
+  info(text: string): void;
+  success(text: string): void;
+  warn(text: string): void;
+  error(text: string): void;
+  json(document: { readonly format: number; readonly [key: string]: unknown }): void;
+  table(header: readonly string[], rows: readonly (readonly string[])[]): void;
+};
 
 async function importQueue() {
   try {
     return await import('@marmeon/queue');
   } catch {
-    throw new ScheduleError(withCode('Q5', 's.job() queues jobs — it needs @marmeon/queue in the app: marmeon add queue (if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>)'));
+    throw new ScheduleError(
+      withCode(
+        'Q5',
+        's.job() queues jobs — it needs @marmeon/queue in the app: marmeon add queue (if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>)',
+      ),
+    );
   }
 }
 
@@ -79,7 +107,12 @@ async function importCli() {
     return { ...(await import('marmeon')), ...(await import('marmeon/internal')) };
   } catch {
     // Manual on purpose: the missing package is `marmeon` itself, so there is no `marmeon add` to run.
-    throw new ScheduleError(withCode('Q5', 's.command() runs console commands — it needs marmeon in the app: pnpm add -E -D marmeon@<version of your app>'));
+    throw new ScheduleError(
+      withCode(
+        'Q5',
+        's.command() runs console commands — it needs marmeon in the app: pnpm add -E -D marmeon@<version of your app>',
+      ),
+    );
   }
 }
 
@@ -87,18 +120,23 @@ async function importCli() {
 export function didYouMean(name: string, known: readonly string[]): string {
   const distance = (a: string, b: string): number => {
     const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+
     for (let i = 1; i <= a.length; i++) {
       let previous = row[0]!;
+
       row[0] = i;
       for (let j = 1; j <= b.length; j++) {
         const current = row[j]!;
+
         row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
         previous = current;
       }
     }
+
     return row[b.length]!;
   };
   const best = known.map((candidate) => ({ candidate, d: distance(name, candidate) })).sort((a, b) => a.d - b.d)[0];
+
   return best && best.d <= Math.max(2, Math.floor(name.length / 3)) ? ` Did you mean "${best.candidate}"?` : '';
 }
 
@@ -108,9 +146,12 @@ function nameOf(definition: TaskDefinition): string {
     case 'job':
       return (definition.target as JobClass).job;
     case 'command': {
-      const command = typeof definition.target === 'string' ? definition.target.trim() : (definition.target as CommandClass).command;
+      const command =
+        typeof definition.target === 'string' ? definition.target.trim() : (definition.target as CommandClass).command;
+
       return [command, ...definition.args].join(' ');
     }
+
     case 'call':
       return (definition.target as CallableTaskClass).name;
   }
@@ -166,18 +207,23 @@ export class Scheduler {
   /** Every task of the app's modules, checked: a frequency each, valid expressions and time zones, unique names. */
   get tasks(): readonly Task[] {
     this.#tasks ??= this.#build();
+
     return this.#tasks;
   }
 
   /** The task called `name` — or an error listing the names (and the closest one). */
   task(name: string): Task {
     const task = this.tasks.find((candidate) => candidate.name === name);
+
     if (task) return task;
     const names = this.tasks.map((candidate) => candidate.name);
+
     throw new ScheduleError(
       withCode(
         'Q5',
-        names.length === 0 ? `There is no scheduled task "${name}" — the app's modules schedule none.` : `There is no scheduled task "${name}".${didYouMean(name, names)} Tasks: ${names.join(', ')}.`,
+        names.length === 0
+          ? `There is no scheduled task "${name}" — the app's modules schedule none.`
+          : `There is no scheduled task "${name}".${didYouMean(name, names)} Tasks: ${names.join(', ')}.`,
       ),
     );
   }
@@ -185,13 +231,18 @@ export class Scheduler {
   /** @internal Whether a task runs the command `name` — e.g. the session asks for `session:prune` (then its lottery stays off). */
   schedules(command: string): boolean {
     return this.tasks.some(
-      (task) => task.definition.kind === 'command' && (typeof task.definition.target === 'string' ? task.definition.target.trim() : (task.definition.target as CommandClass).command) === command,
+      (task) =>
+        task.definition.kind === 'command' &&
+        (typeof task.definition.target === 'string'
+          ? task.definition.target.trim()
+          : (task.definition.target as CommandClass).command) === command,
     );
   }
 
   /** @internal The tasks due in the minute of `time` (in this environment) — before their `when`/`skip` filters, which are asked when they run. */
   due(time: number): Task[] {
     const minute = minuteOf(time);
+
     return this.tasks.filter((task) => this.#inEnvironment(task) && isDue(task.expression, minute, task.timeZone));
   }
 
@@ -214,25 +265,32 @@ export class Scheduler {
     const hostKey = `schedule:last-tick:${hostname()}`;
     const [shared, local] = await Promise.all([cache.get<number>('schedule:last-tick'), cache.get<number>(hostKey)]);
     const runs: TaskRun[] = [];
+
     for (const task of this.tasks) {
       if (!this.#inEnvironment(task)) continue;
       if (isDue(task.expression, minute, task.timeZone)) {
         runs.push(this.#start(task, minute, 'due'));
         continue;
       }
+
       if (task.definition.catchUp !== 'once') continue;
       const previous = task.definition.onOneServer ? shared : local;
+
       if (typeof previous !== 'number' || previous >= minute - MINUTE) continue;
       // Missed while the scheduler was down: once, for the last time it was due — not once per missed time.
       const from = Math.max(previous + MINUTE, minute - CATCH_UP_DAYS * 24 * 60 * MINUTE);
       const missed = lastDue(task.expression, from, minute - MINUTE, task.timeZone);
+
       if (missed !== undefined) runs.push(this.#start(task, missed, 'catch-up'));
     }
+
     const ttl = (CATCH_UP_DAYS + 1) * 86_400;
+
     await Promise.all([
       typeof shared === 'number' && shared >= minute ? undefined : cache.put('schedule:last-tick', minute, ttl),
       typeof local === 'number' && local >= minute ? undefined : cache.put(hostKey, minute, ttl),
     ]);
+
     return runs;
   }
 
@@ -248,30 +306,67 @@ export class Scheduler {
    */
   async checkProcess(): Promise<void> {
     const tasks = this.tasks;
+
     if (!this.#container.has(Cache)) {
-      throw new ScheduleError(withCode('Q5', 'The scheduler keeps its locks and its last tick in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).'));
+      throw new ScheduleError(
+        withCode(
+          'Q5',
+          "The scheduler keeps its locks and its last tick in the app's cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).",
+        ),
+      );
     }
+
     // A command limited to other environments is never run here — and may not exist here (`devtools:prune` locally:
     // its package is a dev dependency, absent in a production install).
-    const commands = tasks.filter((task) => task.definition.kind === 'command' && typeof task.definition.target === 'string' && this.#inEnvironment(task));
+    const commands = tasks.filter(
+      (task) => task.definition.kind === 'command' && typeof task.definition.target === 'string' && this.#inEnvironment(task),
+    );
+
     if (commands.length > 0) {
       const cli = await importCli();
-      const registry = this.#container.has(cli.CommandRegistry) ? this.#container.make(cli.CommandRegistry) : new cli.CommandRegistry();
+      const registry = this.#container.has(cli.CommandRegistry)
+        ? this.#container.make(cli.CommandRegistry)
+        : new cli.CommandRegistry();
       const known = registry.all().map((command) => command.command);
+
       for (const task of commands) {
         const name = (task.definition.target as string).trim();
-        if (!registry.get(name)) throw new ScheduleError(withCode('Q5', `The schedule of module ${task.definition.module} runs the command "${name}", which the app does not have.${didYouMean(name, known)}`));
+
+        if (!registry.get(name))
+          throw new ScheduleError(
+            withCode(
+              'Q5',
+              `The schedule of module ${task.definition.module} runs the command "${name}", which the app does not have.${didYouMean(name, known)}`,
+            ),
+          );
       }
     }
+
     const jobs = tasks.filter((task) => task.definition.kind === 'job');
+
     if (jobs.length > 0) {
       const queue = await importQueue();
-      if (!this.#container.has(queue.Queue)) throw new ScheduleError(withCode('Q5', 's.job() queues jobs — register the QueueServiceProvider of @marmeon/queue (add it to the app: marmeon add queue).'));
+
+      if (!this.#container.has(queue.Queue))
+        throw new ScheduleError(
+          withCode(
+            'Q5',
+            's.job() queues jobs — register the QueueServiceProvider of @marmeon/queue (add it to the app: marmeon add queue).',
+          ),
+        );
       if (this.#container.has(queue.JobRegistry)) {
         const registry = this.#container.make(queue.JobRegistry);
+
         for (const task of jobs) {
           const job = task.definition.target as JobClass;
-          if (!registry.get(job.job)) throw new ScheduleError(withCode('Q5', `The schedule of module ${task.definition.module} queues ${job.name} ("${job.job}"), which is no module's job — add it to jobs: [...] of its module, or no worker can run it.`));
+
+          if (!registry.get(job.job))
+            throw new ScheduleError(
+              withCode(
+                'Q5',
+                `The schedule of module ${task.definition.module} queues ${job.name} ("${job.job}"), which is no module's job — add it to jobs: [...] of its module, or no worker can run it.`,
+              ),
+            );
         }
       }
     }
@@ -286,8 +381,10 @@ export class Scheduler {
   lockWarning(): string | undefined {
     if (!this.#container.has(CacheConfig)) return undefined;
     const { driver } = this.#container.make(CacheConfig);
+
     if (driver !== 'file' && driver !== 'memory') return undefined;
     const locking = this.tasks.filter((task) => task.definition.onOneServer || task.definition.overlapSeconds !== undefined);
+
     if (locking.length === 0) return undefined;
     const kinds = [
       locking.some((task) => task.definition.onOneServer) ? 'onOneServer()' : '',
@@ -297,33 +394,43 @@ export class Scheduler {
       driver === 'file'
         ? 'locks only hold on this machine. With more than one scheduler instance (more servers), use CACHE_DRIVER=database (marmeon make:cache-table) or redis.'
         : 'locks only hold in this process — a second schedule:work, even on this machine, runs the tasks again. Use CACHE_DRIVER=file for one machine, database (marmeon make:cache-table) or redis for more.';
+
     return `${kinds.join('/')} ${kinds.length === 1 ? 'locks' : 'lock'} in CACHE_DRIVER=${driver}: ${scope} Tasks: ${locking.map((task) => this.#redactor.text(task.name)).join(', ')}`;
   }
 
   /** @internal Frees the overlap locks of runs still going — when the process stops before they end (they end with it). */
   async releaseHeld(): Promise<void> {
     const locks = [...this.#held];
+
     this.#held.clear();
     await Promise.all(locks.map((lock) => lock.release().catch(() => false)));
   }
 
   #build(): Task[] {
     const tasks: Task[] = [];
+
     for (const module of this.#app.modules) {
       if (module.schedule === undefined) continue;
       for (const definition of collectTasks(module.schedule, module.name)) {
         const name = nameOf(definition);
         const where = `The task "${name}" (schedule of module ${module.name})`;
         const source = definition.expression ?? definition.fields?.join(' ');
-        if (source === undefined) throw new ScheduleError(withCode('Q5', `${where} has no frequency — add one: .daily(), .everyFifteenMinutes(), .cron('…').`));
+
+        if (source === undefined)
+          throw new ScheduleError(
+            withCode('Q5', `${where} has no frequency — add one: .daily(), .everyFifteenMinutes(), .cron('…').`),
+          );
         let expression: CronExpression;
+
         try {
           expression = new CronExpression(source);
         } catch (error) {
           throw new ScheduleError(withCode('Q5', `${where}: ${withoutCode((error as Error).message)}`));
         }
+
         const timeZone = checkTimeZone(definition.timeZone ?? this.#config.timeZone, where);
         const existing = tasks.find((task) => task.name === name);
+
         if (existing) {
           throw new ScheduleError(
             withCode(
@@ -332,9 +439,11 @@ export class Scheduler {
             ),
           );
         }
+
         tasks.push({ name, definition, expression, timeZone, summary: summaryOf(definition) });
       }
     }
+
     return tasks;
   }
 
@@ -343,7 +452,14 @@ export class Scheduler {
   }
 
   #cache(): Cache {
-    if (!this.#container.has(Cache)) throw new ScheduleError(withCode('Q5', 'The scheduler keeps its locks and its last tick in the app\'s cache — register the CacheServiceProvider of @marmeon/cache.'));
+    if (!this.#container.has(Cache))
+      throw new ScheduleError(
+        withCode(
+          'Q5',
+          "The scheduler keeps its locks and its last tick in the app's cache — register the CacheServiceProvider of @marmeon/cache.",
+        ),
+      );
+
     return this.#container.make(Cache);
   }
 
@@ -355,11 +471,17 @@ export class Scheduler {
   #execute(task: Task, dueAt: number, reason: RunReason): Promise<TaskResult> {
     if (!runs.hasSubscribers) return this.#run(task, dueAt, reason);
     const message: ScheduleTaskMessage = { ...messageBase(this.#app), task: task.name, dueAt, reason };
-    return trace(runs, message, () => this.#run(task, dueAt, reason), (ended, result) => {
-      ended.outcome = result.outcome;
-      if (result.skipped) ended.skipped = result.skipped;
-      if (result.outcome === 'failed') ended.error = result.error;
-    });
+
+    return trace(
+      runs,
+      message,
+      () => this.#run(task, dueAt, reason),
+      (ended, result) => {
+        ended.outcome = result.outcome;
+        if (result.skipped) ended.skipped = result.skipped;
+        if (result.outcome === 'failed') ended.error = result.error;
+      },
+    );
   }
 
   async #run(task: Task, dueAt: number, reason: RunReason): Promise<TaskResult> {
@@ -372,6 +494,7 @@ export class Scheduler {
       ms: Math.round(performance.now() - started),
       ...extra,
     });
+
     // A run is a boundary: never inside a transaction of whoever ticked, in a scope of its own (like a request or a job).
     return outsideTransaction(() =>
       runWithTask({ task: task.name }, async () => {
@@ -383,40 +506,57 @@ export class Scheduler {
           try {
             await scope.make(EventDispatcher).dispatch(event);
           } catch (error) {
-            logger.warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`);
+            logger.warn(
+              `A listener of ${event.constructor.name} failed: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+            );
           }
         };
         const skip = async (skipped: SkipReason) => {
           await emit(new ScheduledTaskSkipped({ ...about, skipped }));
+
           return result('skipped', { skipped });
         };
         let outcome: TaskResult;
+
         try {
           if (reason !== 'test' && !(await this.#passes(task, scope))) {
             logger.debug(`Skipped ${task.name}: its when()/skip() said no`);
+
             return await skip('filter');
           }
+
           const cache = this.#cache();
+
           if (reason !== 'test' && task.definition.onOneServer) {
             const lock = cache.lock(`schedule:${task.name}:${new Date(dueAt).toISOString().slice(0, 16)}`, ONE_SERVER_SECONDS);
+
             if (!(await lock.get())) {
               logger.debug(`Skipped ${task.name}: another server runs it`);
+
               return await skip('other-server');
             }
           }
+
           let overlap: Lock | undefined;
+
           if (task.definition.overlapSeconds !== undefined) {
             overlap = cache.lock(`schedule:overlap:${task.name}`, task.definition.overlapSeconds);
             if (!(await overlap.get())) {
               logger.info(`Skipped ${task.name}: its previous run has not finished (withoutOverlapping)`);
+
               return await skip('overlapping');
             }
+
             this.#held.add(overlap);
           }
+
           try {
-            logger.info(reason === 'catch-up' ? `Running ${task.name} — missed while the scheduler was down` : `Running ${task.name}`);
+            logger.info(
+              reason === 'catch-up' ? `Running ${task.name} — missed while the scheduler was down` : `Running ${task.name}`,
+            );
             await emit(new ScheduledTaskStarting(about));
             const queued = await this.#perform(task, dueAt, scope, logger);
+
             if (queued === false) {
               logger.info(`Skipped ${task.name}: the job queued last time still waits for a worker`);
               outcome = result('skipped', { skipped: 'job-waiting' });
@@ -432,17 +572,31 @@ export class Scheduler {
           }
         } catch (error) {
           const exception = this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+
           if (this.#container.has(ErrorReports)) {
-            this.#container.make(ErrorReports).report(error, { source: 'schedule', context: { task: task.name }, log: { message: `Failed: ${task.name}`, bindings: { task: task.name }, fields: { channel: 'schedule', exception } } });
+            this.#container.make(ErrorReports).report(error, {
+              source: 'schedule',
+              context: { task: task.name },
+              log: {
+                message: `Failed: ${task.name}`,
+                bindings: { task: task.name },
+                fields: { channel: 'schedule', exception },
+              },
+            });
           } else {
             logger.error(`Failed: ${task.name}`, { exception });
           }
+
           const failed = result('failed', { error });
+
           await emit(new ScheduledTaskFailed({ ...about, error, ms: failed.ms }));
+
           return failed;
         }
+
         if (outcome.outcome === 'skipped') await emit(new ScheduledTaskSkipped({ ...about, skipped: outcome.skipped! }));
         else await emit(new ScheduledTaskFinished({ ...about, ms: outcome.ms }));
+
         return outcome;
       }),
     );
@@ -451,12 +605,14 @@ export class Scheduler {
   async #passes(task: Task, scope: Container): Promise<boolean> {
     for (const filter of task.definition.when) if (!(await filter(scope))) return false;
     for (const filter of task.definition.skip) if (await filter(scope)) return false;
+
     return true;
   }
 
   /** Does the work; `false` when a job was not queued because the last one still waits. */
   async #perform(task: Task, dueAt: number, scope: Container, logger: Logger): Promise<boolean | void> {
     const { definition } = task;
+
     switch (definition.kind) {
       case 'job': {
         const { Queue } = await importQueue();
@@ -465,6 +621,7 @@ export class Scheduler {
         // job lost on its way never blocks the task for longer than that.
         const next = nextDue(task.expression, dueAt, task.timeZone);
         let id: string | undefined;
+
         try {
           id = await scope.make(Queue).dispatch(definition.target as JobClass, definition.payload as never, {
             unique: `schedule:${task.name}`,
@@ -478,30 +635,57 @@ export class Scheduler {
           // first, so an `overlap` refusal with it cannot arrive here.
           // Loaded defensively: a missing export or a failed import never hides the original error.
           const { JobKeyLockError: lock } = await import('@marmeon/queue/internal').catch(() => ({ JobKeyLockError: undefined }));
+
           if (typeof lock !== 'function' || !(error instanceof lock)) throw error;
-          if (error.kind !== 'unique' || error.job !== (definition.target as JobClass).job || error.key !== `schedule:${task.name}`) throw error;
+          if (
+            error.kind !== 'unique' ||
+            error.job !== (definition.target as JobClass).job ||
+            error.key !== `schedule:${task.name}`
+          )
+            throw error;
           throw new ScheduleError(
-            withCode('Q5', `The task "${task.name}" queues the job "${error.job}", but the app registers a job named "${error.other}", and the unique key of a scheduled job starts with "schedule:", so both name one lock. Rename "${error.other}" so it does not begin with "${error.job}:". See docs/queues.md#unique-jobs.`),
+            withCode(
+              'Q5',
+              `The task "${task.name}" queues the job "${error.job}", but the app registers a job named "${error.other}", and the unique key of a scheduled job starts with "schedule:", so both name one lock. Rename "${error.other}" so it does not begin with "${error.job}:". See docs/queues.md#unique-jobs.`,
+            ),
           );
         }
+
         return id !== undefined;
       }
+
       case 'command': {
         const cli = await importCli();
         const Command =
           typeof definition.target === 'string'
-            ? (this.#container.has(cli.CommandRegistry) ? this.#container.make(cli.CommandRegistry).get(definition.target.trim()) : undefined)
+            ? this.#container.has(cli.CommandRegistry)
+              ? this.#container.make(cli.CommandRegistry).get(definition.target.trim())
+              : undefined
             : (definition.target as CommandClass);
+
         if (!Command) throw new ScheduleError(`The command "${String(definition.target)}" does not exist.`);
         const output = taskOutput(cli.Output, logger);
-        const code = await cli.runCommand(scope, Command, definition.args, { output, root: this.#app.root, spawn: (...args) => cli.spawnMarmeon(this.#app.root, args) });
-        if (code !== 0) throw new ScheduleError(`marmeon ${[Command.command, ...definition.args].join(' ')} exited with code ${code}.`);
+        const code = await cli.runCommand(scope, Command, definition.args, {
+          output,
+          root: this.#app.root,
+          spawn: (...args) => cli.spawnMarmeon(this.#app.root, args),
+        });
+
+        if (code !== 0)
+          throw new ScheduleError(`marmeon ${[Command.command, ...definition.args].join(' ')} exited with code ${code}.`);
+
         return;
       }
+
       case 'call': {
         const instance = scope.make(definition.target as never) as { handle?: () => unknown };
-        if (typeof instance.handle !== 'function') throw new ScheduleError(`${(definition.target as CallableTaskClass).name} has no handle() — s.call() runs callable task classes.`);
+
+        if (typeof instance.handle !== 'function')
+          throw new ScheduleError(
+            `${(definition.target as CallableTaskClass).name} has no handle() — s.call() runs callable task classes.`,
+          );
         await instance.handle();
+
         return;
       }
     }
@@ -511,6 +695,7 @@ export class Scheduler {
 /** An `Output` whose lines go to the task's log. */
 function taskOutput(Output: new () => OutputLike, logger: Logger): OutputLike {
   const output = new Output();
+
   return Object.assign(output, {
     line: (text = '') => text !== '' && logger.info(text),
     info: (text: string) => logger.info(text),

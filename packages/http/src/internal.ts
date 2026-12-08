@@ -51,7 +51,14 @@ export { heldOnceProps, onceScopeOf, pageOwnProps, partialReloadOf, propOrigins,
 export type { PropOrigins } from './page-props.ts';
 export { flashOf, serializedFlash } from './flash.ts';
 export type { FlashEntry } from './flash.ts';
-export { BROWSER_ROUTES_FILE, browserRoutes, matchesRoutePatterns, staticView, writeAppBrowserRoutes, writeBrowserRoutes } from './browser-routes.ts';
+export {
+  BROWSER_ROUTES_FILE,
+  browserRoutes,
+  matchesRoutePatterns,
+  staticView,
+  writeAppBrowserRoutes,
+  writeBrowserRoutes,
+} from './browser-routes.ts';
 export type { BrowserRoutes } from './browser-routes.ts';
 export { checkedChannel, isLiveChannel, liveOf, LiveSigner, signedLive } from './live.ts';
 export type { LiveDeclaration } from './live.ts';

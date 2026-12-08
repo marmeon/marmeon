@@ -18,6 +18,7 @@ describe('claiming a password reset hook', () => {
 
   it('takes a name once per root container, before the boot, on the app container only', () => {
     const root = new Container();
+
     onPasswordReset(root, 'oauth', hook);
     expect(() => onPasswordReset(root, 'oauth', hook)).toThrow(/claimed already/);
     expect(() => onPasswordReset(root, 'Bad Name', hook)).toThrow(/lower case/);
@@ -34,7 +35,13 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
   let connections: Connections;
   let close: () => Promise<void>;
   const own = setsOf('app').own;
-  const ada = (verified: unknown): AuthUser => ({ id: 1, name: 'Ada', email: 'ada@example.com', ...(verified === 'unknown' ? {} : { email_verified_at: verified }) }) as never;
+  const ada = (verified: unknown): AuthUser =>
+    ({
+      id: 1,
+      name: 'Ada',
+      email: 'ada@example.com',
+      ...(verified === 'unknown' ? {} : { email_verified_at: verified }),
+    }) as never;
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
@@ -42,24 +49,50 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
   afterAll(() => close(), 60_000);
 
   /** Runs a reset or a change for `user` with `hooks` claimed on the root of the guard (`none`: a guard without a root). */
-  async function run(via: 'reset' | 'change', user: AuthUser, hooks: Record<string, PasswordResetHook>, root: 'app' | 'none' = 'app', readBack?: { readonly email_verified_at: unknown }): Promise<unknown> {
+  async function run(
+    via: 'reset' | 'change',
+    user: AuthUser,
+    hooks: Record<string, PasswordResetHook>,
+    root: 'app' | 'none' = 'app',
+    readBack?: { readonly email_verified_at: unknown },
+  ): Promise<unknown> {
     const container = new Container();
+
     for (const [name, claimed] of Object.entries(hooks)) onPasswordReset(container, name, claimed);
     let key: string | null = null;
     let written = false;
     const users = {
-      findById: async () => ({ user: written && readBack !== undefined ? { ...user, ...readBack } : user, passwordHash: null, sessionKey: key }),
-      updatePasswordHash: async (_id: unknown, _hash: unknown, options?: { sessionKey?: string }) => ((key = options?.sessionKey ?? null), (written = true), true),
+      findById: async () => ({
+        user: written && readBack !== undefined ? { ...user, ...readBack } : user,
+        passwordHash: null,
+        sessionKey: key,
+      }),
+      updatePasswordHash: async (_id: unknown, _hash: unknown, options?: { sessionKey?: string }) => (
+        (key = options?.sessionKey ?? null),
+        (written = true),
+        true
+      ),
     } as unknown as UserProvider;
-    const guard = guardContext({ users, signIns: signInStore({ endAll: async () => 0 }), connections, settings: { revokeTokensOnPasswordChange: false } as never, root: root === 'app' ? container : undefined });
+    const guard = guardContext({
+      users,
+      signIns: signInStore({ endAll: async () => 0 }),
+      connections,
+      settings: { revokeTokensOnPasswordChange: false } as never,
+      root: root === 'app' ? container : undefined,
+    });
+
     return new NewPassword(guard)
       .store(users, 1 as AuthUserId, 'hash' as PasswordHash, via, user, via === 'change' ? key : undefined)
-      .then(() => 'stored', (error: unknown) => error);
+      .then(
+        () => 'stored',
+        (error: unknown) => error,
+      );
   }
 
   it('hands a reset the id and whether the address is confirmed, inside the transaction', async () => {
     const seen: unknown[] = [];
     const hook: PasswordResetHook = async (input) => void seen.push({ ...input, inTransaction: inTransaction() });
+
     expect(await run('reset', ada(null), { one: hook })).toBe('stored');
     expect(await run('reset', ada(new Date()), { one: hook })).toBe('stored');
     expect(seen).toEqual([
@@ -71,6 +104,7 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
   it('counts the address as unconfirmed when either the account as found or as read back says so', async () => {
     const seen: boolean[] = [];
     const hook: PasswordResetHook = async ({ emailConfirmed }) => void seen.push(emailConfirmed);
+
     // The write of the new password itself confirms the address: what the owner never had must not be kept.
     await run('reset', ada(null), { one: hook }, 'app', { email_verified_at: new Date() });
     // Confirmed when found, and unconfirmed when read back.
@@ -82,6 +116,7 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
 
   it('counts an account that does not say as unconfirmed', async () => {
     const seen: boolean[] = [];
+
     await run('reset', ada('unknown'), { one: async ({ emailConfirmed }) => void seen.push(emailConfirmed) });
     expect(seen).toEqual([false]);
   });
@@ -89,6 +124,7 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
   it('does not run for a change of password, nor for a guard that has no root container', async () => {
     let ran = 0;
     const hook: PasswordResetHook = async () => void (ran += 1);
+
     await run('change', ada(null), { one: hook });
     await run('reset', ada(null), { one: hook }, 'none');
     expect(ran).toBe(0);
@@ -104,9 +140,13 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
         throw new Error('hook failed');
       },
     });
+
     expect(outcome).toBeInstanceOf(Error);
     expect((outcome as Error).message).toBe('hook failed');
-    const rows = await sql<{ n: number }>`select count(*) as n from ${sql.id(own.passwordResets)} where email = ${'hook@example.com'}`.execute(connections.get());
+    const rows = await sql<{
+      n: number;
+    }>`select count(*) as n from ${sql.id(own.passwordResets)} where email = ${'hook@example.com'}`.execute(connections.get());
+
     expect(Number(rows.rows[0]!.n)).toBe(0);
   });
 });

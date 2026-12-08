@@ -1,0 +1,54 @@
+// The repository's formatter: `pnpm format` (oxfmt, then oxlint --fix for the blank lines, then oxfmt again); `pnpm format:check`
+// is part of `pnpm run ci`. Code only (ts, tsx, js and mts, cts, mjs, cjs, jsx): the other file types oxfmt knows are left alone,
+// and so is everything a test compares byte for byte.
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 130,
+  "singleQuote": true,
+  "semi": true,
+  // The text inside css``, html`` and sql`` templates stays as written.
+  "embeddedLanguageFormatting": "off",
+  // `jsdoc` and `sortImports` are off by default, `sortPackageJson` is on (and moot: JSON is ignored below); all three are named so
+  // that no default can rewrite comments, reorder imports or sort a package.json.
+  "jsdoc": false,
+  "sortImports": false,
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    // Not code: markdown, data, styles and markup are written by hand in their own layout.
+    "**/*.md",
+    "**/*.mdx",
+    "**/*.json",
+    "**/*.jsonc",
+    "**/*.json5",
+    "**/*.yml",
+    "**/*.yaml",
+    "**/*.toml",
+    "**/*.css",
+    "**/*.scss",
+    "**/*.less",
+    "**/*.html",
+    "**/*.vue",
+    // Build output and scratch space.
+    "**/dist/",
+    ".tmp/",
+    // Files that must stay byte for byte what the generators write (`marmeon route:types|db:types --check`, `template:sync --check`).
+    "**/bootstrap/routes.ts",
+    "**/bootstrap/database.d.ts",
+    // Stubs are what `make:*` copies into an app: formatting them changes the generators' output, an app-visible change of its own.
+    "**/stubs/",
+    // A reference that `make:resource` must reproduce byte for byte (make-resource.test.ts compares the two trees).
+    "apps/web-app/modules/bookmarks/",
+    // The files of an example are shown in the docs pages that `scripts/guides.ts` checks against them.
+    "examples/",
+    // A migration that has run is history: its checksum is recorded, so the file never changes. The apps', the starter template's
+    // and the fixtures' are such files; the migrator's own source in packages/database/src/migrations is code like any other.
+    "apps/**/migrations/",
+    "packages/create-marmeon/template/**/migrations/",
+    "**/__fixtures__/**/*migrations/",
+    // Tracked output of tsc (with its source maps), written by `tsc`, not by hand.
+    "scripts/docs-ship.js",
+    "scripts/docs-ship.d.ts",
+    "apps/website/docs.config.js",
+    "apps/website/docs.config.d.ts"
+  ]
+}

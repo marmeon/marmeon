@@ -8,10 +8,22 @@ import { PASSKEYS_TABLE, PasskeyStore } from './passkeys/store.ts';
 
 // The migrations `make:auth` writes into a new app, on every driver. Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
-const AUTH_TABLES = ['email_changes', 'passkeys', 'password_reset_tokens', 'personal_access_tokens', 'sign_ins', 'two_factor_authentications', 'two_factor_recovery_codes', 'users'];
+const AUTH_TABLES = [
+  'email_changes',
+  'passkeys',
+  'password_reset_tokens',
+  'personal_access_tokens',
+  'sign_ins',
+  'two_factor_authentications',
+  'two_factor_recovery_codes',
+  'users',
+];
 
 const tablesOf = async (connections: Connections): Promise<string[]> =>
-  (await connections.get<any>().introspection.getTables()).map((table: { name: string }) => table.name).filter((name: string) => !name.includes('migration')).sort();
+  (await connections.get<any>().introspection.getTables())
+    .map((table: { name: string }) => table.name)
+    .filter((name: string) => !name.includes('migration'))
+    .sort();
 
 describe.each(drivers)('the starter kit migrations of a new app on %s', (driver) => {
   let connections: Connections;
@@ -26,7 +38,11 @@ describe.each(drivers)('the starter kit migrations of a new app on %s', (driver)
 
   it('migrate, roll back and migrate again, and leave the eight tables of the module', { timeout: 120_000 }, async () => {
     expect(await tablesOf(connections)).toEqual(AUTH_TABLES);
-    const migrator = new Migrator({ modules: [{ name: 'auth', migrations: kit }], root: '/' } as unknown as Application, connections);
+    const migrator = new Migrator(
+      { modules: [{ name: 'auth', migrations: kit }], root: '/' } as unknown as Application,
+      connections,
+    );
+
     await migrator.rollback();
     expect(await tablesOf(connections)).toEqual([]);
     await migrator.migrate();
@@ -35,8 +51,10 @@ describe.each(drivers)('the starter kit migrations of a new app on %s', (driver)
 
   it('let PasskeyStore create and find a passkey with a credential id of 1364 characters, and keep its hash', async () => {
     const id = 'Ab_-'.repeat(341);
+
     expect(id).toHaveLength(1364);
     const db = connections.get<any>();
+
     // Whatever other cases left: the raw row below is this test's own.
     await db.deleteFrom('passkeys').execute();
     await db.deleteFrom('users').execute();
@@ -56,10 +74,17 @@ describe.each(drivers)('the starter kit migrations of a new app on %s', (driver)
       backedUp: false,
       name: 'Laptop',
     });
+
     expect(created.ok).toBe(true);
     expect(await store.findByCredentialId(id)).toMatchObject({ credentialId: id });
     // The store saw the hash column of these exact files: raw SQL has it filled, and the id itself is kept in full.
-    const row = (await sql<{ credential_id: string; credential_id_hash: string | null }>`select credential_id, credential_id_hash from ${sql.id(PASSKEYS_TABLE)}`.execute(db)).rows[0];
+    const row = (
+      await sql<{
+        credential_id: string;
+        credential_id_hash: string | null;
+      }>`select credential_id, credential_id_hash from ${sql.id(PASSKEYS_TABLE)}`.execute(db)
+    ).rows[0];
+
     expect(row).toEqual({ credential_id: id, credential_id_hash: createHash('sha256').update(id, 'utf8').digest('hex') });
   });
 });

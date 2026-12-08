@@ -14,6 +14,7 @@ const ran = { web: 0, controller: 0 };
 class CountWeb {
   handle(_ctx: HttpContext, next: Next<{}>) {
     ran.web++;
+
     return next();
   }
 }
@@ -38,21 +39,35 @@ const env = { APP_KEY: generateKey(), SESSION_DRIVER: 'memory' };
 describe('the protocol gate in front of the session and the CSRF check', () => {
   it('is a plain 409 — no session started, no cookie, no 419, no middleware, no controller', async () => {
     const app = await createTestApp(definition, { env, csrf: true });
+
     // The check is on: a form without a token is refused with 419.
     ran.web = ran.controller = 0;
     await app.post('/things', { form: { a: '1' } }).assertStatus(419);
     expect(ran.controller).toBe(0);
 
-    const stale: Record<string, string>[] = [{ 'x-marmeon': 'true' }, { 'x-marmeon': '2' }, { 'x-marmeon-action': 'true' }, { 'x-marmeon-validate': 'a' }];
+    const stale: Record<string, string>[] = [
+      { 'x-marmeon': 'true' },
+      { 'x-marmeon': '2' },
+      { 'x-marmeon-action': 'true' },
+      { 'x-marmeon-validate': 'a' },
+    ];
+
     for (const headers of stale) {
       ran.web = ran.controller = 0;
-      const response = await app.withHeaders(headers).post('/things', { form: { a: '1' } }).assertStatus(409);
+      const response = await app
+        .withHeaders(headers)
+        .post('/things', { form: { a: '1' } })
+        .assertStatus(409);
+
       expect([ran.web, ran.controller]).toEqual([0, 0]);
       expect(response.headers.getSetCookie()).toEqual([]);
     }
 
     // The supported version goes on to the CSRF check.
-    await app.withHeaders({ 'x-marmeon': PROTOCOL_VERSION }).post('/things', { form: { a: '1' } }).assertStatus(419);
+    await app
+      .withHeaders({ 'x-marmeon': PROTOCOL_VERSION })
+      .post('/things', { form: { a: '1' } })
+      .assertStatus(419);
   });
 });
 
@@ -62,11 +77,13 @@ describe('the CSRF check in a test app', () => {
   it('is off by default, also when the process has no NODE_ENV', async () => {
     vi.stubEnv('NODE_ENV', undefined);
     const app = await createTestApp(definition, { env });
+
     await app.post('/things', { form: { a: '1' } }).assertOk();
   });
 
   it('stays on in a test app that runs as production', async () => {
     const app = await createTestApp(definition, { env: { ...env, NODE_ENV: 'production' } });
+
     await app.post('/things', { form: { a: '1' } }).assertStatus(419);
   });
 });

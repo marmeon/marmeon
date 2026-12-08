@@ -73,10 +73,19 @@ describe('the system connection', () => {
     const app = await open();
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const rows = async () =>
-      (await sql<{ user_id: string | null }>`select user_id from sessions`.execute(app.make(Connections).get('system'))).rows.map((row) => row.user_id);
-    const login = await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me').assertAuthenticated(ada);
+      (await sql<{ user_id: string | null }>`select user_id from sessions`.execute(app.make(Connections).get('system'))).rows.map(
+        (row) => row.user_id,
+      );
+    const login = await app
+      .post('/login', { form: { email: ada.email, password: 'password' } })
+      .assertRedirect('/users/me')
+      .assertAuthenticated(ada);
     expect(await rows()).toEqual([String(ada.id)]);
-    await app.withCookie('marmeon_session', login.cookie('marmeon_session')!).post('/logout').assertRedirect('/login').assertGuest();
+    await app
+      .withCookie('marmeon_session', login.cookie('marmeon_session')!)
+      .post('/logout')
+      .assertRedirect('/login')
+      .assertGuest();
     expect(await rows()).toEqual([null]);
   });
 });

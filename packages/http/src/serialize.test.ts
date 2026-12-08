@@ -19,6 +19,7 @@ describe('Serialize<T>', () => {
       json: { theme: 'dark' } as unknown,
     };
     const arrived = roundTrip(value);
+
     expect(arrived).toEqual({
       at: '2026-10-01T12:00:00.000Z',
       name: 'Ada',
@@ -59,12 +60,16 @@ describe('Serialize<T>', () => {
     type Json = null | boolean | number | string | Json[] | { [key: string]: Json }; // the database's, spelled out
     expectTypeOf<Serialize<Json>>().toEqualTypeOf<Json>();
     expectTypeOf<Serialize<{ meta: Json }>>().toEqualTypeOf<{ meta: Json }>();
-    expectTypeOf<Serialize<{ rows: { id: number; meta: Json; at: Date }[] }>>().toEqualTypeOf<{ rows: { id: number; meta: Json; at: string }[] }>();
+    expectTypeOf<Serialize<{ rows: { id: number; meta: Json; at: Date }[] }>>().toEqualTypeOf<{
+      rows: { id: number; meta: Json; at: string }[];
+    }>();
     const sym = Symbol('s');
+
     expectTypeOf<Serialize<{ name: string; [sym]: number }>>().toEqualTypeOf<{ name: string }>();
     expectTypeOf<Serialize<{ meta: { name: string; [sym]: number } }>>().toEqualTypeOf<{ meta: { name: string } }>();
     const json: { [key: string]: Json } = {};
     const props: Serialize<{ meta: Json; rows: { id: number }[] }> = { meta: json, rows: [] };
+
     void props;
   });
 

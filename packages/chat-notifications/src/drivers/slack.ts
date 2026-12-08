@@ -19,22 +19,38 @@ export const slack = Object.freeze({
   paths: Object.freeze(['/services/']),
   render(content, raw) {
     const format = parseRaw('slack', slackRawSchema, raw);
-    const fallback = fitEscaped(content.title === undefined ? content.text : `${content.title}\n${content.text}`, escapeSlackText, LIMITS.fallback);
+    const fallback = fitEscaped(
+      content.title === undefined ? content.text : `${content.title}\n${content.text}`,
+      escapeSlackText,
+      LIMITS.fallback,
+    );
     const blocks: ChatJson[] = [];
+
     if (format !== undefined) {
       blocks.push(...(format.blocks as ChatJson[]));
     } else {
-      if (content.title !== undefined) blocks.push({ type: 'header', text: text(fitEscaped(content.title, plain, LIMITS.header)) });
+      if (content.title !== undefined)
+        blocks.push({ type: 'header', text: text(fitEscaped(content.title, plain, LIMITS.header)) });
       blocks.push({ type: 'section', text: text(fitEscaped(content.text, plain, LIMITS.section)) });
       if (content.fields.length > 0) {
-        const fields = content.fields.map((field) => text(fitEscaped(field.value === '' ? field.label : `${field.label}\n${field.value}`, plain, LIMITS.field)));
+        const fields = content.fields.map((field) =>
+          text(fitEscaped(field.value === '' ? field.label : `${field.label}\n${field.value}`, plain, LIMITS.field)),
+        );
+
         blocks.push({ type: 'section', fields });
       }
+
       if (content.links.length > 0) {
-        const elements = content.links.map((link) => ({ type: 'button', text: text(fitEscaped(link.label, plain, LIMITS.button)), url: link.url }));
+        const elements = content.links.map((link) => ({
+          type: 'button',
+          text: text(fitEscaped(link.label, plain, LIMITS.button)),
+          url: link.url,
+        }));
+
         blocks.push({ type: 'actions', elements });
       }
     }
+
     return { json: { text: fallback, unfurl_links: false, unfurl_media: false, blocks } };
   },
 } satisfies ChatDriver);

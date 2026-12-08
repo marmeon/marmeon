@@ -1,4 +1,13 @@
-import type { ExtractTypeFromReferenceExpression, Insertable, Kysely, Selectable, SelectQueryBuilder, StringReference, Transaction as KyselyTransaction, Updateable } from 'kysely';
+import type {
+  ExtractTypeFromReferenceExpression,
+  Insertable,
+  Kysely,
+  Selectable,
+  SelectQueryBuilder,
+  StringReference,
+  Transaction as KyselyTransaction,
+  Updateable,
+} from 'kysely';
 
 /** A connection's query builder, typed by the tables `DB`. See [Queries](../../../docs/queries.md#writing-queries). */
 export type Connection<DB> = Kysely<DB>;

@@ -58,26 +58,43 @@ export class HealthChecks {
     for (const check of checks) {
       if (this.#checks.includes(check)) continue;
       if (typeof check !== 'function' || typeof check.check !== 'string' || check.check === '') {
-        throw new TypeError(`${(check as { name?: string } | undefined)?.name ?? String(check)} is listed as a health check but has no \`static check = '<name>'\`.`);
+        throw new TypeError(
+          `${(check as { name?: string } | undefined)?.name ?? String(check)} is listed as a health check but has no \`static check = '<name>'\`.`,
+        );
       }
+
       if (check.timeout !== undefined) {
         let seconds: number;
+
         try {
           seconds = durationToSeconds(check.timeout);
         } catch (error) {
-          throw new TypeError(`${check.name} has a \`static timeout\` that is no span of time: ${(error as Error).message}`, { cause: error });
+          throw new TypeError(`${check.name} has a \`static timeout\` that is no span of time: ${(error as Error).message}`, {
+            cause: error,
+          });
         }
-        if (seconds <= 0) throw new TypeError(withCode('K13', `${check.name} sets a \`static timeout\` of ${seconds} s; it must be above zero.`));
+
+        if (seconds <= 0)
+          throw new TypeError(withCode('K13', `${check.name} sets a \`static timeout\` of ${seconds} s; it must be above zero.`));
         if (seconds > MAX_HEALTH_TIMEOUT_SECONDS) {
           throw new TypeError(
-            withCode('K13', `${check.name} sets a \`static timeout\` of ${seconds} s, over the ${MAX_HEALTH_TIMEOUT_SECONDS} s a health check may take. \`static timeout\` is in seconds — for 5000 ms write \`{ milliseconds: 5000 }\`.`),
+            withCode(
+              'K13',
+              `${check.name} sets a \`static timeout\` of ${seconds} s, over the ${MAX_HEALTH_TIMEOUT_SECONDS} s a health check may take. \`static timeout\` is in seconds — for 5000 ms write \`{ milliseconds: 5000 }\`.`,
+            ),
           );
         }
       }
+
       const twin = this.#checks.find((other) => other.check === check.check);
-      if (twin) throw new TypeError(`Two health checks are named "${check.check}": ${twin.name} and ${check.name}. Give one another \`static check\`.`);
+
+      if (twin)
+        throw new TypeError(
+          `Two health checks are named "${check.check}": ${twin.name} and ${check.name}. Give one another \`static check\`.`,
+        );
       this.#checks.push(check);
     }
+
     return this;
   }
 
@@ -93,7 +110,12 @@ export class HealthChecks {
    */
   async run(container: Container, options: { timeout?: Duration } = {}): Promise<HealthReport> {
     const fallback = options.timeout === undefined ? DEFAULT_HEALTH_TIMEOUT_MS : durationToMilliseconds(options.timeout);
-    const checks = await Promise.all(this.#checks.map((check) => runOne(check, container, check.timeout === undefined ? fallback : durationToMilliseconds(check.timeout))));
+    const checks = await Promise.all(
+      this.#checks.map((check) =>
+        runOne(check, container, check.timeout === undefined ? fallback : durationToMilliseconds(check.timeout)),
+      ),
+    );
+
     return { ok: checks.every((check) => check.status === 'ok'), checks };
   }
 }
@@ -107,12 +129,16 @@ async function runOne(Check: HealthCheckClass, container: Container, timeout: nu
   });
   const work = (async () => {
     const note = await container.createScope().make(Check).handle();
+
     return { note: typeof note === 'string' && note !== '' ? note : undefined };
   })();
+
   try {
     // `race` handles both: a check that fails after its time ran out is no unhandled rejection.
     const outcome = await Promise.race([work, expired]);
+
     if (outcome === 'timeout') return { name: Check.check, status: 'timeout', ms: timeout };
+
     return { name: Check.check, status: 'ok', ms: ms(), ...(outcome.note === undefined ? {} : { note: outcome.note }) };
   } catch (error) {
     return { name: Check.check, status: 'failing', ms: ms(), error };

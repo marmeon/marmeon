@@ -1,7 +1,16 @@
 import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { groupByServices, SERVICE_VARIABLES, serviceFiles, processFiles, splitTiming, timingEnv, tripwireEnv, type Service } from './services.ts';
+import {
+  groupByServices,
+  SERVICE_VARIABLES,
+  serviceFiles,
+  processFiles,
+  splitTiming,
+  timingEnv,
+  tripwireEnv,
+  type Service,
+} from './services.ts';
 import { tempDir } from './temp-dir.js';
 
 const repo = join(import.meta.dirname, '..', '..');
@@ -9,15 +18,18 @@ const repo = join(import.meta.dirname, '..', '..');
 /** A tree of files under a temporary root; returns the root. */
 function tree(files: Record<string, string>): string {
   const root = tempDir('marmeon-services-');
+
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
+
   return root;
 }
 
 function servicesOf(files: Record<string, string>, file: string): Service[] {
   const root = tree(files);
+
   return [...serviceFiles(root, [file]).get(file)!].sort();
 }
 
@@ -42,6 +54,7 @@ describe('the services a test file needs', () => {
       'packages/b/src/__fixtures__/outer.ts': "export * from './inner.js';",
       'packages/b/src/__fixtures__/inner.ts': `export const url = process.env.${PGSQL};`,
     };
+
     expect(servicesOf(files, 'packages/a/src/a.test.ts')).toEqual(['pgsql']);
     expect(servicesOf(files, 'packages/b/src/b.test.ts')).toEqual(['pgsql']);
   });
@@ -51,6 +64,7 @@ describe('the services a test file needs', () => {
       'packages/a/src/a.test.ts': "import { url } from './__fixtures__/url.ts';",
       'packages/a/src/__fixtures__/url.ts': `export const url = process.env.${SERVICE_VARIABLES.mysql};`,
     };
+
     expect(servicesOf(files, 'packages/a/src/a.test.ts')).toEqual(['mysql']);
   });
 
@@ -62,6 +76,7 @@ describe('the services a test file needs', () => {
       'apps/with/modules/a/a.test.ts': `const app = { database: '${REFRESH}' };`,
       'apps/with/modules/a/nested.test.ts': `spawn('node_modules/.bin/${VITEST}', ['run']);`,
     };
+
     expect(servicesOf(files, 'packages/a/src/b.test.ts')).toEqual(['mysql', 'pgsql']);
     expect(servicesOf(files, 'packages/a/src/nested.test.ts')).toEqual(['mysql', 'pgsql']);
     // Apps stay on Postgres, with a refreshed app or a nested Vitest as well.
@@ -77,7 +92,9 @@ describe('the services a test file needs', () => {
       'packages/a/src/__fixtures__/x.ts': `export const x = process.env.${SERVICE_VARIABLES.redis};`,
       'packages/a/src/__fixtures__/index.ts': "export { x } from './x.ts';",
     };
-    for (const name of ['type', 'dynamic', 'index']) expect(servicesOf(files, `packages/a/src/${name}.test.ts`)).toEqual(['redis']);
+
+    for (const name of ['type', 'dynamic', 'index'])
+      expect(servicesOf(files, `packages/a/src/${name}.test.ts`)).toEqual(['redis']);
   });
 
   it('resolves .js and .jsx specifiers to the TypeScript source, as TypeScript does', () => {
@@ -87,6 +104,7 @@ describe('the services a test file needs', () => {
       'packages/a/src/b.test.ts': "import './other.jsx';",
       'packages/a/src/other.tsx': `export const url = process.env.${SERVICE_VARIABLES.redis};`,
     };
+
     expect(servicesOf(files, 'packages/a/src/a.test.ts')).toEqual(['pgsql', 'redis']);
     expect(servicesOf(files, 'packages/a/src/b.test.ts')).toEqual(['redis']);
   });
@@ -96,6 +114,7 @@ describe('the services a test file needs', () => {
       'packages/a/src/a.test.ts': "import { x } from '@marmeon/other'; import { y } from 'node:fs';",
       'packages/other/src/index.ts': `export const x = process.env.${PGSQL};`,
     };
+
     expect(servicesOf(files, 'packages/a/src/a.test.ts')).toEqual([]);
   });
 
@@ -107,6 +126,7 @@ describe('the services a test file needs', () => {
       'packages/testing/src/error.test.ts': "import { message } from './message.ts';",
       'packages/testing/src/message.ts': `export const message = "use database: '${REFRESH}'";`,
     };
+
     expect(servicesOf(files, 'apps/site/modules/m/m.test.ts')).toEqual(['pgsql']);
     expect(servicesOf(files, 'packages/testing/src/error.test.ts')).toEqual([]);
   });
@@ -118,17 +138,20 @@ describe('the services a test file needs', () => {
       'apps/without/package.json': JSON.stringify({ dependencies: { '@marmeon/http': 'workspace:*' } }),
       'apps/without/modules/a/a.test.ts': 'export {};',
     };
+
     expect(servicesOf(files, 'apps/with/modules/a/a.test.ts')).toEqual(['pgsql']);
     expect(servicesOf(files, 'apps/without/modules/a/a.test.ts')).toEqual([]);
   });
 
   it('selects a test that starts a nested Vitest: its refresh tests inherit DB_DRIVER', () => {
     const files = { 'packages/a/src/nested.test.ts': `spawn('node_modules/.bin/${VITEST}', ['run']);` };
+
     expect(servicesOf(files, 'packages/a/src/nested.test.ts')).toEqual(['mysql', 'pgsql']);
   });
 
   it('throws on a package specifier that reaches into a fixtures directory', () => {
     const root = tree({ 'packages/a/src/a.test.ts': `import { y } from '@marmeon/x/src/${FIXTURES}/y.ts';` });
+
     expect(() => serviceFiles(root, ['packages/a/src/a.test.ts'])).toThrow(/import fixtures relatively/);
   });
 });
@@ -139,6 +162,7 @@ describe('the tests that start processes', () => {
       'packages/a/src/a.test.ts': "import { run } from './__fixtures__/run.ts';",
       'packages/a/src/__fixtures__/run.ts': `import { spawn } from '${CHILD_PROCESS}'; export const run = spawn;`,
     };
+
     expect(startsOf(files, 'packages/a/src/a.test.ts')).toBe(true);
   });
 
@@ -149,7 +173,9 @@ describe('the tests that start processes', () => {
 
   it('finds a test that starts the Vite dev server or resolves the package to run it', () => {
     expect(startsOf({ 'a.test.ts': 'const { vite } = await createViteDevRenderer({});' }, 'a.test.ts')).toBe(true);
-    expect(startsOf({ 'a.test.ts': "const dir = createRequire(import.meta.url).resolve('vite/package.json');" }, 'a.test.ts')).toBe(true);
+    expect(
+      startsOf({ 'a.test.ts': "const dir = createRequire(import.meta.url).resolve('vite/package.json');" }, 'a.test.ts'),
+    ).toBe(true);
   });
 
   it('finds a nested Vitest', () => {
@@ -181,12 +207,14 @@ describe('the projects', () => {
 
   it('groups the files by their set of services, the name sorted', () => {
     const groups = groupByServices(selection);
+
     expect([...groups.keys()].sort()).toEqual(['pgsql+redis', 'plain', 's3']);
     expect(groups.get('pgsql+redis')!.files).toEqual(['b.test.ts', 'c.test.ts']);
   });
 
   it('keeps the tests that start processes in projects of their own, per set of services', () => {
     const groups = groupByServices(selection, new Set(['b.test.ts', 'a.test.ts']));
+
     expect([...groups.keys()].sort()).toEqual(['pgsql+redis', 'pgsql+redis-process', 'plain-process', 's3']);
     expect(groups.get('pgsql+redis-process')!.files).toEqual(['b.test.ts']);
     expect(groups.get('plain-process')!.process).toBe(true);
@@ -194,31 +222,66 @@ describe('the projects', () => {
   });
 
   it('keeps a timing test out of the service projects, whatever it imports', () => {
-    const { timing, other } = splitTiming(['apps/web-app/modules/auth/registration.timing.test.ts', 'packages/auth/src/auth.test.ts', 'packages/auth/src/hashing.timing.test.tsx']);
-    expect(timing).toEqual(['apps/web-app/modules/auth/registration.timing.test.ts', 'packages/auth/src/hashing.timing.test.tsx']);
+    const { timing, other } = splitTiming([
+      'apps/web-app/modules/auth/registration.timing.test.ts',
+      'packages/auth/src/auth.test.ts',
+      'packages/auth/src/hashing.timing.test.tsx',
+    ]);
+
+    expect(timing).toEqual([
+      'apps/web-app/modules/auth/registration.timing.test.ts',
+      'packages/auth/src/hashing.timing.test.tsx',
+    ]);
     expect(other).toEqual(['packages/auth/src/auth.test.ts']);
     const root = tree({ 'a.timing.test.ts': `export const url = process.env.${PGSQL};` });
+
     expect(groupByServices(serviceFiles(root, splitTiming(['a.timing.test.ts']).other)).size).toBe(0);
   });
 
   it('pins the timing project to SQLite with the tripwires of every service', () => {
     const env = timingEnv();
+
     expect(env.DB_DRIVER).toBe('sqlite');
-    expect([SERVICE_VARIABLES.pgsql, SERVICE_VARIABLES.redis, SERVICE_VARIABLES.s3, SERVICE_VARIABLES.mysql].every((name) => env[name]?.includes('.invalid'))).toBe(true);
+    expect(
+      [SERVICE_VARIABLES.pgsql, SERVICE_VARIABLES.redis, SERVICE_VARIABLES.s3, SERVICE_VARIABLES.mysql].every((name) =>
+        env[name]?.includes('.invalid'),
+      ),
+    ).toBe(true);
   });
 
   it('sets the tripwire for every service outside the set', () => {
     const plain = tripwireEnv(new Set());
-    expect(Object.keys(plain).sort()).toEqual(['DB_DRIVER', 'DB_URL', SERVICE_VARIABLES.pgsql, SERVICE_VARIABLES.redis, SERVICE_VARIABLES.s3, SERVICE_VARIABLES.mysql].sort());
-    expect(Object.entries(plain).filter(([key]) => key !== 'DB_DRIVER').every(([, value]) => value.includes('.invalid'))).toBe(true);
+
+    expect(Object.keys(plain).sort()).toEqual(
+      [
+        'DB_DRIVER',
+        'DB_URL',
+        SERVICE_VARIABLES.pgsql,
+        SERVICE_VARIABLES.redis,
+        SERVICE_VARIABLES.s3,
+        SERVICE_VARIABLES.mysql,
+      ].sort(),
+    );
+    expect(
+      Object.entries(plain)
+        .filter(([key]) => key !== 'DB_DRIVER')
+        .every(([, value]) => value.includes('.invalid')),
+    ).toBe(true);
 
     const pgsql = tripwireEnv(new Set<Service>(['pgsql']));
+
     expect(Object.keys(pgsql).sort()).toEqual([SERVICE_VARIABLES.redis, SERVICE_VARIABLES.s3, SERVICE_VARIABLES.mysql].sort());
 
-    expect(Object.keys(tripwireEnv(new Set<Service>(['pgsql', 'redis'])))).toEqual([SERVICE_VARIABLES.s3, SERVICE_VARIABLES.mysql]);
+    expect(Object.keys(tripwireEnv(new Set<Service>(['pgsql', 'redis'])))).toEqual([
+      SERVICE_VARIABLES.s3,
+      SERVICE_VARIABLES.mysql,
+    ]);
 
     const mysql = tripwireEnv(new Set<Service>(['mysql']));
-    expect(Object.keys(mysql).sort()).toEqual(['DB_DRIVER', 'DB_URL', SERVICE_VARIABLES.pgsql, SERVICE_VARIABLES.redis, SERVICE_VARIABLES.s3].sort());
+
+    expect(Object.keys(mysql).sort()).toEqual(
+      ['DB_DRIVER', 'DB_URL', SERVICE_VARIABLES.pgsql, SERVICE_VARIABLES.redis, SERVICE_VARIABLES.s3].sort(),
+    );
     expect(plain[SERVICE_VARIABLES.mysql]).toBe('mysql://x@not-selected-for-test-mysql.invalid/marmeon');
   });
 });
@@ -235,21 +298,34 @@ describe('this repository', () => {
   });
 
   it('runs the cache store contract and the files that open its stores on MySQL', () => {
-    for (const file of ['packages/cache/src/stores/stores.test.ts', 'packages/cache/src/stores/atomic.test.ts', 'packages/session/src/guests.test.ts', 'packages/session/src/stores/processes.test.ts']) {
+    for (const file of [
+      'packages/cache/src/stores/stores.test.ts',
+      'packages/cache/src/stores/atomic.test.ts',
+      'packages/session/src/guests.test.ts',
+      'packages/session/src/stores/processes.test.ts',
+    ]) {
       expect(selection.get(file)!.has('mysql'), file).toBe(true);
     }
   });
 
   it('runs every test file that uses the MySQL helpers on MySQL: such a file names the variable itself, since the helper spells it in pieces', () => {
     // In pieces: this file would be one of the files it looks for.
-    const helpers = new RegExp(`\\b(?:queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'}|mysql${'Uploads'}|fresh${'Mysql'}|uploads${'Migrator'}|notifications${'Migrator'}|upload${'Drivers'}|uploads${'Database'})\\b`);
-    const using = candidates.filter((file) => file !== 'scripts/test/services.test.ts' && helpers.test(readFileSync(join(repo, file), 'utf8')));
+    const helpers = new RegExp(
+      `\\b(?:queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'}|mysql${'Uploads'}|fresh${'Mysql'}|uploads${'Migrator'}|notifications${'Migrator'}|upload${'Drivers'}|uploads${'Database'})\\b`,
+    );
+    const using = candidates.filter(
+      (file) => file !== 'scripts/test/services.test.ts' && helpers.test(readFileSync(join(repo, file), 'utf8')),
+    );
+
     expect(using.length).toBeGreaterThan(5);
     expect(using.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
   });
 
   it('runs every test file that takes `drivers` from a fixture on MySQL: with the variable set, the list has mysql in it, and the other projects hold a tripwire there', () => {
-    const importing = candidates.filter((file) => /import \{[^}]*\bdrivers\b[^}]*\} from '[^']*__fixtures__\//.test(readFileSync(join(repo, file), 'utf8')));
+    const importing = candidates.filter((file) =>
+      /import \{[^}]*\bdrivers\b[^}]*\} from '[^']*__fixtures__\//.test(readFileSync(join(repo, file), 'utf8')),
+    );
+
     expect(importing.length).toBeGreaterThan(30);
     expect(importing.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
   });
@@ -258,6 +334,7 @@ describe('this repository', () => {
     expect(selection.get('packages/table/src/search-drivers.test.ts')!.has('mysql')).toBe(true);
     // The fixture's helper is one of the names the check above looks for, so every table test that uses it is checked there.
     const fixture = readFileSync(join(repo, 'packages/table/src/__fixtures__/app.ts'), 'utf8');
+
     expect(fixture).toContain('export const drivers:');
     expect(fixture).not.toContain(SERVICE_VARIABLES.mysql);
   });
@@ -281,18 +358,26 @@ describe('this repository', () => {
   });
 
   it('runs the uploads and notifications suites that have MySQL cases on MySQL', () => {
-    for (const file of ['packages/storage/src/uploads-mysql.test.ts', 'packages/notifications/src/notifications-mysql.test.ts', 'packages/notifications/src/notifications.test.ts', 'packages/storage/src/uploads-prune.test.ts', 'packages/storage/src/uploads-store.test.ts']) {
+    for (const file of [
+      'packages/storage/src/uploads-mysql.test.ts',
+      'packages/notifications/src/notifications-mysql.test.ts',
+      'packages/notifications/src/notifications.test.ts',
+      'packages/storage/src/uploads-prune.test.ts',
+      'packages/storage/src/uploads-store.test.ts',
+    ]) {
       expect(selection.get(file)!.has('mysql'), file).toBe(true);
     }
   });
 
   it('runs a storage test that reads the disks on S3', () => {
     const storage = [...selection].filter(([file]) => file.startsWith('packages/storage/'));
+
     expect(storage.some(([, services]) => services.has('s3'))).toBe(true);
   });
 
   it('runs a test of the HTTP package that needs nothing on no service', () => {
     const http = [...selection].filter(([file]) => file.startsWith('packages/http/src/')).map(([, services]) => services);
+
     expect(http.some((services) => services.size === 0)).toBe(true);
   });
 
@@ -303,11 +388,17 @@ describe('this repository', () => {
       'packages/server/src/vite.test.ts',
       'apps/website/modules/docs/search.test.ts',
     ]);
-    expect([...found].sort()).toEqual(['apps/web-app/modules/dashboard/stream.test.ts', 'apps/web-app/modules/members/members.test.ts', 'packages/server/src/vite.test.ts']);
+
+    expect([...found].sort()).toEqual([
+      'apps/web-app/modules/dashboard/stream.test.ts',
+      'apps/web-app/modules/members/members.test.ts',
+      'packages/server/src/vite.test.ts',
+    ]);
   });
 
   it('runs the web app on Postgres and a website test that opens no database on none', () => {
     const app = (name: string) => [...selection].filter(([file]) => file.startsWith(`apps/${name}/`));
+
     expect(app('web-app').every(([, services]) => services.has('pgsql'))).toBe(true);
     expect(selection.get('apps/website/modules/docs/search.test.ts')!.size).toBe(0);
   });

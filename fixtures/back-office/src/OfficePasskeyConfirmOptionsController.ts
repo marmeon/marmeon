@@ -17,7 +17,9 @@ export class OfficePasskeyConfirmOptionsController extends Controller {
 
   async handle() {
     const options = await this.#passkeys.confirmOptions();
+
     if (!options.ok) return this.json({ error: this.#translator.get('office.challenge.failed') }, { status: 422 });
+
     return this.json(options.value);
   }
 }

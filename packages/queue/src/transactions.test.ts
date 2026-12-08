@@ -6,7 +6,14 @@ import { Connections, DatabaseServiceProvider, sql, TransactionFinishedError } f
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, freshTarget, silent, type QueueTarget } from './__fixtures__/targets.ts';
+import {
+  connectionOptions,
+  databaseConnections,
+  databaseKinds,
+  freshTarget,
+  silent,
+  type QueueTarget,
+} from './__fixtures__/targets.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
 import { Queue, QueueServiceProvider, type JobPayload } from './index.ts';
@@ -40,6 +47,7 @@ class LookJob {
 
   async handle(payload: JobPayload<typeof LookJob>): Promise<void> {
     const { rows } = await sql<{ n: number }>`select n from handled where n = ${payload.n}`.execute(this.#connections.get());
+
     this.#seen.entries.push({ n: payload.n, found: rows.length > 0, inTransaction: inTransaction() });
     if (payload.fail) throw new Error(`job ${payload.n} failed`);
   }
@@ -70,7 +78,8 @@ class RefusedJob {
     '~standard': {
       version: 1 as const,
       vendor: 'test',
-      validate: (value: unknown) => (refuse.now ? { issues: [{ message: 'refused at the run' }] } : { value: value as { n: number } }),
+      validate: (value: unknown) =>
+        refuse.now ? { issues: [{ message: 'refused at the run' }] } : { value: value as { n: number } },
       types: undefined as unknown as { input: { n: number }; output: { n: number } },
     },
   };
@@ -86,6 +95,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
 
   beforeAll(async () => {
     const fresh = await freshTarget(kind);
+
     target = fresh.target as Exclude<QueueTarget, { kind: 'memory' }>;
     drop = fresh.drop;
   });
@@ -93,23 +103,31 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
 
   async function app(env: Record<string, string> = {}): Promise<Application & { seen: Seen }> {
     const seen = new Seen();
-    const database = target.kind === 'sqlite' ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file } : { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: target.url };
-    const application = await createApplication({
-      root: tempDir('marmeon-queue-transactions-'),
-      discover: false,
-      providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
-      modules: [{ name: 'test', jobs: [LookJob, ContextJob, RefusedJob] }],
-    }, {
-      env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', ...database, ...env },
-      override: (container) => {
-        container.instance(Clock, new TestClock());
-        container.instance(Seen, seen);
-        container.instance(Logger, silent);
+    const database =
+      target.kind === 'sqlite'
+        ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file }
+        : { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: target.url };
+    const application = await createApplication(
+      {
+        root: tempDir('marmeon-queue-transactions-'),
+        discover: false,
+        providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
+        modules: [{ name: 'test', jobs: [LookJob, ContextJob, RefusedJob] }],
       },
-    });
+      {
+        env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', ...database, ...env },
+        override: (container) => {
+          container.instance(Clock, new TestClock());
+          container.instance(Seen, seen);
+          container.instance(Logger, silent);
+        },
+      },
+    );
     const connections = application.container.make(Connections);
+
     await sql`delete from jobs`.execute(connections.get());
     await sql`delete from handled`.execute(connections.get());
+
     return Object.assign(application, { seen });
   }
 
@@ -119,7 +137,11 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     const connections = application.container.make(Connections);
     // Another process's view: its own connection.
     const other = databaseConnections(connectionOptions(target));
-    const outside = () => sql<{ count: number | string }>`select count(*) as count from jobs`.execute(other.get()).then(({ rows }) => Number(rows[0]!.count));
+    const outside = () =>
+      sql<{ count: number | string }>`select count(*) as count from jobs`
+        .execute(other.get())
+        .then(({ rows }) => Number(rows[0]!.count));
+
     try {
       await expect(
         connections.transaction(async () => {
@@ -132,6 +154,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       expect(await outside()).toBe(0);
 
       let before = -1;
+
       await connections.transaction(async () => {
         await queue.dispatch(LookJob, { n: 2 });
         before = await outside();
@@ -183,6 +206,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     await using application = await app();
     const queue = application.container.make(Queue);
     let late!: Promise<unknown>;
+
     await application.container.make(Connections).transaction(async () => {
       late = sleep(20).then(() => queue.dispatch(LookJob, { n: 9 }));
     });
@@ -195,6 +219,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     function late(run: () => Promise<unknown>): { readonly result: Promise<unknown>; readonly finish: () => void } {
       let finish!: () => void;
       const gate = new Promise<void>((resolve) => (finish = resolve));
+
       return { result: gate.then(run), finish };
     }
 
@@ -203,6 +228,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       const queue = application.container.make(Queue);
       const connections = application.container.make(Connections);
       let held!: ReturnType<typeof late>;
+
       await connections.transaction(async () => {
         held = late(() => queue.dispatch(ContextJob, { n: 1 }, { unique: 'k' }));
       });
@@ -217,6 +243,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       const fake = new QueueFake(application.container);
       const connections = application.container.make(Connections);
       let held!: ReturnType<typeof late>;
+
       await connections.transaction(async () => {
         held = late(() => fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' }));
       });
@@ -229,6 +256,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       await using application = await app({ QUEUE_DRIVER: 'sync' });
       const queue = application.container.make(Queue);
       const connections = application.container.make(Connections);
+
       try {
         await expect(
           connections.transaction(async () => {
@@ -239,6 +267,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       } finally {
         refuse.now = false;
       }
+
       expect(await queue.dispatch(RefusedJob, { n: 2 }, { unique: 'k' })).toEqual(expect.any(String));
     });
 
@@ -248,6 +277,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       const connections = application.container.make(Connections);
       const cache = application.container.make(Cache);
       const taken = cache.lock('queue:unique:test.refused:k', 60);
+
       try {
         await expect(
           connections.transaction(async () => {
@@ -261,6 +291,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       } finally {
         refuse.now = false;
       }
+
       expect(await queue.dispatch(RefusedJob, { n: 2 }, { unique: 'k' })).toBeUndefined();
       expect(await taken.release()).toBe(true);
     });
@@ -270,12 +301,19 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     type Patchable = { get: () => Promise<boolean> };
 
     /** Runs `use` with every lock the cache makes passed through `wrap`; the cache's own `lock` is back afterwards. */
-    async function wrapping(cache: Cache, wrap: (lock: Patchable, made: number) => void, use: () => Promise<void>): Promise<void> {
+    async function wrapping(
+      cache: Cache,
+      wrap: (lock: Patchable, made: number) => void,
+      use: () => Promise<void>,
+    ): Promise<void> {
       const real = cache.lock.bind(cache);
       let made = 0;
+
       cache.lock = ((...args: Parameters<Locks>) => {
         const lock = real(...args);
+
         wrap(lock as unknown as Patchable, made++);
+
         return lock;
       }) as Locks;
       try {
@@ -290,10 +328,13 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       return (lock, made) => {
         if (made > 0) return;
         const get = (lock.get as () => Promise<boolean>).bind(lock);
+
         lock.get = async () => {
           const taken = await get();
+
           reached();
           await gate;
+
           return taken;
         };
       };
@@ -306,16 +347,22 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
         const connections = application.container.make(Connections);
         let gets = 0;
         let held!: ReturnType<typeof late>;
-        await wrapping(application.container.make(Cache), (lock) => {
-          const get = (lock.get as () => Promise<boolean>).bind(lock);
-          lock.get = () => (gets++, get());
-        }, async () => {
-          await connections.transaction(async () => {
-            held = late(() => queue.dispatch(ContextJob, { n: 1 }, { unique: 'k' }));
-          });
-          held.finish();
-          await expect(held.result).rejects.toBeInstanceOf(TransactionFinishedError);
-        });
+
+        await wrapping(
+          application.container.make(Cache),
+          (lock) => {
+            const get = (lock.get as () => Promise<boolean>).bind(lock);
+
+            lock.get = () => (gets++, get());
+          },
+          async () => {
+            await connections.transaction(async () => {
+              held = late(() => queue.dispatch(ContextJob, { n: 1 }, { unique: 'k' }));
+            });
+            held.finish();
+            await expect(held.result).rejects.toBeInstanceOf(TransactionFinishedError);
+          },
+        );
         expect(gets).toBe(0);
       });
 
@@ -329,14 +376,22 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
         let reached!: () => void;
         const taken = new Promise<void>((resolve) => (reached = resolve));
         let outcome!: Promise<unknown>;
-        await wrapping(cache, holdFirstGet(gate, () => reached()), async () => {
-          await connections.transaction(async () => {
-            outcome = queue.dispatch(RefusedJob, { n: 1 }, { unique: 'k' }).then(() => undefined, (error: unknown) => error);
-            await taken; // the lock is held before the transaction ends
-          });
-          open();
-          expect(await outcome).toBeInstanceOf(TransactionFinishedError);
-        });
+
+        await wrapping(
+          cache,
+          holdFirstGet(gate, () => reached()),
+          async () => {
+            await connections.transaction(async () => {
+              outcome = queue.dispatch(RefusedJob, { n: 1 }, { unique: 'k' }).then(
+                () => undefined,
+                (error: unknown) => error,
+              );
+              await taken; // the lock is held before the transaction ends
+            });
+            open();
+            expect(await outcome).toBeInstanceOf(TransactionFinishedError);
+          },
+        );
         expect(await cache.lock('queue:unique:test.refused:k', 60).get()).toBe(true);
       });
     }
@@ -347,16 +402,22 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       const connections = application.container.make(Connections);
       let gets = 0;
       let held!: ReturnType<typeof late>;
-      await wrapping(application.container.make(Cache), (lock) => {
-        const get = (lock.get as () => Promise<boolean>).bind(lock);
-        lock.get = () => (gets++, get());
-      }, async () => {
-        await connections.transaction(async () => {
-          held = late(() => fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' }));
-        });
-        held.finish();
-        await expect(held.result).rejects.toBeInstanceOf(TransactionFinishedError);
-      });
+
+      await wrapping(
+        application.container.make(Cache),
+        (lock) => {
+          const get = (lock.get as () => Promise<boolean>).bind(lock);
+
+          lock.get = () => (gets++, get());
+        },
+        async () => {
+          await connections.transaction(async () => {
+            held = late(() => fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' }));
+          });
+          held.finish();
+          await expect(held.result).rejects.toBeInstanceOf(TransactionFinishedError);
+        },
+      );
       expect(gets).toBe(0);
     });
 
@@ -370,14 +431,22 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       let reached!: () => void;
       const taken = new Promise<void>((resolve) => (reached = resolve));
       let outcome!: Promise<unknown>;
-      await wrapping(cache, holdFirstGet(gate, () => reached()), async () => {
-        await connections.transaction(async () => {
-          outcome = fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' }).then(() => undefined, (error: unknown) => error);
-          await taken; // the lock is held before the transaction ends
-        });
-        open();
-        expect(await outcome).toBeInstanceOf(TransactionFinishedError);
-      });
+
+      await wrapping(
+        cache,
+        holdFirstGet(gate, () => reached()),
+        async () => {
+          await connections.transaction(async () => {
+            outcome = fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' }).then(
+              () => undefined,
+              (error: unknown) => error,
+            );
+            await taken; // the lock is held before the transaction ends
+          });
+          open();
+          expect(await outcome).toBeInstanceOf(TransactionFinishedError);
+        },
+      );
       expect(await cache.lock('queue:unique:test.context:k', 60).get()).toBe(true);
     });
 
@@ -385,16 +454,22 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       await using application = await app();
       const queue = application.container.make(Queue);
       const cache = application.container.make(Cache);
-      await wrapping(cache, (lock, made) => {
-        if (made > 0) return;
-        const get = (lock.get as () => Promise<boolean>).bind(lock);
-        lock.get = async () => {
-          await get();
-          throw new Error('the reply was lost');
-        };
-      }, async () => {
-        await expect(queue.dispatch(ContextJob, { n: 1 }, { unique: 'k' })).rejects.toThrow('the reply was lost');
-      });
+
+      await wrapping(
+        cache,
+        (lock, made) => {
+          if (made > 0) return;
+          const get = (lock.get as () => Promise<boolean>).bind(lock);
+
+          lock.get = async () => {
+            await get();
+            throw new Error('the reply was lost');
+          };
+        },
+        async () => {
+          await expect(queue.dispatch(ContextJob, { n: 1 }, { unique: 'k' })).rejects.toThrow('the reply was lost');
+        },
+      );
       expect(await queue.dispatch(ContextJob, { n: 2 }, { unique: 'k' })).toEqual(expect.any(String));
     });
 
@@ -402,22 +477,29 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       await using application = await app();
       const fake = new QueueFake(application.container);
       const cache = application.container.make(Cache);
-      await wrapping(cache, (lock, made) => {
-        if (made > 0) return;
-        const get = (lock.get as () => Promise<boolean>).bind(lock);
-        lock.get = async () => {
-          await get();
-          throw new Error('the reply was lost');
-        };
-      }, async () => {
-        await expect(fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' })).rejects.toThrow('the reply was lost');
-      });
+
+      await wrapping(
+        cache,
+        (lock, made) => {
+          if (made > 0) return;
+          const get = (lock.get as () => Promise<boolean>).bind(lock);
+
+          lock.get = async () => {
+            await get();
+            throw new Error('the reply was lost');
+          };
+        },
+        async () => {
+          await expect(fake.dispatch(ContextJob, { n: 1 }, { unique: 'k' })).rejects.toThrow('the reply was lost');
+        },
+      );
       expect(await fake.dispatch(ContextJob, { n: 2 }, { unique: 'k' })).toEqual(expect.any(String));
     });
 
     it('QueueFake: frees the lock of a dispatch that throws after it, like an invalid delay', async () => {
       await using application = await app();
       const fake = new QueueFake(application.container);
+
       await expect(fake.dispatch(ContextJob, { n: 1 }, { unique: 'k', delay: -1 })).rejects.toThrow(/delay/i);
       expect(await fake.dispatch(ContextJob, { n: 2 }, { unique: 'k' })).toEqual(expect.any(String));
     });
@@ -425,6 +507,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     it('still turns a duplicate away while the first job is queued', async () => {
       await using application = await app();
       const queue = application.container.make(Queue);
+
       expect(await queue.dispatch(ContextJob, { n: 1 }, { unique: 'k' })).toEqual(expect.any(String));
       expect(await queue.dispatch(ContextJob, { n: 2 }, { unique: 'k' })).toBeUndefined();
       expect(await queue.size()).toBe(1);
@@ -436,10 +519,12 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     const queue = application.container.make(Queue);
     const connections = application.container.make(Connections);
     const inserts: string[] = [];
+
     connections.onQuery((query) => {
       if (/^insert into "?jobs"?/i.test(query.sql)) inserts.push(query.sql);
     });
     const batch = Array.from({ length: 50 }, (_, n) => [LookJob, { n }] as const);
+
     await expect(
       connections.transaction(async () => {
         await queue.bulk(batch);
@@ -457,16 +542,19 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
   it('holds the jobs of bulk() for a queue that cannot join the transaction until the commit, and pushes them in one call', async () => {
     await using application = await app();
     const container = application.container;
+
     class Counting extends MemoryQueueDriver {
       readonly calls: number[] = [];
       override async pushMany(entries: Parameters<MemoryQueueDriver['pushMany']>[0]): Promise<void> {
         this.calls.push(entries.length);
+
         return super.pushMany(entries);
       }
     }
     const memory = new Counting({ clock: container.make(Clock) });
     const queue = new QueueManager({
-      connection: (name) => (name === 'outside' ? { driver: 'database', queue: 'default', connection: 'default', retryAfterSeconds: 90 } : undefined),
+      connection: (name) =>
+        name === 'outside' ? { driver: 'database', queue: 'default', connection: 'default', retryAfterSeconds: 90 } : undefined,
       connectionNames: () => ['outside'],
       default: 'outside',
       registry: container.make(JobRegistry),
@@ -477,7 +565,12 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       logger: silent,
     });
     const connections = container.make(Connections);
-    const batch = [[LookJob, { n: 1 }], [LookJob, { n: 2 }], [LookJob, { n: 3 }]] as const;
+    const batch = [
+      [LookJob, { n: 1 }],
+      [LookJob, { n: 2 }],
+      [LookJob, { n: 3 }],
+    ] as const;
+
     await expect(
       connections.transaction(async () => {
         await queue.bulk(batch);
@@ -500,7 +593,8 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     // A driver outside the database — like redis: no joinsTransaction().
     const memory = new MemoryQueueDriver({ clock: container.make(Clock) });
     const queue = new QueueManager({
-      connection: (name) => (name === 'outside' ? { driver: 'database', queue: 'default', connection: 'default', retryAfterSeconds: 90 } : undefined),
+      connection: (name) =>
+        name === 'outside' ? { driver: 'database', queue: 'default', connection: 'default', retryAfterSeconds: 90 } : undefined,
       connectionNames: () => ['outside'],
       default: 'outside',
       registry: container.make(JobRegistry),
@@ -511,6 +605,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
       logger: silent,
     });
     const connections = container.make(Connections);
+
     await expect(
       connections.transaction(async () => {
         await queue.dispatch(LookJob, { n: 1 });
@@ -530,6 +625,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     await using application = await app();
     const fake = new QueueFake(application.container);
     const connections = application.container.make(Connections);
+
     await connections
       .transaction(async () => {
         await fake.dispatch(LookJob, { n: 1 });
@@ -545,9 +641,16 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     await using application = await app();
     const container = application.container;
     const runner = new JobRunner(container, container.make(JobRegistry), () => Promise.reject(new Error('no cipher')));
-    const prepared = await runner.prepare(JSON.stringify({ v: 1, uuid: 'u', job: 'test.context', data: { n: 1 }, tries: 1, backoff: [], dispatchedAt: 0 }));
+    const prepared = await runner.prepare(
+      JSON.stringify({ v: 1, uuid: 'u', job: 'test.context', data: { n: 1 }, tries: 1, backoff: [], dispatchedAt: 0 }),
+    );
+
     if (prepared.kind !== 'ready') throw new Error(prepared.kind);
-    await container.make(Connections).transaction(() => runner.run(prepared, { attempt: 1, queue: 'default', connection: 'test', signal: new AbortController().signal }));
+    await container
+      .make(Connections)
+      .transaction(() =>
+        runner.run(prepared, { attempt: 1, queue: 'default', connection: 'test', signal: new AbortController().signal }),
+      );
     expect(application.seen.entries).toEqual([{ n: 1, found: false, inTransaction: false }]);
   });
 
@@ -555,12 +658,14 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     await using application = await app();
     const queue = application.container.make(Queue);
     const connections = application.container.make(Connections);
+
     await queue.dispatch(ContextJob, { n: 1 });
     const worker = application.container.make(QueueConnections).worker('database', 10);
     const run = connections.transaction(async () => {
       await worker.run({ queues: ['default'], stopWhenEmpty: true });
       throw new Rollback();
     });
+
     if (kind === 'sqlite') {
       // One physical connection, held by the transaction: the worker cannot claim outside of it — it says so at once.
       await expect(run).rejects.toBeInstanceOf(TransactionError);

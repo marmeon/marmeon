@@ -26,7 +26,10 @@ export abstract class LabController extends Controller {
 export class ShowStreamingLabController extends LabController {
   handle() {
     this.enabled();
-    return this.view('lab/Streaming', { slow: { delayMs: this.config.delayMs, text: `Rendered ${this.config.delayMs} ms after the shell.` }, now: new Date() });
+    return this.view('lab/Streaming', {
+      slow: { delayMs: this.config.delayMs, text: `Rendered ${this.config.delayMs} ms after the shell.` },
+      now: new Date(),
+    });
   }
 }
 
@@ -88,7 +91,7 @@ export const ERROR_KINDS = {
   'app-key': 'A missing APP_KEY',
   route: 'A route name that is not defined',
   table: 'A table that does not exist',
-  view: 'A page whose view does not exist (server rendering fails: Vite\'s overlay)',
+  view: "A page whose view does not exist (server rendering fails: Vite's overlay)",
 } as const;
 export type ErrorKind = keyof typeof ERROR_KINDS;
 
@@ -109,7 +112,10 @@ export class ShowErrorsLabController extends LabController {
       message: error.message,
       source,
       // Where it happened: a request's method and path, else the job, task or command that failed.
-      where: source === 'request' ? `${context.method ?? ''} ${context.path ?? ''}` : (context.job ?? context.task ?? context.command ?? ''),
+      where:
+        source === 'request'
+          ? `${context.method ?? ''} ${context.path ?? ''}`
+          : (context.job ?? context.task ?? context.command ?? ''),
     }));
     return this.view('lab/Errors', { kinds: Object.entries(ERROR_KINDS).map(([kind, label]) => ({ kind, label })), recent });
   }
@@ -150,11 +156,22 @@ export class TriggerErrorLabController extends LabController {
         return resolveConfig([defineConfig('payments', { env: env({ PAYMENTS_API_URL: env.url() }), resolve: (e) => e })], {});
       case 'app-key':
         // As the start checks it (@marmeon/encryption's configuration) — here with an empty key.
-        return resolveConfig([defineConfig('encryption', { env: env({ APP_KEY: env.string().required('Missing — run "marmeon key:generate"') }), resolve: (e) => e })], { APP_KEY: '' });
+        return resolveConfig(
+          [
+            defineConfig('encryption', {
+              env: env({ APP_KEY: env.string().required('Missing — run "marmeon key:generate"') }),
+              resolve: (e) => e,
+            }),
+          ],
+          { APP_KEY: '' },
+        );
       case 'route':
         return (this.#router.url as (this: Router, name: string) => string).call(this.#router, 'user-profile.shwo');
       case 'table':
-        return this.#db.selectFrom('payments' as never).selectAll().execute();
+        return this.#db
+          .selectFrom('payments' as never)
+          .selectAll()
+          .execute();
       case 'view':
         return this.view('lab/Missing' as never, {});
       default:

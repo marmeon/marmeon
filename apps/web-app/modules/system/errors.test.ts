@@ -29,6 +29,12 @@ describe('the page per status', () => {
   it('leaves the other statuses to system/errors/Error', async () => {
     const users: User[] = await app.make(UserRepository).query().selectAll().orderBy('id').execute();
     const [ada, alan] = users as [User, User];
-    await app.actingAs(ada).get(`/users/${alan.public_id}/edit`, page).assertForbidden().assertPage('system/errors/Error').assertServerRendered().assertDontSee('This page does not exist');
+    await app
+      .actingAs(ada)
+      .get(`/users/${alan.public_id}/edit`, page)
+      .assertForbidden()
+      .assertPage('system/errors/Error')
+      .assertServerRendered()
+      .assertDontSee('This page does not exist');
   });
 });

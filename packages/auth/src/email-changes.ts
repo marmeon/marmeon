@@ -26,7 +26,14 @@ export interface EmailChangeTable {
 }
 
 /** The columns readiness waits for on `email_changes`. */
-export const EMAIL_CHANGE_COLUMNS = ['user_id', 'email', 'token_hash', 'session_key', 'expires_at', 'created_at'] as const satisfies readonly (keyof EmailChangeTable)[];
+export const EMAIL_CHANGE_COLUMNS = [
+  'user_id',
+  'email',
+  'token_hash',
+  'session_key',
+  'expires_at',
+  'created_at',
+] as const satisfies readonly (keyof EmailChangeTable)[];
 
 /**
  * Changes of address that wait for their link: one per account, stored only as SHA-256 of the token (256 random bits need no slow hash),
@@ -41,7 +48,11 @@ export abstract class EmailChangeStore {
 
   /** Refuses to be built itself: the container builds an unbound abstract key as an empty object, which would fail much later. */
   constructor() {
-    if (new.target === EmailChangeStore) throw new ContainerError(withCode('K1', `EmailChangeStore is abstract: bind a store with container.singleton(EmailChangeStore, YourStore).`), { reason: 'unbound', key: 'EmailChangeStore', path: [] });
+    if (new.target === EmailChangeStore)
+      throw new ContainerError(
+        withCode('K1', `EmailChangeStore is abstract: bind a store with container.singleton(EmailChangeStore, YourStore).`),
+        { reason: 'unbound', key: 'EmailChangeStore', path: [] },
+      );
   }
 
   /**
@@ -86,6 +97,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   constructor(connections: Connections, clock: Clock, options: { readonly usersTable?: string } = {}) {
     super();
     const usersTable = options.usersTable ?? 'users';
+
     assertTableName('DatabaseEmailChanges', usersTable);
     this.#connections = connections;
     this.#clock = clock;
@@ -97,6 +109,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     const value = randomBytes(32).toString('base64url');
     const id = userId as string | number;
     const keyIs = sessionKey === null ? sql`session_key is null` : sql`session_key = ${sessionKey}`;
+
     if (onMysql(this.#connections)) return this.#createOnMysql(id, email, expiresAt, keyIs, value);
     // The statement of the other drivers: checked in the statement that writes. A new password that lands meanwhile cannot make this a lasting change: `claim()` and `pending()`
     // compare the key kept in the row with the account's, so a change stored next to a key that is gone is dead. No row lock on the account: it would
@@ -105,7 +118,10 @@ export class DatabaseEmailChanges extends EmailChangeStore {
       insert into ${sql.id(EMAIL_CHANGES_TABLE)} (user_id, email, token_hash, session_key, expires_at, created_at)
       select ${id}, ${email}, ${sha256(value)}, session_key, ${expiresAt}, ${new Date(this.#clock.now())}
       from ${sql.id(this.#users)} where id = ${id} and ${keyIs}
-      on conflict (user_id) do update set email = excluded.email, token_hash = excluded.token_hash, session_key = excluded.session_key, expires_at = excluded.expires_at, created_at = excluded.created_at`.execute(this.#db());
+      on conflict (user_id) do update set email = excluded.email, token_hash = excluded.token_hash, session_key = excluded.session_key, expires_at = excluded.expires_at, created_at = excluded.created_at`.execute(
+      this.#db(),
+    );
+
     return Number(result.numAffectedRows ?? 0) > 0 ? value : undefined;
   }
 
@@ -121,6 +137,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
       .where(this.#keyHolds(userId as string | number))
       .where('expires_at', '>', new Date(this.#clock.now()))
       .executeTakeFirst();
+
     return row ? new Date(row.expires_at) : undefined;
   }
 
@@ -132,6 +149,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
       .where(this.#keyHolds(userId as string | number))
       .where('expires_at', '>', new Date(this.#clock.now()))
       .executeTakeFirst();
+
     return row ? { email: row.email, expiresAt: new Date(row.expires_at) } : undefined;
   }
 
@@ -147,15 +165,21 @@ export class DatabaseEmailChanges extends EmailChangeStore {
       .where('expires_at', '>', now)
       .returning('email')
       .executeTakeFirst();
+
     return row?.email;
   }
 
   async forget(userId: AuthUserId): Promise<void> {
-    await this.#db().deleteFrom(EMAIL_CHANGES_TABLE).where('user_id', '=', userId as string | number).execute();
+    await this.#db()
+      .deleteFrom(EMAIL_CHANGES_TABLE)
+      .where('user_id', '=', userId as string | number)
+      .execute();
   }
 
   async prune(now: Date): Promise<number> {
-    return Number((await this.#db().deleteFrom(EMAIL_CHANGES_TABLE).where('expires_at', '<=', now).executeTakeFirst()).numDeletedRows);
+    return Number(
+      (await this.#db().deleteFrom(EMAIL_CHANGES_TABLE).where('expires_at', '<=', now).executeTakeFirst()).numDeletedRows,
+    );
   }
 
   async forgetEveryone(): Promise<number> {
@@ -172,32 +196,49 @@ export class DatabaseEmailChanges extends EmailChangeStore {
    * duplicate key, and the whole transaction runs again, three attempts in all. Each attempt is a transaction of its own, or a savepoint inside the app's, which a failed
    * attempt rolls back to, so the retry also holds when `create` runs inside another transaction.
    */
-  async #createOnMysql(id: string | number, email: string, expiresAt: Date, keyIs: ReturnType<typeof sql>, value: string): Promise<string | undefined> {
+  async #createOnMysql(
+    id: string | number,
+    email: string,
+    expiresAt: Date,
+    keyIs: ReturnType<typeof sql>,
+    value: string,
+  ): Promise<string | undefined> {
     const db = this.#db();
     const hash = sha256(value);
     const users = sql.id(this.#users);
     const now = new Date(this.#clock.now());
     const attempt = () =>
       mysqlTransaction(this.#connections, async () => {
-        const held = await db.selectFrom(EMAIL_CHANGES_TABLE).select('user_id').where('user_id', '=', id).forUpdate().executeTakeFirst();
+        const held = await db
+          .selectFrom(EMAIL_CHANGES_TABLE)
+          .select('user_id')
+          .where('user_id', '=', id)
+          .forUpdate()
+          .executeTakeFirst();
+
         if (held === undefined) {
           await sql`
             insert into ${sql.id(EMAIL_CHANGES_TABLE)} (user_id, email, token_hash, session_key, expires_at, created_at)
-            select ${id}, ${email}, ${hash}, session_key, ${expiresAt}, ${now} from ${users} where id = ${id} and ${keyIs}`.execute(db);
+            select ${id}, ${email}, ${hash}, session_key, ${expiresAt}, ${now} from ${users} where id = ${id} and ${keyIs}`.execute(
+            db,
+          );
         } else {
           await sql`
             update ${sql.id(EMAIL_CHANGES_TABLE)}
             set email = ${email}, token_hash = ${hash}, session_key = (select ${users}.session_key from ${users} where ${users}.id = ${id}), expires_at = ${expiresAt}, created_at = ${now}
             where user_id = ${id} and exists (select 1 from ${users} where id = ${id} and ${keyIs})`.execute(db);
         }
+
         const written = await db
           .selectFrom(EMAIL_CHANGES_TABLE)
           .select('user_id')
           .where('user_id', '=', id)
           .where((eb) => secretEquals(eb, 'token_hash', hash))
           .executeTakeFirst();
+
         return written === undefined ? undefined : value;
       });
+
     for (let tries = 1; ; tries++) {
       try {
         return await attempt();
@@ -215,6 +256,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   async #claimOnMysql(id: string | number, value: string, now: Date): Promise<string | undefined> {
     const db = this.#db();
     const hash = sha256(value);
+
     return mysqlTransaction(this.#connections, async () => {
       const row = await db
         .selectFrom(EMAIL_CHANGES_TABLE)
@@ -225,8 +267,14 @@ export class DatabaseEmailChanges extends EmailChangeStore {
         .where('expires_at', '>', now)
         .forUpdate(EMAIL_CHANGES_TABLE)
         .executeTakeFirst();
+
       if (row === undefined) return undefined;
-      await db.deleteFrom(EMAIL_CHANGES_TABLE).where('user_id', '=', id).where((eb) => secretEquals(eb, 'token_hash', hash)).execute();
+      await db
+        .deleteFrom(EMAIL_CHANGES_TABLE)
+        .where('user_id', '=', id)
+        .where((eb) => secretEquals(eb, 'token_hash', hash))
+        .execute();
+
       return row.email;
     });
   }
@@ -241,6 +289,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
     // MySQL, in a statement that locks: the account is read under a share lock too, since a plain read in a subquery sees the snapshot of the transaction's first read.
     const share = locking ? sql` for share` : sql``;
     const account = sql`(select ${users}.session_key from ${users} where ${users}.id = ${id}${share})`;
+
     // An account that is gone holds no key, not even a null one.
     return sql<boolean>`(exists (select 1 from ${users} where ${users}.id = ${id}${share}) and ((${sql.ref('session_key')} is null and ${account} is null) or ${sql.ref('session_key')} = ${account}))`;
   }

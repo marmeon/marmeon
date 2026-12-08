@@ -4,7 +4,18 @@ import type { MiddlewareClass } from '@marmeon/router';
 import { expectTypeOf } from 'vitest';
 import type { AccountSessions } from './account-sessions.ts';
 import type { Auth, AttemptError } from './auth.ts';
-import { defineGuard, type GuardAccountSessions, type GuardAuth, type GuardDefinition, type GuardOptions, type GuardPasskeys, type GuardPasskeysDefinition, type GuardPasswordBroker, type GuardTwoFactor, type GuardTwoFactorDefinition } from './define-guard.ts';
+import {
+  defineGuard,
+  type GuardAccountSessions,
+  type GuardAuth,
+  type GuardDefinition,
+  type GuardOptions,
+  type GuardPasskeys,
+  type GuardPasskeysDefinition,
+  type GuardPasswordBroker,
+  type GuardTwoFactor,
+  type GuardTwoFactorDefinition,
+} from './define-guard.ts';
 import type { PasswordBroker } from './password-reset.ts';
 import { Passkeys, type PasskeyError } from './passkeys/passkeys.ts';
 import type { ChallengeError } from './two-factor/two-factor.ts';
@@ -19,20 +30,29 @@ interface OfficeUser {
 declare class OfficeUsers implements UserProvider<OfficeUser> {
   findById(id: string): Promise<Credentials<OfficeUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<OfficeUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
 
 const OfficeGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_' });
 
-export async function guardTypes(auth: GuardAuth<OfficeUser>, accounts: GuardAccountSessions<OfficeUser>, broker: GuardPasswordBroker<OfficeUser>) {
+export async function guardTypes(
+  auth: GuardAuth<OfficeUser>,
+  accounts: GuardAccountSessions<OfficeUser>,
+  broker: GuardPasswordBroker<OfficeUser>,
+) {
   expectTypeOf(OfficeGuard).toEqualTypeOf<GuardDefinition<OfficeUser>>();
   expectTypeOf(OfficeGuard.Auth).toEqualTypeOf<Token<GuardAuth<OfficeUser>>>();
   expectTypeOf(OfficeGuard.AccountSessions).toEqualTypeOf<Token<GuardAccountSessions<OfficeUser>>>();
   expectTypeOf(OfficeGuard.PasswordBroker).toEqualTypeOf<Token<GuardPasswordBroker<OfficeUser>>>();
 
   const attempted = await auth.attempt('ada@example.com', 'secret');
+
   expectTypeOf(attempted).toEqualTypeOf<Result<OfficeUser, AttemptError>>();
   expectTypeOf(await auth.user()).toEqualTypeOf<OfficeUser | undefined>();
   expectTypeOf(await auth.id()).toEqualTypeOf<string | undefined>();
@@ -45,8 +65,10 @@ export async function guardTypes(auth: GuardAuth<OfficeUser>, accounts: GuardAcc
   await accounts.end(1);
 
   const token = await broker.createToken('ada@example.com');
+
   if (token.ok) expectTypeOf(token.value.user).toEqualTypeOf<OfficeUser>();
   const reset = await broker.reset('ada@example.com', 'token', 'password');
+
   if (reset.ok) expectTypeOf(reset.value).toEqualTypeOf<OfficeUser>();
 }
 
@@ -64,8 +86,12 @@ defineGuard('office', { users: OfficeUsers });
 defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', settings: { rememberDay: 1 } });
 
 export function guardMiddlewareTypes() {
-  expectTypeOf(OfficeGuard.authenticate({ loginRoute: 'office.login' })).toEqualTypeOf<MiddlewareClass<{}, { readonly user: OfficeUser }>>();
-  expectTypeOf(OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm' })).toEqualTypeOf<MiddlewareClass<{ readonly user: OfficeUser }, {}>>();
+  expectTypeOf(OfficeGuard.authenticate({ loginRoute: 'office.login' })).toEqualTypeOf<
+    MiddlewareClass<{}, { readonly user: OfficeUser }>
+  >();
+  expectTypeOf(OfficeGuard.confirmedPassword({ confirmRoute: 'office.confirm' })).toEqualTypeOf<
+    MiddlewareClass<{ readonly user: OfficeUser }, {}>
+  >();
   expectTypeOf(OfficeGuard.guest({ homeRoute: 'office.home' })).toEqualTypeOf<MiddlewareClass<{}, {}>>();
   expectTypeOf(OfficeGuard.throttle('login')).toEqualTypeOf<MiddlewareClass<{}, {}>>();
 
@@ -91,8 +117,11 @@ export async function twoFactorTypes(factor: GuardTwoFactor<OfficeUser>) {
   expectTypeOf(TwoFactorGuard).toEqualTypeOf<GuardDefinition<OfficeUser> & GuardTwoFactorDefinition<OfficeUser>>();
   expectTypeOf(TwoFactorGuard.TwoFactor).toEqualTypeOf<Token<GuardTwoFactor<OfficeUser>>>();
   const challenged = await factor.challenge({ code: '123456' });
+
   expectTypeOf(challenged).toEqualTypeOf<Result<OfficeUser, ChallengeError>>();
-  expectTypeOf(TwoFactorGuard.twoFactor({ setup: 'a', verify: 'b' })).toEqualTypeOf<MiddlewareClass<{ readonly user: OfficeUser }, {}>>();
+  expectTypeOf(TwoFactorGuard.twoFactor({ setup: 'a', verify: 'b' })).toEqualTypeOf<
+    MiddlewareClass<{ readonly user: OfficeUser }, {}>
+  >();
   // @ts-expect-error the guard's login page is `authenticate()`'s to send to
   TwoFactorGuard.twoFactor({ setup: 'a', verify: 'b', loginRoute: 'c' });
   // @ts-expect-error the guard's login page is `authenticate()`'s to send to
@@ -112,20 +141,24 @@ export function theOptionsPromiseWhatTheyDeliver() {
   // @ts-expect-error a guard typed as having two-factor authentication must be given the class
   const missing: GuardOptions<OfficeUser, typeof TwoFactor> = { users: OfficeUsers, tablePrefix: 'office_' };
   const promised = defineGuard('office', missing);
+
   promised.twoFactor;
 
   const given: GuardOptions<OfficeUser, typeof TwoFactor> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor };
+
   expectTypeOf(defineGuard('office', given).TwoFactor).toEqualTypeOf<Token<GuardTwoFactor<OfficeUser>>>();
 
   // The second generic stays optional: `GuardOptions<U>` has no `twoFactor`, or an undefined one.
   const plain: GuardOptions<OfficeUser> = { users: OfficeUsers, tablePrefix: 'office_' };
   const undefinedOption: GuardOptions<OfficeUser> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: undefined };
+
   expectTypeOf(defineGuard('office', plain)).toEqualTypeOf<GuardDefinition<OfficeUser>>();
   expectTypeOf(defineGuard('office', undefinedOption)).toEqualTypeOf<GuardDefinition<OfficeUser>>();
   // @ts-expect-error without the option the guard has no TwoFactor
   defineGuard('office', plain).TwoFactor;
   // @ts-expect-error GuardOptions<U> takes no TwoFactor class
   const wrong: GuardOptions<OfficeUser> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor };
+
   return wrong;
 }
 
@@ -136,12 +169,20 @@ export function aMaybeOptionPromisesNothing(maybe: typeof TwoFactor | undefined)
   defineGuard<OfficeUser, typeof TwoFactor>('office', { users: OfficeUsers, tablePrefix: 'office_' });
 }
 
-const PasskeysGuard = defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor, passkeys: Passkeys });
+const PasskeysGuard = defineGuard('office', {
+  users: OfficeUsers,
+  tablePrefix: 'office_',
+  twoFactor: TwoFactor,
+  passkeys: Passkeys,
+});
 
 export async function passkeysTypes(passkeys: GuardPasskeys<OfficeUser, Passkeys>) {
-  expectTypeOf(PasskeysGuard).toEqualTypeOf<GuardDefinition<OfficeUser> & GuardTwoFactorDefinition<OfficeUser> & GuardPasskeysDefinition<OfficeUser, Passkeys>>();
+  expectTypeOf(PasskeysGuard).toEqualTypeOf<
+    GuardDefinition<OfficeUser> & GuardTwoFactorDefinition<OfficeUser> & GuardPasskeysDefinition<OfficeUser, Passkeys>
+  >();
   expectTypeOf(PasskeysGuard.Passkeys).toEqualTypeOf<Token<GuardPasskeys<OfficeUser, Passkeys>>>();
   const signedIn = await passkeys.signIn({} as never);
+
   expectTypeOf(signedIn).toEqualTypeOf<Result<OfficeUser, PasskeyError>>();
   // What does not name a user is the app's service as it is.
   expectTypeOf(passkeys.list).toEqualTypeOf<Passkeys['list']>();
@@ -160,26 +201,58 @@ export function aGuardWithoutPasskeysHasNone() {
 export function thePasskeysOptionPromisesWhatItDelivers(maybe: typeof Passkeys | undefined) {
   // @ts-expect-error passkeys without twoFactor does not compile: a passkey is a second factor
   defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', passkeys: Passkeys });
-  // @ts-expect-error nor does the option type, with no TwoFactor class to go with it
-  const noFactor: GuardOptions<OfficeUser, undefined, typeof Passkeys> = { users: OfficeUsers, tablePrefix: 'office_', passkeys: Passkeys };
+  const noFactor: GuardOptions<OfficeUser, undefined, typeof Passkeys> = {
+    users: OfficeUsers,
+    tablePrefix: 'office_',
+    // @ts-expect-error nor does the option type, with no TwoFactor class to go with it
+    passkeys: Passkeys,
+  };
+
   void noFactor;
   // @ts-expect-error a guard typed as having passkeys must be given the class
-  const missing: GuardOptions<OfficeUser, typeof TwoFactor, typeof Passkeys> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor };
+  const missing: GuardOptions<OfficeUser, typeof TwoFactor, typeof Passkeys> = {
+    users: OfficeUsers,
+    tablePrefix: 'office_',
+    twoFactor: TwoFactor,
+  };
+
   defineGuard('office', missing).Passkeys;
 
-  const given: GuardOptions<OfficeUser, typeof TwoFactor, typeof Passkeys> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor, passkeys: Passkeys };
+  const given: GuardOptions<OfficeUser, typeof TwoFactor, typeof Passkeys> = {
+    users: OfficeUsers,
+    tablePrefix: 'office_',
+    twoFactor: TwoFactor,
+    passkeys: Passkeys,
+  };
+
   expectTypeOf(defineGuard('office', given).Passkeys).toEqualTypeOf<Token<GuardPasskeys<OfficeUser, Passkeys>>>();
 
   // The third generic stays optional: `GuardOptions<U, TF>` has no `passkeys`, or an undefined one.
-  const plain: GuardOptions<OfficeUser, typeof TwoFactor> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor, passkeys: undefined };
+  const plain: GuardOptions<OfficeUser, typeof TwoFactor> = {
+    users: OfficeUsers,
+    tablePrefix: 'office_',
+    twoFactor: TwoFactor,
+    passkeys: undefined,
+  };
+
   // @ts-expect-error without the option the guard has no Passkeys
   defineGuard('office', plain).Passkeys;
-  // @ts-expect-error GuardOptions<U, TF> takes no Passkeys class
-  const wrong: GuardOptions<OfficeUser, typeof TwoFactor> = { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor, passkeys: Passkeys };
+  const wrong: GuardOptions<OfficeUser, typeof TwoFactor> = {
+    users: OfficeUsers,
+    tablePrefix: 'office_',
+    twoFactor: TwoFactor,
+    // @ts-expect-error GuardOptions<U, TF> takes no Passkeys class
+    passkeys: Passkeys,
+  };
 
   // @ts-expect-error a value that may be undefined cannot promise the Passkeys services
   defineGuard('office', { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor, passkeys: maybe });
   // @ts-expect-error naming the class as the third generic still needs the option
-  defineGuard<OfficeUser, typeof TwoFactor, typeof Passkeys>('office', { users: OfficeUsers, tablePrefix: 'office_', twoFactor: TwoFactor });
+  defineGuard<OfficeUser, typeof TwoFactor, typeof Passkeys>('office', {
+    users: OfficeUsers,
+    tablePrefix: 'office_',
+    twoFactor: TwoFactor,
+  });
+
   return wrong;
 }

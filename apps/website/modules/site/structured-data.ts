@@ -1,5 +1,5 @@
 import type { JsonLd, JsonLdNode } from '@marmeon/react';
-import { COMPANY_NAME, COMPANY_URL, GITHUB_URL, YOUTUBE_URL } from './links.ts';
+import { COMPANY_NAME, COMPANY_URL, GITHUB_URL, YOUTUBE_URL, COMPARE_URL } from './links.ts';
 
 /** What the pages know about the site: from the `site` once-prop. */
 export interface SiteFacts {
@@ -20,7 +20,12 @@ const idOf = (site: SiteFacts, name: 'website' | 'organization' | 'software' | '
 const ref = (id: string) => ({ '@id': id });
 
 /** The organization behind the site, the operator named in the imprint: its name and URL come from `links.ts`. */
-const organization = (site: SiteFacts): GraphNode => ({ '@type': 'Organization', '@id': idOf(site, 'organization'), name: COMPANY_NAME, url: COMPANY_URL });
+const organization = (site: SiteFacts): GraphNode => ({
+  '@type': 'Organization',
+  '@id': idOf(site, 'organization'),
+  name: COMPANY_NAME,
+  url: COMPANY_URL,
+});
 
 /**
  * The entities of every page: the website, the organization behind it and the framework as source code, so that every
@@ -71,14 +76,31 @@ export function landingNodes(site: SiteFacts, description: string): GraphNode[] 
   ];
 }
 
+type Trail = { name: string; item?: string }[];
+
+/** A trail of pages as a `BreadcrumbList`; the last item names the page itself and has no `item`. */
+const breadcrumb = (id: string, trail: Trail): GraphNode => ({
+  '@type': 'BreadcrumbList',
+  '@id': id,
+  itemListElement: trail.map(({ name, item }, index) => ({
+    '@type': 'ListItem',
+    position: index + 1,
+    name,
+    ...(item === undefined ? {} : { item }),
+  })),
+});
+
 /**
  * A page of the docs: its article and its trail. `path` is the canonical path, `title` the headline; the trail ends at the page and
  * runs through the release line when there is one. `own` is the page's own path (a release line's page differs from the canonical one) and names the entities, `url` stays the canonical.
  */
-export function docsNodes(site: SiteFacts, page: { title: string; description: string; path: string; own?: string; version: string; line?: string }): GraphNode[] {
+export function docsNodes(
+  site: SiteFacts,
+  page: { title: string; description: string; path: string; own?: string; version: string; line?: string },
+): GraphNode[] {
   const url = new URL(page.path, site.origin).href;
   const own = new URL(page.own ?? page.path, site.origin).href;
-  const trail: { name: string; item?: string }[] = [
+  const trail: Trail = [
     { name: 'Home', item: `${site.origin}/` },
     { name: 'Docs', item: `${site.origin}/docs` },
     ...(page.line === undefined ? [] : [{ name: page.line, item: `${site.origin}/docs/${page.line}` }]),
@@ -97,11 +119,48 @@ export function docsNodes(site: SiteFacts, page: { title: string; description: s
       about: ref(idOf(site, 'software')),
       publisher: ref(idOf(site, 'organization')),
     },
+    breadcrumb(`${own}#breadcrumb`, trail),
+  ];
+}
+
+/** A comparison page: its article and its trail (Home, Compare, the page). `path` is the canonical path. */
+export function comparisonNodes(site: SiteFacts, page: { title: string; description: string; path: string }): GraphNode[] {
+  const url = new URL(page.path, site.origin).href;
+  return [
     {
-      '@type': 'BreadcrumbList',
-      '@id': `${own}#breadcrumb`,
-      itemListElement: trail.map(({ name, item }, index) => ({ '@type': 'ListItem', position: index + 1, name, ...(item === undefined ? {} : { item }) })),
+      '@type': 'Article',
+      '@id': `${url}#article`,
+      headline: page.title,
+      description: page.description,
+      url,
+      inLanguage: 'en',
+      isPartOf: ref(idOf(site, 'website')),
+      about: ref(idOf(site, 'software')),
+      publisher: ref(idOf(site, 'organization')),
     },
+    breadcrumb(`${url}#breadcrumb`, [
+      { name: 'Home', item: `${site.origin}/` },
+      { name: 'Compare', item: `${site.origin}${COMPARE_URL}` },
+      { name: page.title },
+    ]),
+  ];
+}
+
+/** The overview of the comparison pages: a collection page and its trail (Home, Compare). */
+export function comparisonsNodes(site: SiteFacts, description: string): GraphNode[] {
+  const url = `${site.origin}${COMPARE_URL}`;
+  return [
+    {
+      '@type': 'CollectionPage',
+      '@id': `${url}#webpage`,
+      url,
+      name: 'Marmeon compared',
+      description,
+      inLanguage: 'en',
+      isPartOf: ref(idOf(site, 'website')),
+      about: ref(idOf(site, 'software')),
+    },
+    breadcrumb(`${url}#breadcrumb`, [{ name: 'Home', item: `${site.origin}/` }, { name: 'Compare' }]),
   ];
 }
 

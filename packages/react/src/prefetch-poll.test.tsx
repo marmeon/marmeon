@@ -45,8 +45,10 @@ function B({ name }: { name: string }) {
 }
 
 let polls = 0;
+
 function Polling({ count }: { count: number }) {
   usePoll<{ count: number }>({ intervalMs: 40 }, { only: ['count'] });
+
   return <p data-testid="count">{count}</p>;
 }
 
@@ -56,15 +58,34 @@ function Lazy({ stats, list }: { stats?: number; list: { data: number[]; next: s
       <WhenVisible<{ stats?: number }> data="stats" fallback={<p data-testid="loading">Loading…</p>}>
         {() => <p data-testid="stats">{stats}</p>}
       </WhenVisible>
-      <ul data-testid="list">{list.data.map((item) => <li key={item}>{item}</li>)}</ul>
-      {list.next && <WhenVisible always reload={{ data: { cursor: list.next }, only: ['list'], preserveUrl: true }} fallback={<p data-testid="more">Loading more…</p>} />}
+      <ul data-testid="list">
+        {list.data.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+      {list.next && (
+        <WhenVisible
+          always
+          reload={{ data: { cursor: list.next }, only: ['list'], preserveUrl: true }}
+          fallback={<p data-testid="more">Loading more…</p>}
+        />
+      )}
     </div>
   );
 }
 
 const pages: Record<string, PageComponent> = { Links, B, Polling, Lazy };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
-const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null });
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
+const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+});
 const respond = (body: PageObject) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
 
 let server: (url: string, init: RequestInit) => Response | Promise<Response>;
@@ -78,7 +99,12 @@ beforeEach(() => {
   document.body.replaceChildren(container);
   requests = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
-    requests.push({ url: String(input).replace(window.location.origin, ''), method: init.method ?? 'GET', headers: { ...(init.headers as Record<string, string>) } });
+    requests.push({
+      url: String(input).replace(window.location.origin, ''),
+      method: init.method ?? 'GET',
+      headers: { ...(init.headers as Record<string, string>) },
+    });
+
     return server(String(input).replace(window.location.origin, ''), init);
   });
 });
@@ -90,18 +116,27 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} />));
+  await act(async () =>
+    root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} />),
+  );
 }
 
 const $ = (selector: string) => container.querySelector(selector);
 const wait = (ms: number) => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
 const pointer = (testId: string, type: 'mouseover' | 'mouseout' | 'mousedown') =>
-  act(async () => void $(`[data-testid="${testId}"]`)!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, relatedTarget: document.body })));
+  act(
+    async () =>
+      void $(`[data-testid="${testId}"]`)!.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, button: 0, relatedTarget: document.body }),
+      ),
+  );
 
 describe('<Link prefetch>', () => {
   beforeEach(() => {
-    server = (url) => respond(page('B', new URL(url, location.href).pathname, { name: `page ${new URL(url, location.href).pathname}` }));
+    server = (url) =>
+      respond(page('B', new URL(url, location.href).pathname, { name: `page ${new URL(url, location.href).pathname}` }));
   });
 
   it('fetches the page when the pointer rests on the link — the click shows it without asking again', async () => {
@@ -148,6 +183,7 @@ describe('<Link> to an action', () => {
     server = () => respond(page('B', '/b', { name: 'signed out' }));
     await mount(page('Links', '/a'));
     let submitted = 0;
+
     container.addEventListener('submit', () => submitted++, true);
     expect($('[data-testid="post"]')!.closest('form')?.getAttribute('action')).toBe('/logout');
     await act(async () => ($('[data-testid="post"]') as HTMLButtonElement).click());
@@ -186,6 +222,7 @@ describe('usePoll', () => {
     await mount(page('Polling', '/a', { count: 0 }));
     await wait(100);
     const polled = requests.length;
+
     expect(polled).toBeGreaterThanOrEqual(1);
     expect(requests[0]!.headers).toMatchObject({ 'x-marmeon-partial-data': 'count' });
     expect($('[data-testid="count"]')!.textContent).toBe(String(polls));
@@ -193,6 +230,7 @@ describe('usePoll', () => {
     visibility('hidden');
     await wait(150);
     const hidden = requests.length;
+
     expect(hidden - polled).toBeLessThanOrEqual(1); // a turn already under way may finish
     visibility('visible');
     await wait(20);
@@ -200,6 +238,7 @@ describe('usePoll', () => {
 
     await act(async () => root.unmount());
     const stopped = requests.length;
+
     await wait(150);
     expect(requests.length).toBe(stopped);
     await mount(page('Polling', '/a', { count: 0 })); // for afterEach
@@ -215,18 +254,23 @@ class FakeObserver {
     this.#callback = callback;
     FakeObserver.all.push(this);
   }
+
   observe(element: Element) {
     this.observed.add(element);
   }
+
   unobserve(element: Element) {
     this.observed.delete(element);
   }
+
   disconnect() {
     this.observed.clear();
   }
+
   static show() {
     for (const observer of FakeObserver.all) {
       const entries = [...observer.observed].map((target) => ({ target, isIntersecting: true }) as IntersectionObserverEntry);
+
       if (entries.length > 0) observer.#callback(entries, observer as unknown as IntersectionObserver);
     }
   }
@@ -238,9 +282,16 @@ describe('<WhenVisible>', () => {
     vi.stubGlobal('IntersectionObserver', FakeObserver);
     server = (url, init) => {
       const only = (init.headers as Record<string, string>)['x-marmeon-partial-data'];
+
       if (only === 'stats') return respond(page('Lazy', '/a', { stats: 42 }));
       const cursor = new URL(url, location.href).searchParams.get('cursor');
-      return respond({ ...page('Lazy', `/a?cursor=${cursor}`, { list: cursor === 'p2' ? { data: [3, 4], next: 'p3' } : { data: [5], next: null } }), deepMergeProps: ['list'] });
+
+      return respond({
+        ...page('Lazy', `/a?cursor=${cursor}`, {
+          list: cursor === 'p2' ? { data: [3, 4], next: 'p3' } : { data: [5], next: null },
+        }),
+        deepMergeProps: ['list'],
+      });
     };
   });
   afterEach(() => void vi.unstubAllGlobals());

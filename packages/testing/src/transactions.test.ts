@@ -24,21 +24,27 @@ class DeferInTransactionController extends Controller {
     this.#connections = connections;
     this.#after = after;
   }
+
   async handle() {
     const db = this.#connections.get<NotesTables>();
+
     await this.#connections.transaction(async () => {
       await db.insertInto('notes').values({ title: 'in the request' }).execute();
       // Registered inside the transaction — runs after the response, on its own.
       this.#after.defer(async () => {
         await gate.open.promise;
         try {
-          await db.insertInto('notes').values({ title: `deferred, in a transaction: ${inTransaction()}` }).execute();
+          await db
+            .insertInto('notes')
+            .values({ title: `deferred, in a transaction: ${inTransaction()}` })
+            .execute();
           gate.outcome.resolve('written');
         } catch (error) {
           gate.outcome.resolve(error);
         }
       });
     });
+
     return Response.json({ ok: true });
   }
 }
@@ -47,7 +53,12 @@ const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
 
 describe.each(drivers)('work after the response on %s', (driver) => {
-  const env = { APP_KEY: generateKey(), ...(driver === 'pgsql' ? { DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL } : { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' }) };
+  const env = {
+    APP_KEY: generateKey(),
+    ...(driver === 'pgsql'
+      ? { DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL }
+      : { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' }),
+  };
   const definition: ApplicationDefinition = {
     root: workspaceTempDir('marmeon-testing-db-'),
     discover: false,
@@ -66,6 +77,7 @@ describe.each(drivers)('work after the response on %s', (driver) => {
     gate.outcome = Promise.withResolvers();
     const app = await createTestApp(definition, { env, database: 'refresh' });
     const connections = app.make(Connections);
+
     // A request handled inside a transaction (in-process), which rolls back after the response.
     await connections
       .transaction(async () => {

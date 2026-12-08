@@ -40,32 +40,70 @@ export interface SsrOptions {
  * An error in the shell rejects (the server then sends the page without markup); an error in a boundary is reported
  * through `onError`, and the browser renders that boundary. See docs/pages.md#server-rendering.
  */
-export function createSsrRenderer(resolve: ResolvePage, { title = defaultTitle, routes, layout, messages, layer }: SsrOptions = {}): SsrRender {
+export function createSsrRenderer(
+  resolve: ResolvePage,
+  { title = defaultTitle, routes, layout, messages, layer }: SsrOptions = {},
+): SsrRender {
   // A `<Head>`'s script or style carries the response's CSP nonce — the rest of its tags need none.
-  const head = (collector: HeadCollector, nonce?: string, urls?: { appUrl?: string; warn?: (message: string) => void; languages?: HeadLanguages }) =>
-    renderHead(collector, title, (tag) => renderToStaticMarkup(markServerTag(nonce ? withNonce(tag, nonce) : tag)), { ...urls, nonce });
+  const head = (
+    collector: HeadCollector,
+    nonce?: string,
+    urls?: { appUrl?: string; warn?: (message: string) => void; languages?: HeadLanguages },
+  ) =>
+    renderHead(collector, title, (tag) => renderToStaticMarkup(markServerTag(nonce ? withNonce(tag, nonce) : tag)), {
+      ...urls,
+      nonce,
+    });
 
-  return async (page, { complete = false, onError, onWarning, signal, resolveIsland, resolveDeferred, nonce, placeholder, appUrl: configuredUrl } = {}) => {
+  return async (
+    page,
+    {
+      complete = false,
+      onError,
+      onWarning,
+      signal,
+      resolveIsland,
+      resolveDeferred,
+      nonce,
+      placeholder,
+      appUrl: configuredUrl,
+    } = {},
+  ) => {
     // The browser reads the same origin from the first document, which carries none for a value that is no http(s) URL.
     const appUrl = httpOrigin(configuredUrl);
+
     if (configuredUrl && appUrl === undefined && isDevelopment()) {
-      onWarning?.(`[marmeon] The app's URL (APP_URL) "${configuredUrl}" is not an http(s) URL: relative addresses in the head and of useAbsoluteUrl() are left out.`);
+      onWarning?.(
+        `[marmeon] The app's URL (APP_URL) "${configuredUrl}" is not an http(s) URL: relative addresses in the head and of useAbsoluteUrl() are left out.`,
+      );
     }
+
     const languages = languagesOf(page);
-    const urls = { ...(appUrl ? { appUrl } : {}), ...(languages ? { languages } : {}), ...(isDevelopment() && onWarning ? { warn: onWarning } : {}) };
+    const urls = {
+      ...(appUrl ? { appUrl } : {}),
+      ...(languages ? { languages } : {}),
+      ...(isDevelopment() && onWarning ? { warn: onWarning } : {}),
+    };
     // A deep link's layers render with the page, in the shell: the layer stack and their views are loaded first.
     const [Component, catalog] = await Promise.all([
       resolve(viewName(resolve, page.component, page.props)),
       loadPageMessages(page, messages),
       ...(page.layers?.length ? [loadLayerStack(), ...page.layers.map((layered) => loadView(resolve, layered.component))] : []),
     ]);
+
     if (placeholder !== undefined && !Component.placeholder) {
-      throw new Error(`[${page.component}] has no placeholder: set \`${fileViewName(page.component)}.placeholder = …\` on the view (see docs/navigation.md#instant-visits).`);
+      throw new Error(
+        `[${page.component}] has no placeholder: set \`${fileViewName(page.component)}.placeholder = …\` on the view (see docs/navigation.md#instant-visits).`,
+      );
     }
+
     if (Component.ssr === false && placeholder === undefined) return { html: '', head: head(createHeadCollector(), nonce, urls) };
     const whole = complete || placeholder !== undefined || Component.ssr === 'complete';
     // Deferred groups stream with the page — not when it is sent whole: they are computed once the headers are out.
-    const streamedProps = !whole && resolveDeferred ? Object.entries(page.deferredProps ?? {}).flatMap(([group, props]) => (props.length > 0 ? [group] : [])) : [];
+    const streamedProps =
+      !whole && resolveDeferred
+        ? Object.entries(page.deferredProps ?? {}).flatMap(([group, props]) => (props.length > 0 ? [group] : []))
+        : [];
     const rendered: PageObject = streamedProps.length > 0 ? { ...page, streamedProps } : page;
     // Per render: each island and group is asked once (two identical islands share one request), nothing outlives it.
     const ssr = ssrResolvers(resolveIsland, resolveDeferred);
@@ -103,17 +141,20 @@ export function createSsrRenderer(resolve: ResolvePage, { title = defaultTitle, 
           if (signal?.aborted) return SSR_ERROR_DIGEST;
           if (shellReady) onError?.(error);
           else recovered.push(error);
+
           // All the browser learns about it (in production React sends no message): that the server failed here.
           return SSR_ERROR_DIGEST;
         },
       },
     );
+
     // Islands included: bots and `ssr = 'complete'` pages get every island's markup in the HTML.
     if (whole) await stream.allReady;
     shellReady = true;
     for (const error of recovered) onError?.(error);
     // What streams in from here on comes after the document head.
     collector.sealed = true;
+
     return { html: stream, head: head(collector, nonce, urls), ...(streamedProps.length > 0 ? { streamedProps } : {}) };
   };
 }
@@ -130,6 +171,7 @@ function fileViewName(component: string): string {
 
 function lateHead(component: string, title: string | undefined): string {
   const what = title === undefined ? 'A <Head>' : `<Head title="${title}">`;
+
   return (
     `${what} in [${component}] rendered after the document head was sent: it is inside a Suspense boundary that was ` +
     "still loading when the shell streamed, so the server's HTML misses it (the browser adds it once it hydrates; " +

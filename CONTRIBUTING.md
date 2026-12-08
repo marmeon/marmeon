@@ -62,10 +62,10 @@ Optional: [zizmor](https://docs.zizmor.sh) (`brew install zizmor` or `uv tool in
 ## Before you open a pull request
 
 ```sh
-pnpm run ci            # every check CI runs: build, typecheck, lint, the test suites, sizes, types, docs, tarballs, image, release, workflows
+pnpm run ci            # every check CI runs: build, typecheck, lint, format, the test suites, sizes, types, docs, tarballs, image, release, workflows
 ```
 
-`pnpm ci` without `run` is pnpm's own clean install — it checks nothing. The run has 18 parts (`pnpm run ci --list`;
+`pnpm ci` without `run` is pnpm's own clean install — it checks nothing. The run has 19 parts (`pnpm run ci --list`;
 [The repository](#the-repository) names them); some of them: `pnpm run ci --only test,lint`. `pack:smoke` and `image` need the
 package store, the registry and Docker, `zizmor` needs [zizmor](#the-workflows-zizmor) — without them they are reported as skipped, which is not green.
 
@@ -97,7 +97,7 @@ apps/blank-app    an app without modules: what create-marmeon --minimal writes (
 examples/*        demos on the starter kit, each an overlay (files, edits, commands) that pack:smoke applies to its kit app and runs
 apps/website      the documentation as a Marmeon app: docs/*.md and the policies at the root (pnpm website:dev; apps/website/Dockerfile, deploy/website)
 docs              the documentation's pages, in the order apps/website/docs.config.ts lists them
-scripts/ci.ts     pnpm run ci — its 18 parts, from the build to the release rules (below)
+scripts/ci.ts     pnpm run ci — its 19 parts, from the build to the release rules (below)
 scripts/bench     pnpm bench — the start and the request path, measured (never a gate)
 scripts/test      the test suite's temporary directory per run, tempDir() and workspaceTempDir() — the repository's own, not exported by a package
                   (pnpm test fails when a test leaves an entry behind)
@@ -126,8 +126,8 @@ pnpm csp:probe --app apps/web-app --build --throwaway   # the CI check in headle
 probe an already running app. For the workspace web app, `--throwaway` pins the database settings to fresh SQLite files and seeds them
 in development mode before starting the built app in production mode. CI runs this command in the check job.
 
-`pnpm run ci` runs 18 parts one after the other, each with its exit code and time, and fails when one is red: `build`,
-`typecheck`, `lint`, `check:source` ([below](#rules-over-the-source-pnpm-checksource)), `test`, then `test:pgsql`, `test:redis`,
+`pnpm run ci` runs 19 parts one after the other, each with its exit code and time, and fails when one is red: `build`,
+`typecheck`, `lint`, `format`, `check:source` ([below](#rules-over-the-source-pnpm-checksource)), `test`, then `test:pgsql`, `test:redis`,
 `test:s3` and `test:mysql` against this repository's containers (`compose.yaml`, started as needed), `size` (the bundle sizes against the base commit —
 [The bundle sizes](#the-bundle-sizes)), `types:check` (the apps' generated route and table types are current), `api:check` (each package's `api.md` matches its built declarations — [The API snapshot](#the-api-snapshot)), `website:check`,
 `pack:check`, `pack:smoke`, `image` (the starter kit's image from `make:docker`, then the docs' image), `check-release` and `zizmor`
@@ -136,8 +136,8 @@ in development mode before starting the built app in production mode. CI runs th
 `--only a,b`, `--skip a,b`, `--bail`, `--no-compose` (the databases already run) and `--list` choose; `--shard i/n` runs one n-th
 of the files of the selected test parts (Vitest's `--shard`; with no test part selected it is an error). `ci.yml` splits the parts
 into jobs that run side by side (the checks, the tests as three shards `test (1/3)` to `test (3/3)`, the tarballs, the image,
-Postgres as two shards `test:pgsql (1/2)` and `(2/2)`, Redis, MySQL, S3, zizmor); a shard builds for itself, and a job's name is what a required
-check of the repository would list. The job `test:pgsql` only waits for both Postgres shards and fails unless they passed, so the
+Postgres as two shards `test:pgsql (1/2)` and `(2/2)`, Redis, MySQL as two servers `test:mysql (8.4)` and `test:mysql (9.7)`, S3, zizmor); a shard builds for itself, and a job's name is what a required
+check of the repository would list. The jobs `test:pgsql` and `test:mysql` only wait for both Postgres shards and both MySQL servers and fail unless they passed, so the
 name a required check lists stays the same.
 
 ### The test suites against real services
@@ -152,7 +152,7 @@ pnpm test:pgsql   # MARMEON_TEST_PGSQL_URL, DB_DRIVER=pgsql and DB_URL → postg
 pnpm test:redis   # MARMEON_TEST_REDIS_URL=redis://127.0.0.1:56379
 pnpm test:s3      # MARMEON_TEST_S3_ENDPOINT=http://127.0.0.1:56333
                   # (MARMEON_TEST_S3_KEY / MARMEON_TEST_S3_SECRET default to the compose identity)
-pnpm test:mysql   # MARMEON_TEST_MYSQL_URL, DB_DRIVER=mysql and DB_URL → mysql://root:secret@127.0.0.1:53306/marmeon (MySQL 8.4)
+pnpm test:mysql   # MARMEON_TEST_MYSQL_URL, DB_DRIVER=mysql and DB_URL → mysql://root:secret@127.0.0.1:53306/marmeon (MySQL 8.4; CI also runs 9.7)
 ```
 
 Each of them runs only the test files that use its service, not the whole suite again. `scripts/test/services.ts` derives the
@@ -320,9 +320,11 @@ checked over every file of the repository — tracked, or new and not ignored. E
    ([Writing documentation](#writing-documentation)) — every page is written. The pages, the packages' READMEs, the root
    `README.md`, the three policies the docs show (`UPGRADING.md`, `CONTRIBUTING.md`, `SECURITY.md`), what every new app copies
    (the starter's template `packages/create-marmeon/template/` and the packages' stubs `packages/<name>/stubs/`) and what a
-   reader of one of the apps sees first (its `README.md` and `.env` files), and the website's own pages
-   (`apps/website/modules/site/`) compare Marmeon with no other framework. Each part is
-   an entry of `DOC_TEXT_RULES` with its pattern and the files it reads.
+   reader of one of the apps sees first (its `README.md` and `.env` files), the examples (`examples/`) and the skills the CLI
+   ships (`packages/cli/skills/`) compare Marmeon with no other framework. Each part is an entry of `DOC_TEXT_RULES` with its
+   pattern and the files it reads; the names the pattern lists are the tools the website compares Marmeon with, so extend it when the
+   website compares a new one. A line is matched on its own, so a name broken across two lines is missed. The website's own pages (`apps/website/modules/site/`) and its comparison pages
+   (`apps/website/content/compare/`) are not read, because the site may name other tools.
 6. **The framework's messages speak to app developers**: no string of a package's code (`packages/<name>/src/`, tests and
    fixtures aside) or of its launchers (`packages/<name>/bin/*.js`) names a decision number, a wave or another framework —
    errors, warnings, solutions, command descriptions and output, the files the `make:*` generators write and the devtools'
@@ -1067,6 +1069,29 @@ mark. Seven rules:
 A change of format also changes its row in the [public list](docs/releases.md#stored-and-wire-formats) and, where it helps a
 mixed fleet, [the deployment page](docs/deployment.md#what-else-a-mixed-fleet-does).
 
+### Formatting
+
+The code (`.ts`, `.tsx`, `.js`, and `.mts`, `.cts`, `.mjs`, `.cjs`, `.jsx`) is formatted by oxfmt, configured in `.oxfmtrc.json` (line
+width 130, single quotes, semicolons). `pnpm format` writes it; `pnpm format:check` is the `format` part of `pnpm run ci` and fails
+on a file that would change. Everything that is not code stays as written: markdown, JSON, YAML, CSS and HTML. So do the files a
+test or a check compares byte for byte, each with its reason in `ignorePatterns`: the generators' output (`bootstrap/routes.ts`,
+`bootstrap/database.d.ts`), the stubs `make:*` copies into an app, the `make:resource` reference in
+`apps/web-app/modules/bookmarks`, the example files that the docs pages show, the migrations of apps, the starter template and
+fixtures (a migration that has run is history, its checksum is recorded) and the tracked output of `tsc`. Formatting the stubs would
+change what the generators write, which is a change of its own.
+
+oxfmt adds no blank line; it removes one right after an opening brace and folds several into one. The blank lines it keeps are
+the author's, and the ones that must exist come from two rules of `@stylistic/eslint-plugin` in the root `.oxlintrc.json`: a
+blank line before `return`, after a block, after a run of declarations and after a directive, and between class members unless
+the one before is a single line. `pnpm format` runs oxfmt, then `oxlint --fix`, then oxfmt again, so one run leaves a tree on
+which `format:check` and `pnpm lint` are green. `format:check` does not look at blank lines: `pnpm lint` enforces them. And
+`oxlint --fix` applies every safe fix of the lint, not only the blank lines. The apps carry their own `.oxlintrc.json` (the preset of
+`marmeon make:lint-config`), so the rules do not reach them; the preset is an app's choice and stays as it is.
+
+A line break can part a comment from the line it governs: an `// oxlint-disable-next-line` or `// @ts-expect-error` then sits
+above the first line of a statement that now spans several, and `pnpm lint` or `pnpm typecheck` reports it. Move the comment to the
+line that is reported. In an editor, run `oxfmt --lsp` (or the Oxc extension) with the repository's config.
+
 ### Lint
 
 The repository lints itself with `pnpm lint` (`oxlint --deny-warnings`, part of `pnpm run ci`): the root `.oxlintrc.json` has
@@ -1075,7 +1100,12 @@ brands such as `readonly #event = true`, deliberate copies before deleting while
 chain. The apps carry the preset of `marmeon make:lint-config` — `apps/web-app` with `--boundaries`, `apps/blank-app` without —
 which oxlint takes for their files instead: nested configs replace, they do not merge.
 
-Two rules of `eslint-plugin-regexp` (loaded as an oxlint JS plugin) refuse regular expressions that run in super-linear time:
+Two plugins load as oxlint JS plugins. `@stylistic/eslint-plugin` brings `padding-line-between-statements` and
+`lines-between-class-members` (see [Formatting](#formatting)); they are switched off for the files that stay byte for byte, the same
+set as `.oxfmtrc.json`'s `ignorePatterns` (apart from the files of other types, `dist/` and `.tmp/`, which oxlint does not read, and the files of an app, which oxlint reads with the app's own config), and the
+`apps/*` preset does not carry them.
+
+Two rules of `eslint-plugin-regexp` (the other plugin) refuse regular expressions that run in super-linear time:
 `no-super-linear-backtracking` and `no-super-linear-move`, the latter catching trims such as `/^[. ]+|[. ]+$/g`, which restart at every
 character of a long run. They apply to `packages/*/{src,bin,stubs}` only — code an app runs, where text from a request or a user
 must not tie up the event loop — not to tests, fixtures, `scripts/` or the apps. Rewrite before allowing: `(?<!x)x+$` starts a
@@ -1101,7 +1131,8 @@ by hand. It applies to the repository only: the `apps/*` preset does not carry i
   cannot be compared whole, prove first that it is the right page, then allow the negative check with a reason.
 
 `scripts/lint.test.ts` copies the config and the plugin into a temporary directory and compares the exact hits of sample files,
-so a rule that loads but stops reporting turns that test red.
+so a rule that loads but stops reporting turns that test red. It does the same for the two blank-line rules, and it compares the
+paths of the formatter's ignore list with those of the lint override that switches them off.
 
 A lint-disable comment gives its reason after ` -- `; `check:source` refuses one without ([rule 13](#rules-over-the-source-pnpm-checksource)).
 
@@ -1214,7 +1245,8 @@ other page.
   leaves out the imports the page has already shown.
 - **Tone.** Address the reader as "you", in the present tense and the active voice. One idea per sentence. No chains of
   parentheses, no strings of abbreviations, no marketing adjectives. No decision numbers and no wave numbers, and no comparisons
-  with other frameworks: a page stands on its own.
+  with other frameworks: a page stands on its own. The website's comparison pages (`apps/website/content/compare/`) are the one
+  place that compares, and they argue for Marmeon's combined set — see [Comparison pages](#comparison-pages).
 - **Callouts, sparingly** — at most about one per section: `> [!NOTE]` for extra knowledge, `> [!WARNING]` for security and data
   loss, `> [!TIP]` for a shortcut.
 - **Security defaults** get two to four sentences: what the default does, why, and how to change it on purpose.
@@ -1252,6 +1284,41 @@ other page.
 
 When the code and a README disagree, the code is right: describe what it does, and report the difference (or the bug) rather
 than writing around it.
+
+### Comparison pages
+
+The website compares Marmeon with other tools on `/compare`. The pages are Markdown files in `apps/website/content/compare/`,
+one per entry of `apps/website/modules/site/comparisons.ts`. Adding a page means a registry entry (slug, name, kind, summary, a
+description of 50 to 160 characters, the "as of" month and version, a `group` that is one of `GROUPS` and a claim per feature key in
+`features`; `label` and `plural` are optional) and its file. The start stops with one message that
+lists every problem it finds in the registry and the files, such as a missing or unlisted file, a wrong heading, a code block, a
+link that is no page, or a description outside 50 to 160 characters.
+
+- **Argue for the set, with facts.** Marmeon exists because other tools do not offer its pieces as one set, and a page may say so:
+  the lead and "How they differ" say plainly what Marmeon gives that the other tool does not. `When <Name> is the better choice`
+  lists only the cases Marmeon does not cover, in two to five bullets of one or two sentences each, without hedging. It never counts what Marmeon reaches
+  through an extension point (its own providers, OpenID Connect) or what comes from the platform underneath (Postgres
+  extensions, React itself), and that section names no tool but `<Name>`. The Tone rules apply, and no marketing adjectives. The other tool's official documentation sets what it ships: a piece its documentation does not include is one you bring yourself, and the page may say so. Any other claim about the other tool needs a source like any other fact, and the page never invents details of what is missing.
+- **Claims about features.** Each registry entry rates the other tool on every key of `FEATURES` with a status (built in, partly,
+  hosted service, bring your own). The content test checks each claim: a source that is an https URL, not on marmeon.com, and listed
+  under `## Sources`; a note of 1 to 120 characters, without a trailing period or a marketing word, for every status but built in.
+  The scope rule is the one claim without a source: `scope: true`, for bring-your-own only, with a note that starts "Not covered by".
+  The entries stand in `GROUPS` order. The page shows each status as a badge with its note; the source is never shown. Marmeon's own side comes from `MARMEON_FEATURES`.
+  `/compare` opens with a matrix of these statuses (a shape and a hidden word per cell, a legend under it, Marmeon first, then the rows in registry order), followed by the cards under a heading per group in `GROUPS` order.
+- **`When Marmeon is the better choice`** says what the set gives in a concrete situation, and each item links the docs that back it. It never invents a gap of the other tool: a claim that the other tool lacks something rests on a status other than built in or on a fact from its documentation.
+- **Facts about Marmeon** come only from `docs/` and the code, and each claim links its docs page with an anchor.
+- **Facts about the other tool** come only from its official documentation. List each source under `## Sources` in the file (it is listed there, not shown on the page), and
+  update the registry's `asOf` month and version whenever you re-check a fact.
+- **No code of the other tool.** A code block is refused when the app starts, so name its features in text. Inline code is for
+  Marmeon's own names. No logos.
+- **Sections**, in this order, under the heading `# Marmeon vs <Name>` and a short lead: `## What each is`, `## At a glance` (a
+  table; first column the row labels, second column Marmeon), `## How they differ`, `## When Marmeon is the better choice`, `## When <Name> is the better choice` (with a plural `name`: "are"), the optional `## Using Marmeon with <Name>`, `## Moving from <Name>` and `## Sources`. The page lays them out as cards, a status checklist and a table: under "At a glance" the checklist comes first (a badge per feature for Marmeon and for the other tool, with a legend), then the table under "In detail". "What each is" holds exactly two
+  paragraphs (Marmeon first, then the other tool), "How they differ" one `###` heading per topic and no text before the first.
+  The two "better choice" sections hold nothing but one list each, side by side: five to eight items for Marmeon, each with a link to a page of the docs, and two to five for the other tool. `Using Marmeon with <Name>` is prose or a list with at least one link to the docs, for a page where the two work together; it comes before `Moving from <Name>`.
+- **Links** are written as on GitHub, relative to the file (`../../../../docs/routing.md#route-model-binding`). The website's
+  links test (`apps/website/modules/docs/links.test.ts`) follows each one to its anchor.
+- **The content test** (`apps/website/modules/site/compare-content.test.ts`) also enforces the section order, those shapes, a table, https sources that are
+  not on marmeon.com, the shapes of the "as of" month and version, and a list of marketing words. Images render as their alt text, so no logo can show.
 
 ## Reporting a vulnerability
 

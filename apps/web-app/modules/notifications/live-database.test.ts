@@ -18,7 +18,13 @@ const FIREFOX = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15.6; rv:142.0) Gecko/20
 const channelOf = (user: User) => notificationsChannel({ type: 'user', id: user.id });
 
 const hintRows = async (app: TestApp) =>
-  (await sql<{ id: number | string; channel: string | null; message: string }>`select id, channel, message from live_hints order by id`.execute(app.make(Connections).get())).rows;
+  (
+    await sql<{
+      id: number | string;
+      channel: string | null;
+      message: string;
+    }>`select id, channel, message from live_hints order by id`.execute(app.make(Connections).get())
+  ).rows;
 
 describe('LIVE_DRIVER=database in the web app', () => {
   it('a notification sent by a queue worker reaches the open bell through the live_hints table, and so does a hint another process writes', async () => {
@@ -28,7 +34,9 @@ describe('LIVE_DRIVER=database in the web app', () => {
     await tab.hello();
 
     // A sign-in queues the SignedIn listener; the worker's run notifies Ada.
-    await app.post('/login', { form: { email: ada.email, password: 'password' }, headers: { 'user-agent': FIREFOX } }).assertRedirect('/users/me');
+    await app
+      .post('/login', { form: { email: ada.email, password: 'password' }, headers: { 'user-agent': FIREFOX } })
+      .assertRedirect('/users/me');
     await app.queue.work();
     app.notifications.assertSent({ type: 'user', id: ada.id }, NewSignInNotification);
     await app.notifications.deliver();
@@ -40,7 +48,9 @@ describe('LIVE_DRIVER=database in the web app', () => {
     expect(tab.hints).toEqual([{ channel: channelOf(ada), only: null, seq: Number(mine[0]!.id) }]); // the number of a channel is its row id
 
     // Another process (a worker on this machine) inserts a hint: only the poll can bring it to this tab.
-    await sql`insert into live_hints (channel, message, created_at) values (${channelOf(ada)}, ${JSON.stringify({ v: 1, kind: 'refresh', channel: channelOf(ada), only: ['unread'] })}, ${Date.now()})`.execute(app.make(Connections).get());
+    await sql`insert into live_hints (channel, message, created_at) values (${channelOf(ada)}, ${JSON.stringify({ v: 1, kind: 'refresh', channel: channelOf(ada), only: ['unread'] })}, ${Date.now()})`.execute(
+      app.make(Connections).get(),
+    );
     await tab.waitFor(2);
     expect(tab.hints[1]).toMatchObject({ channel: channelOf(ada), only: ['unread'] });
     expect(tab.hints[1]!.seq).toBeGreaterThan(tab.hints[0]!.seq);

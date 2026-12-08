@@ -24,7 +24,12 @@ function within<T>(promise: Promise<T>, ms = 3000): Promise<T> {
 }
 
 async function createHits(db: Kysely<any>): Promise<void> {
-  await db.schema.createTable('hits').ifNotExists().addColumn('key', 'text', (c) => c.primaryKey()).addColumn('n', 'integer', (c) => c.notNull()).execute();
+  await db.schema
+    .createTable('hits')
+    .ifNotExists()
+    .addColumn('key', 'text', (c) => c.primaryKey())
+    .addColumn('n', 'integer', (c) => c.notNull())
+    .execute();
 }
 
 /** One rate-limit hit: a single atomic statement, like the cache's `increment`. */
@@ -34,6 +39,7 @@ async function hit(db: Kysely<any>, key = 'login'): Promise<void> {
 
 async function count(db: Kysely<any>, key = 'login'): Promise<number> {
   const { rows } = await sql<{ n: number }>`select n from hits where key = ${key}`.execute(db);
+
   return Number(rows[0]?.n ?? 0);
 }
 
@@ -43,6 +49,7 @@ describe.each(otherDrivers)('connections.infrastructure() on %s — outside of t
 
   beforeAll(async () => {
     const fresh = await freshDatabase(driver, { managed: false });
+
     drop = fresh.drop;
     connections = new Connections({ connections: { default: fresh.options }, root: '/', logger: silent });
     await createHits(connections.get());
@@ -54,6 +61,7 @@ describe.each(otherDrivers)('connections.infrastructure() on %s — outside of t
 
   it('works on the same database as the connection, and its writes are there for everyone', async () => {
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await hit(infrastructure);
     await hit(infrastructure);
     expect(await count(connections.get())).toBe(2);
@@ -61,13 +69,18 @@ describe.each(otherDrivers)('connections.infrastructure() on %s — outside of t
   });
 
   it('runs single statements only — no transactions of its own', async () => {
-    await expect(connections.infrastructure('default', USAGE).transaction().execute(async () => {})).rejects.toThrow(
-      'The counter runs single statements on its own connection — it has no transactions.',
-    );
+    await expect(
+      connections
+        .infrastructure('default', USAGE)
+        .transaction()
+        .execute(async () => {}),
+    ).rejects.toThrow('The counter runs single statements on its own connection — it has no transactions.');
   });
 
   it('refuses an unknown connection', () => {
-    expect(() => connections.infrastructure('cache', USAGE)).toThrow('Database connection "cache" is not configured. Known: default.');
+    expect(() => connections.infrastructure('cache', USAGE)).toThrow(
+      'Database connection "cache" is not configured. Known: default.',
+    );
   });
 });
 
@@ -75,7 +88,14 @@ describe('connections.infrastructure() on SQLite', () => {
   let directory: string;
   let open: Connections | undefined;
   const connect = (named: Record<string, ConnectionOptions>) =>
-    (open = new Connections({ connections: { default: { driver: 'sqlite', database: join(directory, 'app.sqlite'), managed: false }, ...Object.fromEntries(Object.entries(named).map(([key, options]) => [key, { ...options, managed: false }])) }, root: directory, logger: silent }));
+    (open = new Connections({
+      connections: {
+        default: { driver: 'sqlite', database: join(directory, 'app.sqlite'), managed: false },
+        ...Object.fromEntries(Object.entries(named).map(([key, options]) => [key, { ...options, managed: false }])),
+      },
+      root: directory,
+      logger: silent,
+    }));
 
   beforeAll(() => {
     directory = tempDir('marmeon-infrastructure-');
@@ -83,13 +103,16 @@ describe('connections.infrastructure() on SQLite', () => {
   afterEach(async () => {
     await open?.destroy();
     open = undefined;
-    for (const file of ['app.sqlite', 'system.sqlite']) for (const suffix of ['', '-wal', '-shm']) rmSync(join(directory, `${file}${suffix}`), { force: true });
+    for (const file of ['app.sqlite', 'system.sqlite'])
+      for (const suffix of ['', '-wal', '-shm']) rmSync(join(directory, `${file}${suffix}`), { force: true });
   });
 
   it('without a file of its own: refuses loudly inside a transaction of that file — never joins, never hangs', async () => {
     const connections = connect({});
+
     await createHits(connections.get());
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await expect(
       within(
         connections.transaction(async () => {
@@ -112,6 +135,7 @@ describe('connections.infrastructure() on SQLite', () => {
 
   it('waits for another call chain’s transaction on the shared file — like every query there', async () => {
     const connections = connect({});
+
     await createHits(connections.get());
     const infrastructure = connections.infrastructure('default', USAGE);
     const order: string[] = [];
@@ -123,6 +147,7 @@ describe('connections.infrastructure() on SQLite', () => {
       await sleep(50);
       order.push('transaction done');
     });
+
     await inside;
     // Another request, outside of any transaction: it waits for the file's connection, then runs.
     await within(hit(infrastructure).then(() => order.push('hit')));
@@ -132,8 +157,10 @@ describe('connections.infrastructure() on SQLite', () => {
 
   it('with a file of its own: works inside a transaction of the app, and its writes survive that rollback', async () => {
     const connections = connect({ system: { driver: 'sqlite', database: 'system.sqlite' } });
+
     await createHits(connections.get('system'));
     const infrastructure = connections.infrastructure('system', USAGE);
+
     await expect(
       within(
         connections.transaction(async () => {
@@ -148,22 +175,29 @@ describe('connections.infrastructure() on SQLite', () => {
 
   it('another connection name for the SAME file is no way out: the transaction holds the file', async () => {
     const connections = connect({ alias: { driver: 'sqlite', database: 'app.sqlite' } });
+
     await createHits(connections.get());
     const infrastructure = connections.infrastructure('alias', USAGE);
+
     await within(
       connections.transaction(async () => {
         await hit(connections.get(), 'in the transaction'); // it holds the file's write lock now
-        await expect(hit(infrastructure)).rejects.toThrow('The counter cannot work inside the open transaction on the database connection "default"');
+        await expect(hit(infrastructure)).rejects.toThrow(
+          'The counter cannot work inside the open transaction on the database connection "default"',
+        );
       }),
     );
   });
 
   it('in a test’s isolated connection: works on the isolated connection outside of transactions, refuses inside one', async () => {
     const connections = connect({});
+
     await createHits(connections.get());
     const isolation = await connections.isolate();
+
     try {
       const infrastructure = connections.infrastructure('default', USAGE);
+
       await hit(infrastructure);
       expect(await count(connections.get())).toBe(1); // the test sees it — and its rollback undoes it
       await within(
@@ -174,6 +208,7 @@ describe('connections.infrastructure() on SQLite', () => {
     } finally {
       await isolation.rollback();
     }
+
     expect(await count(connections.get())).toBe(0);
   });
 });
@@ -181,8 +216,12 @@ describe('connections.infrastructure() on SQLite', () => {
 /** `promise`, or a failure after `ms`; the timer is cleared either way. */
 async function withinTimer<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
+
   try {
-    return await Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(message)), ms)))]);
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(message)), ms))),
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -207,12 +246,19 @@ async function destroyDuringStatement(
   const seen = async () => {
     while (!stop && !(await running(marker))) await sleep(20);
   };
+
   try {
     await withinTimer(seen(), 5000, 'the statement never started running');
   } finally {
     stop = true;
   }
-  const ended = await withinTimer(connections.destroy().then(() => 'ended'), 3000, 'the shutdown hung').catch((error: unknown) => String(error));
+
+  const ended = await withinTimer(
+    connections.destroy().then(() => 'ended'),
+    3000,
+    'the shutdown hung',
+  ).catch((error: unknown) => String(error));
+
   return { ended, outcome: await withinTimer(outcome, 6000, 'the statement never finished') };
 }
 
@@ -222,21 +268,26 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
   let open: Connections[] = [];
   const connect = (overrides: Partial<Extract<ConnectionOptions, { driver: 'pgsql' }>> = {}) => {
     const connections = new Connections({ connections: { default: { ...options, ...overrides } }, root: '/', logger: silent });
+
     open.push(connections);
+
     return connections;
   };
 
   beforeAll(async () => {
     const fresh = await freshDatabase('pgsql', { managed: false });
+
     drop = fresh.drop;
     options = fresh.options as typeof options;
     const setup = connect();
+
     await createHits(setup.get());
   });
   afterEach(async () => {
     await Promise.all(open.map((connections) => connections.destroy()));
     open = [];
     const cleanup = connect();
+
     await sql`delete from hits`.execute(cleanup.get());
   });
   afterAll(async () => {
@@ -247,6 +298,7 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
   it('a rate-limit hit inside a transaction that rolls back is kept', async () => {
     const connections = connect();
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await expect(
       within(
         connections.transaction(async () => {
@@ -262,6 +314,7 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
     const connections = connect();
     const other = connect(); // another process: its own pools
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await within(
       connections.transaction(async () => {
         await hit(infrastructure, 'lock:stats:7');
@@ -273,6 +326,7 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
   it('has a pool of its own: transactions holding every connection of the app’s pool do not starve it', async () => {
     const connections = connect({ poolMax: 2, infrastructurePoolMax: 1 });
     const infrastructure = connections.infrastructure('default', USAGE);
+
     // Two transactions take both connections of the app's pool and each waits for a rate-limit hit.
     await within(Promise.all([0, 1].map(() => connections.transaction(() => hit(infrastructure)))));
     expect(await count(connections.get())).toBe(2);
@@ -281,8 +335,10 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
   it('in a test’s isolated connection: one physical connection as on SQLite — shared outside, refused inside a transaction', async () => {
     const connections = connect();
     const isolation = await connections.isolate();
+
     try {
       const infrastructure = connections.infrastructure('default', USAGE);
+
       await hit(infrastructure);
       expect(await count(connections.get())).toBe(1);
       await within(
@@ -295,6 +351,7 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
     } finally {
       await isolation.rollback();
     }
+
     expect(await count(connections.get())).toBe(0);
   });
 
@@ -302,13 +359,23 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
     const connections = connect();
     const observer = connect();
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await sql`select 1`.execute(infrastructure);
     const { ended, outcome } = await destroyDuringStatement(
       connections,
       (marker) => sql`/* ${sql.raw(marker)} */ select pg_sleep(2)`.execute(infrastructure),
       async (marker) =>
-        Number((await sql<{ n: string }>`select count(*) as n from pg_stat_activity where state = 'active' and pid <> pg_backend_pid() and query like ${`%${marker}%`}`.execute(observer.get())).rows[0]!.n) > 0,
+        Number(
+          (
+            await sql<{
+              n: string;
+            }>`select count(*) as n from pg_stat_activity where state = 'active' and pid <> pg_backend_pid() and query like ${`%${marker}%`}`.execute(
+              observer.get(),
+            )
+          ).rows[0]!.n,
+        ) > 0,
     );
+
     expect(ended).toBe('ended');
     expect(outcome).toEqual({ value: expect.objectContaining({ rows: [expect.anything()] }) });
   }, 20_000);
@@ -317,11 +384,16 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
     // Its own backend, by pid — not a count of the shared test database, which other test files use at the same time.
     const observer = connect();
     const alive = async (pid: number) =>
-      Number((await sql<{ n: string }>`select count(*) as n from pg_stat_activity where pid = ${pid}`.execute(observer.get())).rows[0]!.n) === 1;
+      Number(
+        (await sql<{ n: string }>`select count(*) as n from pg_stat_activity where pid = ${pid}`.execute(observer.get())).rows[0]!
+          .n,
+      ) === 1;
     const connections = connect();
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await hit(infrastructure);
     const pid = Number((await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(infrastructure)).rows[0]!.pid);
+
     expect(await alive(pid)).toBe(true);
     await connections.destroy();
     // The server drops a closed backend a moment later.
@@ -339,16 +411,23 @@ describe.runIf(MYSQL_URL !== undefined)('connections.infrastructure() on MySQL',
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections('mysql'));
-    await migratorConnection(connections).schema.createTable('hits').addColumn('key', 'varchar(64)', (c) => c.primaryKey()).addColumn('n', 'integer', (c) => c.notNull()).execute();
+    await migratorConnection(connections)
+      .schema.createTable('hits')
+      .addColumn('key', 'varchar(64)', (c) => c.primaryKey())
+      .addColumn('n', 'integer', (c) => c.notNull())
+      .execute();
   });
   afterAll(() => close());
 
-  const mysqlHit = async (db: Kysely<any>, key = 'login') => void (await sql`insert into hits (\`key\`, n) values (${key}, 1) on duplicate key update n = n + 1`.execute(db));
+  const mysqlHit = async (db: Kysely<any>, key = 'login') =>
+    void (await sql`insert into hits (\`key\`, n) values (${key}, 1) on duplicate key update n = n + 1`.execute(db));
 
-  const mysqlCount = async (db: Kysely<any>) => Number((await sql<{ n: number }>`select n from hits where \`key\` = ${'login'}`.execute(db)).rows[0]?.n ?? 0);
+  const mysqlCount = async (db: Kysely<any>) =>
+    Number((await sql<{ n: number }>`select n from hits where \`key\` = ${'login'}`.execute(db)).rows[0]?.n ?? 0);
 
   it('a rate-limit hit inside a transaction that rolls back is kept, on a pool of its own', async () => {
     const infrastructure = connections.infrastructure('default', USAGE);
+
     await expect(
       within(
         connections.transaction(async () => {
@@ -361,22 +440,35 @@ describe.runIf(MYSQL_URL !== undefined)('connections.infrastructure() on MySQL',
   });
 
   it('runs single statements only — no transactions of its own', async () => {
-    await expect(connections.infrastructure('default', USAGE).transaction().execute(async () => {})).rejects.toThrow(
-      'The counter runs single statements on its own connection — it has no transactions.',
-    );
+    await expect(
+      connections
+        .infrastructure('default', USAGE)
+        .transaction()
+        .execute(async () => {}),
+    ).rejects.toThrow('The counter runs single statements on its own connection — it has no transactions.');
   });
 
   it('a shutdown during a running statement ends: the connection goes back to the pool it came from', async () => {
     const own = await freshConnections('mysql');
     const infrastructure = own.connections.infrastructure('default', USAGE);
+
     try {
       await sql`select 1`.execute(infrastructure);
       const { ended, outcome } = await destroyDuringStatement(
         own.connections,
         (marker) => sql`/* ${sql.raw(marker)} */ select sleep(2)`.execute(infrastructure),
         async (marker) =>
-          Number((await sql<{ n: number }>`select count(*) as n from information_schema.processlist where id <> connection_id() and info like ${`%${marker}%`}`.execute(own.connections.get())).rows[0]!.n) > 0,
+          Number(
+            (
+              await sql<{
+                n: number;
+              }>`select count(*) as n from information_schema.processlist where id <> connection_id() and info like ${`%${marker}%`}`.execute(
+                own.connections.get(),
+              )
+            ).rows[0]!.n,
+          ) > 0,
       );
+
       expect(ended).toBe('ended');
       expect(outcome).toEqual({ value: expect.objectContaining({ rows: [expect.anything()] }) });
     } finally {
@@ -389,19 +481,29 @@ describe('InfrastructureDriver without a database', () => {
   it('returns a connection to the pool that issued it, after the connections are closed', async () => {
     const issued = { id: 'from the pool' } as unknown as DatabaseConnection;
     const returned: DatabaseConnection[] = [];
-    const pool = { init: async () => {}, acquireConnection: async () => issued, releaseConnection: async (connection: DatabaseConnection) => void returned.push(connection) };
+    const pool = {
+      init: async () => {},
+      acquireConnection: async () => issued,
+      releaseConnection: async (connection: DatabaseConnection) => void returned.push(connection),
+    };
     const detached: DatabaseConnection[] = [];
-    const main = { sharesOneConnection: false, init: async () => {}, releaseDetached: async (connection: DatabaseConnection) => void detached.push(connection) };
+    const main = {
+      sharesOneConnection: false,
+      init: async () => {},
+      releaseDetached: async (connection: DatabaseConnection) => void detached.push(connection),
+    };
     let closed = false;
     const driver = new InfrastructureDriver({
       main: main as unknown as MarmeonDriver,
       peers: () => [],
       pool: () => {
         if (closed) throw new Error('The database connections are closed');
+
         return pool as unknown as MarmeonDriver;
       },
     });
     const connection = await driver.acquireConnection();
+
     closed = true;
     await driver.releaseConnection(connection);
     expect(returned).toEqual([issued]);

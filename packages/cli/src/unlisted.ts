@@ -30,29 +30,41 @@ export function unlistedClasses(root: string, app: UnlistedApp): UnlistedClass[]
     job: new Set<string>(),
     notification: new Set<string>(),
   };
+
   for (const module of app.modules) {
     for (const key of ['job', 'notification'] as const) {
       const classes = (module as unknown as Record<string, readonly Record<string, unknown>[] | undefined>)[LISTS[key]] ?? [];
+
       for (const listedClass of classes) if (typeof listedClass?.[key] === 'string') listed[key].add(listedClass[key]);
     }
   }
+
   for (const provider of appListedProviders(app)) {
-    for (const entry of providerJobsOf(provider)) if (typeof entry === 'function' && typeof (entry as { job?: unknown }).job === 'string') listed.job.add((entry as unknown as { job: string }).job);
+    for (const entry of providerJobsOf(provider))
+      if (typeof entry === 'function' && typeof (entry as { job?: unknown }).job === 'string')
+        listed.job.add((entry as unknown as { job: string }).job);
   }
+
   const found: UnlistedClass[] = [];
+
   for (const path of sourceFiles(join(root, 'modules'))) {
     const source = readFileSync(path, 'utf8');
+
     for (const name of staticNames(source, path, ['job', 'notification'])) {
       const key = name.key as 'job' | 'notification';
-      if (!listed[key].has(name.value)) found.push({ file: relative(root, path), className: name.className, key, value: name.value });
+
+      if (!listed[key].has(name.value))
+        found.push({ file: relative(root, path), className: name.className, key, value: name.value });
     }
   }
+
   return found;
 }
 
 /** Prints one warning per unlisted class; returns how many there were. */
 export function warnUnlisted(output: CommandInput['output'], root: string, app: UnlistedApp): number {
   const unlisted = unlistedClasses(root, app);
+
   for (const { file, className, key, value } of unlisted) {
     output.warn(
       key === 'job'
@@ -60,24 +72,34 @@ export function warnUnlisted(output: CommandInput['output'], root: string, app: 
         : `${file}: ${className} (static notification '${value}') is in no module's notifications — sending it fails. Add it to notifications in its module's index.ts.`,
     );
   }
+
   return unlisted.length;
 }
 
 function sourceFiles(directory: string): string[] {
   let entries;
+
   try {
     entries = readdirSync(directory, { withFileTypes: true });
   } catch {
     return []; // no modules/ directory
   }
+
   const files: string[] = [];
+
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.isDirectory()) {
       if (entry.name === 'node_modules' || entry.name === '__fixtures__' || entry.name.startsWith('.')) continue;
       files.push(...sourceFiles(join(directory, entry.name)));
-    } else if (entry.isFile() && /\.tsx?$/.test(entry.name) && !/\.(test|type-test)\.tsx?$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+    } else if (
+      entry.isFile() &&
+      /\.tsx?$/.test(entry.name) &&
+      !/\.(test|type-test)\.tsx?$/.test(entry.name) &&
+      !entry.name.endsWith('.d.ts')
+    ) {
       files.push(join(directory, entry.name));
     }
   }
+
   return files;
 }

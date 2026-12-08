@@ -78,18 +78,27 @@ export interface EntryHead {
 
 /** Whether `head` matches every field of `query` but `search`, `before` and `limit`. */
 export function matchesHead(head: EntryHead, query: EntryQuery): boolean {
-  if (query.type !== undefined && (typeof query.type === 'string' ? head.type !== query.type : !query.type.includes(head.type))) return false;
+  if (query.type !== undefined && (typeof query.type === 'string' ? head.type !== query.type : !query.type.includes(head.type)))
+    return false;
   if (query.batch !== undefined && head.batch !== query.batch) return false;
   if (query.requestId !== undefined && head.requestId !== query.requestId) return false;
   if (query.jobId !== undefined && head.jobId !== query.jobId) return false;
-  if (query.tag !== undefined && !(typeof query.tag === 'string' ? [query.tag] : query.tag).every((tag) => head.tags.includes(tag))) return false;
+  if (
+    query.tag !== undefined &&
+    !(typeof query.tag === 'string' ? [query.tag] : query.tag).every((tag) => head.tags.includes(tag))
+  )
+    return false;
+
   return true;
 }
 
 /** Whether an entry matches every field of `query` but `before` and `limit` — `search` too (case-insensitive, anywhere in it). */
 export function matchesEntry(entry: AnyEntry, query: EntryQuery): boolean {
   if (!matchesHead(entry, query)) return false;
-  return query.search === undefined || query.search === '' || JSON.stringify(entry).toLowerCase().includes(query.search.toLowerCase());
+
+  return (
+    query.search === undefined || query.search === '' || JSON.stringify(entry).toLowerCase().includes(query.search.toLowerCase())
+  );
 }
 
 export function limitOf(query: EntryQuery): number {
@@ -118,23 +127,30 @@ export class MemoryDevtoolsStore implements DevtoolsStore {
   write(entries: readonly AnyEntry[]): Promise<void> {
     this.#entries.push(...entries);
     const over = this.#entries.length - this.#maxEntries;
+
     if (over > 0) {
       this.#entries.splice(0, over);
       this.#dropped += over;
     }
+
     return Promise.resolve();
   }
 
   async list(query: EntryQuery = {}): Promise<AnyEntry[]> {
     let candidates = this.#entries.filter((entry) => matchesHead(entry, query)).sort(newestFirst);
+
     if (query.before !== undefined) {
       const before = this.#entries.find((entry) => entry.id === query.before);
+
       if (before) candidates = candidates.filter((entry) => newestFirst(entry, before) > 0);
     }
+
     if (query.search !== undefined && query.search !== '') {
       const term = query.search.toLowerCase();
+
       candidates = candidates.filter((entry) => JSON.stringify(entry).toLowerCase().includes(term));
     }
+
     return candidates.slice(0, limitOf(query));
   }
 
@@ -144,7 +160,9 @@ export class MemoryDevtoolsStore implements DevtoolsStore {
 
   async since(cursor?: number): Promise<EntryTail> {
     const end = this.#dropped + this.#entries.length;
+
     if (cursor === undefined) return { entries: [], cursor: end };
+
     return { entries: this.#entries.slice(Math.max(0, cursor - this.#dropped)), cursor: end };
   }
 

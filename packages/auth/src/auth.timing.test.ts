@@ -20,22 +20,48 @@ describe('the time of a failed sign-in', () => {
   it('enumeration by timing: an unknown e-mail takes as long as a wrong password', async () => {
     const users = new MemoryUsers<typeof ada>();
     const hasher = new PasswordHasher(); // real costs, so the hash dominates the time
+
     users.rows.set(1, { user: ada, hash: await hasher.make('secret'), key: null });
     const session = { started: true, get: () => undefined, regenerate() {}, put() {}, forget() {} } as unknown as Session;
-    const auth = new Auth(guardContext({ users: users as unknown as UserProvider, factors: new NoTwoFactorState(), signIns: signInStore(), fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }), signInThrottle: NO_LOGIN_LIMITS }), session, hasher, { dispatch: async () => {} } as never, { get: () => undefined } as never, {} as never, {} as never, new ClientHistory(), NO_CLIENT, { now: () => Date.now() } as never, {} as never, newRequestGuard());
+    const auth = new Auth(
+      guardContext({
+        users: users as unknown as UserProvider,
+        factors: new NoTwoFactorState(),
+        signIns: signInStore(),
+        fingerprints: new SessionFingerprints({ key: new Uint8Array(32), previousKeys: [] }),
+        signInThrottle: NO_LOGIN_LIMITS,
+      }),
+      session,
+      hasher,
+      { dispatch: async () => {} } as never,
+      { get: () => undefined } as never,
+      {} as never,
+      {} as never,
+      new ClientHistory(),
+      NO_CLIENT,
+      { now: () => Date.now() } as never,
+      {} as never,
+      newRequestGuard(),
+    );
+
     await auth.attempt('nobody@example.com', 'x'); // makes dummyVerify's reference hash
     const time = async (email: string) => {
       const started = performance.now();
+
       expect(await auth.attempt(email, 'wrong')).toStrictEqual(err({ kind: 'invalid-credentials' }));
+
       return performance.now() - started;
     };
     const known: number[] = [];
     const unknown: number[] = [];
+
     for (let i = 0; i < 7; i++) {
       known.push(await time('ada@example.com'));
       unknown.push(await time('nobody@example.com'));
     }
+
     const ratio = median(unknown) / median(known);
+
     expect(ratio).toBeGreaterThan(0.5);
     expect(ratio).toBeLessThan(2);
   });
@@ -43,5 +69,6 @@ describe('the time of a failed sign-in', () => {
 
 function median(values: number[]): number {
   const sorted = values.toSorted((a, b) => a - b);
+
   return sorted[Math.floor(sorted.length / 2)]!;
 }

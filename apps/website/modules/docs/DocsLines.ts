@@ -48,7 +48,10 @@ export class DocsLines {
     const pinned = readPins(pins, problems);
     const folders = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : [];
     for (const folder of folders) {
-      if (!pinned.has(folder.name)) problems.push(`content/lines/${folder.name} has no pin in docs-lines.json — a snapshot is made by \`pnpm website:lines add\` together with its pin.`);
+      if (!pinned.has(folder.name))
+        problems.push(
+          `content/lines/${folder.name} has no pin in docs-lines.json — a snapshot is made by \`pnpm website:lines add\` together with its pin.`,
+        );
       else if (!folder.isDirectory()) problems.push(`content/lines/${folder.name} is not a directory.`);
     }
     const present = new Set(folders.filter((folder) => folder.isDirectory()).map((folder) => folder.name));
@@ -62,7 +65,13 @@ export class DocsLines {
       const source = join(dir, name);
       const definition = readIndex(source, name, pin.version, problems);
       if (definition === undefined) continue;
-      const repository = new DocsRepository({ source, docs: definition, base: `/docs/${name}`, githubRef: pin.commit, highlighter });
+      const repository = new DocsRepository({
+        source,
+        docs: definition,
+        base: `/docs/${name}`,
+        githubRef: pin.commit,
+        highlighter,
+      });
       try {
         await repository.load();
       } catch (error) {
@@ -124,11 +133,15 @@ function readPins(file: string, problems: string[]): Map<string, Pin> {
   }
   for (const [name, pin] of Object.entries(data.lines)) {
     const { version, tag, commit } = isRecord(pin) ? pin : ({} as Record<string, unknown>);
-    if (!isLine(name)) problems.push(`docs-lines.json: ${JSON.stringify(name)} is no release line (0.<minor>.x before 1.0, <major>.x after).`);
-    else if (!isRecord(pin) || !hasKeys(pin, ['version', 'tag', 'commit'])) problems.push(`docs-lines.json: the pin of ${name} has to hold version, tag and commit and nothing else.`);
-    else if (typeof version !== 'string' || lineOf(version) !== name) problems.push(`docs-lines.json: the version of ${name} is not one of that line.`);
+    if (!isLine(name))
+      problems.push(`docs-lines.json: ${JSON.stringify(name)} is no release line (0.<minor>.x before 1.0, <major>.x after).`);
+    else if (!isRecord(pin) || !hasKeys(pin, ['version', 'tag', 'commit']))
+      problems.push(`docs-lines.json: the pin of ${name} has to hold version, tag and commit and nothing else.`);
+    else if (typeof version !== 'string' || lineOf(version) !== name)
+      problems.push(`docs-lines.json: the version of ${name} is not one of that line.`);
     else if (tag !== `v${version}`) problems.push(`docs-lines.json: the tag of ${name} is not v${version}.`);
-    else if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) problems.push(`docs-lines.json: the commit of ${name} is not 40 hexadecimal digits.`);
+    else if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit))
+      problems.push(`docs-lines.json: the commit of ${name} is not 40 hexadecimal digits.`);
     else pins.set(name, { version, commit });
   }
   return pins;
@@ -163,7 +176,9 @@ function readIndex(source: string, name: string, version: string, problems: stri
     return undefined;
   }
   if (data.version !== version) {
-    problems.push(`${where}/docs/index.json is the version ${JSON.stringify(data.version)}, but ${name} is pinned at ${version}.`);
+    problems.push(
+      `${where}/docs/index.json is the version ${JSON.stringify(data.version)}, but ${name} is pinned at ${version}.`,
+    );
     return undefined;
   }
   if (!Array.isArray(data.sections)) {
@@ -224,7 +239,9 @@ export class LineSourceBinding implements RouteBinder<DocPage> {
   static readonly routeBindingScoped = true;
 
   resolveRouteBinding(value: string, binding: RouteBindingContext): DocPage | undefined {
-    return value.endsWith('.md') ? (binding.scope?.parent as DocsLine | undefined)?.repository.doc(value.slice(0, -3)) : undefined;
+    return value.endsWith('.md')
+      ? (binding.scope?.parent as DocsLine | undefined)?.repository.doc(value.slice(0, -3))
+      : undefined;
   }
 }
 

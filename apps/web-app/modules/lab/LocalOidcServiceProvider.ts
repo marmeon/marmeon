@@ -13,7 +13,9 @@ const local = oidc({ label: 'Local', allowAddresses: ['127.0.0.0/8', '::1/128'] 
 const localProvider: OAuthProviderFactory = (context) => {
   const node = context.container.make(EnvironmentConfig).node;
   if (node !== 'development' && node !== 'test') {
-    throw new OAuthSetupError('The OAuth provider "local" is active, but it is for development and test only: unset OAUTH_LOCAL_CLIENT_ID and OAUTH_LOCAL_CLIENT_SECRET, or start with NODE_ENV=development.');
+    throw new OAuthSetupError(
+      'The OAuth provider "local" is active, but it is for development and test only: unset OAUTH_LOCAL_CLIENT_ID and OAUTH_LOCAL_CLIENT_SECRET, or start with NODE_ENV=development.',
+    );
   }
   return local(context);
 };

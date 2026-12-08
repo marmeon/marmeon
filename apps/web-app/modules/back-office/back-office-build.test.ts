@@ -24,19 +24,47 @@ describe('the back office package, in the production build of the app', () => {
     try {
       // As an app builds: a fresh process without the test environment. The type check is the typecheck job's.
       const env: Record<string, string | undefined> = { ...process.env };
-      for (const key of Object.keys(env)) if (key.startsWith('VITEST') || key === 'TEST' || key === 'NODE_ENV' || key === 'NODE_OPTIONS') delete env[key];
-      const built = spawnSync(process.execPath, [cli, 'build', '--no-typecheck'], { cwd: app, env, encoding: 'utf8', timeout: 240_000 });
+      for (const key of Object.keys(env))
+        if (key.startsWith('VITEST') || key === 'TEST' || key === 'NODE_ENV' || key === 'NODE_OPTIONS') delete env[key];
+      const built = spawnSync(process.execPath, [cli, 'build', '--no-typecheck'], {
+        cwd: app,
+        env,
+        encoding: 'utf8',
+        timeout: 240_000,
+      });
       expect(`${built.stdout}${built.stderr}`).toContain('Built dist/client and dist/server');
       expect(built.status).toBe(0);
 
       const client = join(app, 'dist/client');
       const manifest = JSON.parse(readFileSync(join(client, '.vite/manifest.json'), 'utf8')) as Record<string, Chunk>;
-      const entries = JSON.parse(readFileSync(join(client, '.vite/marmeon-entries.json'), 'utf8')) as { entries: Record<string, { client: string }>; pages: Record<string, string> };
+      const entries = JSON.parse(readFileSync(join(client, '.vite/marmeon-entries.json'), 'utf8')) as {
+        entries: Record<string, { client: string }>;
+        pages: Record<string, string>;
+      };
 
       // The back office has an entry and a server bundle of its own, and every page of it is listed.
       expect(Object.keys(entries.entries).sort()).toEqual(['office', 'status']);
-      expect(Object.keys(entries.pages).filter((page) => page.startsWith('office::')).sort()).toEqual(['office::Challenge', 'office::Confirm', 'office::Login', 'office::Overview', 'office::RecoveryCodes', 'office::Secure', 'office::Security', 'office::Sessions']);
-      for (const key of [entries.entries.office!.client, ...Object.entries(entries.pages).filter(([page]) => page.startsWith('office::')).map(([, file]) => file)]) expect(manifest[key], key).toBeDefined();
+      expect(
+        Object.keys(entries.pages)
+          .filter((page) => page.startsWith('office::'))
+          .sort(),
+      ).toEqual([
+        'office::Challenge',
+        'office::Confirm',
+        'office::Login',
+        'office::Overview',
+        'office::RecoveryCodes',
+        'office::Secure',
+        'office::Security',
+        'office::Sessions',
+      ]);
+      for (const key of [
+        entries.entries.office!.client,
+        ...Object.entries(entries.pages)
+          .filter(([page]) => page.startsWith('office::'))
+          .map(([, file]) => file),
+      ])
+        expect(manifest[key], key).toBeDefined();
       expect(existsSync(join(app, 'dist/server/ssr-office.js'))).toBe(true);
 
       /** The files of the chunks `key` loads, through every import. */
@@ -57,11 +85,24 @@ describe('the back office package, in the production build of the app', () => {
 
       // Its texts (the package's, in both languages) and its views are in its graph and in no chunk a document of the app loads.
       const assets = readdirSync(join(client, 'assets')).filter((file) => file.endsWith('.js'));
-      const markers = ['Back office sign-in', 'Anmeldung im Back Office', 'For editors only', 'Nur für die Redaktion', 'asks for your back office password again', 'fragt noch einmal nach deinem Passwort im Back Office', 'data-area'];
+      const markers = [
+        'Back office sign-in',
+        'Anmeldung im Back Office',
+        'For editors only',
+        'Nur für die Redaktion',
+        'asks for your back office password again',
+        'fragt noch einmal nach deinem Passwort im Back Office',
+        'data-area',
+      ];
       for (const marker of markers) {
-        const holding = assets.filter((file) => readFileSync(join(client, 'assets', file), 'utf8').includes(marker)).map((file) => `assets/${file}`);
+        const holding = assets
+          .filter((file) => readFileSync(join(client, 'assets', file), 'utf8').includes(marker))
+          .map((file) => `assets/${file}`);
         expect(holding.filter((file) => officeAll.has(file)).length, marker).toBeGreaterThan(0);
-        expect(holding.filter((file) => publicAll.has(file)), marker).toEqual([]);
+        expect(
+          holding.filter((file) => publicAll.has(file)),
+          marker,
+        ).toEqual([]);
       }
       // The app's own document never names a file of the back office's entry.
       const index = readFileSync(join(client, 'index.html'), 'utf8');

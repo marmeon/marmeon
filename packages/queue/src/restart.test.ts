@@ -42,7 +42,11 @@ class SignalJob {
   async handle({ label }: JobPayload<typeof SignalJob>, job: JobContext): Promise<void> {
     gate.enter(label);
     try {
-      const how = await Promise.race([gate.latch(label).promise.then(() => 'done' as const), new Promise<'aborted'>((resolve) => job.signal.addEventListener('abort', () => resolve('aborted'), { once: true }))]);
+      const how = await Promise.race([
+        gate.latch(label).promise.then(() => 'done' as const),
+        new Promise<'aborted'>((resolve) => job.signal.addEventListener('abort', () => resolve('aborted'), { once: true })),
+      ]);
+
       outcomes.push({ label, how, aborted: job.signal.aborted });
     } finally {
       gate.running--;
@@ -58,20 +62,24 @@ function fakeCache() {
     async get(key: string) {
       state.reads++;
       if (state.failing) throw new Error('cache down');
+
       return values.get(key);
     },
   } as unknown as Cache;
+
   return { cache, values, state, source: async () => cache };
 }
 
 /** The cache as the restart tests want it: the worker's reads of the paused queues (`pause.test.ts` covers them) answer at once and are not counted, so a failing or hanging cache is about `queue:restart` alone. */
-const restartOnly = (cache: Cache): Cache => ({ get: (key: string) => (key.startsWith('queue:paused:') ? Promise.resolve(undefined) : cache.get(key)) }) as unknown as Cache;
+const restartOnly = (cache: Cache): Cache =>
+  ({ get: (key: string) => (key.startsWith('queue:paused:') ? Promise.resolve(undefined) : cache.get(key)) }) as unknown as Cache;
 
 function spyLogger() {
   const warn = vi.fn();
   const info = vi.fn();
   const debug = vi.fn();
   const logger: Logger = { debug, info, warn, error() {}, child: () => logger };
+
   return { logger, warn, info, debug };
 }
 
@@ -80,29 +88,38 @@ async function workerWith(options: { cache?: ReturnType<typeof fakeCache>; sourc
   const fake = options.cache ?? fakeCache();
   const logs = spyLogger();
   const driver = new ProbeDriver();
-  const { worker, push } = setup(application, driver, { logger: logs.logger, cache: async () => restartOnly(await (options.source ?? fake.source)()) });
+  const { worker, push } = setup(application, driver, {
+    logger: logs.logger,
+    cache: async () => restartOnly(await (options.source ?? fake.source)()),
+  });
+
   return { application, fake, logs, driver, worker, push };
 }
 
 /** Tracks when a run settled, to wait for it with the clock moving. */
 function tracked<T>(run: Promise<T>) {
   const state = { settled: false };
+
   void run.then(
     () => (state.settled = true),
     () => (state.settled = true),
   );
+
   return state;
 }
 
-const asked = (info: ReturnType<typeof vi.fn>) => until(() => info.mock.calls.some(([line]) => String(line).includes('queue:restart was asked for')));
+const asked = (info: ReturnType<typeof vi.fn>) =>
+  until(() => info.mock.calls.some(([line]) => String(line).includes('queue:restart was asked for')));
 
 describe('a worker that stops on restart', () => {
   it('lets the running jobs end normally after the signal, claims no more, never aborts job.signal, then ends with "restart"', async () => {
     outcomes.length = 0;
     const { application, fake, logs, driver, worker, push } = await workerWith();
+
     await using _application = application;
     await push('rs.signal', { label: 'a' });
     const run = worker.run({ queues: ['default'], stopOnRestart: true, concurrency: 2, sleep: 0.01, stopTimeout: 0.05 });
+
     await gate.reached(1);
     await until(() => fake.state.reads >= 1);
     fake.values.set('queue:restart', 1);
@@ -121,11 +138,13 @@ describe('a worker that stops on restart', () => {
 
   it('with concurrency 2 lets both running jobs finish', async () => {
     const { application, fake, logs, driver, worker, push } = await workerWith();
+
     await using _application = application;
     await push('rs.signal', { label: 'a' });
     await push('rs.signal', { label: 'b' });
     const run = worker.run({ queues: ['default'], stopOnRestart: true, concurrency: 2, sleep: 0.01 });
     const done = tracked(run);
+
     await gate.reached(2);
     await until(() => fake.state.reads >= 1);
     fake.values.set('queue:restart', 1);
@@ -141,10 +160,12 @@ describe('a worker that stops on restart', () => {
 
   it('with one slot, a signal that came while the job ran is known when the slot frees up: the next job is not claimed', async () => {
     const { application, fake, logs, driver, worker, push } = await workerWith();
+
     await using _application = application;
     await push('rs.signal', { label: 'a' });
     await push('rs.signal', { label: 'next' });
     const run = worker.run({ queues: ['default'], stopOnRestart: true, concurrency: 1, sleep: 0.01 });
+
     await gate.reached(1);
     await until(() => fake.state.reads >= 1);
     fake.values.set('queue:restart', 1);
@@ -158,20 +179,26 @@ describe('a worker that stops on restart', () => {
 
   it('is not stopped by a signal that was there before it started (the base)', async () => {
     const { application, fake, worker, push, driver } = await workerWith();
+
     await using _application = application;
     fake.values.set('queue:restart', 1_700_000_000_000);
     await push('cc.hold', { label: 'a', free: true });
-    expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ processed: 1, reason: 'empty' });
+    expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({
+      processed: 1,
+      reason: 'empty',
+    });
     expect(driver.entries()).toEqual([]);
     expect(fake.state.reads, 'the value was read at start').toBeGreaterThanOrEqual(1);
   });
 
   it('stops on a value smaller than the base too — the clock of the machine that wrote it may be behind', async () => {
     const { application, fake, worker } = await workerWith();
+
     await using _application = application;
     fake.values.set('queue:restart', 5000);
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01 });
     const done = tracked(run);
+
     await until(() => fake.state.reads >= 2);
     fake.values.set('queue:restart', 1000);
     await until(() => done.settled);
@@ -180,10 +207,12 @@ describe('a worker that stops on restart', () => {
 
   it('stops when the key is removed after the base was read', async () => {
     const { application, fake, worker } = await workerWith();
+
     await using _application = application;
     fake.values.set('queue:restart', 5000);
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01 });
     const done = tracked(run);
+
     await until(() => fake.state.reads >= 2);
     fake.values.delete('queue:restart');
     await until(() => done.settled);
@@ -192,10 +221,12 @@ describe('a worker that stops on restart', () => {
 
   it('ignores the cache without stopOnRestart', async () => {
     const { application, fake, worker, push } = await workerWith();
+
     await using _application = application;
     fake.values.set('queue:restart', 1);
     await push('cc.hold', { label: 'a', free: true });
     const run = worker.run({ queues: ['default'], stopWhenEmpty: true, sleep: 0.01 });
+
     fake.values.set('queue:restart', 2);
     expect(await run).toMatchObject({ processed: 1, reason: 'empty' });
     expect(fake.state.reads).toBe(0);
@@ -203,10 +234,12 @@ describe('a worker that stops on restart', () => {
 
   it('warns once when the cache cannot be read, however often it looks, and keeps working', async () => {
     const { application, fake, logs, worker, push, driver } = await workerWith();
+
     await using _application = application;
     fake.state.failing = true;
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01, signal: stop.signal });
+
     for (const label of ['a', 'b', 'c']) await push('cc.hold', { label, free: true });
     await until(() => fake.state.reads >= 4 && driver.entries().length === 0);
     stop.abort();
@@ -215,15 +248,18 @@ describe('a worker that stops on restart', () => {
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read queue:restart from the cache: cache down'));
   });
 
-  it('does not warn, and stops watching, in an app without the cache package or provider (the error the app\'s own cache lookup throws)', async () => {
+  it("does not warn, and stops watching, in an app without the cache package or provider (the error the app's own cache lookup throws)", async () => {
     const application = await app([SignalJob]);
+
     await using _application = application;
     const logs = spyLogger();
     const source = vi.fn(() => application.container.make(QueueConnections).cache());
     const { worker, push } = setup(application, new ProbeDriver(), { logger: logs.logger, cache: source });
+
     await push('cc.hold', { label: 'a', free: true });
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01, signal: stop.signal });
+
     await until(() => logs.debug.mock.calls.length > 0);
     // More rounds: no second look.
     for (let round = 0; round < 5; round++) vi.advanceTimersByTime(1000);
@@ -243,9 +279,13 @@ describe('a worker that stops on restart', () => {
       throw new QueueError('boom');
     });
     const { application, logs, worker, push } = await workerWith({ source });
+
     await using _application = application;
     await push('cc.hold', { label: 'a', free: true });
-    expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ processed: 1, reason: 'empty' });
+    expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({
+      processed: 1,
+      reason: 'empty',
+    });
     // One warning for each key the worker watches: the source fails for both.
     expect(logs.warn).toHaveBeenCalledTimes(2);
     expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read queue:restart from the cache: boom'));
@@ -254,15 +294,18 @@ describe('a worker that stops on restart', () => {
 
   it('takes the first value it can read as the base when the read at start failed — an old signal does not stop it', async () => {
     const { application, fake, logs, worker } = await workerWith();
+
     await using _application = application;
     fake.state.failing = true;
     fake.values.set('queue:restart', 7);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01, signal: stop.signal });
     const done = tracked(run);
+
     await until(() => logs.warn.mock.calls.length === 1);
     fake.state.failing = false;
     const reads = fake.state.reads;
+
     await until(() => fake.state.reads > reads + 1);
     expect(done.settled).toBe(false);
     fake.values.set('queue:restart', 8);
@@ -273,10 +316,12 @@ describe('a worker that stops on restart', () => {
 
   it('ends on a signal written after the start while its cache was down, once the cache answers (a time since the process started is no base)', async () => {
     const { application, fake, logs, worker } = await workerWith();
+
     await using _application = application;
     fake.state.failing = true;
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01 });
     const done = tracked(run);
+
     await until(() => logs.warn.mock.calls.length === 1);
     fake.values.set('queue:restart', Date.now());
     fake.state.failing = false;
@@ -286,10 +331,14 @@ describe('a worker that stops on restart', () => {
 
   it('takes a time far ahead of this machine as the base, warns once about the clock gap, and keeps working (a writer whose clock runs ahead)', async () => {
     const { application, fake, logs, worker, push, driver } = await workerWith();
+
     await using _application = application;
     fake.values.set('queue:restart', Date.now() + 60_000);
     for (const label of ['a', 'b']) await push('cc.hold', { label, free: true });
-    expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ processed: 2, reason: 'empty' });
+    expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({
+      processed: 2,
+      reason: 'empty',
+    });
     expect(driver.entries()).toEqual([]);
     expect(logs.warn).toHaveBeenCalledTimes(1);
     expect(logs.warn).toHaveBeenCalledWith(expect.stringMatching(/clock that is ahead of this machine's by about (59|60) s/));
@@ -297,9 +346,11 @@ describe('a worker that stops on restart', () => {
 
   it('wakes a long nap at once when the signal is found, whatever --sleep says', async () => {
     const { application, fake, logs, worker } = await workerWith();
+
     await using _application = application;
     const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 3600 });
     const done = tracked(run);
+
     await vi.waitFor(() => expect(fake.state.reads).toBe(1));
     fake.values.set('queue:restart', Date.now());
     // One read interval of the fake clock: the next look finds the value.
@@ -318,18 +369,22 @@ describe('a worker that stops on restart', () => {
         get(): Promise<unknown> {
           state.reads++;
           if (state.reads === 2) return new Promise((resolve) => (state.late = resolve));
+
           return Promise.resolve(state.value);
         },
       } as unknown as Cache;
+
       return { state, source: async () => cache };
     }
 
     it('keeps claiming and processing, warns once, starts no second read before the bound, and a stop request still ends the run', async () => {
       const cache = hanging();
       const { application, logs, worker, push, driver } = await workerWith({ source: cache.source });
+
       await using _application = application;
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01, signal: stop.signal });
+
       await vi.waitFor(() => expect(cache.state.reads).toBe(1));
       vi.advanceTimersByTime(1000);
       await vi.waitFor(() => expect(cache.state.reads).toBe(2));
@@ -343,7 +398,9 @@ describe('a worker that stops on restart', () => {
       expect(logs.warn).not.toHaveBeenCalled();
       vi.advanceTimersByTime(3500);
       await vi.waitFor(() => expect(logs.warn).toHaveBeenCalledTimes(1));
-      expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read queue:restart from the cache: no answer within 5 s'));
+      expect(logs.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Could not read queue:restart from the cache: no answer within 5 s'),
+      );
       stop.abort();
       expect(await run).toMatchObject({ processed: 3, reason: 'stopped' });
       expect(logs.warn).toHaveBeenCalledTimes(1);
@@ -353,15 +410,18 @@ describe('a worker that stops on restart', () => {
       const reads = { count: 0 };
       const cache = { get: () => (reads.count++, new Promise(() => {})) } as unknown as Cache;
       const { application, logs, worker, push, driver } = await workerWith({ source: async () => cache });
+
       await using _application = application;
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01, signal: stop.signal });
+
       await push('cc.hold', { label: 'a', free: true });
       await until(() => reads.count === 3);
       for (let second = 0; second < 60; second++) {
         vi.advanceTimersByTime(1000);
         await settle();
       }
+
       await push('cc.hold', { label: 'b', free: true });
       await vi.waitFor(() => expect(driver.entries()).toHaveLength(0));
       expect(reads.count, 'three given-up reads are pending: no fourth').toBe(3);
@@ -373,10 +433,12 @@ describe('a worker that stops on restart', () => {
     it('ignores what a read answers after it was given up on', async () => {
       const cache = hanging();
       const { application, logs, worker } = await workerWith({ source: cache.source });
+
       await using _application = application;
       const stop = new AbortController();
       const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01, signal: stop.signal });
       const done = tracked(run);
+
       await until(() => cache.state.reads === 2);
       await until(() => logs.warn.mock.calls.length === 1);
       cache.state.late!(Date.now() + 1000);
@@ -391,9 +453,11 @@ describe('a worker that stops on restart', () => {
     it('reads again once the hung read is given up on, and honours the answer of the new read', async () => {
       const cache = hanging();
       const { application, logs, worker } = await workerWith({ source: cache.source });
+
       await using _application = application;
       const run = worker.run({ queues: ['default'], stopOnRestart: true, sleep: 0.01 });
       const done = tracked(run);
+
       await until(() => cache.state.reads === 2);
       await until(() => logs.warn.mock.calls.length === 1);
       cache.state.value = Date.now();
@@ -409,6 +473,7 @@ describe('a worker with a memory limit', () => {
 
   it('claims nothing once the memory is over the limit, and ends with "memory"', async () => {
     const { application, worker, push, driver, logs } = await workerWith();
+
     await using _application = application;
     vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(200 * MB);
     await push('cc.hold', { label: 'a' });
@@ -420,10 +485,13 @@ describe('a worker with a memory limit', () => {
   it('lets a running job finish normally, its signal untouched, when the limit is reached meanwhile', async () => {
     outcomes.length = 0;
     const { application, worker, push, driver, logs } = await workerWith();
+
     await using _application = application;
     const rss = vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(50 * MB);
+
     await push('rs.signal', { label: 'a' });
     const run = worker.run({ queues: ['default'], memory: 100, concurrency: 2, sleep: 0.01, stopTimeout: 0.05 });
+
     await gate.reached(1);
     rss.mockReturnValue(200 * MB);
     await vi.waitFor(() => expect(logs.warn).toHaveBeenCalled());
@@ -441,10 +509,13 @@ describe('a worker with a memory limit', () => {
     const reads = { count: 0 };
     const cache = { get: () => (reads.count++, slow.promise) } as unknown as Cache;
     const { application, worker, push, logs } = await workerWith({ source: async () => cache });
+
     await using _application = application;
     const rss = vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(50 * MB);
+
     await push('rs.signal', { label: 'a' });
     const run = worker.run({ queues: ['default'], stopOnRestart: true, memory: 100, concurrency: 2, sleep: 0.01 });
+
     await gate.reached(1);
     rss.mockReturnValue(200 * MB);
     await vi.waitFor(() => expect(logs.warn).toHaveBeenCalledTimes(1));
@@ -460,10 +531,14 @@ describe('a worker with a memory limit', () => {
 
   it('works while the memory stays under the limit', async () => {
     const { application, worker, push } = await workerWith();
+
     await using _application = application;
     vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(50 * MB);
     await push('cc.hold', { label: 'a', free: true });
-    expect(await worker.run({ queues: ['default'], memory: 100, stopWhenEmpty: true })).toMatchObject({ processed: 1, reason: 'empty' });
+    expect(await worker.run({ queues: ['default'], memory: 100, stopWhenEmpty: true })).toMatchObject({
+      processed: 1,
+      reason: 'empty',
+    });
   });
 
   it.each([
@@ -474,6 +549,7 @@ describe('a worker with a memory limit', () => {
     ['5', 'memory must be a number of megabytes > 0, not "5".'],
   ])('refuses memory %j with a QueueError', async (memory, message) => {
     const { application, worker } = await workerWith();
+
     await using _application = application;
     await expect(worker.run({ memory: memory as number, stopWhenEmpty: true })).rejects.toThrow(new QueueError(message));
   });

@@ -60,7 +60,19 @@ export interface PlaceOptions {
  * The hooks that are events: they return nothing, all of them run.
  * @internal
  */
-export type FeatureEvent = 'write' | 'send' | 'unload' | 'started' | 'stopped' | 'stale' | 'draw' | 'page' | 'arrive' | 'popped' | 'deferred' | 'restored';
+export type FeatureEvent =
+  | 'write'
+  | 'send'
+  | 'unload'
+  | 'started'
+  | 'stopped'
+  | 'stale'
+  | 'draw'
+  | 'page'
+  | 'arrive'
+  | 'popped'
+  | 'deferred'
+  | 'restored';
 
 /**
  * A render as the core's modules ask for it: the page's owner and the features' contributions are filled in.
@@ -149,7 +161,11 @@ export interface FeatureHost {
   emit: VisitEmitter['emit'];
 
   /** One request with its events (a newer one cancels an older; `async` ones run beside). */
-  request(visit: Visit, callbacks: VisitCallbacks, task: (signal: AbortSignal, onProgress: (progress: VisitProgress) => void) => Promise<PageObject | undefined>): Promise<PageObject | undefined>;
+  request(
+    visit: Visit,
+    callbacks: VisitCallbacks,
+    task: (signal: AbortSignal, onProgress: (progress: VisitProgress) => void) => Promise<PageObject | undefined>,
+  ): Promise<PageObject | undefined>;
   /** Sends with the page headers (version, once props). */
   send(url: string, init: SendInit, onProgress?: (progress: VisitProgress) => void): Promise<Response>;
   /** The page object of a response — undefined when there is none to show (a full load took over, a 5xx). */
@@ -165,7 +181,11 @@ export interface FeatureHost {
   /** A visit — of the page (`from` undefined) or of a layer. */
   visit(from: LayerControl | undefined, url: string, options: VisitOptions): Promise<PageObject | undefined>;
   /** Shows `page` as the page: a new history entry, or the one on screen. */
-  show(page: PageObject, history: 'push' | 'replace', options: { preserveScroll: boolean; preserveState: boolean; hash: string }): Promise<PageObject | undefined>;
+  show(
+    page: PageObject,
+    history: 'push' | 'replace',
+    options: { preserveScroll: boolean; preserveState: boolean; hash: string },
+  ): Promise<PageObject | undefined>;
   /** The entry `key` shows `page` now — the server's answer for an entry not in memory. */
   restorePage(page: PageObject, key: string, position: Scroll): Promise<void>;
   /** Back/Forward to an entry of this navigator (the History fallback's popstate comes in here). */

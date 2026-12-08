@@ -16,12 +16,18 @@ const DOCS = 'docs/migrations.md#running-migrations';
 const TIMEOUT_MS = 60_000;
 
 /** What the build app's registry holds: an `Error` when the app did not load; `registry: false` without a `CommandRegistry` (no provider of the CLI). */
-export type StatusCommand = Error | { readonly registry: false } | { readonly registry: true; readonly command: CommandClass | undefined };
+export type StatusCommand =
+  | Error
+  | { readonly registry: false }
+  | { readonly registry: true; readonly command: CommandClass | undefined };
 
 /** Reads `migrate:status` from the build app's registry. Taken before the app is shut down, which is when its answer is certain. */
 export function statusCommandOf(build: Application | Error): StatusCommand {
   if (build instanceof Error) return build;
-  return build.container.has(CommandRegistry) ? { registry: true, command: build.container.make(CommandRegistry).get('migrate:status') } : { registry: false };
+
+  return build.container.has(CommandRegistry)
+    ? { registry: true, command: build.container.make(CommandRegistry).get('migrate:status') }
+    : { registry: false };
 }
 
 /** What the check is told by `marmeon doctor`: the command of the build app, and the report of `boot` when that ran. */
@@ -34,7 +40,10 @@ export interface MigrationsInput {
 async function isOwnStatus(root: string, command: CommandClass): Promise<boolean> {
   try {
     const entry = createRequire(join(root, 'package.json')).resolve('@marmeon/database');
-    const provider = ((await import(pathToFileURL(entry).href)) as Record<string, { commands?: readonly CommandClass[] } | undefined>).DatabaseServiceProvider;
+    const provider = (
+      (await import(pathToFileURL(entry).href)) as Record<string, { commands?: readonly CommandClass[] } | undefined>
+    ).DatabaseServiceProvider;
+
     return provider?.commands?.includes(command) === true;
   } catch {
     return false;
@@ -55,41 +64,67 @@ const INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 export async function migrationsCheck(root: string, { status, boot }: MigrationsInput): Promise<CheckRun> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
-  const unrun = (state: 'skipped' | 'error', reason: string): CheckRun => ({ report: unrunReport('migrations', state, reason, ms()) });
+  const unrun = (state: 'skipped' | 'error', reason: string): CheckRun => ({
+    report: unrunReport('migrations', state, reason, ms()),
+  });
+
   if (boot !== undefined && boot.status !== 'passed') return unrun('skipped', 'the app did not load');
   const redactor = await appRedactor(root);
+
   if (status instanceof Error) return unrun('error', `the app did not load: ${describeFailure(status, redactor, root)}`);
-  if (!status.registry) return unrun('error', "the command migrate:status is not registered: add `CliServiceProvider` of marmeon to the app's providers");
+  if (!status.registry)
+    return unrun(
+      'error',
+      "the command migrate:status is not registered: add `CliServiceProvider` of marmeon to the app's providers",
+    );
   // The registry decides first, as for the other checks of the database: a package that lies out of reach of discovery may still be registered.
   if (status.command === undefined || !(await isOwnStatus(root, status.command))) {
     let packages: readonly string[];
+
     try {
       packages = (await loadDiscoveredPackages({ root })).packages;
     } catch (error) {
       return unrun('error', `the packages of the app could not be discovered: ${describeFailure(error, redactor, root)}`);
     }
+
     if (!packages.includes('@marmeon/database')) return unrun('skipped', "@marmeon/database is not in the app's package.json");
-    return unrun('error', "the command migrate:status is not registered: add `DatabaseServiceProvider` of @marmeon/database to the app's providers");
+
+    return unrun(
+      'error',
+      "the command migrate:status is not registered: add `DatabaseServiceProvider` of @marmeon/database to the app's providers",
+    );
   }
+
   // The child dispatches by name after the providers booted, and a `boot()` can bind another registry: the registry of the booted app must hold the database's command too.
   // This guards against a command that shadows the database's by accident. App code that sets out to deceive doctor runs with the app's rights anyway.
   const booted = await loadApplication(root, 'run');
+
   if (booted instanceof Error) return unrun('error', `the app did not load: ${describeFailure(booted, redactor, root)}`);
   let bootedCommand: CommandClass | undefined;
+
   try {
-    bootedCommand = booted.container.has(CommandRegistry) ? booted.container.make(CommandRegistry).get('migrate:status') : undefined;
+    bootedCommand = booted.container.has(CommandRegistry)
+      ? booted.container.make(CommandRegistry).get('migrate:status')
+      : undefined;
   } finally {
     await booted.shutdown().catch(() => undefined);
   }
+
   if (bootedCommand === undefined || !(await isOwnStatus(root, bootedCommand))) {
-    return unrun('error', "the command migrate:status is not registered: add `DatabaseServiceProvider` of @marmeon/database to the app's providers");
+    return unrun(
+      'error',
+      "the command migrate:status is not registered: add `DatabaseServiceProvider` of @marmeon/database to the app's providers",
+    );
   }
+
   // The child has its own process group: a signal to doctor must stop it, or it outlives the run.
   const interrupted = new AbortController();
   // `on`, not `once`: a second signal while the child is stopped (one Ctrl-C can deliver two) must not take the default action and end doctor with the child orphaned.
   const stop = () => interrupted.abort();
+
   for (const signal of INTERRUPTS) process.on(signal, stop);
   let read: MigrationStatus;
+
   try {
     read = await readMigrationStatus(root, { timeoutMs: TIMEOUT_MS, signal: interrupted.signal });
   } catch (error) {
@@ -97,6 +132,7 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
   } finally {
     for (const signal of INTERRUPTS) process.off(signal, stop);
   }
+
   if (!read.ok) return unrun('error', describeFailure(new Error(read.reason), redactor, root));
   const left = read.interrupted;
   const problems: CheckProblem[] = [
@@ -107,15 +143,29 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
           {
             severity: 'error',
             // No `fix`: the command depends on whether you undid or finished the migration, so the message names both.
-            message: redactor.text(`${left.name} (module ${left.module}) started its ${left.direction}() at ${left.startedAt} and has not finished (it may be running now); once it is not, run marmeon migrate --interrupted=retry after undoing it, or marmeon migrate --interrupted=done after finishing it`),
+            message: redactor.text(
+              `${left.name} (module ${left.module}) started its ${left.direction}() at ${left.startedAt} and has not finished (it may be running now); once it is not, run marmeon migrate --interrupted=retry after undoing it, or marmeon migrate --interrupted=done after finishing it`,
+            ),
             docs: 'docs/migrations.md#a-migration-that-stopped-halfway',
             rule: 'marmeon(migrations)',
           } satisfies CheckProblem,
         ]),
     ...read.migrations
       .filter((migration) => migration.status === 'pending' && migration.name !== left?.name)
-      .map((migration): CheckProblem => ({ severity: 'error', message: redactor.text(`${migration.name} (module ${migration.module}) has not run`), fix: 'marmeon migrate', docs: DOCS, rule: 'marmeon(migrations)' })),
-    ...read.warnings.map((warning): CheckProblem => ({ severity: 'warning', message: redactor.text(warning), docs: DOCS, rule: 'marmeon(migrations)' })),
+      .map((migration): CheckProblem => ({
+        severity: 'error',
+        message: redactor.text(`${migration.name} (module ${migration.module}) has not run`),
+        fix: 'marmeon migrate',
+        docs: DOCS,
+        rule: 'marmeon(migrations)',
+      })),
+    ...read.warnings.map((warning): CheckProblem => ({
+      severity: 'warning',
+      message: redactor.text(warning),
+      docs: DOCS,
+      rule: 'marmeon(migrations)',
+    })),
   ];
+
   return { report: reportOf('migrations', problems, ms()) };
 }

@@ -8,6 +8,7 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
   // A random host that is never this run's, a pid above any real pid_max for the dead run: a neighbouring test's databases cannot fall.
   // The names carry no tag the real teardown knows, so a run aborted between creating and dropping them leaves them on the server.
   let host = randomBytes(3).toString('hex');
+
   while (host === runTag().slice(0, 6)) host = randomBytes(3).toString('hex');
   const deadPid = 9_000_000 + randomInt(1_000_000);
   const livePid = 8_000_000 + randomInt(1_000_000);
@@ -22,19 +23,23 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
   const password = randomBytes(12).toString('hex');
   const userUrl = (() => {
     const url = new URL(MYSQL_URL ?? 'mysql://x@127.0.0.1');
+
     url.username = user;
     url.password = password;
     url.pathname = '';
+
     return url.toString();
   })();
 
   async function connect() {
     const { createConnection } = await import('mysql2/promise');
+
     return createConnection(MYSQL_URL!);
   }
 
   beforeAll(async () => {
     const connection = await connect();
+
     try {
       await connection.query(`create user '${user}'@'%' identified by '${password}'`);
       await connection.query(`grant all privileges on \`marmeon\\_test\\_${host}%\`.* to '${user}'@'%'`);
@@ -46,6 +51,7 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
 
   afterAll(async () => {
     const connection = await connect();
+
     try {
       for (const name of names) await connection.query(`drop database if exists \`${name}\``);
       await connection.query(`drop user if exists '${user}'@'%'`);
@@ -57,12 +63,16 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
   it('drops the databases of its run and of a dead run of its host, and leaves a live run of the same host, marmeon and the system databases', async () => {
     await dropRunMysqlDatabases(userUrl, mine, { host, isAlive: (pid) => pid !== deadPid });
     const connection = await connect();
+
     try {
       const [rows] = await connection.query('show databases');
       const left = (rows as { Database: string }[]).map((row) => row.Database);
+
       expect(left).not.toContain(names[0]);
       expect(left).not.toContain(names[2]);
-      expect(left).toEqual(expect.arrayContaining([names[1], 'marmeon', 'mysql', 'information_schema', 'performance_schema', 'sys']));
+      expect(left).toEqual(
+        expect.arrayContaining([names[1], 'marmeon', 'mysql', 'information_schema', 'performance_schema', 'sys']),
+      );
     } finally {
       await connection.end();
     }
@@ -71,6 +81,7 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
   it('turns a failure of the sweep into a warning and still drops the run’s own databases', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const connection = await connect();
+
     try {
       await connection.query(`create database \`${names[0]}\``);
       await expect(
@@ -83,6 +94,7 @@ describe.runIf(MYSQL_URL)('dropping the test databases of a run on MySQL', () =>
       ).resolves.toBeUndefined();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('no liveness'));
       const [rows] = await connection.query('show databases');
+
       expect((rows as { Database: string }[]).map((row) => row.Database)).not.toContain(names[0]);
     } finally {
       warn.mockRestore();

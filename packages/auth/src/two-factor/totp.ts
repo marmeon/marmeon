@@ -14,6 +14,7 @@ export function base32Encode(bytes: Uint8Array): string {
   let out = '';
   let buffer = 0;
   let bits = 0;
+
   for (const byte of bytes) {
     buffer = (buffer << 8) | byte;
     bits += 8;
@@ -21,9 +22,12 @@ export function base32Encode(bytes: Uint8Array): string {
       out += BASE32[(buffer >>> (bits - 5)) & 31];
       bits -= 5;
     }
+
     buffer &= (1 << bits) - 1;
   }
+
   if (bits > 0) out += BASE32[(buffer << (5 - bits)) & 31];
+
   return out;
 }
 
@@ -34,8 +38,10 @@ export function base32Decode(text: string): Uint8Array | undefined {
   const bytes: number[] = [];
   let buffer = 0;
   let bits = 0;
+
   for (const char of clean) {
     const value = BASE32.indexOf(char);
+
     if (value === -1) return undefined;
     buffer = (buffer << 5) | value;
     bits += 5;
@@ -43,8 +49,10 @@ export function base32Decode(text: string): Uint8Array | undefined {
       bytes.push((buffer >>> (bits - 8)) & 255);
       bits -= 8;
     }
+
     buffer &= (1 << bits) - 1;
   }
+
   return Uint8Array.from(bytes);
 }
 
@@ -56,10 +64,12 @@ export function generateSecret(): string {
 /** HOTP (RFC 4226) for the raw key bytes and a counter; a zero-padded string of `digits` digits. */
 export function hotp(key: Uint8Array, counter: number | bigint, digits = TOTP_DIGITS): string {
   const message = Buffer.alloc(8);
+
   message.writeBigUInt64BE(BigInt(counter));
   const mac = createHmac('sha1', key).update(message).digest();
   const offset = mac[mac.length - 1]! & 0x0f;
   const truncated = mac.readUInt32BE(offset) & 0x7fffffff;
+
   return String(truncated % 10 ** digits).padStart(digits, '0');
 }
 
@@ -76,6 +86,7 @@ export function totpStep(at: Date): number {
  */
 export function verifyTotp(secret: string, code: string, at: Date, window = 1): number | undefined {
   const key = base32Decode(secret);
+
   // Fail closed on anything but a secret we generate: RFC 4226 R6 asks for at least 128 bits, and a lenient decode must not shrink it.
   if (key === undefined || key.length !== SECRET_BYTES) return undefined;
   const wellFormed = /^\d{6}$/.test(code);
@@ -83,11 +94,14 @@ export function verifyTotp(secret: string, code: string, at: Date, window = 1): 
   const guess = wellFormed ? Buffer.from(code, 'ascii') : Buffer.alloc(TOTP_DIGITS, 0xff);
   const current = totpStep(at);
   let matched: number | undefined;
+
   for (let step = current - window; step <= current + window; step++) {
     const candidate = Buffer.from(hotp(key, Math.max(step, 0)), 'ascii');
     const equal = timingSafeEqual(candidate, guess);
+
     if (equal && (matched === undefined || step > matched)) matched = step;
   }
+
   return matched;
 }
 
@@ -100,8 +114,10 @@ export function otpauthUri(input: { issuer: string; account: string; secret: str
   if (!/^[A-Z2-7]+$/.test(input.secret)) throw new TypeError('The TOTP secret must be unpadded upper-case Base32.');
   const label = (text: string) => text.replaceAll(':', ' ').replace(/\s+/g, ' ').trim();
   const issuerText = label(input.issuer);
+
   if (issuerText === '') throw new TypeError('The TOTP issuer must not be empty.');
   const issuer = encodeURIComponent(issuerText);
   const account = encodeURIComponent(label(input.account));
+
   return `otpauth://totp/${issuer}:${account}?secret=${input.secret}&issuer=${issuer}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD}`;
 }

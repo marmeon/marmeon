@@ -8,7 +8,9 @@ import { HOME } from '../home.ts';
 
 export const PasskeyChallengeRequest = defineRequest({
   schema: r.object({
-    response: r.value<AuthenticationResponseJSON>((value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'auth.passkeys.failed')),
+    response: r.value<AuthenticationResponseJSON>((value) =>
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'auth.passkeys.failed',
+    ),
   }),
 });
 
@@ -45,10 +47,14 @@ export class PasskeyChallengeController extends Controller {
       case 'expired':
         return this.json({ error: this.#translator.get('auth.two_factor.expired'), login: true }, { status: 422 });
       case 'throttled':
-        return this.json({ error: this.#translator.get('auth.two_factor.throttled', { seconds: done.error.retryAfterSeconds }) }, { status: 429 });
+        return this.json(
+          { error: this.#translator.get('auth.two_factor.throttled', { seconds: done.error.retryAfterSeconds }) },
+          { status: 429 },
+        );
       case 'invalid-code':
         // The last wrong try ended the wait: the password is typed again.
-        if (done.error.attemptsLeft === 0) return this.json({ error: this.#translator.get('auth.two_factor.locked'), login: true }, { status: 422 });
+        if (done.error.attemptsLeft === 0)
+          return this.json({ error: this.#translator.get('auth.two_factor.locked'), login: true }, { status: 422 });
         return this.json({ error: this.#translator.get('auth.passkeys.failed') }, { status: 422 });
     }
   }

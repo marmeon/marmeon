@@ -4,7 +4,14 @@ import { HttpClient } from '@marmeon/fetch';
 import { HttpClientFake } from '@marmeon/fetch/testing';
 import type { OAuthCredentials } from './credentials.ts';
 import type { OAuthProviderDefinition, SocialProfile } from './definition.ts';
-import { ACCEPTED_ISSUERS, COMMA_SCOPES, type CommaScopesDefinition, isBuiltByOidc, NO_CONFIRM, type OidcDefinition } from './oidc-marker.ts';
+import {
+  ACCEPTED_ISSUERS,
+  COMMA_SCOPES,
+  type CommaScopesDefinition,
+  isBuiltByOidc,
+  NO_CONFIRM,
+  type OidcDefinition,
+} from './oidc-marker.ts';
 import { oidcWith, type OidcOptions } from './oidc.ts';
 import { credentialsFor, OAuthProviders, registeredProviders, resolveProvider, type ResolvedOAuthProvider } from './registry.ts';
 
@@ -72,6 +79,7 @@ const userinfoOf = (profile: FakeSocialProfile): Record<string, unknown> => ({
 
 const profileOf = (raw: unknown): SocialProfile => {
   const answer = raw as Record<string, unknown>;
+
   return {
     id: typeof answer.id === 'string' ? answer.id : '',
     email: typeof answer.email === 'string' ? answer.email : null,
@@ -104,13 +112,20 @@ export class OAuthFake {
     this.#now = now;
     for (const [name, kind] of kinds) {
       const base = `${HOST}/${name}`;
+
       http.respond(new RegExp(`^${base.replaceAll('.', '\\.')}/(token|userinfo)$`), async (request) => {
         if (request.url === `${base}/userinfo`) return this.#userinfo(request);
+
         return this.#token(name, kind, request);
       });
       if (kind.oidc) {
         http.respond(`${base}/.well-known/openid-configuration`, () =>
-          Response.json({ issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, userinfo_endpoint: `${base}/userinfo` }),
+          Response.json({
+            issuer: base,
+            authorization_endpoint: `${base}/authorize`,
+            token_endpoint: `${base}/token`,
+            userinfo_endpoint: `${base}/userinfo`,
+          }),
         );
       }
     }
@@ -126,15 +141,23 @@ export class OAuthFake {
    */
   user(name: string, profile: FakeSocialProfile): this {
     const kind = this.#kind(name);
+
     if (typeof profile !== 'object' || profile === null || typeof profile.id !== 'string' || profile.id === '') {
       throw new TypeError(`fakeOAuth(): the id of the profile for "${name}" must be a non-empty string.`);
     }
-    if (profile.claims !== undefined && !kind.oidc) throw new TypeError(`fakeOAuth(): "${name}" is no oidc() provider, so it has no ID token to add claims to.`);
+
+    if (profile.claims !== undefined && !kind.oidc)
+      throw new TypeError(`fakeOAuth(): "${name}" is no oidc() provider, so it has no ID token to add claims to.`);
     const waiting = this.#pending.get(name);
+
     if (waiting !== undefined && waiting.profile === undefined) {
-      throw new TypeError(`fakeOAuth(): a preparation for "${name}" is waiting without a profile (reauthenticated(), staleAuthentication() or deny() came first). Call user('${name}', …) first, then the others.`);
+      throw new TypeError(
+        `fakeOAuth(): a preparation for "${name}" is waiting without a profile (reauthenticated(), staleAuthentication() or deny() came first). Call user('${name}', …) first, then the others.`,
+      );
     }
+
     this.#pending.set(name, { profile });
+
     return this;
   }
 
@@ -145,16 +168,23 @@ export class OAuthFake {
 
   /** Makes the next callback of `name` carry an `auth_time` `secondsAgo` before now: a negative test for a confirmation that is too old. Throws a `TypeError` for a provider that cannot confirm anybody, as in production, and for a number that is not finite or is negative. */
   staleAuthentication(name: string, secondsAgo: number): this {
-    if (typeof secondsAgo !== 'number' || !Number.isFinite(secondsAgo) || secondsAgo < 0) throw new TypeError('staleAuthentication() takes the seconds ago as a finite number of 0 or more.');
+    if (typeof secondsAgo !== 'number' || !Number.isFinite(secondsAgo) || secondsAgo < 0)
+      throw new TypeError('staleAuthentication() takes the seconds ago as a finite number of 0 or more.');
     const kind = this.#kind(name);
-    if (!kind.confirms) throw new TypeError(`The provider "${name}" cannot confirm anybody, as in production: only an oidc() provider whose ID token can carry auth_time confirms.`);
+
+    if (!kind.confirms)
+      throw new TypeError(
+        `The provider "${name}" cannot confirm anybody, as in production: only an oidc() provider whose ID token can carry auth_time confirms.`,
+      );
     this.#next(name).authAgo = secondsAgo;
+
     return this;
   }
 
   /** Makes the next callback of `name` the answer of a person who said no (`error=access_denied`). Throws a `TypeError` for a `name` that is not active. */
   deny(name: string): this {
     this.#next(name).denied = true;
+
     return this;
   }
 
@@ -165,36 +195,55 @@ export class OAuthFake {
    * replaces the state, so a test can send what a forged callback would. The preparation of `user()` is used up by the call. Throws a `TypeError`
    * for an address that is no authorization page of the fake (the message names it), and when no profile is queued and the provider was not denied.
    */
-  callbackUrl(redirect: Response | { readonly headers: Headers } | URL | string, options: { readonly state?: string } = {}): string {
-    const location = typeof redirect === 'string' ? redirect : redirect instanceof URL ? redirect.href : redirect.headers.get('location');
-    if (location === null) throw new TypeError('callbackUrl() needs the address of the authorization page: the response has no Location header.');
+  callbackUrl(
+    redirect: Response | { readonly headers: Headers } | URL | string,
+    options: { readonly state?: string } = {},
+  ): string {
+    const location =
+      typeof redirect === 'string' ? redirect : redirect instanceof URL ? redirect.href : redirect.headers.get('location');
+
+    if (location === null)
+      throw new TypeError('callbackUrl() needs the address of the authorization page: the response has no Location header.');
     // Parsed against a base that is not the provider's, so a relative address (the app's own) fails the check of the origin below.
     const authorization = new URL(location, 'https://app.fake.invalid');
     const name = authorization.origin === HOST ? authorization.pathname.split('/')[1] : undefined;
+
     if (name === undefined || !this.#kinds.has(name)) {
-      throw new TypeError(`callbackUrl() takes an authorization address of fakeOAuth(), which starts with ${HOST}/<name>/; this is "${location}".`);
+      throw new TypeError(
+        `callbackUrl() takes an authorization address of fakeOAuth(), which starts with ${HOST}/<name>/; this is "${location}".`,
+      );
     }
+
     const params = authorization.searchParams;
     const state = params.get('state');
     const redirectUri = params.get('redirect_uri');
-    if (state === null || redirectUri === null) throw new TypeError(`callbackUrl(): the authorization address "${location}" has no state or no redirect_uri.`);
+
+    if (state === null || redirectUri === null)
+      throw new TypeError(`callbackUrl(): the authorization address "${location}" has no state or no redirect_uri.`);
     const pending = this.#pending.get(name) ?? {};
+
     if (pending.denied !== true && pending.profile === undefined) {
-      throw new TypeError(`fakeOAuth(): no profile is queued for "${name}". Call user('${name}', { id: '…' }) before callbackUrl().`);
+      throw new TypeError(
+        `fakeOAuth(): no profile is queued for "${name}". Call user('${name}', { id: '…' }) before callbackUrl().`,
+      );
     }
+
     this.#pending.delete(name);
     this.#authorizations.push(new URLSearchParams(params));
     // Built on the address the flow sent, so a query of an own callback address stays.
     const back = new URL(redirectUri);
+
     back.searchParams.set('state', options.state ?? state);
     if (pending.denied === true) {
       back.searchParams.set('error', 'access_denied');
     } else {
       const code = `fake-${random()}`;
       const authTime = pending.authAgo === undefined ? undefined : Math.floor((this.#now() - pending.authAgo * 1000) / 1000);
+
       this.#grants.set(code, { name, authorization: new URLSearchParams(params), profile: pending.profile!, authTime });
       back.searchParams.set('code', code);
     }
+
     return `${back.pathname}${back.search}`;
   }
 
@@ -205,20 +254,28 @@ export class OAuthFake {
 
   #kind(name: string): FakeProviderKind {
     const kind = this.#kinds.get(name);
-    if (kind === undefined) throw new TypeError(`fakeOAuth() made no provider "${name}" active. The active ones: ${[...this.#kinds.keys()].join(', ') || 'none'}.`);
+
+    if (kind === undefined)
+      throw new TypeError(
+        `fakeOAuth() made no provider "${name}" active. The active ones: ${[...this.#kinds.keys()].join(', ') || 'none'}.`,
+      );
+
     return kind;
   }
 
   #next(name: string): Pending {
     this.#kind(name);
     let pending = this.#pending.get(name);
+
     if (pending === undefined) this.#pending.set(name, (pending = {}));
+
     return pending;
   }
 
   async #userinfo(request: Request): Promise<Response> {
     const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
     const profile = bearer === undefined ? undefined : this.#tokens.get(bearer);
+
     return profile === undefined ? refused('invalid_token', 401) : Response.json(userinfoOf(profile));
   }
 
@@ -227,25 +284,49 @@ export class OAuthFake {
     const form = new URLSearchParams(await request.text());
     const code = form.get('code') ?? '';
     const grant = this.#grants.get(code);
+
     // A code works once, also when a check below fails.
     this.#grants.delete(code);
-    if (form.get('grant_type') !== 'authorization_code' || grant === undefined || grant.name !== name) return refused('invalid_grant');
+    if (form.get('grant_type') !== 'authorization_code' || grant === undefined || grant.name !== name)
+      return refused('invalid_grant');
     const { authorization } = grant;
     const basic = /^Basic (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
-    const secret = basic === undefined ? form.get('client_secret') : new URLSearchParams(`v=${Buffer.from(basic, 'base64').toString().split(':').slice(1).join(':')}`).get('v');
+    const secret =
+      basic === undefined
+        ? form.get('client_secret')
+        : new URLSearchParams(`v=${Buffer.from(basic, 'base64').toString().split(':').slice(1).join(':')}`).get('v');
+
     if (secret !== kind.resolved.credentials.clientSecret) return refused('invalid_client', 401);
     const clientId = authorization.get('client_id');
-    if (form.get('client_id') !== clientId || form.get('redirect_uri') !== authorization.get('redirect_uri')) return refused('invalid_grant');
+
+    if (form.get('client_id') !== clientId || form.get('redirect_uri') !== authorization.get('redirect_uri'))
+      return refused('invalid_grant');
     // The PKCE check of RFC 7636: the verifier of the token request must hash to the challenge of the authorization (S256).
     const challenge = authorization.get('code_challenge');
+
     if (challenge !== null) {
       const verifier = form.get('code_verifier');
-      if (authorization.get('code_challenge_method') !== 'S256' || verifier === null || createHash('sha256').update(verifier).digest('base64url') !== challenge) return refused('invalid_grant');
+
+      if (
+        authorization.get('code_challenge_method') !== 'S256' ||
+        verifier === null ||
+        createHash('sha256').update(verifier).digest('base64url') !== challenge
+      )
+        return refused('invalid_grant');
     }
+
     const accessToken = `fake-access-${random()}`;
+
     this.#tokens.set(accessToken, grant.profile);
-    const body: Record<string, unknown> = { access_token: accessToken, token_type: 'Bearer', expires_in: 3600, scope: this.#scopeAnswer(kind, authorization.get('scope')) };
+    const body: Record<string, unknown> = {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: this.#scopeAnswer(kind, authorization.get('scope')),
+    };
+
     if (kind.oidc) body.id_token = this.#idToken(name, kind, grant, clientId ?? CLIENT_ID);
+
     return Response.json(body);
   }
 
@@ -253,6 +334,7 @@ export class OAuthFake {
   #scopeAnswer(kind: FakeProviderKind, asked: string | null): string {
     const definition = kind.resolved.definition as CommaScopesDefinition;
     const scopes = (asked ?? '').split(definition.scopeSeparator ?? ' ').filter((scope) => scope !== '');
+
     return scopes.join(definition[COMMA_SCOPES] === true ? ',' : ' ');
   }
 
@@ -277,7 +359,9 @@ export class OAuthFake {
       nonce: grant.authorization.get('nonce') ?? undefined,
       auth_time: grant.authTime,
     };
+
     for (const key of Object.keys(claims)) if (claims[key] === undefined) delete claims[key];
+
     return `${base64url({ alg: 'none', typ: 'JWT' })}.${base64url(claims)}.`;
   }
 }
@@ -288,22 +372,47 @@ export class OAuthFake {
  * the provider would vouch for is what the test gets, and keeps whether it can confirm. Every other provider becomes a plain OAuth 2.0
  * provider that never confirms, whatever its definition carries.
  */
-function fakeDefinition(name: string, real: OAuthProviderDefinition, container: Container, credentials: OAuthCredentials): { definition: OAuthProviderDefinition; oidc: boolean; confirms: boolean } {
+function fakeDefinition(
+  name: string,
+  real: OAuthProviderDefinition,
+  container: Container,
+  credentials: OAuthCredentials,
+): { definition: OAuthProviderDefinition; oidc: boolean; confirms: boolean } {
   const base = `${HOST}/${name}`;
   const marked = real as Partial<OidcDefinition>;
   const own = {
     ...(real.clientAuth === undefined ? {} : { clientAuth: real.clientAuth }),
     ...(real.authorizeParams === undefined ? {} : { authorizeParams: real.authorizeParams }),
   };
+
   if (isBuiltByOidc(real)) {
     const noConfirmation = marked[NO_CONFIRM] === true;
     // The issuer policy of the real provider holds: the fake's token (its own issuer) is accepted for the claims the real provider lists an issuer for,
     // and for no other. A provider restricted to one tenant refuses another tenant here as it does in production.
     const realIssuers = marked[ACCEPTED_ISSUERS];
-    const policy = realIssuers === undefined ? {} : { acceptedIssuers: (claims: Readonly<Record<string, unknown>>) => (realIssuers(claims).length > 0 ? [base] : []) };
-    const factory = oidcWith({ issuer: base, label: real.label, scopes: real.scopes, mapUser: (claims: Record<string, unknown>) => real.mapUser(claims), ...own, ...policy } as OidcOptions, noConfirmation ? { noConfirmation: true } : {});
-    return { definition: factory({ name, credentials: { ...credentials, issuer: undefined }, container }), oidc: true, confirms: !noConfirmation };
+    const policy =
+      realIssuers === undefined
+        ? {}
+        : { acceptedIssuers: (claims: Readonly<Record<string, unknown>>) => (realIssuers(claims).length > 0 ? [base] : []) };
+    const factory = oidcWith(
+      {
+        issuer: base,
+        label: real.label,
+        scopes: real.scopes,
+        mapUser: (claims: Record<string, unknown>) => real.mapUser(claims),
+        ...own,
+        ...policy,
+      } as OidcOptions,
+      noConfirmation ? { noConfirmation: true } : {},
+    );
+
+    return {
+      definition: factory({ name, credentials: { ...credentials, issuer: undefined }, container }),
+      oidc: true,
+      confirms: !noConfirmation,
+    };
   }
+
   const definition: OAuthProviderDefinition = {
     label: real.label,
     endpoints: { authorizeUrl: `${base}/authorize`, tokenUrl: `${base}/token` },
@@ -316,12 +425,15 @@ function fakeDefinition(name: string, real: OAuthProviderDefinition, container: 
     profile: ({ http, tokens }) => http.json(`${base}/userinfo`, { bearer: tokens.accessToken }),
     mapUser: profileOf,
   };
+
   return { definition, oidc: false, confirms: false };
 }
 
 /** The tenant a Microsoft-style provider reads from `OAUTH_<NAME>_TENANT`, as the ID token's `tid`: a tenant ID as it is, `consumers` as its ID, anything else a fixed one. */
 function tenantOf(given: string | undefined): string {
-  if (given !== undefined && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(given)) return given.toLowerCase();
+  if (given !== undefined && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(given))
+    return given.toLowerCase();
+
   return given === 'consumers' ? CONSUMERS : FIXED_TENANT;
 }
 
@@ -344,44 +456,83 @@ const OPTION_KEYS: readonly string[] = ['only'];
  * const back = await browser.get(oauth.callbackUrl(start));
  * ```
  */
-export function fakeOAuth(app: { readonly container: Container; readonly http: HttpClientFake }, options: FakeOAuthOptions = {}): OAuthFake {
+export function fakeOAuth(
+  app: { readonly container: Container; readonly http: HttpClientFake },
+  options: FakeOAuthOptions = {},
+): OAuthFake {
   const { container } = app;
   let http: unknown;
+
   try {
     http = app.http;
   } catch (cause) {
-    throw new TypeError('fakeOAuth() needs the HttpClientFake of the test app, and this app has none (createTestApp(…, { http: \'real\' })): the provider side answers from it.', { cause });
+    throw new TypeError(
+      "fakeOAuth() needs the HttpClientFake of the test app, and this app has none (createTestApp(…, { http: 'real' })): the provider side answers from it.",
+      { cause },
+    );
   }
+
   if (!(http instanceof HttpClientFake) || container.make(HttpClient) !== http) {
-    throw new TypeError("fakeOAuth() needs app.http to be the HttpClient of the app: the provider side answers from it, and the flow must reach it. Do not turn the fake off with { http: 'real' }.");
+    throw new TypeError(
+      "fakeOAuth() needs app.http to be the HttpClient of the app: the provider side answers from it, and the flow must reach it. Do not turn the fake off with { http: 'real' }.",
+    );
   }
+
   if (typeof options !== 'object' || options === null) throw new TypeError('fakeOAuth() takes an options object: { only }.');
   const unknownKeys = Object.keys(options).filter((key) => !OPTION_KEYS.includes(key));
-  if (unknownKeys.length > 0) throw new TypeError(`fakeOAuth() does not take ${unknownKeys.map((key) => `"${key}"`).join(', ')}. The options are ${OPTION_KEYS.join(', ')}.`);
+
+  if (unknownKeys.length > 0)
+    throw new TypeError(
+      `fakeOAuth() does not take ${unknownKeys.map((key) => `"${key}"`).join(', ')}. The options are ${OPTION_KEYS.join(', ')}.`,
+    );
   const { only } = options;
-  if (only !== undefined && (!Array.isArray(only) || !only.every((name) => typeof name === 'string'))) throw new TypeError('fakeOAuth({ only }) takes a list of provider names.');
+
+  if (only !== undefined && (!Array.isArray(only) || !only.every((name) => typeof name === 'string')))
+    throw new TypeError('fakeOAuth({ only }) takes a list of provider names.');
   const entries = registeredProviders(container);
+
   if (only !== undefined) {
     const unknown = only.filter((name) => !entries.some((entry) => entry.name === name));
-    if (unknown.length > 0) throw new TypeError(`fakeOAuth({ only }) names providers that are not registered: ${unknown.map((name) => `"${name}"`).join(', ')}. Registered: ${entries.map((entry) => entry.name).join(', ')}.`);
+
+    if (unknown.length > 0)
+      throw new TypeError(
+        `fakeOAuth({ only }) names providers that are not registered: ${unknown.map((name) => `"${name}"`).join(', ')}. Registered: ${entries.map((entry) => entry.name).join(', ')}.`,
+      );
   }
+
   const kinds = new Map<string, FakeProviderKind>();
   const resolved: ResolvedOAuthProvider[] = [];
+
   for (const entry of entries) {
     const { name } = entry;
+
     if (only !== undefined && !only.includes(name)) continue;
     const { config, issuer: issuerRule } = credentialsFor(entry);
     // What the app's own environment gives (a tenant, an issuer, a redirect address, scopes) is kept, so the provider is built as it would be; the two secrets are the fake's.
     const given = container.make(config);
     const needsIssuer = issuerRule === 'required' && (given.issuer === undefined || given.issuer === '');
     // The start's own checks and copy run for the provider, with the app's real http client bound.
-    const real = resolveProvider(container, entry, { ...given, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, ...(needsIssuer ? { issuer: `${HOST}/${name}` } : {}) });
+    const real = resolveProvider(container, entry, {
+      ...given,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      ...(needsIssuer ? { issuer: `${HOST}/${name}` } : {}),
+    });
     const { definition, oidc, confirms } = fakeDefinition(name, real.definition, container, real.credentials);
-    const provider: ResolvedOAuthProvider = Object.freeze({ name, label: definition.label, definition: Object.freeze(definition), credentials: real.credentials });
+    const provider: ResolvedOAuthProvider = Object.freeze({
+      name,
+      label: definition.label,
+      definition: Object.freeze(definition),
+      credentials: real.credentials,
+    });
+
     resolved.push(provider);
     const tenant = Object.hasOwn(given.options, 'TENANT') ? { tid: tenantOf(given.options.TENANT) } : {};
+
     kinds.set(name, { oidc, confirms, claims: oidc ? tenant : {}, resolved: provider });
   }
+
   container.instance(OAuthProviders, new OAuthProviders(resolved));
+
   return new OAuthFake(kinds, () => container.make(Clock).now(), http);
 }

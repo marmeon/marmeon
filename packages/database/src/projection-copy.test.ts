@@ -34,8 +34,16 @@ describe.each(drivers)('the projection the migrator hands out is a copy — on %
   const opened: Connections[] = [];
 
   const database = async (): Promise<ConnectionOptions> => {
-    const fresh = driver === 'sqlite' ? { options: { driver: 'sqlite' as const, database: join(tempDir('marmeon-projection-copy-db-'), 'app.sqlite') }, drop: async () => {} } : await freshDatabase(driver);
+    const fresh =
+      driver === 'sqlite'
+        ? {
+            options: { driver: 'sqlite' as const, database: join(tempDir('marmeon-projection-copy-db-'), 'app.sqlite') },
+            drop: async () => {},
+          }
+        : await freshDatabase(driver);
+
     drops.push(fresh.drop);
+
     return fresh.options;
   };
   // The cache of the process holds one projection per app root, and what the secret guard derives from it is kept per projection: a test
@@ -44,17 +52,21 @@ describe.each(drivers)('the projection the migrator hands out is a copy — on %
   /** A process of the app: cold, it learns the schema from the migration files (the cache of this process) on its first query. */
   const processOn = (options: ConnectionOptions) => {
     const connections = new Connections({ connections: { default: options }, root: app.root, logger: silent, app });
+
     opened.push(connections);
+
     return connections;
   };
 
   let migrated: ConnectionOptions;
+
   beforeEach(() => {
     app = appOf(modules, workspaceTempDir('marmeon-projection-copy-'));
   });
   beforeAll(async () => {
     migrated = await database();
     const first = processOn(migrated);
+
     await new Migrator(app, first).migrate();
     await first.get<any>().insertInto('accounts').values({ email: 'ada@example.com', password: 'hash' }).execute();
   });
@@ -64,17 +76,23 @@ describe.each(drivers)('the projection the migrator hands out is a copy — on %
   });
 
   // SQLite reports the columns of a duplicate and no index name, so only Postgres reads them from the projection.
-  it.runIf(driver === 'pgsql')('a duplicate still names the columns of its index after the caller changed the projection', async () => {
-    tamper(await new Migrator(app, processOn(migrated)).projection());
-    const members = processOn(migrated).get<any>();
-    await members.insertInto('tenant_members').values({ tenant_id: 1, email: 'ada@example.com' }).execute();
-    const result = await new Members(processOn(migrated)).tryInsert({ tenant_id: 1, email: 'ada@example.com' });
-    expect(result).toEqual({ ok: false, error: { kind: 'duplicate', columns: ['tenant_id', 'email'] } });
-  });
+  it.runIf(driver === 'pgsql')(
+    'a duplicate still names the columns of its index after the caller changed the projection',
+    async () => {
+      tamper(await new Migrator(app, processOn(migrated)).projection());
+      const members = processOn(migrated).get<any>();
+
+      await members.insertInto('tenant_members').values({ tenant_id: 1, email: 'ada@example.com' }).execute();
+      const result = await new Members(processOn(migrated)).tryInsert({ tenant_id: 1, email: 'ada@example.com' });
+
+      expect(result).toEqual({ ok: false, error: { kind: 'duplicate', columns: ['tenant_id', 'email'] } });
+    },
+  );
 
   it('selectAll() still leaves out a secret column after the caller marked it public', async () => {
     tamper(await new Migrator(app, processOn(migrated)).projection());
     const [row] = await processOn(migrated).get<any>().selectFrom('accounts').selectAll().execute();
+
     expect(row).toMatchObject({ email: 'ada@example.com' });
     expect(row).not.toHaveProperty('password');
   });
@@ -83,14 +101,25 @@ describe.each(drivers)('the projection the migrator hands out is a copy — on %
     // Only the table goes: its secret flags stay as they are, so the deletion alone is what is tried.
     ((await new Migrator(app, processOn(migrated)).projection()).tables as Map<string, ProjectedTable>).delete('accounts');
     const [row] = await processOn(migrated).get<any>().selectFrom('accounts').selectAll().execute();
+
     expect(row).not.toHaveProperty('password');
   });
 
   it('an unmigrated database still gives MigrationStateError D2 after the caller emptied the list of migrations', async () => {
     const projection = await new Migrator(app, processOn(migrated)).projection();
+
     (projection.migrations as unknown[]).length = 0;
     const unmigrated = await database();
-    const error = await processOn(unmigrated).get<any>().selectFrom('accounts').select('id').execute().then(() => undefined, (e: unknown) => e);
+    const error = await processOn(unmigrated)
+      .get<any>()
+      .selectFrom('accounts')
+      .select('id')
+      .execute()
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+
     expect(error).toBeInstanceOf(MigrationStateError);
     expect((error as Error).message).toMatch(/^\[marmeon:D2\]/);
   });

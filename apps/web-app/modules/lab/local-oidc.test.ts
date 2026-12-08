@@ -2,7 +2,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { EnvironmentConfig } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { HttpError } from '@marmeon/http';
-import { OAuthConfig, OAuthProviders, OAuthSetupError, type OAuthProviderContext, type ResolvedOAuthProvider } from '@marmeon/oauth';
+import {
+  OAuthConfig,
+  OAuthProviders,
+  OAuthSetupError,
+  type OAuthProviderContext,
+  type ResolvedOAuthProvider,
+} from '@marmeon/oauth';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -18,11 +24,21 @@ const CLIENT_ID = 'local-client';
 const CLIENT_SECRET = ['local', 'client', 'secret', 'for', 'tests'].join('-');
 const ISSUER = 'http://localhost/_dev/oidc';
 const CALLBACK = 'http://localhost/auth/local/callback';
-const ENV = { OAUTH_LOCAL_CLIENT_ID: CLIENT_ID, OAUTH_LOCAL_CLIENT_SECRET: CLIENT_SECRET, OAUTH_LOCAL_ISSUER: ISSUER, APP_URL: 'http://localhost' };
+const ENV = {
+  OAUTH_LOCAL_CLIENT_ID: CLIENT_ID,
+  OAUTH_LOCAL_CLIENT_SECRET: CLIENT_SECRET,
+  OAUTH_LOCAL_ISSUER: ISSUER,
+  APP_URL: 'http://localhost',
+};
 const HTML = { accept: 'text/html' };
-const REFUSAL = 'The OAuth provider "local" is active, but it is for development and test only: unset OAUTH_LOCAL_CLIENT_ID and OAUTH_LOCAL_CLIENT_SECRET, or start with NODE_ENV=development.';
+const REFUSAL =
+  'The OAuth provider "local" is active, but it is for development and test only: unset OAUTH_LOCAL_CLIENT_ID and OAUTH_LOCAL_CLIENT_SECRET, or start with NODE_ENV=development.';
 // What production asks for besides the app's address: a key of its own.
-const PRODUCTION = { NODE_ENV: 'production', APP_URL: 'https://app.example.com', APP_KEY: `base64:${Buffer.alloc(32, 7).toString('base64')}` };
+const PRODUCTION = {
+  NODE_ENV: 'production',
+  APP_URL: 'https://app.example.com',
+  APP_KEY: `base64:${Buffer.alloc(32, 7).toString('base64')}`,
+};
 
 let app: TestApp;
 const boot = async (env: Record<string, string | undefined> = {}, options: { database?: 'refresh' } = {}) => {
@@ -48,11 +64,23 @@ function request(overrides: Record<string, string | undefined> = {}) {
 }
 const ANSWER = { decision: 'approve', name: 'Ada Lovelace', email: 'ada@example.com', verified: 'true' };
 const query = (params: Record<string, string>) => `/_dev/oidc/authorize?${new URLSearchParams(params).toString()}`;
-const answer = (browser: TestApp, params: Record<string, string>, extra: Record<string, string> = {}) => browser.post('/_dev/oidc/authorize', { form: { ...params, ...ANSWER, ...extra } });
+const answer = (browser: TestApp, params: Record<string, string>, extra: Record<string, string> = {}) =>
+  browser.post('/_dev/oidc/authorize', { form: { ...params, ...ANSWER, ...extra } });
 const locationOf = (response: { headers: Headers }) => new URL(response.headers.get('location')!);
 const trade = (code: string, verifier: string, overrides: Record<string, string> = {}, client: TestApp = app) =>
-  client.post('/api/_dev/oidc/token', { form: { grant_type: 'authorization_code', code, redirect_uri: CALLBACK, code_verifier: verifier, client_id: CLIENT_ID, client_secret: CLIENT_SECRET, ...overrides } });
-const claimsOf = (idToken: string) => JSON.parse(Buffer.from(idToken.split('.')[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+  client.post('/api/_dev/oidc/token', {
+    form: {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: CALLBACK,
+      code_verifier: verifier,
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+      ...overrides,
+    },
+  });
+const claimsOf = (idToken: string) =>
+  JSON.parse(Buffer.from(idToken.split('.')[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
 
 /** A whole round at the provider: the answer, and the code it sent the browser back with. */
 async function codeFor(browser: TestApp, flow = request(), extra: Record<string, string> = {}) {
@@ -82,7 +110,9 @@ describe('the local provider', { timeout: 30_000 }, () => {
     expect(back.searchParams.get('iss')).toBe(ISSUER);
     // 32 random bytes, in base64url: 43 characters, and never the same twice.
     expect(back.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(back.searchParams.get('code')).not.toBe(locationOf(await answer(app, request().params).assertStatus(303)).searchParams.get('code'));
+    expect(back.searchParams.get('code')).not.toBe(
+      locationOf(await answer(app, request().params).assertStatus(303)).searchParams.get('code'),
+    );
   });
 
   it('sends the person back with access_denied when they cancel', async () => {
@@ -131,28 +161,44 @@ describe('the local provider', { timeout: 30_000 }, () => {
     for (const [overrides, message] of refusals) {
       const { params } = request(overrides);
       await app.expectingJson().get(query(params)).assertStatus(400).assertJson({ message });
-      await app.expectingJson().post('/_dev/oidc/authorize', { form: { ...params, ...ANSWER } }).assertStatus(400).assertJson({ message });
+      await app
+        .expectingJson()
+        .post('/_dev/oidc/authorize', { form: { ...params, ...ANSWER } })
+        .assertStatus(400)
+        .assertJson({ message });
     }
     // The controls: the longest nonce and state that are allowed go through.
     await app.get(query(request({ nonce: 'n'.repeat(255), state: 's'.repeat(255) }).params), { headers: HTML }).assertOk();
   });
 
-  it('answers a cancellation without the person\'s fields, and shows what an approval lacks', async () => {
+  it("answers a cancellation without the person's fields, and shows what an approval lacks", async () => {
     await boot();
     const flow = request();
     // Cancel is a form of its own: no name, no address, no verdict on the address — and the callback still hears access_denied.
-    const cancelled = locationOf(await app.post('/_dev/oidc/authorize', { form: { ...flow.params, decision: 'deny' } }).assertStatus(303));
+    const cancelled = locationOf(
+      await app.post('/_dev/oidc/authorize', { form: { ...flow.params, decision: 'deny' } }).assertStatus(303),
+    );
     expect(`${cancelled.origin}${cancelled.pathname}`).toBe(CALLBACK);
     expect(cancelled.searchParams.get('error')).toBe('access_denied');
     expect(cancelled.searchParams.get('state')).toBe('state-of-the-flow');
     // An approval without a name or an address goes back to the page with the errors, and issues no code.
     const browser = app.keepingCookies();
     const page = `http://localhost${query(flow.params)}`;
-    await browser.post('/_dev/oidc/authorize', { headers: { referer: page }, form: { ...flow.params, decision: 'approve', name: '', email: '', verified: 'true' } }).assertRedirect(query(flow.params));
+    await browser
+      .post('/_dev/oidc/authorize', {
+        headers: { referer: page },
+        form: { ...flow.params, decision: 'approve', name: '', email: '', verified: 'true' },
+      })
+      .assertRedirect(query(flow.params));
     const shown = await browser.get(query(flow.params), { headers: HTML }).assertOk().assertPage('lab/LocalOidcAuthorize');
     expect(shown.page()!.props.errors).toEqual({ name: ['Give a name.'], email: ['Give an e-mail address.'] });
     // An address that is not one is an error of the form too.
-    await browser.post('/_dev/oidc/authorize', { headers: { referer: page }, form: { ...flow.params, decision: 'approve', name: 'Ada', email: 'not-an-address', verified: 'true' } }).assertRedirect(query(flow.params));
+    await browser
+      .post('/_dev/oidc/authorize', {
+        headers: { referer: page },
+        form: { ...flow.params, decision: 'approve', name: 'Ada', email: 'not-an-address', verified: 'true' },
+      })
+      .assertRedirect(query(flow.params));
     const again = await browser.get(query(flow.params), { headers: HTML }).assertOk();
     expect(Object.keys(again.page()!.props.errors as object)).toEqual(['email']);
   });
@@ -211,15 +257,27 @@ describe('the local provider', { timeout: 30_000 }, () => {
   it('refuses a code traded for another redirect_uri or another client', async () => {
     await boot();
     const first = await codeFor(app);
-    await trade(first.code, first.flow.verifier, { redirect_uri: 'http://localhost/auth/other/callback' }).assertStatus(400).assertExactJson({ error: 'invalid_grant' });
+    await trade(first.code, first.flow.verifier, { redirect_uri: 'http://localhost/auth/other/callback' })
+      .assertStatus(400)
+      .assertExactJson({ error: 'invalid_grant' });
     const second = await codeFor(app);
-    await trade(second.code, second.flow.verifier, { client_id: 'another-client' }).assertStatus(401).assertExactJson({ error: 'invalid_client' });
+    await trade(second.code, second.flow.verifier, { client_id: 'another-client' })
+      .assertStatus(401)
+      .assertExactJson({ error: 'invalid_client' });
   });
 
   it('refuses a wrong client secret, whatever its length, and keeps the code for the caller who has the right one', async () => {
     await boot();
     const { code, flow } = await codeFor(app);
-    for (const client_secret of ['', 'x', CLIENT_SECRET.slice(0, -1), `${CLIENT_SECRET}x`, CLIENT_SECRET.toUpperCase(), 'y'.repeat(CLIENT_SECRET.length), 'z'.repeat(2048)]) {
+    for (const client_secret of [
+      '',
+      'x',
+      CLIENT_SECRET.slice(0, -1),
+      `${CLIENT_SECRET}x`,
+      CLIENT_SECRET.toUpperCase(),
+      'y'.repeat(CLIENT_SECRET.length),
+      'z'.repeat(2048),
+    ]) {
       await trade(code, flow.verifier, { client_secret }).assertStatus(401).assertExactJson({ error: 'invalid_client' });
     }
     // A caller that is not this app burns nothing: the code is still good for the one that is.
@@ -229,13 +287,26 @@ describe('the local provider', { timeout: 30_000 }, () => {
   it('answers a token request with a field that is too long or not text with invalid_request, not an error page', async () => {
     await boot();
     const { code, flow } = await codeFor(app);
-    const fields = { grant_type: 'authorization_code', code, redirect_uri: CALLBACK, code_verifier: flow.verifier, client_id: CLIENT_ID, client_secret: CLIENT_SECRET };
+    const fields = {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: CALLBACK,
+      code_verifier: flow.verifier,
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+    };
     // Too long, as a form; not text, as JSON (a form field is always text).
     for (const form of [{ client_secret: 'z'.repeat(5000) }, { code_verifier: 'v'.repeat(2049) }]) {
-      await app.post('/api/_dev/oidc/token', { form: { ...fields, ...form } }).assertStatus(400).assertExactJson({ error: 'invalid_request' });
+      await app
+        .post('/api/_dev/oidc/token', { form: { ...fields, ...form } })
+        .assertStatus(400)
+        .assertExactJson({ error: 'invalid_request' });
     }
     for (const json of [{ code: [code, code] }, { client_id: 5 }, { client_secret: { a: 1 } }]) {
-      await app.post('/api/_dev/oidc/token', { json: { ...fields, ...json } }).assertStatus(400).assertExactJson({ error: 'invalid_request' });
+      await app
+        .post('/api/_dev/oidc/token', { json: { ...fields, ...json } })
+        .assertStatus(400)
+        .assertExactJson({ error: 'invalid_request' });
     }
     // The code was not spent by them.
     await trade(code, flow.verifier).assertOk();
@@ -244,7 +315,9 @@ describe('the local provider', { timeout: 30_000 }, () => {
   it('refuses a grant type other than authorization_code', async () => {
     await boot();
     const { code, flow } = await codeFor(app);
-    await trade(code, flow.verifier, { grant_type: 'client_credentials' }).assertStatus(400).assertExactJson({ error: 'unsupported_grant_type' });
+    await trade(code, flow.verifier, { grant_type: 'client_credentials' })
+      .assertStatus(400)
+      .assertExactJson({ error: 'unsupported_grant_type' });
   });
 
   it('asks again on prompt=login and dates auth_time to the answer', async () => {
@@ -253,14 +326,18 @@ describe('the local provider', { timeout: 30_000 }, () => {
     const browser = app.keepingCookies();
     const first = await codeFor(browser);
     const answeredAt = Math.floor(app.travel({}) / 1000);
-    expect(claimsOf((await trade(first.code, first.flow.verifier).assertOk()).json<{ id_token: string }>().id_token).auth_time).toBe(answeredAt);
+    expect(
+      claimsOf((await trade(first.code, first.flow.verifier).assertOk()).json<{ id_token: string }>().id_token).auth_time,
+    ).toBe(answeredAt);
 
     app.travel({ seconds: 120 });
     // Without prompt=login the person who answered before is not asked: the code comes at once, and auth_time stays the time of the old answer.
     const quiet = request();
     const reused = locationOf(await browser.get(query(quiet.params)).assertStatus(302));
     expect(`${reused.origin}${reused.pathname}`).toBe(CALLBACK);
-    const old = claimsOf((await trade(reused.searchParams.get('code')!, quiet.verifier).assertOk()).json<{ id_token: string }>().id_token);
+    const old = claimsOf(
+      (await trade(reused.searchParams.get('code')!, quiet.verifier).assertOk()).json<{ id_token: string }>().id_token,
+    );
     expect(old.auth_time).toBe(answeredAt);
 
     // With prompt=login the page comes every time, and the new answer is dated to the moment it is sent.
@@ -274,21 +351,44 @@ describe('the local provider', { timeout: 30_000 }, () => {
   it('asks a person who has not answered yet, with or without prompt=login', async () => {
     await boot();
     for (const overrides of [{}, { prompt: 'login' }]) {
-      await app.keepingCookies().get(query(request(overrides).params), { headers: HTML }).assertOk().assertPage('lab/LocalOidcAuthorize');
+      await app
+        .keepingCookies()
+        .get(query(request(overrides).params), { headers: HTML })
+        .assertOk()
+        .assertPage('lab/LocalOidcAuthorize');
     }
   });
 
   it('answers 404 outside development and test', async () => {
     // The gate itself, with the provider active: it is the node environment that decides, nothing else. (An app does not start in production
     // with the provider active, so the routes cannot be asked there with it.)
-    const provider = { name: 'local', label: 'Local', credentials: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUrl: undefined, scopes: undefined, issuer: ISSUER, options: {} } } as unknown as ResolvedOAuthProvider;
-    const gate = (node: string) => new LocalOidc({ node } as unknown as EnvironmentConfig, new OAuthProviders([provider]), { appUrl: 'https://app.example.com' } as OAuthConfig);
+    const provider = {
+      name: 'local',
+      label: 'Local',
+      credentials: {
+        clientId: CLIENT_ID,
+        clientSecret: CLIENT_SECRET,
+        redirectUrl: undefined,
+        scopes: undefined,
+        issuer: ISSUER,
+        options: {},
+      },
+    } as unknown as ResolvedOAuthProvider;
+    const gate = (node: string) =>
+      new LocalOidc({ node } as unknown as EnvironmentConfig, new OAuthProviders([provider]), {
+        appUrl: 'https://app.example.com',
+      } as OAuthConfig);
     for (const node of ['production', 'staging', 'Development', 'TEST', '']) {
       expect(() => gate(node).provider(), node).toThrow(expect.objectContaining({ status: 404 }) as HttpError);
     }
     for (const node of ['development', 'test']) expect(gate(node).provider().name, node).toBe('local');
     // And the routes of a production app, which has no local provider: every one of them is a 404.
-    await boot({ ...PRODUCTION, OAUTH_LOCAL_CLIENT_ID: undefined, OAUTH_LOCAL_CLIENT_SECRET: undefined, OAUTH_LOCAL_ISSUER: undefined });
+    await boot({
+      ...PRODUCTION,
+      OAUTH_LOCAL_CLIENT_ID: undefined,
+      OAUTH_LOCAL_CLIENT_SECRET: undefined,
+      OAUTH_LOCAL_ISSUER: undefined,
+    });
     const flow = request();
     await app.get('/_dev/oidc/.well-known/openid-configuration').assertNotFound();
     await app.get(query(flow.params), { headers: HTML }).assertNotFound();
@@ -301,7 +401,7 @@ describe('the local provider', { timeout: 30_000 }, () => {
     await answer(app.withHeaders({ 'sec-fetch-site': 'same-origin' }), flow.params).assertNotFound();
   });
 
-  it('answers 403 to a host that is not the app\'s own, on every route, and answers the app\'s own', async () => {
+  it("answers 403 to a host that is not the app's own, on every route, and answers the app's own", async () => {
     // DNS rebinding: a page at another name that points at this machine reaches the routes with its own `Host`.
     await boot();
     const flow = request();
@@ -356,7 +456,8 @@ describe('the local provider', { timeout: 30_000 }, () => {
   it('refuses to start for every NODE_ENV but development and test, and only for those', () => {
     // The factory is what the start runs for an active provider. An app does not boot with a NODE_ENV other than the three, so it is asked directly.
     const factory = LocalOidcServiceProvider.oauthProviders.local;
-    const context = (node: string) => ({ name: 'local', container: { make: () => ({ node }) } }) as unknown as OAuthProviderContext;
+    const context = (node: string) =>
+      ({ name: 'local', container: { make: () => ({ node }) } }) as unknown as OAuthProviderContext;
     const refusal = (node: string): string | undefined => {
       try {
         factory(context(node));
@@ -373,7 +474,16 @@ describe('the local provider', { timeout: 30_000 }, () => {
   it('holds at most 1000 codes: the oldest is dropped when the map is full', async () => {
     await boot();
     const codes = app.make(LocalOidcCodes);
-    const grant = { clientId: CLIENT_ID, redirectUri: CALLBACK, challenge: 'c', nonce: 'n', name: 'Ada', email: 'ada@example.com', emailVerified: true, authTime: 1 };
+    const grant = {
+      clientId: CLIENT_ID,
+      redirectUri: CALLBACK,
+      challenge: 'c',
+      nonce: 'n',
+      name: 'Ada',
+      email: 'ada@example.com',
+      emailVerified: true,
+      authTime: 1,
+    };
     const first = codes.issue(grant);
     for (let i = 0; i < 1000; i++) codes.issue(grant);
     expect(codes.spend(first)).toBeUndefined();
@@ -386,7 +496,10 @@ function provide(target: TestApp) {
     const { pathname } = new URL(outgoing.url);
     const form = outgoing.method === 'POST' ? Object.fromEntries(new URLSearchParams(await outgoing.text())) : undefined;
     const inside = await target.request(outgoing.method, pathname, form === undefined ? {} : { form });
-    return new Response(inside.body, { status: inside.status, headers: { 'content-type': inside.headers.get('content-type') ?? 'text/plain' } });
+    return new Response(inside.body, {
+      status: inside.status,
+      headers: { 'content-type': inside.headers.get('content-type') ?? 'text/plain' },
+    });
   });
 }
 
@@ -401,8 +514,16 @@ describe('signing in at the local provider', { timeout: 30_000 }, () => {
     const start = await browser.post('/auth/local/redirect').assertStatus(303);
     const authorize = new URL(start.headers.get('location')!);
     expect(`${authorize.origin}${authorize.pathname}`).toBe('http://localhost/_dev/oidc/authorize');
-    const page = await browser.get(`${authorize.pathname}${authorize.search}`, SESSION_FORM).assertOk().assertPage('lab/LocalOidcAuthorize');
-    expect(page.page()!.props.params).toMatchObject({ client_id: CLIENT_ID, redirect_uri: CALLBACK, response_type: 'code', code_challenge_method: 'S256' });
+    const page = await browser
+      .get(`${authorize.pathname}${authorize.search}`, SESSION_FORM)
+      .assertOk()
+      .assertPage('lab/LocalOidcAuthorize');
+    expect(page.page()!.props.params).toMatchObject({
+      client_id: CLIENT_ID,
+      redirect_uri: CALLBACK,
+      response_type: 'code',
+      code_challenge_method: 'S256',
+    });
     const params = Object.fromEntries(authorize.searchParams) as Record<string, string>;
     const back = locationOf(await answer(browser, params).assertStatus(303));
     await browser.get(`${back.pathname}${back.search}`).assertRedirect('/users/me').assertAuthenticated();
@@ -414,7 +535,9 @@ describe('signing in at the local provider', { timeout: 30_000 }, () => {
     // A second round in a fresh browser: the same address is the same person, so nothing new is made.
     const again = app.keepingCookies();
     const second = new URL((await again.post('/auth/local/redirect').assertStatus(303)).headers.get('location')!);
-    const returned = locationOf(await answer(again, Object.fromEntries(second.searchParams) as Record<string, string>).assertStatus(303));
+    const returned = locationOf(
+      await answer(again, Object.fromEntries(second.searchParams) as Record<string, string>).assertStatus(303),
+    );
     await again.get(`${returned.pathname}${returned.search}`).assertRedirect('/users/me').assertAuthenticated();
     expect(await db().selectFrom('users').select(['email']).execute()).toEqual([{ email: 'ada@example.com' }]);
     expect(await db().selectFrom('social_accounts').select(['provider']).execute()).toEqual([{ provider: 'local' }]);
@@ -428,7 +551,9 @@ describe('signing in at the local provider', { timeout: 30_000 }, () => {
     await browser.post('/login', { form: { email: 'ada@example.com', password: 'password' } }).assertRedirect('/users/me');
     // Link: the person answers at the provider as the account's own address.
     const link = new URL((await browser.post('/oauth/accounts/local').assertStatus(303)).headers.get('location')!);
-    const linked = locationOf(await answer(browser, Object.fromEntries(link.searchParams) as Record<string, string>).assertStatus(303));
+    const linked = locationOf(
+      await answer(browser, Object.fromEntries(link.searchParams) as Record<string, string>).assertStatus(303),
+    );
     await browser.get(`${linked.pathname}${linked.search}`).assertRedirect('/users/me');
     expect(await db().selectFrom('social_accounts').select(['provider']).execute()).toEqual([{ provider: 'local' }]);
     // Confirm, once the window of the password has closed: the provider remembers the answer, but the confirmation asks for prompt=login,
@@ -437,7 +562,9 @@ describe('signing in at the local provider', { timeout: 30_000 }, () => {
     const confirm = new URL((await browser.post('/oauth/confirm/local').assertStatus(303)).headers.get('location')!);
     expect(confirm.searchParams.get('prompt')).toBe('login');
     await browser.get(`${confirm.pathname}${confirm.search}`, SESSION_FORM).assertOk().assertPage('lab/LocalOidcAuthorize');
-    const confirmed = locationOf(await answer(browser, Object.fromEntries(confirm.searchParams) as Record<string, string>).assertStatus(303));
+    const confirmed = locationOf(
+      await answer(browser, Object.fromEntries(confirm.searchParams) as Record<string, string>).assertStatus(303),
+    );
     const done = await browser.get(`${confirmed.pathname}${confirmed.search}`).assertRedirect('/users/me');
     done.assertFlashed('toast', { kind: 'success', message: 'Confirmed.' });
   });

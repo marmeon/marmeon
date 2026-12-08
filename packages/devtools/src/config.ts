@@ -11,9 +11,34 @@ export class DevtoolsSetupError extends ConfigError {
 }
 
 /** What the recorder can watch — `record` lists those it does (default: all). */
-export type Watcher = 'requests' | 'queries' | 'jobs' | 'mails' | 'notifications' | 'logs' | 'exceptions' | 'schedule' | 'live' | 'events' | 'commands' | 'browser';
+export type Watcher =
+  | 'requests'
+  | 'queries'
+  | 'jobs'
+  | 'mails'
+  | 'notifications'
+  | 'logs'
+  | 'exceptions'
+  | 'schedule'
+  | 'live'
+  | 'events'
+  | 'commands'
+  | 'browser';
 
-export const WATCHERS: readonly Watcher[] = ['requests', 'queries', 'jobs', 'mails', 'notifications', 'logs', 'exceptions', 'schedule', 'live', 'events', 'commands', 'browser'];
+export const WATCHERS: readonly Watcher[] = [
+  'requests',
+  'queries',
+  'jobs',
+  'mails',
+  'notifications',
+  'logs',
+  'exceptions',
+  'schedule',
+  'live',
+  'events',
+  'commands',
+  'browser',
+];
 
 /** A request path to leave out: exact (`/up`), a prefix ending in `*` (`/_marmeon/live*`), or a pattern. */
 export type PathPattern = string | RegExp;
@@ -58,16 +83,36 @@ export type DevtoolsDefinition = DevtoolsOptions & { readonly [DEFINITION]: true
 /** The app's devtools settings, for `config/devtools.ts` (its default export). */
 export function defineDevtools(options: DevtoolsOptions): DevtoolsDefinition {
   for (const watcher of options.record ?? []) {
-    if (!WATCHERS.includes(watcher)) throw new DevtoolsSetupError(`defineDevtools({ record }): "${String(watcher)}" is not something the devtools record — ${WATCHERS.join(', ')}.`);
+    if (!WATCHERS.includes(watcher))
+      throw new DevtoolsSetupError(
+        `defineDevtools({ record }): "${String(watcher)}" is not something the devtools record — ${WATCHERS.join(', ')}.`,
+      );
   }
+
   return Object.freeze({ ...options, [DEFINITION]: true as const });
 }
 
 /** The devtools' own pages, Vite's modules and the editor link — never recorded. */
-export const DEFAULT_IGNORED_PATHS: readonly PathPattern[] = ['/_marmeon/devtools*', '/@vite/*', '/@id/*', '/@fs/*', '/@react-refresh', '/node_modules/*', '/__open-in-editor*', '/favicon.ico'];
+export const DEFAULT_IGNORED_PATHS: readonly PathPattern[] = [
+  '/_marmeon/devtools*',
+  '/@vite/*',
+  '/@id/*',
+  '/@fs/*',
+  '/@react-refresh',
+  '/node_modules/*',
+  '/__open-in-editor*',
+  '/favicon.ico',
+];
 
 /** Commands that run for long (a batch would never end) or are the devtools' own. */
-export const DEFAULT_IGNORED_COMMANDS: readonly string[] = ['queue:work', 'schedule:work', 'tinker', 'serve', 'devtools:clear', 'devtools:prune'];
+export const DEFAULT_IGNORED_COMMANDS: readonly string[] = [
+  'queue:work',
+  'schedule:work',
+  'tinker',
+  'serve',
+  'devtools:clear',
+  'devtools:prune',
+];
 
 /** The settings with every default filled in. */
 export interface ResolvedDevtoolsOptions {
@@ -80,11 +125,17 @@ export interface ResolvedDevtoolsOptions {
   };
   readonly slowQueryMs: number;
   readonly logLevel: 'debug' | 'info' | 'warn' | 'error';
-  readonly storage: { readonly driver: 'file' | 'memory'; readonly path: string; readonly maxBytes: number; readonly maxAgeHours: number };
+  readonly storage: {
+    readonly driver: 'file' | 'memory';
+    readonly path: string;
+    readonly maxBytes: number;
+    readonly maxAgeHours: number;
+  };
 }
 
 export function resolveOptions(options: DevtoolsOptions = {}, root: string): ResolvedDevtoolsOptions {
   const path = options.storage?.path ?? join('storage', 'framework', 'devtools');
+
   return {
     record: new Set(options.record ?? WATCHERS),
     ignore: {
@@ -106,18 +157,27 @@ export function resolveOptions(options: DevtoolsOptions = {}, root: string): Res
 
 /** Whether a request path is left out. */
 export function ignoresPath(patterns: readonly PathPattern[], path: string): boolean {
-  return patterns.some((pattern) => (typeof pattern === 'string' ? (pattern.endsWith('*') ? path.startsWith(pattern.slice(0, -1)) : path === pattern) : pattern.test(path)));
+  return patterns.some((pattern) =>
+    typeof pattern === 'string'
+      ? pattern.endsWith('*')
+        ? path.startsWith(pattern.slice(0, -1))
+        : path === pattern
+      : pattern.test(path),
+  );
 }
 
 /** The app's `config/devtools.ts`, if it has one — loaded only where the devtools run. */
 export async function loadDevtoolsOptions(root: string): Promise<DevtoolsOptions> {
   const file = join(root, 'config', 'devtools.ts');
+
   if (!existsSync(file)) return {};
   const module = (await import(pathToFileURL(file).href)) as { default?: unknown };
   const options = module.default;
+
   if (options === undefined || options === null || typeof options !== 'object' || !(DEFINITION in options)) {
     throw new DevtoolsSetupError('config/devtools.ts must `export default defineDevtools({ … })` (from @marmeon/devtools).');
   }
+
   return options as DevtoolsOptions;
 }
 
@@ -138,12 +198,14 @@ export const DevtoolsConfig = defineConfig('devtools', {
   }),
   resolve: (e) => {
     const switched = e.DEVTOOLS_ENABLED;
+
     if (switched === true && environment.isProtected(e)) {
       throw new DevtoolsSetupError(
         `DEVTOOLS_ENABLED is on with ${environment.describe(e)}: the devtools record requests, queries and mails — they never run in production or without NODE_ENV, whatever APP_ENV says. ` +
           'Remove DEVTOOLS_ENABLED (they run with NODE_ENV=development only), and install @marmeon/devtools as a dev dependency.',
       );
     }
+
     return {
       enabled: environment.isDevelopment(e) && switched !== false,
       environment: environment.name(e),

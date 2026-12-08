@@ -1,6 +1,17 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { countRefused, refuseUndefined } from './values.ts';
-import { SystemClock, durationToMilliseconds, durationToSeconds, err, ok, token, type Clock, type Duration, type Resolver, type Result } from '@marmeon/core';
+import {
+  SystemClock,
+  durationToMilliseconds,
+  durationToSeconds,
+  err,
+  ok,
+  token,
+  type Clock,
+  type Duration,
+  type Resolver,
+  type Result,
+} from '@marmeon/core';
 
 /**
  * A key-value store with expiry. Values must survive `JSON.stringify`. `add`, `increment`
@@ -145,11 +156,17 @@ export class Lock {
   /** @internal Made by `cache.lock()`. */
   constructor(store: LockStore, options: { name: string; key: string; seconds: number; owner?: string; clock: Clock }) {
     if (!(options.seconds > 0) || !Number.isFinite(options.seconds)) {
-      throw new TypeError(`A lock needs a positive number of seconds after which it expires (got ${options.seconds} for "${options.name}").`);
+      throw new TypeError(
+        `A lock needs a positive number of seconds after which it expires (got ${options.seconds} for "${options.name}").`,
+      );
     }
+
     if (options.owner !== undefined && (typeof options.owner !== 'string' || options.owner === '')) {
-      throw new TypeError(`A lock owner is a non-empty string (got ${typeof options.owner === 'string' ? 'an empty string' : typeof options.owner} for "${options.name}").`);
+      throw new TypeError(
+        `A lock owner is a non-empty string (got ${typeof options.owner === 'string' ? 'an empty string' : typeof options.owner} for "${options.name}").`,
+      );
     }
+
     this.#store = store;
     this.name = options.name;
     this.#key = options.key;
@@ -166,6 +183,7 @@ export class Lock {
   get<T>(callback: () => T | Promise<T>): Promise<Result<Awaited<T>, { kind: 'locked' }>>;
   async get<T>(callback?: () => T | Promise<T>): Promise<boolean | Result<Awaited<T>, { kind: 'locked' }>> {
     const acquired = await this.#store.lock(this.#key, this.owner, this.#clock.now() + this.seconds * 1000);
+
     if (!callback) return acquired;
     if (!acquired) return err({ kind: 'locked' });
     try {
@@ -181,7 +199,8 @@ export class Lock {
    * See `docs/cache.md#locks`.
    */
   async block<T>(wait: Duration, callback: () => T | Promise<T>): Promise<Result<Awaited<T>, { kind: 'timeout' }>> {
-    if (typeof callback !== 'function') throw new TypeError(`block() takes a callback — to try once, use get() (lock "${this.name}").`);
+    if (typeof callback !== 'function')
+      throw new TypeError(`block() takes a callback — to try once, use get() (lock "${this.name}").`);
     if (!(await waitForLock(this, wait))) return err({ kind: 'timeout' });
     try {
       return ok(await callback());
@@ -212,10 +231,12 @@ export class Lock {
  */
 export async function waitForLock(lock: Lock, wait: Duration): Promise<boolean> {
   const deadline = performance.now() + durationToSeconds(wait) * 1000;
+
   while (!(await lock.get())) {
     if (performance.now() + 250 > deadline) return false;
     await sleep(250);
   }
+
   return true;
 }
 
@@ -249,6 +270,7 @@ export class StoreCache implements Cache {
 
   async add(key: string, value: unknown, ttl?: Duration): Promise<boolean> {
     if (value === undefined) refuseUndefined(key, 'add');
+
     return this.#store.add(this.#prefix + key, { value, expires: expiresAt(this.#clock, ttl) });
   }
 
@@ -263,21 +285,27 @@ export class StoreCache implements Cache {
   async increment(key: string, by = 1, ttl?: Duration): Promise<number> {
     if (!Number.isSafeInteger(by)) throw new TypeError(`cache.increment() counts in integers (got ${by} for "${key}").`);
     const count = await this.#store.increment(this.#prefix + key, by, expiresAt(this.#clock, ttl));
+
     // A store that refuses writes nothing and answers a number outside the range (see `CacheStore.increment`).
     if (!Number.isSafeInteger(count)) throw countRefused(key, by);
+
     return count;
   }
 
   async remember<T>(key: string, ttl: Duration | undefined, compute: () => T | Promise<T>): Promise<T> {
     const entry = await this.#store.read(this.#prefix + key);
+
     if (entry) return entry.value as T;
     const value = await compute();
+
     if (value !== undefined) await this.put(key, value, ttl);
+
     return value;
   }
 
   async ttlSeconds(key: string): Promise<number | undefined> {
     const entry = await this.#store.read(this.#prefix + key);
+
     return entry?.expires ? Math.max(0, Math.ceil((entry.expires - this.#clock.now()) / 1000)) : undefined;
   }
 
@@ -289,10 +317,17 @@ export class StoreCache implements Cache {
     // One class implementing both interfaces is pruned once.
     const stores = (this.#locks as unknown) === this.#store ? [this.#store] : [this.#store, this.#locks];
     const counts = await Promise.all(stores.map((store) => store.prune?.()));
+
     return counts.some((count) => count !== undefined) ? counts.reduce<number>((sum, count) => sum + (count ?? 0), 0) : undefined;
   }
 
   lock(name: string, ttl: Duration, owner?: string): Lock {
-    return new Lock(this.#locks, { name, key: this.#prefix + name, seconds: durationToSeconds(ttl), clock: this.#clock, ...(owner === undefined ? {} : { owner }) });
+    return new Lock(this.#locks, {
+      name,
+      key: this.#prefix + name,
+      seconds: durationToSeconds(ttl),
+      clock: this.#clock,
+      ...(owner === undefined ? {} : { owner }),
+    });
   }
 }

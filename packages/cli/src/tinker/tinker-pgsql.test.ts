@@ -15,6 +15,7 @@ describe.runIf(PGSQL_URL)('marmeon tinker --sandbox on Postgres', { timeout: 60_
   beforeAll(() => {
     expect(marmeon(['tinker', '-e', `${recreate} await sql.raw('create database ${database}').execute(db)`], admin).code).toBe(0);
     const fresh = marmeon(['migrate:fresh', '--seed', '--no-types'], env);
+
     expect(fresh.code, fresh.stderr).toBe(0);
   });
   afterAll(() => marmeon(['tinker', '-e', recreate], admin));
@@ -22,7 +23,12 @@ describe.runIf(PGSQL_URL)('marmeon tinker --sandbox on Postgres', { timeout: 60_
   it('rolls back, and a failed statement takes back only its own input', async () => {
     const before = Number(marmeon(['tinker', '-e', 'await repos.users.count()'], env).stdout);
     const insert = `await repos.users.insert({ name: 'Tinker', email: 'tinker@example.com', password: 'x', locale: 'en' })`;
-    const { stdout } = await session(['--sandbox', '--no-history'], env, [`${insert}; 'first'`, `${insert}; 'twice'`, '`users:${await repos.users.count()}`', '.exit', ''].join('\n'));
+    const { stdout } = await session(
+      ['--sandbox', '--no-history'],
+      env,
+      [`${insert}; 'first'`, `${insert}; 'twice'`, '`users:${await repos.users.count()}`', '.exit', ''].join('\n'),
+    );
+
     expect(stdout).toContain("'first'");
     expect(stdout).toMatch(/Uncaught:?\s+error: duplicate key value violates unique constraint "users_email_unique"/);
     // On Postgres a failed statement aborts the whole transaction — the input's savepoint keeps the session usable.

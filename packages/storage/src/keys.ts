@@ -21,12 +21,14 @@ export function normalizeKey(key: string): string {
     if (segment === '') throw new InvalidKeyError(key, 'it has an empty segment (a trailing or double "/")');
     if (segment === '.' || segment === '..') throw new InvalidKeyError(key, `it has a "${segment}" segment`);
   }
+
   return key;
 }
 
 /** A directory for `list()`: `''` (the disk's root) or a key; a trailing `/` is allowed. */
 export function normalizeDirectory(directory: string): string {
   if (directory === '' || directory === '/') return '';
+
   return normalizeKey(directory.endsWith('/') ? directory.slice(0, -1) : directory);
 }
 
@@ -47,6 +49,7 @@ export function encodeKey(key: string): string {
  */
 export function keyFromPath(pathname: string, prefix: string): string | undefined {
   const base = prefix.endsWith('/') ? prefix : `${prefix}/`;
+
   if (!pathname.startsWith(base)) return undefined;
   try {
     return normalizeKey(

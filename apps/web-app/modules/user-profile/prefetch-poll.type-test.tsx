@@ -91,7 +91,9 @@ const people = { data: [{ id: 1, name: 'Ada' }], meta: { nextCursor: null as str
 export const props = {
   others: deepMerge(() => people).matchOn('data.id'),
   links: merge([{ id: 1, url: 'https://example.com' }]).matchOn('id'),
-  feed: defer(() => [{ id: 1 }]).merge().matchOn('id'),
+  feed: defer(() => [{ id: 1 }])
+    .merge()
+    .matchOn('id'),
   // Argument of type '"data.uid"' is not assignable to parameter of type '"data.id" | "data.name"'.
   // @ts-expect-error
   badPath: deepMerge(() => people).matchOn('data.uid'),

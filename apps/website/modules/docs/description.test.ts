@@ -6,7 +6,8 @@ import { DESCRIPTION_MAX, fallbackDescription, summarize } from './description.t
 
 describe('summarize', () => {
   it('keeps a short paragraph whole', () => {
-    const text = 'Routes map a URL to a controller, and give the pair a name that the rest of the app and the pages can use safely.';
+    const text =
+      'Routes map a URL to a controller, and give the pair a name that the rest of the app and the pages can use safely.';
     expect(text.length).toBeLessThan(DESCRIPTION_MAX);
     expect(summarize(text)).toBe(text);
   });
@@ -38,7 +39,9 @@ describe('summarize', () => {
   });
 
   it('ends a paragraph that leads into a code block with a full stop', () => {
-    expect(summarize('Every log entry carries the request as a context object:')).toBe('Every log entry carries the request as a context object.');
+    expect(summarize('Every log entry carries the request as a context object:')).toBe(
+      'Every log entry carries the request as a context object.',
+    );
   });
 
   it('has nothing to say about an empty paragraph', () => {
@@ -66,13 +69,19 @@ describe('the description of every page of the docs', () => {
     expect(pages.length).toBeGreaterThan(60);
     const problems = pages.flatMap((page) => {
       const text = page.description;
-      const wrong = text.length < 50 || text.length > DESCRIPTION_MAX || text === fallbackDescription(page.title, page.section) || /`|\]\(|\n/.test(text);
+      const wrong =
+        text.length < 50 ||
+        text.length > DESCRIPTION_MAX ||
+        text === fallbackDescription(page.title, page.section) ||
+        /`|\]\(|\n/.test(text);
       return wrong ? [`${page.name}: ${text}`] : [];
     });
     expect(problems, problems.join('\n')).toEqual([]);
   });
 
   it('starts with the first sentence of the page', async () => {
-    expect(app.make(DocsRepository).doc('csrf')!.description).toMatch(/^Cross-site request forgery is a page on another site that makes a visitor's browser send a request to your app\./);
+    expect(app.make(DocsRepository).doc('csrf')!.description).toMatch(
+      /^Cross-site request forgery is a page on another site that makes a visitor's browser send a request to your app\./,
+    );
   });
 });

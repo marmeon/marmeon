@@ -36,11 +36,13 @@ const POLL_MS = 200;
  */
 export function ownerOf(pid: number): string {
   let namespace = '';
+
   try {
     namespace = `#${/\d+/.exec(readlinkSync('/proc/self/ns/pid'))?.[0] ?? ''}`;
   } catch {
     // no /proc (macOS): the host and the pid have to do
   }
+
   return `${hostname()}:${pid}${namespace === '#' ? '' : namespace}`;
 }
 
@@ -62,11 +64,14 @@ export class MigrationLockTimeoutError extends Error {
 
   constructor(holder: LockHolder) {
     super(
-      withCode('D8', `Another migration has run since ${holder.since?.toISOString() ?? 'an unknown time'} (${printable(holder.owner)}). ` +
-        (holder.staleAt
-          ? `If its process is gone, the lock counts as abandoned from ${holder.staleAt.toISOString()} (ten minutes after its last sign of life; at once when it ran on this host). `
-          : 'If its process is gone, the lock is free as soon as the database notices. ') +
-        'Otherwise wait for it, or raise --wait=<seconds>.'),
+      withCode(
+        'D8',
+        `Another migration has run since ${holder.since?.toISOString() ?? 'an unknown time'} (${printable(holder.owner)}). ` +
+          (holder.staleAt
+            ? `If its process is gone, the lock counts as abandoned from ${holder.staleAt.toISOString()} (ten minutes after its last sign of life; at once when it ran on this host). `
+            : 'If its process is gone, the lock is free as soon as the database notices. ') +
+          'Otherwise wait for it, or raise --wait=<seconds>.',
+      ),
     );
     this.name = 'MigrationLockTimeoutError';
     this.holder = holder;
@@ -79,7 +84,9 @@ export class MigrationLockTimeoutError extends Error {
  */
 export class MigrationLockLostError extends Error {
   constructor(reason: string) {
-    super(withCode('D22', `The migration lock was lost: ${reason}. The run stops here; look at the database before migrating again.`));
+    super(
+      withCode('D22', `The migration lock was lost: ${reason}. The run stops here; look at the database before migrating again.`),
+    );
     this.name = 'MigrationLockLostError';
   }
 }
@@ -125,6 +132,7 @@ export const MigrationLock = {
   async acquire(db: Kysely<any>, options: LockOptions): Promise<HeldLock> {
     const owner = options.owner ?? ownerOf(process.pid);
     const waitMs = (options.waitSeconds ?? 60) * 1000;
+
     switch (options.driver) {
       case 'pgsql':
         return acquirePostgres(options, owner, waitMs);
@@ -145,6 +153,7 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
   const pg = await importPg(undefined, options.connection);
   const client = new pg.Client({ ...postgresConnection(options.url, options.connectTimeoutMs), keepAlive: true });
   let lost: MigrationLockLostError | undefined;
+
   // Without a listener an ended connection would crash the process with an unrelated message.
   client.on('error', (error) => {
     lost ??= new MigrationLockLostError(`its database connection ended (${error.message})`);
@@ -153,11 +162,17 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
     await client.connect();
   } catch (error) {
     await client.end().catch(() => {});
-    throw connectionError({ name: options.connection ?? 'default', target: describeConnection({ driver: 'pgsql', url: options.url }) }, error);
+    throw connectionError(
+      { name: options.connection ?? 'default', target: describeConnection({ driver: 'pgsql', url: options.url }) },
+      error,
+    );
   }
+
   const key = String(ADVISORY_KEY);
+
   try {
     const deadline = Date.now() + waitMs;
+
     for (;;) {
       // A transaction lock in a transaction that stays open for the whole run: the open transaction pins the server connection,
       // also behind a connection pooler in transaction mode, where a session lock would be let go (or shared, as it is re-entrant).
@@ -166,14 +181,20 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
       await client.query(`select pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)`);
       await client.query(`select pg_catalog.set_config('application_name', $1, true)`, [NAME_PREFIX + owner]);
       // Whether the lock was taken is the number of rows, not a boolean read: an app's own parser for booleans (global to `pg`) may turn the answer into a string.
-      const taken = await client.query('select 1 from (select pg_catalog.pg_try_advisory_xact_lock($1::bigint) as locked) as attempt where attempt.locked', [key]);
+      const taken = await client.query(
+        'select 1 from (select pg_catalog.pg_try_advisory_xact_lock($1::bigint) as locked) as attempt where attempt.locked',
+        [key],
+      );
+
       if (taken.rows.length === 1) break;
       // Asked before the rollback: the pinned search path lasts as long as the transaction.
       if (Date.now() >= deadline) {
         const holder = await postgresHolder(client);
+
         await client.query('rollback');
         throw new MigrationLockTimeoutError(holder);
       }
+
       await client.query('rollback');
       await sleep(POLL_MS);
     }
@@ -181,6 +202,7 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
     await client.end().catch(() => {});
     throw error;
   }
+
   return {
     release: async () => {
       try {
@@ -193,6 +215,7 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
     heartbeat: async () => {
       if (lost) throw lost;
       let held: unknown[];
+
       try {
         held = (
           await client.query(
@@ -203,6 +226,7 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
       } catch (error) {
         throw lost ?? new MigrationLockLostError(`its database connection ended (${(error as Error).message})`);
       }
+
       if (held.length === 0) throw new MigrationLockLostError('the database no longer holds it for this connection');
     },
   };
@@ -216,6 +240,7 @@ async function postgresHolder(client: { query<R>(text: string): Promise<{ rows: 
     limit 1`);
   const row = result.rows[0];
   const owner = row?.application_name.startsWith(NAME_PREFIX) ? row.application_name.slice(NAME_PREFIX.length) : 'unknown';
+
   return { owner, since: row?.xact_start ? new Date(row.xact_start) : undefined };
 }
 
@@ -240,14 +265,19 @@ async function acquireMysql(options: LockOptions, owner: string, waitSeconds: nu
   });
   const close = () => new Promise<void>((resolve) => pool.end(() => resolve()));
   let connection: MysqlPoolConnection;
+
   try {
-    connection = await new Promise<MysqlPoolConnection>((resolve, reject) => pool.getConnection((error, held) => (error ? reject(error) : resolve(held))));
+    connection = await new Promise<MysqlPoolConnection>((resolve, reject) =>
+      pool.getConnection((error, held) => (error ? reject(error) : resolve(held))),
+    );
   } catch (error) {
     await close();
     if (error instanceof DatabaseConnectionError) throw error;
     throw connectionError({ name, target }, error);
   }
+
   let lost: MigrationLockLostError | undefined;
+
   // An ended connection reaches the guard's listener only: this says why the lock is gone, at the next heartbeat.
   (connection as unknown as { on: (event: 'error', listener: (error: Error) => void) => void }).on('error', (error) => {
     lost ??= new MigrationLockLostError(`its database connection ended (${error.message})`);
@@ -257,10 +287,15 @@ async function acquireMysql(options: LockOptions, owner: string, waitSeconds: nu
       connection.query(text, values, (error, rows) => (error ? reject(error) : resolve(rows as R[])));
     });
   let key: string;
+
   try {
-    const [row] = await ask<{ db: string | null }>('select if(@@lower_case_table_names = 0, database(), lower(database())) as db');
+    const [row] = await ask<{ db: string | null }>(
+      'select if(@@lower_case_table_names = 0, database(), lower(database())) as db',
+    );
+
     key = mysqlLockName(row?.db ?? '');
     const got = (await ask<{ got: unknown }>('select get_lock(?, ?) as got', [key, waitSeconds]))[0]?.got;
+
     if (Number(got) !== 1) {
       // NULL is an error of the server (out of memory, a killed thread); 0 is the time that ran out.
       if (got === null || got === undefined) throw new Error('MySQL could not take the lock (GET_LOCK answered NULL)');
@@ -271,6 +306,7 @@ async function acquireMysql(options: LockOptions, owner: string, waitSeconds: nu
     await close();
     throw error;
   }
+
   return {
     release: async () => {
       try {
@@ -287,11 +323,13 @@ async function acquireMysql(options: LockOptions, owner: string, waitSeconds: nu
     heartbeat: async () => {
       if (lost) throw lost;
       let held: unknown;
+
       try {
         held = (await ask<{ held: unknown }>('select is_used_lock(?) = connection_id() as held', [key]))[0]?.held;
       } catch (error) {
         throw (lost ??= new MigrationLockLostError(`its database connection ended (${(error as Error).message})`));
       }
+
       if (Number(held) !== 1) throw (lost ??= new MigrationLockLostError('the database no longer holds it for this connection'));
     },
   };
@@ -301,13 +339,18 @@ async function acquireMysql(options: LockOptions, owner: string, waitSeconds: nu
 async function mysqlHolder(ask: <R>(text: string, values?: unknown[]) => Promise<R[]>, key: string): Promise<LockHolder> {
   try {
     const [used] = await ask<{ holder: unknown }>('select is_used_lock(?) as holder', [key]);
+
     if (used?.holder === null || used?.holder === undefined) return { owner: 'unknown', since: undefined };
     const [attribute] = await ask<{ value: string | null }>(
       "select attr_value as value from performance_schema.session_connect_attrs where processlist_id = ? and attr_name = 'program_name'",
       [String(used.holder)],
     ).catch(() => []);
     const value = attribute?.value;
-    return { owner: typeof value === 'string' && value.startsWith(NAME_PREFIX) ? value.slice(NAME_PREFIX.length) : 'unknown', since: undefined };
+
+    return {
+      owner: typeof value === 'string' && value.startsWith(NAME_PREFIX) ? value.slice(NAME_PREFIX.length) : 'unknown',
+      since: undefined,
+    };
   } catch {
     return { owner: 'unknown', since: undefined };
   }
@@ -324,18 +367,22 @@ interface LockRow {
 function isBusy(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { errcode, message } = error as { errcode?: unknown; message?: unknown };
+
   return errcode === 5 || (typeof message === 'string' && /database is locked/i.test(message));
 }
 
 /** Whether `owner` (see {@link ownerOf}) ran on this host, in this pid namespace, and its process no longer exists. */
 function processIsGone(owner: string): boolean {
   const match = /^(.+):(\d+)(?:#(\d+))?$/.exec(owner);
+
   if (!match) return false;
   const [, host, pid, namespace] = match;
   const mine = /^(.+):(\d+)(?:#(\d+))?$/.exec(ownerOf(process.pid));
+
   if (host !== hostname() || namespace !== mine?.[3]) return false;
   try {
     process.kill(Number(pid), 0);
+
     return false;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ESRCH';
@@ -352,6 +399,7 @@ async function acquireSqlite(
   const deadline = now().getTime() + waitMs;
   let known: LockHolder = { owner: 'unknown', since: undefined };
   let acquiredAt: string | undefined;
+
   while (acquiredAt === undefined) {
     try {
       acquiredAt = await tryAcquire();
@@ -359,18 +407,27 @@ async function acquireSqlite(
       // Another connection holds the database's write lock (a migration's transaction): that is the lock being held, too.
       if (!isBusy(error)) throw error;
     }
+
     if (acquiredAt !== undefined) break;
     if (now().getTime() >= deadline) throw new MigrationLockTimeoutError(known);
     await sleep(POLL_MS);
   }
+
   let mine = acquiredAt;
+
   return {
     release: async () => {
       await db.deleteFrom(LOCK_TABLE).where('name', '=', LOCK_NAME).where('acquired_at', '=', mine).execute();
     },
     heartbeat: async (on = db) => {
       const beat = now().toISOString();
-      const result = await on.updateTable(LOCK_TABLE).set({ heartbeat_at: beat }).where('name', '=', LOCK_NAME).where('acquired_at', '=', mine).executeTakeFirst();
+      const result = await on
+        .updateTable(LOCK_TABLE)
+        .set({ heartbeat_at: beat })
+        .where('name', '=', LOCK_NAME)
+        .where('acquired_at', '=', mine)
+        .executeTakeFirst();
+
       if (result.numUpdatedRows === 0n) throw new MigrationLockLostError('another migration took it over');
     },
   };
@@ -379,15 +436,22 @@ async function acquireSqlite(
   async function tryAcquire(): Promise<string | undefined> {
     await createLockTable(db);
     const stamp = now().toISOString();
+
     try {
       await db.insertInto(LOCK_TABLE).values({ name: LOCK_NAME, owner, acquired_at: stamp, heartbeat_at: stamp }).execute();
+
       return stamp;
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
     }
-    const row = (await db.selectFrom(LOCK_TABLE).selectAll().where('name', '=', LOCK_NAME).executeTakeFirst()) as LockRow | undefined;
+
+    const row = (await db.selectFrom(LOCK_TABLE).selectAll().where('name', '=', LOCK_NAME).executeTakeFirst()) as
+      | LockRow
+      | undefined;
+
     if (row === undefined) return undefined; // the holder let go between our insert and our select: try again
     const staleAt = new Date(new Date(row.heartbeat_at).getTime() + STALE_AFTER_MS);
+
     known = { owner: row.owner, since: new Date(row.acquired_at), staleAt };
     if (now() < staleAt && !processIsGone(row.owner)) return undefined;
     const taken = now().toISOString();
@@ -399,8 +463,10 @@ async function acquireSqlite(
       .where('acquired_at', '=', row.acquired_at)
       .where('heartbeat_at', '=', row.heartbeat_at)
       .executeTakeFirst();
+
     if (swapped.numUpdatedRows === 0n) return undefined;
     onTakeover?.(known);
+
     return taken;
   }
 }
@@ -415,6 +481,9 @@ async function createLockTable(db: Kysely<any>): Promise<void> {
     .addColumn('heartbeat_at', 'varchar(32)', (c) => c.notNull())
     .execute();
   // A table of another form is a newer Marmeon's: its rows mean something this release does not know.
-  const found = (await sql<{ name: string }>`select name from pragma_table_info(${LOCK_TABLE})`.execute(db)).rows.map((row) => row.name);
+  const found = (await sql<{ name: string }>`select name from pragma_table_info(${LOCK_TABLE})`.execute(db)).rows.map(
+    (row) => row.name,
+  );
+
   assertLockReadable(new Map([[LOCK_TABLE, found]]), 'default');
 }

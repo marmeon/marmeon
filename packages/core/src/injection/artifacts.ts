@@ -1,7 +1,14 @@
 import { hash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
-import { analyzeInjections, applyInsertions, injectConstructorDependencies, insertionsOf, mayHaveInsertions, type Insertion } from './analyze.ts';
+import {
+  analyzeInjections,
+  applyInsertions,
+  injectConstructorDependencies,
+  insertionsOf,
+  mayHaveInsertions,
+  type Insertion,
+} from './analyze.ts';
 import { isBrowserSource } from './browser.ts';
 import { ConfigError } from '../environment.ts';
 import { isMailView } from '../mail-views.ts';
@@ -50,13 +57,20 @@ function sha256(source: string | Uint8Array): string {
  */
 export function computeInjectionArtifacts(root: string): InjectionsFile {
   const files: Record<string, { sha256: string; insert: Insertion[] }> = {};
+
   for (const file of appModules(root)) {
     const bytes = readFileSync(file);
     const source = bytes.toString('utf8');
+
     if (!mayHaveInsertions(source) || isBrowserSource(file)) continue;
     const name = moduleName(root, file);
-    files[name] = { sha256: sha256(bytes), insert: insertionsOf(analyzeInjections(source, name)).filter(([, text]) => text !== '') };
+
+    files[name] = {
+      sha256: sha256(bytes),
+      insert: insertionsOf(analyzeInjections(source, name)).filter(([, text]) => text !== ''),
+    };
   }
+
   return { format: FORMAT, files };
 }
 
@@ -70,8 +84,10 @@ export function writeInjectionArtifacts({ root }: { root: string }): { path: str
   const lines = names.map((name) => `  ${JSON.stringify(name)}: ${JSON.stringify(files[name])}`);
   const path = join(root, INJECTIONS_FILE);
   const refused = unsafeGeneratedPath(root, path);
+
   if (refused !== undefined) throw new ConfigError(refused);
   const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+
   try {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(temporary, `{\n "format": ${FORMAT},\n "files": {\n${lines.join(',\n')}\n }\n}\n`);
@@ -80,6 +96,7 @@ export function writeInjectionArtifacts({ root }: { root: string }): { path: str
     rmSync(temporary, { force: true });
     throw error;
   }
+
   return { path, modules: names.length, classes: names.reduce((sum, name) => sum + files[name]!.insert.length, 0) };
 }
 
@@ -94,6 +111,7 @@ function* appModules(root: string, dir = root): Generator<string> {
       if (!entry.name.startsWith('.') && !SKIPPED_DIRECTORIES.has(entry.name)) yield* appModules(root, join(dir, entry.name));
     } else if (entry.isFile() && MODULE.test(entry.name) && !TEST.test(entry.name)) {
       const file = join(dir, entry.name);
+
       if (!entry.name.endsWith('.tsx') || isMailView(root, file)) yield file;
     }
   }
@@ -119,13 +137,17 @@ export class PrecomputedInjections {
   /** Reads `root`'s {@link INJECTIONS_FILE}. A missing or unreadable file is no error: every module is then analysed at start. Throws a `ConfigError` when `.marmeon` leads out of the app. */
   static load(root: string): PrecomputedInjections {
     const refused = unreadableGeneratedPath(root, join(root, INJECTIONS_FILE));
+
     if (refused !== undefined) throw new ConfigError(refused);
     try {
       const parsed = JSON.parse(readFileSync(join(root, INJECTIONS_FILE), 'utf8')) as Partial<InjectionsFile>;
-      if (parsed.format === FORMAT && typeof parsed.files === 'object' && parsed.files !== null) return new PrecomputedInjections(root, parsed.files, false);
+
+      if (parsed.format === FORMAT && typeof parsed.files === 'object' && parsed.files !== null)
+        return new PrecomputedInjections(root, parsed.files, false);
     } catch {
       // Not built (or by another version): analysed below.
     }
+
     return new PrecomputedInjections(root, {}, true);
   }
 
@@ -137,15 +159,20 @@ export class PrecomputedInjections {
   transform(file: string, source: string | Uint8Array, decode: (source: Uint8Array) => string): string {
     const text = typeof source === 'string' ? source : decode(source);
     const name = moduleName(this.#root, file);
+
     if (name.startsWith('../') || name.startsWith('/')) return injectConstructorDependencies(text, file);
     const entry = Object.hasOwn(this.#files, name) ? this.#files[name] : undefined;
+
     if (entry && entry.sha256 === sha256(source)) return applyInsertions(text, entry.insert);
     // Without `constructor`, `island(` or `island as` the analysis has nothing to derive: only a listed module that changed is stale.
     if (!mayHaveInsertions(text)) {
       if (entry) this.#stale.push(name);
+
       return text;
     }
+
     this.#stale.push(name);
+
     return injectConstructorDependencies(text, name);
   }
 
@@ -162,9 +189,11 @@ export class PrecomputedInjections {
   /** What the start says about stale artifacts — once per process (see {@link takeInjectionWarning}). */
   warning(): string | undefined {
     const count = this.#stale.length;
+
     if (count === 0) return undefined;
     const modules = `${count} file${count === 1 ? '' : 's'}`;
     const names = this.#stale.slice(0, 3).join(', ') + (count > 3 ? ', …' : '');
+
     return this.#missing
       ? `Build artifacts are missing (${INJECTIONS_FILE}): ${modules} (${names}) ${count === 1 ? 'was' : 'were'} analysed at start (injection lists with oxc-parser, mail views with oxc-transform) — run marmeon build before starting.`
       : `Build artifacts are stale (${modules}: ${names}): ${count === 1 ? 'it changed' : 'they changed'} since marmeon build, so ${count === 1 ? 'it was' : 'they were'} analysed at start (injection lists with oxc-parser, mail views with oxc-transform) — run marmeon build again.`;
@@ -187,6 +216,8 @@ export function usePrecomputedInjections(precomputed: PrecomputedInjections): vo
 export function takeInjectionWarning(): string | undefined {
   if (warned || !active) return undefined;
   const warning = active.warning();
+
   if (warning) warned = true;
+
   return warning;
 }

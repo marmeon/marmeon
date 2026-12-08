@@ -36,10 +36,14 @@ export interface TwitterCard {
 type JsonLdValue = string | number | boolean | null | readonly JsonLdValue[] | { readonly [key: string]: JsonLdValue };
 
 /** One schema.org node: any JSON, with the `@type` every node needs. */
-export type JsonLdNode = { readonly '@context'?: string; readonly '@type': string | readonly string[] } & { readonly [key: string]: JsonLdValue };
+export type JsonLdNode = { readonly '@context'?: string; readonly '@type': string | readonly string[] } & {
+  readonly [key: string]: JsonLdValue;
+};
 
 /** Several nodes in one block, linked by their `@id`s. */
-export type JsonLdGraph = { readonly '@context'?: string; readonly '@graph': readonly JsonLdNode[] } & { readonly [key: string]: JsonLdValue };
+export type JsonLdGraph = { readonly '@context'?: string; readonly '@graph': readonly JsonLdNode[] } & {
+  readonly [key: string]: JsonLdValue;
+};
 
 /** One block of structured data (schema.org): a node, or a `@graph` of nodes. See docs/seo.md#structured-data. */
 export type JsonLd = JsonLdNode | JsonLdGraph;
@@ -48,8 +52,10 @@ export type JsonLd = JsonLdNode | JsonLdGraph;
 function describeBlock(block: JsonLd): string {
   if ('@graph' in block && Array.isArray(block['@graph'])) {
     const count = block['@graph'].length;
+
     return `@graph of ${count} ${count === 1 ? 'node' : 'nodes'}`;
   }
+
   return '@type' in block ? `@type ${JSON.stringify(block['@type'])}` : 'without @type or @graph array';
 }
 
@@ -104,6 +110,7 @@ function defined<T extends object>(value: T | undefined): Partial<T> {
 export function mergeHead(entries: readonly HeadEntry[]): HeadEntry {
   const merged: HeadEntry = {};
   const blocks: JsonLd[] = [];
+
   for (const { title, description, canonical, robots, openGraph, twitter, jsonLd } of entries) {
     if (title !== undefined) merged.title = title;
     if (description !== undefined) merged.description = description;
@@ -113,7 +120,9 @@ export function mergeHead(entries: readonly HeadEntry[]): HeadEntry {
     if (twitter) merged.twitter = { ...merged.twitter, ...defined(twitter) };
     blocks.push(...blocksOf(jsonLd));
   }
+
   if (blocks.length > 0) merged.jsonLd = blocks;
+
   return merged;
 }
 
@@ -122,6 +131,7 @@ export function httpOrigin(url: string | undefined): string | undefined {
   if (!url) return undefined;
   try {
     const { origin, protocol } = new URL(url);
+
     return protocol === 'http:' || protocol === 'https:' ? origin : undefined;
   } catch {
     return undefined;
@@ -134,26 +144,39 @@ const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
  * A URL as the head states it: made absolute against the origin of `base` (the server: `APP_URL`, never the request; the browser: its
  * origin), `http(s)` only. Anything else is dropped, with `warn` saying why (development).
  */
-export function absoluteUrl(value: string, base: string | undefined, warn?: (message: string) => void, subject = '<Head>'): string | undefined {
+export function absoluteUrl(
+  value: string,
+  base: string | undefined,
+  warn?: (message: string) => void,
+  subject = '<Head>',
+): string | undefined {
   const drop = (why: string) => {
     warn?.(`[marmeon] ${subject} dropped "${value}": ${why}`);
+
     return undefined;
   };
   let origin: string | undefined;
+
   try {
     origin = base === undefined ? undefined : new URL(base).origin;
   } catch {
     return drop(`the app's URL (APP_URL) "${base}" is not a URL.`);
   }
+
   try {
     // Against the origin, not `base` itself: an `APP_URL` with a path would otherwise turn `a` into `/shop/a` on one side only.
     const url = new URL(value, origin);
+
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return drop('only http(s) URLs belong in the head.');
     // `//host/x` and `/\host/x` have no scheme but name another host: a path stays on the app's origin.
-    if (!HAS_SCHEME.test(value.trim()) && url.origin !== origin) return drop("a path without a scheme must stay on the app's own origin.");
+    if (!HAS_SCHEME.test(value.trim()) && url.origin !== origin)
+      return drop("a path without a scheme must stay on the app's own origin.");
+
     return url.href;
   } catch {
-    return drop(origin === undefined ? "it is relative and the app's URL (APP_URL) is not set or is no http(s) URL." : 'it is not a URL.');
+    return drop(
+      origin === undefined ? "it is relative and the app's URL (APP_URL) is not set or is no http(s) URL." : 'it is not a URL.',
+    );
   }
 }
 
@@ -168,6 +191,7 @@ export function absoluteResolver(base: string | undefined, warn?: (message: stri
     said.add(key);
     warn?.(message);
   };
+
   return (value) => {
     if (warn === undefined) return absoluteUrl(value, base) ?? null;
     let missing = false;
@@ -180,7 +204,13 @@ export function absoluteResolver(base: string | undefined, warn?: (message: stri
       },
       'useAbsoluteUrl()',
     );
-    if (missing) once('', '[marmeon] useAbsoluteUrl() returns null for a relative address: the app\'s URL (APP_URL) is not set or is no http(s) URL. See docs/seo.md#addresses-in-a-block.');
+
+    if (missing)
+      once(
+        '',
+        "[marmeon] useAbsoluteUrl() returns null for a relative address: the app's URL (APP_URL) is not set or is no http(s) URL. See docs/seo.md#addresses-in-a-block.",
+      );
+
     return result ?? null;
   };
 }
@@ -190,15 +220,34 @@ export function absoluteResolver(base: string | undefined, warn?: (message: stri
  * its languages with `hreflang` and `x-default`, is its own `canonical` unless a `<Head>` says otherwise, and tells Open Graph
  * its `locale` and the `locale:alternate`s.
  */
-export function headTags(head: HeadEntry, base: string | undefined, warn?: (message: string) => void, languages?: HeadLanguages): HeadTag[] {
+export function headTags(
+  head: HeadEntry,
+  base: string | undefined,
+  warn?: (message: string) => void,
+  languages?: HeadLanguages,
+): HeadTag[] {
   const tags: HeadTag[] = [];
   const counts = new Map<string, number>();
-  const add = (element: 'meta' | 'link', label: string, name: string, value: string | number | undefined, content = 'content') => {
+  const add = (
+    element: 'meta' | 'link',
+    label: string,
+    name: string,
+    value: string | number | undefined,
+    content = 'content',
+  ) => {
     if (value === undefined || value === '') return;
     const key = `${label}:${name}`;
     const seen = counts.get(key) ?? 0;
+
     counts.set(key, seen + 1);
-    tags.push({ element, key: seen === 0 ? key : `${key}#${seen}`, attributes: [[label, name], [content, String(value)]] });
+    tags.push({
+      element,
+      key: seen === 0 ? key : `${key}#${seen}`,
+      attributes: [
+        [label, name],
+        [content, String(value)],
+      ],
+    });
   };
   const url = (value: string | undefined) => (value === undefined ? undefined : absoluteUrl(value, base, warn));
   const { title, description, canonical, robots, openGraph: og, twitter } = head;
@@ -207,25 +256,35 @@ export function headTags(head: HeadEntry, base: string | undefined, warn?: (mess
   // All the languages or none, with one warning: an address that fails (no `APP_URL` on the server) fails them all. The query is
   // left off — it may only track — so a page whose query selects it sets its own `canonical`.
   let hrefs: Map<string, string> | undefined;
+
   if (languages) {
     hrefs = new Map();
     for (const [locale, path] of Object.entries(languages.paths)) {
       const query = path.indexOf('?');
       const href = absoluteUrl(query === -1 ? path : path.slice(0, query), base, warn);
+
       if (href === undefined) {
         hrefs = undefined;
         break;
       }
+
       hrefs.set(locale, href);
     }
   }
+
   add('link', 'rel', 'canonical', canonical !== undefined ? url(canonical) : languages && hrefs?.get(languages.locale), 'href');
   if (robots) {
-    const parts = [robots.index === undefined ? '' : robots.index ? 'index' : 'noindex', robots.follow === undefined ? '' : robots.follow ? 'follow' : 'nofollow'];
+    const parts = [
+      robots.index === undefined ? '' : robots.index ? 'index' : 'noindex',
+      robots.follow === undefined ? '' : robots.follow ? 'follow' : 'nofollow',
+    ];
+
     add('meta', 'name', 'robots', parts.filter(Boolean).join(', '));
   }
+
   if (og) {
     const image = typeof og.image === 'string' ? { url: og.image } : og.image;
+
     add('meta', 'property', 'og:title', og.title ?? title);
     add('meta', 'property', 'og:description', og.description ?? description);
     add('meta', 'property', 'og:type', og.type);
@@ -234,22 +293,28 @@ export function headTags(head: HeadEntry, base: string | undefined, warn?: (mess
     add('meta', 'property', 'og:locale', og.locale ?? (languages && languages.locale.replaceAll('-', '_')));
     if (languages) {
       for (const locale of Object.keys(languages.paths)) {
-        if (locale !== 'x-default' && locale !== languages.locale) add('meta', 'property', 'og:locale:alternate', locale.replaceAll('-', '_'));
+        if (locale !== 'x-default' && locale !== languages.locale)
+          add('meta', 'property', 'og:locale:alternate', locale.replaceAll('-', '_'));
       }
     }
+
     const imageUrl = url(image?.url);
+
     add('meta', 'property', 'og:image', imageUrl);
     if (imageUrl !== undefined) {
       add('meta', 'property', 'og:image:width', image && 'width' in image ? image.width : undefined);
       add('meta', 'property', 'og:image:height', image && 'height' in image ? image.height : undefined);
       add('meta', 'property', 'og:image:alt', image && 'alt' in image ? image.alt : undefined);
     }
+
     const { publishedTime, modifiedTime, authors, tags: labels } = og.article ?? {};
+
     add('meta', 'property', 'article:published_time', publishedTime);
     add('meta', 'property', 'article:modified_time', modifiedTime);
     for (const author of authors ?? []) add('meta', 'property', 'article:author', author);
     for (const label of labels ?? []) add('meta', 'property', 'article:tag', label);
   }
+
   if (twitter) {
     add('meta', 'name', 'twitter:card', twitter.card);
     add('meta', 'name', 'twitter:site', twitter.site);
@@ -258,29 +323,47 @@ export function headTags(head: HeadEntry, base: string | undefined, warn?: (mess
     add('meta', 'name', 'twitter:description', twitter.description ?? description);
     const card = typeof twitter.image === 'string' ? { url: twitter.image } : twitter.image;
     const cardUrl = url(card?.url);
+
     add('meta', 'name', 'twitter:image', cardUrl);
     if (cardUrl !== undefined) add('meta', 'name', 'twitter:image:alt', card && 'alt' in card ? card.alt : undefined);
   }
+
   if (hrefs) {
     for (const [locale, href] of hrefs) {
-      tags.push({ element: 'link', key: `alternate:${locale}`, attributes: [['rel', 'alternate'], ['hreflang', locale], ['href', href]] });
+      tags.push({
+        element: 'link',
+        key: `alternate:${locale}`,
+        attributes: [
+          ['rel', 'alternate'],
+          ['hreflang', locale],
+          ['href', href],
+        ],
+      });
     }
   }
+
   // A block that cannot be serialized (a cycle, a `bigint`) is an app's bug: development names it, production leaves it out.
   blocksOf(head.jsonLd).forEach((block, index) => {
     try {
       JSON.stringify(block);
     } catch (cause) {
       if (!isDevelopment()) return;
-      throw new Error(`[marmeon] <Head jsonLd> block ${index} (${describeBlock(block)}) is not JSON: ${(cause as Error).message}`, { cause });
+      throw new Error(
+        `[marmeon] <Head jsonLd> block ${index} (${describeBlock(block)}) is not JSON: ${(cause as Error).message}`,
+        { cause },
+      );
     }
+
     tags.push({ element: 'script', key: `jsonld:${index}`, attributes: [['type', 'application/ld+json']], json: block });
   });
+
   return tags;
 }
 
 /** The tags the languages stand for: what the server wrote for them is the registry's, whether or not a `<Head>` ever mounts. */
-const SERVER_LANGUAGE_TAGS = ['link[rel="canonical"]', 'link[rel="alternate"][hreflang]'].map((selector) => `${selector}[data-marmeon-head="ssr"]`).join(',');
+const SERVER_LANGUAGE_TAGS = ['link[rel="canonical"]', 'link[rel="alternate"][hreflang]']
+  .map((selector) => `${selector}[data-marmeon-head="ssr"]`)
+  .join(',');
 
 /**
  * The browser's `<Head>`s (layouts and page): the merged fields are kept as elements in `document.head`, updated in place
@@ -332,9 +415,11 @@ export class HeadRegistry {
   /** The text of a JSON-LD script, set as `textContent` (no HTML parser). False when a Trusted Types policy refuses it. */
   #writeJson(element: HTMLElement, json: JsonLd): boolean {
     const text = JSON.stringify(json);
+
     if (element.textContent === text) return true;
     try {
       element.textContent = text;
+
       return true;
     } catch (cause) {
       if (isDevelopment()) {
@@ -342,6 +427,7 @@ export class HeadRegistry {
           `[marmeon] <Head jsonLd> (${describeBlock(json)}) was removed: the page's Content-Security-Policy (require-trusted-types-for) does not allow setting a script's text (${(cause as Error).message}).`,
         );
       }
+
       return false;
     }
   }
@@ -353,27 +439,36 @@ export class HeadRegistry {
       this.#took = true;
       for (const stale of document.head.querySelectorAll(SERVER_LANGUAGE_TAGS)) stale.remove();
     }
+
     const sorted = [...this.#entries].sort(([a], [b]) => a - b).map(([, entry]) => entry);
-    const wanted = new Map(headTags(mergeHead(sorted), this.#origin ?? location.origin, this.#warn, this.#languages).map((tag) => [tag.key, tag]));
+    const wanted = new Map(
+      headTags(mergeHead(sorted), this.#origin ?? location.origin, this.#warn, this.#languages).map((tag) => [tag.key, tag]),
+    );
+
     for (const [key, element] of this.#elements) {
       if (wanted.has(key)) continue;
       element.remove();
       this.#elements.delete(key);
     }
+
     for (const [key, { element: name, attributes, json }] of wanted) {
       let element = this.#elements.get(key);
       const created = !element;
+
       if (!element) {
         element = document.createElement(name);
         element.setAttribute('data-marmeon-head', 'meta');
       }
-      for (const [attribute, value] of attributes) if (element.getAttribute(attribute) !== value) element.setAttribute(attribute, value);
+
+      for (const [attribute, value] of attributes)
+        if (element.getAttribute(attribute) !== value) element.setAttribute(attribute, value);
       if (json !== undefined && !this.#writeJson(element, json)) {
         // A Trusted Types policy refused the text: the block is left out.
         element.remove();
         this.#elements.delete(key);
         continue;
       }
+
       if (created) {
         document.head.append(element);
         this.#elements.set(key, element);

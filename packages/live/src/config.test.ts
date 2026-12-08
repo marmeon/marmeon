@@ -6,11 +6,19 @@ const resolve = async (env: Record<string, string>) => (await resolveConfig([Liv
 
 describe('LiveConfig: variable names', () => {
   it('keeps the defaults under the new names', async () => {
-    expect(await resolve({})).toMatchObject({ driver: 'memory', connection: 'default', pollMs: 500, heartbeatSeconds: 20, retryMs: 3000 });
+    expect(await resolve({})).toMatchObject({
+      driver: 'memory',
+      connection: 'default',
+      pollMs: 500,
+      heartbeatSeconds: 20,
+      retryMs: 3000,
+    });
   });
 
   it('reads the connection, the heartbeat in seconds and the retry in milliseconds by their new names', async () => {
-    expect(await resolve({ LIVE_CONNECTION: 'live', LIVE_HEARTBEAT_SECONDS: '5', LIVE_RETRY_MILLISECONDS: '500' })).toMatchObject({ connection: 'live', heartbeatSeconds: 5, retryMs: 500 });
+    expect(await resolve({ LIVE_CONNECTION: 'live', LIVE_HEARTBEAT_SECONDS: '5', LIVE_RETRY_MILLISECONDS: '500' })).toMatchObject(
+      { connection: 'live', heartbeatSeconds: 5, retryMs: 500 },
+    );
   });
 
   it('keeps the bounds of the heartbeat and the retry', async () => {
@@ -19,7 +27,11 @@ describe('LiveConfig: variable names', () => {
   });
 
   it('takes the database driver, its connection and its poll interval', async () => {
-    expect(await resolve({ LIVE_DRIVER: 'database', LIVE_CONNECTION: 'system', LIVE_POLL_MILLISECONDS: '250' })).toMatchObject({ driver: 'database', connection: 'system', pollMs: 250 });
+    expect(await resolve({ LIVE_DRIVER: 'database', LIVE_CONNECTION: 'system', LIVE_POLL_MILLISECONDS: '250' })).toMatchObject({
+      driver: 'database',
+      connection: 'system',
+      pollMs: 250,
+    });
     await expect(resolve({ LIVE_DRIVER: 'mysql' })).rejects.toThrow(/Expected memory, database or redis/);
   });
 
@@ -35,6 +47,7 @@ describe('LiveConfig: variable names', () => {
     ['LIVE_RETRY', 'LIVE_RETRY_MILLISECONDS', '500'],
   ])('stops the start when %s is set, naming %s, instead of falling back to the default', async (from, to, value) => {
     const error = await resolve({ [from]: value }).catch((caught: unknown) => caught);
+
     expect(error).toBeInstanceOf(ConfigError);
     expect((error as ConfigError).message).toContain(`${from} was renamed ${to}`);
   });
@@ -44,7 +57,9 @@ describe('LiveConfig: the deprecated redisConnection', () => {
   /** The deprecation warnings Node emitted while `read` ran. */
   async function warningsOf(read: () => void): Promise<string[]> {
     const seen: string[] = [];
-    const listener = (warning: Error & { code?: string }) => void (warning.name === 'DeprecationWarning' && seen.push(`${warning.code}: ${warning.message}`));
+    const listener = (warning: Error & { code?: string }) =>
+      void (warning.name === 'DeprecationWarning' && seen.push(`${warning.code}: ${warning.message}`));
+
     process.on('warning', listener);
     try {
       read();
@@ -52,6 +67,7 @@ describe('LiveConfig: the deprecated redisConnection', () => {
     } finally {
       process.off('warning', listener);
     }
+
     return seen;
   }
 
@@ -59,6 +75,7 @@ describe('LiveConfig: the deprecated redisConnection', () => {
     vi.stubEnv('NODE_ENV', 'production');
     try {
       const config = await resolve({ LIVE_CONNECTION: 'live' });
+
       expect(await warningsOf(() => expect(config.redisConnection).toBe('live'))).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
@@ -67,6 +84,7 @@ describe('LiveConfig: the deprecated redisConnection', () => {
 
   it('reading connection never warns', async () => {
     const config = await resolve({});
+
     expect(await warningsOf(() => expect(config.connection).toBe('default'))).toEqual([]);
   });
 
@@ -76,17 +94,22 @@ describe('LiveConfig: the deprecated redisConnection', () => {
       expect(config.redisConnection).toBe('live');
       expect(config.redisConnection).toBe('live');
     });
-    expect(warnings).toEqual(['live.redis-connection: [marmeon] LiveConfig.redisConnection is deprecated, use LiveConfig.connection instead. It is removed in 2.0.']);
+
+    expect(warnings).toEqual([
+      'live.redis-connection: [marmeon] LiveConfig.redisConnection is deprecated, use LiveConfig.connection instead. It is removed in 2.0.',
+    ]);
   });
 
   it('is not read by copying the config — only an app that names it warns', async () => {
     const config = await resolve({});
+
     expect(await warningsOf(() => void { ...config })).toEqual([]);
     expect(Object.keys(config)).not.toContain('redisConnection');
   });
 
   it('stays assignable: a later read returns the assigned value, and connection is unaffected', async () => {
     const config = await resolve({ LIVE_CONNECTION: 'live' });
+
     (config as { redisConnection: string }).redisConnection = 'mine';
     expect(config.redisConnection).toBe('mine');
     expect(config.connection).toBe('live');

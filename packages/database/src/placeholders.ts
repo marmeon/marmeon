@@ -1,4 +1,12 @@
-import { AliasNode, IdentifierNode, TableNode, type ColumnNode, type FunctionNode, type OperationNode, type SelectQueryNode } from 'kysely';
+import {
+  AliasNode,
+  IdentifierNode,
+  TableNode,
+  type ColumnNode,
+  type FunctionNode,
+  type OperationNode,
+  type SelectQueryNode,
+} from 'kysely';
 
 // The names of the placeholders the chain and the repository put into a query for what only the schema metadata knows (see
 // `SchemaResolver`). They all start with one prefix, which nothing else in a query does: a connection without Marmeon's
@@ -32,15 +40,21 @@ export function hasPlaceholder(node: unknown, func?: string | readonly string[],
   if (node === null || typeof node !== 'object') return false;
   if (Array.isArray(node)) return node.some((item) => hasPlaceholder(item, func, shallow));
   const kind = (node as { kind?: unknown }).kind;
+
   // A value holds data, never a node of the query (and may be large); a value list may hold expressions, and is walked.
   if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
   if (shallow && kind === 'SelectQueryNode') return false;
   if (kind === 'FunctionNode') {
     const name = (node as FunctionNode).func;
-    if (func === undefined ? name.startsWith(PREFIX) : typeof func === 'string' ? name === func : func.includes(name)) return true;
+
+    if (func === undefined ? name.startsWith(PREFIX) : typeof func === 'string' ? name === func : func.includes(name))
+      return true;
   }
+
   if (!func && kind === 'ColumnNode' && (node as ColumnNode).column.name.startsWith(PREFIX)) return true;
-  for (const value of Object.values(node)) if (value !== null && typeof value === 'object' && hasPlaceholder(value, func, shallow)) return true;
+  for (const value of Object.values(node))
+    if (value !== null && typeof value === 'object' && hasPlaceholder(value, func, shallow)) return true;
+
   return false;
 }
 
@@ -57,13 +71,17 @@ export interface Source {
 export function sourceOf(item: OperationNode): Source | undefined {
   if (TableNode.is(item)) return { table: item.table.identifier.name, ref: item.table.identifier.name };
   if (AliasNode.is(item) && IdentifierNode.is(item.alias)) {
-    return TableNode.is(item.node) ? { table: item.node.table.identifier.name, ref: item.alias.name } : { ref: item.alias.name, query: item.node };
+    return TableNode.is(item.node)
+      ? { table: item.node.table.identifier.name, ref: item.alias.name }
+      : { ref: item.alias.name, query: item.node };
   }
+
   return undefined;
 }
 
 /** The tables of a select's FROM and joins. */
 export function sourcesOf(node: SelectQueryNode): Source[] {
   const items = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)];
+
   return items.flatMap((item) => sourceOf(item) ?? []);
 }

@@ -20,7 +20,10 @@ export interface NodeCheckInput {
 
 /** The `engines.node` of the running `marmeon` package, from its manifest (next to `src/` and `dist/`); undefined when it has none. */
 function marmeonRange(): string | undefined {
-  const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { engines?: { node?: unknown } };
+  const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    engines?: { node?: unknown };
+  };
+
   return typeof manifest.engines?.node === 'string' ? manifest.engines.node : undefined;
 }
 
@@ -44,6 +47,7 @@ export function nodeCheck(root: string, { running = process.versions.node, marme
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
   const current = RUNNING.exec(running);
+
   if (!current) return { report: unrunReport('node', 'error', `the version of this Node is not readable: ${running}`, ms()) };
   const have = parts(current).map((part) => part ?? 0);
   const problems: CheckProblem[] = [];
@@ -53,23 +57,34 @@ export function nodeCheck(root: string, { running = process.versions.node, marme
   const judge = (source: string, range: string) => {
     sources++;
     const match = BOUND.exec(range.trim());
+
     if (!match) return warn(`${source} asks for "${shown(range)}", a range this check does not judge`);
     const bound = parts(match).map((part) => part ?? 0);
     const first = [0, 1, 2].find((index) => have[index] !== bound[index]);
-    if (first !== undefined && have[first]! < bound[first]!) problems.push({ severity: 'error', message: `Node ${running} runs this; ${source} needs ${shown(range.trim())}`, docs: DOCS });
+
+    if (first !== undefined && have[first]! < bound[first]!)
+      problems.push({
+        severity: 'error',
+        message: `Node ${running} runs this; ${source} needs ${shown(range.trim())}`,
+        docs: DOCS,
+      });
   };
 
   try {
     const range = marmeon === undefined ? marmeonRange() : (marmeon ?? undefined);
+
     if (range !== undefined) judge('marmeon', range);
   } catch (error) {
     sources++;
     warn(`the engines of marmeon could not be read: ${plainReason(error, root)}`);
   }
+
   try {
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { engines?: { node?: unknown } } | null;
+
     if (manifest === null || typeof manifest !== 'object') throw new Error('it holds no object');
     const range = manifest.engines?.node;
+
     if (range !== undefined) {
       if (typeof range === 'string') judge('package.json', range);
       else {
@@ -81,9 +96,11 @@ export function nodeCheck(root: string, { running = process.versions.node, marme
     sources++;
     warn(`package.json could not be read: ${plainReason(error, root)}`);
   }
+
   // `.nvmrc` wins over `.node-version`: the first file that exists is the only one read.
   for (const name of ['.nvmrc', '.node-version']) {
     let text: string;
+
     try {
       text = readFileSync(join(root, name), 'utf8').trim();
     } catch (error) {
@@ -92,18 +109,24 @@ export function nodeCheck(root: string, { running = process.versions.node, marme
       warn(`${name} could not be read: ${plainReason(error, root)}`);
       break;
     }
+
     const match = VERSION.exec(text);
+
     if (match) {
       sources++;
       const wanted = parts(match);
-      if (wanted.some((part, index) => part !== undefined && part !== have[index])) warn(`Node ${running} runs this; ${name} asks for ${shown(text)}`);
+
+      if (wanted.some((part, index) => part !== undefined && part !== have[index]))
+        warn(`Node ${running} runs this; ${name} asks for ${shown(text)}`);
     } else if (!ALIAS.test(text)) {
       sources++;
       warn(`${name} holds "${shown(text)}", which is no version or alias this check knows`);
     }
+
     break;
   }
 
   if (sources === 0) return { report: unrunReport('node', 'skipped', 'no Node version to compare with', ms()) };
+
   return { report: reportOf('node', problems, ms()) };
 }

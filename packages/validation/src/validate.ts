@@ -1,5 +1,11 @@
 import { err, ok, type InferOutput, type Result, type StandardSchemaV1 } from '@marmeon/core';
-import { ValidationError, type MessageTranslator, type ValidationContext, type ValidationErrors, type ValidationLabels } from '@marmeon/router';
+import {
+  ValidationError,
+  type MessageTranslator,
+  type ValidationContext,
+  type ValidationErrors,
+  type ValidationLabels,
+} from '@marmeon/router';
 
 /** What {@link validate} takes besides the value: a request's `messages` and `attributes`, `resolve` and a translator. */
 export interface ValidateOptions extends ValidationLabels {
@@ -25,7 +31,9 @@ const NO_REQUEST: object = new Proxy(
   {
     get(_target, key) {
       if (typeof key === 'symbol' || key === 'then') return undefined;
-      throw new Error(`r.…exists()/unique() reads ctx in where/ignore (or custom() reads request.ctx) — validate() has no request, so it has no ctx.${key}.`);
+      throw new Error(
+        `r.…exists()/unique() reads ctx in where/ignore (or custom() reads request.ctx) — validate() has no request, so it has no ctx.${key}.`,
+      );
     },
   },
 );
@@ -35,11 +43,17 @@ const NO_REQUEST: object = new Proxy(
  * rules and messages of a form. An invalid value is an `err` with the messages by field; `unique` and `exists` need `resolve`.
  * A rule that reads the request (`ctx` in `where`/`ignore`) throws, since there is none. See docs/validation.md#outside-a-request.
  */
-export async function validate<TSchema extends StandardSchemaV1>(schema: TSchema, value: unknown, options: ValidateOptions = {}): Promise<Result<InferOutput<TSchema>, InvalidValue>> {
+export async function validate<TSchema extends StandardSchemaV1>(
+  schema: TSchema,
+  value: unknown,
+  options: ValidateOptions = {},
+): Promise<Result<InferOutput<TSchema>, InvalidValue>> {
   const { resolve, translator, messages, attributes } = options;
   const context = resolve && ({ resolve, ctx: NO_REQUEST, live: false } as unknown as ValidationContext);
   const result = await schema['~standard'].validate(value, context ? { libraryOptions: { marmeon: context } } : undefined);
+
   if (!result.issues) return ok(result.value as InferOutput<TSchema>);
   const failure = ValidationError.fromIssues(result.issues, {}, { messages, attributes });
+
   return err({ kind: 'invalid', errors: (translator ? failure.translate(translator) : failure).errors } as const);
 }

@@ -27,16 +27,21 @@ export default function TwoFactor({ enabled, secured, passkey, setup, recoveryCo
       )}
       <p>{t('two_factor.intro')}</p>
 
-      {verified && !enabled && !setup && (
-        <Link route="auth.two-factor.begin">{t('two_factor.enable')}</Link>
-      )}
+      {verified && !enabled && !setup && <Link route="auth.two-factor.begin">{t('two_factor.enable')}</Link>}
 
       {setup && (
         <section aria-labelledby="setup-heading">
           <h2 id="setup-heading">{t('two_factor.setup_heading')}</h2>
           <p>{t('two_factor.scan')}</p>
           {/* The QR code is one path of a server-made SVG — no innerHTML, no style attribute. */}
-          <svg viewBox={`-2 -2 ${setup.qr.size + 4} ${setup.qr.size + 4}`} width="192" height="192" role="img" aria-label={t('two_factor.qr_label')} shapeRendering="crispEdges">
+          <svg
+            viewBox={`-2 -2 ${setup.qr.size + 4} ${setup.qr.size + 4}`}
+            width="192"
+            height="192"
+            role="img"
+            aria-label={t('two_factor.qr_label')}
+            shapeRendering="crispEdges"
+          >
             <rect x="-2" y="-2" width={setup.qr.size + 4} height={setup.qr.size + 4} fill="#fff" />
             <path d={setup.qr.path} fill="#000" />
           </svg>

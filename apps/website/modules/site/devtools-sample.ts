@@ -96,15 +96,53 @@ const QUERIES: readonly SampleQuery[] = [
 ];
 
 const JOBS: readonly SampleJob[] = [
-  { time: '10:41:09.560', job: 'SendWelcomeMail', status: 'queued', queue: 'default/mail', attempt: 0, ms: 0, origin: 'request 7be40f13' },
-  { time: '10:41:09.904', job: 'SendWelcomeMail', status: 'done', queue: 'default/mail', attempt: 1, ms: 120, origin: 'request 7be40f13' },
-  { time: '10:41:12.310', job: 'SyncGuestList', status: 'released', queue: 'default/sync', attempt: 1, ms: 340, origin: 'request 7be40f13' },
+  {
+    time: '10:41:09.560',
+    job: 'SendWelcomeMail',
+    status: 'queued',
+    queue: 'default/mail',
+    attempt: 0,
+    ms: 0,
+    origin: 'request 7be40f13',
+  },
+  {
+    time: '10:41:09.904',
+    job: 'SendWelcomeMail',
+    status: 'done',
+    queue: 'default/mail',
+    attempt: 1,
+    ms: 120,
+    origin: 'request 7be40f13',
+  },
+  {
+    time: '10:41:12.310',
+    job: 'SyncGuestList',
+    status: 'released',
+    queue: 'default/sync',
+    attempt: 1,
+    ms: 340,
+    origin: 'request 7be40f13',
+  },
   { time: '10:41:20.118', job: 'PruneOldGuests', status: 'failed', queue: 'default/default', attempt: 3, ms: 85, origin: '' },
 ];
 
 const MAILS: readonly SampleMail[] = [
-  { time: '10:41:09.556', mail: 'WelcomeMail', subject: 'Welcome to the guest list', to: 'ada@example.com', mode: 'queue', origin: 'request 7be40f13' },
-  { time: '10:41:09.902', mail: 'WelcomeMail', subject: 'Welcome to the guest list', to: 'ada@example.com', mode: 'worker', origin: 'job 0f3a91c4' },
+  {
+    time: '10:41:09.556',
+    mail: 'WelcomeMail',
+    subject: 'Welcome to the guest list',
+    to: 'ada@example.com',
+    mode: 'queue',
+    origin: 'request 7be40f13',
+  },
+  {
+    time: '10:41:09.902',
+    mail: 'WelcomeMail',
+    subject: 'Welcome to the guest list',
+    to: 'ada@example.com',
+    mode: 'worker',
+    origin: 'job 0f3a91c4',
+  },
 ];
 
 const LOGS: readonly SampleLog[] = [
@@ -115,8 +153,20 @@ const LOGS: readonly SampleLog[] = [
 ];
 
 const EXCEPTIONS: readonly SampleException[] = [
-  { time: '10:41:20.119', exception: 'TimeoutError', message: 'Pruning did not finish within 5 s', where: 'job', origin: 'job 9c71d0aa' },
-  { time: '10:41:15.036', exception: 'ForbiddenError', message: 'Only an admin may remove a guest', where: 'request 403 /guests/7', origin: 'request e4a0b5d6' },
+  {
+    time: '10:41:20.119',
+    exception: 'TimeoutError',
+    message: 'Pruning did not finish within 5 s',
+    where: 'job',
+    origin: 'job 9c71d0aa',
+  },
+  {
+    time: '10:41:15.036',
+    exception: 'ForbiddenError',
+    message: 'Only an admin may remove a guest',
+    where: 'request 403 /guests/7',
+    origin: 'request e4a0b5d6',
+  },
 ];
 
 const ms = (value: number) => (value === 0 ? '' : `${value} ms`);
@@ -164,7 +214,10 @@ export const DEVTOOLS_BAR_TABS: readonly DevtoolsSampleBarTab[] = [
     blocks: [
       {
         columns: ['Kind', 'Request', 'Status', 'Time', 'Details'],
-        rows: [row('document', 'GET /', '200', '23 ms', 'Landing'), row('island', 'GET /islands/render-clock', '200', '6 ms', 'only clock')],
+        rows: [
+          row('document', 'GET /', '200', '23 ms', 'Landing'),
+          row('island', 'GET /islands/render-clock', '200', '6 ms', 'only clock'),
+        ],
       },
     ],
   },

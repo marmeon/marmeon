@@ -36,10 +36,17 @@ export type DiscordRaw = {
 
 /** The format of Teams: an Adaptive Card; the driver wraps it in the message envelope the Workflows trigger takes. */
 export type TeamsRaw = {
-  readonly card: ChatJsonObject & { readonly type: 'AdaptiveCard'; readonly version: string; readonly body: readonly ChatJsonObject[] };
+  readonly card: ChatJsonObject & {
+    readonly type: 'AdaptiveCard';
+    readonly version: string;
+    readonly body: readonly ChatJsonObject[];
+  };
 };
 
-const object = v.custom<ChatJsonObject>((value) => typeof value === 'object' && value !== null && !Array.isArray(value), 'must be an object');
+const object = v.custom<ChatJsonObject>(
+  (value) => typeof value === 'object' && value !== null && !Array.isArray(value),
+  'must be an object',
+);
 
 /** @internal */
 export const slackRawSchema = v.strictObject({
@@ -72,9 +79,14 @@ export const discordRawSchema = v.pipe(
     content: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(2000))),
     embeds: v.optional(v.pipe(v.array(object), v.minLength(1), v.maxLength(10))),
     components: v.optional(v.pipe(v.array(row), v.minLength(1), v.maxLength(5))),
-    allowedMentions: v.optional(v.strictObject({ everyone: v.optional(v.boolean()), users: v.optional(ids), roles: v.optional(ids) })),
+    allowedMentions: v.optional(
+      v.strictObject({ everyone: v.optional(v.boolean()), users: v.optional(ids), roles: v.optional(ids) }),
+    ),
   }),
-  v.check((raw) => raw.content !== undefined || raw.embeds !== undefined || raw.components !== undefined, 'must hold content, embeds or components'),
+  v.check(
+    (raw) => raw.content !== undefined || raw.embeds !== undefined || raw.components !== undefined,
+    'must hold content, embeds or components',
+  ),
 );
 
 /** @internal */
@@ -87,22 +99,32 @@ export const teamsRawSchema = v.strictObject({
  * driver and the field, never a value; the key of a field the format does not know is data and stays out of it.
  * @internal
  */
-export function parseRaw<const Schema extends v.GenericSchema>(driver: string, schema: Schema, raw: unknown): v.InferOutput<Schema> | undefined {
+export function parseRaw<const Schema extends v.GenericSchema>(
+  driver: string,
+  schema: Schema,
+  raw: unknown,
+): v.InferOutput<Schema> | undefined {
   if (raw === undefined) return undefined;
   const parsed = v.safeParse(schema, raw);
+
   if (parsed.success) return parsed.output;
   let issue: v.BaseIssue<unknown> = parsed.issues[0];
   const keys = (issue.path ?? []).map((item) => item.key);
+
   // a union of "all" and a list: say what is wrong inside the branch that got furthest, when one did
   while (issue.type === 'union' && issue.issues !== undefined) {
     const deepest = issue.issues.reduce((best, item) => ((item.path?.length ?? 0) > (best.path?.length ?? 0) ? item : best));
+
     if ((deepest.path?.length ?? 0) === 0) break;
     keys.push(...(deepest.path ?? []).map((item) => item.key));
     issue = deepest;
   }
+
   const unknown = issue.expected === 'never';
+
   if (unknown) keys.pop();
   let path = `raw.${driver}`;
+
   for (const key of keys) path += typeof key === 'number' ? `[${key}]` : `.${String(key)}`;
   throw new ChatError(`Chat message: "${path}" ${problem(issue, unknown)}.`);
 }
@@ -121,5 +143,6 @@ function problem(issue: v.BaseIssue<unknown>, unknown: boolean): string {
     .replace(/\bObject\b/g, 'an object')
     .replace(/\bArray\b/g, 'a list')
     .replace(/^(string|number|boolean)$/, 'a $1');
+
   return `must be ${expected}`;
 }

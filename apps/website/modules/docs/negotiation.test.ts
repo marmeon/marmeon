@@ -39,7 +39,10 @@ describe('/docs/<slug> by Accept', () => {
   });
 
   it('answers HTML to a browser, also says Vary: Accept, and has its own ETag', async () => {
-    const html = await ssr.get('/docs/routing', { headers: { accept: BROWSER } }).assertOk().assertServerRendered();
+    const html = await ssr
+      .get('/docs/routing', { headers: { accept: BROWSER } })
+      .assertOk()
+      .assertServerRendered();
     const markdown = await ssr.get('/docs/routing', { headers: { accept: MARKDOWN } }).assertOk();
     expect(html.headers.get('content-type')).toContain('text/html');
     expect(vary(html)).toContain('accept');
@@ -62,7 +65,11 @@ describe('/docs/<slug> by Accept', () => {
   });
 
   it('gives a Visit the page object even when it accepts Markdown', async () => {
-    await app.navigating().get('/docs/routing', { headers: { accept: 'text/markdown, application/json' } }).assertOk().assertPage('docs/Page');
+    await app
+      .navigating()
+      .get('/docs/routing', { headers: { accept: 'text/markdown, application/json' } })
+      .assertOk()
+      .assertPage('docs/Page');
   });
 
   it('keeps an unknown page a 404', async () => {
@@ -70,7 +77,12 @@ describe('/docs/<slug> by Accept', () => {
   });
 
   it('takes the canonical URL from APP_URL, not from the request', async () => {
-    await expectOriginFromAppUrl('/docs/routing', (response) => response.headers.get('link'), '<https://docs.example/docs/routing>; rel="canonical"', { accept: MARKDOWN });
+    await expectOriginFromAppUrl(
+      '/docs/routing',
+      (response) => response.headers.get('link'),
+      '<https://docs.example/docs/routing>; rel="canonical"',
+      { accept: MARKDOWN },
+    );
   });
 });
 
@@ -87,13 +99,22 @@ describe('/docs by Accept', () => {
   });
 
   it('answers HTML to a browser, with Vary: Accept and a pointer to /llms.txt', async () => {
-    const html = await ssr.get('/docs', { headers: { accept: BROWSER } }).assertOk().assertServerRendered();
+    const html = await ssr
+      .get('/docs', { headers: { accept: BROWSER } })
+      .assertOk()
+      .assertServerRendered();
     expect(html.body).toContain('<link rel="alternate" type="text/markdown" href="/llms.txt"');
     expect(vary(html)).toContain('accept');
   });
 
   it('takes the URLs from APP_URL, not from the request', async () => {
-    await expectOriginFromAppUrl('/docs', (response) => (response.body.includes('https://docs.example/docs/routing.md') ? 'https://docs.example/docs/routing.md' : null), 'https://docs.example/docs/routing.md', { accept: MARKDOWN });
+    await expectOriginFromAppUrl(
+      '/docs',
+      (response) =>
+        response.body.includes('https://docs.example/docs/routing.md') ? 'https://docs.example/docs/routing.md' : null,
+      'https://docs.example/docs/routing.md',
+      { accept: MARKDOWN },
+    );
   });
 });
 

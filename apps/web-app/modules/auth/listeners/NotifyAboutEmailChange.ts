@@ -31,11 +31,19 @@ export class NotifyAboutEmailChange {
     const user = await this.#users.find(event.userId);
     if (!user) return;
     // At most one note an hour to an address: without private registration an account could swap between two addresses and fill an inbox.
-    if (!(await this.#limiter.attempt(`email-changed-note:${createHash('sha256').update(event.previousEmail).digest('hex')}`, { maxAttempts: 1, decay: 3600 }))) return;
+    if (
+      !(await this.#limiter.attempt(`email-changed-note:${createHash('sha256').update(event.previousEmail).digest('hex')}`, {
+        maxAttempts: 1,
+        decay: 3600,
+      }))
+    )
+      return;
     // The name only if the old address was confirmed. `user` is the account after the change; `Auth` looked the signed-in account up once,
     // at the start of this request (`EmailChange` changes the signed-in account's own address), so it still holds the old address and its state.
     const before = await this.#auth.user();
     const name = before?.id === user.id && before.email === event.previousEmail ? confirmedName(before) : null;
-    await this.#mailer.queue(new EmailChangedMail(name, event.previousEmail, event.email, this.#translators.for(user.locale)), { queue: 'mail' });
+    await this.#mailer.queue(new EmailChangedMail(name, event.previousEmail, event.email, this.#translators.for(user.locale)), {
+      queue: 'mail',
+    });
   }
 }

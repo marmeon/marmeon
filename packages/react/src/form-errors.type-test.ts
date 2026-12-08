@@ -24,6 +24,7 @@ export function errorKeys(state: FormState<Order>, handle: FormRenderState<Order
     // @ts-expect-error — a path past the data's end
     errors['title.x'],
   ];
+
   state.clearErrors('address.city', '_');
   // @ts-expect-error — clearing a field the data does not have
   state.clearErrors('missing');
@@ -31,12 +32,14 @@ export function errorKeys(state: FormState<Order>, handle: FormRenderState<Order
   handle.error('items[0][name]');
   // @ts-expect-error — a typo in a nested name
   handle.error('adress[city]');
+
   return found;
 }
 
 /** A field component generic over its form's data, as apps write them: it reads and clears a top-level field by `keyof F & string`. */
 export function clearOf<F>(form: FormState<F>, name: keyof F & string) {
   form.clearErrors(name);
+
   return form.errors[name];
 }
 
@@ -52,6 +55,7 @@ export function listPaths(state: FormState<Editor>) {
     // @ts-expect-error — a path past the title, which holds a string
     state.errors['sections.0.title.x'],
   ];
+
   state.clearErrors('sections.0.fields.1.guest_label.de', 'sections.0.fields.1.options.1.value');
   // @ts-expect-error — position 0 of the tuple holds a string
   state.clearErrors('sections.0.fields.1.options.0.value');
@@ -59,11 +63,16 @@ export function listPaths(state: FormState<Editor>) {
   state.clearErrors('sections.0.fields.1.options.7');
   // @ts-expect-error — clearing a path the data does not have
   state.clearErrors('sections.0.fields.1.missing');
+
   return found;
 }
 
 function errors6(state: FormState<Editor>) {
-  return [state.errors['sections.0.fields.1.guest_label.de'], state.errors['sections.0.fields.1.options.0'], state.errors['sections.0.fields.1.options.1.value']];
+  return [
+    state.errors['sections.0.fields.1.guest_label.de'],
+    state.errors['sections.0.fields.1.options.0'],
+    state.errors['sections.0.fields.1.options.1.value'],
+  ];
 }
 
 interface Tuples {
@@ -108,11 +117,13 @@ export function deepest(state: FormState<Levels>) {
     // @ts-expect-error — a typo at the eighth level
     state.errors['a.b.c.d.e.f.g.x'],
   ];
+
   state.clearErrors('a.b.c.d.e.f.g.h');
   // @ts-expect-error — the ninth level is past the limit
   state.clearErrors('a.b.c.d.e.f.g.h.i');
   // A deeper path is read through the errors as plain strings.
   found.push((state.errors as Partial<Record<string, string>>)['a.b.c.d.e.f.g.h.i']);
+
   return found;
 }
 
@@ -123,11 +134,18 @@ interface TreeNode {
 
 /** A form whose data refers to itself: the paths stop a few steps into it instead of recursing without end (no TS2589). */
 export function tree(state: FormState<TreeNode>) {
-  state.clearErrors('children.0.name', 'children.0.children.0', 'children.0.children.0.name', 'children.0.children.0.children', 'children.0.children.0.children.0');
+  state.clearErrors(
+    'children.0.name',
+    'children.0.children.0',
+    'children.0.children.0.name',
+    'children.0.children.0.children',
+    'children.0.children.0.children.0',
+  );
   // @ts-expect-error — a typo inside the recursion
   state.clearErrors('children.0.nam');
   // @ts-expect-error — past the fifth level each step back into the record counts three
   state.clearErrors('children.0.children.0.children.0.name');
+
   return state.errors['children.0.name'];
 }
 
@@ -145,9 +163,17 @@ interface Category {
 
 /** Three references to the record itself stay cheap: this compiles without TS2589. */
 export function category(state: FormState<Category>) {
-  state.clearErrors('parent.name', 'sibling.sibling', 'children.0.e', 'parent.parent.parent.name', 'parent.parent.parent.parent.name', 'sibling.parent.children.0.b');
+  state.clearErrors(
+    'parent.name',
+    'sibling.sibling',
+    'children.0.e',
+    'parent.parent.parent.name',
+    'parent.parent.parent.parent.name',
+    'sibling.parent.children.0.b',
+  );
   // @ts-expect-error — a typo inside the recursion
   state.clearErrors('children.0.sibling.nam');
+
   return [state.errors['children.0.name'], state.errors['parent.parent'], state.errors['sibling.children.0']];
 }
 
@@ -163,12 +189,12 @@ interface Weak {
 type Chain<T> = { name?: string; next?: T };
 
 /** Plain nesting, also through optional fields, is not cut short by the rule for records that refer to themselves. */
-export function throughOptionals(a: FormState<Optional>, b: FormState<Weak>, c: FormState<Chain<Chain<Chain<Chain<Chain<Chain<Chain<Chain<{ name?: string }>>>>>>>>>) {
-  return [
-    a.errors['me.me.me.me.label'],
-    b.errors['profile.bio.x.y.name'],
-    c.errors['next.next.next.next.next.next.next.name'],
-  ];
+export function throughOptionals(
+  a: FormState<Optional>,
+  b: FormState<Weak>,
+  c: FormState<Chain<Chain<Chain<Chain<Chain<Chain<Chain<Chain<{ name?: string }>>>>>>>>>,
+) {
+  return [a.errors['me.me.me.me.label'], b.errors['profile.bio.x.y.name'], c.errors['next.next.next.next.next.next.next.name']];
 }
 
 interface UNode {
@@ -181,6 +207,7 @@ export function unionNode(state: FormState<UNode>) {
   state.clearErrors('next.name', 'next.next.next.name', 'next.next.next.next.next.name');
   // @ts-expect-error — past the fifth level each step back into the record counts three
   state.clearErrors('next.next.next.next.next.next.name');
+
   return [state.errors['next.leaf'], state.errors['next.next.next.next.next.next.leaf']];
 }
 
@@ -188,5 +215,6 @@ export function widened(state: FormState<Levels>, path: string) {
   const wide: string | undefined = (state.errors as Partial<Record<string, string>>)[path];
   // @ts-expect-error — the widened lookup may be missing
   const sure: string = (state.errors as Partial<Record<string, string>>)[path];
+
   return [wide, sure];
 }

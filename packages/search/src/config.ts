@@ -13,7 +13,10 @@ export const SearchConfig = defineConfig('search', {
      * `database` (default: the index lives in a table of the app's database, no other service), `meilisearch` (a Meilisearch server,
      * through @marmeon/fetch and @marmeon/queue) or a driver a provider brings. A name nobody brought stops the start.
      */
-    SEARCH_DRIVER: env.string().regex(/^[a-z][a-z0-9-]*$/, 'must be a driver name: lowercase letters, digits and dashes, starting with a letter').default('database'),
+    SEARCH_DRIVER: env
+      .string()
+      .regex(/^[a-z][a-z0-9-]*$/, 'must be a driver name: lowercase letters, digits and dashes, starting with a letter')
+      .default('database'),
     /** The address of the Meilisearch server, such as `http://127.0.0.1:7700`. Read when `SEARCH_DRIVER=meilisearch`. */
     SEARCH_MEILISEARCH_URL: env.string().default(''),
     /** The Meilisearch API key, read when `SEARCH_DRIVER=meilisearch`. The name contains `API_KEY`, so the log redactor masks it. */
@@ -52,12 +55,23 @@ function setup(message: string): SearchSetupError {
  * `docs/full-text-search.md#languages`.
  */
 export function defineSearch(definition: { readonly languages?: Readonly<Record<string, string>> } = {}): SearchDefinition {
-  const prototype: unknown = typeof definition === 'object' && definition !== null ? Object.getPrototypeOf(definition) : undefined;
-  if (prototype !== Object.prototype && prototype !== null) throw setup('defineSearch() takes a plain object of options, such as { languages: { "de-CH": "german" } }.');
+  const prototype: unknown =
+    typeof definition === 'object' && definition !== null ? Object.getPrototypeOf(definition) : undefined;
+
+  if (prototype !== Object.prototype && prototype !== null)
+    throw setup('defineSearch() takes a plain object of options, such as { languages: { "de-CH": "german" } }.');
   const unknown = Reflect.ownKeys(definition).filter((key) => key !== 'languages');
-  if (unknown.length > 0) throw setup(`defineSearch() has no option ${unknown.map((key) => JSON.stringify(String(key))).join(', ')}; its one option is languages.`);
+
+  if (unknown.length > 0)
+    throw setup(
+      `defineSearch() has no option ${unknown.map((key) => JSON.stringify(String(key))).join(', ')}; its one option is languages.`,
+    );
   const languages = languageMap(definition.languages);
-  return Object.freeze({ ...defineConfig('search', { env: NO_ENV, resolve: (): SearchOptions => ({ languages }) }), [DEFINITION]: true as const });
+
+  return Object.freeze({
+    ...defineConfig('search', { env: NO_ENV, resolve: (): SearchOptions => ({ languages }) }),
+    [DEFINITION]: true as const,
+  });
 }
 
 /** @internal */
@@ -72,6 +86,8 @@ export function isSearchDefinition(value: unknown): value is SearchDefinition {
 export function searchOptions(container: Resolver): SearchOptions {
   const app = container.make(Application);
   const definitions = [...configDefinitions(app.definition, app.modules, app.providers)].filter(isSearchDefinition);
+
   if (definitions.length > 1) throw setup('The app has more than one defineSearch(…) in its config; keep one.');
+
   return definitions[0] ? container.make(definitions[0]) : { languages: languageMap() };
 }

@@ -12,10 +12,13 @@ export async function heldOnLoopback(port: number, host: string): Promise<string
   if ((host !== '::' && host !== '0.0.0.0') || !(port > 0)) return undefined;
   const held = await new Promise<boolean>((resolve) => {
     const probe = createServer();
+
     probe.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'EADDRINUSE'));
     probe.listen({ port, host: '127.0.0.1', exclusive: true }, () => probe.close(() => resolve(false)));
   });
+
   if (!held) return undefined;
+
   return (
     `Another program holds 127.0.0.1:${port} — this server listens on every interface (HOST ${host}), beside it on macOS: ` +
     `requests to 127.0.0.1:${port} reach that program, not this server. Unset HOST (127.0.0.1, this machine only) unless ` +
@@ -34,12 +37,15 @@ export async function shadowedLocalhost(port: number, host: string): Promise<str
   if (host !== '127.0.0.1' || !(port > 0)) return undefined;
   const answered = await new Promise<boolean>((resolve) => {
     const probe = connect({ port, host: '::1' });
+
     probe.setTimeout(500);
     probe.once('connect', () => (probe.destroy(), resolve(true)));
     probe.once('timeout', () => (probe.destroy(), resolve(false)));
     probe.once('error', () => (probe.destroy(), resolve(false)));
   });
+
   if (!answered) return undefined;
+
   return (
     `Another program holds [::1]:${port} — http://localhost:${port} reaches it, not this server (it listens on 127.0.0.1). ` +
     `Open http://127.0.0.1:${port}, or stop that program or choose another PORT.`

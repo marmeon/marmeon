@@ -21,6 +21,7 @@ const HISTORY = [await loadHistoryFallback()];
 function AppLayout({ children }: { children: ReactNode }) {
   const [count, setCount] = useState(0);
   const { visit } = useRouter();
+
   return (
     <div data-layout="app">
       <button data-testid="count" onClick={() => setCount(count + 1)}>
@@ -37,12 +38,14 @@ function AppLayout({ children }: { children: ReactNode }) {
 
 function SettingsLayout({ children }: { children: ReactNode }) {
   const [opened] = useState(() => ++settingsMounts);
+
   return (
     <section data-layout="settings" data-mount={opened}>
       {children}
     </section>
   );
 }
+
 let settingsMounts = 0;
 
 function A() {
@@ -52,21 +55,25 @@ function A() {
     </p>
   );
 }
+
 A.layout = AppLayout;
 
 function B() {
   return <p data-page="b">B</p>;
 }
+
 B.layout = AppLayout;
 
 function Settings() {
   return <p data-page="settings">Settings</p>;
 }
+
 Settings.layout = [AppLayout, SettingsLayout];
 
 function Bare() {
   return <p data-page="bare">Bare</p>;
 }
+
 Bare.layout = null;
 
 /** No layout of its own: gets the app's default. */
@@ -76,14 +83,23 @@ function Plain() {
 
 /** Throws unless its props are fresh — like a view after a hot update whose controller now sends another shape. */
 function Fragile({ items }: { items: { data: string[] } | string[] }) {
-  return <ul data-page="fragile">{(items as { data: string[] }).data.map((item) => <li key={item}>{item}</li>)}</ul>;
+  return (
+    <ul data-page="fragile">
+      {(items as { data: string[] }).data.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
 }
+
 Fragile.layout = AppLayout;
 
 /** A form: what its callbacks were called with. */
 const calls: unknown[] = [];
+
 function Form() {
   const form = useForm<{ name: string }>({ name: '' });
+
   return (
     <button
       data-testid="submit"
@@ -102,6 +118,7 @@ function Form() {
 /** A form with an input: what was typed stays in `useForm`'s data. */
 function Typed() {
   const form = useForm<{ name: string }>({ name: '' });
+
   return (
     <form>
       <input data-testid="name" value={form.data.name} onChange={(event) => form.setData({ name: event.target.value })} />
@@ -113,28 +130,50 @@ function Typed() {
 /** A page with a deferred prop and an optional one (`reload({ only })`), inside the app layout. */
 function Profile({ name, activity, stats }: { name: string; activity?: string[]; stats?: { links: number } }) {
   const router = useRouter<{ name: string; activity?: string[]; stats?: { links: number } }>();
+
   return (
     <div data-page="profile">
       <h1>{name}</h1>
       <Deferred data="activity" fallback={<p data-testid="loading">Loading…</p>}>
-        {() => <ul data-testid="activity">{activity!.map((entry) => <li key={entry}>{entry}</li>)}</ul>}
+        {() => (
+          <ul data-testid="activity">
+            {activity!.map((entry) => (
+              <li key={entry}>{entry}</li>
+            ))}
+          </ul>
+        )}
       </Deferred>
-      {stats ? <p data-testid="stats">{stats.links}</p> : <button data-testid="show-stats" onClick={() => void router.reload({ only: ['stats'] })} />}
+      {stats ? (
+        <p data-testid="stats">{stats.links}</p>
+      ) : (
+        <button data-testid="show-stats" onClick={() => void router.reload({ only: ['stats'] })} />
+      )}
     </div>
   );
 }
+
 Profile.layout = AppLayout;
 
 const pages: Record<string, PageComponent> = { A, B, Settings, Bare, Plain, Fragile, Form, Typed, Profile };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 
-const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null });
+const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+});
 
 let server: (url: string, init: RequestInit) => Response | Promise<Response>;
 let root: Root;
 let container: HTMLElement;
 
-const respond = (body: PageObject, status = 200) => new Response(JSON.stringify(body), { status, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+const respond = (body: PageObject, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
 
 beforeEach(() => {
   history.replaceState(null, '', '/a');
@@ -152,9 +191,12 @@ afterEach(async () => {
 
 async function mount(initial: PageObject, options: { layout?: DefaultLayout; title?: (title: string) => string } = {}) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
   await act(async () => {
-    root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} {...options} />);
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} {...options} />,
+    );
   });
 }
 
@@ -163,6 +205,7 @@ const click = (testId: string) => act(async () => ($(`[data-testid="${testId}"]`
 /** What a failure shows is a chunk of its own: under a busy test run it may take more than a tick to load. */
 const shown = async (selector: string) => {
   await until(() => expect($(selector)).not.toBeNull());
+
   return $(selector);
 };
 /** The deferred request goes out only after its loader chunk has arrived. */
@@ -220,10 +263,21 @@ describe('persistent layouts', () => {
         </AppLayout>
       );
     }
+
     const inline = resolveModulePages({ '/modules/app/views/Inline.tsx': async () => ({ default: Inline }) });
+
     server = () => respond({ component: 'app/Inline', props: { name: 'b' }, url: '/b', version: null });
     root = createRoot(container);
-    await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={{ component: 'app/Inline', props: { name: 'a' }, url: '/a' }} initialComponent={Inline} resolve={inline} />));
+    await act(async () =>
+      root.render(
+        <MarmeonApp
+          features={HISTORY}
+          initialPage={{ component: 'app/Inline', props: { name: 'a' }, url: '/a' }}
+          initialComponent={Inline}
+          resolve={inline}
+        />,
+      ),
+    );
     await click('count');
     await click('to-b');
     await until(() => expect($('[data-page="b"]')).not.toBeNull());
@@ -244,6 +298,7 @@ describe('document title', () => {
 describe('tags of <Head> the server wrote', () => {
   const SERVER_TAG = '<script type="text/plain" src="/late.js" data-marmeon-head="ssr-tag"></script>';
   const left = () => document.head.querySelectorAll('script[src="/late.js"]').length;
+
   afterEach(() => void (document.head.innerHTML = ''));
 
   it('stay through hydration, which no <Head> may have reached yet, and go with the next page', async () => {
@@ -260,6 +315,7 @@ describe('tags of <Head> the server wrote', () => {
     document.head.innerHTML = SERVER_TAG;
     server = () => respond(page('B', '/b'));
     const Component = await resolve('app/A');
+
     root = createRoot(container);
     await act(async () => {
       root.render(
@@ -278,9 +334,11 @@ describe('tags of <Head> the server wrote', () => {
 describe('error boundaries', () => {
   it('shows the error page inside the layouts when a page throws — after one fresh copy of its props', async () => {
     let requests = 0;
+
     server = () => (requests++, respond(page('Fragile', '/fragile', { items: ['still', 'old'] })));
     await mount(page('Fragile', '/fragile', { items: ['old', 'shape'] }));
     const heading = await shown('[data-layout="app"] h1');
+
     await flush();
 
     expect(requests).toBe(1); // one retry, not a loop
@@ -293,11 +351,14 @@ describe('error boundaries', () => {
   it('renders the page with fresh props from the server when those fit (a hot update changed their shape)', async () => {
     server = () => respond(page('Fragile', '/fragile', { items: { data: ['new', 'shape'] } }));
     await mount(page('Fragile', '/fragile', { items: ['old', 'shape'] }));
-    await until(() => expect([...container.querySelectorAll('[data-page="fragile"] li')].map((li) => li.textContent)).toEqual(['new', 'shape']));
+    await until(() =>
+      expect([...container.querySelectorAll('[data-page="fragile"] li')].map((li) => li.textContent)).toEqual(['new', 'shape']),
+    );
   });
 
   it('a page that renders fine is never fetched again', async () => {
     let requests = 0;
+
     server = () => (requests++, respond(page('B', '/b')));
     await mount(page('Fragile', '/fragile', { items: { data: ['fine'] } }));
     await flush();
@@ -310,6 +371,7 @@ describe('failed visits', () => {
     server = () => {
       throw new TypeError('Failed to fetch');
     };
+
     await mount(page('A', '/a'));
     await click('count');
     await click('to-b');
@@ -322,10 +384,21 @@ describe('failed visits', () => {
 
   it('shows the server’s error page over the page on a 5xx, with the exception in debug mode', async () => {
     const exception = { name: 'TypeError', message: 'boom', stack: 'TypeError: boom\n    at ShowController.handle' };
-    server = () => respond({ component: 'system/errors/Error', props: { status: 500, title: 'Internal Server Error', message: 'boom', exception }, url: '/b', version: null }, 500);
+
+    server = () =>
+      respond(
+        {
+          component: 'system/errors/Error',
+          props: { status: 500, title: 'Internal Server Error', message: 'boom', exception },
+          url: '/b',
+          version: null,
+        },
+        500,
+      );
     await mount(page('A', '/a'));
     await click('to-b');
     const dialog = (await shown('dialog[data-marmeon-failure="server"] pre'))!.closest('dialog')!;
+
     expect(dialog.querySelector('h1')!.textContent).toBe('Internal Server Error');
     expect(dialog.querySelector('pre')!.textContent).toContain('at ShowController.handle');
     expect($('[data-page="a"]')).not.toBeNull();
@@ -355,6 +428,7 @@ describe('form callbacks', () => {
     server = () => {
       throw new TypeError('Failed to fetch');
     };
+
     await click('submit');
     await until(() => expect(calls).toEqual([{ exception: 'network' }, 'finish']));
   });
@@ -365,8 +439,10 @@ describe('a form answered with no page', () => {
     server = () => new Response('<h1>413 Payload Too Large</h1>', { status: 413, headers: { 'content-type': 'text/html' } });
     await mount(page('Typed', '/form'));
     const input = $('[data-testid="name"]') as HTMLInputElement;
+
     await act(async () => {
       const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+
       setValue.call(input, 'Ada');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
@@ -382,6 +458,7 @@ describe('usePage inside layouts', () => {
   it('gives layouts the shared props of the current page', async () => {
     function Shared({ children }: { children: ReactNode }) {
       const { props } = usePage<{ flash: string }>();
+
       return (
         <div data-flash={props.flash}>
           <button data-testid="to-b" onClick={() => void 0} />
@@ -389,6 +466,7 @@ describe('usePage inside layouts', () => {
         </div>
       );
     }
+
     await mount(page('Plain', '/plain', { flash: 'Saved.' }), { layout: () => Shared });
     expect($('[data-flash="Saved."] [data-page="plain"]')).not.toBeNull();
   });
@@ -396,8 +474,10 @@ describe('usePage inside layouts', () => {
 
 describe('usePage returns the page info', () => {
   const seen: ReturnType<typeof usePage>[] = [];
+
   function Spy({ children }: { children: ReactNode }) {
     const info = usePage<{ flash: string }>();
+
     seen.push(info);
     // The type holds the curated fields only.
     // @ts-expect-error — the build version is a protocol field
@@ -412,6 +492,7 @@ describe('usePage returns the page info', () => {
     void info.csrf;
     const text: string = info.props.flash;
     const [bumps, setBumps] = useState(0);
+
     return (
       <div data-info={text} data-bumps={bumps}>
         <button data-testid="bump" onClick={() => setBumps((n) => n + 1)} />
@@ -432,8 +513,10 @@ describe('usePage returns the page info', () => {
       csrf: 'token',
       epoch: 'e1',
     };
+
     await mount(wire, { layout: () => Spy });
     const info = seen.at(-1)!;
+
     expect(Object.keys(info).sort()).toEqual(['component', 'flash', 'locale', 'props', 'query', 'route', 'url']);
     expect(info).toEqual({
       component: 'app/Plain',
@@ -458,14 +541,17 @@ describe('usePage returns the page info', () => {
 
 describe('useRouter resolves with the page info', () => {
   const results: unknown[] = [];
+
   function Navigation({ children }: { children: ReactNode }) {
     const router = useRouter<{ name: string }>();
+
     return (
       <div>
         <button
           data-testid="go"
           onClick={async () => {
             const visited = await router.visit('/b');
+
             // @ts-expect-error — the build version is a protocol field
             void visited?.version;
             // @ts-expect-error — deferred props are a protocol field
@@ -477,6 +563,7 @@ describe('useRouter resolves with the page info', () => {
           data-testid="again"
           onClick={async () => {
             const reloaded = await router.reload();
+
             // @ts-expect-error — the build version is a protocol field
             void reloaded?.version;
             results.push(reloaded);
@@ -489,7 +576,14 @@ describe('useRouter resolves with the page info', () => {
 
   it('hands out the curated fields from visit() and reload(), not the wire format', async () => {
     results.length = 0;
-    server = (url) => respond({ ...page('Plain', new URL(url, location.href).pathname, { name: 'Ada' }), route: 'b', locale: 'de', csrf: 'token', epoch: 'e1' });
+    server = (url) =>
+      respond({
+        ...page('Plain', new URL(url, location.href).pathname, { name: 'Ada' }),
+        route: 'b',
+        locale: 'de',
+        csrf: 'token',
+        epoch: 'e1',
+      });
     await mount(page('Plain', '/plain'), { layout: () => Navigation });
     await click('go');
     await until(() => expect(results).toHaveLength(1));
@@ -498,6 +592,7 @@ describe('useRouter resolves with the page info', () => {
     for (const result of results) {
       expect(Object.keys(result as object).sort()).toEqual(['component', 'locale', 'props', 'route', 'url']);
     }
+
     expect(results[0]).toEqual({ component: 'app/Plain', props: { name: 'Ada' }, url: '/b', route: 'b', locale: 'de' });
   });
 });
@@ -506,11 +601,14 @@ describe('deferred and optional props', () => {
   it('renders the page with the fallback first, then the deferred prop the browser loads after mount', async () => {
     let release!: () => void;
     const requests: Record<string, string>[] = [];
+
     server = async (_url, init) => {
       requests.push(init.headers as Record<string, string>);
       await new Promise<void>((done) => (release = done)); // a slow server
+
       return respond(page('Profile', '/a', { activity: ['signed in'] }));
     };
+
     await mount({ ...page('Profile', '/a', { name: 'Ada' }), deferredProps: { default: ['activity'] } });
     await click('count');
     await requested(requests);
@@ -518,7 +616,9 @@ describe('deferred and optional props', () => {
     // On screen without it — the request for it is out.
     expect($('[data-testid="loading"]')).not.toBeNull();
     expect($('h1')!.textContent).toBe('Ada');
-    expect(requests).toEqual([expect.objectContaining({ 'x-marmeon-partial-component': 'app/Profile', 'x-marmeon-partial-data': 'activity' })]);
+    expect(requests).toEqual([
+      expect.objectContaining({ 'x-marmeon-partial-component': 'app/Profile', 'x-marmeon-partial-data': 'activity' }),
+    ]);
 
     release();
     await until(() => expect($('[data-testid="activity"]')?.textContent).toBe('signed in'));
@@ -541,10 +641,13 @@ describe('a visit whose view is still loading', () => {
     let release: () => void = () => {};
     const late = Object.assign(async (name: string) => {
       if (name === 'app/Settings') await new Promise<void>((done) => (release = done));
+
       return resolve(name);
     }, resolve) as typeof resolve;
+
     server = (url) => respond(url.endsWith('/settings') ? page('Settings', '/settings') : page('B', '/b'));
     const Component = await resolve('app/A');
+
     root = createRoot(container);
     await act(async () => {
       root.render(<MarmeonApp features={HISTORY} initialPage={page('A', '/a')} initialComponent={Component} resolve={late} />);

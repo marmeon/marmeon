@@ -1,4 +1,14 @@
-import { ConsoleLogger, currentRequest, ErrorSolutions, Redactor, Translator, type Application, type Container, type Logger, type Solution } from '@marmeon/core';
+import {
+  ConsoleLogger,
+  currentRequest,
+  ErrorSolutions,
+  Redactor,
+  Translator,
+  type Application,
+  type Container,
+  type Logger,
+  type Solution,
+} from '@marmeon/core';
 import { channels, type SsrRenderMessage } from '@marmeon/core/diagnostics';
 import { messageBase, trace } from '@marmeon/core/internal';
 import {
@@ -76,9 +86,23 @@ import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { addVary, EXPECTS_JSON_VARY, ownResponse, RequestNonce, type ResponseContext } from '@marmeon/router';
 import { localLocation } from '@marmeon/router/internal';
 import { urlFor } from '@marmeon/router/url';
-import { defaultToResponse, PageAlternates, VALIDATE_HEADER, VALIDATED_HEADER, type ResponseFactory, type RouteLookup } from '@marmeon/router/internal';
+import {
+  defaultToResponse,
+  PageAlternates,
+  VALIDATE_HEADER,
+  VALIDATED_HEADER,
+  type ResponseFactory,
+  type RouteLookup,
+} from '@marmeon/router/internal';
 import { documentFor, markPackageDocument, unmarkPackageDocument, type DocumentName } from './documents.ts';
-import { documentOf as documentFromResult, FALLBACK_TEMPLATE, renderDocument, withNonce, withPreloads, withStyles } from './html.ts';
+import {
+  documentOf as documentFromResult,
+  FALLBACK_TEMPLATE,
+  renderDocument,
+  withNonce,
+  withPreloads,
+  withStyles,
+} from './html.ts';
 import { preloadTags, stylesheetTags, type AssetPreloads } from './preloads.ts';
 
 export interface PageRenderOptions {
@@ -171,7 +195,10 @@ function appOriginTag(appUrl: string | undefined): string {
   if (!appUrl) return '';
   try {
     const { origin, protocol } = new URL(appUrl);
-    return protocol === 'http:' || protocol === 'https:' ? `<meta name="${APP_ORIGIN_META}" content="${origin.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)}">` : '';
+
+    return protocol === 'http:' || protocol === 'https:'
+      ? `<meta name="${APP_ORIGIN_META}" content="${origin.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)}">`
+      : '';
   } catch {
     return '';
   }
@@ -183,15 +210,33 @@ function shownView(page: PageObject): string {
 }
 
 /** A renderer from a template and an SSR entry — the one code path of the development and the production renderer. */
-export function createDocumentRenderer({ template, ssr, fixStack, failed, preloads, version, packages }: DocumentRendererOptions): PageRenderer {
+export function createDocumentRenderer({
+  template,
+  ssr,
+  fixStack,
+  failed,
+  preloads,
+  version,
+  packages,
+}: DocumentRendererOptions): PageRenderer {
   // After `withNonce`, so the tags carry the real nonce and never meet the placeholder.
-  const documentWith = (parts: { preloads?: AssetPreloads | undefined }, document: string, page: PageObject, nonce: string | undefined, appUrl: string | undefined) =>
+  const documentWith = (
+    parts: { preloads?: AssetPreloads | undefined },
+    document: string,
+    page: PageObject,
+    nonce: string | undefined,
+    appUrl: string | undefined,
+  ) =>
     withStyles(
-      withPreloads(withNonce(document, nonce), (parts.preloads ? preloadTags(parts.preloads.forPage(page), nonce) : '') + appOriginTag(appUrl)),
+      withPreloads(
+        withNonce(document, nonce),
+        (parts.preloads ? preloadTags(parts.preloads.forPage(page), nonce) : '') + appOriginTag(appUrl),
+      ),
       parts.preloads ? stylesheetTags(parts.preloads.stylesFor(page), nonce) : '',
     );
   const fixed = (error: unknown) => {
     if (error instanceof Error) fixStack?.(error);
+
     return error;
   };
   const app: EntryDocumentOptions = { template, ssr, ...(preloads ? { preloads } : {}) };
@@ -201,15 +246,20 @@ export function createDocumentRenderer({ template, ssr, fixStack, failed, preloa
   const partsOf = (page: PageObject): EntryDocumentOptions => {
     // The neutral surface under a layer renders in its layers' document: the layer is that entry's, the surface only a backdrop.
     const name = documentOf?.(shownView(page)) ?? 'app';
+
     return name === 'app' ? app : packages!.get(name)!;
   };
-  const versions = packages ? new Map([...packages].flatMap(([name, entry]) => (entry.version === undefined ? [] : [[name, entry.version] as const]))) : undefined;
+  const versions = packages
+    ? new Map([...packages].flatMap(([name, entry]) => (entry.version === undefined ? [] : [[name, entry.version] as const])))
+    : undefined;
+
   return {
     async render(page, request, { complete, onError, onWarning, signal, resolveIsland, resolveDeferred, nonce, appUrl }) {
       const parts = partsOf(page);
       const [document, render] = await Promise.all([parts.template(request), parts.ssr()]);
       // Rendering stops when the client goes away — the request aborts, or the server cancels the body. Not an error.
       const stopped = new AbortController();
+
       try {
         const result = await render(page, {
           complete,
@@ -221,13 +271,17 @@ export function createDocumentRenderer({ template, ssr, fixStack, failed, preloa
           ...(nonce ? { nonce } : {}),
           ...(appUrl ? { appUrl } : {}),
         });
-        return await documentFromResult(documentWith(parts, document, page, nonce, appUrl), page, result, (reason) => stopped.abort(reason));
+
+        return await documentFromResult(documentWith(parts, document, page, nonce, appUrl), page, result, (reason) =>
+          stopped.abort(reason),
+        );
       } catch (error) {
         throw fixed(error);
       }
     },
     async shell(page, request, nonce, appUrl) {
       const parts = partsOf(page);
+
       return renderDocument(documentWith(parts, await parts.template(request), page, nonce, appUrl), page, { html: '' });
     },
     ...(failed ? { failed } : {}),
@@ -259,16 +313,30 @@ const BOTS =
  * (a partial reload), a prefetch or the visit (`Purpose` — a page may skip side effects for a prefetch). A cache
  * (`Cache-Control: private, max-age=…`) must never answer one with the other.
  */
-const PAGE_VARY = [PAGE_HEADER, REGION_HEADER, PARTIAL_COMPONENT_HEADER, PARTIAL_DATA_HEADER, PARTIAL_EXCEPT_HEADER, PURPOSE_HEADER, ONCE_HEADER, ONCE_SCOPE_HEADER].join(', ');
+const PAGE_VARY = [
+  PAGE_HEADER,
+  REGION_HEADER,
+  PARTIAL_COMPONENT_HEADER,
+  PARTIAL_DATA_HEADER,
+  PARTIAL_EXCEPT_HEADER,
+  PURPOSE_HEADER,
+  ONCE_HEADER,
+  ONCE_SCOPE_HEADER,
+].join(', ');
 
 /** The names of a comma-separated header value, trimmed, empty ones left out. Split on the comma: a regex around it backtracks over a long run of blanks. */
 function listedNames(value: string): string[] {
-  return value.split(',').map((token) => token.trim()).filter(Boolean);
+  return value
+    .split(',')
+    .map((token) => token.trim())
+    .filter(Boolean);
 }
 
 /** `Vary` the result already carries (an error's own, or `Accept` from the exception handler), under any spelling. */
 function ownVary(headers: Readonly<Record<string, string>> | undefined): string[] {
-  return Object.entries(headers ?? {}).filter(([name]) => name.toLowerCase() === 'vary').flatMap(([, value]) => listedNames(value));
+  return Object.entries(headers ?? {})
+    .filter(([name]) => name.toLowerCase() === 'vary')
+    .flatMap(([, value]) => listedNames(value));
 }
 
 function withoutVary(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
@@ -278,8 +346,10 @@ function withoutVary(headers: Readonly<Record<string, string>> | undefined): Rec
 /** The page's `Vary` plus whatever the result listed — kept, so a cache still keeps its variants apart. */
 function pageVary(headers: Readonly<Record<string, string>> | undefined): string {
   const own = ownVary(headers);
+
   if (own.includes('*')) return '*';
   const known = new Set(listedNames(PAGE_VARY.toLowerCase()));
+
   return [PAGE_VARY, ...own.filter((name) => !known.has(name.toLowerCase()))].join(', ');
 }
 
@@ -287,13 +357,21 @@ function pageVary(headers: Readonly<Record<string, string>> | undefined): string
  * The live subscriptions of a response, signed for the request's session — `PageObject.live`. A result that declares
  * some in an app without @marmeon/live is a mistake that says so.
  */
-async function liveSubscriptions(declarations: readonly LiveDeclaration[], scope: Container | undefined, component: string): Promise<{ live?: PageObject['live'] }> {
+async function liveSubscriptions(
+  declarations: readonly LiveDeclaration[],
+  scope: Container | undefined,
+  component: string,
+): Promise<{ live?: PageObject['live'] }> {
   const live = await signedLive(declarations, () => {
     if (!scope?.has(LiveSigner)) {
-      throw new Error(`[${component}] follows a live channel (.live() or shared.live()), which needs @marmeon/live in the app: marmeon add live (or add LiveServiceProvider to the app's providers; if the app does not boot yet: pnpm add -E @marmeon/live@<version of your app>).`);
+      throw new Error(
+        `[${component}] follows a live channel (.live() or shared.live()), which needs @marmeon/live in the app: marmeon add live (or add LiveServiceProvider to the app's providers; if the app does not boot yet: pnpm add -E @marmeon/live@<version of your app>).`,
+      );
     }
+
     return scope.make(LiveSigner);
   });
+
   return live ? { live } : {};
 }
 
@@ -322,7 +400,12 @@ export interface ResponseFactoryOptions {
    * Hears each page, layer or island object a response carries, before it is sent — the kernel's, for the `http.request`
    * message's prop sizes (it computes nothing unless something listens).
    */
-  onPage?: (request: Request, page: PageObject | RegionObject, kind: 'page' | 'layer' | 'island', origins: () => PropOrigins) => void;
+  onPage?: (
+    request: Request,
+    page: PageObject | RegionObject,
+    kind: 'page' | 'layer' | 'island',
+    origins: () => PropOrigins,
+  ) => void;
   /** Hears a deferred group that failed while it streamed with its page (already logged) — the kernel's, for the error reporters. */
   onDeferredError?: (error: unknown, request: Request) => void;
   /** Where server-rendering errors go. */
@@ -353,7 +436,9 @@ export interface ResponseFactoryOptions {
  * What the base of a deep-linked layer answered: its page object — a page, or another layer (`layer` set: its
  * base comes next) — or nothing to show: a redirect (not signed in), 401, 403, 404, an error. `status` is the HTTP status.
  */
-export type LayerBaseResult = { readonly status: 'page'; readonly page: PageObject } | { readonly status: 'unavailable'; readonly httpStatus: number };
+export type LayerBaseResult =
+  | { readonly status: 'page'; readonly page: PageObject }
+  | { readonly status: 'unavailable'; readonly httpStatus: number };
 
 /**
  * Turns controller results into HTTP responses. Client-side navigations get the
@@ -368,7 +453,19 @@ export function createResponseFactory(
   renderer: PageRenderer = shellRenderer,
   routes?: RouteLookup,
   version: string | null = null,
-  { app, appUrl, entryVersions, logger = new ConsoleLogger({ channel: 'ssr' }), ssr = true, debug = () => false, islands, deferredTimeoutMs = 10_000, layerBases, onPage, onDeferredError }: ResponseFactoryOptions = {},
+  {
+    app,
+    appUrl,
+    entryVersions,
+    logger = new ConsoleLogger({ channel: 'ssr' }),
+    ssr = true,
+    debug = () => false,
+    islands,
+    deferredTimeoutMs = 10_000,
+    layerBases,
+    onPage,
+    onDeferredError,
+  }: ResponseFactoryOptions = {},
 ): ScopedResponseFactory {
   // What the error lines below mask their text with: the app's (the names its packages add — the session cookie — count too).
   const redactor = app?.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
@@ -376,11 +473,13 @@ export function createResponseFactory(
   // The version of the document the view renders in; the renderer throws (`H16`) for a view no document can show.
   const versionOf = (view: string): string | null => {
     const name = renderer.documentOf?.(view);
+
     return name === undefined || name === 'app' ? version : (entryVersions?.get(name) ?? version);
   };
   // The page carries its document only when it is a package entry's: nothing is added where there is one document.
   const entryOf = (view: string): { entry?: string } => {
     const name = renderer.documentOf?.(view);
+
     return name === undefined || name === 'app' ? {} : { entry: name };
   };
   // A request of the page protocol comes from a client that runs in one document (`x-marmeon-entry`, none: the app's); a page of
@@ -388,6 +487,7 @@ export function createResponseFactory(
   // The error page and the backdrop are neutral: on a visit they render in the client's own document, whichever it is.
   const crossesEntry = (request: Request, view: string): boolean => {
     if (!renderer.documentOf || !isProtocolRequest(request) || view === ERROR_PAGE || view === LAYER_BACKDROP) return false;
+
     return (request.headers.get(ENTRY_HEADER) ?? 'app') !== renderer.documentOf(view);
   };
   const varied = (vary: string): string => (renderer.documentOf && vary !== '*' ? `${vary}, ${ENTRY_HEADER}` : vary);
@@ -396,6 +496,7 @@ export function createResponseFactory(
   const addressForm = (): { urlLocales?: { unprefixed: string; supported: string[] } } => {
     const unprefixed = routes?.unprefixedLocale;
     const supported = routes?.locales;
+
     return unprefixed === undefined || supported === undefined ? {} : { urlLocales: { unprefixed, supported: [...supported] } };
   };
   const noRouter: RouteLookup = {
@@ -410,54 +511,82 @@ export function createResponseFactory(
    * What the page's request resolves while the page streams: its islands — in-process, through their own routes —
    * and its deferred groups, computed in the page's scope once the headers are out (read-only then). Per request.
    */
-  const streaming = (page: PageObject, request: Request, props: Readonly<Record<string, unknown>>, scope: Container | undefined): Pick<PageRenderOptions, 'resolveIsland' | 'resolveDeferred'> => {
+  const streaming = (
+    page: PageObject,
+    request: Request,
+    props: Readonly<Record<string, unknown>>,
+    scope: Container | undefined,
+  ): Pick<PageRenderOptions, 'resolveIsland' | 'resolveDeferred'> => {
     if (!scope) return {};
     const requestId = currentRequest()?.requestId;
     // A prefetched document (`Sec-Purpose: prefetch`) leaves its islands to the browser: islands never load ahead.
-    const resolveIsland = islands && !isPrefetch(request)
-      ? async (url: string): Promise<RegionResult> => {
-          const result = await islands(url, { request, scope, requestId, ...entryOf(shownView(page)) });
-          if (result.status === 'exception') logger.error(`The island ${redactor.text(url)} on [${page.component}] failed — it shows its error`, { component: page.component, island: redactor.text(url), status: result.failure.status });
-          return result;
-        }
-      : undefined;
+    const resolveIsland =
+      islands && !isPrefetch(request)
+        ? async (url: string): Promise<RegionResult> => {
+            const result = await islands(url, { request, scope, requestId, ...entryOf(shownView(page)) });
+
+            if (result.status === 'exception')
+              logger.error(`The island ${redactor.text(url)} on [${page.component}] failed — it shows its error`, {
+                component: page.component,
+                island: redactor.text(url),
+                status: result.failure.status,
+              });
+
+            return result;
+          }
+        : undefined;
     const lifecycle = scope.has(ResponseLifecycle) ? scope.make(ResponseLifecycle) : undefined;
     const shared = scope.has(SharedData) ? scope.make(SharedData) : undefined;
     const resolveDeferred =
       lifecycle && page.deferredProps
         ? async (group: string): Promise<DeferredResult | null> => {
             const names = page.deferredProps?.[group];
+
             if (!names || names.length === 0) return null;
             let timer: ReturnType<typeof setTimeout> | undefined;
             const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), deferredTimeoutMs)));
+
             try {
               const computed = (async () => {
                 // After the headers: the session is saved, the request read-only — a write throws (development) or is dropped.
                 await lifecycle.whenHeadersSent();
                 // Only the group's props (the controller's or shared ones) — never `always()` props again: they were the page's.
                 const group: Record<string, unknown> = {};
+
                 for (const [name, value] of shared?.entries() ?? []) if (names.includes(name)) group[name] = value;
                 for (const name of names) if (Object.hasOwn(props, name)) group[name] = props[name];
                 const resolved = await resolvePageProps(group, undefined, { only: names, except: [] });
+
                 // Serialized as the browser gets it (a Date is its string) — the same value a partial reload would bring.
                 return JSON.parse(JSON.stringify(resolved)) as DeferredResult;
               })();
               const result = await Promise.race([computed, late]);
-              if (result === null) logger.error(`The deferred group [${group}] of [${page.component}] took longer than ${deferredTimeoutMs} ms — the browser loads it`, { component: page.component });
+
+              if (result === null)
+                logger.error(
+                  `The deferred group [${group}] of [${page.component}] took longer than ${deferredTimeoutMs} ms — the browser loads it`,
+                  { component: page.component },
+                );
+
               return result;
             } catch (error) {
-              logger.error(`The deferred group [${group}] of [${page.component}] failed while streaming — the browser loads it`, { component: page.component, ...describe(error) });
+              logger.error(`The deferred group [${group}] of [${page.component}] failed while streaming — the browser loads it`, {
+                component: page.component,
+                ...describe(error),
+              });
               try {
                 onDeferredError?.(error, request);
               } catch {
                 // Reporting must not change what the page streams.
               }
+
               return null;
             } finally {
               clearTimeout(timer);
             }
           }
         : undefined;
+
     return { ...(resolveIsland ? { resolveIsland } : {}), ...(resolveDeferred ? { resolveDeferred } : {}) };
   };
 
@@ -469,19 +598,26 @@ export function createResponseFactory(
   ): Promise<string | ReadableStream<Uint8Array>> => {
     // The response's CSP nonce — when `contentSecurityPolicy()` wants one (or the app made one): made here, read by the header.
     const requestNonce = scope?.has(RequestNonce) ? scope.make(RequestNonce) : undefined;
+
     // A package's document never leaves without a policy: it asks for the nonce whatever the app configured (the tags carry it), and
     // the kernel gives the response the strict default unless a route or the app set a policy. Without a nonce to carry, it is not shown.
     if ((renderer.documentOf?.(shownView(page)) ?? 'app') !== 'app') {
-      if (!requestNonce) throw new Error(`The document of [${page.component}] is a package's and needs the response's nonce, which this request has none of.`);
+      if (!requestNonce)
+        throw new Error(
+          `The document of [${page.component}] is a package's and needs the response's nonce, which this request has none of.`,
+        );
       requestNonce.want();
       markPackageDocument(requestNonce);
     } else if (requestNonce) {
       // A package's document made earlier in this request was dropped (a middleware failed after it): this one is the answer.
       unmarkPackageDocument(requestNonce);
     }
+
     const nonce = requestNonce?.forDocument();
+
     if (!ssr) return renderer.shell(page, request, nonce, appUrl);
-    const report = (message: string) => (error: unknown) => logger.error(message, { component: page.component, ...describe(error) });
+    const report = (message: string) => (error: unknown) =>
+      logger.error(message, { component: page.component, ...describe(error) });
     const complete = isBot(request);
     const render = () =>
       renderer.render(page, request, {
@@ -493,29 +629,42 @@ export function createResponseFactory(
         ...(nonce ? { nonce } : {}),
         ...(appUrl ? { appUrl } : {}),
       });
+
     try {
       // On the `render.ssr` channel only while something listens.
       if (app && renders.hasSubscribers) {
         const message: SsrRenderMessage = { ...messageBase(app), component: page.component, complete };
+
         return await trace(renders, message, render, (ended, result) => {
           ended.streamed = typeof result !== 'string';
         });
       }
+
       return await render();
     } catch (error) {
       report(`Server rendering of [${page.component}] failed — the browser renders the page`)(error);
       const shell = await renderer.shell(page, request, nonce, appUrl);
+
       // Development: the developer sees it — in Vite's overlay — instead of a page that silently renders in the browser.
       if (debug(request) && app && renderer.failed) {
         try {
-          const solutions = app.container.has(ErrorSolutions) ? await app.container.make(ErrorSolutions).find(error, { app }) : [];
-          const markup = await renderer.failed(error, { component: page.component, solutions, redactor, ...(nonce ? { nonce } : {}) });
+          const solutions = app.container.has(ErrorSolutions)
+            ? await app.container.make(ErrorSolutions).find(error, { app })
+            : [];
+          const markup = await renderer.failed(error, {
+            component: page.component,
+            solutions,
+            redactor,
+            ...(nonce ? { nonce } : {}),
+          });
           const at = shell.lastIndexOf('</body>');
+
           if (markup) return at === -1 ? shell + markup : shell.slice(0, at) + markup + shell.slice(at);
         } catch (failure) {
           logger.error('Reporting the server-rendering error to the overlay failed', { ...describe(failure) });
         }
       }
+
       return shell;
     }
   };
@@ -525,6 +674,7 @@ export function createResponseFactory(
     const { base, key } = result.layer;
     const target = urlFor(routes ?? noRouter, base.name, base.params, base.query);
     const once = request.method !== 'GET' && request.method !== 'HEAD';
+
     return { key: key ?? result.component, base: target, ...(once ? { once: true as const } : {}) };
   };
 
@@ -538,25 +688,40 @@ export function createResponseFactory(
     const layers: PageObject[] = [layer];
     let base: PageObject | undefined;
     let next = layer.layer?.base;
-    const parent: PageParent | undefined = scope ? { request, scope, requestId: currentRequest()?.requestId, ...entryOf(layer.component) } : undefined;
+    const parent: PageParent | undefined = scope
+      ? { request, scope, requestId: currentRequest()?.requestId, ...entryOf(layer.component) }
+      : undefined;
+
     while (layerBases && parent && next !== undefined) {
       const answer = await layerBases(next, parent);
+
       if (answer.status !== 'page') {
-        if (answer.httpStatus >= 500) logger.error(`The base ${redactor.text(next)} of the layer [${layer.component}] failed (${answer.httpStatus}) — the layer shows alone`, { component: layer.component });
+        if (answer.httpStatus >= 500)
+          logger.error(
+            `The base ${redactor.text(next)} of the layer [${layer.component}] failed (${answer.httpStatus}) — the layer shows alone`,
+            { component: layer.component },
+          );
         break;
       }
+
       if (!answer.page.layer) {
         base = answer.page;
         break;
       }
+
       if (layers.length >= MAX_LAYER_DEPTH) {
-        logger.error(`The layer [${layer.component}] has more than ${MAX_LAYER_DEPTH} bases stacked (a cycle?) — it shows alone`, { component: layer.component });
+        logger.error(
+          `The layer [${layer.component}] has more than ${MAX_LAYER_DEPTH} bases stacked (a cycle?) — it shows alone`,
+          { component: layer.component },
+        );
         layers.splice(0, layers.length - 1);
         break;
       }
+
       layers.unshift(answer.page);
       next = answer.page.layer.base;
     }
+
     if (base) return { ...base, layers };
     // The neutral surface: the shared props only (the layout's), under the declared base's URL — never the base's data.
     const shared = scope?.has(SharedData) ? scope.make(SharedData) : undefined;
@@ -575,7 +740,9 @@ export function createResponseFactory(
       // What every page follows (the layout's bell) — the surface shows the layout.
       ...(await liveSubscriptions(shared?.liveChannels() ?? [], scope, LAYER_BACKDROP)),
     };
+
     for (const key of ['locale', 'fallbackLocale', 'timeZone'] as const) if (layer[key] !== undefined) surface[key] = layer[key];
+
     return JSON.parse(JSON.stringify({ ...surface, layers })) as PageObject;
   };
 
@@ -588,6 +755,7 @@ export function createResponseFactory(
     if (isPrefetch(request) || regionOf(request) === 'island') return [];
     if (scope?.has(ReadOnly) && scope.make(ReadOnly).active) return [];
     const flasher = scope?.has(Flasher) ? scope.make(Flasher) : undefined;
+
     // Only those of this document: a message another tab's request flashed waits for that tab.
     return serializedFlash([...(flasher?.takeFlash(documentOfRequest(request)) ?? []), ...own]);
   };
@@ -596,49 +764,104 @@ export function createResponseFactory(
     if (isRedirectResult(result)) {
       const flasher = scope?.has(Flasher) ? scope.make(Flasher) : undefined;
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
-      const response = result.toResponse(ctx.request, { routes: routes ?? noRouter, flasher, locale: translator?.locale, intendedKey: scope?.has(IntendedKey) ? () => scope.make(IntendedKey).key : undefined });
+      const response = result.toResponse(ctx.request, {
+        routes: routes ?? noRouter,
+        flasher,
+        locale: translator?.locale,
+        intendedKey: scope?.has(IntendedKey) ? () => scope.make(IntendedKey).key : undefined,
+      });
+
       // An action's redirect is not followed: its answer is what the user is shown, so it takes the flash messages.
       return isActionRequest(ctx.request) ? withFlash(response, deliver(ctx.request, scope)) : response;
     }
+
     if (isIslandResult(result)) {
-      return islandResponse(result, ctx, versionOf(result.component), debug(ctx.request), scope, onPage, varied(PAGE_VARY), crossesEntry(ctx.request, result.component));
+      return islandResponse(
+        result,
+        ctx,
+        versionOf(result.component),
+        debug(ctx.request),
+        scope,
+        onPage,
+        varied(PAGE_VARY),
+        crossesEntry(ctx.request, result.component),
+      );
     }
+
     if (isConflictResult(result)) {
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
       const raw = result.message;
-      const message = translator ? (raw === undefined ? translator.text('marmeon.errors.conflict', {}, 'Someone else changed this in the meantime.') : translator.has(raw) ? translator.text(raw) : raw) : (raw ?? 'Someone else changed this in the meantime.');
+      const message = translator
+        ? raw === undefined
+          ? translator.text('marmeon.errors.conflict', {}, 'Someone else changed this in the meantime.')
+          : translator.has(raw)
+            ? translator.text(raw)
+            : raw
+        : (raw ?? 'Someone else changed this in the meantime.');
+
       if (!isActionRequest(ctx.request) && asksForPage(ctx.request)) {
         const flasher = scope?.has(Flasher) ? scope.make(Flasher) : undefined;
+
         // Back to the form needs a request that writes and a session that keeps the conflict for its page. A GET (a prefetch, a link) never does
         // — no redirect loop, no write — and a route without a session is an API's: a header the client sent does not turn its answer into a failure.
         if (ctx.request.method === 'GET' || ctx.request.method === 'HEAD' || !flasher || flasher.started === false) {
           throw new HttpError(406, debug(ctx.request) ? CONFLICT_FOR_PAGE : undefined);
         }
+
         // Like a failed validation: the page's props are the current record, the flash is the conflict, `old()` the input. The input is a
         // convenience for the refilled form: a body that cannot be read (too large, malformed) leaves it out, the conflict still goes back.
         const input = await (ctx.input?.() ?? Promise.resolve({})).catch(() => ({}));
-        const back = new RedirectResult().back().withConflict({ message, current: result.current }).withInput(input).header('vary', addVary(undefined, [...EXPECTS_JSON_VARY, PAGE_HEADER]).vary);
+        const back = new RedirectResult()
+          .back()
+          .withConflict({ message, current: result.current })
+          .withInput(input)
+          .header('vary', addVary(undefined, [...EXPECTS_JSON_VARY, PAGE_HEADER]).vary);
+
         return back.toResponse(ctx.request, { routes: routes ?? noRouter, flasher, locale: translator?.locale });
       }
+
       // No flash messages: a failure leaves them for the page. Never a location: the 409 must not read as a document change.
-      return ownResponse(Response.json({ message, current: result.current }, { status: 409, headers: { ...addVary(undefined, [...EXPECTS_JSON_VARY, PAGE_HEADER]), [CONFLICT_HEADER]: '1', 'cache-control': 'no-store' } }));
+      return ownResponse(
+        Response.json(
+          { message, current: result.current },
+          {
+            status: 409,
+            headers: {
+              ...addVary(undefined, [...EXPECTS_JSON_VARY, PAGE_HEADER]),
+              [CONFLICT_HEADER]: '1',
+              'cache-control': 'no-store',
+            },
+          },
+        ),
+      );
     }
+
     if (isJsonResult(result)) {
       const response = jsonResponse(result);
+
       // An action's data: with the messages its controller flashed — an API client's JSON leaves them for a page.
       return isActionRequest(ctx.request) ? withFlash(response, deliver(ctx.request, scope, flashOf(result))) : response;
     }
+
     if (!isViewResult(result)) return defaultToResponse(result, ctx);
     if (isActionRequest(ctx.request)) {
       // An action gets data, never a page: the types refuse such a route for `useAction` — a page here is a mistake.
       throw new HttpError(
         406,
-        debug(ctx.request) ? `[${result.component}] is a page — an action (useAction) gets data: its controller returns this.json(…), a redirect or conflict(…), not this.view(…).` : undefined,
+        debug(ctx.request)
+          ? `[${result.component}] is a page — an action (useAction) gets data: its controller returns this.json(…), a redirect or conflict(…), not this.view(…).`
+          : undefined,
       );
     }
+
     if (regionOf(ctx.request) === 'island') {
       // `<Island route>` takes island routes only (a type error otherwise) — at runtime a page is not one either.
-      throw new HttpError(404, debug(ctx.request) ? `[${result.component}] is a page, not an island — its controller returns this.view(…); an island's returns this.island(…).` : undefined);
+      throw new HttpError(
+        404,
+        debug(ctx.request)
+          ? `[${result.component}] is a page, not an island — its controller returns this.view(…); an island's returns this.island(…).`
+          : undefined,
+      );
     }
 
     // A result is data: its status may have changed since view() checked it. Checked before any prop is computed or a
@@ -646,12 +869,18 @@ export function createResponseFactory(
     assertStatus('view', result.status, true);
     // Before any prop is computed: a view no document can show fails first, and a client of another document loads the page fully.
     const pageVersion = versionOf(result.component);
+
     if (crossesEntry(ctx.request, result.component)) {
       if (debug(ctx.request) && ctx.request.method !== 'GET' && ctx.request.method !== 'HEAD') {
-        logger.warn(`[${result.component}] answered a ${ctx.request.method} from another package entry's document: the controller has run, and the browser loads this URL again with GET. A write that shows a page of another entry should redirect to it instead.`, { component: result.component });
+        logger.warn(
+          `[${result.component}] answered a ${ctx.request.method} from another package entry's document: the controller has run, and the browser loads this URL again with GET. A write that shows a page of another entry should redirect to it instead.`,
+          { component: result.component },
+        );
       }
+
       return entryChange(ctx.request, varied(PAGE_VARY));
     }
+
     const url = new URL(ctx.request.url);
     const shared = scope?.has(SharedData) ? scope.make(SharedData) : undefined;
     // Who the page is for: the session's scope for once props, its CSRF token for forms without JavaScript.
@@ -663,12 +892,27 @@ export function createResponseFactory(
     // Once props the browser holds — under this scope only (another tab may have signed someone else in, or switched the language).
     const once = { component: result.component, held: heldOnceProps(ctx.request, onceScope) };
     // Shared props and the controller's (which win), resolved as far as this response sends them.
-    const resolved = await resolvePageProps(pageOwnProps(result.props), shared, partialReloadOf(ctx.request, result.component), once);
+    const resolved = await resolvePageProps(
+      pageOwnProps(result.props),
+      shared,
+      partialReloadOf(ctx.request, result.component),
+      once,
+    );
     const csrf = session?.csrfToken();
     // The session's epoch: the tabs of the browser compare it — on every page, a partial reload's too.
     const epoch = epochOf(scope);
-    const pageSession = { ...(resolved.onceProps ? { onceScope } : {}), ...(csrf !== undefined ? { csrf } : {}), ...(epoch !== undefined ? { epoch } : {}) };
-    const language = translator ? { locale: translator.locale, ...(translator.fallbackLocale ? { fallbackLocale: translator.fallbackLocale } : {}), ...(translator.timeZone ? { timeZone: translator.timeZone } : {}) } : {};
+    const pageSession = {
+      ...(resolved.onceProps ? { onceScope } : {}),
+      ...(csrf !== undefined ? { csrf } : {}),
+      ...(epoch !== undefined ? { epoch } : {}),
+    };
+    const language = translator
+      ? {
+          locale: translator.locale,
+          ...(translator.fallbackLocale ? { fallbackLocale: translator.fallbackLocale } : {}),
+          ...(translator.timeZone ? { timeZone: translator.timeZone } : {}),
+        }
+      : {};
     // The parsed query, for `useQueryState`: what the URL set validly, and the defaults — never parsed again in the browser.
     const query = ctx.pageQuery ? { query: { ...ctx.pageQuery.values }, queryDefaults: { ...ctx.pageQuery.defaults } } : {};
     // The page of a localized route in each locale (set by `SetLocale`), for the language switcher and `hreflang`.
@@ -678,15 +922,37 @@ export function createResponseFactory(
     const matched = (ctx as { route?: { routeName?: string | undefined; isInternal?: boolean } }).route;
     const route = matched?.routeName !== undefined && !matched.isInternal ? { route: matched.routeName } : {};
     // The channels it follows: its own and — a page, which shows the layout — the shared ones, signed for this session.
-    const live = await liveSubscriptions([...(layer ? [] : (shared?.liveChannels() ?? [])), ...liveOf(result)], scope, result.component);
-    const page: PageObject = { component: result.component, ...resolved, url: url.pathname + url.search, version: pageVersion, ...entryOf(result.component), ...language, ...addressForm(), ...(alternates ? { alternates: { ...alternates } } : {}), ...query, ...(layer ? { layer } : {}), ...route, ...pageSession, ...live };
+    const live = await liveSubscriptions(
+      [...(layer ? [] : (shared?.liveChannels() ?? [])), ...liveOf(result)],
+      scope,
+      result.component,
+    );
+    const page: PageObject = {
+      component: result.component,
+      ...resolved,
+      url: url.pathname + url.search,
+      version: pageVersion,
+      ...entryOf(result.component),
+      ...language,
+      ...addressForm(),
+      ...(alternates ? { alternates: { ...alternates } } : {}),
+      ...query,
+      ...(layer ? { layer } : {}),
+      ...route,
+      ...pageSession,
+      ...live,
+    };
     // Shown to the user: it takes the flash messages — and a response with them is never kept by a cache (a document
     // from the HTTP cache would fire them again).
     const flash = deliver(ctx.request, scope, flashOf(result));
+
     if (flash.length > 0) page.flash = flash;
     onPage?.(ctx.request, page, layer ? 'layer' : 'page', () => propOrigins(result.props, shared, Object.keys(resolved.props)));
     // A prefetch takes none — but says when some wait: the client asks again on the click instead of showing it.
-    const waiting = isPrefetch(ctx.request) && (flashOf(result).length > 0 || (scope?.has(Flasher) === true && scope.make(Flasher).hasFlash(documentOfRequest(ctx.request))));
+    const waiting =
+      isPrefetch(ctx.request) &&
+      (flashOf(result).length > 0 ||
+        (scope?.has(Flasher) === true && scope.make(Flasher).hasFlash(documentOfRequest(ctx.request))));
     const headers = {
       ...withoutVary(result.headers),
       vary: varied(pageVary(result.headers)),
@@ -698,32 +964,48 @@ export function createResponseFactory(
     // Serialized once: what the browser gets is also what the server renders from — a Date is a string on both
     // sides (`Serialize<T>`), so the markup hydrates.
     const json = JSON.stringify(page);
+
     if (isVisit(ctx.request.headers)) {
       // A layer's page object, also to a plain visit: the client opens it over what is on screen.
-      return ownResponse(new Response(json, {
-        status: result.status,
-        headers: { ...headers, 'content-type': 'application/json', ...protocolHeaders(), ...(layer ? { [REGION_HEADER]: 'layer' } : {}) },
-      }));
+      return ownResponse(
+        new Response(json, {
+          status: result.status,
+          headers: {
+            ...headers,
+            'content-type': 'application/json',
+            ...protocolHeaders(),
+            ...(layer ? { [REGION_HEADER]: 'layer' } : {}),
+          },
+        }),
+      );
     }
 
     const sent = JSON.parse(json) as PageObject;
+
     if (layer) {
       // A deep link or a reload of a layer's URL: its declared base under it, resolved in-process — or the neutral
       // surface, when the base turns the user away. The base's deferred props load in the browser (its scope is gone).
       // The flash messages go with the document (the outermost page object), not with the layer in it.
       const { flash: _flash, ...top } = sent;
       const stacked = await deepLink(top, ctx.request, scope);
+
       if (sent.flash) stacked.flash = sent.flash;
       const { resolveIsland } = streaming(stacked, ctx.request, {}, scope);
-      return ownResponse(new Response(await document(stacked, ctx.request, resolveIsland ? { resolveIsland } : {}, scope), {
+
+      return ownResponse(
+        new Response(await document(stacked, ctx.request, resolveIsland ? { resolveIsland } : {}, scope), {
+          status: result.status,
+          headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
+        }),
+      );
+    }
+
+    return ownResponse(
+      new Response(await document(sent, ctx.request, streaming(sent, ctx.request, result.props, scope), scope), {
         status: result.status,
         headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
-      }));
-    }
-    return ownResponse(new Response(await document(sent, ctx.request, streaming(sent, ctx.request, result.props, scope), scope), {
-      status: result.status,
-      headers: { ...headers, 'content-type': 'text/html; charset=utf-8' },
-    }));
+      }),
+    );
   };
 }
 
@@ -734,18 +1016,28 @@ export function createResponseFactory(
  */
 function entryChange(request: Request, vary: string): Response {
   const url = new URL(request.url);
-  return ownResponse(new Response(null, {
-    status: 409,
-    headers: { [LOCATION_HEADER]: localLocation(url.pathname, url.search), [RELOAD_HEADER]: 'entry', 'cache-control': 'no-store', vary },
-  }));
+
+  return ownResponse(
+    new Response(null, {
+      status: 409,
+      headers: {
+        [LOCATION_HEADER]: localLocation(url.pathname, url.search),
+        [RELOAD_HEADER]: 'entry',
+        'cache-control': 'no-store',
+        vary,
+      },
+    }),
+  );
 }
 
 /** `response` with the flash messages it delivers — in a header: an action's body is its controller's data. */
 function withFlash(response: Response, flash: readonly FlashMessage[]): Response {
   if (flash.length === 0) return response;
   const headers = new Headers(response.headers);
+
   headers.set(FLASH_HEADER, encodeURIComponent(JSON.stringify(flash)));
   headers.set('cache-control', 'no-store');
+
   return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }
 
@@ -765,10 +1057,14 @@ async function islandResponse(
   crossesEntry: boolean,
 ): Promise<Response> {
   const { request } = ctx;
+
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     // The types refuse this already (`Route.post(…)` with an island's controller); a route built without them fails here.
-    throw new Error(`[${result.component}] is an island, and islands answer GET requests only — ${request.method} ${new URL(request.url).pathname} returned this.island(…).`);
+    throw new Error(
+      `[${result.component}] is an island, and islands answer GET requests only — ${request.method} ${new URL(request.url).pathname} returned this.island(…).`,
+    );
   }
+
   if (regionOf(request) !== 'island' || isPrefetch(request)) {
     throw new HttpError(
       404,
@@ -777,22 +1073,40 @@ async function islandResponse(
         : undefined,
     );
   }
+
   // An island of another document's entry is not this document's to load: nothing of it is computed.
   if (crossesEntry) {
-    throw new HttpError(404, debug ? `[${result.component}] belongs to another package entry than the document that asks for it — an island is loaded by a page of its own entry.` : undefined);
+    throw new HttpError(
+      404,
+      debug
+        ? `[${result.component}] belongs to another package entry than the document that asks for it — an island is loaded by a page of its own entry.`
+        : undefined,
+    );
   }
+
   const url = new URL(request.url);
   // Its own props only: the page around it has the shared ones. Partial reloads of the island name its component.
   const resolved = await resolvePageProps(result.props, undefined, partialReloadOf(request, result.component));
   const query = ctx.pageQuery ? { query: { ...ctx.pageQuery.values }, queryDefaults: { ...ctx.pageQuery.defaults } } : {};
   // The channels it follows, signed for the session of the page around it (an island's request carries its cookie).
   const live = await liveSubscriptions(liveOf(result), scope, result.component);
-  const region: RegionObject = { component: result.component, ...resolved, url: url.pathname + url.search, version, ...query, ...live };
+  const region: RegionObject = {
+    component: result.component,
+    ...resolved,
+    url: url.pathname + url.search,
+    version,
+    ...query,
+    ...live,
+  };
+
   onPage?.(request, region, 'island', () => propOrigins(result.props, undefined, Object.keys(resolved.props)));
-  return ownResponse(new Response(JSON.stringify(region), {
-    status: 200,
-    headers: { vary, 'content-type': 'application/json', ...protocolHeaders(), [REGION_HEADER]: 'island' },
-  }));
+
+  return ownResponse(
+    new Response(JSON.stringify(region), {
+      status: 200,
+      headers: { vary, 'content-type': 'application/json', ...protocolHeaders(), [REGION_HEADER]: 'island' },
+    }),
+  );
 }
 
 /**
@@ -811,22 +1125,38 @@ export async function toRegionResponse(response: Response): Promise<Response> {
   if (response.status === 409 && response.headers.has(LOCATION_HEADER)) return response;
   const outcome = regionOutcome(response.status);
   const headers = new Headers(response.headers);
+
   for (const name of ['location', 'set-cookie', 'content-length', PAGE_HEADER, REGION_HEADER]) headers.delete(name);
   headers.set(REGION_STATUS_HEADER, outcome);
   // An outcome is about who asked, and the island URL answers otherwise without the header: never kept, kept apart.
   if (!headers.has('cache-control')) headers.set('cache-control', 'no-store');
   const vary = headers.get('vary');
-  if (!(vary && listedNames(vary.toLowerCase()).includes(REGION_HEADER))) headers.set('vary', vary ? `${vary}, ${REGION_HEADER}` : REGION_HEADER);
+
+  if (!(vary && listedNames(vary.toLowerCase()).includes(REGION_HEADER)))
+    headers.set('vary', vary ? `${vary}, ${REGION_HEADER}` : REGION_HEADER);
   const json = response.headers.get('content-type')?.includes('json') ?? false;
+
   if (outcome !== 'exception' || !json) {
     await response.body?.cancel();
     headers.delete('content-type');
+
     // A success without the island header is a marked controller that answered without an island: no island, a 404.
-    return ownResponse(new Response(null, { status: outcome === 'exception' ? (response.ok ? 404 : response.status >= 400 ? response.status : 500) : 204, headers }));
+    return ownResponse(
+      new Response(null, {
+        status: outcome === 'exception' ? (response.ok ? 404 : response.status >= 400 ? response.status : 500) : 204,
+        headers,
+      }),
+    );
   }
+
   // A JSON success stays a 2xx: the readers of an island's answer (the kernel, the browser's transport) take a 2xx without the
   // island header for "no island" and drop its body. As a 404 its `message` would be relayed like a route's error text.
-  return ownResponse(new Response(response.body, { status: response.ok ? response.status : response.status >= 400 ? response.status : 500, headers }));
+  return ownResponse(
+    new Response(response.body, {
+      status: response.ok ? response.status : response.status >= 400 ? response.status : 500,
+      headers,
+    }),
+  );
 }
 
 /**
@@ -838,16 +1168,22 @@ export async function toRegionResponse(response: Response): Promise<Response> {
  */
 export async function toActionResponse(response: Response): Promise<Response> {
   const headers = new Headers(response.headers);
+
   headers.set('cache-control', 'no-store');
   const vary = headers.get('vary');
-  if (!(vary && listedNames(vary.toLowerCase()).includes(ACTION_HEADER))) headers.set('vary', vary ? `${vary}, ${ACTION_HEADER}` : ACTION_HEADER);
+
+  if (!(vary && listedNames(vary.toLowerCase()).includes(ACTION_HEADER)))
+    headers.set('vary', vary ? `${vary}, ${ACTION_HEADER}` : ACTION_HEADER);
   const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+
   if (location !== null) {
     await response.body?.cancel();
     for (const name of ['location', 'content-type', 'content-length']) headers.delete(name);
     headers.set(ACTION_REDIRECT_HEADER, location);
+
     return ownResponse(new Response(null, { status: 204, headers }));
   }
+
   return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }
 
@@ -859,24 +1195,36 @@ export async function toActionResponse(response: Response): Promise<Response> {
  */
 export async function leaveForeignRedirect(response: Response, request: Request): Promise<Response> {
   const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+
   if (location === null) return response;
   let target: URL;
+
   try {
     target = new URL(location, request.url);
   } catch {
     return response;
   }
-  if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.origin === new URL(request.url).origin) return response;
+
+  if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.origin === new URL(request.url).origin)
+    return response;
   await response.body?.cancel();
   const headers = new Headers(response.headers);
+
   for (const name of ['location', 'content-type', 'content-length', PAGE_HEADER]) headers.delete(name);
   headers.set(LOCATION_HEADER, target.href);
   // The answer depends on the request kind: a shared cache must not hand this 409 to a plain load.
   headers.set('cache-control', 'no-store');
-  const vary = new Set((headers.get('vary') ?? '').split(',').map((name) => name.trim()).filter(Boolean));
+  const vary = new Set(
+    (headers.get('vary') ?? '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean),
+  );
   const known = new Set([...vary].map((name) => name.toLowerCase()));
+
   for (const name of [PAGE_HEADER, UPLOAD_HEADER]) if (!known.has(name)) vary.add(name);
   headers.set('vary', [...vary].join(', '));
+
   return ownResponse(new Response(null, { status: 409, headers }));
 }
 
@@ -887,29 +1235,40 @@ export async function leaveForeignRedirect(response: Response, request: Request)
  */
 export async function toLiveValidationResponse(response: Response): Promise<Response> {
   const headers = new Headers(response.headers);
+
   headers.set('cache-control', 'no-store');
   const vary = headers.get('vary');
-  if (!(vary && listedNames(vary.toLowerCase()).includes(VALIDATE_HEADER))) headers.set('vary', vary ? `${vary}, ${VALIDATE_HEADER}` : VALIDATE_HEADER);
+
+  if (!(vary && listedNames(vary.toLowerCase()).includes(VALIDATE_HEADER)))
+    headers.set('vary', vary ? `${vary}, ${VALIDATE_HEADER}` : VALIDATE_HEADER);
   const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+
   if (location !== null) {
     await response.body?.cancel();
     for (const name of ['location', 'content-type', 'content-length', VALIDATED_HEADER]) headers.delete(name);
     headers.set(ACTION_REDIRECT_HEADER, location);
+
     return ownResponse(new Response(null, { status: 204, headers }));
   }
+
   return ownResponse(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }
 
 function regionOutcome(status: number): RegionOutcomeStatus {
   if ((status >= 300 && status < 400) || status === 401 || status === 423) return 'unauthorized';
   if (status === 403) return 'forbidden';
+
   return 'exception';
 }
 
 /** An error's name, message and stack for a log line's context — its text masked by `redactor` (the app's). */
 function errorFields(error: unknown, redactor: Redactor): { exception: string; message: string; stack?: string } {
   return error instanceof Error
-    ? { exception: error.name, message: redactor.text(error.message), ...(error.stack === undefined ? {} : { stack: redactor.text(error.stack) }) }
+    ? {
+        exception: error.name,
+        message: redactor.text(error.message),
+        ...(error.stack === undefined ? {} : { stack: redactor.text(error.stack) }),
+      }
     : { exception: 'Error', message: redactor.text(String(error)) };
 }
 
@@ -918,12 +1277,14 @@ function documentOfRequest(request: Request): string | undefined {
   return request.headers.get(DOCUMENT_HEADER) ?? undefined;
 }
 
-const CONFLICT_FOR_PAGE = 'A conflict goes back to the form that sent it, which needs a POST, PUT, PATCH or DELETE in a route with a session (the web group); this request is a GET, or its route has no session — return conflict(…) only from a route that those call, or one an action or API client calls.';
+const CONFLICT_FOR_PAGE =
+  'A conflict goes back to the form that sent it, which needs a POST, PUT, PATCH or DELETE in a route with a session (the web group); this request is a GET, or its route has no session — return conflict(…) only from a route that those call, or one an action or API client calls.';
 
 // A page-protocol request, or one whose first accepted type is HTML (a form posted without JavaScript): it wants a page, not JSON.
 // No `Accept`, or a wildcard, is an API client's.
 function asksForPage(request: Request): boolean {
   if (request.headers.has(PAGE_HEADER)) return true;
   const first = (request.headers.get('accept') ?? '').split(',')[0]!.split(';')[0]!.trim().toLowerCase();
+
   return first === 'text/html' || first === 'application/xhtml+xml';
 }

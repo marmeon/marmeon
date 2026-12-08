@@ -7,6 +7,7 @@ const utc = (iso: string) => Date.parse(iso);
 const day = (date: string, timeZone: string) => {
   const start = Temporal.PlainDate.from(date).toZonedDateTime(timeZone).epochMilliseconds;
   const end = Temporal.PlainDate.from(date).add({ days: 1 }).toZonedDateTime(timeZone).epochMilliseconds - MINUTE;
+
   return [start, end] as const;
 };
 /** Every minute of the day, one by one — no skipping — and when the task is due. */
@@ -14,17 +15,28 @@ const everyMinuteOf = (expression: string, date: string, timeZone: string) => {
   const cron = new CronExpression(expression);
   const [start, end] = day(date, timeZone);
   const due: string[] = [];
+
   for (let minute = start; minute <= end; minute += MINUTE) {
-    if (isDue(cron, minute, timeZone)) due.push(Temporal.Instant.fromEpochMilliseconds(minute).toZonedDateTimeISO(timeZone).toString({ smallestUnit: 'minute' }));
+    if (isDue(cron, minute, timeZone))
+      due.push(Temporal.Instant.fromEpochMilliseconds(minute).toZonedDateTimeISO(timeZone).toString({ smallestUnit: 'minute' }));
   }
+
   return due;
 };
 
 describe('cron expressions', () => {
-  const wall = (minute: number, hour: number, day: number, month: number, weekday: number) => ({ year: 2026, minute, hour, day, month, weekday });
+  const wall = (minute: number, hour: number, day: number, month: number, weekday: number) => ({
+    year: 2026,
+    minute,
+    hour,
+    day,
+    month,
+    weekday,
+  });
 
   it('read *, values, ranges, lists, steps and names', () => {
     const cron = new CronExpression('*/15 9-17 * jan,jul mon-fri');
+
     expect(cron.matches(wall(30, 9, 5, 1, 1))).toBe(true);
     expect(cron.matches(wall(31, 9, 5, 1, 1))).toBe(false);
     expect(cron.matches(wall(30, 18, 5, 1, 1))).toBe(false);
@@ -38,6 +50,7 @@ describe('cron expressions', () => {
 
   it('match day of month OR day of week when both are restricted, like every cron', () => {
     const cron = new CronExpression('0 0 1 * mon');
+
     expect(cron.matches(wall(0, 0, 1, 3, 4))).toBe(true); // the 1st, a Thursday
     expect(cron.matches(wall(0, 0, 9, 3, 1))).toBe(true); // a Monday
     expect(cron.matches(wall(0, 0, 9, 3, 2))).toBe(false);
@@ -86,9 +99,11 @@ describe('due times across daylight saving time (Europe/Berlin)', () => {
   it('finds the due minutes quickly, the same ones as minute by minute', () => {
     for (const expression of ['30 2 * * *', '0 * * * *', '*/7 1-4 * * *', '0 0 29 2 *', '15 3 * * sun']) {
       const cron = new CronExpression(expression);
+
       for (const date of ['2026-03-29', '2026-10-25']) {
         const [start, end] = day(date, berlin);
         const slow: number[] = [];
+
         for (let minute = start; minute <= end; minute += MINUTE) if (isDue(cron, minute, berlin)) slow.push(minute);
         expect([...dueMinutes(cron, start, end, berlin)]).toEqual(slow);
       }
@@ -97,9 +112,14 @@ describe('due times across daylight saving time (Europe/Berlin)', () => {
 
   it('tells the next and the last due minute', () => {
     const cron = new CronExpression('30 2 * * *');
+
     expect(nextDue(cron, at('2026-03-28T12:00+01:00[Europe/Berlin]'), berlin)).toBe(at('2026-03-29T03:00+02:00[Europe/Berlin]'));
     expect(nextDue(new CronExpression('0 0 29 2 *'), utc('2026-03-01T00:00Z'), 'UTC', 1500)).toBe(utc('2028-02-29T00:00Z'));
-    expect(lastDue(cron, at('2026-03-27T00:00+01:00[Europe/Berlin]'), at('2026-03-29T12:00+02:00[Europe/Berlin]'), berlin)).toBe(at('2026-03-29T03:00+02:00[Europe/Berlin]'));
-    expect(lastDue(cron, at('2026-03-29T04:00+02:00[Europe/Berlin]'), at('2026-03-29T12:00+02:00[Europe/Berlin]'), berlin)).toBeUndefined();
+    expect(lastDue(cron, at('2026-03-27T00:00+01:00[Europe/Berlin]'), at('2026-03-29T12:00+02:00[Europe/Berlin]'), berlin)).toBe(
+      at('2026-03-29T03:00+02:00[Europe/Berlin]'),
+    );
+    expect(
+      lastDue(cron, at('2026-03-29T04:00+02:00[Europe/Berlin]'), at('2026-03-29T12:00+02:00[Europe/Berlin]'), berlin),
+    ).toBeUndefined();
   });
 });

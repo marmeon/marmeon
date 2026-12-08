@@ -30,7 +30,10 @@ describe('the chat notification', () => {
 
   it('sends the notification, queues the text as typed for the ops destination and flashes a toast', async () => {
     const ada = await app.factory(UserFactory).create({ locale: 'en' });
-    const sent = await app.actingAs(ada).post('/lab/chat', { form: { message: FIRST_MESSAGE }, headers: { referer: 'http://localhost/lab/chat' } }).assertRedirect('/lab/chat');
+    const sent = await app
+      .actingAs(ada)
+      .post('/lab/chat', { form: { message: FIRST_MESSAGE }, headers: { referer: 'http://localhost/lab/chat' } })
+      .assertRedirect('/lab/chat');
     app.notifications.assertSent({ type: 'user', id: ada.id }, LabChatNotification, (data) => data.message === FIRST_MESSAGE);
     app.chat.assertNothingQueued();
 
@@ -50,9 +53,15 @@ describe('the chat notification', () => {
 
   it('takes 500 characters and refuses 501', async () => {
     const ada = await app.factory(UserFactory).create();
-    await app.actingAs(ada).post('/lab/chat', { json: { message: 'a'.repeat(500) }, headers: json }).assertRedirect('/lab/chat');
+    await app
+      .actingAs(ada)
+      .post('/lab/chat', { json: { message: 'a'.repeat(500) }, headers: json })
+      .assertRedirect('/lab/chat');
     app.notifications.assertSentTimes({ type: 'user', id: ada.id }, LabChatNotification, 1);
-    const response = await app.actingAs(ada).post('/lab/chat', { json: { message: 'a'.repeat(501) }, headers: json }).assertUnprocessable();
+    const response = await app
+      .actingAs(ada)
+      .post('/lab/chat', { json: { message: 'a'.repeat(501) }, headers: json })
+      .assertUnprocessable();
     response.assertInvalid<SendChatLabController>({ message: /500/ });
     app.notifications.assertSentTimes({ type: 'user', id: ada.id }, LabChatNotification, 1);
   });
@@ -73,7 +82,10 @@ describe('the chat notification', () => {
 
   it('cleans control characters out of a message and still sends it, a newline kept', async () => {
     const ada = await app.factory(UserFactory).create();
-    await app.actingAs(ada).post('/lab/chat', { json: { message: 'a\u202Eb\nc' }, headers: json }).assertRedirect('/lab/chat');
+    await app
+      .actingAs(ada)
+      .post('/lab/chat', { json: { message: 'a\u202Eb\nc' }, headers: json })
+      .assertRedirect('/lab/chat');
     await app.notifications.deliver();
     app.chat.assertQueued({ to: 'ops', text: 'ab\nc' });
   });
@@ -86,7 +98,10 @@ describe('the chat notification', () => {
 
   it('refuses an account whose address is not confirmed', async () => {
     const eve = await app.factory(UserFactory).state('unverified').create();
-    await app.actingAs(eve).post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertForbidden();
+    await app
+      .actingAs(eve)
+      .post('/lab/chat', { json: { message: 'hello' }, headers: json })
+      .assertForbidden();
     await app.actingAs(eve).get('/lab/chat').assertRedirect('/email/verify');
     app.notifications.assertNothingSent();
     app.chat.assertNothingQueued();
@@ -95,17 +110,35 @@ describe('the chat notification', () => {
   it('limits a user, not an address: ten posts a minute for each', async () => {
     const ada = await app.factory(UserFactory).create();
     const bob = await app.factory(UserFactory).create();
-    for (let i = 0; i < 10; i++) await app.actingAs(ada).post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertRedirect('/lab/chat');
-    await app.actingAs(ada).post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertStatus(429);
-    await app.actingAs(bob).post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertRedirect('/lab/chat');
+    for (let i = 0; i < 10; i++)
+      await app
+        .actingAs(ada)
+        .post('/lab/chat', { json: { message: 'hello' }, headers: json })
+        .assertRedirect('/lab/chat');
+    await app
+      .actingAs(ada)
+      .post('/lab/chat', { json: { message: 'hello' }, headers: json })
+      .assertStatus(429);
+    await app
+      .actingAs(bob)
+      .post('/lab/chat', { json: { message: 'hello' }, headers: json })
+      .assertRedirect('/lab/chat');
   });
 
   it('says so, and sends nothing, when CHAT_WEBHOOKS lists no ops destination', async () => {
     await app.close();
     app = await createTestApp(application, { database: 'refresh', env: { LAB_PAGES: 'true', CHAT_WEBHOOKS: '' } });
     const ada = await app.factory(UserFactory).create();
-    await app.actingAs(ada).navigating().get('/lab/chat').assertOk().assertPage('lab/Chat', { unavailable: 'No destination "ops" — CHAT_WEBHOOKS names none.' });
-    const refused = await app.actingAs(ada).post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertUnprocessable();
+    await app
+      .actingAs(ada)
+      .navigating()
+      .get('/lab/chat')
+      .assertOk()
+      .assertPage('lab/Chat', { unavailable: 'No destination "ops" — CHAT_WEBHOOKS names none.' });
+    const refused = await app
+      .actingAs(ada)
+      .post('/lab/chat', { json: { message: 'hello' }, headers: json })
+      .assertUnprocessable();
     refused.assertInvalid<SendChatLabController>({ message: 'No destination "ops" — CHAT_WEBHOOKS names none.' });
     app.notifications.assertNothingSent();
     app.chat.assertNothingQueued();
@@ -119,7 +152,11 @@ describe('the chat notification', () => {
     await app.navigating().get('/lab/chat').assertNotFound();
     await app.post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertNotFound();
     await app.actingAs(ada).navigating().get('/lab/chat').assertNotFound();
-    for (let i = 0; i < 12; i++) await app.actingAs(ada).post('/lab/chat', { json: { message: 'hello' }, headers: json }).assertNotFound();
+    for (let i = 0; i < 12; i++)
+      await app
+        .actingAs(ada)
+        .post('/lab/chat', { json: { message: 'hello' }, headers: json })
+        .assertNotFound();
     app.notifications.assertNothingSent();
   });
 });

@@ -11,10 +11,16 @@ export interface NotificationRecipients {}
 export type RecipientType = keyof NotificationRecipients & string;
 
 /** The id of a recipient of a kind: its record's `id`, else a string or a number. */
-export type RecipientId<T extends RecipientType> = NotificationRecipients[T] extends { readonly id: infer I extends string | number } ? I : string | number;
+export type RecipientId<T extends RecipientType> = NotificationRecipients[T] extends {
+  readonly id: infer I extends string | number;
+}
+  ? I
+  : string | number;
 
 /** A recipient as data: its kind and its id — `{ type: 'user', id: user.id }`. */
-export type RecipientRef<T extends RecipientType = RecipientType> = { [K in T]: { readonly type: K; readonly id: RecipientId<K> } }[T];
+export type RecipientRef<T extends RecipientType = RecipientType> = {
+  [K in T]: { readonly type: K; readonly id: RecipientId<K> };
+}[T];
 
 /** A recipient as the framework handles it inside (the app's kinds are not known there). */
 export interface AnyRecipient {
@@ -84,7 +90,10 @@ export type NotificationClass = NotificationStatics & (new (...args: any[]) => N
  * of kind `T` and returns channels this app has. See `docs/notifications.md#defining-notifications`.
  */
 export interface Notification<T extends RecipientType = RecipientType> {
-  via(recipient: NotificationRecipients[T], data: any): readonly NotificationChannelName[] | Promise<readonly NotificationChannelName[]>;
+  via(
+    recipient: NotificationRecipients[T],
+    data: any,
+  ): readonly NotificationChannelName[] | Promise<readonly NotificationChannelName[]>;
 }
 
 /**
@@ -102,7 +111,10 @@ export interface RecipientResolver<T extends RecipientType = RecipientType> {
 export type RecipientResolverClass<T extends RecipientType = RecipientType> = new (...args: any[]) => RecipientResolver<T>;
 
 /** A resolver as the framework handles it inside (the app's kinds are not known there). */
-export type AnyRecipientResolverClass = new (...args: any[]) => { find(id: any): Promise<unknown>; locale?(recipient: any): string | null | undefined };
+export type AnyRecipientResolverClass = new (...args: any[]) => {
+  find(id: any): Promise<unknown>;
+  locale?(recipient: any): string | null | undefined;
+};
 
 /** A module's resolvers, by kind of recipient: `{ user: UserRecipients }`. */
 export type RecipientResolvers = { readonly [T in RecipientType]?: RecipientResolverClass<T> };
@@ -126,7 +138,10 @@ export type DatabaseData<N extends { readonly database?: StandardSchemaV1 }> = S
 
 type InstanceOf<N> = N extends new (...args: any[]) => infer I ? I : never;
 /** `via()`'s recipient (anything, when it takes none) and the channels it returns. */
-type ViaOf<N> = InstanceOf<N> extends { via(...args: infer A): infer R } ? { readonly recipient: A extends readonly [] ? unknown : A[0]; readonly channels: Awaited<R> } : never;
+type ViaOf<N> =
+  InstanceOf<N> extends { via(...args: infer A): infer R }
+    ? { readonly recipient: A extends readonly [] ? unknown : A[0]; readonly channels: Awaited<R> }
+    : never;
 /** The channels `via()` can return. */
 export type ChannelsOf<N> = ViaOf<N>['channels'] extends readonly (infer C)[] ? C : never;
 
@@ -136,23 +151,44 @@ type MissingChannelMethods<N> = {
 
 type DatabaseReturn<N> = InstanceOf<N> extends { toDatabase(...args: any[]): infer R } ? Awaited<R> : never;
 
-type CheckDatabase<N> = 'database' extends ChannelsOf<N>
-  ? N extends { readonly database: StandardSchemaV1 }
-    ? [Exclude<keyof DatabaseReturn<N>, keyof DatabaseInput<N>>] extends [never]
-      ? DatabaseReturn<N> extends DatabaseInput<N>
-        ? unknown
-        : { readonly 'toDatabase() returns other values than static database describes': { readonly returns: DatabaseReturn<N>; readonly database: DatabaseInput<N> } }
-      : { readonly 'toDatabase() returns fields that static database does not have — they would not be stored': Exclude<keyof DatabaseReturn<N>, keyof DatabaseInput<N>> }
-    : { readonly database: 'A notification through the database channel needs static database — the schema of what toDatabase() returns (the inbox reads it back)' }
-  : unknown;
+type CheckDatabase<N> =
+  'database' extends ChannelsOf<N>
+    ? N extends { readonly database: StandardSchemaV1 }
+      ? [Exclude<keyof DatabaseReturn<N>, keyof DatabaseInput<N>>] extends [never]
+        ? DatabaseReturn<N> extends DatabaseInput<N>
+          ? unknown
+          : {
+              readonly 'toDatabase() returns other values than static database describes': {
+                readonly returns: DatabaseReturn<N>;
+                readonly database: DatabaseInput<N>;
+              };
+            }
+        : {
+            readonly 'toDatabase() returns fields that static database does not have — they would not be stored': Exclude<
+              keyof DatabaseReturn<N>,
+              keyof DatabaseInput<N>
+            >;
+          }
+      : {
+          readonly database: 'A notification through the database channel needs static database — the schema of what toDatabase() returns (the inbox reads it back)';
+        }
+    : unknown;
 
-type CheckChannels<N> = string extends ChannelsOf<N>
-  ? { readonly "via() must say which channels — return them as const: return ['database', 'mail'] as const": ChannelsOf<N> }
-  : [Exclude<ChannelsOf<N>, NotificationChannelName>] extends [never]
-    ? [MissingChannelMethods<N>] extends [never]
-      ? CheckDatabase<N>
-      : { readonly 'via() returns a channel whose method the notification lacks — mail needs toMail(recipient, data, t), database needs toDatabase(data)': MissingChannelMethods<N> }
-    : { readonly 'via() returns a channel this app does not have': { readonly unknown: Exclude<ChannelsOf<N>, NotificationChannelName>; readonly known: NotificationChannelName } };
+type CheckChannels<N> =
+  string extends ChannelsOf<N>
+    ? { readonly "via() must say which channels — return them as const: return ['database', 'mail'] as const": ChannelsOf<N> }
+    : [Exclude<ChannelsOf<N>, NotificationChannelName>] extends [never]
+      ? [MissingChannelMethods<N>] extends [never]
+        ? CheckDatabase<N>
+        : {
+            readonly 'via() returns a channel whose method the notification lacks — mail needs toMail(recipient, data, t), database needs toDatabase(data)': MissingChannelMethods<N>;
+          }
+      : {
+          readonly 'via() returns a channel this app does not have': {
+            readonly unknown: Exclude<ChannelsOf<N>, NotificationChannelName>;
+            readonly known: NotificationChannelName;
+          };
+        };
 
 type CheckClass<N, T extends RecipientType> =
   IsJson<NotificationInput<N & { schema: StandardSchemaV1 }>> extends false
@@ -163,20 +199,36 @@ type CheckClass<N, T extends RecipientType> =
       }
     : [NotificationRecipients[T]] extends [ViaOf<N>['recipient']]
       ? CheckChannels<N>
-      : { readonly 'via() of this notification takes another kind of recipient than it is sent to': { readonly sentTo: T; readonly via: ViaOf<N>['recipient'] } };
+      : {
+          readonly 'via() of this notification takes another kind of recipient than it is sent to': {
+            readonly sentTo: T;
+            readonly via: ViaOf<N>['recipient'];
+          };
+        };
 
 /**
  * Checks a notification class where it is sent to a recipient of kind `T`: its name and schema, JSON data, `via()` for
  * that kind, channels the app has, a `to…()` method per channel, `toDatabase()` against `static database`. A failed
  * check is a type whose name says what is wrong.
  */
-export type CheckNotification<N, T extends RecipientType> = N extends { readonly notification: string; readonly schema: StandardSchemaV1 } & (new (...args: any[]) => { via(...args: any[]): unknown })
+export type CheckNotification<N, T extends RecipientType> = N extends {
+  readonly notification: string;
+  readonly schema: StandardSchemaV1;
+} & (new (...args: any[]) => { via(...args: any[]): unknown })
   ? CheckClass<N, T>
-  : { readonly notification: 'A notification class needs static notification = "module.what-happened" (a stable name, never the class name), static schema and via(recipient)' };
+  : {
+      readonly notification: 'A notification class needs static notification = "module.what-happened" (a stable name, never the class name), static schema and via(recipient)';
+    };
 
 /** One recipient or several. */
 export type Recipients = RecipientRef | readonly RecipientRef[];
 /** The kind(s) of recipients of a `send()`. */
-export type RecipientTypeOf<R> = R extends readonly (infer E)[] ? (E extends { readonly type: infer T extends RecipientType } ? T : never) : R extends { readonly type: infer T extends RecipientType } ? T : never;
+export type RecipientTypeOf<R> = R extends readonly (infer E)[]
+  ? E extends { readonly type: infer T extends RecipientType }
+    ? T
+    : never
+  : R extends { readonly type: infer T extends RecipientType }
+    ? T
+    : never;
 /** What `send()` resolves with: the notification's id — one per recipient for a list. */
 export type SendResult<R> = R extends readonly unknown[] ? string[] : string;

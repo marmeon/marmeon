@@ -25,12 +25,15 @@ export class ServerTiming {
   constructor(app: Application) {
     const current = () => {
       const info = currentRequest();
+
       return info ? this.#timings.get(info) : undefined;
     };
+
     this.#off = [
       channels.subscribe(app, 'db.query', {
         end: (query) => {
           const timing = current();
+
           if (!timing) return;
           timing.db += query.durationMs;
           timing.queries++;
@@ -39,6 +42,7 @@ export class ServerTiming {
       channels.subscribe(app, 'render.ssr', {
         end: (render) => {
           const timing = current();
+
           if (timing) timing.ssr = (timing.ssr ?? 0) + (render.durationMs ?? 0);
         },
       }),
@@ -53,9 +57,15 @@ export class ServerTiming {
   /** The header's value for the request of `info`, which took `ms` until its response. */
   header(info: CurrentRequest, ms: number): string | undefined {
     const timing = this.#timings.get(info);
+
     if (!timing) return undefined;
-    const metrics = [`app;dur=${round(ms)};desc="App"`, `db;dur=${round(timing.db)};desc="${timing.queries} ${timing.queries === 1 ? 'query' : 'queries'}"`];
+    const metrics = [
+      `app;dur=${round(ms)};desc="App"`,
+      `db;dur=${round(timing.db)};desc="${timing.queries} ${timing.queries === 1 ? 'query' : 'queries'}"`,
+    ];
+
     if (timing.ssr !== undefined) metrics.push(`ssr;dur=${round(timing.ssr)};desc="SSR"`);
+
     return metrics.join(', ');
   }
 

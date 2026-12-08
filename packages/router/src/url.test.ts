@@ -9,10 +9,17 @@ describe('fillPath / urlFor', () => {
   const lookup = { findByName: (name: string) => routes.get(name), unprefixedLocale: undefined, locales: undefined };
 
   it('refuses `.` and `..` as parameter values, since a link ending in one resolves to another route', () => {
-    expect(() => fillPath('posts.show', '/posts/:slug', { slug: '..' })).toThrow('Parameter [slug] of route [posts.show] cannot be [..]');
+    expect(() => fillPath('posts.show', '/posts/:slug', { slug: '..' })).toThrow(
+      'Parameter [slug] of route [posts.show] cannot be [..]',
+    );
     expect(() => fillPath('posts.show', '/posts/:slug', { slug: '.' })).toThrow('cannot be [.]');
-    expect(() => urlFor({ findByName: () => ({ path: '/posts/:slug' }), unprefixedLocale: undefined, locales: undefined }, 'posts.show', { slug: '..' })).toThrow('cannot be [..]');
-    for (const slug of ['...', '.a', 'a.', 'a..b']) expect(fillPath('posts.show', '/posts/:slug', { slug }).path).toBe(`/posts/${slug}`);
+    expect(() =>
+      urlFor({ findByName: () => ({ path: '/posts/:slug' }), unprefixedLocale: undefined, locales: undefined }, 'posts.show', {
+        slug: '..',
+      }),
+    ).toThrow('cannot be [..]');
+    for (const slug of ['...', '.a', 'a.', 'a..b'])
+      expect(fillPath('posts.show', '/posts/:slug', { slug }).path).toBe(`/posts/${slug}`);
   });
 
   it('fills required, constrained and optional parameters and returns the rest', () => {
@@ -21,7 +28,9 @@ describe('fillPath / urlFor', () => {
       path: '/teams/core/members',
       rest: { page: 2 },
     });
-    expect(() => fillPath('teams.show', '/teams/:team/:tab?', { team: '' })).toThrow('Missing required parameter [team] for route [teams.show].');
+    expect(() => fillPath('teams.show', '/teams/:team/:tab?', { team: '' })).toThrow(
+      'Missing required parameter [team] for route [teams.show].',
+    );
   });
 
   it('builds URLs through any lookup — the router or the browser manifest', () => {
@@ -46,9 +55,14 @@ describe('fillPath with the rest of the path', () => {
     expect(fillPath('x', '/help/:path*', { path: 'a', tab: 'b' })).toEqual({ path: '/help/a', rest: { tab: 'b' } });
   });
 
-  it.each(['a//b', '/a', 'a/', '..', 'a/./b', 'a\\b', 'a\u0000b', 'a\nb'])('refuses [%j], the path the server would refuse', (path) => {
-    expect(() => fillPath('help.page', '/help/:path*', { path })).toThrow(/Parameter \[path\] of route \[help\.page\] cannot be/);
-  });
+  it.each(['a//b', '/a', 'a/', '..', 'a/./b', 'a\\b', 'a\u0000b', 'a\nb'])(
+    'refuses [%j], the path the server would refuse',
+    (path) => {
+      expect(() => fillPath('help.page', '/help/:path*', { path })).toThrow(
+        /Parameter \[path\] of route \[help\.page\] cannot be/,
+      );
+    },
+  );
 
   it('names the leading slash when that is the mistake', () => {
     expect(() => fillPath('help.page', '/help/:path*', { path: '/a' })).toThrow('leave out the leading /');
@@ -57,8 +71,11 @@ describe('fillPath with the rest of the path', () => {
   it('refuses a value before the rest that the server would refuse, and leaves a route without a rest alone', () => {
     expect(fillPath('x', '/files/:folder/:path*', { folder: 'a b', path: 'c/d' }).path).toBe('/files/a%20b/c/d');
     for (const folder of ['a/b', 'a\\b', 'a\u0000b']) {
-      expect(() => fillPath('files.show', '/files/:folder/:path*', { folder, path: 'c' })).toThrow(/Parameter \[folder\] of route \[files\.show\] cannot be/);
+      expect(() => fillPath('files.show', '/files/:folder/:path*', { folder, path: 'c' })).toThrow(
+        /Parameter \[folder\] of route \[files\.show\] cannot be/,
+      );
     }
+
     expect(fillPath('x', '/files/:folder', { folder: 'a/b' }).path).toBe('/files/a%2Fb');
   });
 
@@ -78,7 +95,11 @@ describe('the locale without a prefix', () => {
     ['home', { path: '/:locale', localized: true }],
     ['legal', { path: '/legal' }],
   ]);
-  const lookup = (unprefixedLocale?: string) => ({ findByName: (name: string) => routes.get(name), unprefixedLocale, locales: ['de', 'en'] });
+  const lookup = (unprefixedLocale?: string) => ({
+    findByName: (name: string) => routes.get(name),
+    unprefixedLocale,
+    locales: ['de', 'en'],
+  });
 
   it('builds the page of that locale without its prefix, and the others with theirs', () => {
     expect(urlFor(lookup('de'), 'about', { locale: 'de' })).toBe('/about');
@@ -108,21 +129,42 @@ describe('the locale without a prefix', () => {
     expect(localePath('about', '/:locale/about', {}, undefined, 'de', ['de', 'en'])).toBe('/about');
     expect(localePath('about', '/:locale/about', {}, 'en', 'de', ['de', 'en'])).toBe('/en/about');
     expect(localePath('about', '/:locale/about', {}, 'de', undefined, ['de', 'en'])).toBe('/de/about');
-    expect(localePath('help', '/:locale/help/:slug', { slug: 'a b', locale: 'fr' }, 'de', 'de', ['de', 'en'])).toBe('/help/a%20b');
+    expect(localePath('help', '/:locale/help/:slug', { slug: 'a b', locale: 'fr' }, 'de', 'de', ['de', 'en'])).toBe(
+      '/help/a%20b',
+    );
   });
 
   it('keeps the prefix of a page whose address without one would start with a locale, without throwing', () => {
     const supported = ['de', 'en'];
-    for (const [slug, path] of [['EN', '/de/EN'], ['De', '/de/De'], ['en', '/de/en'], ['english', '/english']] as const) {
+
+    for (const [slug, path] of [
+      ['EN', '/de/EN'],
+      ['De', '/de/De'],
+      ['en', '/de/en'],
+      ['english', '/english'],
+    ] as const) {
       expect(localePath('page', '/:locale/:slug', { slug }, 'de', 'de', supported), slug).toBe(path);
     }
+
     // The address without a locale (x-default) is the page of the unprefixed locale: it keeps the prefix as well.
     expect(localePath('page', '/:locale/:slug', { slug: 'en' }, undefined, 'de', supported)).toBe('/de/en');
     // Without a locale without a prefix there is nothing to keep.
     expect(localePath('page', '/:locale/:slug', { slug: 'en' }, undefined, undefined, supported)).toBe('/en');
-    expect(urlFor({ findByName: () => ({ path: '/:locale/:slug', localized: true }), unprefixedLocale: 'de', locales: supported }, 'page', { locale: 'de', slug: 'EN' })).toBe('/de/EN');
+    expect(
+      urlFor(
+        { findByName: () => ({ path: '/:locale/:slug', localized: true }), unprefixedLocale: 'de', locales: supported },
+        'page',
+        { locale: 'de', slug: 'EN' },
+      ),
+    ).toBe('/de/EN');
     // Locales not known: the prefix stays, so `en` is never read as the home of another locale.
-    expect(urlFor({ findByName: () => ({ path: '/:locale/:slug', localized: true }), unprefixedLocale: 'de', locales: undefined }, 'page', { locale: 'de', slug: 'en' })).toBe('/de/en');
+    expect(
+      urlFor(
+        { findByName: () => ({ path: '/:locale/:slug', localized: true }), unprefixedLocale: 'de', locales: undefined },
+        'page',
+        { locale: 'de', slug: 'en' },
+      ),
+    ).toBe('/de/en');
     expect(localePath('page', '/:locale/:slug', { slug: 'en' }, 'de', 'de', undefined)).toBe('/de/en');
   });
 });

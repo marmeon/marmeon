@@ -29,17 +29,34 @@ export class ExportMyDataController extends Controller {
 
   async handle(ctx: HttpContext<Authenticated>) {
     const { user } = ctx;
-    const links = await this.#links.query().select(['label', 'url', 'created_at']).where('user_id', '=', user.id).orderBy('created_at').orderBy('id').execute();
+    const links = await this.#links
+      .query()
+      .select(['label', 'url', 'created_at'])
+      .where('user_id', '=', user.id)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
     // The address the user asked for and has not confirmed is theirs to take along; it lives in `email_changes`, not in `users`.
     const pending = await this.#emailChange.waiting();
     const data = {
       exported_at: new Date(this.#clock.now()).toISOString(),
-      account: { id: user.id, name: user.name, email: user.email, locale: user.locale, email_verified_at: user.email_verified_at, first_verified_at: user.first_verified_at, pending_email: pending?.email ?? null, created_at: user.created_at },
+      account: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        locale: user.locale,
+        email_verified_at: user.email_verified_at,
+        first_verified_at: user.first_verified_at,
+        pending_email: pending?.email ?? null,
+        created_at: user.created_at,
+      },
       profile: { bio: user.bio, links },
     };
     const disk = this.#storage.disk('local');
     const key = dataExportKey(user.id);
     await disk.put(key, JSON.stringify(data, null, 2), { contentType: 'application/json' });
-    return this.redirect(await disk.temporaryUrl(key, { expiresIn: { minutes: 5 }, filename: `my-data-${user.id}.json` })).status(303);
+    return this.redirect(await disk.temporaryUrl(key, { expiresIn: { minutes: 5 }, filename: `my-data-${user.id}.json` })).status(
+      303,
+    );
   }
 }

@@ -29,6 +29,7 @@ export interface JsonResult<T = unknown> {
  */
 export function json<T>(data: T, options: ResultOptions = {}): JsonResult<T> {
   const { status, headers } = assertResultOptions('json', options, data !== undefined);
+
   return withFlashMethod({ [JSON_RESULT]: true, kind: 'json', data, status, ...(headers ? { headers } : {}) } as JsonResult<T>);
 }
 
@@ -41,6 +42,8 @@ export function jsonResponse(result: JsonResult): Response {
   // A result is data: its status may have changed since json() checked it.
   assertStatus('json', result.status, result.data !== undefined);
   // `undefined` is no JSON (Response.json would throw): an answer without data.
-  if (result.data === undefined) return ownResponse(new Response(null, { status: result.status === 200 ? 204 : result.status, headers: result.headers }));
+  if (result.data === undefined)
+    return ownResponse(new Response(null, { status: result.status === 200 ? 204 : result.status, headers: result.headers }));
+
   return ownResponse(Response.json(result.data, { status: result.status, headers: result.headers }));
 }

@@ -7,7 +7,15 @@ import type { HttpContext } from '@marmeon/http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { abilities, authenticate } from './middleware.ts';
-import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens, hashToken, parseAccessToken, tokenCan, type AccessTokenTable, type WithToken } from './tokens.ts';
+import {
+  ACCESS_TOKEN_TABLE,
+  DatabaseAccessTokens,
+  hashToken,
+  parseAccessToken,
+  tokenCan,
+  type AccessTokenTable,
+  type WithToken,
+} from './tokens.ts';
 import type { AuthUserId } from './user.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
@@ -32,29 +40,48 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
   it('refuses a token without abilities or without an expiry, even from code the types do not check', async () => {
     await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI')).rejects.toThrow(/abilities.*expiresIn/s);
-    await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', {})).rejects.toThrow(/abilities.*expiresIn/s);
-    await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', { abilities: ['*'] })).rejects.toThrow(/expiresIn/);
-    await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', { expiresIn: { days: 1 } })).rejects.toThrow(/abilities/);
-    await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', { abilities: 'users:read', expiresIn: null })).rejects.toThrow(/abilities/);
+    await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', {})).rejects.toThrow(
+      /abilities.*expiresIn/s,
+    );
+    await expect((tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', { abilities: ['*'] })).rejects.toThrow(
+      /expiresIn/,
+    );
+    await expect(
+      (tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', { expiresIn: { days: 1 } }),
+    ).rejects.toThrow(/abilities/);
+    await expect(
+      (tokens.create as (...args: unknown[]) => Promise<unknown>)(1, 'CLI', { abilities: 'users:read', expiresIn: null }),
+    ).rejects.toThrow(/abilities/);
     expect(await tokens.list(1)).toEqual([]);
   });
 
   it('expires a token with expiresIn 0 at once, and a token with no abilities allows nothing', async () => {
     const { plainText, token } = await tokens.create(1, 'CLI', { abilities: [], expiresIn: 0 });
+
     expect(await tokens.find(plainText)).toBeUndefined();
     expect(token.abilities).toEqual([]);
     expect(tokenCan(token, 'users:read')).toBe(false);
     const forever = await tokens.create(1, 'CLI', { abilities: [], expiresIn: null });
+
     expect(tokenCan((await tokens.find(forever.plainText))!, 'users:read')).toBe(false);
   });
 
   it('hands out marmeon_<40 characters><crc32> once — the database keeps only a hash of the secret under a prefix of its own', async () => {
     const { plainText, token } = await tokens.create(1, 'CLI', { abilities: ['users:read'], expiresIn: null });
+
     expect(plainText).toMatch(/^marmeon_[A-Za-z0-9]{40}[0-9a-f]{8}$/);
     expect(plainText).not.toContain('|');
     expect(token).toMatchObject({ userId: 1, name: 'CLI', abilities: ['users:read'], lastUsedAt: null, expiresAt: null });
     const secret = plainText.slice('marmeon_'.length, -8);
-    const stored = JSON.stringify(await connections.get<{ [ACCESS_TOKEN_TABLE]: AccessTokenTable }>().selectFrom(ACCESS_TOKEN_TABLE).selectAll().select((eb) => secretColumn(eb, 'token_hash')).execute());
+    const stored = JSON.stringify(
+      await connections
+        .get<{ [ACCESS_TOKEN_TABLE]: AccessTokenTable }>()
+        .selectFrom(ACCESS_TOKEN_TABLE)
+        .selectAll()
+        .select((eb) => secretColumn(eb, 'token_hash'))
+        .execute(),
+    );
+
     expect(stored).not.toContain(secret);
     expect(stored).toContain(hashToken(secret));
     expect(hashToken(secret)).not.toBe(createHash('sha256').update(secret).digest('base64url'));
@@ -65,23 +92,38 @@ describe.each(drivers)('API tokens on %s', (driver) => {
     const days = await tokens.create(1, 'ninety days', { abilities: ['*'], expiresIn: { days: 90 } });
     const seconds = await tokens.create(1, 'the same', { abilities: ['*'], expiresIn: 90 * 86_400 });
     const spread = Math.abs(new Date(days.token.expiresAt!).getTime() - new Date(seconds.token.expiresAt!).getTime());
+
     expect(spread).toBeLessThan(2000);
     expect(new Date(days.token.expiresAt!).getTime() - Date.now()).toBeGreaterThan(90 * 86_400_000 - 2000);
     expect(new Date(days.token.expiresAt!).getTime() - Date.now()).toBeLessThanOrEqual(90 * 86_400_000);
     const before = (await tokens.list(1)).length;
-    await expect(tokens.create(1, 'text', { abilities: ['*'], expiresIn: '90d' as never })).rejects.toThrow('write `{ days: 90 }`');
+
+    await expect(tokens.create(1, 'text', { abilities: ['*'], expiresIn: '90d' as never })).rejects.toThrow(
+      'write `{ days: 90 }`',
+    );
     expect((await tokens.list(1)).length).toBe(before);
   });
 
   it('authenticates every token of the fixtures, in the directory', async () => {
     const directory = new URL('./__fixtures__/formats/access-token/', import.meta.url);
     const files = readdirSync(directory).filter((file) => file.endsWith('.json'));
+
     expect(files).toContain('v2.json');
     for (const file of files) {
-      const fixture = JSON.parse(readFileSync(new URL(file, directory), 'utf8')) as { prefix: string; plainText: string; row: Record<string, unknown> };
+      const fixture = JSON.parse(readFileSync(new URL(file, directory), 'utf8')) as {
+        prefix: string;
+        plainText: string;
+        row: Record<string, unknown>;
+      };
+
       await connections.get<any>().deleteFrom(ACCESS_TOKEN_TABLE).execute();
-      await connections.get<any>().insertInto(ACCESS_TOKEN_TABLE).values({ ...fixture.row, abilities: JSON.stringify(fixture.row.abilities) }).execute();
+      await connections
+        .get<any>()
+        .insertInto(ACCESS_TOKEN_TABLE)
+        .values({ ...fixture.row, abilities: JSON.stringify(fixture.row.abilities) })
+        .execute();
       const reader = new DatabaseAccessTokens(connections, { tokenPrefix: fixture.prefix } as never, new SystemClock());
+
       expect(await reader.find(fixture.plainText), file).toMatchObject({ userId: 1, name: 'Fixture', abilities: ['users:read'] });
     }
   });
@@ -104,6 +146,7 @@ describe.each(drivers)('API tokens on %s', (driver) => {
       'marmeon_',
     ];
     const shapes = new Set<string>();
+
     for (const value of presented) {
       queries.length = 0;
       expect(await tokens.find(value), value).toBeUndefined();
@@ -111,6 +154,7 @@ describe.each(drivers)('API tokens on %s', (driver) => {
       expect(queries, value).toHaveLength(1);
       shapes.add(queries[0]!);
     }
+
     expect(shapes.size, 'the same statement every time').toBe(1);
     expect(await tokens.find(plainText)).toBeDefined();
   });
@@ -118,9 +162,11 @@ describe.each(drivers)('API tokens on %s', (driver) => {
   it('with an empty prefix, the bare secret is no token, and costs the same one query', async () => {
     const bare = new DatabaseAccessTokens(connections, { tokenPrefix: '' } as never, new SystemClock());
     const { plainText } = await bare.create(1, 'CLI', { abilities: ['*'], expiresIn: null });
+
     expect(plainText).toMatch(/^[A-Za-z0-9]{48}$/);
     expect(await bare.find(plainText)).toBeDefined();
     const secret = plainText.slice(0, 40);
+
     for (const presented of [secret, `${secret}00000000`, plainText.slice(0, 47)]) {
       queries.length = 0;
       expect(await bare.find(presented), presented).toBeUndefined();
@@ -130,10 +176,12 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
   it('a string without the app’s prefix costs no query', async () => {
     const { plainText } = await tokens.create(1, 'CLI', { abilities: ['*'], expiresIn: null });
+
     queries.length = 0;
     for (const presented of [plainText.replace('marmeon_', 'gh_'), '', 'Bearer x', 'marmeon', 'MARMEON_x']) {
       expect(await tokens.find(presented), presented).toBeUndefined();
     }
+
     expect(queries).toEqual([]);
     expect(parseAccessToken(plainText, 'marmeon_')).toBeDefined();
     expect(parseAccessToken(plainText, 'other_')).toBeUndefined();
@@ -141,10 +189,25 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
   it('a secret of the first release, repacked as the new form, finds nothing — even with its row in the table', async () => {
     const secret = 'Zx9kQ2mV7bN4cL1hG8jF5dS3aP6oI0uYtRwEeWqM'.slice(0, 40);
+
     expect(secret).toHaveLength(40);
     // The first release stored a plain SHA-256 of the secret.
-    await connections.get<any>().insertInto(ACCESS_TOKEN_TABLE).values({ user_id: 1, name: 'old', token_hash: createHash('sha256').update(secret).digest('base64url'), abilities: '["*"]', last_used_at: null, expires_at: null, created_at: new Date(), updated_at: new Date() }).execute();
+    await connections
+      .get<any>()
+      .insertInto(ACCESS_TOKEN_TABLE)
+      .values({
+        user_id: 1,
+        name: 'old',
+        token_hash: createHash('sha256').update(secret).digest('base64url'),
+        abilities: '["*"]',
+        last_used_at: null,
+        expires_at: null,
+        created_at: new Date(),
+        updated_at: new Date(),
+      })
+      .execute();
     const repacked = `marmeon_${secret}${checksumOf(`marmeon_${secret}`)}`;
+
     expect(parseAccessToken(repacked, 'marmeon_'), 'the shape alone is fine').toBeDefined();
     expect(await tokens.find(repacked)).toBeUndefined();
     expect(await tokens.find(`marmeon_7|${secret}${checksumOf(`marmeon_7|${secret}`)}`)).toBeUndefined();
@@ -152,8 +215,13 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
   it('refuses an expired token whose hash matches, and does not tell it from an unknown one', async () => {
     const expiring = await tokens.create(1, 'short', { abilities: ['*'], expiresIn: { hours: 1 } });
+
     expect(await tokens.find(expiring.plainText)).toBeDefined();
-    await connections.get<any>().updateTable(ACCESS_TOKEN_TABLE).set({ expires_at: new Date(Date.now() - 1000) }).execute();
+    await connections
+      .get<any>()
+      .updateTable(ACCESS_TOKEN_TABLE)
+      .set({ expires_at: new Date(Date.now() - 1000) })
+      .execute();
     queries.length = 0;
     expect(await tokens.find(expiring.plainText)).toBeUndefined();
     expect(lookups()).toHaveLength(1);
@@ -163,17 +231,33 @@ describe.each(drivers)('API tokens on %s', (driver) => {
     const { plainText } = await tokens.create(1, 'CLI', { abilities: ['*'], expiresIn: null });
     const secret = plainText.slice('marmeon_'.length, -8);
     const now = new Date();
+
     await expect(
-      connections.get<any>().insertInto(ACCESS_TOKEN_TABLE).values({ user_id: 2, name: 'copy', token_hash: hashToken(secret), abilities: '["*"]', last_used_at: null, expires_at: null, created_at: now, updated_at: now }).execute(),
+      connections
+        .get<any>()
+        .insertInto(ACCESS_TOKEN_TABLE)
+        .values({
+          user_id: 2,
+          name: 'copy',
+          token_hash: hashToken(secret),
+          abilities: '["*"]',
+          last_used_at: null,
+          expires_at: null,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute(),
     ).rejects.toThrow();
   });
 
   it('refuses expired and revoked tokens; revokes only the user’s own', async () => {
     const expiring = await tokens.create(1, 'short', { abilities: ['*'], expiresIn: { hours: 1 } });
+
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 3_601_000 });
     expect(await tokens.find(expiring.plainText)).toBeUndefined();
     vi.useRealTimers();
     const { plainText, token } = await tokens.create(1, 'CLI', { abilities: ['*'], expiresIn: null });
+
     expect(await tokens.revoke(2, token.id)).toBe(false); // someone else's
     expect(await tokens.find(plainText)).toBeDefined();
     expect(await tokens.revoke(1, token.id)).toBe(true);
@@ -183,10 +267,12 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
   it('gives the id as a string on a table with UUID keys', async () => {
     const own = await migratedConnections(driver, new URL('./__fixtures__/uuid-migrations/', import.meta.url));
+
     try {
       const store = new DatabaseAccessTokens(own.connections, { tokenPrefix: 'marmeon_' } as never, new SystemClock());
       const owner = '11111111-1111-4111-8111-111111111111' as unknown as AuthUserId;
       const { plainText, token } = await store.create(owner, 'CLI', { abilities: ['*'], expiresIn: null });
+
       expect(typeof token.id).toBe('string');
       expect((await store.find(plainText))!.id).toBe(token.id);
       expect(await store.revoke(owner, token.id)).toBe(true);
@@ -199,9 +285,11 @@ describe.each(drivers)('API tokens on %s', (driver) => {
   it('notes the last use at most once a minute', async () => {
     const { plainText } = await tokens.create(1, 'CLI', { abilities: ['*'], expiresIn: null });
     const first = (await tokens.find(plainText))!;
+
     queries.length = 0;
     await tokens.touch(first);
     const second = (await tokens.find(plainText))!;
+
     expect(second.lastUsedAt).toMatch(/Z$/);
     await tokens.touch(second); // within a minute: no write
     expect(queries.filter((sql) => /^update/i.test(sql))).toHaveLength(1);
@@ -209,6 +297,7 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
   it('checks abilities — * grants everything', () => {
     const token = { abilities: ['users:read'] } as never;
+
     expect(tokenCan(token, 'users:read')).toBe(true);
     expect(tokenCan(token, 'users:write')).toBe(false);
     expect(tokenCan({ abilities: ['*'] } as never, 'anything')).toBe(true);
@@ -219,7 +308,9 @@ describe.each(drivers)('API tokens on %s', (driver) => {
 
 export function tokenTypes() {
   openRoutes((Route) => {
-    Route.middleware(authenticate('api')).middleware(abilities('users:read')).get('/users', (ctx) => ({ id: ctx.user.id, abilities: ctx.token.abilities }));
+    Route.middleware(authenticate('api'))
+      .middleware(abilities('users:read'))
+      .get('/users', (ctx) => ({ id: ctx.user.id, abilities: ctx.token.abilities }));
     // @ts-expect-error — abilities() needs the token: authenticate('api') first
     Route.middleware(abilities('users:read'));
     // @ts-expect-error — a session has no token: abilities() after authenticate() (web) is a mistake

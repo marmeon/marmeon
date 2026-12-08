@@ -14,7 +14,12 @@ describe('the tag of a run', () => {
   });
 
   it('names the pid namespace where there is one, so two namespaces on one host name get two tags', () => {
-    const tag = (namespace: string) => runTag(hostIdentity(() => namespace), 100);
+    const tag = (namespace: string) =>
+      runTag(
+        hostIdentity(() => namespace),
+        100,
+      );
+
     expect(tag('pid:[4026531836]')).not.toBe(tag('pid:[4026532201]'));
     expect(hostIdentity(() => 'pid:[4026531836]')).toBe(`${hostname().split('.')[0]}|pid:[4026531836]`);
   });
@@ -23,6 +28,7 @@ describe('the tag of a run', () => {
     const none = () => {
       throw new Error('no namespace');
     };
+
     expect(hostIdentity(none, 'a.fritz.box')).toBe(hostIdentity(none, 'a.local'));
     expect(runTag(hostIdentity(none, 'a.fritz.box'), 100)).toBe(runTag(hostIdentity(none, 'a.local'), 100));
     expect(hostIdentity(none, 'a')).not.toBe(hostIdentity(none, 'b'));
@@ -32,6 +38,7 @@ describe('the tag of a run', () => {
     const missing = () => {
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     };
+
     expect(hostIdentity(missing)).toBe(`${hostname().split('.')[0]}|`);
   });
 });
@@ -59,13 +66,20 @@ describe('the teardown of the test databases', () => {
   it('drops the databases of its own run and leaves another run of the same host and checkout alone', () => {
     const mine = ['marmeon_test_3fa9c1p100_0123456789ab', 'marmeon_cache_3fa9c1p100_0123456789ab'];
     const theirs = ['marmeon_test_3fa9c1p200_0123456789ab', 'marmeon_queue_3fa9c1p200_0123456789ab'];
+
     expect(ownDatabases([...mine, ...theirs, 'marmeon', 'postgres'], 'marmeon', '3fa9c1p100')).toEqual(mine);
     expect(ownDatabases([...mine, ...theirs], 'marmeon', '3fa9c1p200')).toEqual(theirs);
   });
 
   it('drops every kind of fixture database and a worker’s, not only a fixed list', () => {
     const tag = '3fa9c1p100';
-    const mine = [`marmeon_search_${tag}_ab`, `marmeon_live_${tag}_ab`, `marmeon_oauth_confirm_${tag}_ab`, `marmeon_test_${tag}_k3j2h_1_0`];
+    const mine = [
+      `marmeon_search_${tag}_ab`,
+      `marmeon_live_${tag}_ab`,
+      `marmeon_oauth_confirm_${tag}_ab`,
+      `marmeon_test_${tag}_k3j2h_1_0`,
+    ];
+
     expect(ownDatabases(mine, 'marmeon', tag)).toEqual(mine);
   });
 
@@ -89,7 +103,10 @@ describe('the sweep of abandoned runs', () => {
   const sweep = (databases: string[]) => abandonedDatabases(databases, 'marmeon', host, isAlive, 300);
 
   it('drops the databases of a dead run of its host', () => {
-    expect(sweep(['marmeon_test_3fa9c1p100_x', 'marmeon_queue_3fa9c1p101_y'])).toEqual(['marmeon_test_3fa9c1p100_x', 'marmeon_queue_3fa9c1p101_y']);
+    expect(sweep(['marmeon_test_3fa9c1p100_x', 'marmeon_queue_3fa9c1p101_y'])).toEqual([
+      'marmeon_test_3fa9c1p100_x',
+      'marmeon_queue_3fa9c1p101_y',
+    ]);
   });
 
   it('keeps a live run and a pid the system reports as someone else’s but alive', () => {
@@ -99,11 +116,22 @@ describe('the sweep of abandoned runs', () => {
 
   it('keeps its own process even when the liveness check calls it gone', () => {
     expect(abandonedDatabases(['marmeon_test_3fa9c1p300_x'], 'marmeon', host, () => false, 300)).toEqual([]);
-    expect(abandonedDatabases(['marmeon_test_3fa9c1p301_x'], 'marmeon', host, () => false, 300)).toEqual(['marmeon_test_3fa9c1p301_x']);
+    expect(abandonedDatabases(['marmeon_test_3fa9c1p301_x'], 'marmeon', host, () => false, 300)).toEqual([
+      'marmeon_test_3fa9c1p301_x',
+    ]);
   });
 
   it('keeps whatever it cannot tell: another host, the older tag format, no tag, the configured database', () => {
-    expect(sweep(['marmeon_test_bbbbbbp100_x', 'marmeon_test_3fa9c1aa_x', 'marmeon_test_untagged_x', 'marmeon_test_3fa9c1p0_x', 'marmeon', 'postgres'])).toEqual([]);
+    expect(
+      sweep([
+        'marmeon_test_bbbbbbp100_x',
+        'marmeon_test_3fa9c1aa_x',
+        'marmeon_test_untagged_x',
+        'marmeon_test_3fa9c1p0_x',
+        'marmeon',
+        'postgres',
+      ]),
+    ).toEqual([]);
   });
 
   it('never selects the configured database, even when its name looks like a tag', () => {

@@ -5,7 +5,9 @@ import { rules as r } from '@marmeon/validation';
 import { passwordCheckMessage } from '../password-errors.ts';
 
 export const UpdatePasswordRequest = defineRequest({
-  schema: r.object({ current_password: r.string().required().max(4096), password: password(), password_confirmation: r.string() }).confirmed('password'),
+  schema: r
+    .object({ current_password: r.string().required().max(4096), password: password(), password_confirmation: r.string() })
+    .confirmed('password'),
   messages: {
     'current_password.required': 'auth.validation.current_password_required',
     'password_confirmation.required': 'auth.validation.new_password_repeat',
@@ -33,6 +35,9 @@ export class UpdatePasswordController extends Controller {
     // The new session key made the cookie of this browser worthless: it gets a new one.
     const device = await this.#auth.deviceCookie();
     if (device) ctx.cookies.set(device.name, device.value, device.options);
-    return this.back('/settings/security').flash('toast', { kind: 'success', message: this.#translator.get('auth.security.password_changed') });
+    return this.back('/settings/security').flash('toast', {
+      kind: 'success',
+      message: this.#translator.get('auth.security.password_changed'),
+    });
   }
 }

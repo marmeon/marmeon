@@ -5,13 +5,17 @@ import { resultMark } from './result.ts';
 describe('ok() and err()', () => {
   it('are plain data: { ok, value } and { ok, error }', () => {
     expect(ok(42)).toEqual({ ok: true, value: 42 });
-    expect(err({ kind: 'taken', email: 'ada@example.com' })).toEqual({ ok: false, error: { kind: 'taken', email: 'ada@example.com' } });
+    expect(err({ kind: 'taken', email: 'ada@example.com' })).toEqual({
+      ok: false,
+      error: { kind: 'taken', email: 'ada@example.com' },
+    });
     expect(Object.keys(ok('x'))).toEqual(['ok', 'value']);
     expect(Object.keys(err({ kind: 'missing' }))).toEqual(['ok', 'error']);
   });
 
   it('makes ok() without a value an Ok of nothing', () => {
     const done = ok();
+
     expect(done.ok).toBe(true);
     expect(done.value).toBeUndefined();
     expect(JSON.stringify(done)).toBe('{"ok":true}');
@@ -19,6 +23,7 @@ describe('ok() and err()', () => {
 
   it('marks a result with a symbol that is not enumerable — JSON, spreading and Object.keys never show it', () => {
     const failed = err({ kind: 'duplicate' });
+
     expect(JSON.stringify(failed)).toBe('{"ok":false,"error":{"kind":"duplicate"}}');
     expect(JSON.stringify(ok({ id: 1 }))).toBe('{"ok":true,"value":{"id":1}}');
     expect(Object.getOwnPropertySymbols(failed)).toHaveLength(1);
@@ -39,13 +44,16 @@ describe('ok() and err()', () => {
 describe('commitAnyway()', () => {
   it('marks an err to commit, and still is a plain err in JSON', () => {
     const dropped = commitAnyway(err({ kind: 'taken', email: 'ada@example.com' }));
+
     expect(dropped).toEqual({ ok: false, error: { kind: 'taken', email: 'ada@example.com' } });
     expect(JSON.stringify(dropped)).toBe('{"ok":false,"error":{"kind":"taken","email":"ada@example.com"}}');
     expect(resultMark(dropped)).toBe('commit');
   });
 
   it('refuses anything but a marked err at run time too (a cast does not get past it)', () => {
-    expect(() => commitAnyway(ok(1) as never)).toThrow('commitAnyway() takes an err(…): it commits a transaction although the callback failed.');
+    expect(() => commitAnyway(ok(1) as never)).toThrow(
+      'commitAnyway() takes an err(…): it commits a transaction although the callback failed.',
+    );
     expect(() => commitAnyway({ ok: false, error: { kind: 'x' } } as never)).toThrow('commitAnyway() takes an err(…)');
   });
 });
@@ -61,6 +69,7 @@ describe('a Result', () => {
           return `taken: ${result.error.email}`;
       }
     };
+
     expect(describe(ok(3))).toBe('found 3');
     expect(describe(err({ kind: 'missing' }))).toBe('missing');
     expect(describe(err({ kind: 'taken', email: 'ada@example.com' }))).toBe('taken: ada@example.com');

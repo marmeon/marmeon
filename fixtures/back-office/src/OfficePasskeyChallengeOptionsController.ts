@@ -17,7 +17,9 @@ export class OfficePasskeyChallengeOptionsController extends Controller {
 
   async handle() {
     const options = await this.#passkeys.challengeOptions();
+
     if (!options.ok) return this.json({ error: this.#translator.get('office.challenge.expired') }, { status: 422 });
+
     return this.json(options.value);
   }
 }

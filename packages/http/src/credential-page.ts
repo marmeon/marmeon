@@ -31,27 +31,37 @@ function lastPolicy(value: string | null): string {
  */
 export function credentialPage(options: CredentialPageOptions = {}): MiddlewareClass<{}, {}> {
   const { referrer = 'no-referrer', query } = options;
-  if (query !== undefined && (!Array.isArray(query) || query.length === 0 || query.some((name) => typeof name !== 'string' || name === ''))) {
+
+  if (
+    query !== undefined &&
+    (!Array.isArray(query) || query.length === 0 || query.some((name) => typeof name !== 'string' || name === ''))
+  ) {
     throw new TypeError('credentialPage() expects `query` to be a non-empty list of query parameter names.');
   }
+
   const CredentialPage = class {
     async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
       // Parameter names are case-sensitive, as the route's own reads of the query are.
       if (query && !query.some((name) => new URL(ctx.request.url).searchParams.has(name))) return next();
       const page = editableResponse(await next());
+
       // Always, whatever the route said: a `public` or `max-age` from a controller would let a cache keep the token.
       page.headers.set('cache-control', 'no-store, private');
       page.headers.set('x-robots-tag', 'noindex, nofollow');
       const own = lastPolicy(page.headers.get('referrer-policy'));
       // `same-origin` from another instance gives way to this one's `no-referrer`: a URL with both tokens must not leak one in a Referer.
       const replace = own === 'same-origin' ? referrer === 'no-referrer' && setByCredentialPage.has(page) : own !== 'no-referrer';
+
       if (replace) {
         page.headers.set('referrer-policy', referrer);
         setByCredentialPage.add(page);
       }
+
       return page;
     }
   };
+
   Object.defineProperty(CredentialPage, 'name', { value: 'credentialPage' });
+
   return CredentialPage;
 }

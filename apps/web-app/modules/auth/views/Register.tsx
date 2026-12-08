@@ -15,7 +15,13 @@ export default function Register({ old }: Props) {
     { name: old.name ?? '', email: old.email ?? '', password: '', password_confirmation: '' },
     { validate: { on: 'blur', fields: ['name', 'email'] } },
   );
-  const field = (name: 'name' | 'email' | 'password' | 'password_confirmation', label: string, type: string, autoComplete: string, live?: 'name' | 'email') => (
+  const field = (
+    name: 'name' | 'email' | 'password' | 'password_confirmation',
+    label: string,
+    type: string,
+    autoComplete: string,
+    live?: 'name' | 'email',
+  ) => (
     <p>
       <label htmlFor={name}>{label}</label>
       <br />

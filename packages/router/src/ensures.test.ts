@@ -11,11 +11,19 @@ describe('ensuresOf', () => {
     class Child extends Limited {}
     expect(ensuresOf(Limited as never)).toEqual(['rate-limited']);
     expect(ensuresOf(Child as never)).toEqual(['rate-limited']);
-    expect(ensuresOf(Object.assign(defineMiddleware('x', (_ctx, next) => next()), { ensures: ['authenticated', 'rate-limited'] }))).toEqual(['authenticated', 'rate-limited']);
+    expect(
+      ensuresOf(
+        Object.assign(
+          defineMiddleware('x', (_ctx, next) => next()),
+          { ensures: ['authenticated', 'rate-limited'] },
+        ),
+      ),
+    ).toEqual(['authenticated', 'rate-limited']);
   });
 
   it('counts an array of known strings only', () => {
     const declared = (ensures: unknown) => ensuresOf(Object.assign(class {}, { ensures }) as never);
+
     expect(declared('rate-limited')).toEqual([]);
     expect(declared(['trusted'])).toEqual([]);
     expect(declared([42, null, {}])).toEqual([]);
@@ -30,6 +38,7 @@ describe('ensuresOf', () => {
         throw new Error('no');
       }
     };
+
     expect(ensuresOf(Hostile as never)).toEqual([]);
   });
 });

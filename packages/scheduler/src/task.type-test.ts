@@ -6,7 +6,9 @@ declare const scheduler: Scheduler;
 
 export const Spans = defineSchedule((s) => {
   s.call(Task).hourly().withoutOverlapping();
-  s.call(Task).hourly().withoutOverlapping({ expiresAfter: { minutes: 30 } });
+  s.call(Task)
+    .hourly()
+    .withoutOverlapping({ expiresAfter: { minutes: 30 } });
   s.call(Task).hourly().withoutOverlapping({ expiresAfter: 1800 });
   // @ts-expect-error — the lock's span is an option now: withoutOverlapping({ expiresAfter: { minutes: 30 } })
   s.call(Task).hourly().withoutOverlapping(30);
@@ -19,12 +21,14 @@ export const Spans = defineSchedule((s) => {
 
 export function ReadOnly() {
   const { definition } = scheduler.tasks[0]!;
+
   // @ts-expect-error — a task is changed through its builder, not through what it was collected into
   definition.onOneServer = true;
   // @ts-expect-error — the lists are read-only too
   definition.when.push(() => true);
   // @ts-expect-error — and the cron fields
   definition.fields![0] = '*';
+
   // @ts-expect-error — `timezone` is `timeZone`
   return definition.timezone;
 }

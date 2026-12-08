@@ -27,12 +27,15 @@ export function keepFromSharedCaches(response: Response): { response: Response; 
   const qualified = directives.some((d) => d.name === 'private' && d.qualified);
   const shared = directives.some((d) => SHARED.has(d.name));
   const cdn = CDN_HEADERS.filter((name) => response.headers.has(name));
+
   if ((noStore || bare) && !qualified && !shared && cdn.length === 0) return { response, outcome: 'kept' };
 
   const editable = editableResponse(response);
   const rest = directives.filter((d) => !SHARED.has(d.name) && d.name !== 'private').map((d) => d.text);
+
   editable.headers.set('cache-control', (noStore ? rest : ['private', ...rest]).join(', '));
   for (const name of cdn) editable.headers.delete(name);
+
   return { response: editable, outcome: shared || cdn.length > 0 ? 'downgraded' : 'changed' };
 }
 
@@ -44,6 +47,7 @@ export function keepFromSharedCaches(response: Response): { response: Response; 
 export function keptFromSharedCaches(headers: Headers): boolean {
   return splitDirectives(headers.get('cache-control') ?? '').some((part) => {
     const name = (part.split('=')[0] ?? '').trim().toLowerCase();
+
     return name === 'no-store' || name === 'private';
   });
 }
@@ -53,6 +57,7 @@ function splitDirectives(value: string): string[] {
   const parts: string[] = [];
   let current = '';
   let quoted = false;
+
   for (const character of value) {
     if (character === '"') quoted = !quoted;
     if (character === ',' && !quoted) {
@@ -60,7 +65,9 @@ function splitDirectives(value: string): string[] {
       current = '';
     } else current += character;
   }
+
   parts.push(current);
+
   return parts;
 }
 
@@ -72,6 +79,7 @@ export class SharedCacheWarnings {
   first(key: string): boolean {
     if (this.#seen.has(key) || this.#seen.size >= MAX_WARNED) return false;
     this.#seen.add(key);
+
     return true;
   }
 }

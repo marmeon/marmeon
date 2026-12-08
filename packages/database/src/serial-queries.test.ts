@@ -1,11 +1,29 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runTransaction } from '@marmeon/core/internal';
-import { CompiledQuery, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql, type DatabaseConnection, type Driver, type QueryResult } from 'kysely';
+import {
+  CompiledQuery,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  sql,
+  type DatabaseConnection,
+  type Driver,
+  type QueryResult,
+} from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { drivers, freshConnections } from './__fixtures__/databases.ts';
-import { canonicalConnection, demandConnection, endLease, leaseOf, MarmeonDriver, serialQueries, UncheckedDriver } from './driver.ts';
+import {
+  canonicalConnection,
+  demandConnection,
+  endLease,
+  leaseOf,
+  MarmeonDriver,
+  serialQueries,
+  UncheckedDriver,
+} from './driver.ts';
 import { InfrastructureDriver } from './infrastructure.ts';
 import { controlOf } from './mysql-transaction-control.ts';
 import type { Connections } from './index.ts';
@@ -35,6 +53,7 @@ class CountingConnection implements DatabaseConnection {
       this.#log.push(`start ${query.sql}`);
       await sleep(query.sql.startsWith('slow') ? 15 : 1);
       if (query.sql.startsWith('fail')) throw new Error(`${query.sql} failed`);
+
       return { rows: [{ sql: query.sql }] as R[] };
     } finally {
       this.#log.push(`end ${query.sql}`);
@@ -75,6 +94,7 @@ describe('serialQueries()', () => {
     const inner = new CountingConnection(log);
     const connection = serialQueries(inner);
     const results = await Promise.all(['slow 1', 'two', 'three'].map((text) => connection.executeQuery(raw(text))));
+
     expect(results.map((result) => (result.rows[0] as { sql: string }).sql)).toEqual(['slow 1', 'two', 'three']);
     expect(inner.most).toBe(1);
     expect(log).toEqual(['start slow 1', 'end slow 1', 'start two', 'end two', 'start three', 'end three']);
@@ -83,7 +103,11 @@ describe('serialQueries()', () => {
   it('passes the turn on after a failed query — its error goes to its caller only', async () => {
     const inner = new CountingConnection([]);
     const connection = serialQueries(inner);
-    const [failed, next] = await Promise.allSettled([connection.executeQuery(raw('fail 1')), connection.executeQuery(raw('after'))]);
+    const [failed, next] = await Promise.allSettled([
+      connection.executeQuery(raw('fail 1')),
+      connection.executeQuery(raw('after')),
+    ]);
+
     expect(failed).toMatchObject({ status: 'rejected', reason: { message: 'fail 1 failed' } });
     expect(next).toMatchObject({ status: 'fulfilled' });
     expect(inner.most).toBe(1);
@@ -94,6 +118,7 @@ describe('serialQueries()', () => {
     const inner = new CountingConnection(log);
     const connection = serialQueries(inner);
     const chunks: string[] = [];
+
     for await (const chunk of connection.streamQuery(raw('stream'), 1)) chunks.push((chunk.rows[0] as { sql: string }).sql);
     await connection.executeQuery(raw('query'));
     expect(chunks).toEqual(['stream a', 'stream b']);
@@ -105,12 +130,16 @@ describe('serialQueries()', () => {
     const inner = new CountingConnection([]);
     const connection = serialQueries(inner);
     const stream = connection.streamQuery(raw('stream'), 1);
+
     expect(await stream.next()).toMatchObject({ value: { rows: [{ sql: 'stream a' }] } });
     const result = await within(connection.executeQuery(raw('query')), 2000);
+
     expect(result.rows).toEqual([{ sql: 'query' }]);
     expect(inner.closed).toBe(1);
     expect(inner.most).toBe(1);
-    await expect(stream.next()).rejects.toThrow(/^\[marmeon:D33\] This stream was ended: another query needed the database connection "default"/);
+    await expect(stream.next()).rejects.toThrow(
+      /^\[marmeon:D33\] This stream was ended: another query needed the database connection "default"/,
+    );
     // Leaving the ended stream is harmless, and so is reading it again.
     expect(await stream.return?.()).toMatchObject({ done: true });
     await expect(stream.next()).resolves.toMatchObject({ done: true });
@@ -122,8 +151,10 @@ describe('serialQueries()', () => {
     const connection = serialQueries(inner);
     const stream = connection.streamQuery(raw('stream'), 1);
     const fetching = stream.next();
+
     await sleep(1);
     const query = connection.executeQuery(raw('query'));
+
     expect(await fetching).toMatchObject({ value: { rows: [{ sql: 'stream a' }] } });
     await within(query, 2000);
     expect(inner.closed).toBe(1);
@@ -135,6 +166,7 @@ describe('serialQueries()', () => {
     const inner = new CountingConnection(log);
     const connection = serialQueries(inner);
     const stream = connection.streamQuery(raw('stream'), 1);
+
     await stream.next();
     await within(Promise.all(['one', 'two', 'three'].map((text) => connection.executeQuery(raw(text)))), 2000);
     expect(log).toEqual(['start one', 'end one', 'start two', 'end two', 'start three', 'end three']);
@@ -148,8 +180,10 @@ describe('serialQueries()', () => {
     const slow = connection.executeQuery(raw('slow'));
     const stream = connection.streamQuery(raw('stream'), 1);
     const first = stream.next();
+
     await sleep(1);
     const after = connection.executeQuery(raw('after'));
+
     await within(Promise.all([slow, after]), 2000);
     expect(await first).toMatchObject({ value: { rows: [{ sql: 'stream a' }] } });
     expect(log).toEqual(['start slow', 'end slow', 'start after', 'end after']);
@@ -162,9 +196,11 @@ describe('serialQueries()', () => {
     const ended = vi.fn();
     const lease = leaseOf(connection, ended)!;
     const stream = lease.streamQuery(raw('stream'), 1);
+
     await stream.next();
     expect(ended).not.toHaveBeenCalled();
     const withdraw = demandConnection(connection);
+
     expect(ended).toHaveBeenCalledTimes(1);
     await sleep(1);
     expect(inner.closed).toBe(1);
@@ -172,6 +208,7 @@ describe('serialQueries()', () => {
     await expect(stream.next()).rejects.toThrow(/\[marmeon:D33\]/);
     // A stream read once the demand is withdrawn is not disturbed.
     const chunks: unknown[] = [];
+
     for await (const chunk of lease.streamQuery(raw('again'), 1)) chunks.push(chunk);
     expect(chunks).toHaveLength(2);
   });
@@ -180,6 +217,7 @@ describe('serialQueries()', () => {
     const inner = new CountingConnection([]);
     const connection = serialQueries(inner);
     const stream = connection.streamQuery(raw('stream'), 1);
+
     await stream.next();
     expect(await stream.return?.()).toMatchObject({ done: true });
     expect(inner.closed).toBe(1);
@@ -190,10 +228,12 @@ describe('serialQueries()', () => {
   it('closes a stream that a for await leaves with break, and a query sent after it is not told the stream ended', async () => {
     const inner = new CountingConnection([]);
     const connection = serialQueries(inner);
+
     for await (const _chunk of connection.streamQuery(raw('stream'), 1)) {
       void _chunk;
       break;
     }
+
     expect(inner.closed).toBe(1);
     await within(connection.executeQuery(raw('query')), 2000);
   });
@@ -203,6 +243,7 @@ describe('serialQueries()', () => {
     const failed = vi.fn();
     const connection = serialQueries(inner, { failed });
     const stream = connection.streamQuery(raw('failstream'), 1);
+
     await stream.next();
     await expect(stream.next()).rejects.toThrow('stream failed');
     expect(failed).toHaveBeenCalledTimes(1);
@@ -214,15 +255,21 @@ describe('serialQueries()', () => {
     const connection = serialQueries(inner);
     const lease = leaseOf(connection, () => {})!;
     const stream = lease.streamQuery(raw('stream'), 1);
+
     await stream.next();
     // Kysely's query log captures the function at hand-out and assigns a wrapper over it.
     const execute = lease.executeQuery;
+
     lease.executeQuery = (query) => execute.call(lease, query) as never;
     demandConnection(connection);
     await sleep(1);
     endLease(lease);
     await expect(lease.executeQuery(raw('late'))).rejects.toThrow(/\[marmeon:D33\] This connection of "default" was given up/);
-    await expect((async () => { for await (const _chunk of lease.streamQuery(raw('late stream'), 1)) void _chunk; })()).rejects.toThrow(/\[marmeon:D33\]/);
+    await expect(
+      (async () => {
+        for await (const _chunk of lease.streamQuery(raw('late stream'), 1)) void _chunk;
+      })(),
+    ).rejects.toThrow(/\[marmeon:D33\]/);
     expect((await connection.executeQuery(raw('other'))).rows).toEqual([{ sql: 'other' }]);
   });
 
@@ -233,6 +280,7 @@ describe('serialQueries()', () => {
     const lease = leaseOf(connection, () => {})!;
     const execute = lease.executeQuery;
     const stream = lease.streamQuery;
+
     endLease(lease);
     await expect(execute(raw('late'))).rejects.toThrow(/\[marmeon:D33\] This connection of "default" was given up/);
     await expect(stream(raw('late stream'), 1).next()).rejects.toThrow(/\[marmeon:D33\]/);
@@ -243,9 +291,13 @@ describe('serialQueries()', () => {
     const log: string[] = [];
     const inner = new CountingConnection(log);
     let resolve!: (query: CompiledQuery) => void;
-    const connection = serialQueries(inner, { deferred: () => true, resolve: () => new Promise<CompiledQuery>((done) => (resolve = done)) });
+    const connection = serialQueries(inner, {
+      deferred: () => true,
+      resolve: () => new Promise<CompiledQuery>((done) => (resolve = done)),
+    });
     const lease = leaseOf(connection, () => {})!;
     const sent = lease.executeQuery(raw('late'));
+
     endLease(lease);
     resolve(raw('late'));
     await expect(sent).rejects.toThrow(/\[marmeon:D33\]/);
@@ -256,9 +308,13 @@ describe('serialQueries()', () => {
     const log: string[] = [];
     const inner = new CountingConnection(log);
     let resolve!: (query: CompiledQuery) => void;
-    const connection = serialQueries(inner, { deferred: () => true, resolve: () => new Promise<CompiledQuery>((done) => (resolve = done)) });
+    const connection = serialQueries(inner, {
+      deferred: () => true,
+      resolve: () => new Promise<CompiledQuery>((done) => (resolve = done)),
+    });
     const lease = leaseOf(connection, () => {})!;
     const reading = lease.streamQuery(raw('late stream'), 1).next();
+
     endLease(lease);
     resolve(raw('late stream'));
     await expect(reading).rejects.toThrow(/\[marmeon:D33\]/);
@@ -272,14 +328,20 @@ describe('serialQueries()', () => {
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'mysql', target: 'fake' });
     const isolation = await driver.isolate();
     const first = await driver.acquireConnection();
+
     await first.executeQuery(raw('set session foreign_key_checks = 0'));
     const stream = first.streamQuery(raw('stream'), 1);
+
     await stream.next();
     const second = await driver.acquireConnection();
+
     await second.executeQuery(raw('insert other'));
     await expect(stream.next()).rejects.toThrow(/\[marmeon:D33\] This stream was ended/);
     await first.executeQuery(raw('set session foreign_key_checks = 1'));
-    expect(log.filter((entry) => entry.startsWith('start set'))).toEqual(['start set session foreign_key_checks = 0', 'start set session foreign_key_checks = 1']);
+    expect(log.filter((entry) => entry.startsWith('start set'))).toEqual([
+      'start set session foreign_key_checks = 0',
+      'start set session foreign_key_checks = 1',
+    ]);
     await driver.releaseConnection(first);
     await driver.releaseConnection(second);
     await isolation.rollback();
@@ -290,10 +352,13 @@ describe('serialQueries()', () => {
     const connection = serialQueries(inner);
     const ended = vi.fn();
     const lease = leaseOf(connection, ended)!;
+
     await lease.executeQuery(raw('pragma'));
     const stream = lease.streamQuery(raw('stream'), 1);
+
     await stream.next();
     const withdraw = demandConnection(connection);
+
     expect(ended).not.toHaveBeenCalled();
     expect(await stream.next()).toMatchObject({ value: { rows: [{ sql: 'stream b' }] } });
     withdraw();
@@ -301,10 +366,12 @@ describe('serialQueries()', () => {
     // A second stream of a lease carries more than a stream too.
     const other = leaseOf(connection, ended)!;
     const first = other.streamQuery(raw('first'), 1);
+
     await first.next();
     await first.return?.();
     for await (const _chunk of other.streamQuery(raw('second'), 1)) void _chunk;
     const third = other.streamQuery(raw('third'), 1);
+
     await third.next();
     demandConnection(connection);
     expect(ended).not.toHaveBeenCalled();
@@ -316,8 +383,10 @@ describe('serialQueries()', () => {
     const connection = serialQueries(inner, { result: hook });
     // Kysely's query log: capture the connection's method, then assign a wrapper that calls it.
     const execute = connection.executeQuery;
+
     connection.executeQuery = (query) => execute.call(connection, query) as never;
     const stream = connection.streamQuery;
+
     connection.streamQuery = (query, chunkSize) => stream.call(connection, query, chunkSize) as never;
 
     await connection.executeQuery(raw('one'));
@@ -340,6 +409,7 @@ describe('serialQueries()', () => {
         for await (const _chunk of connection.streamQuery(raw('no stream'), 1)) void _chunk;
       })(),
     ]);
+
     expect(refused).toMatchObject({ status: 'rejected', reason: refusal });
     expect(refusedStream).toMatchObject({ status: 'rejected', reason: refusal });
     expect(passed.status).toBe('fulfilled');
@@ -356,7 +426,11 @@ describe('serialQueries()', () => {
       passed: (query) => void (armed ||= query.sql === 'arm'),
     });
     // Nothing is awaited between them: the second asks only after the first ran.
-    const [arm, refused] = await Promise.allSettled([connection.executeQuery(raw('arm')), connection.executeQuery(raw('no query'))]);
+    const [arm, refused] = await Promise.allSettled([
+      connection.executeQuery(raw('arm')),
+      connection.executeQuery(raw('no query')),
+    ]);
+
     expect(arm.status).toBe('fulfilled');
     expect(refused).toMatchObject({ status: 'rejected', reason: { message: 'refused' } });
     // The same for a stream, sent right behind a query that disarms.
@@ -364,14 +438,15 @@ describe('serialQueries()', () => {
       refuse: () => (armed ? new Error('stream refused') : undefined),
       passed: (query) => void (armed = query.sql === 'arm again'),
     });
+
     armed = false;
     const streaming = (async () => {
       for await (const _chunk of disarm.streamQuery(raw('no stream'), 1)) void _chunk;
     })();
     const [, refusedStream] = await Promise.allSettled([disarm.executeQuery(raw('arm again')), streaming]);
+
     expect(refusedStream).toMatchObject({ status: 'rejected', reason: { message: 'stream refused' } });
   });
-
 
   it('asks the admit hook when a query is sent, in the sender’s call chain — a refused query or stream never queues or reaches the connection', async () => {
     const log: string[] = [];
@@ -382,22 +457,31 @@ describe('serialQueries()', () => {
     const connection = serialQueries(inner, {
       admit: (query) => {
         asked.push([query.sql, senders.getStore()]);
+
         return query.sql === 'late' ? refusal : undefined;
       },
     });
     const slow = connection.executeQuery(raw('slow 1'));
-    const refused = await senders.run('sender', () => connection.executeQuery(raw('late')).then(() => 'ran', (error: unknown) => error));
+    const refused = await senders.run('sender', () =>
+      connection.executeQuery(raw('late')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      ),
+    );
+
     expect(refused).toBe(refusal);
     // Refused on the spot: the query ahead of it has not ended, and nothing was queued behind it.
     expect(log).not.toContain('end slow 1');
     const refusedStream = await senders.run('sender', async () => {
       try {
         for await (const _chunk of connection.streamQuery(raw('late'), 1)) void _chunk;
+
         return 'ran';
       } catch (error) {
         return error;
       }
     });
+
     expect(refusedStream).toBe(refusal);
     expect(log).not.toContain('end slow 1');
     await slow;
@@ -422,26 +506,33 @@ describe('serialQueries()', () => {
         resolve: async (query) => {
           resolved++;
           await gate;
+
           return query;
         },
         admit: () => (++calls === refuseOn ? refusal : undefined),
       });
       const send = () =>
         kind === 'execute'
-          ? connection.executeQuery(raw('deferred')).then(() => 'ran', (error: unknown) => error)
+          ? connection.executeQuery(raw('deferred')).then(
+              () => 'ran',
+              (error: unknown) => error,
+            )
           : (async () => {
               try {
                 for await (const _chunk of connection.streamQuery(raw('deferred'), 1)) void _chunk;
+
                 return 'ran';
               } catch (error) {
                 return error;
               }
             })();
+
       return { log, refusal, send, release, resolved: () => resolved };
     }
 
     it('before the query is resolved — a refusal there never waits for the resolution', async () => {
       const { refusal, send, release, resolved } = setup(1);
+
       expect(await send()).toBe(refusal);
       expect(resolved()).toBe(0);
       release();
@@ -450,6 +541,7 @@ describe('serialQueries()', () => {
     it('again right before it queues — a refusal after the resolution never reaches the connection', async () => {
       const { log, refusal, send, release, resolved } = setup(2);
       const outcome = send();
+
       release();
       expect(await outcome).toBe(refusal);
       expect(resolved()).toBe(1);
@@ -460,6 +552,7 @@ describe('serialQueries()', () => {
   it('is the connection for everything else — methods bound to it (private fields), one wrapper per connection', async () => {
     const inner = new CountingConnection(['x']);
     const connection = serialQueries(inner) as DatabaseConnection & { release(): string };
+
     expect(connection.release()).toBe('released after 1 entries');
   });
 });
@@ -484,7 +577,12 @@ describe('the MarmeonDriver hands out connections whose queries take turns', () 
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'sqlite', target: 'fake' });
     const isolation = await driver.isolate();
     const [first, second] = await Promise.all([driver.acquireConnection(), driver.acquireConnection()]);
-    await Promise.all([first.executeQuery(raw('slow request 1')), second.executeQuery(raw('request 2')), driver.beginTransaction(first, {})]);
+
+    await Promise.all([
+      first.executeQuery(raw('slow request 1')),
+      second.executeQuery(raw('request 2')),
+      driver.beginTransaction(first, {}),
+    ]);
     expect(inner.most).toBe(1);
     await isolation.rollback();
     expect(log.at(-2)).toBe('start rollback');
@@ -495,34 +593,45 @@ describe('the MarmeonDriver hands out connections whose queries take turns', () 
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'sqlite', target: 'fake' });
     const first = await driver.acquireConnection();
     const second = await driver.acquireConnection();
+
     expect(second).not.toBe(inner);
-    await Promise.all([first.executeQuery(raw('slow one')), second.executeQuery(raw('two')), first.executeQuery(raw('three')), second.executeQuery(raw('four'))]);
+    await Promise.all([
+      first.executeQuery(raw('slow one')),
+      second.executeQuery(raw('two')),
+      first.executeQuery(raw('three')),
+      second.executeQuery(raw('four')),
+    ]);
     expect(inner.most).toBe(1);
   });
-
 });
 
 // MySQL commits a transaction at a schema change: the builder's, which Marmeon sees as a node, is refused inside one before it is sent.
 describe('on MySQL, the MarmeonDriver', () => {
-  const schemaChange = (text: string, kind = 'CreateTableNode', more: object = {}) => ({ ...raw(text), query: { kind, ...more } }) as unknown as CompiledQuery;
+  const schemaChange = (text: string, kind = 'CreateTableNode', more: object = {}) =>
+    ({ ...raw(text), query: { kind, ...more } }) as unknown as CompiledQuery;
+
   /** What reached the connection, with the mark of the driver's own transaction statements. */
   function recording() {
     const sent: Array<{ sql: string; control: unknown }> = [];
     const inner = {
       executeQuery: async (query: CompiledQuery) => {
         sent.push({ sql: query.sql, control: controlOf(query.parameters) });
+
         return { rows: [] };
       },
       streamQuery: async function* () {},
     } as unknown as DatabaseConnection;
+
     return { sent, inner };
   }
+
   const refusal = /^\[marmeon:D30\] MySQL commits a transaction at a schema change/;
 
   it('refuses a schema change of the builder inside a transaction, before it is sent, and sends it outside of one', async () => {
     const { sent, inner } = recording();
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'mysql', target: 'fake' });
     const connection = await driver.acquireConnection();
+
     await connection.executeQuery(schemaChange('create table before_it (id int)'));
     await driver.beginTransaction(connection, {});
     await expect(connection.executeQuery(schemaChange('create table inside (id int)'))).rejects.toThrow(refusal);
@@ -534,18 +643,40 @@ describe('on MySQL, the MarmeonDriver', () => {
     await driver.rollbackTransaction(connection);
     await driver.commitTransaction(connection);
     await connection.executeQuery(schemaChange('create table after_it (id int)'));
-    expect(sent.map((statement) => statement.sql)).toEqual(['create table before_it (id int)', 'begin', 'insert into t values (1)', 'savepoint marmeon_savepoint_1', 'rollback to savepoint marmeon_savepoint_1', 'commit', 'create table after_it (id int)']);
+    expect(sent.map((statement) => statement.sql)).toEqual([
+      'create table before_it (id int)',
+      'begin',
+      'insert into t values (1)',
+      'savepoint marmeon_savepoint_1',
+      'rollback to savepoint marmeon_savepoint_1',
+      'commit',
+      'create table after_it (id int)',
+    ]);
   });
 
   it('refuses every kind of schema change of the builder inside a transaction, and none outside; a temporary table is no schema change to MySQL', async () => {
-    const kinds = ['CreateTableNode', 'AlterTableNode', 'DropTableNode', 'CreateIndexNode', 'DropIndexNode', 'CreateViewNode', 'DropViewNode', 'CreateSchemaNode', 'DropSchemaNode'];
+    const kinds = [
+      'CreateTableNode',
+      'AlterTableNode',
+      'DropTableNode',
+      'CreateIndexNode',
+      'DropIndexNode',
+      'CreateViewNode',
+      'DropViewNode',
+      'CreateSchemaNode',
+      'DropSchemaNode',
+    ];
     const { sent, inner } = recording();
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'mysql', target: 'fake' });
     const connection = await driver.acquireConnection();
+
     for (const kind of kinds) await connection.executeQuery(schemaChange(`outside ${kind}`, kind));
     await driver.beginTransaction(connection, {});
-    for (const kind of kinds) await expect(connection.executeQuery(schemaChange(`inside ${kind}`, kind)), kind).rejects.toThrow(refusal);
-    await connection.executeQuery(schemaChange('create temporary table scratch (id int)', 'CreateTableNode', { temporary: true }));
+    for (const kind of kinds)
+      await expect(connection.executeQuery(schemaChange(`inside ${kind}`, kind)), kind).rejects.toThrow(refusal);
+    await connection.executeQuery(
+      schemaChange('create temporary table scratch (id int)', 'CreateTableNode', { temporary: true }),
+    );
     await connection.executeQuery(schemaChange('drop temporary table scratch', 'DropTableNode', { temporary: true }));
     await connection.executeQuery(raw('insert into t values (1)'));
     await driver.commitTransaction(connection);
@@ -564,6 +695,7 @@ describe('on MySQL, the MarmeonDriver', () => {
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'mysql', target: 'fake' });
     const isolation = await driver.isolate();
     const connection = await driver.acquireConnection();
+
     await connection.executeQuery(raw('insert into t values (1)'));
     await expect(connection.executeQuery(schemaChange('create table t2 (id int)'))).rejects.toThrow(refusal);
     await isolation.rollback();
@@ -574,9 +706,13 @@ describe('on MySQL, the MarmeonDriver', () => {
   it('marks the rollback that ends a pinned isolation when the driver is destroyed with it open', async () => {
     const { sent, inner } = recording();
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'mysql', target: 'fake' });
+
     await driver.isolate();
     await driver.destroy();
-    expect(sent.map((statement) => [statement.sql, statement.control])).toEqual([['begin', 'begin'], ['rollback', 'rollback']]);
+    expect(sent.map((statement) => [statement.sql, statement.control])).toEqual([
+      ['begin', 'begin'],
+      ['rollback', 'rollback'],
+    ]);
   });
 
   it('lets the other drivers run a schema change of the builder inside a transaction: only MySQL commits at one', async () => {
@@ -584,13 +720,16 @@ describe('on MySQL, the MarmeonDriver', () => {
       const { sent, inner } = recording();
       const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: sqlDriver, target: 'fake' });
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       await connection.executeQuery(schemaChange('create table inside (id int)'));
       await driver.commitTransaction(connection);
-      expect(sent.map((statement) => statement.sql), sqlDriver).toContain('create table inside (id int)');
+      expect(
+        sent.map((statement) => statement.sql),
+        sqlDriver,
+      ).toContain('create table inside (id int)');
     }
   });
-
 
   it('seals a connection while the outermost commit is under way and after a failed one — until rollback() — and not after one that succeeded; a savepoint’s release seals nothing', async () => {
     for (const sqlDriver of ['mysql', 'pgsql'] as const) {
@@ -598,16 +737,24 @@ describe('on MySQL, the MarmeonDriver', () => {
       let failing = false;
       const base = fakeDriver(inner);
       const driver = new MarmeonDriver(
-        { ...base, commitTransaction: async (given) => { await base.commitTransaction(given); if (failing) throw new Error('commit failed'); } },
+        {
+          ...base,
+          commitTransaction: async (given) => {
+            await base.commitTransaction(given);
+            if (failing) throw new Error('commit failed');
+          },
+        },
         { name: 'default', driver: sqlDriver, target: 'fake' },
       );
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       await driver.beginTransaction(connection, {});
       await driver.commitTransaction(connection);
       await connection.executeQuery(raw('insert after the release'));
       // A statement sent while the commit is under way: refused, the commit itself goes out.
       const committing = driver.commitTransaction(connection);
+
       await expect(connection.executeQuery(raw('insert during the commit')), sqlDriver).rejects.toBeInstanceOf(TransactionError);
       await committing;
       // The commit succeeded: no frame names the transaction and Kysely has its own flag, so a statement is a plain one again.
@@ -616,13 +763,26 @@ describe('on MySQL, the MarmeonDriver', () => {
       failing = true;
       await expect(driver.commitTransaction(connection)).rejects.toThrow('commit failed');
       failing = false;
-      await expect(connection.executeQuery(raw('insert after the failed commit')), sqlDriver).rejects.toBeInstanceOf(TransactionError);
+      await expect(connection.executeQuery(raw('insert after the failed commit')), sqlDriver).rejects.toBeInstanceOf(
+        TransactionError,
+      );
       // Kysely rolls back next, which is what lifts it.
       await driver.rollbackTransaction(connection);
       await connection.executeQuery(raw('insert after the rollback'));
-      expect(sent.map((statement) => statement.sql), sqlDriver).toEqual([
-        'begin', 'savepoint marmeon_savepoint_1', 'release savepoint marmeon_savepoint_1', 'insert after the release', 'commit',
-        'insert after the commit', 'begin', 'commit', 'rollback', 'insert after the rollback',
+      expect(
+        sent.map((statement) => statement.sql),
+        sqlDriver,
+      ).toEqual([
+        'begin',
+        'savepoint marmeon_savepoint_1',
+        'release savepoint marmeon_savepoint_1',
+        'insert after the release',
+        'commit',
+        'insert after the commit',
+        'begin',
+        'commit',
+        'rollback',
+        'insert after the rollback',
       ]);
     }
   });
@@ -631,16 +791,24 @@ describe('on MySQL, the MarmeonDriver', () => {
     const { sent, inner } = recording();
     const base = fakeDriver(inner);
     const driver = new MarmeonDriver(
-      { ...base, rollbackTransaction: async (given) => { await base.rollbackTransaction(given); throw new Error('rollback failed'); } },
+      {
+        ...base,
+        rollbackTransaction: async (given) => {
+          await base.rollbackTransaction(given);
+          throw new Error('rollback failed');
+        },
+      },
       { name: 'default', driver: 'pgsql', target: 'fake' },
     );
     const connection = await driver.acquireConnection();
+
     await driver.beginTransaction(connection, {});
     await expect(driver.rollbackTransaction(connection)).rejects.toThrow('rollback failed');
     await expect(connection.executeQuery(raw('insert after the failed rollback'))).rejects.toBeInstanceOf(TransactionError);
     await driver.releaseConnection(connection);
     await expect(connection.executeQuery(raw('insert between release and acquire'))).rejects.toBeInstanceOf(TransactionError);
     const again = await driver.acquireConnection();
+
     expect(again).not.toBe(connection);
     await again.executeQuery(raw('insert after the release'));
     await expect(connection.executeQuery(raw('insert through the dead handle'))).rejects.toBeInstanceOf(TransactionError);
@@ -651,6 +819,7 @@ describe('on MySQL, the MarmeonDriver', () => {
     const { sent, inner } = recording();
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'mysql', target: 'fake' });
     const reserved = await driver.acquireConnection();
+
     await reserved.executeQuery(raw('create table ledger (id int)'));
     await driver.beginTransaction(reserved, {});
     await reserved.executeQuery(raw('insert into ledger values (1)'));
@@ -661,8 +830,15 @@ describe('on MySQL, the MarmeonDriver', () => {
     await driver.commitTransaction(reserved);
     await reserved.executeQuery(raw('select * from ledger'));
     expect(sent.map((statement) => statement.sql)).toEqual([
-      'create table ledger (id int)', 'begin', 'insert into ledger values (1)', 'commit', 'alter table ledger add column note text',
-      'begin', 'update ledger set id = 2', 'commit', 'select * from ledger',
+      'create table ledger (id int)',
+      'begin',
+      'insert into ledger values (1)',
+      'commit',
+      'alter table ledger add column note text',
+      'begin',
+      'update ledger set id = 2',
+      'commit',
+      'select * from ledger',
     ]);
   });
 
@@ -671,13 +847,19 @@ describe('on MySQL, the MarmeonDriver', () => {
       const { sent, inner } = recording();
       const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: sqlDriver, target: 'fake' });
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       await connection.executeQuery(raw('commit'));
       await driver.commitTransaction(connection);
       await driver.beginTransaction(connection, {});
       await driver.rollbackTransaction(connection);
       const marks = sent.map((statement) => statement.control);
-      expect(marks, sqlDriver).toEqual(sqlDriver === 'mysql' ? ['begin', undefined, 'commit', 'begin', 'rollback'] : [undefined, undefined, undefined, undefined, undefined]);
+
+      expect(marks, sqlDriver).toEqual(
+        sqlDriver === 'mysql'
+          ? ['begin', undefined, 'commit', 'begin', 'rollback']
+          : [undefined, undefined, undefined, undefined, undefined],
+      );
     }
   });
 });
@@ -694,14 +876,18 @@ describe.each(drivers)('one query at a time on a shared connection on %s', (driv
     const { default: pg } = await import('pg');
     const running = new WeakMap<object, number>();
     const query = pg.Client.prototype.query;
+
     vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: object, ...args: unknown[]) {
       const now = (running.get(this) ?? 0) + 1;
+
       running.set(this, now);
       most = Math.max(most, now);
       const done = () => running.set(this, (running.get(this) ?? 1) - 1);
       const result = (query as (...args: unknown[]) => unknown).apply(this, args);
+
       if (result instanceof Promise) void result.then(done, done);
       else done();
+
       return result;
     } as typeof query);
   });
@@ -710,11 +896,17 @@ describe.each(drivers)('one query at a time on a shared connection on %s', (driv
     await close();
   });
 
-  const twenty = () => Promise.all(Array.from({ length: 20 }, (_, i) => sql<{ n: number | string }>`select ${i} as n`.execute(connections.get()).then(({ rows }) => Number(rows[0]!.n))));
+  const twenty = () =>
+    Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        sql<{ n: number | string }>`select ${i} as n`.execute(connections.get()).then(({ rows }) => Number(rows[0]!.n)),
+      ),
+    );
 
   it('Promise.all inside a transaction — all answered, in order, never two at once on its connection', async () => {
     most = 0;
     const numbers = await connections.transaction(() => twenty());
+
     expect(numbers).toEqual(Array.from({ length: 20 }, (_, i) => i));
     if (driver === 'pgsql') expect(most).toBe(1);
   });
@@ -722,19 +914,26 @@ describe.each(drivers)('one query at a time on a shared connection on %s', (driv
   it('Promise.all on a test’s isolated connection — two requests at once', async () => {
     most = 0;
     const isolation = await connections.isolate();
+
     try {
       const [a, b] = await Promise.all([twenty(), twenty()]);
+
       expect(a).toEqual(b);
     } finally {
       await isolation.rollback();
     }
+
     if (driver === 'pgsql') expect(most).toBe(1);
   });
 });
 
 // Work that arrives after a transaction ended, at every tick of the window after its commit, on a dialect that counts what it hands out and takes back.
 describe('work that arrives after the commit of a transaction, tick by tick', () => {
-  const settle = (work: Promise<unknown>) => work.then(() => 'ran', (error: unknown) => error);
+  const settle = (work: Promise<unknown>) =>
+    work.then(
+      () => 'ran',
+      (error: unknown) => error,
+    );
 
   async function sweep(ticks: number) {
     const log: string[] = [];
@@ -759,22 +958,32 @@ describe('work that arrives after the commit of a transaction, tick by tick', ()
         if (event.level === 'query' && event.query.sql === 'commit' && !late) late = start();
       },
     });
-    const transaction = (title: string) => runTransaction(driver, 'default', () => db.transaction().execute((trx) => trx.insertInto('t').values({ title }).execute()));
+    const transaction = (title: string) =>
+      runTransaction(driver, 'default', () => db.transaction().execute((trx) => trx.insertInto('t').values({ title }).execute()));
     const start = async () => {
       for (let tick = 0; tick < ticks; tick++) await new Promise((resolve) => setImmediate(resolve));
-      return [await settle(transaction('late, nested')), await settle(db.insertInto('t').values({ title: 'late, plain' }).execute())];
+
+      return [
+        await settle(transaction('late, nested')),
+        await settle(db.insertInto('t').values({ title: 'late, plain' }).execute()),
+      ];
     };
+
     await transaction('first');
     const results = await late;
+
     await db.destroy();
+
     return { log, results, acquired, released };
   }
 
   it('refuses a nested transaction() and a plain query started in the call chain of the commit, at every tick — never sent, never released twice', async () => {
     for (let ticks = 0; ticks <= 30; ticks++) {
       const { log, results, acquired, released } = await within(sweep(ticks));
+
       for (const result of results ?? []) expect(result, `after ${ticks} ticks`).toBeInstanceOf(TransactionError);
       const afterCommit = log.slice(log.indexOf('start commit'));
+
       expect(
         afterCommit.filter((entry) => /^start (insert|begin|savepoint)/.test(entry)),
         `after ${ticks} ticks`,
@@ -796,7 +1005,18 @@ describe('a query that took the transaction’s connection before the transactio
     const driver = new MarmeonDriver(
       { ...base, acquireConnection: async () => (acquired++, inner), releaseConnection: async () => void released++ },
       // The metadata load of a connection handed out, held up while a query is on its way.
-      { name: 'default', driver: 'pgsql', target: 'fake', metadata: { managed: true, refresh: async () => void (waiting && (await gate)), release() {}, holds: () => false, invalidate() {} } as never },
+      {
+        name: 'default',
+        driver: 'pgsql',
+        target: 'fake',
+        metadata: {
+          managed: true,
+          refresh: async () => void (waiting && (await gate)),
+          release() {},
+          holds: () => false,
+          invalidate() {},
+        } as never,
+      },
     );
     const db = new Kysely<any>({
       dialect: {
@@ -807,11 +1027,19 @@ describe('a query that took the transaction’s connection before the transactio
       },
     });
     let late!: Promise<unknown>;
+
     await runTransaction(driver, 'default', () =>
       db.transaction().execute(async (trx) => {
         await trx.insertInto('t').values({ title: 'inside' }).execute();
         waiting = true;
-        late = db.insertInto('t').values({ title: 'late' }).execute().then(() => 'ran', (error: unknown) => error);
+        late = db
+          .insertInto('t')
+          .values({ title: 'late' })
+          .execute()
+          .then(
+            () => 'ran',
+            (error: unknown) => error,
+          );
       }),
     );
     // The transaction committed and released its connection while the query still waits for the metadata.
@@ -833,24 +1061,43 @@ describe('a nested transaction that began before its parent ended', () => {
     const base = fakeDriver(inner);
     const driver = new MarmeonDriver(
       { ...base, releaseConnection: async () => void released++ },
-      { name: 'default', driver: 'pgsql', target: 'fake', metadata: { managed: true, refresh: async () => void (waiting && (await gate)), release() {}, holds: () => false, invalidate() {} } as never },
+      {
+        name: 'default',
+        driver: 'pgsql',
+        target: 'fake',
+        metadata: {
+          managed: true,
+          refresh: async () => void (waiting && (await gate)),
+          release() {},
+          holds: () => false,
+          invalidate() {},
+        } as never,
+      },
     );
     const { late: nested } = await runTransaction(driver, 'default', async () => {
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       waiting = true;
       // Starts its acquisition inside the transaction and waits for the metadata.
       const late = runTransaction(driver, 'default', async () => {
         const own = await driver.acquireConnection();
+
         await driver.beginTransaction(own, {});
         await own.executeQuery(raw('insert late nested'));
         await driver.commitTransaction(own);
-      }).then(() => 'ran', (error: unknown) => error);
+      }).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
+
       await connection.executeQuery(raw('insert outer'));
       await driver.commitTransaction(connection);
       await driver.releaseConnection(connection);
+
       return { late };
     });
+
     // The outer transaction committed, lifted its seal and released; now the wait ends.
     open();
     expect(await nested).toBeInstanceOf(TransactionFinishedError);
@@ -865,17 +1112,26 @@ describe('what a transaction counts as its own', () => {
     const other = new CountingConnection([]);
     let handedOut = 0;
     // The unchecked connection is a connection of its own, not the transaction's.
-    const driver = new MarmeonDriver({ ...fakeDriver(inner), acquireConnection: async () => (handedOut++ === 0 ? inner : other) }, { name: 'default', driver: 'pgsql', target: 'fake' });
+    const driver = new MarmeonDriver(
+      { ...fakeDriver(inner), acquireConnection: async () => (handedOut++ === 0 ? inner : other) },
+      { name: 'default', driver: 'pgsql', target: 'fake' },
+    );
     const unchecked = new UncheckedDriver(driver);
     const late = await runTransaction(driver, 'default', async () => {
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       await unchecked.releaseConnection(await unchecked.acquireConnection());
       await connection.executeQuery(raw('insert inside'));
       await driver.commitTransaction(connection);
+
       // The commit succeeded, so only the frame can tell this write from a plain one.
-      return connection.executeQuery(raw('insert late')).then(() => 'ran', (error: unknown) => error);
+      return connection.executeQuery(raw('insert late')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
     });
+
     expect(late).toBeInstanceOf(TransactionFinishedError);
   });
 
@@ -885,19 +1141,27 @@ describe('what a transaction counts as its own', () => {
     const infra = new InfrastructureDriver({ main: driver, peers: () => [driver] });
     const { chain, outstanding } = await runTransaction(driver, 'default', async () => {
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       // A query that already took the transaction's connection and keeps it: the frame's count stays above zero.
       const outstanding = await driver.acquireConnection();
+
       await connection.executeQuery(raw('insert inside'));
       await driver.commitTransaction(connection);
       // The transaction's own release: exactly one acquisition of the frame is left.
       await driver.releaseConnection(connection);
+
       return { chain: AsyncLocalStorage.snapshot(), outstanding };
     });
     const late = await chain(async () => {
       await infra.releaseConnection(await infra.acquireConnection());
-      return outstanding.executeQuery(raw('insert late')).then(() => 'ran', (error: unknown) => error);
+
+      return outstanding.executeQuery(raw('insert late')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
     });
+
     expect(late).toBeInstanceOf(TransactionFinishedError);
   });
 
@@ -907,19 +1171,27 @@ describe('what a transaction counts as its own', () => {
     const infra = new InfrastructureDriver({ main: driver, peers: () => [driver] });
     const chain = await runTransaction(driver, 'default', async () => {
       const connection = await driver.acquireConnection();
+
       await driver.beginTransaction(connection, {});
       // A query's lease with a stream that is read no further: the commit ends it and takes the lease back.
       const lease = await driver.acquireConnection();
       const stream = lease.streamQuery(raw('stream'), 1);
+
       await stream.next();
       await driver.commitTransaction(connection);
       await driver.releaseConnection(connection);
+
       return AsyncLocalStorage.snapshot();
     });
     const infrastructure = await chain(async () => {
       const connection = await infra.acquireConnection();
-      return connection.executeQuery(raw('infrastructure work')).then(() => 'ran', (error: unknown) => error);
+
+      return connection.executeQuery(raw('infrastructure work')).then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
     });
+
     expect(infrastructure).toBe('ran');
   });
 
@@ -936,6 +1208,7 @@ describe('what a transaction counts as its own', () => {
       },
     });
     let stream!: AsyncIterator<unknown>;
+
     await db.transaction().execute(async (trx) => {
       stream = trx.selectFrom('t').selectAll().stream(1)[Symbol.asyncIterator]();
       await stream.next();
@@ -949,8 +1222,10 @@ describe('what a transaction counts as its own', () => {
     const inner = new CountingConnection([]);
     const driver = new MarmeonDriver(fakeDriver(inner), { name: 'default', driver: 'pgsql', target: 'fake' });
     const connection = await driver.acquireConnection();
+
     await driver.beginTransaction(connection, {});
     const stream = connection.streamQuery(raw('stream'), 1);
+
     await stream.next();
     // A query of the connection's own, taking its turn, ends the stream; the lease of a transaction stays.
     await canonicalConnection(connection).executeQuery(raw('other'));
@@ -960,26 +1235,38 @@ describe('what a transaction counts as its own', () => {
   });
 
   it('walks past a transaction of another connection when it looks for an ended savepoint around a late transaction', async () => {
-    const fake = () => new MarmeonDriver(fakeDriver(new CountingConnection([])), { name: 'default', driver: 'pgsql', target: 'fake' });
+    const fake = () =>
+      new MarmeonDriver(fakeDriver(new CountingConnection([])), { name: 'default', driver: 'pgsql', target: 'fake' });
     const first = fake();
     const second = fake();
     const late = await runTransaction(first, 'first', async () => {
       const outer = await first.acquireConnection();
+
       await first.beginTransaction(outer, {});
+
       return runTransaction(first, 'first', async () => {
         const savepoint = await first.acquireConnection();
+
         await first.beginTransaction(savepoint, {});
+
         return runTransaction(second, 'second', async () => {
           const other = await second.acquireConnection();
+
           await second.beginTransaction(other, {});
           // The savepoint ended on the driver's side while its transaction is still open in the call chain.
           await first.rollbackTransaction(savepoint);
-          const outcome = await runTransaction(first, 'first', () => first.acquireConnection()).then(() => 'ran', (error: unknown) => error);
+          const outcome = await runTransaction(first, 'first', () => first.acquireConnection()).then(
+            () => 'ran',
+            (error: unknown) => error,
+          );
+
           await second.commitTransaction(other);
+
           return outcome;
         });
       });
     });
+
     expect(late).toBeInstanceOf(TransactionFinishedError);
   });
 });

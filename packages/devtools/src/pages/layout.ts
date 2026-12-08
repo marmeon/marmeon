@@ -37,13 +37,27 @@ export const TITLES: Readonly<Record<EntryType, string>> = {
 };
 
 /** The entry types in the navigation's order. */
-const NAV_TYPES: readonly EntryType[] = ['request', 'query', 'job', 'mail', 'notification', 'log', 'exception', 'event', 'live', 'command', 'browser'];
+const NAV_TYPES: readonly EntryType[] = [
+  'request',
+  'query',
+  'job',
+  'mail',
+  'notification',
+  'log',
+  'exception',
+  'event',
+  'live',
+  'command',
+  'browser',
+];
 
 /** A link inside the devtools: `path` under the base, with the query's set values. */
 export function href(path: string, query: Readonly<Record<string, string | undefined>> = {}): string {
   const search = new URLSearchParams();
+
   for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') search.set(key, value);
   const text = search.toString();
+
   return `${BASE}${path}${text ? `?${text}` : ''}`;
 }
 
@@ -66,7 +80,9 @@ export interface LayoutOptions {
 
 /** A whole page: header, navigation, the content, the inline style and script (both allowed by hash, `PAGE_CSP`). */
 export function layout(options: LayoutOptions, content: Html): string {
-  const nav = (key: LayoutOptions['current'], path: string, label: string) => html`<a href="${BASE}${path}"${options.current === key ? raw(' class="current" aria-current="page"') : ''}>${label}</a>`;
+  const nav = (key: LayoutOptions['current'], path: string, label: string) =>
+    html`<a href="${BASE}${path}"${options.current === key ? raw(' class="current" aria-current="page"') : ''}>${label}</a>`;
+
   return html`<!doctype html>
 <html lang="en">
 <head>
@@ -115,6 +131,7 @@ export function bytesText(bytes: number): string {
 /** `12.3 ms`, `1.24 s`. */
 export function duration(ms: number | undefined): string {
   if (ms === undefined) return '';
+
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms >= 10 ? Math.round(ms) : Math.round(ms * 10) / 10} ms`;
 }
 
@@ -123,6 +140,7 @@ const pad = (value: number, width = 2) => String(value).padStart(width, '0');
 /** The time of day (the server's zone) with milliseconds; the full date on hover. */
 export function time(at: number): Html {
   const date = new Date(at);
+
   return html`<time datetime="${date.toISOString()}" title="${date.toString()}">${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}</time>`;
 }
 
@@ -130,6 +148,7 @@ export function time(at: number): Html {
 export function minute(at: number): Html {
   const date = new Date(at);
   const today = new Date().toDateString() === date.toDateString();
+
   return html`<time datetime="${date.toISOString()}" title="${date.toString()}">${today ? '' : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `}${pad(date.getHours())}:${pad(date.getMinutes())}</time>`;
 }
 
@@ -140,14 +159,18 @@ export function badge(text: string, kind = '', title?: string): Html {
 
 /** Pretty JSON in a block — escaped like everything else. */
 export function json(value: unknown): Html {
-  if (value === undefined || value === null || (typeof value === 'object' && Object.keys(value).length === 0)) return html`<p class="empty">None.</p>`;
+  if (value === undefined || value === null || (typeof value === 'object' && Object.keys(value).length === 0))
+    return html`<p class="empty">None.</p>`;
+
   return html`<pre class="block">${JSON.stringify(value, null, 2)}</pre>`;
 }
 
 /** A two-column table of labels and values (values are text or `Html`). */
 export function keyValues(rows: readonly (readonly [string, unknown])[]): Html {
   const shown = rows.filter(([, value]) => value !== undefined && value !== '' && value !== null);
+
   if (shown.length === 0) return html`<p class="empty">None.</p>`;
+
   return html`<table class="kv">${shown.map(([key, value]) => html`<tr><th>${key}</th><td>${value}</td></tr>`)}</table>`;
 }
 
@@ -159,5 +182,6 @@ export function section(title: string, content: Html | string, id?: string): Htm
 /** The first line of a text, at most `max` characters. */
 export function firstLine(text: string, max = 160): string {
   const line = text.split('\n')[0] ?? '';
+
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }

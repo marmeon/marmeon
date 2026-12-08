@@ -19,12 +19,15 @@ export const OXC_TRANSFORM_RANGE = '>=0.157.0 <1.0.0';
 export function tsxFileOf(url: string): string | undefined {
   if (!url.startsWith('file:')) return undefined;
   let file: string;
+
   try {
     file = fileURLToPath(url);
   } catch {
     return undefined; // not a file path (an encoded separator, a foreign host): the loader's own error is the answer
   }
+
   if (!/\.tsx$/i.test(file) || file.split(/[\\/]/).includes('node_modules')) return undefined;
+
   return file;
 }
 
@@ -32,7 +35,9 @@ export function tsxFileOf(url: string): string | undefined {
 function candidate(rel: string): boolean {
   if (rel === '' || isAbsolute(rel) || rel.includes('\\') || rel.includes('\0')) return false;
   const segments = rel.split(sep);
+
   if (segments.includes('..') || segments.includes('node_modules')) return false;
+
   return matchesGlob(segments.join('/'), MAIL_VIEW);
 }
 
@@ -49,17 +54,23 @@ export function mailViewRefusal(root: string, file: string): string | undefined 
 function judge(root: string, file: string): { refusal: string; real?: undefined } | { refusal?: undefined; real: string } {
   let realRoot: string;
   let real: string;
+
   try {
     realRoot = realpathSync.native(root);
     real = realpathSync.native(file);
   } catch {
     return { refusal: `${file} cannot be resolved` };
   }
+
   const absolute = resolve(file);
   const written = candidate(relative(realRoot, absolute)) || candidate(relative(resolve(root), absolute));
+
   if (written && candidate(relative(realRoot, real))) return { real };
   const shown = relative(realRoot, absolute);
-  return { refusal: `${shown.startsWith('..') || isAbsolute(shown) ? file : shown.split(sep).join('/')} is TSX outside modules/<module>/mail/. On the server, TSX is loaded only for mail views; a page's view is rendered by Vite: name it, do not import it.` };
+
+  return {
+    refusal: `${shown.startsWith('..') || isAbsolute(shown) ? file : shown.split(sep).join('/')} is TSX outside modules/<module>/mail/. On the server, TSX is loaded only for mail views; a page's view is rendered by Vite: name it, do not import it.`,
+  };
 }
 
 /** Whether `file` is a mail view of the app in `root` (see {@link mailViewRefusal}). */
@@ -74,7 +85,10 @@ const jsxOfRoot = new Map<string, { importSource: string }>();
 
 /** JSON with comments and trailing commas (a `tsconfig.json`). */
 function parseJsonc(text: string): unknown {
-  const withoutComments = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match) => (match.startsWith('"') ? match : ' '));
+  const withoutComments = text
+    .replace(/^\uFEFF/, '')
+    .replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match) => (match.startsWith('"') ? match : ' '));
+
   return JSON.parse(withoutComments.replace(/"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])/g, (match) => (match.startsWith('"') ? match : '')));
 }
 
@@ -85,37 +99,58 @@ function parseJsonc(text: string): unknown {
  */
 export function jsxOptions(root: string): { importSource: string } {
   const cached = jsxOfRoot.get(root);
+
   if (cached) return cached;
   const path = join(root, 'tsconfig.json');
   let compilerOptions: Record<string, unknown> = {};
   let text: string | undefined;
+
   try {
     text = readFileSync(path, 'utf8');
   } catch (error) {
-    if ((error as { code?: unknown }).code !== 'ENOENT') throw new ConfigError(`${path} cannot be read (${(error as { code?: unknown }).code ?? 'unknown error'}), so the JSX setting of the mail views is unknown.`);
+    if ((error as { code?: unknown }).code !== 'ENOENT')
+      throw new ConfigError(
+        `${path} cannot be read (${(error as { code?: unknown }).code ?? 'unknown error'}), so the JSX setting of the mail views is unknown.`,
+      );
     // No tsconfig.json: the defaults.
   }
+
   if (text !== undefined) {
     let parsed: unknown;
+
     try {
       parsed = parseJsonc(text);
     } catch {
       throw new ConfigError(`${path} is not valid JSON, so the JSX setting of the mail views cannot be read.`);
     }
+
     const options = (parsed as { compilerOptions?: unknown } | null)?.compilerOptions;
-    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) throw new ConfigError(`${path}: "compilerOptions" must be an object.`);
+
+    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options)))
+      throw new ConfigError(`${path}: "compilerOptions" must be an object.`);
     compilerOptions = (options ?? {}) as Record<string, unknown>;
   }
+
   const jsx = compilerOptions.jsx;
+
   if (jsx !== undefined && (typeof jsx !== 'string' || !['react-jsx', 'react-jsxdev'].includes(jsx.toLowerCase()))) {
-    throw new ConfigError(`${path}: "jsx" is ${JSON.stringify(jsx)}; mail views are compiled with the automatic runtime — set "jsx": "react-jsx" (or leave it out).`);
+    throw new ConfigError(
+      `${path}: "jsx" is ${JSON.stringify(jsx)}; mail views are compiled with the automatic runtime — set "jsx": "react-jsx" (or leave it out).`,
+    );
   }
+
   const importSource = compilerOptions.jsxImportSource ?? 'react';
+
   if (typeof importSource !== 'string' || !IMPORT_SOURCE.test(importSource)) {
-    throw new ConfigError(`${path}: "jsxImportSource" must be a package name such as "react", not ${JSON.stringify(importSource)}.`);
+    throw new ConfigError(
+      `${path}: "jsxImportSource" must be a package name such as "react", not ${JSON.stringify(importSource)}.`,
+    );
   }
+
   const options = { importSource };
+
   jsxOfRoot.set(root, options);
+
   return options;
 }
 
@@ -124,16 +159,24 @@ let transformer: typeof OxcTransform | undefined;
 function oxcTransform(): typeof OxcTransform {
   if (transformer) return transformer;
   let loaded: typeof OxcTransform;
+
   try {
     loaded = createRequire(import.meta.url)('oxc-transform') as typeof OxcTransform;
   } catch (error) {
     if ((error as { code?: unknown }).code !== 'MODULE_NOT_FOUND') throw error;
-    throw new ConfigError(`Mail views are TSX and need oxc-transform to be compiled. Install it: pnpm add -D "oxc-transform@${OXC_TRANSFORM_RANGE}"`);
+    throw new ConfigError(
+      `Mail views are TSX and need oxc-transform to be compiled. Install it: pnpm add -D "oxc-transform@${OXC_TRANSFORM_RANGE}"`,
+    );
   }
+
   if (typeof (loaded as Partial<typeof OxcTransform> | null)?.transformSync !== 'function') {
-    throw new ConfigError(`The installed oxc-transform has no transformSync; mail views need a version in ${OXC_TRANSFORM_RANGE}. Install it: pnpm add -D "oxc-transform@${OXC_TRANSFORM_RANGE}"`);
+    throw new ConfigError(
+      `The installed oxc-transform has no transformSync; mail views need a version in ${OXC_TRANSFORM_RANGE}. Install it: pnpm add -D "oxc-transform@${OXC_TRANSFORM_RANGE}"`,
+    );
   }
+
   transformer = loaded;
+
   return transformer;
 }
 
@@ -141,6 +184,7 @@ function oxcTransform(): typeof OxcTransform {
 export function mailViewTransformerAvailable(): boolean {
   try {
     oxcTransform();
+
     return true;
   } catch (error) {
     if (error instanceof ConfigError) return false;
@@ -153,7 +197,11 @@ export function mailViewTransformerAvailable(): boolean {
  * automatic runtime of `importSource`, an inline source map appended. oxc-transform is loaded on the first call and synchronously — the load
  * hook cannot await. A syntax error becomes a `SyntaxError` that names `file:line:column`. `sourceName` is what the source map calls the source (default `file`): the build passes the file's own name, which resolves beside the script, so no build-machine path ends up in an artifact.
  */
-export function compileMailView(file: string, source: string, { importSource, sourceName }: { importSource: string; sourceName?: string }): string {
+export function compileMailView(
+  file: string,
+  source: string,
+  { importSource, sourceName }: { importSource: string; sourceName?: string },
+): string {
   const result = oxcTransform().transformSync(sourceName ?? file, source, {
     lang: 'tsx',
     sourceType: 'module',
@@ -162,8 +210,10 @@ export function compileMailView(file: string, source: string, { importSource, so
     sourcemap: true,
   });
   const failure = result.errors.find((error) => error.severity === 'Error');
+
   if (failure) throw compileError(file, source, failure);
   const map = Buffer.from(JSON.stringify(result.map)).toString('base64');
+
   return `${result.code}\n//# sourceMappingURL=data:application/json;base64,${map}\n`;
 }
 
@@ -179,13 +229,17 @@ function compileError(file: string, source: string, failure: OxcTransform.OxcErr
   const column = before.length - (before.lastIndexOf('\n') + 1) + 1; // UTF-16 units of the decoded text, like the line
   const error = new SyntaxError(`${file}:${line}:${column} — ${failure.message}`);
   const text = source.split('\n')[line - 1] ?? '';
+
   error.stack = `${file}:${line}\n${text}\n${' '.repeat(column - 1)}^\n\n${error.name}: ${error.message}`;
+
   return error;
 }
 
 /** What the load hook does with a `.tsx` file outside `node_modules`: refuse it, or return its path after symlinks (the file that was judged) — read that one. */
 export function mailViewPath(root: string, file: string): string {
   const verdict = judge(root, file);
+
   if (verdict.refusal !== undefined) throw new Error(verdict.refusal);
+
   return verdict.real;
 }

@@ -10,7 +10,22 @@ import { land } from './land.ts';
 import { MERGE_MARKS, pick } from './merge.ts';
 import { partialReloadHeaders } from './request.ts';
 
-type PropsCore = Pick<NavigatorCore, 'window' | 'cache' | 'page' | 'key' | 'left' | 'transitioning' | 'request' | 'send' | 'read' | 'draw' | 'paint' | 'setPage' | 'props'>;
+type PropsCore = Pick<
+  NavigatorCore,
+  | 'window'
+  | 'cache'
+  | 'page'
+  | 'key'
+  | 'left'
+  | 'transitioning'
+  | 'request'
+  | 'send'
+  | 'read'
+  | 'draw'
+  | 'paint'
+  | 'setPage'
+  | 'props'
+>;
 
 /** The deferred props one navigator loads in the background. */
 export class PropLoader {
@@ -44,6 +59,7 @@ export class PropLoader {
     if (!page.deferredProps) return;
     for (const [group, props] of Object.entries(page.deferredProps)) {
       const id = `${key} ${group}`;
+
       if (props.length === 0 || this.#loading.has(id)) continue;
       // On its way in the document's stream: not asked for.
       if (key === this.#firstKey && this.#streaming.has(group)) continue;
@@ -62,25 +78,42 @@ export class PropLoader {
     if (!this.#streaming.delete(group) || this.#core.left) return;
     const key = this.#firstKey;
     const page = this.#firstPage;
+
     if (streamed === null) {
       // Not streamed after all: loaded like any deferred group — for the first page when it is on screen (else when it is shown again).
       if (this.#core.key === key) this.#core.props.load();
+
       return;
     }
+
     const doc = this.#core.window.document;
-    if (doc?.readyState === 'loading' && doc.addEventListener) await new Promise<void>((done) => doc.addEventListener!('DOMContentLoaded', done, { once: true }));
+
+    if (doc?.readyState === 'loading' && doc.addEventListener)
+      await new Promise<void>((done) => doc.addEventListener!('DOMContentLoaded', done, { once: true }));
     if (key === undefined) return;
     // Only the props of this group are taken: the block is data from the document, never the page's component, URL or other props.
-    await land(this.#core, key, page, { ...page, ...pick(streamed, MERGE_MARKS), props: pick(streamed.props, page.deferredProps?.[group] ?? []), deferredProps: undefined });
+    await land(this.#core, key, page, {
+      ...page,
+      ...pick(streamed, MERGE_MARKS),
+      props: pick(streamed.props, page.deferredProps?.[group] ?? []),
+      deferredProps: undefined,
+    });
   }
 
   async #loadGroup(key: string, page: PageObject, props: readonly string[]): Promise<void> {
     const visit: Visit = { url: page.url, method: 'get', async: true };
+
     await this.#core.request(visit, {}, async (signal) => {
-      const response = await this.#core.send(page.url, { method: 'get', headers: partialReloadHeaders(page.component, props, undefined), signal });
+      const response = await this.#core.send(page.url, {
+        method: 'get',
+        headers: partialReloadHeaders(page.component, props, undefined),
+        signal,
+      });
       const loaded = await this.#core.read(response, { replace: true, failed: true }, visit, {});
+
       // Another page (signed out meanwhile: the login page) is not what was asked for — the fallback stays.
       if (!loaded || loaded.component !== page.component) return undefined;
+
       // Only the group's props: what comes `always` (the shared errors) belongs to the request that showed the page.
       return land(this.#core, key, page, { ...loaded, props: pick(loaded.props, props) });
     });

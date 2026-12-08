@@ -38,10 +38,13 @@ describe('<Head> hydrating after the first pass', () => {
       </HeadContext.Provider>
     );
     const container = document.body.appendChild(document.createElement('div'));
+
     container.innerHTML = renderToString(tree());
     hydrateRoot(container, tree());
     // Not in `act`: the test hydrates outside the act environment, so it polls for the Suspense boundary to hydrate.
-    await untilOutsideAct(() => expect([...document.head.querySelectorAll('[data-marmeon-head="client"]')].slice(1)).toEqual(inner));
+    await untilOutsideAct(() =>
+      expect([...document.head.querySelectorAll('[data-marmeon-head="client"]')].slice(1)).toEqual(inner),
+    );
     expect(document.head.querySelectorAll('script[src="/inner.js"]')).toHaveLength(1);
     expect(document.head.querySelectorAll('[data-marmeon-head="ssr-tag"]')).toHaveLength(0);
   });

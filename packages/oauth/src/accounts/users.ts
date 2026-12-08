@@ -28,7 +28,10 @@ export interface SocialUserProvider<U = AuthUser> {
    * throw both undo it. It runs once: on MySQL a deadlock in that transaction (two first sign-ins of one provider account can make one)
    * rolls it back and reaches the caller as an error to retry, so this is never called again for the same sign-in.
    */
-  create(social: SocialUser & { readonly email: string }, options: { readonly emailVerified: boolean }): Promise<Result<U, { readonly kind: 'duplicate' }>>;
+  create(
+    social: SocialUser & { readonly email: string },
+    options: { readonly emailVerified: boolean },
+  ): Promise<Result<U, { readonly kind: 'duplicate' }>>;
 }
 
 /** The binding of the app's {@link SocialUserProvider}. */

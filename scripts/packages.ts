@@ -27,11 +27,13 @@ export interface FrameworkPackage {
 /** Every published package of the repository: `packages/*` with a `package.json` that is not private. */
 export function frameworkPackages(root: string): FrameworkPackage[] {
   const packages = join(root, 'packages');
+
   return readdirSync(packages, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && existsSync(join(packages, entry.name, 'package.json')))
     .map((entry) => {
       const dir = join(packages, entry.name);
       const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as PackageManifest;
+
       return { name: manifest.name, short: entry.name, dir, manifest };
     })
     .filter((pkg) => pkg.manifest.private !== true)
@@ -50,16 +52,28 @@ export interface PackedPackage {
 /** `pnpm pack` of every published framework package into `destination` (one pnpm process); throws with pnpm's output on failure. A private package is not packed, so no tarball of it lands in `destination`. */
 export function packAll(root: string, destination: string): PackedPackage[] {
   const published = frameworkPackages(root).map((pkg) => pkg.name);
-  const result = spawnSync('pnpm', ['--recursive', ...published.flatMap((name) => ['--filter', name]), 'pack', '--pack-destination', destination, '--json'], {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (result.status !== 0) throw new Error(`pnpm pack failed (exit ${result.status ?? result.signal}):\n${result.stderr}${result.stdout}`);
+  const result = spawnSync(
+    'pnpm',
+    ['--recursive', ...published.flatMap((name) => ['--filter', name]), 'pack', '--pack-destination', destination, '--json'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+
+  if (result.status !== 0)
+    throw new Error(`pnpm pack failed (exit ${result.status ?? result.signal}):\n${result.stderr}${result.stdout}`);
   type Packed = { name: string; version: string; filename: string; files: { path: string }[] };
   const output = JSON.parse(result.stdout) as Packed | Packed[];
+
   return (Array.isArray(output) ? output : [output])
-    .map((pkg) => ({ name: pkg.name, version: pkg.version, tarball: pkg.filename, files: pkg.files.map((file) => file.path).sort() }))
+    .map((pkg) => ({
+      name: pkg.name,
+      version: pkg.version,
+      tarball: pkg.filename,
+      files: pkg.files.map((file) => file.path).sort(),
+    }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -88,7 +102,11 @@ export const DRIVER_RULE: Readonly<Record<string, Readonly<Record<string, Driver
   // Passkey verification is security-critical and passkeys are a required standard: a proven implementation, imported by the `passkeys` subpath only.
   auth: { '@simplewebauthn/server': 'dependency' },
   mail: { nodemailer: 'dependency', mjml: 'optional peer' },
-  storage: { '@aws-sdk/client-s3': 'optional peer', '@aws-sdk/s3-request-presigner': 'optional peer', '@aws-sdk/s3-presigned-post': 'optional peer' },
+  storage: {
+    '@aws-sdk/client-s3': 'optional peer',
+    '@aws-sdk/s3-request-presigner': 'optional peer',
+    '@aws-sdk/s3-presigned-post': 'optional peer',
+  },
   // The builders' shape is public API and the secret guard is tested against one version: exact.
   database: { pg: 'optional peer', mysql2: 'optional peer', kysely: 'exact dependency' },
   // The protocol and the tool schemas of `marmeon mcp` are tested against one version; only `src/mcp/` loads it, and only that command.
@@ -97,7 +115,12 @@ export const DRIVER_RULE: Readonly<Record<string, Readonly<Record<string, Driver
   server: { vite: 'peer' },
   vite: { vite: 'peer' },
   // The components of `@marmeon/react/mail` stand on it, in the one version their props are tested against; an app never installs or imports it.
-  react: { react: 'peer', 'react-dom': 'peer', '@tanstack/react-table': 'optional peer', '@faire/mjml-react': 'exact dependency' },
+  react: {
+    react: 'peer',
+    'react-dom': 'peer',
+    '@tanstack/react-table': 'optional peer',
+    '@faire/mjml-react': 'exact dependency',
+  },
 };
 
 /** Libraries the app and the framework must share one instance of (rule 3): a dependency of no framework package. */
@@ -108,20 +131,29 @@ export function checkDriverRule(short: string, manifest: Record<string, any>): s
   const problems: string[] = [];
   const dependencies = (manifest.dependencies ?? {}) as Record<string, string>;
   const peers = (manifest.peerDependencies ?? {}) as Record<string, string>;
-  const optional = (name: string) => (manifest.peerDependenciesMeta as Record<string, { optional?: boolean }> | undefined)?.[name]?.optional === true;
+  const optional = (name: string) =>
+    (manifest.peerDependenciesMeta as Record<string, { optional?: boolean }> | undefined)?.[name]?.optional === true;
+
   for (const [library, kind] of Object.entries(DRIVER_RULE[short] ?? {})) {
     if (kind === 'exact dependency') {
       if (!dependencies[library] || !/^\d+\.\d+\.\d+$/.test(dependencies[library]) || peers[library]) {
-        problems.push(`${library} must be an exact dependency (x.y.z, no range) — the framework is tested against one version of it`);
+        problems.push(
+          `${library} must be an exact dependency (x.y.z, no range) — the framework is tested against one version of it`,
+        );
       }
+
       continue;
     }
+
     if (kind === 'dependency') {
-      if (!dependencies[library]) problems.push(`${library} must be a dependency (the one driver this package wraps — the app installs nothing else)`);
-      else if (!/^\^\d+\.\d+\.\d+$/.test(dependencies[library])) problems.push(`dependencies.${library} is "${dependencies[library]}" — a caret range of the tested major (^6.2.1)`);
+      if (!dependencies[library])
+        problems.push(`${library} must be a dependency (the one driver this package wraps — the app installs nothing else)`);
+      else if (!/^\^\d+\.\d+\.\d+$/.test(dependencies[library]))
+        problems.push(`dependencies.${library} is "${dependencies[library]}" — a caret range of the tested major (^6.2.1)`);
       if (dependencies[library] && peers[library]) problems.push(`${library} is a dependency and a peer — one or the other`);
       continue;
     }
+
     if (dependencies[library]) {
       problems.push(
         kind === 'peer'
@@ -129,12 +161,18 @@ export function checkDriverRule(short: string, manifest: Record<string, any>): s
           : `${library} must stay an optional peer, not a dependency — one of several drivers; every app would install it`,
       );
     }
-    if (!peers[library]) problems.push(`${library} must be a${kind === 'optional peer' ? 'n optional' : ''} peer of this package`);
-    else if (kind === 'optional peer' && !optional(library)) problems.push(`${library} must be an optional peer (peerDependenciesMeta) — the app installs it only for that driver`);
+
+    if (!peers[library])
+      problems.push(`${library} must be a${kind === 'optional peer' ? 'n optional' : ''} peer of this package`);
+    else if (kind === 'optional peer' && !optional(library))
+      problems.push(`${library} must be an optional peer (peerDependenciesMeta) — the app installs it only for that driver`);
   }
+
   for (const library of SHARED_LIBRARIES) {
-    if (dependencies[library]) problems.push(`${library} is a dependency — the app and the framework must share one instance of it: a peer`);
+    if (dependencies[library])
+      problems.push(`${library} is a dependency — the app and the framework must share one instance of it: a peer`);
   }
+
   return problems;
 }
 
@@ -144,17 +182,24 @@ const PINNED_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies
 export function checkExactPins(packages: readonly FrameworkPackage[]): string[] {
   const problems: string[] = [];
   const libraries = new Set<string>();
-  for (const rules of Object.values(DRIVER_RULE)) for (const [library, kind] of Object.entries(rules)) if (kind === 'exact dependency') libraries.add(library);
+
+  for (const rules of Object.values(DRIVER_RULE))
+    for (const [library, kind] of Object.entries(rules)) if (kind === 'exact dependency') libraries.add(library);
   for (const library of libraries) {
     const versions = packages.flatMap((pkg) => {
       return PINNED_FIELDS.flatMap((field) => {
         const version = ((pkg.manifest[field] ?? {}) as Record<string, string>)[library];
+
         return version === undefined ? [] : [{ name: pkg.name, version }];
       });
     });
+
     if (new Set(versions.map((entry) => entry.version)).size > 1) {
-      problems.push(`${library} must be the same exact version in every package: ${versions.map((entry) => `${entry.name} ${entry.version}`).join(', ')}`);
+      problems.push(
+        `${library} must be the same exact version in every package: ${versions.map((entry) => `${entry.name} ${entry.version}`).join(', ')}`,
+      );
     }
   }
+
   return problems;
 }

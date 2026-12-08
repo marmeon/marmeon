@@ -1,5 +1,13 @@
 import { Clock, err, inTransaction, ok, type Result } from '@marmeon/core';
-import { Connections, isUniqueViolation, secret, uniqueViolationColumns, type Generated, type RowOf, type Secret } from '@marmeon/database';
+import {
+  Connections,
+  isUniqueViolation,
+  secret,
+  uniqueViolationColumns,
+  type Generated,
+  type RowOf,
+  type Secret,
+} from '@marmeon/database';
 import { DecryptError, Encrypter } from '@marmeon/encryption';
 import { withCode } from '@marmeon/core/internal';
 import { retryDeadlock } from '@marmeon/database/internal';
@@ -32,7 +40,21 @@ export interface SocialAccountTable {
 }
 
 /** The columns readiness waits for on `social_accounts`. */
-export const SOCIAL_ACCOUNT_COLUMNS = ['id', 'user_id', 'provider', 'provider_id', 'email', 'nickname', 'access_token', 'refresh_token', 'token_expires_at', 'scopes', 'last_used_at', 'created_at', 'updated_at'] as const satisfies readonly (keyof SocialAccountTable)[];
+export const SOCIAL_ACCOUNT_COLUMNS = [
+  'id',
+  'user_id',
+  'provider',
+  'provider_id',
+  'email',
+  'nickname',
+  'access_token',
+  'refresh_token',
+  'token_expires_at',
+  'scopes',
+  'last_used_at',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof SocialAccountTable)[];
 
 /** The longest `provider_id` the table holds: the limit of an OpenID Connect `sub`. A longer one is refused, never cut. */
 const PROVIDER_ID_MAX = 255;
@@ -91,17 +113,26 @@ function recordOf(row: RowOf<SocialAccountTable>): SocialAccountRecord {
 
 /** A provider account is named by a provider and an id: both non-empty strings, the id well-formed (no lone surrogate) and of at most 255 characters. Anything else is a bug of the caller. */
 function checkName(provider: unknown, providerId: unknown): void {
-  if (typeof provider !== 'string' || provider === '') throw new TypeError('A social account needs a provider name: a non-empty string.');
-  if (typeof providerId !== 'string' || providerId === '') throw new TypeError('A social account needs the provider\'s id of it: a non-empty string.');
-  if (!providerId.isWellFormed()) throw new TypeError('The provider\'s id of a social account must be well-formed text: this one holds a lone surrogate, which no database stores as it is.');
-  if (providerId.length > PROVIDER_ID_MAX) throw new TypeError(`The provider's id of a social account is at most ${PROVIDER_ID_MAX} characters; this one has ${providerId.length}.`);
+  if (typeof provider !== 'string' || provider === '')
+    throw new TypeError('A social account needs a provider name: a non-empty string.');
+  if (typeof providerId !== 'string' || providerId === '')
+    throw new TypeError("A social account needs the provider's id of it: a non-empty string.");
+  if (!providerId.isWellFormed())
+    throw new TypeError(
+      "The provider's id of a social account must be well-formed text: this one holds a lone surrogate, which no database stores as it is.",
+    );
+  if (providerId.length > PROVIDER_ID_MAX)
+    throw new TypeError(
+      `The provider's id of a social account is at most ${PROVIDER_ID_MAX} characters; this one has ${providerId.length}.`,
+    );
 }
 
 /**
  * Binds a token to its row: a ciphertext copied into another account's row does not decrypt there. `kind` keeps the access token
  * from standing in for the refresh token.
  */
-const contextOf = (provider: string, providerId: string, kind: 'access_token' | 'refresh_token') => `social_accounts:${provider}:${providerId}:${kind}`;
+const contextOf = (provider: string, providerId: string, kind: 'access_token' | 'refresh_token') =>
+  `social_accounts:${provider}:${providerId}:${kind}`;
 
 /**
  * The accounts people link and sign in with, on the app's `social_accounts` table. A provider account belongs to one user and is never
@@ -130,6 +161,7 @@ export class SocialAccountStore {
    */
   async find(provider: string, providerId: string): Promise<SocialAccountRecord | undefined> {
     checkName(provider, providerId);
+
     return this.#held(provider, providerId, inTransaction() ? 'row' : 'none');
   }
 
@@ -141,11 +173,23 @@ export class SocialAccountStore {
    * a unique violation: the failed insert holds a share lock on that index record already, and nothing is written after it.
    */
   async #held(provider: string, providerId: string, lock: 'none' | 'row' | 'index'): Promise<SocialAccountRecord | undefined> {
-    const query = this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('provider', '=', provider).where('provider_id', '=', providerId).limit(2);
+    const query = this.#db()
+      .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+      .selectAll()
+      .where('provider', '=', provider)
+      .where('provider_id', '=', providerId)
+      .limit(2);
     const rows = await (lock === 'index' ? query.forShare() : query).execute();
     const row = rows.find((candidate) => isAccount(candidate, provider, providerId));
+
     if (row === undefined || lock !== 'row') return row === undefined ? undefined : recordOf(row);
-    const locked = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('id', '=', row.id).forUpdate().executeTakeFirst();
+    const locked = await this.#db()
+      .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+      .selectAll()
+      .where('id', '=', row.id)
+      .forUpdate()
+      .executeTakeFirst();
+
     return locked !== undefined && isAccount(locked, provider, providerId) ? recordOf(locked) : undefined;
   }
 
@@ -154,7 +198,13 @@ export class SocialAccountStore {
    * Throws an `OAuthSetupError` (A10) when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens).
    */
   async forUser(userId: AuthUserId): Promise<readonly SocialAccountRecord[]> {
-    const rows = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('user_id', '=', userId).orderBy('id', 'asc').execute();
+    const rows = await this.#db()
+      .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+      .selectAll()
+      .where('user_id', '=', userId)
+      .orderBy('id', 'asc')
+      .execute();
+
     return ownRows(rows, userId, 'forUser').map(recordOf);
   }
 
@@ -165,7 +215,10 @@ export class SocialAccountStore {
    * insert back) when the row it wrote is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column
    * does not store the provider ID as given (docs/oauth.md#storing-tokens). On MySQL, a deadlock inside `create()` (with a parallel `create()` or an unlink of the account) runs it again, at most three times in all, when it is called outside any transaction; inside one (yours, or one that `link()` or the sign-in opens) the deadlock goes to the caller, and only `link()`'s claim runs itself again.
    */
-  async create(userId: AuthUserId, user: SocialUser): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> {
+  async create(
+    userId: AuthUserId,
+    user: SocialUser,
+  ): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> {
     checkName(user.provider, user.id);
     const now = this.#now();
     const values = {
@@ -186,29 +239,45 @@ export class SocialAccountStore {
     // `managed: false` and on MySQL, which has no `RETURNING`.
     // Parallel creates of one account whose row was deleted or whose insert was rolled back a moment ago each take a share lock on that index position and then wait for
     // the exclusive one: InnoDB picks one as the victim. Where the store owns the transaction the create runs again; inside one of the app it cannot, the whole transaction is gone.
-    const create = (): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> => this.#connections.transaction(async () => {
-      try {
-        await this.#connections.transaction(async () => {
-          await this.#db().insertInto(SOCIAL_ACCOUNTS_TABLE).values(values).execute();
-        });
-      } catch (error) {
-        if (!isUniqueViolation(error)) throw error;
-        // `provider_id` among the columns of the index that held means the provider account is taken. Any other answer is read back: a row
-        // that breaks both indexes (the user links the same account twice) is reported on either, and the account being held decides. The
-        // read locks: in a repeatable-read transaction of the caller a plain read would answer from a snapshot older than the row that won.
-        const taken = uniqueViolationColumns(error).includes('provider_id') || (await this.#held(user.provider, user.id, 'index')) !== undefined;
-        return err({ kind: taken ? ('taken' as const) : ('provider-linked' as const) });
-      }
-      // A plain read: the insert holds the lock of its row, and a locking scan would reach the delete-marked records next to it, which a waiting
-      // insert of another transaction has share-locked (a deadlock). Two rows at most: the row just written is the only one that matches exactly. A second one (a table without the (provider, provider_id)
-      // unique index, or a column that does not store the provider id as given) throws, and the insert is rolled back with it.
-      const rows = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('provider', '=', user.provider).where('provider_id', '=', user.id).limit(2).execute();
-      const exact = rows.filter((row) => isAccount(row, user.provider, user.id));
-      if (exact.length !== 1) {
-        throw new Error('The social account that was just inserted is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column does not store the provider ID as given. See docs/oauth.md#storing-tokens.');
-      }
-      return ok(recordOf(exact[0]!));
-    });
+    const create = (): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> =>
+      this.#connections.transaction(async () => {
+        try {
+          await this.#connections.transaction(async () => {
+            await this.#db().insertInto(SOCIAL_ACCOUNTS_TABLE).values(values).execute();
+          });
+        } catch (error) {
+          if (!isUniqueViolation(error)) throw error;
+          // `provider_id` among the columns of the index that held means the provider account is taken. Any other answer is read back: a row
+          // that breaks both indexes (the user links the same account twice) is reported on either, and the account being held decides. The
+          // read locks: in a repeatable-read transaction of the caller a plain read would answer from a snapshot older than the row that won.
+          const taken =
+            uniqueViolationColumns(error).includes('provider_id') ||
+            (await this.#held(user.provider, user.id, 'index')) !== undefined;
+
+          return err({ kind: taken ? ('taken' as const) : ('provider-linked' as const) });
+        }
+
+        // A plain read: the insert holds the lock of its row, and a locking scan would reach the delete-marked records next to it, which a waiting
+        // insert of another transaction has share-locked (a deadlock). Two rows at most: the row just written is the only one that matches exactly. A second one (a table without the (provider, provider_id)
+        // unique index, or a column that does not store the provider id as given) throws, and the insert is rolled back with it.
+        const rows = await this.#db()
+          .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+          .selectAll()
+          .where('provider', '=', user.provider)
+          .where('provider_id', '=', user.id)
+          .limit(2)
+          .execute();
+        const exact = rows.filter((row) => isAccount(row, user.provider, user.id));
+
+        if (exact.length !== 1) {
+          throw new Error(
+            'The social account that was just inserted is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column does not store the provider ID as given. See docs/oauth.md#storing-tokens.',
+          );
+        }
+
+        return ok(recordOf(exact[0]!));
+      });
+
     return this.#connections.inTransaction() ? create() : retryDeadlock(create);
   }
 
@@ -226,6 +295,7 @@ export class SocialAccountStore {
     const now = this.#now();
     const keeping = this.#config.storeTokens && user.tokens.refreshToken === undefined;
     const tokenColumns = await this.#tokenColumns(user);
+
     // The row is read under its lock and judged here, then written by its own id: a database that equates two provider ids never lets the
     // write reach the row of another account, and a parallel sign-in that brings a new refresh token is not overwritten.
     return this.#connections.transaction(async () => {
@@ -235,13 +305,18 @@ export class SocialAccountStore {
         .where('id', '=', id)
         .forUpdate()
         .executeTakeFirst();
+
       if (row === undefined || Number(row.id) !== id || !isAccount(row, user.provider, user.id)) return false;
-      const refresh = keeping ? await this.#resealedRefreshToken(row.refresh_token, user) : { refresh_token: await this.#refreshToken(user) };
+      const refresh = keeping
+        ? await this.#resealedRefreshToken(row.refresh_token, user)
+        : { refresh_token: await this.#refreshToken(user) };
+
       await this.#db()
         .updateTable(SOCIAL_ACCOUNTS_TABLE)
         .set({ email: user.email, nickname: user.nickname, ...tokenColumns, ...refresh, last_used_at: now, updated_at: now })
         .where('id', '=', row.id)
         .execute();
+
       return true;
     });
   }
@@ -256,15 +331,32 @@ export class SocialAccountStore {
    * or a passkey outside that lock: removing a passkey at the same moment is a limit, and the password reset remains the way back in. Throws an
    * `OAuthSetupError` (A10), and deletes nothing, when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens).
    */
-  async remove(userId: AuthUserId, provider: string, otherMethod: (remaining: readonly SocialAccountRecord[]) => Promise<boolean>): Promise<Result<SocialAccountRecord, { kind: 'not-found' } | { kind: 'last-method' }>> {
+  async remove(
+    userId: AuthUserId,
+    provider: string,
+    otherMethod: (remaining: readonly SocialAccountRecord[]) => Promise<boolean>,
+  ): Promise<Result<SocialAccountRecord, { kind: 'not-found' } | { kind: 'last-method' }>> {
     return this.#connections.transaction(async () => {
       const db = this.#db();
-      const locked = ownRows(await db.selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute(), userId, 'remove');
+      const locked = ownRows(
+        await db
+          .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+          .selectAll()
+          .where('user_id', '=', userId)
+          .orderBy('id', 'asc')
+          .forUpdate()
+          .execute(),
+        userId,
+        'remove',
+      );
       const row = locked.find((candidate) => candidate.provider === provider);
+
       if (row === undefined) return err({ kind: 'not-found' as const });
       await db.deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', '=', row.id).execute();
       const remaining = locked.filter((candidate) => candidate !== row).map(recordOf);
+
       if (!(await otherMethod(remaining))) return err({ kind: 'last-method' as const }); // an err rolls the delete back
+
       return ok(recordOf(row));
     });
   }
@@ -278,10 +370,17 @@ export class SocialAccountStore {
    */
   async removeAll(userId: AuthUserId): Promise<number> {
     return this.#connections.transaction(async () => {
-      const rows = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).select(['id', 'user_id']).where('user_id', '=', userId).forUpdate().execute();
+      const rows = await this.#db()
+        .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+        .select(['id', 'user_id'])
+        .where('user_id', '=', userId)
+        .forUpdate()
+        .execute();
       const ids = ownRows(rows, userId, 'removeAll').map((row) => row.id);
+
       if (ids.length === 0) return 0;
       const result = await this.#db().deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', 'in', ids).executeTakeFirst();
+
       return Number(result.numDeletedRows);
     });
   }
@@ -295,15 +394,28 @@ export class SocialAccountStore {
     if (!this.#config.storeTokens) return undefined;
     const query = this.#db()
       .selectFrom(SOCIAL_ACCOUNTS_TABLE)
-      .select((eb) => ['user_id', 'provider', 'provider_id', secret(eb, 'access_token'), secret(eb, 'refresh_token'), 'token_expires_at', 'scopes'])
+      .select((eb) => [
+        'user_id',
+        'provider',
+        'provider_id',
+        secret(eb, 'access_token'),
+        secret(eb, 'refresh_token'),
+        'token_expires_at',
+        'scopes',
+      ])
       .where('user_id', '=', userId)
       .where('provider', '=', provider);
     // Inside a transaction a share lock reads the committed row, not the snapshot of a repeatable-read transaction.
     const row = await (inTransaction() ? query.forShare() : query)
       .execute()
       .then((found) => ownRows(found, userId, 'tokens').find((candidate) => candidate.provider === provider));
+
     if (row === undefined || row.access_token === null) return undefined;
-    const refreshToken = row.refresh_token === null ? undefined : await this.#encrypter.decrypt(row.refresh_token, contextOf(row.provider, row.provider_id, 'refresh_token'));
+    const refreshToken =
+      row.refresh_token === null
+        ? undefined
+        : await this.#encrypter.decrypt(row.refresh_token, contextOf(row.provider, row.provider_id, 'refresh_token'));
+
     return {
       accessToken: await this.#encrypter.decrypt(row.access_token, contextOf(row.provider, row.provider_id, 'access_token')),
       ...(refreshToken === undefined ? {} : { refreshToken }),
@@ -316,6 +428,7 @@ export class SocialAccountStore {
   async #tokenColumns(user: SocialUser) {
     if (!this.#config.storeTokens) return { access_token: null, token_expires_at: null, scopes: null };
     const { tokens } = user;
+
     return {
       access_token: await this.#encrypter.encrypt(tokens.accessToken, contextOf(user.provider, user.id, 'access_token')),
       token_expires_at: tokens.expiresAt === undefined ? null : new Date(tokens.expiresAt),
@@ -328,9 +441,13 @@ export class SocialAccountStore {
    * current key under the same context, `NULL` when there is none, nothing at all when it does not decrypt, so the column stays as it
    * is and an operator can list the key again.
    */
-  async #resealedRefreshToken(stored: string | null, user: SocialUser): Promise<{ refresh_token: string | null } | Record<string, never>> {
+  async #resealedRefreshToken(
+    stored: string | null,
+    user: SocialUser,
+  ): Promise<{ refresh_token: string | null } | Record<string, never>> {
     if (stored === null) return { refresh_token: null };
     const context = contextOf(user.provider, user.id, 'refresh_token');
+
     try {
       return { refresh_token: await this.#encrypter.encrypt(await this.#encrypter.decrypt(stored, context), context) };
     } catch (error) {
@@ -342,7 +459,10 @@ export class SocialAccountStore {
   /** The encrypted refresh token to write, `NULL` without one or without `OAUTH_STORE_TOKENS`. */
   async #refreshToken(user: SocialUser): Promise<string | null> {
     const token = user.tokens.refreshToken;
-    return !this.#config.storeTokens || token === undefined ? null : this.#encrypter.encrypt(token, contextOf(user.provider, user.id, 'refresh_token'));
+
+    return !this.#config.storeTokens || token === undefined
+      ? null
+      : this.#encrypter.encrypt(token, contextOf(user.provider, user.id, 'refresh_token'));
   }
 
   #now(): Date {
@@ -363,11 +483,19 @@ export class SocialAccountStore {
 export async function removeLinkById(connections: Connections, userId: AuthUserId, id: number): Promise<boolean> {
   return connections.transaction(async () => {
     const db = connections.get<Tables>();
-    const row = await db.selectFrom(SOCIAL_ACCOUNTS_TABLE).select(['id', 'user_id']).where('id', '=', id).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+    const row = await db
+      .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+      .select(['id', 'user_id'])
+      .where('id', '=', id)
+      .where('user_id', '=', userId)
+      .forUpdate()
+      .executeTakeFirst();
+
     if (row === undefined || Number(row.id) !== id) return false;
     // The database matched the row by `userId` and it is not exactly that user's: the id is not in the form the column stores it, and the link would stay (A10).
     ownRows([row], userId, 'removeLinkById');
     const result = await db.deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', '=', row.id).executeTakeFirst();
+
     return result.numDeletedRows > 0n;
   });
 }

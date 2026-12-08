@@ -23,7 +23,8 @@ const document = { headers: { accept: 'text/html' } };
 /** The markup of a document: its data blocks (the page object, the islands) cut out, as in docs/testing-pages.md#server-rendering. */
 const markupOf = (body: string) => body.replace(/<script type="application\/json"[^>]*>[\s\S]*?<\/script>/g, '');
 /** The layer's content: from its dialog to the frame's own close button, which comes after it. */
-const layerOf = (markup: string) => markup.slice(markup.indexOf('<dialog'), markup.lastIndexOf('<button', markup.indexOf('data-marmeon-layer-close')));
+const layerOf = (markup: string) =>
+  markup.slice(markup.indexOf('<dialog'), markup.lastIndexOf('<button', markup.indexOf('data-marmeon-layer-close')));
 
 /** The first control in the layer's content: what `showModal()` focuses (the frame's close button comes after it). */
 const firstControlOf = (layer: string) => layer.match(/<(?:a|button|input|select|textarea)[\s>]/)?.[0];
@@ -53,7 +54,10 @@ describe('the recovery codes of an editor, answered to a browser without JavaScr
 
   it('new codes: the same link', async () => {
     const { as, secret } = await editor();
-    await as.post('/office/security/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' }, ...document }).assertOk().assertServerRendered();
+    await as
+      .post('/office/security/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' }, ...document })
+      .assertOk()
+      .assertServerRendered();
     const response = await as
       .post('/office/security/two-factor/recovery-codes', { form: { password: 'password' }, ...document })
       .assertOk()

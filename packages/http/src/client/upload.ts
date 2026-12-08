@@ -18,20 +18,37 @@ export function sendWithProgress(
     // Aborted while this code loaded: nothing is sent.
     if (signal.aborted) return reject(new DOMException('The visit was aborted.', 'AbortError'));
     const xhr = new Xhr();
+
     xhr.open(method, url);
     for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
     xhr.upload.addEventListener('progress', (event) => {
       const total = event.lengthComputable && event.total > 0 ? event.total : undefined;
-      onProgress({ loaded: event.loaded, total, percentage: total === undefined ? undefined : Math.round((event.loaded / total) * 100) });
+
+      onProgress({
+        loaded: event.loaded,
+        total,
+        percentage: total === undefined ? undefined : Math.round((event.loaded / total) * 100),
+      });
     });
     xhr.addEventListener('load', () => {
       const responseHeaders = new Headers();
-      for (const line of xhr.getAllResponseHeaders().trim().split(/[\r\n]+/)) {
+
+      for (const line of xhr
+        .getAllResponseHeaders()
+        .trim()
+        .split(/[\r\n]+/)) {
         const colon = line.indexOf(':');
+
         if (colon > 0) responseHeaders.append(line.slice(0, colon).trim(), line.slice(colon + 1).trim());
       }
+
       const empty = [101, 204, 205, 304].includes(xhr.status);
-      const response = new Response(empty ? null : xhr.responseText, { status: xhr.status, statusText: xhr.statusText, headers: responseHeaders });
+      const response = new Response(empty ? null : xhr.responseText, {
+        status: xhr.status,
+        statusText: xhr.statusText,
+        headers: responseHeaders,
+      });
+
       Object.defineProperty(response, 'url', { value: xhr.responseURL });
       resolve(response);
     });

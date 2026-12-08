@@ -9,7 +9,17 @@ import { BASE, entryHref, SLUGS } from './layout.ts';
 import { row } from './rows.ts';
 import { htmlResponse, jsonResponse } from './security.ts';
 import { findController, findView } from './source.ts';
-import { batchPage, entryPage, listPage, listQuery, overviewPage, queuePage, schedulePage, type Frame, type ListFilters } from './views.ts';
+import {
+  batchPage,
+  entryPage,
+  listPage,
+  listQuery,
+  overviewPage,
+  queuePage,
+  schedulePage,
+  type Frame,
+  type ListFilters,
+} from './views.ts';
 
 export { BASE } from './layout.ts';
 export { MAIL_CSP, PAGE_CSP } from './assets.ts';
@@ -41,20 +51,31 @@ export interface PagesOptions {
 export async function registerDevtoolsPages(options: PagesOptions): Promise<boolean> {
   let router: typeof import('@marmeon/router');
   let internal: typeof import('@marmeon/router/internal');
+
   try {
     router = await import('@marmeon/router');
     internal = await import('@marmeon/router/internal');
   } catch {
     return false; // no HTTP in this app
   }
+
   const { app } = options;
+
   if (!app.container.has(router.Router)) return false;
   // A stream ends when the server closes (`ServerClosing` of @marmeon/http/internal — every app with routes has it).
   const http = await import('@marmeon/http/internal').catch(() => undefined);
-  const closing = () => (http && app.container.has(http.ServerClosing) ? app.container.make(http.ServerClosing).signal : undefined);
-  const pages = new DevtoolsPages(options, () => app.container.make(router.Router).routes.some((route) => route.path === '/_marmeon/mail'), closing);
+  const closing = () =>
+    http && app.container.has(http.ServerClosing) ? app.container.make(http.ServerClosing).signal : undefined;
+  const pages = new DevtoolsPages(
+    options,
+    () => app.container.make(router.Router).routes.some((route) => route.path === '/_marmeon/mail'),
+    closing,
+  );
   // The guard of every development route (`@marmeon/core/dev`): 403 for another host, the dev headers on every answer.
-  const guard = router.defineMiddleware('DevtoolsGuard', devOnly(options.hosts, (_ctx: HttpContext, next: Next<EmptyObject>) => next()));
+  const guard = router.defineMiddleware(
+    'DevtoolsGuard',
+    devOnly(options.hosts, (_ctx: HttpContext, next: Next<EmptyObject>) => next()),
+  );
 
   app.container.make(router.Router).load(
     // No group: no session, no cookies. The guard runs for every route here.
@@ -68,6 +89,7 @@ export async function registerDevtoolsPages(options: PagesOptions): Promise<bool
             Route.get(`/${SLUGS[type]}`, (ctx) => pages.list(type, new URL(ctx.request.url)));
             Route.get(`/${SLUGS[type]}/:id`, (ctx) => pages.entry(type, ctx.params.id));
           }
+
           Route.get('/mails/:id/html', (ctx) => pages.mailHtml(ctx.params.id));
           Route.get('/batches/:batch', (ctx) => pages.batch(ctx.params.batch));
           Route.get('/queue', () => pages.queue());
@@ -84,6 +106,7 @@ export async function registerDevtoolsPages(options: PagesOptions): Promise<bool
         });
     }),
   );
+
   return true;
 }
 
@@ -91,13 +114,17 @@ export async function registerDevtoolsPages(options: PagesOptions): Promise<bool
 function filtersOf(url: URL): ListFilters {
   const value = (key: string) => {
     const found = url.searchParams.get(key)?.trim();
+
     return found ? found.slice(0, 500) : undefined;
   };
   const filters: Record<string, string> = {};
+
   for (const key of ['search', 'tag', 'status', 'route', 'requestId', 'jobId', 'batch', 'before'] as const) {
     const found = value(key);
+
     if (found !== undefined) filters[key] = found;
   }
+
   return filters;
 }
 
@@ -105,13 +132,19 @@ function filtersOf(url: URL): ListFilters {
 function apiQuery(url: URL): EntryQuery | undefined {
   const params = url.searchParams;
   const types = params.getAll('type').flatMap((type) => type.split(','));
+
   if (types.some((type) => !ENTRY_TYPES.includes(type as EntryType))) return undefined;
   const tags = params.getAll('tag').filter(Boolean);
   const limit = Number(params.get('limit') ?? PAGE_SIZE);
+
   return {
     ...(types.length > 0 ? { type: types as EntryType[] } : {}),
     ...(tags.length > 0 ? { tag: tags } : {}),
-    ...Object.fromEntries((['batch', 'requestId', 'jobId', 'search', 'before'] as const).flatMap((key) => (params.get(key) ? [[key, params.get(key)!.slice(0, 500)]] : []))),
+    ...Object.fromEntries(
+      (['batch', 'requestId', 'jobId', 'search', 'before'] as const).flatMap((key) =>
+        params.get(key) ? [[key, params.get(key)!.slice(0, 500)]] : [],
+      ),
+    ),
     limit: Number.isFinite(limit) ? Math.max(1, Math.min(MAX_LIMIT, Math.floor(limit))) : PAGE_SIZE,
   };
 }
@@ -119,7 +152,8 @@ function apiQuery(url: URL): EntryQuery | undefined {
 const oldestFirst = (entries: readonly AnyEntry[]) => [...entries].reverse();
 
 /** `what` may carry the request's path parameter, decoded: escaped like every page. */
-const notFound = (what: string) => htmlResponse(html`<!doctype html><title>Not found</title><p>${what}</p><p><a href="${BASE}">Devtools</a></p>`.toString(), 404);
+const notFound = (what: string) =>
+  htmlResponse(html`<!doctype html><title>Not found</title><p>${what}</p><p><a href="${BASE}">Devtools</a></p>`.toString(), 404);
 
 class DevtoolsPages {
   readonly #store: DevtoolsStore;
@@ -146,6 +180,7 @@ class DevtoolsPages {
 
   async #frame(): Promise<Frame> {
     const usage = await this.#store.usage();
+
     return { usage, mailPreviews: this.#mailPreviews(), ...this.#environment() };
   }
 
@@ -162,12 +197,27 @@ class DevtoolsPages {
     const warnings = [
       ...(schedule.available && schedule.warning ? [`Scheduler: ${schedule.warning}`] : []),
       ...this.#app.container.warnings.map((warning) => `Injection: ${warning.message}`),
-      ...(this.#maxBytes && usage.bytes > this.#maxBytes * 0.8 ? [`The devtools' files hold ${Math.round((usage.bytes / this.#maxBytes) * 100)} % of their limit — the oldest go first (marmeon devtools:clear empties them).`] : []),
+      ...(this.#maxBytes && usage.bytes > this.#maxBytes * 0.8
+        ? [
+            `The devtools' files hold ${Math.round((usage.bytes / this.#maxBytes) * 100)} % of their limit — the oldest go first (marmeon devtools:clear empties them).`,
+          ]
+        : []),
     ];
+
     return htmlResponse(
       overviewPage(
         { usage, mailPreviews: this.#mailPreviews(), ...this.#environment() },
-        { requests, exceptions, slowQueries, failedJobs, queue, schedule, warnings, usage, ...(this.#maxBytes ? { maxBytes: this.#maxBytes } : {}) },
+        {
+          requests,
+          exceptions,
+          slowQueries,
+          failedJobs,
+          queue,
+          schedule,
+          warnings,
+          usage,
+          ...(this.#maxBytes ? { maxBytes: this.#maxBytes } : {}),
+        },
       ),
     );
   }
@@ -176,21 +226,37 @@ class DevtoolsPages {
     const filters = filtersOf(url);
     const entries = await this.#store.list(listQuery(type, filters, PAGE_SIZE));
     const frame = await this.#frame();
-    if (type === 'schedule') return htmlResponse(schedulePage(frame, await scheduleSnapshot(this.#app), entries, filters, PAGE_SIZE));
+
+    if (type === 'schedule')
+      return htmlResponse(schedulePage(frame, await scheduleSnapshot(this.#app), entries, filters, PAGE_SIZE));
+
     return htmlResponse(listPage(frame, type, entries, filters, PAGE_SIZE));
   }
 
   async entry(type: EntryType, id: string): Promise<Response> {
     let entry = await this.#store.get(id);
+
     if (!entry && type === 'request') {
       // A request id (`x-request-id`) instead of an entry's: its outer request.
-      const found = (await this.#store.list({ type: 'request', requestId: id, limit: 20 })).filter((candidate) => candidate.type === 'request');
+      const found = (await this.#store.list({ type: 'request', requestId: id, limit: 20 })).filter(
+        (candidate) => candidate.type === 'request',
+      );
       const outer = found.find((candidate) => candidate.type === 'request' && !candidate.content.inProcess) ?? found[0];
+
       if (outer) return new Response(null, { status: 302, headers: { location: entryHref(outer) } });
     }
+
     if (!entry || entry.type !== type) return notFound(`No ${type} entry ${id} — the ring keeps entries for 24 hours.`);
     const batch = oldestFirst(await this.#store.list({ batch: entry.batch, limit: MAX_LIMIT }));
-    const triggered = entry.type === 'request' && entry.requestId ? oldestFirst((await this.#store.list({ requestId: entry.requestId, limit: MAX_LIMIT })).filter((candidate) => candidate.batch !== entry!.batch)) : [];
+    const triggered =
+      entry.type === 'request' && entry.requestId
+        ? oldestFirst(
+            (await this.#store.list({ requestId: entry.requestId, limit: MAX_LIMIT })).filter(
+              (candidate) => candidate.batch !== entry!.batch,
+            ),
+          )
+        : [];
+
     return htmlResponse(entryPage(await this.#frame(), entry, { batch, triggered }));
   }
 
@@ -201,12 +267,21 @@ class DevtoolsPages {
   /** A recorded mail's HTML, for the frame on its page: `sandbox` without scripts by CSP too (opened in a tab of its own). */
   async mailHtml(id: string): Promise<Response> {
     const entry = await this.#store.get(id);
-    if (!entry || entry.type !== 'mail' || entry.content.html === undefined) return new Response('No such mail.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    return new Response(entry.content.html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': MAIL_CSP } });
+
+    if (!entry || entry.type !== 'mail' || entry.content.html === undefined)
+      return new Response('No such mail.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+
+    return new Response(entry.content.html, {
+      headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': MAIL_CSP },
+    });
   }
 
   async queue(): Promise<Response> {
-    const [queue, attempts] = await Promise.all([queueSnapshot(this.#app, this.#redactor), this.#store.list({ type: 'job', limit: 20 })]);
+    const [queue, attempts] = await Promise.all([
+      queueSnapshot(this.#app, this.#redactor),
+      this.#store.list({ type: 'job', limit: 20 }),
+    ]);
+
     return htmlResponse(queuePage(await this.#frame(), queue, attempts));
   }
 
@@ -218,6 +293,7 @@ class DevtoolsPages {
   stream(request: Request): Response {
     const url = new URL(request.url);
     const query = apiQuery(url);
+
     if (!query) return jsonResponse({ error: 'unknown type', types: ENTRY_TYPES }, 400);
     const rows = url.searchParams.get('rows') === '1';
     const closing = this.#closing();
@@ -250,9 +326,11 @@ class DevtoolsPages {
             // Already closed by the reader.
           }
         };
+
         request.signal.addEventListener('abort', end, { once: true });
         closing?.addEventListener('abort', end, { once: true });
         let { cursor } = await outsideTransaction(() => store.since());
+
         write(`retry: 2000\n\nevent: ready\ndata: ${JSON.stringify({ version: API_VERSION })}\n\n`);
         heartbeat = setInterval(() => write(': heartbeat\n\n'), HEARTBEAT_MS);
         heartbeat.unref?.();
@@ -260,6 +338,7 @@ class DevtoolsPages {
           if (!open) return;
           try {
             const tail = await outsideTransaction(() => store.since(cursor));
+
             cursor = tail.cursor;
             for (const entry of tail.entries) {
               if (!matchesEntry(entry, query)) continue;
@@ -268,15 +347,22 @@ class DevtoolsPages {
           } catch {
             // A read that failed (a file pruned under it): the next poll tries again.
           }
+
           if (open) timer = setTimeout(() => void poll(), POLL_MS);
         };
+
         timer = setTimeout(() => void poll(), POLL_MS);
         if (request.signal.aborted || closing?.aborted) end();
       },
       cancel: () => stop(),
     });
+
     return new Response(readable, {
-      headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-store, no-transform', 'x-accel-buffering': 'no' },
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-store, no-transform',
+        'x-accel-buffering': 'no',
+      },
     });
   }
 
@@ -299,24 +385,33 @@ class DevtoolsPages {
   }
 
   async apiStatus(): Promise<Response> {
-    return jsonResponse({ version: API_VERSION, usage: await this.#store.usage(), ...(this.#maxBytes ? { maxBytes: this.#maxBytes } : {}), types: ENTRY_TYPES });
+    return jsonResponse({
+      version: API_VERSION,
+      usage: await this.#store.usage(),
+      ...(this.#maxBytes ? { maxBytes: this.#maxBytes } : {}),
+      types: ENTRY_TYPES,
+    });
   }
 
   async apiEntries(url: URL): Promise<Response> {
     const query = apiQuery(url);
+
     if (!query) return jsonResponse({ error: 'unknown type', types: ENTRY_TYPES }, 400);
     const entries = await this.#store.list(query);
+
     return jsonResponse({ entries, next: entries.length === query.limit ? (entries.at(-1)?.id ?? null) : null });
   }
 
   async apiEntry(id: string): Promise<Response> {
     const entry = await this.#store.get(id);
+
     return entry ? jsonResponse({ entry }) : jsonResponse({ error: 'not found' }, 404);
   }
 
   /** Everything of one request: its own batch and what its jobs recorded in a worker — oldest first. */
   async apiRequest(requestId: string): Promise<Response> {
     const entries = oldestFirst(await this.#store.list({ requestId, limit: MAX_LIMIT }));
+
     return jsonResponse({ requestId, entries, batches: [...new Set(entries.map((entry) => entry.batch))] });
   }
 
@@ -332,12 +427,18 @@ class DevtoolsPages {
   async apiSource(url: URL): Promise<Response> {
     const controller = url.searchParams.get('controller');
     const view = url.searchParams.get('view');
-    const found = controller ? await findController(this.#app.root, controller) : view ? findView(this.#app.root, view) : undefined;
+    const found = controller
+      ? await findController(this.#app.root, controller)
+      : view
+        ? findView(this.#app.root, view)
+        : undefined;
+
     return found ? jsonResponse(found) : jsonResponse({ error: 'not found' }, 404);
   }
 
   async apiSchedule(): Promise<Response> {
     const [schedule, runs] = await Promise.all([scheduleSnapshot(this.#app), this.#store.list({ type: 'schedule', limit: 20 })]);
+
     return jsonResponse({ ...schedule, runs });
   }
 }

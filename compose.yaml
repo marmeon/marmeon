@@ -39,7 +39,7 @@ services:
       timeout: 2s
       retries: 15
 
-  # MySQL 8.4 LTS for `pnpm test:mysql`; MariaDB is not supported. Test data is disposable: no volume, no binary log, no flush per commit (ci.yml starts the service without these flags).
+  # MySQL 8.4 LTS for `pnpm test:mysql` (CI runs the same tests against 9.7 as well); MariaDB is not supported. Test data is disposable: no volume, no binary log, no flush per commit (ci.yml starts the service without these flags).
   mysql:
     image: mysql:8.4
     container_name: marmeon-mysql

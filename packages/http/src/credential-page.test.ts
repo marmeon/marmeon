@@ -14,6 +14,7 @@ describe('credentialPage()', () => {
     ['a validation failure', () => new Response(null, { status: 422 })],
   ])('sends the three headers on %s', async (_name, make) => {
     const response = await run(make());
+
     expect(response.headers.get('cache-control')).toBe('no-store, private');
     expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
@@ -21,11 +22,13 @@ describe('credentialPage()', () => {
 
   it('keeps the status and the location of what it wraps', async () => {
     const response = await run(Response.redirect('http://app.test/home', 303));
+
     expect([response.status, response.headers.get('location')]).toEqual([303, 'http://app.test/home']);
   });
 
   it('replaces a Cache-Control that lets a cache keep the page', async () => {
     const response = await run(new Response('x', { headers: { 'cache-control': 'public, max-age=300' } }));
+
     expect(response.headers.get('cache-control')).toBe('no-store, private');
   });
 
@@ -33,28 +36,44 @@ describe('credentialPage()', () => {
     for (const kept of ['no-referrer', 'same-origin', 'origin, same-origin', 'Same-Origin']) {
       expect((await run(new Response('x', { headers: { 'referrer-policy': kept } }))).headers.get('referrer-policy')).toBe(kept);
     }
+
     for (const weaker of ['unsafe-url', 'origin', 'strict-origin-when-cross-origin', 'same-origin, unsafe-url', 'bogus']) {
-      expect((await run(new Response('x', { headers: { 'referrer-policy': weaker } }))).headers.get('referrer-policy')).toBe('no-referrer');
+      expect((await run(new Response('x', { headers: { 'referrer-policy': weaker } }))).headers.get('referrer-policy')).toBe(
+        'no-referrer',
+      );
     }
   });
 
   it('sets same-origin on request, and leaves a no-referrer of the response alone', async () => {
     const run = (response: Response) => new (credentialPage({ referrer: 'same-origin' }))().handle(ctx, async () => response);
+
     expect((await run(new Response('x'))).headers.get('referrer-policy')).toBe('same-origin');
-    expect((await run(new Response('x', { headers: { 'referrer-policy': 'no-referrer' } }))).headers.get('referrer-policy')).toBe('no-referrer');
-    expect((await run(new Response('x', { headers: { 'referrer-policy': 'unsafe-url' } }))).headers.get('referrer-policy')).toBe('same-origin');
+    expect((await run(new Response('x', { headers: { 'referrer-policy': 'no-referrer' } }))).headers.get('referrer-policy')).toBe(
+      'no-referrer',
+    );
+    expect((await run(new Response('x', { headers: { 'referrer-policy': 'unsafe-url' } }))).headers.get('referrer-policy')).toBe(
+      'same-origin',
+    );
   });
 
   it('serves the pattern for a form behind a token: the token route redirects to a page without it, which may keep same-origin', async () => {
     // The token route: no Referer leaves it, and the redirect carries none of the token.
     const exchange = await run(Response.redirect('http://app.test/invitation', 303));
-    expect([exchange.status, exchange.headers.get('location'), exchange.headers.get('referrer-policy')]).toEqual([303, 'http://app.test/invitation', 'no-referrer']);
+
+    expect([exchange.status, exchange.headers.get('location'), exchange.headers.get('referrer-policy')]).toEqual([
+      303,
+      'http://app.test/invitation',
+      'no-referrer',
+    ]);
     // The page after it is not behind credentialPage(): its own same-origin stays for back().
-    expect(new Response('x', { headers: { 'referrer-policy': 'same-origin' } }).headers.get('referrer-policy')).toBe('same-origin');
+    expect(new Response('x', { headers: { 'referrer-policy': 'same-origin' } }).headers.get('referrer-policy')).toBe(
+      'same-origin',
+    );
   });
 
   it('does not touch a response a controller hands out twice', async () => {
     const shared = new Response('x');
+
     await run(shared);
     expect(shared.headers.has('cache-control')).toBe(false);
   });
@@ -67,16 +86,26 @@ describe('credentialPage()', () => {
     it('leaves an answer without the parameter as the route made it', async () => {
       for (const search of ['', '?page=2', '?invites=1', '?Invite=x', '?other=invite']) {
         const response = await handle(search);
-        expect([search, response.headers.get('cache-control'), response.headers.has('x-robots-tag'), response.headers.has('referrer-policy')]).toEqual([search, 'public, max-age=60', false, false]);
+
+        expect([
+          search,
+          response.headers.get('cache-control'),
+          response.headers.has('x-robots-tag'),
+          response.headers.has('referrer-policy'),
+        ]).toEqual([search, 'public, max-age=60', false, false]);
       }
     });
 
-    it.each(['?invite=x', '?invite=', '?invite', '?a=1&invite=x', '?invite=x&invite=y'])('sends the three headers on %s', async (search) => {
-      const response = await handle(search);
-      expect(response.headers.get('cache-control')).toBe('no-store, private');
-      expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
-      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
-    });
+    it.each(['?invite=x', '?invite=', '?invite', '?a=1&invite=x', '?invite=x&invite=y'])(
+      'sends the three headers on %s',
+      async (search) => {
+        const response = await handle(search);
+
+        expect(response.headers.get('cache-control')).toBe('no-store, private');
+        expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+        expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+      },
+    );
 
     it.each([
       ['a redirect', () => Response.redirect('http://app.test/home', 303)],
@@ -90,6 +119,7 @@ describe('credentialPage()', () => {
     it('takes any of several names', async () => {
       const any = credentialPage({ query: ['invite', 'registered'] });
       const run = async (search: string) => new any().handle(at(search), async () => cached());
+
       expect((await run('?registered=1')).headers.get('cache-control')).toBe('no-store, private');
       expect((await run('?x=1')).headers.get('cache-control')).toBe('public, max-age=60');
     });
@@ -105,8 +135,12 @@ describe('credentialPage()', () => {
     describe('two instances on one route', () => {
       const guest = credentialPage({ query: ['g'] });
       const sameOrigin = credentialPage({ query: ['invite'], referrer: 'same-origin' });
-      const stacked = async (outer: ReturnType<typeof credentialPage>, inner: ReturnType<typeof credentialPage>, search: string, make: () => Response = () => new Response('x')) =>
-        new outer().handle(at(search), async () => new inner().handle(at(search), async () => make()));
+      const stacked = async (
+        outer: ReturnType<typeof credentialPage>,
+        inner: ReturnType<typeof credentialPage>,
+        search: string,
+        make: () => Response = () => new Response('x'),
+      ) => new outer().handle(at(search), async () => new inner().handle(at(search), async () => make()));
 
       it.each([
         ['same-origin inside', guest, sameOrigin],
@@ -125,7 +159,13 @@ describe('credentialPage()', () => {
       });
 
       it('keeps a same-origin of the controller under a no-referrer instance', async () => {
-        const response = await stacked(guest, credentialPage({ query: ['g'] }), '?g=1', () => new Response('x', { headers: { 'referrer-policy': 'same-origin' } }));
+        const response = await stacked(
+          guest,
+          credentialPage({ query: ['g'] }),
+          '?g=1',
+          () => new Response('x', { headers: { 'referrer-policy': 'same-origin' } }),
+        );
+
         expect(response.headers.get('referrer-policy')).toBe('same-origin');
       });
     });

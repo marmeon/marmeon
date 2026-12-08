@@ -23,6 +23,7 @@ class SmtpMailer implements Mailer {
   constructor(clock: Clock) {
     this.#clock = clock;
   }
+
   send(to: string) {
     return `smtp → ${to} @ ${this.#clock.now()}`;
   }
@@ -49,6 +50,7 @@ class Counter {
 describe('Container — bindings', () => {
   it('binds interfaces to implementations through tokens', () => {
     const container = new Container().bind(Clock, FixedClock).bind(Mailer, SmtpMailer);
+
     expect(container.make(WelcomeService).mailer.send('ada@example.com')).toBe('smtp → ada@example.com @ 09:00');
   });
 
@@ -59,27 +61,32 @@ describe('Container — bindings', () => {
 
   it('builds transient bindings on every resolution', () => {
     const container = new Container().bind(Counter, Counter);
+
     expect(container.make(Counter)).not.toBe(container.make(Counter));
   });
 
   it('shares singletons', () => {
     const container = new Container().singleton(Counter);
+
     expect(container.make(Counter)).toBe(container.make(Counter));
   });
 
   it('resolves factories with access to the container', () => {
     const container = new Container().bind(Clock, FixedClock).singleton(Mailer, (c) => new SmtpMailer(c.make(Clock)));
+
     expect(container.make(Mailer).send('x')).toBe('smtp → x @ 09:00');
   });
 
   it('returns registered instances', () => {
     const clock = new FixedClock();
+
     expect(new Container().instance(Clock, clock).make(Clock)).toBe(clock);
   });
 
   it('replaces a cached singleton when re-bound', () => {
     const container = new Container().singleton(Clock, FixedClock);
     const first = container.make(Clock);
+
     container.singleton(Clock, FixedClock);
     expect(container.make(Clock)).not.toBe(first);
   });
@@ -90,12 +97,14 @@ describe('Container — scopes', () => {
     const root = new Container().scoped(Counter);
     const a = root.createScope();
     const b = root.createScope();
+
     expect(a.make(Counter)).toBe(a.make(Counter));
     expect(a.make(Counter)).not.toBe(b.make(Counter));
   });
 
   it('refuses to resolve scoped bindings outside a scope', () => {
     const root = new Container().scoped(Counter);
+
     expect(() => root.make(Counter)).toThrow(/scoped and can only be resolved inside a scope/);
   });
 
@@ -106,11 +115,13 @@ describe('Container — scopes', () => {
       constructor(_info: RequestInfo) {}
     }
     const root = new Container().scoped(RequestInfo).singleton(Cache);
+
     expect(() => root.createScope().make(Cache)).toThrow(/needed by Cache\)\. A singleton must not depend on a scoped service/);
   });
 
   it('sees scope-local instances, while the root does not', () => {
     const Request = token<{ url: string }>('Request');
+
     class Handler {
       static inject = [Request] as const;
       readonly url: string;
@@ -127,12 +138,14 @@ describe('Container — scopes', () => {
 
   it('builds singletons once, even when first requested from a scope', () => {
     const root = new Container().singleton(Counter);
+
     expect(root.createScope().make(Counter)).toBe(root.createScope().make(Counter));
   });
 
   it('lists the keys bound in it and its parents, each once (keys(), for tooling)', () => {
     const root = new Container().singleton(Mailer, SmtpMailer).instance(Clock, new FixedClock()).singleton(Counter);
     const scope = root.createScope().instance(Clock, { now: () => '10:00' });
+
     expect(root.keys()).toEqual([Mailer, Clock, Counter]);
     expect(scope.keys()).toEqual([Clock, Mailer, Counter]); // the scope's own binding first, the parent's Clock not twice
     expect(new Container().keys()).toEqual([]);
@@ -173,6 +186,7 @@ describe('Container — errors', () => {
     // The hub keeps `make` and builds the listener later, as a dispatcher does; the listener needs a hub of its own.
     const container = new Container().bind(Hub, (c) => new Hub(() => c.make(Listener)));
     const hub = container.make(Hub);
+
     expect(hub.build()).toBeInstanceOf(Listener);
   });
 
@@ -190,6 +204,7 @@ describe('Container — errors', () => {
       }
     }
     const container = new Container().bind(Hub, (c) => new Hub(() => c.make(Self)));
+
     expect(() => container.make(Self)).toThrow('Circular dependency: Self → Self.');
   });
 
@@ -197,8 +212,10 @@ describe('Container — errors', () => {
     class Loop {}
     const container = new Container().bind(Loop, async (c) => {
       await Promise.resolve();
+
       return c.make(Loop);
     });
+
     await expect(container.make(Loop)).rejects.toThrow('Circular dependency: Loop → Loop.');
   });
 
@@ -206,9 +223,11 @@ describe('Container — errors', () => {
     class Thing {}
     const container = new Container().bind(Thing, async () => {
       await Promise.resolve();
+
       return new Thing();
     });
     const [first, second] = await Promise.all([container.make(Thing), container.make(Thing)]);
+
     expect(first).toBeInstanceOf(Thing);
     expect(second).toBeInstanceOf(Thing);
   });
@@ -219,8 +238,10 @@ describe('Container — errors', () => {
     const container = new Container().bind(Again, async (c) => {
       kept = () => c.make(Again);
       await Promise.resolve();
+
       return 'built';
     });
+
     await container.make(Again);
     await expect(kept?.()).resolves.toBe('built');
   });
@@ -234,12 +255,14 @@ describe('Container — errors', () => {
       }
     }
     const container = new Container().scoped(Request).singleton(Holder, (c) => new Holder(() => c.make(Request)));
+
     expect(() => container.make(Holder).get()).toThrow('(needed by Holder). A singleton must not depend on a scoped service.');
   });
 
   it('still reports a cycle that closes while a factory runs', () => {
     class Loop {}
     const container = new Container().singleton(Loop, (c) => c.make(Loop));
+
     expect(() => container.make(Loop)).toThrow('Circular dependency: Loop → Loop.');
   });
 
@@ -255,6 +278,7 @@ describe('Container — errors', () => {
       constructor(_welcome: Welcome) {}
     }
     const error = catching(() => new Container().make(Page));
+
     expect(error).toBeInstanceOf(ContainerError);
     expect(error).toMatchObject({ reason: 'undefined-dependency', key: 'Welcome', path: ['Page'] });
     expect((error as Error).message).toMatch(
@@ -265,11 +289,15 @@ describe('Container — errors', () => {
 
   it('reports make(undefined), directly and from a factory', () => {
     const direct = catching(() => new Container().make(undefined as never));
+
     expect(direct).toMatchObject({ reason: 'undefined-dependency', path: [] });
     expect((direct as Error).message).toMatch(/^\[marmeon:K16\] make\(\) was given undefined:/);
 
     class Report {}
-    const viaFactory = catching(() => new Container().bind(Report, ({ make }) => make(undefined as never) as Report).make(Report));
+    const viaFactory = catching(() =>
+      new Container().bind(Report, ({ make }) => make(undefined as never) as Report).make(Report),
+    );
+
     expect(viaFactory).toMatchObject({ reason: 'undefined-dependency', path: ['Report'] });
     expect((viaFactory as Error).message).toContain('(needed by Report)');
   });
@@ -277,6 +305,7 @@ describe('Container — errors', () => {
   it('names the dependency an import cycle between two modules left undefined', async () => {
     const { ShowUser } = await import('./__fixtures__/import-cycle/users.ts');
     const error = catching(() => new Container().make(ShowUser));
+
     expect(error).toMatchObject({ reason: 'undefined-dependency', key: 'Billing', path: ['ShowUser'] });
     expect((error as Error).message).toContain('[Billing] parameter 1');
     expect((error as Error).message).toContain('(needed by ShowUser)');
@@ -291,6 +320,7 @@ describe('Container — errors', () => {
   it('explains classes that have constructor parameters but no injection list', () => {
     // Created at runtime, so the injection transform never sees it (like code outside the loader's reach).
     const Needy = new Function('return class Needy { constructor(clock) {} }')() as new (clock: Clock) => object;
+
     expect(() => new Container().make(Needy)).toThrow(ContainerError);
     expect(() => new Container().make(Needy)).toThrow(/\[Needy\] needs 1 constructor argument\(s\) but has no injection list/);
   });
@@ -299,13 +329,16 @@ describe('Container — errors', () => {
 describe('Container — what its errors say about themselves', () => {
   it('names the reason, the key and who asked for it', () => {
     const unbound = catching(() => new Container().bind(Clock, FixedClock).make(WelcomeService));
+
     expect(unbound).toMatchObject({ reason: 'unbound', key: 'Mailer', path: ['WelcomeService'], neededBy: 'WelcomeService' });
 
     class Scoped {}
     const scoped = catching(() => new Container().scoped(Scoped).make(Scoped));
+
     expect(scoped).toMatchObject({ reason: 'scoped', key: 'Scoped', path: [], neededBy: undefined });
 
     const listless = catching(() => new Container().make(Money));
+
     expect(listless).toMatchObject({ reason: 'no-injection-list', key: 'Money' });
     expect(listless.injection).toMatch(/only classes and tokens can be injected, not "number"/);
 
@@ -350,7 +383,9 @@ describe('Container — injection warnings', () => {
     expect(container.make(Reminder).clock.now()).toBe('wall');
     container.createScope().make(Reminder);
     expect(heard).toHaveLength(1);
-    expect(heard[0]).toMatch(/^Reminder: Reminder \(.*container\.test\.ts:\d+\): the parameter "clock: WallClock = new WallClock\(\)" is defaulted, so the container never injects WallClock/);
+    expect(heard[0]).toMatch(
+      /^Reminder: Reminder \(.*container\.test\.ts:\d+\): the parameter "clock: WallClock = new WallClock\(\)" is defaulted, so the container never injects WallClock/,
+    );
     expect(container.warnings.map((warning) => warning.className)).toEqual(['Reminder']);
 
     off();
@@ -365,6 +400,7 @@ function catching(fn: () => unknown): ContainerError {
     if (error instanceof ContainerError) return error;
     throw error;
   }
+
   throw new Error('expected a ContainerError');
 }
 
@@ -407,6 +443,7 @@ export function typeLevelTests(): void {
 
   // @ts-expect-error — resolving a Clock token never yields a Mailer.
   const wrong: Mailer = container.make(Clock);
+
   void wrong;
 
   // A token cannot bind itself — it needs an implementation:

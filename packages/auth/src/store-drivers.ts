@@ -10,5 +10,6 @@ export const AUTH_STORE_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
  */
 export function storeDatabase<Tables>(connections: Connections, what: string): Connection<Tables> {
   requireDriver(connections.options().driver, AUTH_STORE_DRIVERS, { what });
+
   return connections.get<Tables>();
 }

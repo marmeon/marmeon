@@ -19,7 +19,11 @@ afterAll(() => app?.close());
 
 /** The scope radios of a document: their name and value, and whether each is checked. */
 function radios(body: string) {
-  return [...body.matchAll(/<input [^>]*type="radio"[^>]*>/g)].map(([tag]) => ({ name: /name="([^"]*)"/.exec(tag)?.[1], value: /value="([^"]*)"/.exec(tag)?.[1], checked: /\schecked(?:=|\s|\/|>)/.test(tag) }));
+  return [...body.matchAll(/<input [^>]*type="radio"[^>]*>/g)].map(([tag]) => ({
+    name: /name="([^"]*)"/.exec(tag)?.[1],
+    value: /value="([^"]*)"/.exec(tag)?.[1],
+    checked: /\schecked(?:=|\s|\/|>)/.test(tag),
+  }));
 }
 
 // Some tests boot apps of their own (server-rendered, throttled): slow on a busy machine.
@@ -47,7 +51,10 @@ describe('the search (a server route)', () => {
   });
 
   it('typing reloads only the results — a partial reload of the page on screen', async () => {
-    const response = await app.reloading<SearchController>('docs/Search', { only: ['results'] }).get('/docs/search?q=scheduler').assertOk();
+    const response = await app
+      .reloading<SearchController>('docs/Search', { only: ['results'] })
+      .get('/docs/search?q=scheduler')
+      .assertOk();
     expect(Object.keys(response.page()!.props)).toEqual(['results']);
   });
 
@@ -59,7 +66,12 @@ describe('the search (a server route)', () => {
   });
 
   it('a partial reload inside the layer answers the layer with the results only', async () => {
-    const response = await app.layering().reloading<SearchController>('docs/Search', { only: ['results'] }).get('/docs/search?q=scheduler').assertOk().assertLayer('docs/Search');
+    const response = await app
+      .layering()
+      .reloading<SearchController>('docs/Search', { only: ['results'] })
+      .get('/docs/search?q=scheduler')
+      .assertOk()
+      .assertLayer('docs/Search');
     expect(Object.keys(response.page()!.props)).toEqual(['results']);
   });
 
@@ -84,7 +96,12 @@ describe('the search (a server route)', () => {
     expect(layer.headers.get('etag')).toMatch(/^"[\w-]{27}"$/);
     expect(layer.headers.get('etag')).not.toBe(visit.headers.get('etag'));
     for (const response of [layer, visit]) {
-      expect(response.headers.get('vary')!.toLowerCase().split(/\s*,\s*/)).toContain('x-marmeon-region');
+      expect(
+        response.headers
+          .get('vary')!
+          .toLowerCase()
+          .split(/\s*,\s*/),
+      ).toContain('x-marmeon-region');
     }
   });
 
@@ -109,7 +126,11 @@ describe('the search (a server route)', () => {
   it('without JavaScript, ?scope=pages is the page with only the pages group and the Pages radio checked', async () => {
     const ssr = await createTestApp(application, { ssr: true, ssrServer: server });
     const body = (await ssr.get('/docs/search?q=routing&scope=pages', { headers: { accept: 'text/html' } }).assertOk()).body;
-    expect(radios(body).filter((radio) => radio.checked).map((radio) => radio.value)).toEqual(['pages']);
+    expect(
+      radios(body)
+        .filter((radio) => radio.checked)
+        .map((radio) => radio.value),
+    ).toEqual(['pages']);
     expect(body).toMatch(/search-group-title[^>]*>Pages</);
     expect(body).not.toContain('On a page');
   });
@@ -134,7 +155,10 @@ describe('the search (a server route)', () => {
   });
 
   it('a query over 100 characters is invalid and falls back to the empty search (no 422, no 500, no work)', async () => {
-    const response = await app.navigating().get(`/docs/search?q=${'onOneServer'.repeat(910)}`).assertOk();
+    const response = await app
+      .navigating()
+      .get(`/docs/search?q=${'onOneServer'.repeat(910)}`)
+      .assertOk();
     expect(results(response)).toEqual([]);
     // The invalid value is dropped: the page's query is empty, its default the empty search.
     expect(response.page()!.query).toEqual({});

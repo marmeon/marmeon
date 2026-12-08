@@ -68,7 +68,13 @@ describe('profile page: deferred and optional props', () => {
   });
 
   it('answers a partial reload naming another page in full', async () => {
-    const page = (await app.actingAs(ada).reloading('user-profile/Edit', { only: ['stats'] }).get(profile(ada)).assertOk()).page()!;
+    const page = (
+      await app
+        .actingAs(ada)
+        .reloading('user-profile/Edit', { only: ['stats'] })
+        .get(profile(ada))
+        .assertOk()
+    ).page()!;
     expect(page.props).toHaveProperty('profile');
     expect(page.props).not.toHaveProperty('stats');
     expect(page.deferredProps).toEqual({ default: ['activity'] });
@@ -91,7 +97,12 @@ describe('profile page: deferred and optional props', () => {
       expect(first.deferredProps).toEqual({ default: ['activity'] });
 
       let settled = false;
-      const reloading = Promise.resolve(app.actingAs(ada).reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] }).get(profile(ada))).then((response) => {
+      const reloading = Promise.resolve(
+        app
+          .actingAs(ada)
+          .reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] })
+          .get(profile(ada)),
+      ).then((response) => {
         settled = true;
         return response;
       });

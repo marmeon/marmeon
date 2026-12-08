@@ -10,5 +10,12 @@ import type { CSSProperties } from 'react';
  */
 export function LayerFrame(props: LayerFrameProps) {
   const t = useTranslation('app');
-  return <LayerDialog {...props} closeLabel={t('close')} className="app-layer" style={{ '--layer-depth': props.layer.depth } as CSSProperties} />;
+  return (
+    <LayerDialog
+      {...props}
+      closeLabel={t('close')}
+      className="app-layer"
+      style={{ '--layer-depth': props.layer.depth } as CSSProperties}
+    />
+  );
 }

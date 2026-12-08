@@ -14,7 +14,16 @@ import {
   type RootOperationNode,
   type UnaryOperationNode,
 } from 'kysely';
-import { COMMENT_STARTS, LINE_COMMENT_STARTS, LineCommentTracker, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
+import {
+  COMMENT_STARTS,
+  LINE_COMMENT_STARTS,
+  LineCommentTracker,
+  minusBeforeMinus,
+  refuseExplainFormat,
+  refuseFunctionName,
+  refuseJsonOperator,
+  refuseOperator,
+} from './compiler-text.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 
 export interface PostgresOptions {
@@ -43,22 +52,30 @@ const UTC_SESSION = '-c TimeZone=UTC';
  * would look the brackets up as part of a name. The connect timeout is `override`, else libpq's `connect_timeout` (seconds) of the
  * URL, else {@link CONNECT_TIMEOUT_MS}.
  */
-export function postgresConnection(url: string, override?: number): { connectionString: string; options: string; connectionTimeoutMillis: number } {
+export function postgresConnection(
+  url: string,
+  override?: number,
+): { connectionString: string; options: string; connectionTimeoutMillis: number } {
   const parsed = URL.parse(url);
-  if (parsed === null) return { connectionString: url, options: UTC_SESSION, connectionTimeoutMillis: override ?? CONNECT_TIMEOUT_MS };
+
+  if (parsed === null)
+    return { connectionString: url, options: UTC_SESSION, connectionTimeoutMillis: override ?? CONNECT_TIMEOUT_MS };
   // The value was checked with the configuration: whole seconds, 0 for no limit.
   const seconds = parsed.searchParams.get('connect_timeout');
   const urlTimeout = seconds ? Number(seconds) * 1000 : undefined;
   const urlOptions = parsed.searchParams.get('options');
   let changed = false;
+
   if (urlOptions !== null) {
     parsed.searchParams.delete('options');
     changed = true;
   }
+
   if (parsed.hostname.startsWith('[') && !parsed.searchParams.has('host')) {
     parsed.searchParams.set('host', parsed.hostname.slice(1, -1));
     changed = true;
   }
+
   return {
     connectionString: changed ? parsed.href : url,
     options: [urlOptions?.trim(), UTC_SESSION].filter(Boolean).join(' '),
@@ -96,6 +113,7 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
           if (oid === INT8) return parseInt8;
           if (oid === TIMESTAMPTZ || oid === TIMESTAMP) return toIsoTimestamp;
           if (oid === DATE) return (value: string) => value;
+
           return pg.types.getTypeParser(oid, format);
         },
       };
@@ -104,8 +122,10 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
         max: options.poolMax ?? 10,
         types,
       });
+
       // The pool replaces a broken idle connection by itself; it only needs to be told not to crash.
       pool.on('error', (error) => options.onIdleError?.(error));
+
       return pool;
     },
   });
@@ -117,6 +137,7 @@ export class MarmeonPostgresCompiler extends PostgresQueryCompiler {
 
   override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
     this.#lines.reset();
+
     return super.compileQuery(node, queryId);
   }
 
@@ -127,6 +148,7 @@ export class MarmeonPostgresCompiler extends PostgresQueryCompiler {
 
   protected override visitRaw(node: RawNode): void {
     const start = this.#lines.length;
+
     super.visitRaw(node);
     if (this.#lines.commentSince(start)) this.append('\n');
   }
@@ -176,22 +198,35 @@ export const PG_INSTALL = 'pnpm add pg@^8';
  * Imports `pg`, or says how to install it — for `connection`: `DB_DRIVER=pgsql` for `default`, the connection's name for any
  * other. Other failures (a broken install) pass through. `load` is replaced in tests.
  */
-export async function importPg(load: () => Promise<{ default: unknown }> = () => import('pg'), connection = 'default'): Promise<(typeof import('pg'))['default']> {
+export async function importPg(
+  load: () => Promise<{ default: unknown }> = () => import('pg'),
+  connection = 'default',
+): Promise<(typeof import('pg'))['default']> {
   try {
     return (await load()).default as (typeof import('pg'))['default'];
   } catch (error) {
     const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-    if ((code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') && typeof message === 'string' && /['"]pg['"]/.test(message)) {
+
+    if (
+      (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') &&
+      typeof message === 'string' &&
+      /['"]pg['"]/.test(message)
+    ) {
       const who = connection === 'default' ? 'DB_DRIVER=pgsql' : `The Postgres connection "${connection}"`;
+
       throw new Error(`${who} needs the "pg" package, which is not installed in this app: ${PG_INSTALL}`, { cause: error });
     }
+
     throw error;
   }
 }
 
 function parseInt8(value: string): number {
   const number = Number(value);
-  if (!Number.isSafeInteger(number)) throw new RangeError(`bigint value ${value} does not fit a JavaScript number; cast it to text in the query.`);
+
+  if (!Number.isSafeInteger(number))
+    throw new RangeError(`bigint value ${value} does not fit a JavaScript number; cast it to text in the query.`);
+
   return number;
 }
 

@@ -7,7 +7,14 @@
  */
 import { devtools, islands, type DevtoolsFeature, type DevtoolsGlobal } from '@marmeon/http/client/adapter';
 import { Navigator } from '@marmeon/http/client/adapter';
-import { LOCATION_HEADER, PAGE_HEADER, REGION_HEADER, RELOAD_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
+import {
+  LOCATION_HEADER,
+  PAGE_HEADER,
+  REGION_HEADER,
+  RELOAD_HEADER,
+  type PageObject,
+  PROTOCOL_VERSION,
+} from '@marmeon/http/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevtoolsBar, SHORTCUT, STATE_KEY } from './bar.ts';
 import type { AnyEntry } from '../entry.ts';
@@ -18,40 +25,173 @@ const requests: { method: string; url: string }[] = [];
 const editors: string[] = [];
 let ids = 0;
 
-const page = (component: string, url: string, props: Record<string, unknown>, extra: Partial<PageObject> = {}): PageObject => ({ component, url, props, version: 'v1', ...extra });
+const page = (component: string, url: string, props: Record<string, unknown>, extra: Partial<PageObject> = {}): PageObject => ({
+  component,
+  url,
+  props,
+  version: 'v1',
+  ...extra,
+});
 const json = (body: unknown, headers: Record<string, string> = {}, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'x-request-id': `req-${++ids}`, ...headers } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', 'x-request-id': `req-${++ids}`, ...headers },
+  });
 
 /** The server: pages with a secret prop, an island, a sign-out (409) — and the devtools' API (`/_marmeon/devtools/api/…`, `/__open-in-editor`). */
 async function server(input: string, init: RequestInit = {}): Promise<Response> {
   const url = new URL(input, 'https://app.test');
   const headers = { ...(init.headers as Record<string, string>) };
+
   requests.push({ method: init.method ?? 'GET', url: url.pathname + url.search });
   if (url.pathname.startsWith('/_marmeon/devtools/api/requests/')) {
     const requestId = decodeURIComponent(url.pathname.split('/').at(-1)!);
+
     return json({
       requestId,
       batches: ['b1'],
       entries: [
-        { id: 'e1', type: 'request', at: 1, batch: 'b1', requestId, tags: [], content: { method: 'GET', url: '/users/1', path: '/users/1', route: 'users.show', routePath: '/users/:user', controller: 'ShowUserController', status: 200, durationMs: 12, inProcess: false, headers: {}, query: {}, ssr: { component: 'users/Show', durationMs: 7, complete: true }, page: { kind: 'page', component: 'users/Show', props: {}, bytes: 0, shared: ['auth'], optional: ['stats'] } } },
-        { id: 'e2', type: 'query', at: 2, batch: 'b1', requestId, tags: [], content: { connection: 'default', driver: 'sqlite', sql: 'select * from "users" where "id" = ?', parameters: [1], sensitive: false, durationMs: 0.4, slow: false } },
-        { id: 'e3', type: 'job', at: 3, batch: 'b2', requestId, tags: [], content: { name: 'marmeon.listener', queue: 'default', connection: 'sync', status: 'done', durationMs: 5, attempt: 1 } },
-        { id: 'e4', type: 'notification', at: 4, batch: 'b2', requestId, tags: [], content: { notification: 'WelcomeNotification', id: 'n1', recipient: { type: 'user', id: 1 }, queued: false, channels: ['mail', 'database'] } },
-        { id: 'e5', type: 'mail', at: 5, batch: 'b2', requestId, tags: [], content: { mailable: 'WelcomeMail', mode: 'send', to: ['ada@app.test'], cc: [], bcc: [], subject: 'Welcome', attachments: [] } },
-        { id: 'e6', type: 'event', at: 6, batch: 'b2', requestId, tags: [], content: { name: 'user.registered', class: 'UserRegistered', payload: {}, listeners: [] } },
-        { id: 'e7', type: 'log', at: 7, batch: 'b2', requestId, tags: [], content: { level: 'warn', message: 'slow cache', context: {} } },
+        {
+          id: 'e1',
+          type: 'request',
+          at: 1,
+          batch: 'b1',
+          requestId,
+          tags: [],
+          content: {
+            method: 'GET',
+            url: '/users/1',
+            path: '/users/1',
+            route: 'users.show',
+            routePath: '/users/:user',
+            controller: 'ShowUserController',
+            status: 200,
+            durationMs: 12,
+            inProcess: false,
+            headers: {},
+            query: {},
+            ssr: { component: 'users/Show', durationMs: 7, complete: true },
+            page: { kind: 'page', component: 'users/Show', props: {}, bytes: 0, shared: ['auth'], optional: ['stats'] },
+          },
+        },
+        {
+          id: 'e2',
+          type: 'query',
+          at: 2,
+          batch: 'b1',
+          requestId,
+          tags: [],
+          content: {
+            connection: 'default',
+            driver: 'sqlite',
+            sql: 'select * from "users" where "id" = ?',
+            parameters: [1],
+            sensitive: false,
+            durationMs: 0.4,
+            slow: false,
+          },
+        },
+        {
+          id: 'e3',
+          type: 'job',
+          at: 3,
+          batch: 'b2',
+          requestId,
+          tags: [],
+          content: { name: 'marmeon.listener', queue: 'default', connection: 'sync', status: 'done', durationMs: 5, attempt: 1 },
+        },
+        {
+          id: 'e4',
+          type: 'notification',
+          at: 4,
+          batch: 'b2',
+          requestId,
+          tags: [],
+          content: {
+            notification: 'WelcomeNotification',
+            id: 'n1',
+            recipient: { type: 'user', id: 1 },
+            queued: false,
+            channels: ['mail', 'database'],
+          },
+        },
+        {
+          id: 'e5',
+          type: 'mail',
+          at: 5,
+          batch: 'b2',
+          requestId,
+          tags: [],
+          content: {
+            mailable: 'WelcomeMail',
+            mode: 'send',
+            to: ['ada@app.test'],
+            cc: [],
+            bcc: [],
+            subject: 'Welcome',
+            attachments: [],
+          },
+        },
+        {
+          id: 'e6',
+          type: 'event',
+          at: 6,
+          batch: 'b2',
+          requestId,
+          tags: [],
+          content: { name: 'user.registered', class: 'UserRegistered', payload: {}, listeners: [] },
+        },
+        {
+          id: 'e7',
+          type: 'log',
+          at: 7,
+          batch: 'b2',
+          requestId,
+          tags: [],
+          content: { level: 'warn', message: 'slow cache', context: {} },
+        },
         { id: 'e8', type: 'live', at: 8, batch: 'b2', requestId, tags: [], content: { channel: 'users.1', only: null } },
-        { id: 'e9', type: 'exception', at: 9, batch: 'b2', requestId, tags: [], content: { class: 'TypeError', message: 'boom', in: 'request', solutions: [] } },
+        {
+          id: 'e9',
+          type: 'exception',
+          at: 9,
+          batch: 'b2',
+          requestId,
+          tags: [],
+          content: { class: 'TypeError', message: 'boom', in: 'request', solutions: [] },
+        },
       ] satisfies readonly AnyEntry[],
     });
   }
-  if (url.pathname === '/_marmeon/devtools/api/source') return json({ file: '/app/modules/users/controllers/ShowUserController.ts', display: 'modules/users/controllers/ShowUserController.ts', line: 7, editor: '/__open-in-editor?file=x' });
-  if (url.pathname === '/__open-in-editor') return void editors.push(url.search), new Response(null, { status: 200 });
-  if (url.pathname === '/logout') return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login', [RELOAD_HEADER]: 'history' } });
-  if (headers[REGION_HEADER] === 'island') return json({ component: 'dashboard/Activity', props: { items: [CANARY] }, url: url.pathname, version: 'v1' }, { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island' });
+
+  if (url.pathname === '/_marmeon/devtools/api/source')
+    return json({
+      file: '/app/modules/users/controllers/ShowUserController.ts',
+      display: 'modules/users/controllers/ShowUserController.ts',
+      line: 7,
+      editor: '/__open-in-editor?file=x',
+    });
+  if (url.pathname === '/__open-in-editor') return (void editors.push(url.search), new Response(null, { status: 200 }));
+  if (url.pathname === '/logout')
+    return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login', [RELOAD_HEADER]: 'history' } });
+  if (headers[REGION_HEADER] === 'island')
+    return json(
+      { component: 'dashboard/Activity', props: { items: [CANARY] }, url: url.pathname, version: 'v1' },
+      { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island' },
+    );
   const id = /^\/users\/(\d+)$/.exec(url.pathname)?.[1];
+
   if (!id) return new Response('not found', { status: 404 });
-  return json(page('users/Show', url.pathname + url.search, { secret: `${CANARY} ${id}`, auth: { user: 'ada' } }, { query: { tab: url.searchParams.get('tab') ?? 'links' }, queryDefaults: { tab: 'links' } }), { [PAGE_HEADER]: PROTOCOL_VERSION });
+
+  return json(
+    page(
+      'users/Show',
+      url.pathname + url.search,
+      { secret: `${CANARY} ${id}`, auth: { user: 'ada' } },
+      { query: { tab: url.searchParams.get('tab') ?? 'links' }, queryDefaults: { tab: 'links' } },
+    ),
+    { [PAGE_HEADER]: PROTOCOL_VERSION },
+  );
 }
 
 /** The whole adapter: a page as text, its islands as text — and the bar the dev hook attaches. */
@@ -61,15 +201,21 @@ function app() {
     api.record.document(navigator.page.url, 'req-document');
     attached = { navigator, api, bar: new DevtoolsBar({ navigator, api }) };
   });
+
   document.body.innerHTML = '<div id="app"></div>';
   const root = document.querySelector('#app')!;
-  const initialPage = page('users/Show', '/users/1', { secret: `${CANARY} 1`, auth: { user: 'ada' }, bell: 3, activity: ['signed in'] }, {
-    deferredProps: { default: ['activity'] },
-    streamedProps: ['default'],
-    mergeProps: ['activity'],
-    onceProps: { bell: { key: 'bell' } },
-    live: [{ channel: 'users.1', only: ['secret'], token: 't' }],
-  });
+  const initialPage = page(
+    'users/Show',
+    '/users/1',
+    { secret: `${CANARY} 1`, auth: { user: 'ada' }, bell: 3, activity: ['signed in'] },
+    {
+      deferredProps: { default: ['activity'] },
+      streamedProps: ['default'],
+      mergeProps: ['activity'],
+      onceProps: { bell: { key: 'bell' } },
+      live: [{ channel: 'users.1', only: ['secret'], token: 't' }],
+    },
+  );
   const navigator = new Navigator({
     initialPage,
     render: async (next) => {
@@ -79,6 +225,7 @@ function app() {
   const stop = navigator.start();
   const { api, bar } = attached!;
   const text = () => bar.root.querySelector('.marmeon-devtools')?.textContent ?? '';
+
   return { navigator, api, bar, text, stop: () => (stop(), bar.destroy(), uninstall()) };
 }
 
@@ -102,6 +249,7 @@ describe('the dev hook', () => {
   it('attaches the bar to the navigator that takes over the history — one React threw away (a hydration error) stops recording', async () => {
     const attached: Navigator[] = [];
     const uninstall = installDevtoolsHook(globalThis as DevtoolsGlobal, ({ navigator }) => void attached.push(navigator));
+
     try {
       // A hydration error before any navigator started: it waits for the app's.
       (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__!.recoverable!(new Error('mismatch'), 'users/Show', false);
@@ -109,9 +257,11 @@ describe('the dev hook', () => {
       const discarded = new Navigator({ initialPage: page('users/Show', '/users/1', {}), render });
       const app = new Navigator({ initialPage: page('users/Show', '/users/1', {}), render });
       const thrownAway = discarded.use(devtools);
+
       await window.fetch('/users/2', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }); // recorded by both, before either started
       expect(thrownAway.timeline).toHaveLength(1);
       const stop = app.start();
+
       expect(attached).toEqual([app]);
       expect([thrownAway.timeline.length, thrownAway.hydration.length]).toEqual([0, 0]);
       expect(app.use(devtools).hydration.map((issue) => issue.message)).toEqual(['mismatch']);
@@ -128,6 +278,7 @@ describe('the dev hook', () => {
 describe('the in-page bar on a plain-DOM adapter', () => {
   it('attaches through the dev hook when the navigator is made: a pill at the bottom right, in a shadow root outside the app', async () => {
     const { bar, text, stop } = app();
+
     expect(bar.host.parentElement).toBe(document.body);
     expect(document.querySelector('#app')!.contains(bar.host)).toBe(false);
     expect(bar.root.querySelector('.pill')?.getAttribute('title')).toContain(SHORTCUT);
@@ -138,6 +289,7 @@ describe('the in-page bar on a plain-DOM adapter', () => {
 
   it('brings its look as a constructed stylesheet — no <style> element a strict style-src would block, and it survives a redraw', async () => {
     const { bar, stop } = app();
+
     bar.toggle(true);
     expect(bar.root.querySelector('style'), 'a <style> element in the bar').toBeNull();
     expect(bar.root.adoptedStyleSheets).toHaveLength(1);
@@ -147,12 +299,14 @@ describe('the in-page bar on a plain-DOM adapter', () => {
 
   it('Visits: every request as it happens — kind, status, time, request id; a click shows what the server recorded', async () => {
     const { navigator, bar, text, stop } = app();
+
     bar.show('visits');
     await navigator.visit('/users/2');
     await navigator.reload({ only: ['secret'] });
     await navigator.use(islands).region('/islands/activity').load();
     await flush();
     const rows = [...bar.root.querySelectorAll('tbody tr')].map((row) => row.textContent);
+
     expect(rows[0]).toMatch(/islandGET \/islands\/activity200/);
     expect(rows[1]).toMatch(/partialGET \/users\/2200.*only secret/);
     expect(rows[2]).toMatch(/visitGET \/users\/2200.*users\/Show/);
@@ -164,7 +318,9 @@ describe('the in-page bar on a plain-DOM adapter', () => {
     expect(requests.some((request) => request.url.startsWith('/_marmeon/devtools/api/requests/req-'))).toBe(true);
     expect(text()).toContain('select * from "users" where "id" = ?');
     expect(text()).toContain('Jobs (1)');
-    const lines = (title: string) => [...bar.root.querySelectorAll('h3')].find((h) => h.textContent?.startsWith(title))?.nextElementSibling?.textContent;
+    const lines = (title: string) =>
+      [...bar.root.querySelectorAll('h3')].find((h) => h.textContent?.startsWith(title))?.nextElementSibling?.textContent;
+
     expect(lines('Jobs')).toBe('marmeon.listener · done · 5 ms · 1');
     expect(lines('Notifications')).toBe('WelcomeNotification · mail, database');
     expect(lines('Queries')).toBe('0.4 ms · select * from "users" where "id" = ?');
@@ -179,12 +335,16 @@ describe('the in-page bar on a plain-DOM adapter', () => {
 
   it('Page: component, route, controller and view to open in the editor, the query raw and parsed, every prop with its size and badges', async () => {
     const { bar, text, stop } = app();
+
     bar.show('page');
     await flush();
     expect(text()).toContain('Page: users/Show');
     expect(text()).toContain('controller ShowUserController');
     expect(text()).toContain('GET /users/:user');
-    const row = (key: string) => [...bar.root.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td')?.textContent?.startsWith(key))?.textContent ?? '';
+    const row = (key: string) =>
+      [...bar.root.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td')?.textContent?.startsWith(key))
+        ?.textContent ?? '';
+
     expect(row('activity')).toMatch(/deferred.*streamed.*merged/);
     expect(row('bell')).toMatch(/once/);
     expect(row('secret')).toMatch(/live/);
@@ -193,6 +353,7 @@ describe('the in-page bar on a plain-DOM adapter', () => {
     expect(row('secret')).toMatch(/\d+ B$/);
     // "Open in editor": the controller's file from the API, then Vite's /__open-in-editor.
     const open = [...bar.root.querySelectorAll('button')].filter((button) => button.textContent === 'open in editor');
+
     expect(open).toHaveLength(2);
     open[1]!.click();
     await flush();
@@ -205,6 +366,7 @@ describe('the in-page bar on a plain-DOM adapter', () => {
   it('Layers & regions and SSR: the islands on screen with their status; hydration errors the React adapter reports', async () => {
     const { navigator, bar, text, stop } = app();
     const region = navigator.use(islands).region('/islands/activity');
+
     bar.show('layers');
     expect(text()).toContain('/islands/activity');
     expect(text()).toContain('loading');
@@ -212,7 +374,11 @@ describe('the in-page bar on a plain-DOM adapter', () => {
     await flush();
     expect(text()).toContain('ready');
     expect(text()).toContain('dashboard/Activity');
-    (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__!.recoverable!(new Error('Hydration failed because the server rendered text didn’t match the client.'), 'users/Show', false);
+    (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__!.recoverable!(
+      new Error('Hydration failed because the server rendered text didn’t match the client.'),
+      'users/Show',
+      false,
+    );
     bar.show('ssr');
     await flush();
     expect(text()).toContain('Mismatch in users/Show: Hydration failed');
@@ -223,25 +389,34 @@ describe('the in-page bar on a plain-DOM adapter', () => {
 
   it('keeps only whether it is open and which tab in sessionStorage — never a prop, nowhere', async () => {
     const { navigator, bar, stop } = app();
+
     window.dispatchEvent(new KeyboardEvent('keydown', { altKey: true, shiftKey: true, code: 'KeyD' }));
     expect(bar.open).toBe(true);
     await navigator.visit('/users/2?tab=about');
     bar.show('page'); // the panel's state is stored while the page on screen holds the canary
     await flush();
     expect(JSON.parse(window.sessionStorage.getItem(STATE_KEY)!)).toEqual({ open: true, tab: 'page' });
-    const stored = [...Object.entries(window.sessionStorage), ...Object.entries(window.localStorage), JSON.stringify(window.history.state)].join('\n');
+    const stored = [
+      ...Object.entries(window.sessionStorage),
+      ...Object.entries(window.localStorage),
+      JSON.stringify(window.history.state),
+    ].join('\n');
+
     expect(stored).not.toContain(CANARY);
     // A new document opens the panel where it was — the state, not the data.
     stop();
     const again = app();
+
     expect([again.bar.open, again.bar.tab]).toEqual([true, 'page']);
     again.stop();
   });
 
   it('after signing out (a 409) it shows nothing of the old page — not in its DOM, not in what it keeps', async () => {
     const loads: string[] = [];
+
     vi.spyOn(window.location, 'assign').mockImplementation((url) => void loads.push(String(url)));
     const { navigator, api, bar, text, stop } = app();
+
     bar.show('page');
     await navigator.use(islands).region('/islands/activity').load();
     await flush();
@@ -255,6 +430,7 @@ describe('the in-page bar on a plain-DOM adapter', () => {
       expect(text(), tab).not.toContain(CANARY);
       expect(text(), tab).toContain('being left');
     }
+
     expect(JSON.stringify([api.timeline, api.snapshots, api.hydration, [...api.cache]])).not.toContain(CANARY);
     stop();
   });

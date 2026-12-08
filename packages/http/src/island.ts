@@ -25,7 +25,10 @@ export interface IslandResult<TProps extends ViewProps = ViewProps, TComponent e
 }
 
 /** An island: the view's name — checked against the app's views — and its props. */
-export function island<const V extends string, const TProps extends ViewProps>(component: CheckViewName<V>, props: TProps): IslandResult<TProps, V> {
+export function island<const V extends string, const TProps extends ViewProps>(
+  component: CheckViewName<V>,
+  props: TProps,
+): IslandResult<TProps, V> {
   return withLiveMethod({ [ISLAND_RESULT]: true, region: 'island', component: component as V, props } as IslandResult<TProps, V>);
 }
 
@@ -44,8 +47,16 @@ type IslandAction = { handle: (...args: never[]) => unknown };
  * ```
  */
 export type IslandProps<TAction extends IslandAction> =
-  Awaited<ReturnType<TAction['handle']>> extends infer TResult ? (TResult extends IslandResult<infer TProps> ? Serialize<ResolvedProps<TProps>> : never) : never;
+  Awaited<ReturnType<TAction['handle']>> extends infer TResult
+    ? TResult extends IslandResult<infer TProps>
+      ? Serialize<ResolvedProps<TProps>>
+      : never
+    : never;
 
 /** The view name(s) an island's controller renders. */
 export type IslandOf<TAction extends IslandAction> =
-  Awaited<ReturnType<TAction['handle']>> extends infer TResult ? (TResult extends IslandResult<ViewProps, infer V> ? V : never) : never;
+  Awaited<ReturnType<TAction['handle']>> extends infer TResult
+    ? TResult extends IslandResult<ViewProps, infer V>
+      ? V
+      : never
+    : never;

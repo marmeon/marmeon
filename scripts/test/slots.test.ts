@@ -2,20 +2,34 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { spawn } from 'node:child_process';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { join } from 'node:path';
-import { acquireSlot, askSlot, processWorkerLimit, setup, slotListener, slotSettings, type AcquireOptions, type Holder, type SlotAnswer, type SlotInfo } from './slots.ts';
+import {
+  acquireSlot,
+  askSlot,
+  processWorkerLimit,
+  setup,
+  slotListener,
+  slotSettings,
+  type AcquireOptions,
+  type Holder,
+  type SlotAnswer,
+  type SlotInfo,
+} from './slots.ts';
 
 /** `count` free ports, taken from the system by binding port 0 (not consecutive, not in a range another run might use). */
 async function freePorts(count: number): Promise<number[]> {
   const servers: Server[] = [];
+
   try {
     for (let i = 0; i < count; i += 1) {
       const server = createServer();
+
       servers.push(server);
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
         server.listen({ host: '127.0.0.1', port: 0 }, resolve);
       });
     }
+
     return servers.map((server) => (server.address() as AddressInfo).port);
   } finally {
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
@@ -24,6 +38,7 @@ async function freePorts(count: number): Promise<number[]> {
 
 /** A free port below the system's ephemeral range (`MARMEON_TEST_SLOT_PORT` stops at 49151), found by binding it. */
 let lowPicks = 0;
+
 async function lowPort(): Promise<number> {
   for (;;) {
     // Derived from the process, so two runs of this file on one machine start in different places.
@@ -33,6 +48,7 @@ async function lowPort(): Promise<number> {
       server.once('error', () => resolve(false));
       server.listen({ host: '127.0.0.1', port }, () => resolve(true));
     });
+
     await new Promise((resolve) => server.close(resolve));
     if (bound) return port;
   }
@@ -45,8 +61,10 @@ function info(command: string): SlotInfo {
 /** A holder that goes when the test ends. */
 async function hold(port: number, command: string): Promise<Holder> {
   const holder = await slotListener(info(command))(port);
+
   if (holder === undefined) throw new Error(`port ${port} is taken`);
   onTestFinished(() => holder.close());
+
   return holder;
 }
 
@@ -78,7 +96,9 @@ describe('slotSettings', () => {
     expect(slotSettings({ MARMEON_TEST_SLOTS: '1' }, 10).slots).toBe(1);
     expect(slotSettings({ MARMEON_TEST_SLOTS: '16' }, 10).slots).toBe(16);
     for (const value of ['17', 'x', '-1', '', '1.5', '01x']) {
-      expect(() => slotSettings({ MARMEON_TEST_SLOTS: value }, 10), value).toThrow(`MARMEON_TEST_SLOTS must be an integer from 0 to 16, got '${value}'`);
+      expect(() => slotSettings({ MARMEON_TEST_SLOTS: value }, 10), value).toThrow(
+        `MARMEON_TEST_SLOTS must be an integer from 0 to 16, got '${value}'`,
+      );
     }
   });
 
@@ -88,13 +108,17 @@ describe('slotSettings', () => {
 
   it('reads the port, the wait and the file threshold', () => {
     expect(slotSettings({}, 10)).toMatchObject({ port: 47130, waitMs: 1_800_000, files: 50 });
-    expect(slotSettings({ MARMEON_TEST_SLOT_PORT: '5000', MARMEON_TEST_SLOT_WAIT: '60', MARMEON_TEST_SLOT_FILES: '3' }, 10)).toMatchObject({
+    expect(
+      slotSettings({ MARMEON_TEST_SLOT_PORT: '5000', MARMEON_TEST_SLOT_WAIT: '60', MARMEON_TEST_SLOT_FILES: '3' }, 10),
+    ).toMatchObject({
       port: 5000,
       waitMs: 60_000,
       files: 3,
     });
     expect(slotSettings({ MARMEON_TEST_SLOT_WAIT: '0' }, 10).waitMs).toBe(Infinity);
-    expect(() => slotSettings({ MARMEON_TEST_SLOT_PORT: '80' }, 10)).toThrow("MARMEON_TEST_SLOT_PORT must be an integer from 1024 to 49150, got '80'");
+    expect(() => slotSettings({ MARMEON_TEST_SLOT_PORT: '80' }, 10)).toThrow(
+      "MARMEON_TEST_SLOT_PORT must be an integer from 1024 to 49150, got '80'",
+    );
     expect(() => slotSettings({ MARMEON_TEST_SLOT_PORT: '49151' }, 10)).toThrow('MARMEON_TEST_SLOT_PORT');
     expect(slotSettings({ MARMEON_TEST_SLOT_PORT: '49150' }, 10).port).toBe(49150);
     expect(() => slotSettings({ MARMEON_TEST_SLOT_WAIT: 'soon' }, 10)).toThrow('MARMEON_TEST_SLOT_WAIT');
@@ -112,7 +136,10 @@ describe('slotSettings', () => {
     expect(processWorkerLimit(undefined, 2, 10)).toBe(2);
     expect(processWorkerLimit(undefined, undefined, 10)).toBe(5);
     expect(processWorkerLimit(undefined, undefined, 1)).toBe(1);
-    for (const value of ['0', '', 'x', '1.5']) expect(() => processWorkerLimit(value, 2, 10), value).toThrow(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${value}'`);
+    for (const value of ['0', '', 'x', '1.5'])
+      expect(() => processWorkerLimit(value, 2, 10), value).toThrow(
+        `MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${value}'`,
+      );
   });
 
   it('gives the phase that starts processes half the share, at least one, and none without slots', () => {
@@ -128,12 +155,14 @@ describe('slotSettings', () => {
 describe('a slot on real sockets', () => {
   it('is taken by one listener at a time: the second gets undefined for the same port', async () => {
     const [port] = await freePorts(1);
+
     await hold(port!, 'first');
     expect(await slotListener(info('second'))(port!)).toBeUndefined();
   });
 
   it('tells who holds it, one line, and nothing else', async () => {
     const [port] = await freePorts(1);
+
     await hold(port!, 'test:pgsql');
     expect(await askSlot(port!)).toEqual(info('test:pgsql'));
   });
@@ -143,6 +172,7 @@ describe('a slot on real sockets', () => {
     const events: string[] = [];
     const lines: string[] = [];
     const a = await acquireSlot(options([port!], events, { listen: slotListener(info('test:pgsql')) }));
+
     onTestFinished(() => a.close());
     let firstPause!: () => void;
     const paused = new Promise<void>((resolve) => (firstPause = resolve));
@@ -156,15 +186,19 @@ describe('a slot on real sockets', () => {
         },
       }),
     );
+
     await paused;
     events.push('released');
     await a.close();
     const holder = await b;
+
     events.push('acquired');
     onTestFinished(() => holder.close());
     expect(events.indexOf('pause')).toBeLessThan(events.indexOf('released'));
     expect(events.slice(-2)).toEqual(['released', 'acquired']);
-    expect(lines[0]).toContain(`Waiting for a test slot (1 of 1 taken): port ${port} says it is pid ${process.pid} running "test:pgsql" in "/repo"`);
+    expect(lines[0]).toContain(
+      `Waiting for a test slot (1 of 1 taken): port ${port} says it is pid ${process.pid} running "test:pgsql" in "/repo"`,
+    );
     expect(lines.at(-1)).toMatch(/^Got test slot 1 of 1 after /);
     expect(lines.join('\n')).not.toContain('No test slot');
   });
@@ -174,6 +208,7 @@ describe('a slot on real sockets', () => {
     const events: string[] = [];
     const first = await acquireSlot(options(ports, events));
     const second = await acquireSlot(options(ports, events));
+
     expect([first.port, second.port].sort()).toEqual([...ports].sort());
     onTestFinished(() => Promise.all([first.close(), second.close()]).then(() => undefined));
     let firstPause!: () => void;
@@ -187,10 +222,12 @@ describe('a slot on real sockets', () => {
         },
       }),
     );
+
     await paused;
     events.push('released');
     await second.close();
     const holder = await third;
+
     events.push('acquired');
     onTestFinished(() => holder.close());
     expect(holder.port).toBe(second.port);
@@ -199,13 +236,18 @@ describe('a slot on real sockets', () => {
 
   it('frees a slot whose holder was killed, without anyone releasing it', async () => {
     const [port] = await freePorts(1);
-    const child = spawn(process.execPath, [join(import.meta.dirname, 'slot-holder.fixture.ts'), String(port)], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'slot-holder.fixture.ts'), String(port)], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+
     onTestFinished(() => {
       child.kill('SIGKILL');
     });
     await new Promise<void>((resolve, reject) => {
       child.once('error', reject);
-      child.stdout.once('data', (chunk: Buffer) => (String(chunk).trim() === 'ready' ? resolve() : reject(new Error(`unexpected: ${chunk}`))));
+      child.stdout.once('data', (chunk: Buffer) =>
+        String(chunk).trim() === 'ready' ? resolve() : reject(new Error(`unexpected: ${chunk}`)),
+      );
     });
     const events: string[] = [];
     const exited = new Promise<void>((resolve) =>
@@ -227,6 +269,7 @@ describe('a slot on real sockets', () => {
         },
       }),
     );
+
     events.push('acquired');
     onTestFinished(() => holder.close());
     expect(events.indexOf('pause')).toBeGreaterThanOrEqual(0);
@@ -246,6 +289,7 @@ describe('a slot that is taken by something else', () => {
       socket.on('error', () => {});
       socket.write('hello');
     });
+
     await new Promise<void>((resolve) => foreign.listen({ host: '127.0.0.1', port }, resolve));
     onTestFinished(() => new Promise<void>((resolve) => foreign.close(() => resolve())));
     let clock = 0;
@@ -262,6 +306,7 @@ describe('a slot that is taken by something else', () => {
         },
       }),
     );
+
     await expect(result).rejects.toThrow(
       new Error(
         `No test slot came free within 30m00s: port ${port} is taken by something unknown. End a run (find the owner with lsof -nP -iTCP:${port} -sTCP:LISTEN), raise MARMEON_TEST_SLOTS, ` +
@@ -278,8 +323,10 @@ describe('a slot that is taken by something else', () => {
 
   it('is never taken over when a live run holds it: the waiter gives up, the holder still holds', async () => {
     const [port] = await freePorts(1);
+
     await hold(port!, 'test:pgsql');
     let clock = 0;
+
     await expect(
       acquireSlot(
         options([port!], [], {
@@ -303,9 +350,11 @@ describe('a slot that is taken by something else', () => {
 
   it('says again every 30 seconds that it waits, with the limit', async () => {
     const [port] = await freePorts(1);
+
     await hold(port!, 'test');
     let clock = 0;
     const lines: string[] = [];
+
     await expect(
       acquireSlot(
         options([port!], [], {
@@ -337,6 +386,7 @@ describe('the global setup', () => {
 
   async function runSetup(project: Parameters<typeof setup>[0], port: number, extra: Record<string, string> = {}) {
     const before = Object.fromEntries(settings.map((name) => [name, process.env[name]]));
+
     for (const name of settings) delete process.env[name];
     process.env.MARMEON_TEST_SLOTS = '1';
     process.env.MARMEON_TEST_SLOT_PORT = String(port);
@@ -350,27 +400,38 @@ describe('the global setup', () => {
         else process.env[name] = before[name];
       }
     });
+
     return setup(project);
   }
 
   it('takes no slot below the file threshold', async () => {
     const port = await lowPort();
-    const teardown = await runSetup({ vitest: { state: { getPaths: () => Array.from({ length: 49 }, (_, i) => `f${i}`) } } }, port);
+    const teardown = await runSetup(
+      { vitest: { state: { getPaths: () => Array.from({ length: 49 }, (_, i) => `f${i}`) } } },
+      port,
+    );
+
     expect(teardown).toBeUndefined();
     expect(process.env.MARMEON_TEST_SLOT_HELD).toBeUndefined();
     const free = await slotListener(info('probe'))(port);
+
     expect(free).toBeDefined();
     await free!.close();
   });
 
   it('takes a slot from 50 files on, marks the run as holding one, and frees it in the teardown', async () => {
     const port = await lowPort();
-    const teardown = await runSetup({ vitest: { state: { getPaths: () => Array.from({ length: 50 }, (_, i) => `f${i}`) } } }, port);
+    const teardown = await runSetup(
+      { vitest: { state: { getPaths: () => Array.from({ length: 50 }, (_, i) => `f${i}`) } } },
+      port,
+    );
+
     expect(process.env.MARMEON_TEST_SLOT_HELD).toBe(String(port));
     expect(await askSlot(port)).toMatchObject({ marmeon: 1, pid: process.pid });
     await teardown!();
     expect(process.env.MARMEON_TEST_SLOT_HELD).toBeUndefined();
     const free = await slotListener(info('probe'))(port);
+
     expect(free).toBeDefined();
     await free!.close();
   });
@@ -385,9 +446,11 @@ describe('the global setup', () => {
   ])('takes no slot %s, even for a big run', async (_name, extra, held) => {
     const port = await lowPort();
     const teardown = await runSetup(big, port, extra);
+
     expect(teardown).toBeUndefined();
     expect(process.env.MARMEON_TEST_SLOT_HELD).toBe(held);
     const free = await slotListener(info('probe'))(port);
+
     expect(free).toBeDefined();
     await free!.close();
   });
@@ -395,8 +458,10 @@ describe('the global setup', () => {
   it('takes no slot in watch mode: the setup runs once per session, an idle watcher would hold it', async () => {
     const port = await lowPort();
     const teardown = await runSetup({ vitest: { ...big.vitest, config: { watch: true } } }, port);
+
     expect(teardown).toBeUndefined();
     const free = await slotListener(info('probe'))(port);
+
     expect(free).toBeDefined();
     await free!.close();
   });
@@ -404,6 +469,7 @@ describe('the global setup', () => {
   it('takes a slot when the run does not watch', async () => {
     const port = await lowPort();
     const teardown = await runSetup({ vitest: { ...big.vitest, config: { watch: false } } }, port);
+
     expect(teardown).toBeTypeOf('function');
     await teardown!();
   });
@@ -411,6 +477,7 @@ describe('the global setup', () => {
   it('takes a slot when it cannot read the file count', async () => {
     const port = await lowPort();
     const teardown = await runSetup({ vitest: {} }, port);
+
     expect(teardown).toBeTypeOf('function');
     await teardown!();
   });
@@ -425,22 +492,27 @@ async function answering(reply: string, host = '127.0.0.1', port?: number): Prom
     socket.on('data', () => {});
     socket.write(reply);
   });
+
   await new Promise<void>((resolve) => server.listen({ host, port: port ?? 0 }, resolve));
   onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
   return { port: (server.address() as AddressInfo).port, connections: () => connections };
 }
 
 describe('what a port answers', () => {
   it('is gone for a closed port, unknown for a foreign server, the holder`s line for a holder', async () => {
     const [closed, held] = await freePorts(2);
+
     expect(await askSlot(closed!)).toBe('gone');
     const foreign = await answering('hello\n');
+
     expect(await askSlot(foreign.port)).toBe('unknown');
     await hold(held!, 'test');
     expect(await askSlot(held!)).toEqual(info('test'));
   });
 
   const shaped = { marmeon: 1, pid: 4821, checkout: '/repo', command: 'test', since: 0 };
+
   it.each([
     ['an empty object', '{}\n'],
     ['another version', `${JSON.stringify({ ...shaped, marmeon: 2 })}\n`],
@@ -452,20 +524,25 @@ describe('what a port answers', () => {
     ['a since that is not a number', `${JSON.stringify({ ...shaped, since: 'x' })}\n`],
   ])('is unknown for %s', async (_name, reply) => {
     const foreign = await answering(reply);
+
     expect(await askSlot(foreign.port)).toBe('unknown');
     expect(await askSlot(foreign.port)).not.toEqual(expect.objectContaining({ marmeon: 1 }));
   });
 
   it('accepts the shape of a holder with a pid above 1 (the lines above are refused for their field only)', async () => {
     const foreign = await answering(`${JSON.stringify(shaped)}\n`);
+
     expect(await askSlot(foreign.port)).toEqual(shaped);
   });
 
   it('keeps control characters of a foreign answer out of the lines it logs', async () => {
     const escape = String.fromCharCode(27);
-    const foreign = await answering(`${JSON.stringify({ ...shaped, checkout: `${escape}[31m/repo${escape}[0m`, command: `te${String.fromCharCode(7)}st` })}\n`);
+    const foreign = await answering(
+      `${JSON.stringify({ ...shaped, checkout: `${escape}[31m/repo${escape}[0m`, command: `te${String.fromCharCode(7)}st` })}\n`,
+    );
     const lines: string[] = [];
     let clock = 0;
+
     await expect(
       acquireSlot({
         ports: [foreign.port],
@@ -481,7 +558,8 @@ describe('what a port answers', () => {
     ).rejects.toThrow('No test slot came free');
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('says it is pid 4821 running "test" in "[31m/repo[0m"'.replaceAll(String.fromCharCode(27), ''));
-    for (const line of lines) expect([...line].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).toBe(true);
+    for (const line of lines)
+      expect([...line].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).toBe(true);
   });
 
   /** The error of a run that waits out the ceiling on a port that answers with `answer`. */
@@ -503,13 +581,20 @@ describe('what a port answers', () => {
       () => new Error('took a slot'),
       (thrown: Error) => thrown,
     );
+
     return { message: error.message, port: foreign.port, lines };
   }
 
   it('never turns a pid a foreign answer claims into a kill hint, and names how to find the real owner', async () => {
     const override = String.fromCharCode(0x202e);
     const zeroWidth = String.fromCharCode(0x200b);
-    const { message, port, lines } = await ceilingError({ ...shaped, pid: 4711, command: `te${override}st${zeroWidth} "x"`, checkout: `/re${zeroWidth}po` });
+    const { message, port, lines } = await ceilingError({
+      ...shaped,
+      pid: 4711,
+      command: `te${override}st${zeroWidth} "x"`,
+      checkout: `/re${zeroWidth}po`,
+    });
+
     expect(message).toContain(`lsof -nP -iTCP:${port} -sTCP:LISTEN`);
     expect(message).not.toMatch(/kill/);
     expect(message).toContain('says it is pid 4711');
@@ -518,16 +603,23 @@ describe('what a port answers', () => {
       expect(text).not.toContain(zeroWidth);
       expect(text).not.toContain('"x"');
     }
+
     expect(message).toContain('running "test x" in "/repo"');
   });
 
   it('keeps a foreign checkout inside its quotes, so it cannot read as advice of the message itself', async () => {
-    const { message, lines } = await ceilingError({ ...shaped, checkout: '/repo for 0m05s. The holder is stuck: run "x", then retry.' });
-    for (const text of [message, ...lines]) expect(text).toContain('in "/repo for 0m05s. The holder is stuck: run x, then retry." for');
+    const { message, lines } = await ceilingError({
+      ...shaped,
+      checkout: '/repo for 0m05s. The holder is stuck: run "x", then retry.',
+    });
+
+    for (const text of [message, ...lines])
+      expect(text).toContain('in "/repo for 0m05s. The holder is stuck: run x, then retry." for');
   });
 
   it('cuts a long command and checkout of a foreign answer at 200 characters', async () => {
     const { message, lines } = await ceilingError({ ...shaped, command: 'c'.repeat(300), checkout: 'd'.repeat(300) });
+
     for (const text of [message, lines[0]!]) {
       expect(text).toContain(`${'c'.repeat(200)}…`);
       expect(text).not.toContain('c'.repeat(201));
@@ -538,7 +630,10 @@ describe('what a port answers', () => {
 });
 
 describe('a port nobody listens on', () => {
-  const answers = (...values: SlotAnswer[]) => async () => values[0]!;
+  const answers =
+    (...values: SlotAnswer[]) =>
+    async () =>
+      values[0]!;
 
   it('is free on the next try, without a line that says something unknown holds it', async () => {
     const lines: string[] = [];
@@ -556,6 +651,7 @@ describe('a port nobody listens on', () => {
       now: () => 0,
       log: (line) => lines.push(line),
     });
+
     expect(result).toBe(holder);
     // One pause between the two tries: a refused connection never skips it.
     expect(events).toEqual(['pause']);
@@ -566,12 +662,14 @@ describe('a port nobody listens on', () => {
     let clock = 0;
     let pauses = 0;
     let tries = 0;
+
     await expect(
       acquireSlot({
         ports: [1],
         waitMs: 30 * 60_000,
         listen: async () => {
           if (++tries > 10) throw new Error(`busy loop: ${tries} tries after ${pauses} pauses`);
+
           return undefined;
         },
         ask: answers('gone'),
@@ -589,6 +687,7 @@ describe('a port nobody listens on', () => {
   it('says that a port nobody answers on cannot be bound, never an empty list of holders', async () => {
     const lines: string[] = [];
     let clock = 0;
+
     await expect(
       acquireSlot({
         ports: [7, 8],
@@ -602,7 +701,9 @@ describe('a port nobody listens on', () => {
         log: (line) => lines.push(line),
       }),
     ).rejects.toThrow('port 7 cannot be bound and nobody answers; port 8 cannot be bound and nobody answers.');
-    expect(lines).toEqual(['Waiting for a test slot: port 7 cannot be bound and nobody answers; port 8 cannot be bound and nobody answers.']);
+    expect(lines).toEqual([
+      'Waiting for a test slot: port 7 cannot be bound and nobody answers; port 8 cannot be bound and nobody answers.',
+    ]);
   });
 });
 
@@ -610,6 +711,7 @@ describe('a port bound by something else', () => {
   it('is taken even when the other program listens on every address (not only on 127.0.0.1)', async () => {
     const [port] = await freePorts(1);
     const foreign = await answering('hello\n', '0.0.0.0', port);
+
     expect(await slotListener(info('late'))(port!)).toBeUndefined();
     expect(await askSlot(foreign.port)).toBe('unknown');
     // The check before the bind and the question above: the foreign server still gets its connections.
@@ -620,14 +722,19 @@ describe('a port bound by something else', () => {
     const [port] = await freePorts(1);
     const failing = ((): Server => {
       const server = createServer();
+
       server.listen = (() => {
         queueMicrotask(() => server.emit('error', Object.assign(new Error('permission denied'), { code: 'EACCES' })));
+
         return server;
       }) as Server['listen'];
+
       return server;
     }) as typeof createServer;
+
     await expect(slotListener(info('late'), failing)(port!)).rejects.toMatchObject({ code: 'EACCES' });
     const free = await slotListener(info('probe'))(port!);
+
     expect(free).toBeDefined();
     await free!.close();
   });

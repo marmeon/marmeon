@@ -31,7 +31,15 @@ export const LOCK_COLUMNS: readonly string[] = ['acquired_at', 'heartbeat_at', '
  */
 export const INTERRUPTION_TABLE = 'migration_interruption';
 /** The columns of {@link INTERRUPTION_TABLE}, sorted. */
-export const INTERRUPTION_COLUMNS: readonly string[] = ['batch', 'connection_name', 'direction', 'module', 'name', 'owner', 'started_at'];
+export const INTERRUPTION_COLUMNS: readonly string[] = [
+  'batch',
+  'connection_name',
+  'direction',
+  'module',
+  'name',
+  'owner',
+  'started_at',
+];
 
 /**
  * The tables Marmeon 0.3 kept beside the record of migrations, and their columns. This release neither reads nor writes them and
@@ -109,16 +117,25 @@ const sameColumns = (found: readonly string[] | undefined, expected: readonly st
 
 /** The tables of 0.3 that are still there, with the columns 0.3 gave them. */
 export function legacyTables(columns: ReadonlyMap<string, readonly string[]>): string[] {
-  return Object.entries(LEGACY_TABLES).filter(([name, expected]) => sameColumns(columns.get(name), expected)).map(([name]) => name);
+  return Object.entries(LEGACY_TABLES)
+    .filter(([name, expected]) => sameColumns(columns.get(name), expected))
+    .map(([name]) => name);
 }
 
 /**
  * The tables of the app: not the migrator's, not 0.3's leftovers, not SQLite's own (`sqlite_sequence`), and not the ones an extension
  * owns (`ignore`: PostGIS's `spatial_ref_sys`).
  */
-export function appTables(columns: ReadonlyMap<string, readonly string[]>, driver: Driver, ignore: ReadonlySet<string> = new Set()): string[] {
+export function appTables(
+  columns: ReadonlyMap<string, readonly string[]>,
+  driver: Driver,
+  ignore: ReadonlySet<string> = new Set(),
+): string[] {
   const left = new Set(legacyTables(columns));
-  return [...columns.keys()].filter((name) => !isMigratorTable(name, driver) && !left.has(name) && !name.startsWith('sqlite_') && !ignore.has(name));
+
+  return [...columns.keys()].filter(
+    (name) => !isMigratorTable(name, driver) && !left.has(name) && !name.startsWith('sqlite_') && !ignore.has(name),
+  );
 }
 
 /**
@@ -129,6 +146,7 @@ export function appTables(columns: ReadonlyMap<string, readonly string[]>, drive
  */
 export function assertNotMigrated(columns: ReadonlyMap<string, readonly string[]>, connection: string): void {
   const recorded = columns.get(MIGRATIONS_TABLE);
+
   if (!sameColumns(recorded, RECORD_COLUMNS[1]) && !sameColumns(recorded, RECORD_COLUMNS[2])) return;
   throw new MigrationStateError(
     'unmanaged',
@@ -149,6 +167,7 @@ export function isUnreleased(columns: ReadonlyMap<string, readonly string[]>): b
   if (!columns.has(UNRELEASED_TABLE)) return false;
   // The build took a 0.3 database over and left a placeholder under the old name.
   const old = columns.get(MIGRATIONS_TABLE);
+
   return old === undefined || sameColumns(old, ['moved_to']);
 }
 
@@ -168,6 +187,7 @@ export function assertNotUnreleased(columns: ReadonlyMap<string, readonly string
 /** Refuses a lock table with other columns than this release writes. */
 export function assertLockReadable(columns: ReadonlyMap<string, readonly string[]>, connection: string): void {
   const found = columns.get(LOCK_TABLE);
+
   if (found === undefined || sameColumns(found, LOCK_COLUMNS)) return;
   throw new MigrationStateError(
     'newer',
@@ -199,6 +219,7 @@ export interface Interruption {
 /** Refuses a table of interruptions with other columns than this release writes. */
 export function assertInterruptionReadable(columns: ReadonlyMap<string, readonly string[]>, connection: string): void {
   const found = columns.get(INTERRUPTION_TABLE);
+
   if (found === undefined || sameColumns(found, INTERRUPTION_COLUMNS)) return;
   throw new MigrationStateError(
     'newer',
@@ -217,7 +238,11 @@ export function assertInterruptionReadable(columns: ReadonlyMap<string, readonly
  * the role does not see the table (MySQL hides what it holds no privilege on), or it was dropped by hand, and whether a migration
  * stopped halfway cannot be told. A `select` the server refuses throws and is not caught.
  */
-export async function readInterruption(run: CatalogQuery, columns: ReadonlyMap<string, readonly string[]>, connection: string): Promise<Interruption | undefined> {
+export async function readInterruption(
+  run: CatalogQuery,
+  columns: ReadonlyMap<string, readonly string[]>,
+  connection: string,
+): Promise<Interruption | undefined> {
   assertInterruptionReadable(columns, connection);
   if (!columns.has(INTERRUPTION_TABLE)) {
     if (!columns.has(MIGRATIONS_TABLE)) return undefined;
@@ -231,23 +256,47 @@ export async function readInterruption(run: CatalogQuery, columns: ReadonlyMap<s
       ),
     );
   }
-  const rows = await run<{ batch: number | string; connection_name: string; direction: string; module: string; name: string; owner: string; started_at: string }>(
+
+  const rows = await run<{
+    batch: number | string;
+    connection_name: string;
+    direction: string;
+    module: string;
+    name: string;
+    owner: string;
+    started_at: string;
+  }>(
     `select "batch", "connection_name", "direction", "module", "name", "owner", "started_at" from "${INTERRUPTION_TABLE}" order by "started_at", "name"`,
   );
   const row = rows[0];
+
   if (row === undefined) return undefined;
-  return { name: row.name, module: row.module, connection: row.connection_name, direction: row.direction, batch: Number(row.batch), startedAt: row.started_at, owner: row.owner };
+
+  return {
+    name: row.name,
+    module: row.module,
+    connection: row.connection_name,
+    direction: row.direction,
+    batch: Number(row.batch),
+    startedAt: row.started_at,
+    owner: row.owner,
+  };
 }
 
 /**
  * The refusal while a migration has not finished. `refused` says what is refused: every query of the connection, or the command that
  * would run a migration on top of the half done one.
  */
-export function interruptedError(found: Interruption, connection: string, refused: 'queries' | 'migrate' | 'rollback'): MigrationStateError {
+export function interruptedError(
+  found: Interruption,
+  connection: string,
+  refused: 'queries' | 'migrate' | 'rollback',
+): MigrationStateError {
   const after =
     refused === 'queries'
       ? `Every query on the connection "${printable(connection)}" is refused until that is resolved.`
       : `${refused === 'migrate' ? 'marmeon migrate without --interrupted' : 'marmeon migrate:rollback (migrate:reset)'} runs no migration until that is resolved.`;
+
   return new MigrationStateError(
     'interrupted',
     connection,
@@ -262,6 +311,7 @@ export function interruptedError(found: Interruption, connection: string, refuse
 /** Creates the record of migrations — what the first `migrate` on a database does. On MySQL the table of interruptions comes first, beside it. */
 export async function createMigrationsTable(db: Kysely<any>, driver: Driver): Promise<void> {
   let id: ['integer' | 'bigint', (c: ColumnDefinitionBuilder) => ColumnDefinitionBuilder];
+
   switch (driver) {
     case 'sqlite':
       id = ['integer', (c) => c.primaryKey().autoIncrement()];
@@ -275,6 +325,7 @@ export async function createMigrationsTable(db: Kysely<any>, driver: Driver): Pr
     default:
       return unknownDriver(driver);
   }
+
   // First, so that a record without this table is never this release's: one that is (a role without privilege, a table dropped by hand) cannot say whether a migration stopped halfway.
   if (driver === 'mysql') {
     await db.schema
@@ -290,6 +341,7 @@ export async function createMigrationsTable(db: Kysely<any>, driver: Driver): Pr
       .modifyEnd(sql`default character set utf8mb4 collate utf8mb4_0900_bin`)
       .execute();
   }
+
   const table = db.schema
     .createTable(MIGRATIONS_TABLE)
     .addColumn('id', ...id)
@@ -297,6 +349,7 @@ export async function createMigrationsTable(db: Kysely<any>, driver: Driver): Pr
     .addColumn('module', 'varchar(255)', (c) => c.notNull())
     .addColumn('batch', 'integer', (c) => c.notNull())
     .addColumn('checksum', 'varchar(80)');
+
   // The table's own collation, binary like the session's: a name is the same name in any case it was written in.
   await (driver === 'mysql' ? table.modifyEnd(sql`default character set utf8mb4 collate utf8mb4_0900_bin`) : table).execute();
 }
@@ -307,6 +360,7 @@ export async function createMigrationsTable(db: Kysely<any>, driver: Driver): Pr
  */
 export function recordVersion(columns: ReadonlyMap<string, readonly string[]>, connection: string): 1 | 2 | undefined {
   const recorded = columns.get(MIGRATIONS_TABLE);
+
   if (recorded === undefined) return undefined;
   if (sameColumns(recorded, RECORD_COLUMNS[2])) return 2;
   if (sameColumns(recorded, RECORD_COLUMNS[1])) return 1;
@@ -331,16 +385,25 @@ export function assertRecordReadable(columns: ReadonlyMap<string, readonly strin
  * when the database lacks one, when it has tables and no record, or when the record has columns this release does not know.
  * A database with more migrations than the code is fine: `unknown` names them. `run` reads the catalog; `read` reads the record itself, under the path of the app.
  */
-export async function checkMigrationState(run: CatalogQuery, driver: Driver, connection: string, expected: readonly string[], read: CatalogQuery = run): Promise<MigrationState> {
+export async function checkMigrationState(
+  run: CatalogQuery,
+  driver: Driver,
+  connection: string,
+  expected: readonly string[],
+  read: CatalogQuery = run,
+): Promise<MigrationState> {
   const { types, extension } = await tableColumns(run, driver);
   const columns = new Map([...types].map(([table, found]) => [table, [...found.keys()]]));
+
   assertNotUnreleased(columns, connection);
   // A record this release cannot read is said so first: the table of interruptions is judged against a record that is this release's.
   if (driver === 'mysql') assertRecordReadable(columns, connection);
   const recorded = columns.get(MIGRATIONS_TABLE);
   let ran: Set<string>;
+
   if (recorded === undefined) {
     const tables = appTables(columns, driver, extension);
+
     if (tables.length > 0) {
       throw new MigrationStateError(
         'unmigrated',
@@ -353,6 +416,7 @@ export async function checkMigrationState(run: CatalogQuery, driver: Driver, con
         ),
       );
     }
+
     ran = new Set();
   } else {
     // The form of 0.3 has no checksum per migration: `migrate` carries it over, and until it did the process treats it like a migration that is missing.
@@ -368,15 +432,20 @@ export async function checkMigrationState(run: CatalogQuery, driver: Driver, con
         [],
       );
     }
+
     ran = new Set((await read<{ name: string }>(`select name from ${MIGRATIONS_TABLE}`)).map((row) => row.name));
   }
+
   // Read after the record, so that a row written between the two reads is seen and not skipped.
   // Before the pending migrations: a row in the table is the reason, and "run marmeon migrate" would be wrong advice.
   if (driver === 'mysql') {
     const found = await readInterruption(run, columns, connection);
+
     if (found) throw interruptedError(found, connection, 'queries');
   }
+
   const missing = expected.filter((name) => !ran.has(name));
+
   if (missing.length > 0) {
     throw new MigrationStateError(
       'pending',
@@ -389,6 +458,8 @@ export async function checkMigrationState(run: CatalogQuery, driver: Driver, con
       missing,
     );
   }
+
   const known = new Set(expected);
+
   return { unknown: [...ran].filter((name) => !known.has(name)).toSorted() };
 }

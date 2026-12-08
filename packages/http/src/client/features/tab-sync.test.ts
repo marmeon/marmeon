@@ -22,16 +22,25 @@ const SECRET = 'SECRET-of-ada';
 function browser(epoch = 'e1') {
   const channels = new FakeChannels();
   const server = { epoch };
-  const tab = (url: string, { features = [tabSync, prefetch, remember, guard], secret = true }: { features?: readonly Feature[]; secret?: boolean } = {}) => {
+  const tab = (
+    url: string,
+    { features = [tabSync, prefetch, remember, guard], secret = true }: { features?: readonly Feature[]; secret?: boolean } = {},
+  ) => {
     const win = new FakeWindow(`${ORIGIN}${url}`, channels);
+
     win.handler = (to) => {
       const { pathname } = new URL(to);
+
       if (pathname === SESSION_PATH) return Response.json({ epoch: server.epoch });
+
       return pageResponse({ ...page(pathname, secret ? { secret: `${SECRET} ${pathname}` } : {}), epoch: server.epoch });
     };
+
     const initial: PageObject = { ...page(url, secret ? { secret: `${SECRET} ${url}` } : {}), epoch: server.epoch };
+
     return { win, ...boot(win, initial, { features }) };
   };
+
   return { channels, server, tab };
 }
 
@@ -45,6 +54,7 @@ const sessionQuestions = (win: FakeWindow) => win.requests.filter((request) => n
 describe('tab sync — navigator.use(tabSync)', () => {
   it('posts its epoch when it starts: exactly { v: 1, epoch } — nothing of the page, no id, no token', async () => {
     const { channels, tab } = browser();
+
     tab('/users/1');
     tab('/users/2');
     await quiet();
@@ -58,11 +68,13 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('another tab signed out: this one hears the new epoch, asks the server, lets go of everything it keeps and loads again', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     await b.navigator.visit('/users/2');
     await b.navigator.use(prefetch).prefetch('/users/3');
     b.navigator.use(remember).of(b.owner().entry!).set('draft', { note: SECRET });
     // What B keeps — held from before (the core forgets its slot maps when the document is left: a later look would find new ones).
     const remembered = b.navigator.use(remember).of(b.owner().entry!);
+
     expect([b.navigator.cachedPages, b.navigator.use(prefetch).size, remembered.has('draft')]).toEqual([2, 1, true]);
     // Tab A signs out: the 409 loads its next page fully — a new document, which posts the new epoch when it starts.
     server.epoch = 'e2';
@@ -76,6 +88,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('a frozen tab misses the message — when it becomes visible it asks the server, and loads again', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     b.win.frozen = true;
     b.win.hide();
     server.epoch = 'e2';
@@ -92,6 +105,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('back from the back/forward cache: it asks the server', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     server.epoch = 'e2';
     b.win.dispatch('pageshow', { persisted: true });
     await quiet();
@@ -101,6 +115,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('becoming visible with nothing changed: one question, nothing else', async () => {
     const { tab } = browser();
     const b = tab('/users/1');
+
     b.win.hide();
     b.win.show();
     await quiet();
@@ -110,6 +125,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('ignores a message of any other shape — it does not even ask the server', async () => {
     const { channels, tab } = browser();
     const b = tab('/users/1');
+
     await quiet();
     for (const data of [
       { v: 1, epoch: 42, props: { secret: SECRET } },
@@ -123,6 +139,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
     ]) {
       channels.inject(data);
     }
+
     await quiet();
     expect([sessionQuestions(b.win).length, b.win.loads]).toEqual([0, []]);
     expect(isTabSyncMessage({ v: 1, epoch: 'e2' })).toBe(true);
@@ -135,6 +152,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('a message of an epoch the server does not have (a stale tab): one question, no reload', async () => {
     const { channels, tab } = browser();
     const b = tab('/users/1');
+
     channels.inject({ v: 1, epoch: 'old' });
     await quiet();
     expect([sessionQuestions(b.win).length, b.win.loads]).toEqual([1, []]);
@@ -143,6 +161,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('unsaved changes on screen: the user is asked instead — no keeps the page; pages fetched ahead go', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     await b.navigator.use(prefetch).prefetch('/users/3');
     b.navigator.use(guard).add({ message: 'Unsaved' });
     server.epoch = 'e2';
@@ -160,6 +179,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('unsaved changes, yes: the page loads again — the browser asks nothing more (no beforeunload question)', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     b.win.confirmAnswer = true;
     b.navigator.use(guard).add({ message: 'Unsaved' });
     server.epoch = 'e2';
@@ -172,6 +192,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('unsaved changes in a hidden tab: asked when it becomes visible, not before', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     b.navigator.use(guard).add({ message: 'Unsaved' });
     b.win.hide();
     server.epoch = 'e2';
@@ -186,6 +207,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('every history entry holds the epoch it was written under — a position, nothing the page showed', async () => {
     const { tab } = browser();
     const b = tab('/users/1');
+
     await b.navigator.visit('/users/2');
     expect(b.win.entries.map((entry) => JSON.parse(entry.state).epoch)).toEqual(['e1', 'e1']);
     expect(b.win.entries.some((entry) => entry.state.includes(SECRET))).toBe(false);
@@ -194,8 +216,10 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('Back to an entry of the old epoch loads it from the server — never the page in memory', async () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
+
     await b.navigator.visit('/users/2');
     let unsaved = true;
+
     b.navigator.use(guard).add({ message: 'Unsaved', active: () => unsaved });
     server.epoch = 'e2';
     tab('/login', { secret: false });
@@ -212,8 +236,10 @@ describe('tab sync — navigator.use(tabSync)', () => {
     const { channels, server, tab } = browser();
     const b = tab('/users/1');
     const c = tab('/users/9');
+
     await b.navigator.visit('/users/2');
     const changes: EpochChange[] = [];
+
     b.navigator.use(tabSync).on('epoch', (change) => void changes.push(change));
     server.epoch = 'e2';
     await b.navigator.visit('/users/3');
@@ -231,6 +257,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
     const { server, tab } = browser();
     const b = tab('/users/1');
     const seen: [EpochChange, number][] = [];
+
     b.navigator.use(tabSync).on('epoch', (change) => void seen.push([change, b.navigator.cachedPages]));
     server.epoch = 'e2';
     tab('/login', { secret: false });
@@ -244,10 +271,12 @@ describe('tab sync — navigator.use(tabSync)', () => {
     const { tab } = browser();
     const b = tab('/users/1');
     const c = tab('/users/9');
+
     await b.navigator.visit('/users/2');
     await b.navigator.reload({ async: true });
     await c.navigator.visit('/users/8');
     const ids = (win: FakeWindow) => [...new Set(win.requests.map((request) => request.headers[DOCUMENT_HEADER]))];
+
     expect(ids(b.win)).toHaveLength(1);
     expect(ids(c.win)).toHaveLength(1);
     expect(ids(b.win)[0]).toMatch(/^[0-9a-f]{24}$/);
@@ -257,6 +286,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('a document left (a 409) closes its channel — it hears nothing any more', async () => {
     const { channels, server, tab } = browser();
     const b = tab('/users/1');
+
     expect(channels.open).toBe(1);
     b.win.handler = () => new Response(null, { status: 409, headers: { 'x-marmeon-location': '/login' } });
     await b.navigator.visit('/users/2');
@@ -270,6 +300,7 @@ describe('tab sync — navigator.use(tabSync)', () => {
   it('without BroadcastChannel (an old browser): it still asks when the tab becomes visible', async () => {
     const win = new FakeWindow(`${ORIGIN}/users/1`);
     let epoch = 'e1';
+
     win.handler = () => Response.json({ epoch });
     boot(win, { ...page('/users/1'), epoch: 'e1' }, { features: [tabSync] });
     epoch = 'e2';

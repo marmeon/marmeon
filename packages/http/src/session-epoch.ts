@@ -24,11 +24,13 @@ export class SessionEpoch {
   of(generation: string | undefined, locale: string | undefined): string {
     const input = `${generation ?? ''}\n${locale ?? ''}`;
     let epoch = this.#recent.get(input);
+
     if (epoch === undefined) {
       epoch = createHmac('sha256', this.#key).update(input).digest('base64url').slice(0, 22);
       if (this.#recent.size >= RECENT_EPOCHS) this.#recent.clear();
       this.#recent.set(input, epoch);
     }
+
     return epoch;
   }
 }
@@ -44,8 +46,10 @@ export function epochOf(scope: Pick<Container, 'has' | 'make'> | undefined): str
   if (!scope?.has(SessionEpoch)) return undefined;
   const generation = scope.has(PageSession) ? scope.make(PageSession).generation() : undefined;
   const preferred = scope.has(PreferredLocale) ? scope.make(PreferredLocale).value : undefined;
+
   if (preferred === null) return undefined;
   const locale = preferred ?? (scope.has(Translator) ? scope.make(Translator).locale : undefined);
+
   return scope.make(SessionEpoch).of(generation, locale);
 }
 
@@ -59,7 +63,9 @@ export function epochOfResolver(resolver: Resolver): string | undefined {
     }
   };
   const preferred = optional(PreferredLocale)?.value;
+
   if (preferred === null) return undefined; // a page without a preference has no epoch
+
   return resolver.make(SessionEpoch).of(optional(PageSession)?.generation(), preferred ?? optional(Translator)?.locale);
 }
 

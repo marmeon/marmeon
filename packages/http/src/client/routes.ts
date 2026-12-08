@@ -22,20 +22,23 @@ export interface ResolveRouteOptions {
 export function routeEntry(manifest: RouteManifest | undefined, name: string): RouteManifest[string] {
   if (!manifest) {
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:C1] Route [${name}]: the browser has no route manifest — pass the routes of virtual:marmeon/routes to createMarmeonApp({ routes }) and createSsrRenderer(…, { routes }).`
         : `[marmeon:C1] ${name}`,
     );
   }
+
   const entry = Object.hasOwn(manifest, name) ? manifest[name] : undefined;
+
   if (!entry) {
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:C2] Route [${name}] is not defined in the browser: a build ships only the route names client code writes out (<Link route="…">, route('…'), useForm('…', …)), ` +
             'never API routes, .internal() routes or clientRoutes.except (run marmeon route:types after adding a route).'
         : `[marmeon:C2] ${name}`,
     );
   }
+
   return entry;
 }
 
@@ -55,20 +58,44 @@ export function resolveRoute(
   options: ResolveRouteOptions = {},
 ): { url: string; method: string } {
   if (arguments.length > 3 || typeof options !== 'object' || options === null || Array.isArray(options)) {
-    throw new TypeError(`resolveRoute(manifest, name, options) takes { params, query, pageLocale, urlLocales } as its third argument (route [${name}]).`);
+    throw new TypeError(
+      `resolveRoute(manifest, name, options) takes { params, query, pageLocale, urlLocales } as its third argument (route [${name}]).`,
+    );
   }
+
   for (const key of Object.keys(options)) {
     if (key !== 'params' && key !== 'query' && key !== 'pageLocale' && key !== 'urlLocales') {
       throw new TypeError(`resolveRoute() takes { params, query, pageLocale, urlLocales }, not [${key}] (route [${name}]).`);
     }
   }
+
   const { params, query, pageLocale, urlLocales } = options;
-  if (urlLocales !== undefined && (typeof urlLocales !== 'object' || urlLocales === null || typeof urlLocales.unprefixed !== 'string' || !Array.isArray(urlLocales.supported) || !urlLocales.supported.every((locale) => typeof locale === 'string'))) {
-    throw new TypeError(`resolveRoute() takes { params, query, pageLocale, urlLocales } with urlLocales as { unprefixed: string, supported: string[] } (route [${name}]).`);
+
+  if (
+    urlLocales !== undefined &&
+    (typeof urlLocales !== 'object' ||
+      urlLocales === null ||
+      typeof urlLocales.unprefixed !== 'string' ||
+      !Array.isArray(urlLocales.supported) ||
+      !urlLocales.supported.every((locale) => typeof locale === 'string'))
+  ) {
+    throw new TypeError(
+      `resolveRoute() takes { params, query, pageLocale, urlLocales } with urlLocales as { unprefixed: string, supported: string[] } (route [${name}]).`,
+    );
   }
+
   const entry = routeEntry(manifest, name);
   const locale = entry.localized && params?.locale === undefined ? pageLocale : undefined;
-  return { url: urlFor({ findByName: () => entry, unprefixedLocale: urlLocales?.unprefixed, locales: urlLocales?.supported }, name, locale === undefined ? params : { ...params, locale }, query), method: entry.method };
+
+  return {
+    url: urlFor(
+      { findByName: () => entry, unprefixedLocale: urlLocales?.unprefixed, locales: urlLocales?.supported },
+      name,
+      locale === undefined ? params : { ...params, locale },
+      query,
+    ),
+    method: entry.method,
+  };
 }
 
 /**
@@ -78,7 +105,17 @@ export function resolveRoute(
  *
  * @internal The framework's.
  */
-export function matchesRoute(entry: { readonly path: string; readonly localized?: boolean | undefined }, pathname: string, urlLocales?: ResolveRouteOptions['urlLocales']): boolean {
+export function matchesRoute(
+  entry: { readonly path: string; readonly localized?: boolean | undefined },
+  pathname: string,
+  urlLocales?: ResolveRouteOptions['urlLocales'],
+): boolean {
   if (matchesPath(entry.path, pathname)) return true;
-  return entry.localized === true && urlLocales !== undefined && !namesLocaleSegment(pathname, urlLocales.supported) && matchesPath(withoutLocale(entry.path), pathname);
+
+  return (
+    entry.localized === true &&
+    urlLocales !== undefined &&
+    !namesLocaleSegment(pathname, urlLocales.supported) &&
+    matchesPath(withoutLocale(entry.path), pathname)
+  );
 }

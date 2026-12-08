@@ -23,8 +23,16 @@ describe('the sitemap', () => {
     expect(locs).toEqual([
       'http://localhost/en/about',
       'http://localhost/de/about',
-      ...features.flatMap((feature) => [`http://localhost/en/about/features/${feature}`, `http://localhost/de/about/features/${feature}`]),
-      ...[['', ''], ['/getting-started', '/erste-schritte'], ['/getting-started/install', '/erste-schritte/installation'], ['/accounts/passkeys', '/konto/passkeys']].flatMap(([en, de]) => [`http://localhost/en/help${en}`, `http://localhost/de/help${de}`]),
+      ...features.flatMap((feature) => [
+        `http://localhost/en/about/features/${feature}`,
+        `http://localhost/de/about/features/${feature}`,
+      ]),
+      ...[
+        ['', ''],
+        ['/getting-started', '/erste-schritte'],
+        ['/getting-started/install', '/erste-schritte/installation'],
+        ['/accounts/passkeys', '/konto/passkeys'],
+      ].flatMap(([en, de]) => [`http://localhost/en/help${en}`, `http://localhost/de/help${de}`]),
     ]);
     expect(response.body).toContain('<loc>http://localhost/en/about/features/typed-routes</loc><lastmod>2026-03-02</lastmod>');
   });
@@ -46,12 +54,19 @@ describe('the sitemap', () => {
 
 describe('the public pages', () => {
   it('speaks the language of the URL, whatever the visitor’s browser asks for', async () => {
-    const german = await app.navigating().get('/de/about', { headers: { 'accept-language': 'en' } }).assertOk().assertPage('about/Index');
+    const german = await app
+      .navigating()
+      .get('/de/about', { headers: { 'accept-language': 'en' } })
+      .assertOk()
+      .assertPage('about/Index');
     expect(german.page()!.locale).toBe('de');
     expect(german.page()!.alternates).toEqual({ en: '/en/about', de: '/de/about', 'x-default': '/about' });
     expect(german.headers.get('content-language')).toBe('de');
     expect(german.headers.get('vary') ?? '').not.toMatch(/accept-language/i);
-    const english = await app.navigating().get('/en/about', { headers: { 'accept-language': 'de' } }).assertOk();
+    const english = await app
+      .navigating()
+      .get('/en/about', { headers: { 'accept-language': 'de' } })
+      .assertOk();
     expect(english.page()!.locale).toBe('en');
     expect(english.headers.get('content-language')).toBe('en');
   });
@@ -62,7 +77,9 @@ describe('the public pages', () => {
     expect(response.headers.get('location')).toBe('/de/about');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(response.headers.get('vary')).toBe('accept-language, cookie');
-    expect((await app.get('/about/features/typed-routes')).headers.get('location')).toMatch(/^\/(en|de)\/about\/features\/typed-routes$/);
+    expect((await app.get('/about/features/typed-routes')).headers.get('location')).toMatch(
+      /^\/(en|de)\/about\/features\/typed-routes$/,
+    );
   });
 
   it('answers 404 for a language the app does not have', async () => {
@@ -103,14 +120,17 @@ describe('the public pages', () => {
 
 describe('the public pages in search results and link previews', () => {
   const page = { headers: { accept: 'text/html' } };
-  const tag = (attributes: string) => `<${attributes.startsWith('rel=') ? 'link' : 'meta'} ${attributes} data-marmeon-head="ssr"/>`;
+  const tag = (attributes: string) =>
+    `<${attributes.startsWith('rel=') ? 'link' : 'meta'} ${attributes} data-marmeon-head="ssr"/>`;
 
   it('describes a feature: description, canonical and Open Graph from APP_URL, a card', async () => {
     await app
       .get('/en/about/features/typed-routes', page)
       .assertServerRendered()
       .assertSee('<title data-marmeon-head="ssr">Typed routes — Marmeon</title>')
-      .assertSee('<meta name="description" content="Route names and parameters are checked by the compiler, in controllers and views alike." data-marmeon-head="ssr"/>')
+      .assertSee(
+        '<meta name="description" content="Route names and parameters are checked by the compiler, in controllers and views alike." data-marmeon-head="ssr"/>',
+      )
       .assertSee(tag('rel="canonical" href="http://localhost/en/about/features/typed-routes"'))
       .assertSee('<meta property="og:title" content="Typed routes" data-marmeon-head="ssr"/>')
       .assertSee('<meta property="og:url" content="http://localhost/en/about/features/typed-routes" data-marmeon-head="ssr"/>')
@@ -120,7 +140,9 @@ describe('the public pages in search results and link previews', () => {
 
   it('gives a feature as structured data, in a block that text cannot leave', async () => {
     const response = await app.get('/en/about/features/typed-routes', page).assertServerRendered();
-    const blocks = [...response.body.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]!);
+    const blocks = [...response.body.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map(
+      (match) => match[1]!,
+    );
     expect(blocks).toHaveLength(1);
     expect(blocks[0]).not.toContain('<');
     expect(JSON.parse(blocks[0]!)).toEqual({
@@ -145,17 +167,27 @@ describe('the public pages in search results and link previews', () => {
       .assertSee('<meta property="og:locale:alternate" content="en" data-marmeon-head="ssr"/>');
   });
 
-  it('writes a feature\'s structured data with the configured origin, and a foreign Host does not reach it', async () => {
-    const response = await app.get('/en/about/features/typed-routes', { headers: { ...page.headers, host: 'evil.example', 'x-forwarded-host': 'evil.example' } }).assertServerRendered();
-    const blocks = [...response.body.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]!);
+  it("writes a feature's structured data with the configured origin, and a foreign Host does not reach it", async () => {
+    const response = await app
+      .get('/en/about/features/typed-routes', {
+        headers: { ...page.headers, host: 'evil.example', 'x-forwarded-host': 'evil.example' },
+      })
+      .assertServerRendered();
+    const blocks = [...response.body.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map(
+      (match) => match[1]!,
+    );
     expect(blocks).toHaveLength(1);
     expect(JSON.parse(blocks[0]!)).toMatchObject({ url: 'http://localhost/en/about/features/typed-routes' });
     expect(blocks[0]).not.toContain('evil.example');
   });
 
   it('describes the list, and a foreign Host does not reach the head', async () => {
-    const response = await app.get('/en/about', { headers: { ...page.headers, host: 'evil.example', 'x-forwarded-host': 'evil.example' } }).assertServerRendered();
-    response.assertSee(tag('rel="canonical" href="http://localhost/en/about"')).assertSee('<meta property="og:site_name" content="Marmeon" data-marmeon-head="ssr"/>');
+    const response = await app
+      .get('/en/about', { headers: { ...page.headers, host: 'evil.example', 'x-forwarded-host': 'evil.example' } })
+      .assertServerRendered();
+    response
+      .assertSee(tag('rel="canonical" href="http://localhost/en/about"'))
+      .assertSee('<meta property="og:site_name" content="Marmeon" data-marmeon-head="ssr"/>');
     response.assertSee(tag('rel="alternate" hreflang="de" href="http://localhost/de/about"'));
     expect(response.body).not.toContain('evil.example');
   });
@@ -165,7 +197,9 @@ describe('the public list with an image', () => {
   it('sizes the image from its file and loads it lazily, without a preload', async () => {
     const response = await app.get('/en/about', { headers: { accept: 'text/html' } }).assertServerRendered();
     // Development serves the original of `features.png?image` with its own size; a build adds the widths and formats.
-    expect(response.body).toMatch(/<img [^>]*src="\/modules\/about\/images\/features\.png"[^>]*alt="An illustration of the feature list[^"]*" width="1280" height="320" loading="lazy"/);
+    expect(response.body).toMatch(
+      /<img [^>]*src="\/modules\/about\/images\/features\.png"[^>]*alt="An illustration of the feature list[^"]*" width="1280" height="320" loading="lazy"/,
+    );
     expect(response.body).not.toContain('rel="preload" as="image"');
   });
 });

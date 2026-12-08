@@ -1,6 +1,14 @@
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { defineModule, type ApplicationDefinition } from '@marmeon/core';
-import { Connections, DatabaseConnectionError, DatabaseServiceProvider, defineFactory, sql, type Generated, type SeedContext } from '@marmeon/database';
+import {
+  Connections,
+  DatabaseConnectionError,
+  DatabaseServiceProvider,
+  defineFactory,
+  sql,
+  type Generated,
+  type SeedContext,
+} from '@marmeon/database';
 import { Controller, HttpServiceProvider } from '@marmeon/http';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
@@ -30,9 +38,13 @@ class CreateNoteController extends Controller {
     super();
     this.#connections = connections;
   }
+
   async handle() {
     const db = this.#connections.get<NotesTables>();
-    const note = await db.transaction().execute((trx) => trx.insertInto('notes').values({ title: 'From a request' }).returningAll().executeTakeFirstOrThrow());
+    const note = await db
+      .transaction()
+      .execute((trx) => trx.insertInto('notes').values({ title: 'From a request' }).returningAll().executeTakeFirstOrThrow());
+
     return Response.json(note, { status: 201 });
   }
 }
@@ -41,7 +53,12 @@ const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
 
 describe.each(drivers)('a refreshed database on %s', (driver) => {
-  const env = { APP_KEY: generateKey(), ...(driver === 'pgsql' ? { DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL } : { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' }) };
+  const env = {
+    APP_KEY: generateKey(),
+    ...(driver === 'pgsql'
+      ? { DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL }
+      : { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' }),
+  };
   const definition: ApplicationDefinition = {
     root: workspaceTempDir('marmeon-testing-db-'),
     discover: false,
@@ -58,6 +75,7 @@ describe.each(drivers)('a refreshed database on %s', (driver) => {
 
   let app: TestApp;
   let previous: TestApp | undefined;
+
   beforeEach(async () => {
     previous = app;
     app = await createTestApp(definition, { env, database: 'refresh' });
@@ -86,18 +104,25 @@ describe.each(drivers)('a refreshed database on %s', (driver) => {
     );
     await app.close();
     const seeded = await createTestApp(definition, { env, database: 'refresh', seed: true });
+
     await seeded.assertDatabaseHas<'notes', NotesTables>('notes', { title: 'Welcome', pinned: true });
     await seeded.close();
     const next = await createTestApp(definition, { env, database: 'refresh' });
+
     await next.assertDatabaseMissing<'notes', NotesTables>('notes', { title: 'Welcome' });
   });
 
   it('cleans up after a test that closed its database connections itself — its writes undone, no "database is not open"', async () => {
     await app.factory(NoteFactory).create({ title: 'Closed over' });
     await app.make(Connections).destroy();
-    const closed = await app.close().then(() => 'closed', (error: unknown) => String(error));
+    const closed = await app.close().then(
+      () => 'closed',
+      (error: unknown) => String(error),
+    );
+
     expect(closed).toBe('closed');
     const next = await createTestApp(definition, { env, database: 'refresh' });
+
     await next.assertDatabaseMissing<'notes', NotesTables>('notes', { title: 'Closed over' });
     await next.close();
   });
@@ -107,24 +132,31 @@ describe.each(drivers)('a refreshed database on %s', (driver) => {
     await expect(app.assertDatabaseHas<'notes', NotesTables>('notes', { title: 'Groceries' })).rejects.toThrow(
       /Expected a row in "notes" matching \{"title":"Groceries"\} — found none\.\n {2}The table has 1 rows, e\.g\.:\n {4}\{"id":\d+,"title":"Shopping","pinned":false\}/,
     );
-    await expect(app.assertDatabaseMissing<'notes', NotesTables>('notes', { title: 'Shopping' })).rejects.toThrow('Expected no row in "notes" matching {"title":"Shopping"} — found 1.');
-    await expect(app.assertDatabaseCount<'notes', NotesTables>('notes', 3)).rejects.toThrow('Expected 3 rows in "notes" — found 1.');
+    await expect(app.assertDatabaseMissing<'notes', NotesTables>('notes', { title: 'Shopping' })).rejects.toThrow(
+      'Expected no row in "notes" matching {"title":"Shopping"} — found 1.',
+    );
+    await expect(app.assertDatabaseCount<'notes', NotesTables>('notes', 3)).rejects.toThrow(
+      'Expected 3 rows in "notes" — found 1.',
+    );
   });
 });
 
-it('types database assertions by the table', () => void (async (app: TestApp) => {
-  await app.assertDatabaseHas<'notes', NotesTables>('notes', { title: 'x', pinned: true });
-  // @ts-expect-error — (1) unknown column
-  await app.assertDatabaseHas<'notes', NotesTables>('notes', { titel: 'x' });
-  // @ts-expect-error — (2) wrong value type
-  await app.assertDatabaseMissing<'notes', NotesTables>('notes', { pinned: 'yes' });
-  // @ts-expect-error — (3) unknown table
-  await app.assertDatabaseCount<'nodes', NotesTables>('nodes', 1);
-}));
+it('types database assertions by the table', () =>
+  void (async (app: TestApp) => {
+    await app.assertDatabaseHas<'notes', NotesTables>('notes', { title: 'x', pinned: true });
+    // @ts-expect-error — (1) unknown column
+    await app.assertDatabaseHas<'notes', NotesTables>('notes', { titel: 'x' });
+    // @ts-expect-error — (2) wrong value type
+    await app.assertDatabaseMissing<'notes', NotesTables>('notes', { pinned: 'yes' });
+    // @ts-expect-error — (3) unknown table
+    await app.assertDatabaseCount<'nodes', NotesTables>('nodes', 1);
+  }));
 
 describe('createTestApp options', () => {
   it('only seeds a refreshed database', async () => {
-    await expect(createTestApp({ root: workspaceTempDir('marmeon-testing-db-'), discover: false }, { env: {}, seed: true })).rejects.toThrow("add database: 'refresh'");
+    await expect(
+      createTestApp({ root: workspaceTempDir('marmeon-testing-db-'), discover: false }, { env: {}, seed: true }),
+    ).rejects.toThrow("add database: 'refresh'");
   });
 });
 
@@ -133,6 +165,7 @@ describe('a test app that is ready after its test ended (a hook that timed out)'
   let reached!: () => void;
   const gate = new Promise<void>((resolve) => (open = resolve));
   const booting = new Promise<void>((resolve) => (reached = resolve));
+
   class Gate {
     async boot() {
       reached();
@@ -142,6 +175,7 @@ describe('a test app that is ready after its test ended (a hook that timed out)'
   // Seeding is where a late app would stand open (and hold the worker's database) if it were counted before it is refused.
   let releaseSeeding!: () => void;
   const seeding = new Promise<void>((resolve) => (releaseSeeding = resolve));
+
   class SlowSeeder {
     async handle() {
       await seeding;
@@ -158,7 +192,11 @@ describe('a test app that is ready after its test ended (a hook that timed out)'
 
   // The worker's database is created and migrated by the first app: not inside the late one's race.
   beforeAll(async () => {
-    const warm = await createTestApp({ ...definition, providers: [EncryptionServiceProvider, DatabaseServiceProvider] }, { env, database: 'refresh' });
+    const warm = await createTestApp(
+      { ...definition, providers: [EncryptionServiceProvider, DatabaseServiceProvider] },
+      { env, database: 'refresh' },
+    );
+
     await warm.close();
   });
 
@@ -171,11 +209,17 @@ describe('a test app that is ready after its test ended (a hook that timed out)'
   it('closes that app when it is ready, and never lets it stand in the way of the next test app', async () => {
     const withoutGate = { ...definition, providers: [EncryptionServiceProvider, DatabaseServiceProvider] };
     const next = createTestApp(withoutGate, { env, database: 'refresh' });
+
     open();
     const [nextResult] = await Promise.allSettled([next]);
+
     releaseSeeding();
     const [lateResult] = await Promise.allSettled([late]);
-    expect(lateResult).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('before this test app was ready') }) });
+
+    expect(lateResult).toMatchObject({
+      status: 'rejected',
+      reason: expect.objectContaining({ message: expect.stringContaining('before this test app was ready') }),
+    });
     expect(nextResult.status).toBe('fulfilled');
     await (nextResult as PromiseFulfilledResult<TestApp>).value.close();
     await (await createTestApp(withoutGate, { env, database: 'refresh' })).close();
@@ -184,6 +228,7 @@ describe('a test app that is ready after its test ended (a hook that timed out)'
 
 vi.mock('node:os', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:os')>();
+
   return { ...original, hostname: vi.fn(original.hostname) };
 });
 
@@ -193,6 +238,7 @@ describe('where the worker databases live', () => {
   it('puts the SQLite file inside the app, one per worker — never in the shared temporary directory', async () => {
     const root = workspaceTempDir('marmeon-testing-db-');
     const worker = await workerDatabase(root, env);
+
     expect(worker.key).toBe(join(root, 'storage', 'framework', 'testing', `database-${process.pid}-${threadId}.sqlite`));
     expect(worker.env.DB_DATABASE).toBe(worker.key);
   });
@@ -200,12 +246,14 @@ describe('where the worker databases live', () => {
   it('deletes the files of processes that are gone, and keeps those of live ones and any other name', async () => {
     const root = workspaceTempDir('marmeon-testing-db-');
     const folder = join(root, 'storage', 'framework', 'testing');
+
     mkdirSync(folder, { recursive: true });
     // PID 2^22 + 1 is above Linux's default maximum, and macOS's.
     const gone = ['database-4194305-1.sqlite', 'database-4194305-1.sqlite-wal'].map((name) => join(folder, name));
     const live = join(folder, `database-${process.ppid}-1.sqlite`);
     const other = join(folder, 'notes.sqlite');
     const oldName = join(folder, 'database-3.sqlite');
+
     for (const file of [...gone, live, other, oldName]) writeFileSync(file, '');
     await workerDatabase(root, env);
     expect(gone.some((file) => existsSync(file))).toBe(false);
@@ -220,6 +268,7 @@ describe('where the worker databases live', () => {
       { root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] },
       { env: { APP_KEY: generateKey(), DB_DRIVER: 'sqlite', DB_URL: undefined }, database: 'refresh' },
     );
+
     try {
       expect(existsSync(join(root, 'storage', 'framework', 'testing'))).toBe(true);
     } finally {
@@ -233,6 +282,7 @@ describe('where the worker databases live', () => {
     vi.stubEnv('MARMEON_TEST_DATABASE_TAG', '');
     try {
       const worker = await workerDatabase('/some/app', { ...env, ...pgsql });
+
       expect(new URL(worker.key).pathname).toMatch(new RegExp(`^/shop_test_[0-9a-z]+_${process.pid}_${threadId}$`));
       expect(worker.adminUrl).toBe('postgres://u:p@localhost:5432/shop');
     } finally {
@@ -244,6 +294,7 @@ describe('where the worker databases live', () => {
     vi.stubEnv('MARMEON_TEST_DATABASE_TAG', 'abcd1234');
     try {
       const worker = await workerDatabase('/some/app', { ...env, ...pgsql });
+
       expect(new URL(worker.key).pathname).toMatch(new RegExp(`^/shop_test_abcd1234_[0-9a-z]+_${process.pid}_${threadId}$`));
     } finally {
       vi.unstubAllEnvs();
@@ -253,10 +304,13 @@ describe('where the worker databases live', () => {
   it('names the databases of two processes that share a pool slot differently', async () => {
     vi.stubEnv('VITEST_POOL_ID', '1');
     const original = process.pid;
+
     try {
       const first = await workerDatabase('/some/app', { ...env, ...pgsql });
+
       Object.defineProperty(process, 'pid', { value: original + 1, configurable: true });
       const second = await workerDatabase('/some/app', { ...env, ...pgsql });
+
       expect(second.key).not.toBe(first.key);
     } finally {
       Object.defineProperty(process, 'pid', { value: original, configurable: true });
@@ -266,11 +320,14 @@ describe('where the worker databases live', () => {
 
   it('names the databases of two hosts that share a root and a process id differently', async () => {
     const real = os.hostname();
+
     try {
       vi.mocked(os.hostname).mockReturnValue('host-a');
       const first = await workerDatabase('/app', { ...env, ...pgsql });
+
       vi.mocked(os.hostname).mockReturnValue('host-b');
       const second = await workerDatabase('/app', { ...env, ...pgsql });
+
       expect(second.key).not.toBe(first.key);
     } finally {
       vi.mocked(os.hostname).mockReturnValue(real);
@@ -279,10 +336,16 @@ describe('where the worker databases live', () => {
 
   it('keeps the name within the 63 bytes Postgres allows, whatever the database is called and however long the ids', async () => {
     const original = process.pid;
+
     Object.defineProperty(process, 'pid', { value: 4194304, configurable: true });
     try {
-      const worker = await workerDatabase('/some/app', { ...env, DB_DRIVER: 'pgsql', DB_URL: `postgres://u:p@localhost:5432/${'long'.repeat(30)}` });
+      const worker = await workerDatabase('/some/app', {
+        ...env,
+        DB_DRIVER: 'pgsql',
+        DB_URL: `postgres://u:p@localhost:5432/${'long'.repeat(30)}`,
+      });
       const name = new URL(worker.key).pathname.slice(1);
+
       expect(Buffer.byteLength(name)).toBeLessThanOrEqual(63);
       expect(name).toMatch(new RegExp(`_4194304_${threadId}$`));
     } finally {
@@ -291,19 +354,31 @@ describe('where the worker databases live', () => {
   });
 
   it('shortens a long name by whole characters, so that an emoji is never cut in half', async () => {
-    const worker = await workerDatabase('/some/app', { ...env, DB_DRIVER: 'pgsql', DB_URL: `postgres://u:p@localhost:5432/${encodeURI('😀'.repeat(10))}` });
+    const worker = await workerDatabase('/some/app', {
+      ...env,
+      DB_DRIVER: 'pgsql',
+      DB_URL: `postgres://u:p@localhost:5432/${encodeURI('😀'.repeat(10))}`,
+    });
     const name = decodeURI(new URL(worker.key).pathname.slice(1));
+
     expect(Buffer.byteLength(name)).toBeLessThanOrEqual(63);
     expect(name.isWellFormed()).toBe(true);
     expect(name).toMatch(/^(?:😀)+_test_/u);
   });
 
   it('refuses a "%" in the name, which the driver would read as another one', async () => {
-    await expect(workerDatabase('/some/app', { ...env, DB_DRIVER: 'pgsql', DB_URL: 'postgres://u:p@localhost:5432/a%25b' })).rejects.toThrow('does not survive being written into the URL');
+    await expect(
+      workerDatabase('/some/app', { ...env, DB_DRIVER: 'pgsql', DB_URL: 'postgres://u:p@localhost:5432/a%25b' }),
+    ).rejects.toThrow('does not survive being written into the URL');
   });
 
   it('keeps an escaped "#" as the driver reads it: decodeURI leaves "%23" alone, so the name holds it literally', async () => {
-    const worker = await workerDatabase('/some/app', { ...env, DB_DRIVER: 'pgsql', DB_URL: 'postgres://u:p@localhost:5432/a%23b' });
+    const worker = await workerDatabase('/some/app', {
+      ...env,
+      DB_DRIVER: 'pgsql',
+      DB_URL: 'postgres://u:p@localhost:5432/a%23b',
+    });
+
     expect(new URL(worker.key).pathname).toMatch(/^\/a%23b_test_/);
     expect(new URL(worker.env.DB_URL!).pathname).toBe(new URL(worker.key).pathname);
   });
@@ -327,8 +402,10 @@ describe.skipIf(!PGSQL_URL)('stale worker databases on Postgres', () => {
     // The run's tag in the name: a parallel run creates and drops its own, not this one.
     // The dot stays within the first bytes: the worker name cuts the app name, and the sweep's escape of the dot is what this proves.
     const dottedName = `marmeon_.dot_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_x`;
+
     dotted.pathname = `/${dottedName}`;
     const dottedEnv = { ...env, DB_URL: dotted.href };
+
     await expectSweep(root, env, main.pathname.slice(1));
     await expectSweep(workspaceTempDir('marmeon-testing-db-'), dottedEnv, dottedName);
   });
@@ -338,14 +415,34 @@ describe.skipIf(!PGSQL_URL)('a configured database that does not exist on Postgr
   it('runs through the maintenance database and leaves the configured name uncreated', async () => {
     const missing = `missing_${process.pid}_${Date.now().toString(36)}`;
     const url = new URL(PGSQL_URL!);
+
     url.pathname = `/${missing}`;
     const env = { APP_KEY: generateKey(), DB_DRIVER: 'pgsql', DB_URL: url.href };
     const root = workspaceTempDir('marmeon-testing-db-');
     const worker = new URL((await workerDatabase(root, env)).key).pathname.slice(1);
-    const admin = new Connections({ connections: { default: { driver: 'pgsql', url: new URL(PGSQL_URL!).href, poolMax: 1 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
+    const admin = new Connections({
+      connections: { default: { driver: 'pgsql', url: new URL(PGSQL_URL!).href, poolMax: 1 } },
+      root: '/',
+      logger: {
+        debug() {},
+        info() {},
+        warn() {},
+        error() {},
+        child() {
+          return this;
+        },
+      },
+    });
+
     try {
-      const app = await createTestApp({ root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] }, { env, database: 'refresh' });
-      const { rows } = await sql<{ datname: string }>`select datname from pg_database where datname in (${missing}, ${worker})`.execute(admin.get());
+      const app = await createTestApp(
+        { root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] },
+        { env, database: 'refresh' },
+      );
+      const { rows } = await sql<{
+        datname: string;
+      }>`select datname from pg_database where datname in (${missing}, ${worker})`.execute(admin.get());
+
       await app.close();
       expect(rows.map((row) => row.datname)).toEqual([worker]);
     } finally {
@@ -359,18 +456,39 @@ describe.skipIf(!PGSQL_URL)('a database name with non-ASCII characters on Postgr
   it('creates the worker database under the decoded name the driver connects to', async () => {
     // Short enough for the worker name to keep it whole next to the run tag, the root hash and two 10-digit ids (the name is cut to 63 bytes).
     const configured = `caf\u00e9_${Math.random().toString(36).slice(2, 10)}`;
+
     expect(Buffer.byteLength(configured)).toBeLessThanOrEqual(14);
-    const admin = new Connections({ connections: { default: { driver: 'pgsql', url: new URL(PGSQL_URL!).href, poolMax: 1 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
+    const admin = new Connections({
+      connections: { default: { driver: 'pgsql', url: new URL(PGSQL_URL!).href, poolMax: 1 } },
+      root: '/',
+      logger: {
+        debug() {},
+        info() {},
+        warn() {},
+        error() {},
+        child() {
+          return this;
+        },
+      },
+    });
     const url = new URL(PGSQL_URL!);
+
     url.pathname = `/${encodeURIComponent(configured)}`;
     const env = { APP_KEY: generateKey(), DB_DRIVER: 'pgsql', DB_URL: url.href };
     const root = workspaceTempDir('marmeon-testing-db-');
     const worker = decodeURIComponent(new URL((await workerDatabase(root, env)).key).pathname.slice(1));
+
     expect(worker, 'the configured name was cut').toMatch(new RegExp(`^${configured}_test_`));
     try {
       await sql`create database ${sql.id(configured)}`.execute(admin.get());
-      const app = await createTestApp({ root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] }, { env, database: 'refresh' });
-      const { rows } = await sql<{ name: string }>`select current_database() as name`.execute(app.container.make(Connections).get());
+      const app = await createTestApp(
+        { root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] },
+        { env, database: 'refresh' },
+      );
+      const { rows } = await sql<{ name: string }>`select current_database() as name`.execute(
+        app.container.make(Connections).get(),
+      );
+
       await app.close();
       expect(rows[0]?.name).toBe(worker);
     } finally {
@@ -382,9 +500,15 @@ describe.skipIf(!PGSQL_URL)('a database name with non-ASCII characters on Postgr
 });
 
 describe('a configured database that does not exist, with no way around it', () => {
-  const missing = Object.assign(new Error('[marmeon:D11] Could not connect: database "shop" does not exist'), { cause: { code: '3D000' } });
+  const missing = Object.assign(new Error('[marmeon:D11] Could not connect: database "shop" does not exist'), {
+    cause: { code: '3D000' },
+  });
   /** A `Connections` that refuses every attempt with `failure`, and records the URL of each; `url` is the worker database the app names. */
-  const run = async (urls: string[], failure: (url: string) => Error = () => missing, url = 'postgres://u:p@localhost:5432/shop_test_x_1_1'): Promise<unknown> => {
+  const run = async (
+    urls: string[],
+    failure: (url: string) => Error = () => missing,
+    url = 'postgres://u:p@localhost:5432/shop_test_x_1_1',
+  ): Promise<unknown> => {
     class Refusing {
       constructor(options: { connections: { default: { url: string } } }) {
         urls.push(options.connections.default.url);
@@ -392,8 +516,16 @@ describe('a configured database that does not exist, with no way around it', () 
       }
     }
     const database = { Connections: Refusing, DatabaseConnectionError } as never;
-    const app = { root: '/', container: { make: (token: unknown) => (token === Refusing ? { options: () => ({ driver: 'pgsql', url }) } : {}) } } as never;
-    const worker = { key: 'postgres://u:p@localhost:5432/shop_test_x_1_1', env: {}, adminUrl: 'postgres://u:p@localhost:5432/shop' };
+    const app = {
+      root: '/',
+      container: { make: (token: unknown) => (token === Refusing ? { options: () => ({ driver: 'pgsql', url }) } : {}) },
+    } as never;
+    const worker = {
+      key: 'postgres://u:p@localhost:5432/shop_test_x_1_1',
+      env: {},
+      adminUrl: 'postgres://u:p@localhost:5432/shop',
+    };
+
     return prepareWorkerDatabase(database, app, worker).catch((error: unknown) => error);
   };
   const refused = (message: string) => new DatabaseConnectionError(`[marmeon:D11] ${message}`);
@@ -402,6 +534,7 @@ describe('a configured database that does not exist, with no way around it', () 
   it('tries the maintenance database next, then says to create the configured one — still a D11 connection error', async () => {
     const urls: string[] = [];
     const error = (await run(urls, maintenanceRefused)) as Error;
+
     expect(urls).toEqual(['postgres://u:p@localhost:5432/shop', 'postgres://u:p@localhost:5432/postgres']);
     expect(error).toBeInstanceOf(DatabaseConnectionError);
     expect(error.message).toMatch(/^\[marmeon:D11\] The test database "shop" does not exist/);
@@ -413,6 +546,7 @@ describe('a configured database that does not exist, with no way around it', () 
   it('passes on any other failure of the maintenance database unchanged', async () => {
     const denied = Object.assign(new Error('permission denied'), { code: '42501' });
     const urls: string[] = [];
+
     expect(await run(urls, (url) => (url.endsWith('/postgres') ? denied : missing))).toBe(denied);
   });
 
@@ -420,6 +554,7 @@ describe('a configured database that does not exist, with no way around it', () 
     vi.stubEnv('NODE_ENV', 'production');
     try {
       const urls: string[] = [];
+
       expect(await run(urls)).toBe(missing);
       expect(urls).toEqual(['postgres://u:p@localhost:5432/shop']);
     } finally {
@@ -427,18 +562,24 @@ describe('a configured database that does not exist, with no way around it', () 
     }
   });
 
-  it.each(['postgres://u:p@localhost:5432/shop', 'postgres://u:p@localhost:5432/shop_test_x'])('refuses to create %s, which is no worker database, before it connects', async (url) => {
-    const urls: string[] = [];
-    const error = (await run(urls, () => missing, url)) as Error;
-    expect(error.message).toContain('it is not a worker database');
-    expect(urls).toEqual([]);
-  });
+  it.each(['postgres://u:p@localhost:5432/shop', 'postgres://u:p@localhost:5432/shop_test_x'])(
+    'refuses to create %s, which is no worker database, before it connects',
+    async (url) => {
+      const urls: string[] = [];
+      const error = (await run(urls, () => missing, url)) as Error;
+
+      expect(error.message).toContain('it is not a worker database');
+      expect(urls).toEqual([]);
+    },
+  );
 });
 
 async function expectSweep(root: string, env: Record<string, string | undefined>, mainName: string): Promise<void> {
   const adminUrl = new URL(PGSQL_URL!).href;
+
   {
     const own = new URL((await workerDatabase(root, env)).key).pathname.slice(1);
+
     if (mainName.includes('.')) expect(own, 'the worker name kept the dot of the app name').toContain('.');
     const prefix = own.replace(/\d+_\d+$/, '');
     const other = new URL((await workerDatabase(`${root}-other`, env)).key).pathname.slice(1).replace(/\d+_\d+$/, '');
@@ -448,17 +589,44 @@ async function expectSweep(root: string, env: Record<string, string | undefined>
     const lookalike = `${prefix}4194305_1_x`;
     // The dot is a regex wildcard: this name matches an unescaped pattern and must stay.
     const wildcard = prefix.replace('.', 'X') + '4194305_1';
-    const admin = new Connections({ connections: { default: { driver: 'pgsql', url: adminUrl, poolMax: 1 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
-    const names = [dead, live, foreign, lookalike, ...(wildcard === dead ? [] : [wildcard]), ...(mainName === new URL(PGSQL_URL!).pathname.slice(1) ? [] : [mainName])];
+    const admin = new Connections({
+      connections: { default: { driver: 'pgsql', url: adminUrl, poolMax: 1 } },
+      root: '/',
+      logger: {
+        debug() {},
+        info() {},
+        warn() {},
+        error() {},
+        child() {
+          return this;
+        },
+      },
+    });
+    const names = [
+      dead,
+      live,
+      foreign,
+      lookalike,
+      ...(wildcard === dead ? [] : [wildcard]),
+      ...(mainName === new URL(PGSQL_URL!).pathname.slice(1) ? [] : [mainName]),
+    ];
+
     try {
       for (const name of names) await sql`drop database if exists ${sql.id(name)} with (force)`.execute(admin.get());
       for (const name of names) await sql`create database ${sql.id(name)}`.execute(admin.get());
-      const app = await createTestApp({ root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] }, { env, database: 'refresh' });
+      const app = await createTestApp(
+        { root, discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider] },
+        { env, database: 'refresh' },
+      );
+
       await app.close();
       const { rows } = await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get());
       const left = rows.map((row) => row.datname);
+
       expect(left).not.toContain(dead);
-      expect(left).toEqual(expect.arrayContaining([live, foreign, lookalike, own, mainName, ...(wildcard === dead ? [] : [wildcard])]));
+      expect(left).toEqual(
+        expect.arrayContaining([live, foreign, lookalike, own, mainName, ...(wildcard === dead ? [] : [wildcard])]),
+      );
     } finally {
       for (const name of [...names, own]) await sql`drop database if exists ${sql.id(name)} with (force)`.execute(admin.get());
       await admin.destroy();

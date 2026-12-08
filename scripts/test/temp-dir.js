@@ -31,14 +31,17 @@ function remove(dir) {
  * @returns {string} the directory's path (not resolved: wrap it in `realpathSync` where symlinks matter, e.g. macOS `/var`)
  */
 export function tempDir(prefix) {
-  if (!prefix.startsWith('marmeon-')) throw new Error(`tempDir("${prefix}"): the prefix starts with "marmeon-", so the hygiene check sees what is left.`);
+  if (!prefix.startsWith('marmeon-'))
+    throw new Error(`tempDir("${prefix}"): the prefix starts with "marmeon-", so the hygiene check sees what is left.`);
   const dir = mkdtempSync(join(tmpdir(), prefix));
+
   try {
     onTestFinished(() => remove(dir));
   } catch {
     // Not inside a test: with the file.
     pending.add(dir);
   }
+
   return dir;
 }
 
@@ -51,14 +54,21 @@ export function tempDir(prefix) {
  * @returns {string} the directory's path
  */
 export function workspaceTempDir(prefix) {
-  if (!prefix.startsWith('marmeon-')) throw new Error(`workspaceTempDir("${prefix}"): the prefix starts with "marmeon-", so the hygiene check sees what is left.`);
+  if (!prefix.startsWith('marmeon-'))
+    throw new Error(`workspaceTempDir("${prefix}"): the prefix starts with "marmeon-", so the hygiene check sees what is left.`);
   const base = process.env.MARMEON_WORKSPACE_TMPDIR;
-  if (!base) throw new Error('workspaceTempDir: MARMEON_WORKSPACE_TMPDIR is not set; run the tests through vitest (scripts/test/temp-hygiene.ts sets it).');
+
+  if (!base)
+    throw new Error(
+      'workspaceTempDir: MARMEON_WORKSPACE_TMPDIR is not set; run the tests through vitest (scripts/test/temp-hygiene.ts sets it).',
+    );
   const dir = mkdtempSync(join(base, prefix));
+
   try {
     onTestFinished(() => remove(dir));
   } catch {
     pending.add(dir);
   }
+
   return dir;
 }

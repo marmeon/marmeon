@@ -52,10 +52,13 @@ export async function startSsrServer(application: ApplicationDefinition): Promis
     root: application.root,
     close: () => {
       state.closed = true;
+
       return (closing ??= vite.close());
     },
   });
+
   servers.set(server, state);
+
   return server;
 }
 
@@ -66,9 +69,12 @@ export function checkSsrServer(server: SsrServer, root: string): void {
 
 function usable(server: SsrServer, root: string): SsrServerState {
   const state = servers.get(server);
+
   if (!state) throw new Error('createTestApp(…, { ssrServer }): not a server made by startSsrServer().');
   if (state.closed) throw new Error('The SSR server was closed — start it in beforeAll and close it in afterAll.');
-  if (state.root !== root) throw new Error(`createTestApp(…, { ssrServer }): the server was started for ${state.root}, the app's root is ${root}.`);
+  if (state.root !== root)
+    throw new Error(`createTestApp(…, { ssrServer }): the server was started for ${state.root}, the app's root is ${root}.`);
+
   return state;
 }
 
@@ -99,21 +105,29 @@ export class TestSsr {
   readonly #stream: boolean;
   #next = 0;
 
-  private constructor(renderer: PageRenderer, entry: () => Promise<SsrRender>, close: () => Promise<void>, { stream = false }: { stream?: boolean } = {}) {
+  private constructor(
+    renderer: PageRenderer,
+    entry: () => Promise<SsrRender>,
+    close: () => Promise<void>,
+    { stream = false }: { stream?: boolean } = {},
+  ) {
     this.#entry = entry;
     this.#close = close;
     this.#stream = stream;
     const record = (request: Request, error: unknown) => {
       const id = request.headers.get(SSR_TEST_HEADER);
+
       if (id) this.#errors.get(id)?.push(error);
     };
     const resolved = this.#resolved;
+
     this.renderer = {
       ...renderer,
       async render(page, request, options) {
         const id = request.headers.get(SSR_TEST_HEADER);
         const { resolveIsland, resolveDeferred } = options;
         const seen = id ? resolved.get(id) : undefined;
+
         if (seen && stream) seen.page = page;
         // The response's CSP nonce: the browser reads the same document — rendered again with it.
         if (seen && options.nonce) seen.nonce = options.nonce;
@@ -130,7 +144,9 @@ export class TestSsr {
               ? {
                   resolveIsland: async (url: string) => {
                     const result = await resolveIsland(url);
+
                     seen?.islands.set(url, result);
+
                     return result;
                   },
                 }
@@ -139,12 +155,15 @@ export class TestSsr {
               ? {
                   resolveDeferred: async (group: string) => {
                     const result = await resolveDeferred(group);
+
                     seen?.deferred.set(group, result);
+
                     return result;
                   },
                 }
               : {}),
           });
+
           return typeof document === 'string' || stream ? document : await new Response(document).text();
         } catch (error) {
           record(request, error);
@@ -157,12 +176,16 @@ export class TestSsr {
 
   static async start(root: string, options: { stream?: boolean; server?: SsrServer } = {}): Promise<TestSsr> {
     const { server } = options;
+
     if (server) {
       const state = usable(server, root);
+
       // The shared Vite outlives this app: closing the app only drops its own error and island bookkeeping.
       return new TestSsr(state.renderer, state.ssr, async () => {}, options);
     }
+
     const { vite, renderer, ssr } = await createViteDevRenderer({ root });
+
     return new TestSsr(renderer, ssr, () => vite.close(), options);
   }
 
@@ -173,23 +196,37 @@ export class TestSsr {
     const failures: unknown[] = [];
     const { html } = await render(page, { placeholder: instant, complete: true, onError: (error) => failures.push(error) });
     const markup = typeof html === 'string' ? html : await new Response(html).text();
+
     // A boundary the browser would render instead: the placeholder did not render on the server.
     if (failures.length > 0) throw failures[0];
+
     return markup;
   }
 
   /** A fresh id for the next request — send it as {@link SSR_TEST_HEADER}. */
   begin(): string {
     const id = String(this.#next++);
+
     this.#errors.set(id, []);
     this.#resolved.set(id, { islands: new Map(), deferred: new Map() });
+
     return id;
   }
 
   /** What happened while rendering request `id`, and the page rendered again from its JSON (the browser's view of it). */
   async finish(id: string, url: string, page: PageObject | undefined): Promise<SsrOutcome> {
     const errors = this.#errors.get(id) ?? [];
-    const { islands, deferred, page: live, nonce, appUrl } = this.#resolved.get(id) ?? { islands: new Map<string, RegionResult>(), deferred: new Map<string, DeferredResult | null>() };
+    const {
+      islands,
+      deferred,
+      page: live,
+      nonce,
+      appUrl,
+    } = this.#resolved.get(id) ?? {
+      islands: new Map<string, RegionResult>(),
+      deferred: new Map<string, DeferredResult | null>(),
+    };
+
     this.#errors.delete(id);
     this.#resolved.delete(id);
     if (!page || errors.length > 0) return { errors, rerendered: undefined };
@@ -201,17 +238,22 @@ export class TestSsr {
       onError: noop,
       onWarning: noop,
       resolveIsland: async (island: string): Promise<RegionResult> => islands.get(island) ?? { status: 'browser' },
-      ...(this.#stream ? { resolveDeferred: async (group: string): Promise<DeferredResult | null> => deferred.get(group) ?? null } : {}),
+      ...(this.#stream
+        ? { resolveDeferred: async (group: string): Promise<DeferredResult | null> => deferred.get(group) ?? null }
+        : {}),
       ...(nonce ? { nonce } : {}),
       ...(appUrl ? { appUrl } : {}),
     };
     const render = async (from: PageObject): Promise<string | undefined> => {
       const document = await this.renderer.render(from, new Request(url), options).catch(() => undefined);
+
       return document === undefined || typeof document === 'string' ? document : new Response(document).text();
     };
     const rerendered = await render(JSON.parse(JSON.stringify(page)) as PageObject);
+
     // Streamed, the response's timing decided what came late: compare the server's page rendered once more, from the same parts.
     if (!this.#stream) return { errors, rerendered };
+
     return { errors, rerendered, rendered: live ? await render(live) : undefined };
   }
 

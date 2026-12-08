@@ -14,12 +14,15 @@ function counting() {
   const limiter = {
     attempt: async (key: string, { maxAttempts }: { maxAttempts: number }) => {
       const used = (counts.get(key) ?? 0) + 1;
+
       counts.set(key, used);
+
       return used <= maxAttempts;
     },
     availableInSeconds: async () => 30,
     clear: async (key: string) => void counts.delete(key),
   } as unknown as RateLimiter;
+
   return { counts, limiter };
 }
 
@@ -45,6 +48,7 @@ describe('APP_GUARD_NAMES', () => {
     expect(APP_GUARD_NAMES.loginThrottleContext).toBe('marmeon:auth-login-throttle');
     expect(APP_GUARD_NAMES.deviceContext).toBe('marmeon:auth-device');
     const config = { rememberCookie: 'marmeon_remember' };
+
     expect(APP_GUARD_NAMES.rememberCookie(config, { secure: false })).toBe('marmeon_remember');
     expect(APP_GUARD_NAMES.rememberCookie(config, { secure: true })).toBe('__Host-marmeon_remember');
     expect(rememberCookieName(config, { secure: true })).toBe('__Host-marmeon_remember');
@@ -57,19 +61,25 @@ describe('APP_GUARD_NAMES', () => {
 });
 
 describe('the encryption and hashing contexts of the factors', () => {
-  it('are the app\'s own for the app guard, byte for byte, so stored secrets and recovery codes stay valid', () => {
+  it("are the app's own for the app guard, byte for byte, so stored secrets and recovery codes stay valid", () => {
     expect(APP_GUARD_NAMES.factorSecretContext(7)).toBe('marmeon-auth:two-factor:7');
     expect(APP_GUARD_NAMES.recoveryCodeContext(7)).toBe('marmeon-auth:recovery:7');
   });
 
-  it('carry the guard\'s name for a package guard, and no two guards\' or the app\'s are equal for any id', () => {
+  it("carry the guard's name for a package guard, and no two guards' or the app's are equal for any id", () => {
     const [office, depot] = [guardNames('office'), guardNames('depot')];
+
     expect(office.factorSecretContext(7)).toBe('marmeon-auth:two-factor@office:7');
     expect(office.recoveryCodeContext(7)).toBe('marmeon-auth:recovery@office:7');
     for (const id of [1, 7, 'office:7', '@office:7']) {
-      const contexts = [APP_GUARD_NAMES, office, depot].flatMap((names) => [names.factorSecretContext(id), names.recoveryCodeContext(id)]);
+      const contexts = [APP_GUARD_NAMES, office, depot].flatMap((names) => [
+        names.factorSecretContext(id),
+        names.recoveryCodeContext(id),
+      ]);
+
       expect(new Set(contexts).size).toBe(6);
     }
+
     expect(APP_GUARD_NAMES.factorSecretContext('@office:7')).not.toBe(office.factorSecretContext(7));
   });
 });
@@ -96,6 +106,7 @@ describe('guardNames()', () => {
     const app = new Set(all(APP_GUARD_NAMES));
     const second = new Set(all(other));
     const mine = all(office);
+
     expect(mine).toHaveLength(app.size);
     for (const name of mine) {
       expect(app.has(name), name).toBe(false);
@@ -137,10 +148,17 @@ describe('guardNames()', () => {
     expect(office.accountScope('1')).not.toBe(accountScope('office:1'));
   });
 
-  it.each(['marmeon_device-office', 'marmeon_device', 'marmeon_remember-office', 'marmeon_device-office-device', 'marmeon_remember'])('keeps the guard’s cookies apart from each other and from the app’s under AUTH_REMEMBER_COOKIE=%s', (rememberCookie) => {
+  it.each([
+    'marmeon_device-office',
+    'marmeon_device',
+    'marmeon_remember-office',
+    'marmeon_device-office-device',
+    'marmeon_remember',
+  ])('keeps the guard’s cookies apart from each other and from the app’s under AUTH_REMEMBER_COOKIE=%s', (rememberCookie) => {
     for (const secure of [false, true]) {
       const app = [APP_GUARD_NAMES.rememberCookie({ rememberCookie }, { secure }), APP_GUARD_NAMES.deviceCookie(secure)];
       const own = [office.rememberCookie({ rememberCookie }, { secure }), office.deviceCookie(secure)];
+
       for (const name of own) expect(app, name).not.toContain(name);
       expect(own[0]).not.toBe(own[1]);
     }
@@ -148,18 +166,24 @@ describe('guardNames()', () => {
 
   it('names a guard’s cookies with RFC 6265 token characters only, which the cookie parser and serializer take', () => {
     for (const secure of [false, true]) {
-      for (const name of [office.rememberCookie(config, { secure }), office.deviceCookie(secure)]) expect(name).toMatch(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
+      for (const name of [office.rememberCookie(config, { secure }), office.deviceCookie(secure)])
+        expect(name).toMatch(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
     }
   });
 
   it('keeps a guard’s remember cookie apart from an app that names its own like it, and from the default', () => {
-    expect(office.rememberCookie(config, { secure: false })).not.toBe(APP_GUARD_NAMES.rememberCookie({ rememberCookie: 'marmeon_remember-office' }, { secure: false }));
+    expect(office.rememberCookie(config, { secure: false })).not.toBe(
+      APP_GUARD_NAMES.rememberCookie({ rememberCookie: 'marmeon_remember-office' }, { secure: false }),
+    );
   });
 
-  it.each(['', 'web', 'api', 'app', 'auth', 'marmeon', 'Office', 'a b', 'x:y', '1office', 'office-', 'of--fice', 'a'.repeat(33)])('refuses the name %j', (name) => {
-    expect(isGuardName(name)).toBe(false);
-    expect(() => guardNames(name)).toThrow(TypeError);
-  });
+  it.each(['', 'web', 'api', 'app', 'auth', 'marmeon', 'Office', 'a b', 'x:y', '1office', 'office-', 'of--fice', 'a'.repeat(33)])(
+    'refuses the name %j',
+    (name) => {
+      expect(isGuardName(name)).toBe(false);
+      expect(() => guardNames(name)).toThrow(TypeError);
+    },
+  );
 
   it.each(['office', 'back-office', 'a', 'a1', 'a'.repeat(32)])('accepts the name %j', (name) => {
     expect(isGuardName(name)).toBe(true);
@@ -180,6 +204,7 @@ describe('what a guard keeps apart', () => {
   it('does not accept a fingerprint of the same id and session key under another guard', () => {
     const app = new SessionFingerprints(secret);
     const office = new SessionFingerprints(secret, guardNames('office'));
+
     expect(office.of(credentials)).not.toBe(app.of(credentials));
     expect(office.matches(app.of(credentials), credentials)).toBe(false);
     expect(app.matches(office.of(credentials), credentials)).toBe(false);
@@ -191,9 +216,14 @@ describe('what a guard keeps apart', () => {
     const { limiter } = counting();
     const office = guardNames('office');
     const typed = { session: 'sign-in', typed: false };
+
     // The account's hour (20 for a sign-in without a typed password) of guard `office` 1 is used up …
-    for (let i = 0; i < 20; i++) expect(await takeGuardPasswordCheck(limiter, { session: `s${i}`, typed: false }, 1, office)).toBeUndefined();
-    expect(await takeGuardPasswordCheck(limiter, { session: 's20', typed: false }, 1, office)).toMatchObject({ kind: 'throttled', account: true });
+    for (let i = 0; i < 20; i++)
+      expect(await takeGuardPasswordCheck(limiter, { session: `s${i}`, typed: false }, 1, office)).toBeUndefined();
+    expect(await takeGuardPasswordCheck(limiter, { session: 's20', typed: false }, 1, office)).toMatchObject({
+      kind: 'throttled',
+      account: true,
+    });
     // … and the app's account 1 still has all of its own.
     expect(await takePasswordCheck(limiter, typed, 1)).toBeUndefined();
   });
@@ -204,6 +234,7 @@ describe('what a guard keeps apart', () => {
     const scope = { session: 'sign-in', typed: false };
     const appMinute = 'password-check-minute:session:sign-in';
     const officeMinute = `guard:office|${appMinute}`;
+
     await takePasswordCheck(limiter, scope, 1);
     await takeGuardPasswordCheck(limiter, scope, 1, office);
     expect([...counts.keys()]).toEqual(expect.arrayContaining([appMinute, officeMinute]));
@@ -222,11 +253,19 @@ describe('what a guard keeps apart', () => {
 describe('readAuth() and writeAuth()', () => {
   const fake = () => {
     const data = new Map<string, unknown>();
-    return { data, session: { get: (key: string) => data.get(key), put: (key: string, value: unknown) => data.set(key, value) } as unknown as Session };
+
+    return {
+      data,
+      session: {
+        get: (key: string) => data.get(key),
+        put: (key: string, value: unknown) => data.set(key, value),
+      } as unknown as Session,
+    };
   };
 
   it('keep a guard’s sign-in under its own keys: the app guard never reads another guard’s id', () => {
     const { data, session } = fake();
+
     writeAuth(session, 'id', 1, guardNames('office'));
     expect([...data.keys()]).toEqual(['_auth:office:id']);
     expect(readAuth(session, 'id')).toBeUndefined();

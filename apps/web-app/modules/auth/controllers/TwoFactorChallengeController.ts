@@ -45,15 +45,25 @@ export class TwoFactorChallengeController extends Controller {
       case 'no-challenge':
       case 'expired':
         // The password has to be typed again: the wait ended (too long, too many wrong codes, a changed password).
-        return this.redirect().route('auth.login').flash('toast', { kind: 'error', message: this.#translator.get('auth.two_factor.expired') });
+        return this.redirect()
+          .route('auth.login')
+          .flash('toast', { kind: 'error', message: this.#translator.get('auth.two_factor.expired') });
       case 'throttled':
-        throw new ValidationError({ [field]: [this.#translator.get('auth.two_factor.throttled', { seconds: done.error.retryAfterSeconds })] });
+        throw new ValidationError({
+          [field]: [this.#translator.get('auth.two_factor.throttled', { seconds: done.error.retryAfterSeconds })],
+        });
       case 'invalid-code': {
         // The last wrong code ended the wait (Auth dropped it): the password has to be typed again.
-        if (done.error.attemptsLeft === 0) return this.redirect().route('auth.login').flash('toast', { kind: 'error', message: this.#translator.get('auth.two_factor.locked') });
+        if (done.error.attemptsLeft === 0)
+          return this.redirect()
+            .route('auth.login')
+            .flash('toast', { kind: 'error', message: this.#translator.get('auth.two_factor.locked') });
         const what = this.#translator.get(field === 'code' ? 'auth.two_factor.invalid' : 'auth.two_factor.invalid_recovery');
         // The tries left are said when they run low.
-        const message = done.error.attemptsLeft <= 2 ? this.#translator.get('auth.two_factor.invalid_left', { what, count: done.error.attemptsLeft }) : what;
+        const message =
+          done.error.attemptsLeft <= 2
+            ? this.#translator.get('auth.two_factor.invalid_left', { what, count: done.error.attemptsLeft })
+            : what;
         throw new ValidationError({ [field]: [message] });
       }
     }

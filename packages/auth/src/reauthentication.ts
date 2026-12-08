@@ -60,10 +60,12 @@ const claims = new WeakMap<object, { readonly names: Set<string>; sealed: boolea
 
 const claimsOf = (root: object) => {
   let found = claims.get(root);
+
   if (found === undefined) {
     found = { names: new Set(), sealed: false };
     claims.set(root, found);
   }
+
   return found;
 };
 
@@ -84,9 +86,11 @@ export function sealReauthentication(root: object): void {
  */
 export function takeProof(proof: object, root: object | undefined): ProofRecord | undefined {
   const record = proofs.get(proof);
+
   proofs.delete(proof);
   // A root whose claims were never ended is one the auth provider has not booted: no guard of it takes a proof yet.
   if (record === undefined || record.root !== root || claims.get(root)?.sealed !== true) return undefined;
+
   return record;
 }
 
@@ -98,16 +102,47 @@ export function takeProof(proof: object, root: object | undefined): ProofRecord 
  * @internal
  */
 export function reauthenticator(container: Container, name: string): Reauthenticator {
-  if (!NAME.test(name)) throw new Error(withCode('A12', `A re-authentication name is lower case letters, digits and hyphens, starting with a letter, at most 32 long: got ${JSON.stringify(name)}.`));
-  if (container.isScope) throw new Error(withCode('A12', `The re-authentication "${name}" is claimed on a request's scope: claim it on the app's container, in a provider's register().`));
+  if (!NAME.test(name))
+    throw new Error(
+      withCode(
+        'A12',
+        `A re-authentication name is lower case letters, digits and hyphens, starting with a letter, at most 32 long: got ${JSON.stringify(name)}.`,
+      ),
+    );
+  if (container.isScope)
+    throw new Error(
+      withCode(
+        'A12',
+        `The re-authentication "${name}" is claimed on a request's scope: claim it on the app's container, in a provider's register().`,
+      ),
+    );
   const claimed = claimsOf(container);
-  if (claimed.sealed) throw new Error(withCode('A12', `The re-authentication "${name}" is claimed after the auth provider booted: claim it in a provider's register().`));
-  if (claimed.names.has(name)) throw new Error(withCode('A12', `The re-authentication "${name}" is claimed already: its capability is handed out once per container.`));
+
+  if (claimed.sealed)
+    throw new Error(
+      withCode(
+        'A12',
+        `The re-authentication "${name}" is claimed after the auth provider booted: claim it in a provider's register().`,
+      ),
+    );
+  if (claimed.names.has(name))
+    throw new Error(
+      withCode('A12', `The re-authentication "${name}" is claimed already: its capability is handed out once per container.`),
+    );
   claimed.names.add(name);
+
   return {
     issue({ userId, authenticatedAt }) {
       const proof: ReauthenticationProof = Object.freeze({ via: name });
-      proofs.set(proof, { userId: String(userId), at: authenticatedAt.getTime(), issuedAt: container.make(Clock).now(), via: name, root: container });
+
+      proofs.set(proof, {
+        userId: String(userId),
+        at: authenticatedAt.getTime(),
+        issuedAt: container.make(Clock).now(),
+        via: name,
+        root: container,
+      });
+
       return proof;
     },
   };

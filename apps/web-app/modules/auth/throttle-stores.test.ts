@@ -55,7 +55,9 @@ describe.each(drivers)('rate limits on the %s store', (driver, redisEnv) => {
   it('holds live validations to 30 a minute per address and route — 40 checks at once, 10 refused', async () => {
     const app = await open();
     const responses = await Promise.all(
-      Array.from({ length: 40 }, () => app.validating('email').post('/register', { json: { name: 'Ada', email: 'ada@example.com' } })),
+      Array.from({ length: 40 }, () =>
+        app.validating('email').post('/register', { json: { name: 'Ada', email: 'ada@example.com' } }),
+      ),
     );
     expect(responses.filter((response) => response.status === 429)).toHaveLength(10);
   });

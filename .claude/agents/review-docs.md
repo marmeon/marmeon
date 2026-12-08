@@ -22,7 +22,8 @@ Classes to check every time:
   `defineRoutes`/provider shown, options the code accepts.
 - **Docs page in the same change** — a public API, env default or command change without its docs page.
 - **Tone** — "you", present tense, active voice, one idea per sentence, no chains of parentheses, relative links with
-  anchors; no comparison with other frameworks.
+  anchors; no comparison with other frameworks in `docs/`, READMEs, stubs, the template, examples and skills. The website's
+  own pages (`apps/website/modules/site/`) may name other tools.
 - **Comments** — say what the code cannot; no history, no narration, no decision/wave/plan ids; security invariants
   kept; a comment that no longer matches its code.
 - **Links** — run `pnpm test apps/website/modules/docs/links.test.ts` when docs or JSDoc links changed.

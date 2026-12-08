@@ -42,7 +42,12 @@ export const NOTIFICATIONS_TABLE_SHAPES: readonly MysqlTableShape[] = [
       { name: 'created_at', type: 'datetime(3)', nullable: false, text: false },
     ],
     unique: ['id'],
-    indexes: [['recipient_type', 'recipient_id', 'read_at'], ['recipient_type', 'recipient_id', 'created_at'], ['read_at'], ['created_at']],
+    indexes: [
+      ['recipient_type', 'recipient_id', 'read_at'],
+      ['recipient_type', 'recipient_id', 'created_at'],
+      ['read_at'],
+      ['created_at'],
+    ],
   },
 ];
 
@@ -88,9 +93,15 @@ export class NotificationStore {
     return this.#connection;
   }
 
-  async insert(row: { readonly id: string; readonly recipient: AnyRecipient; readonly type: string; readonly data: unknown }): Promise<void> {
+  async insert(row: {
+    readonly id: string;
+    readonly recipient: AnyRecipient;
+    readonly type: string;
+    readonly data: unknown;
+  }): Promise<void> {
     checkType(row.recipient);
     const db = await this.#db();
+
     await db
       .insertInto(NOTIFICATIONS_TABLE)
       .values({
@@ -109,11 +120,15 @@ export class NotificationStore {
   async exists(id: string): Promise<boolean> {
     if (!isNotificationId(id)) return false;
     const db = await this.#db();
+
     return (await db.selectFrom(NOTIFICATIONS_TABLE).select('id').where('id', '=', id).executeTakeFirst()) !== undefined;
   }
 
   /** The recipient's notifications, newest first — only the unread ones with `unread: true`. */
-  async list(recipient: AnyRecipient, { unread = false, limit = 50 }: { unread?: boolean; limit?: number } = {}): Promise<StoredNotification[]> {
+  async list(
+    recipient: AnyRecipient,
+    { unread = false, limit = 50 }: { unread?: boolean; limit?: number } = {},
+  ): Promise<StoredNotification[]> {
     checkType(recipient);
     const db = await this.#db();
     let query = db
@@ -121,16 +136,31 @@ export class NotificationStore {
       .select(['id', 'type', 'data', 'read_at', 'created_at'])
       .where('recipient_type', '=', recipient.type)
       .where('recipient_id', '=', String(recipient.id));
+
     if (unread) query = query.where('read_at', 'is', null);
-    const rows = await query.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(Math.max(1, Math.min(limit, 500))).execute();
-    return rows.map((row) => ({ id: row.id, type: row.type, data: row.data, readAt: iso(row.read_at), createdAt: iso(row.created_at)! }));
+    const rows = await query
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(Math.max(1, Math.min(limit, 500)))
+      .execute();
+
+    return rows.map((row) => ({
+      id: row.id,
+      type: row.type,
+      data: row.data,
+      readAt: iso(row.read_at),
+      createdAt: iso(row.created_at)!,
+    }));
   }
 
   /**
    * A page of the recipient's notifications, newest first — keyset by (`created_at`, `id`), the cursor encrypted (`encrypter`): for
    * "load more". A cursor that is not one of this list's answers 400.
    */
-  async page(recipient: AnyRecipient, { cursor, perPage = 20, encrypter }: { cursor?: string | null | undefined; perPage?: number; encrypter: CursorEncrypter }): Promise<CursorPaginated<StoredNotification>> {
+  async page(
+    recipient: AnyRecipient,
+    { cursor, perPage = 20, encrypter }: { cursor?: string | null | undefined; perPage?: number; encrypter: CursorEncrypter },
+  ): Promise<CursorPaginated<StoredNotification>> {
     checkType(recipient);
     const db = await this.#db();
     const query = db
@@ -140,8 +170,26 @@ export class NotificationStore {
       .where('recipient_id', '=', String(recipient.id));
     // The recipient's own cursors only (`name`): one of another recipient's inbox does not decrypt here.
     const name = `notifications:${JSON.stringify([recipient.type, String(recipient.id)])}`;
-    const page = await cursorPaginate(query, { column: 'created_at', key: 'id', cursor, perPage: Math.max(1, Math.min(perPage, 500)), direction: 'desc', encrypter, name });
-    return { data: page.data.map((row) => ({ id: row.id, type: row.type, data: row.data, readAt: iso(row.read_at), createdAt: iso(row.created_at)! })), meta: page.meta };
+    const page = await cursorPaginate(query, {
+      column: 'created_at',
+      key: 'id',
+      cursor,
+      perPage: Math.max(1, Math.min(perPage, 500)),
+      direction: 'desc',
+      encrypter,
+      name,
+    });
+
+    return {
+      data: page.data.map((row) => ({
+        id: row.id,
+        type: row.type,
+        data: row.data,
+        readAt: iso(row.read_at),
+        createdAt: iso(row.created_at)!,
+      })),
+      meta: page.meta,
+    };
   }
 
   /** Deletes one of the recipient's notifications. `false` when the recipient has none with this id — someone else's is no different from none. */
@@ -155,6 +203,7 @@ export class NotificationStore {
       .where('recipient_id', '=', String(recipient.id))
       .where('id', '=', id)
       .executeTakeFirst();
+
     return result.numDeletedRows > 0n;
   }
 
@@ -167,6 +216,7 @@ export class NotificationStore {
       .where('recipient_type', '=', recipient.type)
       .where('recipient_id', '=', String(recipient.id))
       .executeTakeFirst();
+
     return Number(result.numDeletedRows);
   }
 
@@ -181,6 +231,7 @@ export class NotificationStore {
       .where('recipient_id', '=', String(recipient.id))
       .where('read_at', 'is', null)
       .executeTakeFirst();
+
     return Number(row?.count ?? 0);
   }
 
@@ -200,6 +251,7 @@ export class NotificationStore {
       .where('recipient_id', '=', String(recipient.id))
       .where('id', '=', id)
       .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
@@ -214,6 +266,7 @@ export class NotificationStore {
       .where('recipient_id', '=', String(recipient.id))
       .where('read_at', 'is', null)
       .executeTakeFirst();
+
     return Number(result.numUpdatedRows);
   }
 
@@ -232,28 +285,41 @@ export class NotificationStore {
         ]),
       )
       .executeTakeFirst();
+
     return Number(result.numDeletedRows);
   }
 
   async #db() {
     // Before the connection is opened: a driver the store has no SQL for gets none.
-    const driver = requireDriver(this.#connections.options(this.#connection).driver, NOTIFICATION_STORE_DRIVERS, NOTIFICATION_STORE_FEATURE);
+    const driver = requireDriver(
+      this.#connections.options(this.#connection).driver,
+      NOTIFICATION_STORE_DRIVERS,
+      NOTIFICATION_STORE_FEATURE,
+    );
     const db = this.#connections.get<Tables>(this.#connection);
+
     if (driver === 'mysql') {
       // Once, before the first statement: on MySQL a recipient is the same recipient only in a table of the shape the migration creates. A failed check runs again.
-      this.#tableChecked ??= requireMysqlTables(db, NOTIFICATIONS_TABLE_SHAPES, { what: 'the database channel of notifications', command: 'marmeon make:notifications-table' }).catch((error: unknown) => {
+      this.#tableChecked ??= requireMysqlTables(db, NOTIFICATIONS_TABLE_SHAPES, {
+        what: 'the database channel of notifications',
+        command: 'marmeon make:notifications-table',
+      }).catch((error: unknown) => {
         this.#tableChecked = undefined;
         throw error;
       });
       await this.#tableChecked;
     }
+
     return db;
   }
 }
 
 /** A recipient's kind is a string: MySQL compares a number with text as numbers, so `0` equals every kind that does not start with a digit (`'user'`, `'member'`). */
 function checkType(recipient: AnyRecipient): void {
-  if (typeof recipient.type !== 'string') throw new NotificationError(`A recipient's type is a string — the kind of recipient, e.g. 'user' — not ${typeof recipient.type}.`);
+  if (typeof recipient.type !== 'string')
+    throw new NotificationError(
+      `A recipient's type is a string — the kind of recipient, e.g. 'user' — not ${typeof recipient.type}.`,
+    );
 }
 
 function iso(value: string | Date | null): string | null {

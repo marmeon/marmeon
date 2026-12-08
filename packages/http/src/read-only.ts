@@ -47,10 +47,13 @@ export class ReadOnly {
    */
   permit(what: string): boolean {
     const options = this.#options;
+
     if (!options) return true;
     const message = `${what} in ${options.reason}: ${options.rule ?? ISLAND_RULE}`;
+
     if (options.strict) throw new ReadOnlyError(withCode('H6', message));
     options.report(`${message} (dropped)`);
+
     return false;
   }
 }

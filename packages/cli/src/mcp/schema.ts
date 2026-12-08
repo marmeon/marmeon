@@ -26,7 +26,13 @@ export const SCHEMA_TOOL: McpTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      table: { type: 'string', minLength: 1, maxLength: 63, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$', description: 'Only this table.' },
+      table: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 63,
+        pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$',
+        description: 'Only this table.',
+      },
     },
     additionalProperties: false,
   },
@@ -36,49 +42,73 @@ export const SCHEMA_TOOL: McpTool = {
   run: schema,
 };
 
-async function schema(input: Readonly<Record<string, unknown>>, { root, signal }: ToolContext): Promise<ToolDocument | ToolFailure> {
+async function schema(
+  input: Readonly<Record<string, unknown>>,
+  { root, signal }: ToolContext,
+): Promise<ToolDocument | ToolFailure> {
   // The command is fixed. It prints no JSON, so only its exit code counts; on failure its message says what is missing.
-  const run = await runMarmeonJson(root, ['schema:project'], { timeoutMs: CHILD_TIMEOUT_MS, signal, maxStdoutBytes: MAX_CHILD_STDOUT_BYTES });
+  const run = await runMarmeonJson(root, ['schema:project'], {
+    timeoutMs: CHILD_TIMEOUT_MS,
+    signal,
+    maxStdoutBytes: MAX_CHILD_STDOUT_BYTES,
+  });
+
   if (run.timedOut) return failure('marmeon schema:project did not finish within 120 seconds and was stopped.');
   if (signal.aborted) return failure('The call was cancelled; marmeon schema:project was stopped.');
-  if (run.code !== 0) return failure(`marmeon schema:project failed: ${run.stderrTail.trim() || `it ended with code ${run.code}`}`);
+  if (run.code !== 0)
+    return failure(`marmeon schema:project failed: ${run.stderrTail.trim() || `it ended with code ${run.code}`}`);
 
   const file = readRegularIn(root, FILE, MAX_FILE_BYTES);
+
   if (!file) {
     // Absent after a successful run: either the app has no database package or the file could not be written. Anything else there (a link, a directory) is not read, and said.
     if (exists(join(root, FILE))) return failure(`${FILE} is not a regular file inside the app, so it was not read.`);
     if (hasPackage(root)) return failure(`${FILE} could not be written; run marmeon schema:project in a terminal to see why.`);
+
     return NO_DATABASE;
   }
+
   // A file an earlier version of the app left behind: without the package nothing keeps it current.
   if (!hasPackage(root)) return NO_DATABASE;
   if (file.truncated) return failure(`${FILE} is larger than 16 MiB, so it was not read.`);
   let projection: { format?: unknown; tables?: unknown };
+
   try {
     projection = JSON.parse(file.text) as typeof projection;
   } catch {
     return failure(`${FILE} is not valid JSON; run marmeon schema:project again.`);
   }
+
   if (projection === null || typeof projection !== 'object' || projection.format !== FILE_FORMAT) {
     // Only an integer is shown: anything else in a refused file stays out of the answer.
     const found = projection !== null && typeof projection === 'object' ? projection.format : undefined;
     const format = typeof found === 'number' && Number.isInteger(found) ? found : 'none';
+
     return failure(`${FILE} has format ${format}; this marmeon reads ${FILE_FORMAT} — update marmeon.`);
   }
+
   const table = typeof input.table === 'string' ? input.table : undefined;
+
   if (table === undefined) return { format: 1, projection, warnings: [] };
-  const tables = projection.tables !== null && typeof projection.tables === 'object' ? (projection.tables as Record<string, unknown>) : {};
+  const tables =
+    projection.tables !== null && typeof projection.tables === 'object' ? (projection.tables as Record<string, unknown>) : {};
+
   if (!Object.hasOwn(tables, table)) {
     const names = Object.keys(tables);
     const listed = names.slice(0, MAX_LISTED_TABLES).join(', ');
-    return failure(`The migrations describe no table "${table}". Tables: ${listed || 'none'}${names.length > MAX_LISTED_TABLES ? `, and ${names.length - MAX_LISTED_TABLES} more` : ''}.`);
+
+    return failure(
+      `The migrations describe no table "${table}". Tables: ${listed || 'none'}${names.length > MAX_LISTED_TABLES ? `, and ${names.length - MAX_LISTED_TABLES} more` : ''}.`,
+    );
   }
+
   return { format: 1, projection: { ...projection, tables: { [table]: tables[table] } }, warnings: [] };
 }
 
 function exists(path: string): boolean {
   try {
     lstatSync(path);
+
     return true;
   } catch {
     return false;

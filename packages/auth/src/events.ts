@@ -13,7 +13,10 @@ const instant = v.pipe(
 );
 
 /** A user id as JSON: a string or a number, typed as the app's (`AuthTypes`). */
-const userId = v.custom<AuthUserId>((value) => typeof value === 'string' || typeof value === 'number', 'Expected a user id (a string or a number)');
+const userId = v.custom<AuthUserId>(
+  (value) => typeof value === 'string' || typeof value === 'number',
+  'Expected a user id (a string or a number)',
+);
 
 /** The longest user agent an event keeps — the header has no limit, a queued payload should. */
 export const MAX_USER_AGENT = 512;
@@ -68,7 +71,12 @@ export class SignedIn {
 
   constructor(
     user: AuthUser,
-    details: { readonly remember?: boolean; readonly via?: SignInVia; readonly ip?: string | undefined; readonly userAgent?: string | undefined } = {},
+    details: {
+      readonly remember?: boolean;
+      readonly via?: SignInVia;
+      readonly ip?: string | undefined;
+      readonly userAgent?: string | undefined;
+    } = {},
     at = new Date(),
   ) {
     this.user = user;
@@ -226,7 +234,13 @@ export interface EverySessionEndedInput extends Omit<EverySessionEndedPayload, '
 }
 
 /** @internal The validation behind `EverySessionEnded.schema`; the type tests compare its output with `EverySessionEndedPayload`. */
-export const everySessionEndedSchema = v.object({ at: instant, accounts: v.number(), resetTokens: v.number(), accessTokens: v.number(), signIns: v.number() });
+export const everySessionEndedSchema = v.object({
+  at: instant,
+  accounts: v.number(),
+  resetTokens: v.number(),
+  accessTokens: v.number(),
+  signIns: v.number(),
+});
 
 /**
  * Every session of every account was ended at once (`AccountSessions.endEveryone()`). Queueable: `{ at, accounts, resetTokens,
@@ -244,9 +258,13 @@ export class EverySessionEnded {
   readonly signIns: number;
 
   /** @internal Made by the framework when it dispatches the event. */
-  constructor(counts: { readonly accounts: number; readonly resetTokens: number; readonly accessTokens: number; readonly signIns: number }, at = new Date()) {
+  constructor(
+    counts: { readonly accounts: number; readonly resetTokens: number; readonly accessTokens: number; readonly signIns: number },
+    at = new Date(),
+  ) {
     // An untyped caller passing the time first would read the counts off a Date and report zeros.
-    if ((counts as unknown) instanceof Date) throw new TypeError('new EverySessionEnded(counts, at?) takes the counts first and the time last.');
+    if ((counts as unknown) instanceof Date)
+      throw new TypeError('new EverySessionEnded(counts, at?) takes the counts first and the time last.');
     this.at = at;
     this.accounts = counts.accounts;
     this.resetTokens = counts.resetTokens;
@@ -401,7 +419,9 @@ export const twoFactorChallengeFailedSchema = v.object({
  */
 export class TwoFactorChallengeFailed {
   static readonly event = 'auth.two-factor-challenge-failed';
-  static readonly schema: StandardSchemaV1<TwoFactorChallengeFailedInput, TwoFactorChallengeFailedPayload> = twoFactorChallengeFailedSchema;
+  static readonly schema: StandardSchemaV1<TwoFactorChallengeFailedInput, TwoFactorChallengeFailedPayload> =
+    twoFactorChallengeFailedSchema;
+
   readonly #event = true;
   readonly user: AuthUser;
   readonly at: Date;
@@ -409,7 +429,15 @@ export class TwoFactorChallengeFailed {
   readonly ip: string | null;
   readonly userAgent: string | null;
 
-  constructor(user: AuthUser, details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined; readonly during?: 'sign-in' | 'step-up' | 'confirm' } = {}, at = new Date()) {
+  constructor(
+    user: AuthUser,
+    details: {
+      readonly ip?: string | undefined;
+      readonly userAgent?: string | undefined;
+      readonly during?: 'sign-in' | 'step-up' | 'confirm';
+    } = {},
+    at = new Date(),
+  ) {
     this.user = user;
     this.at = at;
     this.during = details.during ?? 'sign-in';
@@ -488,7 +516,11 @@ export class PasskeySignInFailed {
   readonly userAgent: string | null;
 
   /** @internal Made by the framework when it dispatches the event. */
-  constructor(user: AuthUser, details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined } = {}, at = new Date()) {
+  constructor(
+    user: AuthUser,
+    details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined } = {},
+    at = new Date(),
+  ) {
     this.user = user;
     this.at = at;
     this.ip = details.ip ?? null;
@@ -581,13 +613,20 @@ export class RememberTokenReused {
   readonly sessionsEnded: boolean;
 
   /** @internal Made by the framework when it dispatches the event. */
-  constructor(user: AuthUser, details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined; readonly sessionsEnded: boolean }, at = new Date()) {
+  constructor(
+    user: AuthUser,
+    details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined; readonly sessionsEnded: boolean },
+    at = new Date(),
+  ) {
     this.user = user;
     this.at = at;
     // Not an address (a pass-through proxy's text, a zone-scoped one): null, so the event always passes its schema when queued.
     this.ip = details.ip !== undefined && isIP(details.ip) ? details.ip : null;
-    // oxlint-disable-next-line no-control-regex -- control characters are exactly what it removes
-    this.userAgent = details.userAgent === undefined ? null : details.userAgent.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, MAX_USER_AGENT);
+    this.userAgent =
+      details.userAgent === undefined
+        ? null
+        : // oxlint-disable-next-line no-control-regex -- control characters are exactly what it removes
+          details.userAgent.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, MAX_USER_AGENT);
     this.sessionsEnded = details.sessionsEnded;
   }
 

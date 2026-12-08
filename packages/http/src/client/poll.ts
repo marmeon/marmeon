@@ -32,11 +32,18 @@ export interface Poll {
  * browsers throttle background timers anyway — and on coming back, it polls right away if a turn was missed.
  */
 export function createPoll(run: () => Promise<unknown>, options: PollOptions): Poll {
-  if (typeof options !== 'object' || options === null) throw new TypeError('createPoll(run, { intervalMs }) takes its interval in the options object.');
+  if (typeof options !== 'object' || options === null)
+    throw new TypeError('createPoll(run, { intervalMs }) takes its interval in the options object.');
   const { intervalMs, keepAlive = false, document = globalThis.document } = options;
+
   if (!(Number.isFinite(intervalMs) && intervalMs > 0 && intervalMs <= 2_147_483_647)) {
-    throw new RangeError(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:C5] A poll needs an interval above 0 and up to 2147483647 ms, got ${intervalMs}.` : `[marmeon:C5] ${intervalMs}`);
+    throw new RangeError(
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+        ? `[marmeon:C5] A poll needs an interval above 0 and up to 2147483647 ms, got ${intervalMs}.`
+        : `[marmeon:C5] ${intervalMs}`,
+    );
   }
+
   let running = false;
   let inFlight = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -66,6 +73,7 @@ export function createPoll(run: () => Promise<unknown>, options: PollOptions): P
     } finally {
       inFlight = false;
     }
+
     if (running && !paused()) schedule(intervalMs);
   };
 

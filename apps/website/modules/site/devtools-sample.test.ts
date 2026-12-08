@@ -25,7 +25,9 @@ const labels = pairs(block(bar, /const LABELS[^=]*=\s*\{([^}]*)\}/, 'LABELS')).m
 const titles = new Map(pairs(block(layout, /export const TITLES[^=]*=\s*\{([^}]*)\}/, 'TITLES')));
 const navTypes = quoted(block(layout, /const NAV_TYPES[^=]*=\s*\[([^\]]*)\]/, 'NAV_TYPES'));
 const headers = new Map(
-  [...block(rows, /const HEADERS[^=]*=\s*\{([\s\S]*?)\n\};/, 'HEADERS').matchAll(/(\w+):\s*\[([^\]]*)\]/g)].map((match) => [match[1]!, quoted(match[2]!)] as const),
+  [...block(rows, /const HEADERS[^=]*=\s*\{([\s\S]*?)\n\};/, 'HEADERS').matchAll(/(\w+):\s*\[([^\]]*)\]/g)].map(
+    (match) => [match[1]!, quoted(match[2]!)] as const,
+  ),
 );
 
 function isSubsequence(wanted: readonly string[], of: readonly string[]): boolean {
@@ -38,7 +40,12 @@ describe('devtools sample data', () => {
   it('lists the pages in the navigation order of the devtools', () => {
     const navigation = navTypes.map((type) => titles.get(type));
     expect(DEVTOOLS_PAGES.map((page) => page.name)).toEqual(['Requests', 'Queries', 'Jobs', 'Mails', 'Logs', 'Exceptions']);
-    expect(isSubsequence(DEVTOOLS_PAGES.map((page) => page.name), navigation as string[])).toBe(true);
+    expect(
+      isSubsequence(
+        DEVTOOLS_PAGES.map((page) => page.name),
+        navigation as string[],
+      ),
+    ).toBe(true);
   });
 
   it('lists the bar tabs as the bar labels them, in order', () => {
@@ -55,25 +62,43 @@ describe('devtools sample data', () => {
   });
 
   it('uses the column names of the bar tables', () => {
-    for (const tab of DEVTOOLS_BAR_TABS) for (const block of tab.blocks) for (const column of block.columns ?? []) expect(bar, `${tab.name}: ${column}`).toMatch(new RegExp(`['\`]${column.replace(/[#]/g, '\\$&')}[' (\`]`));
+    for (const tab of DEVTOOLS_BAR_TABS)
+      for (const block of tab.blocks)
+        for (const column of block.columns ?? [])
+          expect(bar, `${tab.name}: ${column}`).toMatch(new RegExp(`['\`]${column.replace(/[#]/g, '\\$&')}[' (\`]`));
   });
 
   it('gives every row a cell per column', () => {
     for (const page of DEVTOOLS_PAGES) for (const row of page.rows) expect(row, page.name).toHaveLength(page.columns.length);
-    for (const tab of DEVTOOLS_BAR_TABS) for (const part of tab.blocks) for (const row of part.rows ?? []) if (part.columns) expect(row.cells, tab.name).toHaveLength(part.columns.length);
+    for (const tab of DEVTOOLS_BAR_TABS)
+      for (const part of tab.blocks)
+        for (const row of part.rows ?? []) if (part.columns) expect(row.cells, tab.name).toHaveLength(part.columns.length);
   });
 
   it('uses the statuses, modes and sections the devtools know', () => {
     const union = (source: string, declaration: RegExp, name: string) => quoted(block(source, declaration, name));
-    const jobStatus = union(entry, /interface JobEntryContent \{[\s\S]*?readonly status: ((?:'[a-z]+' \| )+'[a-z]+');/, 'JobEntryContent status');
-    const mailModes = union(entry, /interface MailEntryContent \{[\s\S]*?readonly mode: ((?:'[a-z]+' \| )+'[a-z]+');/, 'MailEntryContent mode');
+    const jobStatus = union(
+      entry,
+      /interface JobEntryContent \{[\s\S]*?readonly status: ((?:'[a-z]+' \| )+'[a-z]+');/,
+      'JobEntryContent status',
+    );
+    const mailModes = union(
+      entry,
+      /interface MailEntryContent \{[\s\S]*?readonly mode: ((?:'[a-z]+' \| )+'[a-z]+');/,
+      'MailEntryContent mode',
+    );
     const jobs = DEVTOOLS_PAGES.find((page) => page.name === 'Jobs')!;
     for (const row of jobs.rows) expect(jobStatus).toContain(row[2]);
     const mails = DEVTOOLS_PAGES.find((page) => page.name === 'Mails')!;
     for (const row of mails.rows) expect(mailModes).toContain(row[4]);
-    const notes = DEVTOOLS_BAR_TABS.filter((tab) => ['Optimistic', 'SSR'].includes(tab.name)).flatMap((tab) => tab.blocks.map((part) => part.note));
-    for (const note of notes.filter((text): text is string => Boolean(text) && !text!.startsWith('Landing:'))) expect(bar, note).toContain(note);
-    for (const heading of DEVTOOLS_BAR_TABS.flatMap((tab) => tab.blocks.map((part) => part.heading)).filter((h) => h && !h.startsWith('Page'))) {
+    const notes = DEVTOOLS_BAR_TABS.filter((tab) => ['Optimistic', 'SSR'].includes(tab.name)).flatMap((tab) =>
+      tab.blocks.map((part) => part.note),
+    );
+    for (const note of notes.filter((text): text is string => Boolean(text) && !text!.startsWith('Landing:')))
+      expect(bar, note).toContain(note);
+    for (const heading of DEVTOOLS_BAR_TABS.flatMap((tab) => tab.blocks.map((part) => part.heading)).filter(
+      (h) => h && !h.startsWith('Page'),
+    )) {
       expect(bar, heading).toMatch(new RegExp(`['\`]${heading!.replace(/ \(\d+\)$/, '')}[' (\`]`));
     }
   });

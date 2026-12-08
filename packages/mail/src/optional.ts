@@ -19,6 +19,7 @@ export async function importOptional<T>(
     } catch (resolveError) {
       if ((resolveError as { code?: unknown } | null)?.code === 'ERR_MODULE_NOT_FOUND') return undefined;
     }
+
     throw error;
   }
 }

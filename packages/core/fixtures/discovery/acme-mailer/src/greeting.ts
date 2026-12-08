@@ -5,6 +5,7 @@ export default class Greeting {
   constructor(formatter: Formatter) {
     this.#formatter = formatter;
   }
+
   hello(name: string) {
     return this.#formatter.format(name, 'noon');
   }

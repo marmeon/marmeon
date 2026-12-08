@@ -19,7 +19,10 @@ class TalkPanelIsland extends Controller {
 const fixtures = defineModule({
   name: 'talk-fixtures',
   routes: defineRoutes((Route) => {
-    Route.authorize(everyone).bind('talk', TalkCatalog, { public: true }).afterAuthorize(rememberTalk).get('/fixtures/talks/:talk/panel', TalkPanelIsland);
+    Route.authorize(everyone)
+      .bind('talk', TalkCatalog, { public: true })
+      .afterAuthorize(rememberTalk)
+      .get('/fixtures/talks/:talk/panel', TalkPanelIsland);
   }),
 });
 
@@ -42,9 +45,17 @@ describe('a talk page speaks the language of its talk (RequestLocale in afterAut
   });
 
   it('writes the messages of a failed form in the talk’s language', async () => {
-    const response = await app.withHeaders(english).expectingJson().post('/talks/sprachen/questions', { json: {} }).assertStatus(422);
+    const response = await app
+      .withHeaders(english)
+      .expectingJson()
+      .post('/talks/sprachen/questions', { json: {} })
+      .assertStatus(422);
     expect(response.json()).toMatchObject({ errors: { question: ['Schreib zuerst deine Frage.'] } });
-    const inEnglish = await app.withHeaders(german).expectingJson().post('/talks/routing/questions', { json: {} }).assertStatus(422);
+    const inEnglish = await app
+      .withHeaders(german)
+      .expectingJson()
+      .post('/talks/routing/questions', { json: {} })
+      .assertStatus(422);
     expect(inEnglish.json()).toMatchObject({ errors: { question: ['Write your question first.'] } });
   });
 
@@ -55,7 +66,10 @@ describe('a talk page speaks the language of its talk (RequestLocale in afterAut
   });
 
   it('answers a talk that takes no questions with a 403 in the visitor’s language, not the talk’s', async () => {
-    const response = await app.withHeaders(english).post('/talks/ruhe/questions', { form: { question: 'Why?' } }).assertForbidden();
+    const response = await app
+      .withHeaders(english)
+      .post('/talks/ruhe/questions', { form: { question: 'Why?' } })
+      .assertForbidden();
     expect(response.headers.get('content-language')).toBe('en');
   });
 

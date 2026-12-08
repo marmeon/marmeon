@@ -44,7 +44,20 @@ export interface EntryContents {
 /** The kinds of entry the devtools record. */
 export type EntryType = keyof EntryContents;
 
-export const ENTRY_TYPES: readonly EntryType[] = ['request', 'query', 'job', 'mail', 'notification', 'log', 'exception', 'schedule', 'live', 'event', 'command', 'browser'];
+export const ENTRY_TYPES: readonly EntryType[] = [
+  'request',
+  'query',
+  'job',
+  'mail',
+  'notification',
+  'log',
+  'exception',
+  'schedule',
+  'live',
+  'event',
+  'command',
+  'browser',
+];
 
 /** A failure, as shown: never the error object itself. */
 export interface ErrorDetails {
@@ -99,7 +112,13 @@ export interface RequestEntryContent {
     readonly optional?: readonly string[];
   };
   /** Server rendering of its page. */
-  readonly ssr?: { readonly component: string; readonly durationMs?: number; readonly streamed?: boolean; readonly complete: boolean; readonly failed?: boolean };
+  readonly ssr?: {
+    readonly component: string;
+    readonly durationMs?: number;
+    readonly streamed?: boolean;
+    readonly complete: boolean;
+    readonly failed?: boolean;
+  };
   /** Entries of this batch not kept (more than the recorder keeps per batch). */
   readonly dropped?: number;
   readonly error?: ErrorDetails;
@@ -207,7 +226,12 @@ export interface ExceptionEntryContent extends ErrorDetails {
   readonly method?: string;
   readonly path?: string;
   /** What to do about it, as the error page shows it — text only. */
-  readonly solutions: readonly { readonly title: string; readonly text: string; readonly command?: string; readonly docs?: string }[];
+  readonly solutions: readonly {
+    readonly title: string;
+    readonly text: string;
+    readonly command?: string;
+    readonly docs?: string;
+  }[];
 }
 
 /**
@@ -288,13 +312,18 @@ export class EntryIds {
 
   next(at: number): string {
     const ms = Math.floor(at);
+
     this.#counter = ms === this.#last ? this.#counter + 1 : 0;
     this.#last = ms;
+
     return `${ms.toString(36).padStart(9, '0')}${(this.#counter % 1296).toString(36).padStart(2, '0')}${randomBytes(5).toString('hex')}`;
   }
 }
 
 /** Newest first: by start, then by id. */
-export function newestFirst(a: { readonly at: number; readonly id: string }, b: { readonly at: number; readonly id: string }): number {
+export function newestFirst(
+  a: { readonly at: number; readonly id: string },
+  b: { readonly at: number; readonly id: string },
+): number {
   return b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 }

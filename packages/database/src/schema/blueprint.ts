@@ -71,9 +71,12 @@ function checkOneOfValues(column: string, values: readonly unknown[]): void {
   if (!values.length) throw new Error(`oneOf() on "${column}" needs at least one value.`);
   for (const value of values) {
     if (typeof value !== 'string' || value === '' || value.length > 255 || value.includes('\0') || value.includes('\\')) {
-      throw new Error(`oneOf() on "${column}" takes strings of 1 to 255 characters without a NUL character or a backslash; got ${JSON.stringify(value)}.`);
+      throw new Error(
+        `oneOf() on "${column}" takes strings of 1 to 255 characters without a NUL character or a backslash; got ${JSON.stringify(value)}.`,
+      );
     }
   }
+
   if (new Set(values).size !== values.length) throw new Error(`oneOf() on "${column}" lists a value twice.`);
 }
 
@@ -93,11 +96,13 @@ export class Column<T> {
   /** @internal — the column's description, for the modifiers; once the plan is closed it is not to be changed. */
   protected get spec(): ColumnSpec {
     if (closedSpecs.has(this.#spec)) throw closedPlan();
+
     return this.#spec;
   }
 
   nullable(): Column<T | null> {
     this.spec.nullable = true;
+
     return this as Column<T | null>;
   }
 
@@ -109,26 +114,31 @@ export class Column<T> {
    */
   oneOf<const V extends T & string>(...values: V[]): Column<V | Extract<T, null>> {
     const name = this.#spec.name;
+
     if (!isStringType(this.#spec.type.sqlite)) throw new Error(`oneOf() on "${name}" works on a string() or text() column only.`);
     if (this.#spec.oneOf) throw new Error(`oneOf() on "${name}" is called twice.`);
     checkOneOfValues(name, values);
     this.spec.oneOf = Object.freeze([...values]);
+
     return this as unknown as Column<V | Extract<T, null>>;
   }
 
   /** A unique index on this column, named `{table}_{column}_unique` (droppable with `dropUnique`). */
   unique(): this {
     this.spec.unique = true;
+
     return this;
   }
 
   primary(): this {
     this.spec.primary = true;
+
     return this;
   }
 
   default(value: T): this {
     this.spec.default = { value };
+
     return this;
   }
 
@@ -138,6 +148,7 @@ export class Column<T> {
    */
   secret(): this {
     this.spec.secret = true;
+
     return this;
   }
 }
@@ -146,6 +157,7 @@ export class Column<T> {
 export class TimestampColumn<T> extends Column<T> {
   useCurrent(): this {
     this.spec.default = { now: true };
+
     return this;
   }
 }
@@ -181,6 +193,7 @@ export class UuidColumn<T> extends Column<T> {
   /** Default: a version 7 UUID made by the database itself, so it holds for every way of inserting. See `docs/migrations.md#uuid-keys`. */
   useUuidv7(): this {
     this.spec.default = { uuidv7: true };
+
     return this;
   }
 }
@@ -189,6 +202,7 @@ export class UuidColumn<T> extends Column<T> {
 function pluralTable(singular: string): string {
   if (/[^aeiou]y$/i.test(singular)) return `${singular.slice(0, -1)}ies`;
   if (/(?:s|x|z|ch|sh)$/i.test(singular)) return `${singular}es`;
+
   return `${singular}s`;
 }
 
@@ -200,12 +214,14 @@ export class ForeignIdColumn<T> extends Column<T> {
    */
   constrained(table = pluralTable(this.spec.name.replace(/_id$/, '')), column = 'id'): ConstrainedColumn<T> {
     this.spec.references = { table, column };
+
     return new ConstrainedColumn<T>(this.spec);
   }
 }
 
 function checkInverse(column: string, name: string): void {
-  if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`inverse('${name}') on "${column}": a relation name is snake_case, like a table's.`);
+  if (!/^[a-z_][a-z0-9_]*$/.test(name))
+    throw new Error(`inverse('${name}') on "${column}": a relation name is snake_case, like a table's.`);
 }
 
 /** A foreign key with its reference — now it can say what happens when the referenced row is deleted. */
@@ -213,12 +229,15 @@ export class ConstrainedColumn<T> extends Column<T> {
   cascadeOnDelete(): this {
     return this.#onDelete('cascade');
   }
+
   nullOnDelete(): this {
     return this.#onDelete('set null');
   }
+
   restrictOnDelete(): this {
     return this.#onDelete('restrict');
   }
+
   /**
    * Names the relation the referenced table gets back (default: this table's name) — needed when a table has two foreign keys
    * to the same table: `.inverse('edited_posts')`. See `docs/migrations.md#relations-from-foreign-keys`.
@@ -226,10 +245,13 @@ export class ConstrainedColumn<T> extends Column<T> {
   inverse(name: string): this {
     checkInverse(this.spec.name, name);
     this.spec.references!.inverse = name;
+
     return this;
   }
+
   #onDelete(action: OnDelete): this {
     this.spec.references!.onDelete = action;
+
     return this;
   }
 }
@@ -253,6 +275,7 @@ export class ForeignKeyReference {
   constrained(table = pluralTable(this.#spec.column.replace(/_id$/, '')), column = 'id'): ConstrainedForeignKey {
     if (closedSpecs.has(this.#spec)) throw closedPlan();
     this.#spec.references = { table, column };
+
     return new ConstrainedForeignKey(this.#spec);
   }
 }
@@ -269,24 +292,32 @@ export class ConstrainedForeignKey {
   cascadeOnDelete(): this {
     return this.#onDelete('cascade');
   }
+
   nullOnDelete(): this {
     return this.#onDelete('set null');
   }
+
   restrictOnDelete(): this {
     return this.#onDelete('restrict');
   }
+
   /** Names the relation the referenced table gets back, as {@link ConstrainedColumn.inverse} does. */
   inverse(name: string): this {
     checkInverse(this.#spec.column, name);
     this.#open().inverse = name;
+
     return this;
   }
+
   #onDelete(action: OnDelete): this {
     this.#open().onDelete = action;
+
     return this;
   }
+
   #open(): ReferenceSpec {
     if (closedSpecs.has(this.#spec)) throw closedPlan();
+
     return this.#spec.references!;
   }
 }
@@ -307,38 +338,72 @@ export interface IndexOptions {
   readonly where?: IndexCondition;
 }
 
-type IndexSpec = { readonly columns: readonly string[]; readonly unique: boolean; readonly name: string; readonly where?: IndexCondition };
+type IndexSpec = {
+  readonly columns: readonly string[];
+  readonly unique: boolean;
+  readonly name: string;
+  readonly where?: IndexCondition;
+};
 
 /** The options of `index()` and `unique()`: a plain object with a `name` and a `where` at most, so a misspelt key is no silent full index. */
 function checkOptions(table: string, options: unknown): IndexOptions {
   const prototype = typeof options === 'object' && options !== null ? Object.getPrototypeOf(options) : undefined;
   const isObject = prototype === Object.prototype || prototype === null;
   const unknown = isObject ? Object.keys(options as object).filter((key) => key !== 'name' && key !== 'where') : [];
+
   if (!isObject || unknown.length) {
-    throw new Error(`The options of an index on "${table}" are an object with \`name\` and \`where\` only${unknown.length ? `; got ${unknown.map((key) => JSON.stringify(key)).join(', ')}` : ''}.`);
+    throw new Error(
+      `The options of an index on "${table}" are an object with \`name\` and \`where\` only${unknown.length ? `; got ${unknown.map((key) => JSON.stringify(key)).join(', ')}` : ''}.`,
+    );
   }
+
   const { name } = options as IndexOptions;
-  if (name !== undefined && (typeof name !== 'string' || name === '')) throw new Error(`The \`name\` of an index on "${table}" is a non-empty string.`);
+
+  if (name !== undefined && (typeof name !== 'string' || name === ''))
+    throw new Error(`The \`name\` of an index on "${table}" is a non-empty string.`);
+
   return options as IndexOptions;
 }
 
 /** The rules for the condition of a partial index: values the projection and both drivers read the same way, written as literals into the DDL. */
 function checkCondition(table: string, where: unknown): IndexCondition {
-  const shown = (value: unknown) => (typeof value === 'bigint' ? `${value}n` : typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null ? JSON.stringify(value) : Array.isArray(value) ? 'an array' : typeof value);
+  const shown = (value: unknown) =>
+    typeof value === 'bigint'
+      ? `${value}n`
+      : typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null
+        ? JSON.stringify(value)
+        : Array.isArray(value)
+          ? 'an array'
+          : typeof value;
   const entries = typeof where === 'object' && where !== null && !Array.isArray(where) ? Object.entries(where) : [];
-  if (!entries.length) throw new Error(`The \`where\` of an index on "${table}" needs at least one column, like { stage: 'live' }.`);
+
+  if (!entries.length)
+    throw new Error(`The \`where\` of an index on "${table}" needs at least one column, like { stage: 'live' }.`);
   for (const [column, value] of entries) {
     const text = typeof value === 'string' && value.length <= 255 && !value.includes('\0') && !value.includes('\\');
     const number = typeof value === 'number' && Number.isSafeInteger(value);
-    const not = typeof value === 'object' && value !== null && Object.keys(value).length === 1 && (value as { not?: unknown }).not === null;
-    if (column === '' || column.includes('.')) throw new Error(`The \`where\` of an index on "${table}" takes column names without a dot or an empty name; got ${JSON.stringify(column)}.`);
+    const not =
+      typeof value === 'object' && value !== null && Object.keys(value).length === 1 && (value as { not?: unknown }).not === null;
+
+    if (column === '' || column.includes('.'))
+      throw new Error(
+        `The \`where\` of an index on "${table}" takes column names without a dot or an empty name; got ${JSON.stringify(column)}.`,
+      );
     if (!(text || number || not || typeof value === 'boolean' || value === null)) {
       throw new Error(
         `The \`where\` of an index on "${table}" takes, for "${column}", a string of up to 255 characters without a NUL character or a backslash, a safe integer, a boolean, null or { not: null }; got ${shown(value)}.`,
       );
     }
   }
-  return Object.freeze(Object.fromEntries(entries.map(([column, value]) => [column, value !== null && typeof value === 'object' ? Object.freeze({ not: null }) : value]))) as IndexCondition;
+
+  return Object.freeze(
+    Object.fromEntries(
+      entries.map(([column, value]) => [
+        column,
+        value !== null && typeof value === 'object' ? Object.freeze({ not: null }) : value,
+      ]),
+    ),
+  ) as IndexCondition;
 }
 
 /** What a {@link Blueprint} holds about its table; the migrator's plan reads it through {@link blueprintParts}. */
@@ -401,6 +466,7 @@ export class Blueprint {
     markers: new Set(),
     notPivot: false,
   };
+
   #sealed = false;
 
   static {
@@ -415,11 +481,17 @@ export class Blueprint {
 
   /** Auto-incrementing big integer primary key. */
   id(name = 'id'): Column<number> {
-    return new Column<number>(this.#spec(name, { sqlite: 'integer', pgsql: 'bigint', mysql: 'bigint' }, { primary: true, identity: true }));
+    return new Column<number>(
+      this.#spec(name, { sqlite: 'integer', pgsql: 'bigint', mysql: 'bigint' }, { primary: true, identity: true }),
+    );
   }
 
   string(name: string, length = 255): Column<string> {
-    return this.#add(name, { sqlite: `varchar(${length})` as DataTypeExpression, pgsql: `varchar(${length})` as DataTypeExpression, mysql: `varchar(${length})` as DataTypeExpression });
+    return this.#add(name, {
+      sqlite: `varchar(${length})` as DataTypeExpression,
+      pgsql: `varchar(${length})` as DataTypeExpression,
+      mysql: `varchar(${length})` as DataTypeExpression,
+    });
   }
 
   text(name: string): Column<string> {
@@ -442,6 +514,7 @@ export class Blueprint {
   /** Exact decimal — read back as a `string`, so no precision is lost. */
   decimal(name: string, precision = 8, scale = 2): Column<string> {
     const type = `numeric(${precision}, ${scale})` as DataTypeExpression;
+
     return this.#add(name, { sqlite: type, pgsql: type, mysql: type });
   }
 
@@ -456,7 +529,13 @@ export class Blueprint {
 
   /** Values are 36-character strings; `useUuidv7()` lets the database generate them. */
   uuid(name: string): UuidColumn<string> {
-    return new UuidColumn<string>(this.#spec(name, { sqlite: 'uuid' as DataTypeExpression, pgsql: 'uuid' as DataTypeExpression, mysql: 'char(36)' as DataTypeExpression }));
+    return new UuidColumn<string>(
+      this.#spec(name, {
+        sqlite: 'uuid' as DataTypeExpression,
+        pgsql: 'uuid' as DataTypeExpression,
+        mysql: 'char(36)' as DataTypeExpression,
+      }),
+    );
   }
 
   /** A UUIDv7 primary key made by the database: shorthand for `uuid(name).primary().useUuidv7()`. */
@@ -475,7 +554,9 @@ export class Blueprint {
 
   /** A point in time with millisecond precision, read back as an ISO-8601 string in UTC. */
   timestamp(name: string): TimestampColumn<string | Date> {
-    return new TimestampColumn<string | Date>(this.#spec(name, { sqlite: 'datetime', pgsql: 'timestamptz(3)', mysql: 'datetime(3)' as DataTypeExpression }));
+    return new TimestampColumn<string | Date>(
+      this.#spec(name, { sqlite: 'datetime', pgsql: 'timestamptz(3)', mysql: 'datetime(3)' as DataTypeExpression }),
+    );
   }
 
   /**
@@ -514,7 +595,13 @@ export class Blueprint {
 
   /** A UUID that references another table: `table.foreignUuid('user_id').constrained().cascadeOnDelete()`. */
   foreignUuid(name: string): ForeignIdColumn<string> {
-    return new ForeignIdColumn<string>(this.#spec(name, { sqlite: 'uuid' as DataTypeExpression, pgsql: 'uuid' as DataTypeExpression, mysql: 'char(36)' as DataTypeExpression }));
+    return new ForeignIdColumn<string>(
+      this.#spec(name, {
+        sqlite: 'uuid' as DataTypeExpression,
+        pgsql: 'uuid' as DataTypeExpression,
+        mysql: 'char(36)' as DataTypeExpression,
+      }),
+    );
   }
 
   /**
@@ -525,9 +612,12 @@ export class Blueprint {
    */
   foreign(column: string): ForeignKeyReference {
     this.#open();
-    if (this.#parts.foreignKeys.some((key) => key.column === column)) throw new Error(`foreign('${column}') is called twice on table "${this.table}".`);
+    if (this.#parts.foreignKeys.some((key) => key.column === column))
+      throw new Error(`foreign('${column}') is called twice on table "${this.table}".`);
     const spec: ForeignKeySpec = { column };
+
     this.#parts.foreignKeys.push(spec);
+
     return new ForeignKeyReference(spec);
   }
 
@@ -539,7 +629,8 @@ export class Blueprint {
    */
   oneOf(column: string, values: readonly string[]): void {
     this.#open();
-    if (this.#parts.oneOfChanges.some((change) => change.column === column)) throw new Error(`oneOf() on "${column}" is called twice on table "${this.table}".`);
+    if (this.#parts.oneOfChanges.some((change) => change.column === column))
+      throw new Error(`oneOf() on "${column}" is called twice on table "${this.table}".`);
     checkOneOfValues(column, values);
     this.#parts.oneOfChanges.push({ column, values: Object.freeze([...values]) });
   }
@@ -626,23 +717,59 @@ export class Blueprint {
     this.#sealed = true;
     for (const spec of this.#parts.columns) closedSpecs.add(spec);
     for (const key of this.#parts.foreignKeys) {
-      if (!key.references) throw new Error(`foreign('${key.column}') on table "${this.table}" needs constrained(): table.foreign('${key.column}').constrained('…').`);
+      if (!key.references)
+        throw new Error(
+          `foreign('${key.column}') on table "${this.table}" needs constrained(): table.foreign('${key.column}').constrained('…').`,
+        );
       closedSpecs.add(key);
       Object.freeze(key.references);
       Object.freeze(key);
     }
+
     for (const spec of this.#parts.columns) {
       if (spec.references) Object.freeze(spec.references);
       if (spec.default) Object.freeze(spec.default);
       Object.freeze(spec);
     }
-    const { columns, indexes, drops, dropIndexes, dropUniques, renames, nullability, retirements, foreignKeys, oneOfChanges, checks, dropChecks } = this.#parts;
-    for (const list of [columns, indexes, drops, dropIndexes, dropUniques, renames, nullability, retirements, foreignKeys, oneOfChanges, checks, dropChecks]) Object.freeze(list);
+
+    const {
+      columns,
+      indexes,
+      drops,
+      dropIndexes,
+      dropUniques,
+      renames,
+      nullability,
+      retirements,
+      foreignKeys,
+      oneOfChanges,
+      checks,
+      dropChecks,
+    } = this.#parts;
+
+    for (const list of [
+      columns,
+      indexes,
+      drops,
+      dropIndexes,
+      dropUniques,
+      renames,
+      nullability,
+      retirements,
+      foreignKeys,
+      oneOfChanges,
+      checks,
+      dropChecks,
+    ])
+      Object.freeze(list);
   }
 
   /** @internal — every index to create: table-level ones and `.unique()` on columns — all named, so all droppable. */
   allIndexes(): IndexSpec[] {
-    const columnUniques = this.#parts.columns.filter((c) => c.unique).map((c) => ({ columns: [c.name], unique: true, name: `${this.table}_${c.name}_unique` }));
+    const columnUniques = this.#parts.columns
+      .filter((c) => c.unique)
+      .map((c) => ({ columns: [c.name], unique: true, name: `${this.table}_${c.name}_unique` }));
+
     return [...columnUniques, ...this.#parts.indexes];
   }
 
@@ -652,19 +779,35 @@ export class Blueprint {
 
   #nullability(column: string, nullable: boolean): void {
     this.#open();
-    if (this.#parts.nullability.some((change) => change.column === column)) throw new Error(`Column "${column}" of table "${this.table}" is made NOT NULL or nullable twice.`);
+    if (this.#parts.nullability.some((change) => change.column === column))
+      throw new Error(`Column "${column}" of table "${this.table}" is made NOT NULL or nullable twice.`);
     this.#parts.nullability.push({ column, nullable });
   }
 
   #index(columns: string | readonly string[], unique: boolean, nameOrOptions?: string | IndexOptions): void {
     this.#open();
     const list = typeof columns === 'string' ? [columns] : columns;
-    if (nameOrOptions !== undefined && typeof nameOrOptions !== 'object' && (typeof nameOrOptions !== 'string' || nameOrOptions === '')) {
+
+    if (
+      nameOrOptions !== undefined &&
+      typeof nameOrOptions !== 'object' &&
+      (typeof nameOrOptions !== 'string' || nameOrOptions === '')
+    ) {
       throw new Error(`The name of an index on "${this.table}" is a non-empty string.`);
     }
-    const options = nameOrOptions === undefined || typeof nameOrOptions === 'string' ? { name: nameOrOptions, where: undefined } : checkOptions(this.table, nameOrOptions);
+
+    const options =
+      nameOrOptions === undefined || typeof nameOrOptions === 'string'
+        ? { name: nameOrOptions, where: undefined }
+        : checkOptions(this.table, nameOrOptions);
     const where = options.where === undefined ? undefined : checkCondition(this.table, options.where);
-    this.#parts.indexes.push({ columns: list, unique, name: options.name ?? `${this.table}_${list.join('_')}_${unique ? 'unique' : 'index'}`, ...(where ? { where } : {}) });
+
+    this.#parts.indexes.push({
+      columns: list,
+      unique,
+      name: options.name ?? `${this.table}_${list.join('_')}_${unique ? 'unique' : 'index'}`,
+      ...(where ? { where } : {}),
+    });
   }
 
   #add<T>(name: string, type: Record<Driver, DataTypeExpression>): Column<T> {
@@ -673,9 +816,22 @@ export class Blueprint {
 
   #spec(name: string, type: Record<Driver, DataTypeExpression>, extra: Partial<ColumnSpec> = {}): ColumnSpec {
     this.#open();
-    if (this.#parts.columns.some((column) => column.name === name)) throw new Error(`Column "${name}" is defined twice on table "${this.table}".`);
-    const spec: ColumnSpec = { name, table: this.table, type, nullable: false, primary: false, identity: false, unique: false, secret: false, ...extra };
+    if (this.#parts.columns.some((column) => column.name === name))
+      throw new Error(`Column "${name}" is defined twice on table "${this.table}".`);
+    const spec: ColumnSpec = {
+      name,
+      table: this.table,
+      type,
+      nullable: false,
+      primary: false,
+      identity: false,
+      unique: false,
+      secret: false,
+      ...extra,
+    };
+
     this.#parts.columns.push(spec);
+
     return spec;
   }
 }
@@ -686,7 +842,9 @@ export class Blueprint {
  */
 export function mysqlTypeOf(spec: ColumnSpec, blueprint: Blueprint): DataTypeExpression {
   if (spec.type.mysql !== MYSQL_TEXT) return spec.type.mysql;
-  const keyed = spec.primary || spec.unique || blueprintParts(blueprint).indexes.some((index) => index.columns.includes(spec.name));
+  const keyed =
+    spec.primary || spec.unique || blueprintParts(blueprint).indexes.some((index) => index.columns.includes(spec.name));
+
   return keyed ? MYSQL_KEYED_TEXT : MYSQL_TEXT;
 }
 
@@ -713,11 +871,16 @@ function writable(type: DataTypeExpression): DataTypeExpression {
 }
 
 /** Applies a column's modifiers to Kysely's column builder for `driver`. */
-export function compileColumn(spec: ColumnSpec, driver: Driver, blueprint: Blueprint): [DataTypeExpression, (column: ColumnDefinitionBuilder) => ColumnDefinitionBuilder] {
+export function compileColumn(
+  spec: ColumnSpec,
+  driver: Driver,
+  blueprint: Blueprint,
+): [DataTypeExpression, (column: ColumnDefinitionBuilder) => ColumnDefinitionBuilder] {
   return [
     writable(typeOf(spec, driver, blueprint)),
     (column) => {
       let c = column;
+
       if (spec.primary) c = c.primaryKey();
       if (spec.identity) {
         switch (driver) {
@@ -732,6 +895,7 @@ export function compileColumn(spec: ColumnSpec, driver: Driver, blueprint: Bluep
             return unknownDriver(driver);
         }
       }
+
       if (!spec.nullable && !spec.primary) c = c.notNull();
       if (spec.default) c = c.defaultTo(defaultOf(spec.default, driver, typeOf(spec, driver, blueprint)));
       if (spec.oneOf) c = c.modifyEnd(oneOfCheck(spec));
@@ -740,14 +904,20 @@ export function compileColumn(spec: ColumnSpec, driver: Driver, blueprint: Bluep
         c = c.references(`${spec.references.table}.${spec.references.column}`);
         if (spec.references.onDelete) c = c.onDelete(spec.references.onDelete);
       }
+
       return c;
     },
   ];
 }
 
 /** The foreign keys of a table that MySQL needs as constraints of their own: the ones its columns state, as `[name, column, references]`. */
-export function mysqlForeignKeys(specs: readonly ColumnSpec[], table: string): [name: string, column: string, references: ReferenceSpec][] {
-  return specs.flatMap((spec): [string, string, ReferenceSpec][] => (spec.references ? [[foreignKeyName(table, spec.name), spec.name, spec.references]] : []));
+export function mysqlForeignKeys(
+  specs: readonly ColumnSpec[],
+  table: string,
+): [name: string, column: string, references: ReferenceSpec][] {
+  return specs.flatMap((spec): [string, string, ReferenceSpec][] =>
+    spec.references ? [[foreignKeyName(table, spec.name), spec.name, spec.references]] : [],
+  );
 }
 
 /** The name of the constraint `oneOf()` makes. */
@@ -778,8 +948,11 @@ function defaultOf(value: NonNullable<ColumnSpec['default']>, driver: Driver, ty
         return unknownDriver(driver);
     }
   }
+
   const given = literal(value.value, driver);
+
   if (driver !== 'mysql' || !MYSQL_EXPRESSION_ONLY.has(String(type))) return given;
+
   return type === MYSQL_JSON ? sql`(cast(${sql.lit(given)} as json))` : sql`(${sql.lit(given)})`;
 }
 
@@ -806,6 +979,7 @@ function literal(value: unknown, driver: Driver): unknown {
   // MySQL reads no `Z` in a datetime literal.
   if (value instanceof Date) return driver === 'mysql' ? value.toISOString().slice(0, 23).replace('T', ' ') : value.toISOString();
   if (value !== null && typeof value === 'object') return JSON.stringify(value);
+
   return value;
 }
 

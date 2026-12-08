@@ -21,8 +21,10 @@ export class CacheHealthCheck implements HealthCheck {
 
   async handle(): Promise<string> {
     const key = `health:${randomUUID()}`;
+
     if (!(await this.#cache.add(key, 1, 60))) throw new Error(`The cache did not take a new key (${key}).`);
     await this.#cache.forget(key);
+
     return this.#config.driver;
   }
 }

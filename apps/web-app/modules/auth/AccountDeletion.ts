@@ -79,7 +79,14 @@ export class AccountDeletion {
   readonly #events: EventDispatcher;
   readonly #clock: Clock;
 
-  constructor(connections: Connections, users: UserRepository, resets: PasswordResetTokenStore, sessions: UserSessions, events: EventDispatcher, clock: Clock) {
+  constructor(
+    connections: Connections,
+    users: UserRepository,
+    resets: PasswordResetTokenStore,
+    sessions: UserSessions,
+    events: EventDispatcher,
+    clock: Clock,
+  ) {
     this.#connections = connections;
     this.#users = users;
     this.#resets = resets;

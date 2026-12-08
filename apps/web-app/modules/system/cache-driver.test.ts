@@ -4,7 +4,7 @@ import { createTestApp } from '@marmeon/testing';
 import { describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 
-describe('the app\'s own cache driver', () => {
+describe("the app's own cache driver", () => {
   it('CACHE_DRIVER=scratch selects it; it keeps entries and holds locks', async () => {
     const app = await createTestApp(application, { env: { CACHE_DRIVER: 'scratch' } });
     const cache = app.make(Cache);
@@ -54,6 +54,8 @@ describe('the app\'s own cache driver', () => {
   });
 
   it('stops the start for a CACHE_DRIVER nobody brought, naming the ones there are', async () => {
-    await expect(createTestApp(application, { env: { CACHE_DRIVER: 'scrach' } })).rejects.toThrow(/Known: file, memory, database, redis, scratch\./);
+    await expect(createTestApp(application, { env: { CACHE_DRIVER: 'scrach' } })).rejects.toThrow(
+      /Known: file, memory, database, redis, scratch\./,
+    );
   });
 });

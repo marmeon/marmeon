@@ -20,7 +20,13 @@ export function MergedList() {
 
   const meta = { page: 1, perPage: 10, total: 30, lastPage: 3, from: 1, to: 10 };
   expectTypeOf<Parameters<typeof Pagination>[0]['labels']>().toEqualTypeOf<
-    Partial<{ readonly navigation: string; readonly previous: string; readonly next: string; readonly page: (page: number) => string }> | undefined
+    | Partial<{
+        readonly navigation: string;
+        readonly previous: string;
+        readonly next: string;
+        readonly page: (page: number) => string;
+      }>
+    | undefined
   >();
   return (
     <>

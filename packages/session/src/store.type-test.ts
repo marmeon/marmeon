@@ -5,9 +5,11 @@ export class CompleteStore extends SessionStore {
   async read() {
     return undefined;
   }
+
   async write() {
     return 'written' as const;
   }
+
   async destroy() {}
   async gc() {
     return 0;
@@ -26,6 +28,7 @@ export class StoreWithoutWrite extends SessionStore {
   async read() {
     return undefined;
   }
+
   async destroy() {}
   async gc() {
     return 0;
@@ -37,9 +40,11 @@ export class StoreByImplements implements SessionStore {
   async read() {
     return undefined;
   }
+
   async write() {
     return 'written' as const;
   }
+
   async destroy() {}
   async gc() {
     return 0;
@@ -47,4 +52,9 @@ export class StoreByImplements implements SessionStore {
 }
 
 // @ts-expect-error an object literal is no SessionStore either
-export const storeLiteral: SessionStore = { read: async () => undefined, write: async () => 'written' as const, destroy: async () => {}, gc: async () => 0 };
+export const storeLiteral: SessionStore = {
+  read: async () => undefined,
+  write: async () => 'written' as const,
+  destroy: async () => {},
+  gc: async () => 0,
+};

@@ -6,8 +6,10 @@ import { marmeon } from './__fixtures__/cli.ts';
 
 function app(): string {
   const root = tempDir('marmeon-exit-codes-');
+
   mkdirSync(join(root, 'modules', 'notes'), { recursive: true });
   writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'exit-codes', dependencies: { marmeon: 'workspace:*' } }));
+
   return root;
 }
 
@@ -33,6 +35,7 @@ describe('exit codes of the commands that check their own arguments', { timeout:
     ['make:docker', ['--caddy', '--nginx'], 'Choose one proxy'],
   ] as const)('%s %j exits with 2 and says why on stderr', (command, args, message) => {
     const result = marmeon(app(), [command, ...args]);
+
     expect(result.code).toBe(2);
     expect(result.stderr).toContain(message);
     expect(result.stdout).toBe('');
@@ -41,14 +44,17 @@ describe('exit codes of the commands that check their own arguments', { timeout:
   it('exits with 1 for a module that does not exist and a file that exists', () => {
     const root = app();
     const missing = marmeon(root, ['make:event', 'OrderShipped', '--module=billing']);
+
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain('does not exist');
     expect(marmeon(root, ['make:event', 'OrderShipped', '--module=notes']).code).toBe(0);
     const exists = marmeon(root, ['make:event', 'OrderShipped', '--module=notes']);
+
     expect(exists.code).toBe(1);
     expect(exists.stderr).toContain('exists');
     expect(marmeon(root, ['make:lint-config']).code).toBe(0);
     const lint = marmeon(root, ['make:lint-config']);
+
     expect(lint.code).toBe(1);
     expect(lint.stderr).toContain('already exists');
   });

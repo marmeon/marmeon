@@ -30,7 +30,14 @@ export class SendPasswordResetLinkJob {
   readonly #app: AppConfig;
   readonly #auth: AuthConfig;
 
-  constructor(broker: PasswordBroker, mailer: Mailer, translators: Translators, router: Router, app: AppConfig, auth: AuthConfig) {
+  constructor(
+    broker: PasswordBroker,
+    mailer: Mailer,
+    translators: Translators,
+    router: Router,
+    app: AppConfig,
+    auth: AuthConfig,
+  ) {
     this.#broker = broker;
     this.#mailer = mailer;
     this.#translators = translators;

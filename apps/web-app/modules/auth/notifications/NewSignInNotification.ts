@@ -35,6 +35,11 @@ export class NewSignInNotification implements Notification<'user'> {
 
   /** `t` speaks the user's language (their `locale`), whatever the language of the sign-in. */
   toMail(user: User, data: NotificationData<typeof NewSignInNotification>, t: Translator) {
-    return new NewSignInMail(user, { at: data.at, ip: data.ip, browser: describeBrowser(data.agent) }, new URL('/settings/security', this.#app.url).href, t);
+    return new NewSignInMail(
+      user,
+      { at: data.at, ip: data.ip, browser: describeBrowser(data.agent) },
+      new URL('/settings/security', this.#app.url).href,
+      t,
+    );
   }
 }

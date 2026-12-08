@@ -64,8 +64,10 @@ export class DefaultExceptionHandler implements ExceptionHandler {
     if (status === 204 || status === 205 || status === 304) return new Response(null, { status, headers });
     if (wantsPage(request)) {
       const props: ErrorPageProps = { status, title, message, exception };
+
       return view(ERROR_PAGE, { ...props }, { status, headers });
     }
+
     return Response.json(exception ? { message, exception } : { message }, { status, headers });
   }
 }
@@ -78,7 +80,9 @@ export class DefaultExceptionHandler implements ExceptionHandler {
 function renderInvalid(error: ValidationError, request: Request): unknown {
   // The 422 and the redirect back are chosen by `expectsJson`, so both name what it reads.
   const headers = addVary(undefined, EXPECTS_JSON_VARY);
+
   if (expectsJson(request)) return Response.json({ message: error.message, errors: error.errors }, { status: 422, headers });
+
   return new RedirectResult().back().withErrors(error.errors).withInput(error.input).header('vary', headers.vary);
 }
 

@@ -24,14 +24,23 @@ describe('the people list (/people): state in the URL, parsed by its query schem
   });
 
   it('filters by name — the query trimmed by the schema, LIKE wildcards taken literally', async () => {
-    await as(ada).get('/people?q=  TUR ').assertPage<ListPeopleController>('user-profile/People', {
-      people: { data: [{ publicId: alan.public_id, name: 'Alan Turing', lastLoginAt: null, isMe: false }], meta: { page: 1, perPage: 10, total: 1, lastPage: 1, from: 1, to: 1 } },
-    });
-    await as(ada).get('/people').assertPage<ListPeopleController>('user-profile/People', (props) => {
-      expect(names(props)).toEqual(['Ada Lovelace', 'Alan Turing', 'Grace Hopper']);
-      expect(props.people.data[0]!.isMe).toBe(true);
-    });
-    await as(ada).get('/people?q=%25').assertPage<ListPeopleController>('user-profile/People', { people: { data: [] } });
+    await as(ada)
+      .get('/people?q=  TUR ')
+      .assertPage<ListPeopleController>('user-profile/People', {
+        people: {
+          data: [{ publicId: alan.public_id, name: 'Alan Turing', lastLoginAt: null, isMe: false }],
+          meta: { page: 1, perPage: 10, total: 1, lastPage: 1, from: 1, to: 1 },
+        },
+      });
+    await as(ada)
+      .get('/people')
+      .assertPage<ListPeopleController>('user-profile/People', (props) => {
+        expect(names(props)).toEqual(['Ada Lovelace', 'Alan Turing', 'Grace Hopper']);
+        expect(props.people.data[0]!.isMe).toBe(true);
+      });
+    await as(ada)
+      .get('/people?q=%25')
+      .assertPage<ListPeopleController>('user-profile/People', { people: { data: [] } });
   });
 
   it('sorts by name or by sign-up, both ways', async () => {
@@ -55,7 +64,9 @@ describe('the people list (/people): state in the URL, parsed by its query schem
     expect(page.query).toEqual({ q: 'a' });
     expect(names(page.props as never)).toEqual(['Ada Lovelace', 'Alan Turing', 'Grace Hopper']);
     // A name too long (the schema allows 60) is no error either: the whole list.
-    await as(ada).get(`/people?q=${'x'.repeat(61)}`).assertPage<ListPeopleController>('user-profile/People', (props) => expect(props.people.data).toHaveLength(3));
+    await as(ada)
+      .get(`/people?q=${'x'.repeat(61)}`)
+      .assertPage<ListPeopleController>('user-profile/People', (props) => expect(props.people.data).toHaveLength(3));
     // Also for a full page load (no JSON), e.g. a link from a mail.
     await app.actingAs(ada).get('/people?sort=nope').assertOk().assertPage('user-profile/People');
   });
@@ -65,20 +76,27 @@ describe('the people list (/people): state in the URL, parsed by its query schem
     const seen: string[] = [];
     for (let page = 1; page <= 3; page++) {
       const shown = (await as(ada).get(`/people?q=user&page=${page}`).assertOk()).page()!;
-      const props = shown.props as { people: { data: { name: string }[]; meta: { page: number; lastPage: number; total: number } } };
+      const props = shown.props as {
+        people: { data: { name: string }[]; meta: { page: number; lastPage: number; total: number } };
+      };
       expect(props.people.meta).toMatchObject({ page, lastPage: 3, total: 23 });
       expect(shown.query).toEqual(page === 1 ? { q: 'user' } : { q: 'user', page });
       seen.push(...names(props));
     }
     expect(seen).toHaveLength(23);
     expect(new Set(seen).size).toBe(23);
-    await as(ada).get('/people?per_page=25').assertPage<ListPeopleController>('user-profile/People', (props) => {
-      expect(props.people.data).toHaveLength(25);
-      expect(props.people.meta).toMatchObject({ perPage: 25, lastPage: 2 });
-    });
+    await as(ada)
+      .get('/people?per_page=25')
+      .assertPage<ListPeopleController>('user-profile/People', (props) => {
+        expect(props.people.data).toHaveLength(25);
+        expect(props.people.meta).toMatchObject({ perPage: 25, lastPage: 2 });
+      });
     // A size the schema does not offer, a page that is none: the defaults (and the canonical query leaves them out).
     const fallback = (await as(ada).get('/people?per_page=100000&page=-3').assertOk()).page()!;
     expect(fallback.query).toEqual({});
-    expect((fallback.props as { people: { meta: { page: number; perPage: number } } }).people.meta).toMatchObject({ page: 1, perPage: 10 });
+    expect((fallback.props as { people: { meta: { page: number; perPage: number } } }).people.meta).toMatchObject({
+      page: 1,
+      perPage: 10,
+    });
   });
 });

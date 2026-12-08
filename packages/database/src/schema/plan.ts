@@ -3,8 +3,26 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { Connection } from '../builder.ts';
 import { underCatalogPath } from '../catalog-path.ts';
 import { noMigratorWrites, noSchemaChanges } from '../migrator-connection.ts';
-import { Blueprint, blueprintParts, compileColumn, foreignKeyName, mysqlForeignKeys, oneOfCondition, oneOfName, type Driver } from './blueprint.ts';
-import { checkMysqlPlan, checkMysqlState, fitsMysql, indexRenamesOf, mysqlStateTables, NO_STATE, readMysqlState, refuseNamedConstraints } from './mysql-checks.ts';
+import {
+  Blueprint,
+  blueprintParts,
+  compileColumn,
+  foreignKeyName,
+  mysqlForeignKeys,
+  oneOfCondition,
+  oneOfName,
+  type Driver,
+} from './blueprint.ts';
+import {
+  checkMysqlPlan,
+  checkMysqlState,
+  fitsMysql,
+  indexRenamesOf,
+  mysqlStateTables,
+  NO_STATE,
+  readMysqlState,
+  refuseNamedConstraints,
+} from './mysql-checks.ts';
 import type { ProjectedTable } from './projection.ts';
 import { rollbackSchema, schemaSteps, sealSchema, Schema } from './schema.ts';
 import { tableParts } from './table-name.ts';
@@ -44,10 +62,13 @@ interface Planned {
  */
 export function planOf(migration: Planned, direction: 'up' | 'down', name = 'A migration'): readonly PlanStep[] {
   const schema = new Schema();
+
   if (direction === 'down') rollbackSchema(schema);
   const build = migration[direction];
+
   if (typeof build !== 'function') throw new Error(`${name} has no ${direction}().`);
   const result = build.call(migration, schema);
+
   sealSchema(schema);
   if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
     // Its steps never run; the rejection of the late call into the closed schema is of no interest.
@@ -60,6 +81,7 @@ export function planOf(migration: Planned, direction: 'up' | 'down', name = 'A m
       ),
     );
   }
+
   return schemaSteps(schema);
 }
 
@@ -85,9 +107,11 @@ export async function executePlan(
   if (driver === 'mysql') {
     checkMysqlLists(steps, listCheck);
     const tables = mysqlStateTables(steps);
+
     // Nothing is read for a plan that needs nothing of the database (one that only creates tables, say).
     checkMysqlState(steps, tables.length ? await readMysqlState(db, tables) : NO_STATE, tablesAt);
   }
+
   await beforeFirst?.(db);
   for (const [index, step] of steps.entries()) {
     if (step.kind === 'data' && aroundData) await aroundData(index, () => run(db, driver, step));
@@ -96,7 +120,11 @@ export async function executePlan(
 }
 
 /** The constraint behind a column's `oneOf()` list after the step with this index, and whether the column had a list before it; undefined for a column the migrations do not know. */
-export type ListCheck = (index: number, table: string, column: string) => { readonly name: string; readonly had: boolean } | undefined;
+export type ListCheck = (
+  index: number,
+  table: string,
+  column: string,
+) => { readonly name: string; readonly had: boolean } | undefined;
 
 /**
  * The tables the migrations leave before the step with this index, or undefined when they cannot be told (a plan the projection does not
@@ -104,7 +132,8 @@ export type ListCheck = (index: number, table: string, column: string) => { read
  */
 export type TablesAt = (index: number) => ReadonlyMap<string, ProjectedTable> | undefined;
 
-const DEFAULT_NAME_HINT = "Give it a name of its own that fits (for an index: table.index(columns, 'name'); for the constraint of oneOf(): a shorter table or column name, or table.check(name, …) instead).";
+const DEFAULT_NAME_HINT =
+  "Give it a name of its own that fits (for an index: table.index(columns, 'name'); for the constraint of oneOf(): a shorter table or column name, or table.check(name, …) instead).";
 
 /** MySQL refuses an identifier over 64 characters. Postgres is asked, not guessed: {@link assertNamesFitPgsql}. */
 function fits(driver: Driver, name: string, what: string, hint = DEFAULT_NAME_HINT): void {
@@ -135,10 +164,16 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
   const names: PgsqlName[] = [];
   const cut = (name: string) => {
     const found = cuts.get(name);
-    if (found === undefined) throw new Error(`No cut of the name "${printable(name)}" was given to pgsqlNames(); ask for every name pgsqlCompared() lists.`);
+
+    if (found === undefined)
+      throw new Error(
+        `No cut of the name "${printable(name)}" was given to pgsqlNames(); ask for every name pgsqlCompared() lists.`,
+      );
+
     return found;
   };
-  const add = (name: string, what: string, hint = DEFAULT_NAME_HINT, effect?: string) => names.push({ name, what, hint, ...(effect ? { effect } : {}) });
+  const add = (name: string, what: string, hint = DEFAULT_NAME_HINT, effect?: string) =>
+    names.push({ name, what, hint, ...(effect ? { effect } : {}) });
   // What the plan has made so far, which a later step may name as it was given: the tables (by the whole string, as given), the columns added to each table, and the indexes and check constraints.
   const created = new Set<string>();
   const added = new Map<string, Set<string>>();
@@ -147,9 +182,21 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
   const checks = new Map<string, Set<string>>();
   const checksOf = (table: string) => checks.get(table) ?? checks.set(table, new Set()).get(table)!;
   const columnsOf = (table: string) => added.get(table) ?? added.set(table, new Set()).get(table)!;
-  const acts = (kind: string, method: string, name: string, known: boolean, parts: readonly { kind: string; name: string }[] = [{ kind, name }]) => {
+  const acts = (
+    kind: string,
+    method: string,
+    name: string,
+    known: boolean,
+    parts: readonly { kind: string; name: string }[] = [{ kind, name }],
+  ) => {
     if (known) return;
-    for (const part of parts) add(part.name, part.kind, `Name the ${part.kind} as Postgres stored it.`, `, so ${method} would act on the ${part.kind} its first 63 bytes name.`);
+    for (const part of parts)
+      add(
+        part.name,
+        part.kind,
+        `Name the ${part.kind} as Postgres stored it.`,
+        `, so ${method} would act on the ${part.kind} its first 63 bytes name.`,
+      );
   };
   // Two names are the same object for Postgres when they are equal once it has cut them; the server says where, not this code.
   const sameName = (a: string, b: string) => cut(a) === cut(b);
@@ -157,6 +204,7 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
   const sameTable = (a: string, b: string) => {
     const [x, y] = [tableParts(a), tableParts(b)];
     const [xs, ys] = [x.find((part) => part.kind === 'schema'), y.find((part) => part.kind === 'schema')];
+
     return sameName(x.at(-1)!.name, y.at(-1)!.name) && (!xs || !ys || sameName(xs.name, ys.name));
   };
   // A step on a name withdraws what the plan holds under one Postgres would read as it.
@@ -167,6 +215,7 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
     }
   };
   const actsOnTable = (method: string, table: string) => acts('table', method, table, created.has(table), tableParts(table));
+
   for (const [index, step] of steps.entries()) {
     if (step.kind === 'drop') {
       actsOnTable(step.ifExists ? 'dropIfExists()' : 'drop()', step.table);
@@ -175,10 +224,12 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
       added.delete(step.table);
       checks.delete(step.table);
     }
+
     if (step.kind === 'rename') {
       actsOnTable('rename()', step.from);
       const columns = added.get(step.from);
       const constraints = checks.get(step.from);
+
       withdraw(created, step.from, true);
       withdraw(created, step.to, true);
       created.delete(step.from);
@@ -188,23 +239,28 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
       created.add(step.to);
       if (columns) added.set(step.to, columns);
     }
+
     if (step.kind !== 'create' && step.kind !== 'alter') continue;
     const parts = blueprintParts(step.blueprint);
+
     if (step.kind === 'create') {
       withdraw(created, step.table, true);
       created.add(step.table);
       added.set(step.table, new Set());
     } else actsOnTable('alter()', step.table);
     const columns = columnsOf(step.table);
+
     // An alter runs, in this order: the drops of indexes and checks, the renames, the additions, nullability, foreign keys, the lists, checks, the indexes, and last the drops of columns; the walk below follows it.
     for (const name of step.kind === 'alter' ? parts.dropIndexes : []) {
       acts('index', parts.dropUniques.includes(name) ? 'dropUnique()' : 'dropIndex()', name, indexes.has(name));
       indexes.delete(name);
     }
+
     for (const name of step.kind === 'alter' ? parts.dropChecks : []) {
       acts('check constraint', 'dropCheck()', name, checksOf(step.table).has(name));
       checksOf(step.table).delete(name);
     }
+
     for (const { from, to } of step.kind === 'alter' ? parts.renames : []) {
       acts('column', 'renameColumn()', from, columns.has(from));
       withdraw(columns, from);
@@ -212,39 +268,51 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
       columns.delete(from);
       columns.add(to);
     }
+
     for (const spec of parts.columns) {
       withdraw(columns, spec.name);
       columns.add(spec.name);
     }
-    for (const { column, nullable } of step.kind === 'alter' ? parts.nullability : []) acts('column', nullable ? 'nullable()' : 'notNull()', column, columns.has(column));
-    for (const { column } of step.kind === 'alter' ? parts.oneOfChanges : []) acts('column', 'oneOf()', column, columns.has(column));
+
+    for (const { column, nullable } of step.kind === 'alter' ? parts.nullability : [])
+      acts('column', nullable ? 'nullable()' : 'notNull()', column, columns.has(column));
+    for (const { column } of step.kind === 'alter' ? parts.oneOfChanges : [])
+      acts('column', 'oneOf()', column, columns.has(column));
     // What a foreign key points at, and the columns an index covers (the projection reads these in an up(), not in a down()).
     for (const { references } of [...parts.columns, ...(step.kind === 'alter' ? parts.foreignKeys : [])]) {
       if (!references) continue;
       actsOnTable('the foreign key', references.table);
       acts('column', 'the foreign key', references.column, added.get(references.table)?.has(references.column) ?? false);
     }
+
     for (const index of step.blueprint.allIndexes()) {
-      for (const column of [...index.columns, ...Object.keys(index.where ?? {})]) acts('column', 'the index', column, columns.has(column));
+      for (const column of [...index.columns, ...Object.keys(index.where ?? {})])
+        acts('column', 'the index', column, columns.has(column));
       add(index.name, 'index name');
       indexes.add(index.name);
     }
+
     for (const spec of parts.columns) {
       if (!spec.oneOf) continue;
       add(oneOfName(step.table, spec.name), 'check constraint name');
       checksOf(step.table).add(oneOfName(step.table, spec.name));
     }
+
     for (const { name } of parts.checks) {
       add(name, 'check constraint name');
       checksOf(step.table).add(name);
     }
-    for (const { column } of parts.foreignKeys) add(foreignKeyName(step.table, column), 'foreign key name', 'Use a shorter table or column name.');
+
+    for (const { column } of parts.foreignKeys)
+      add(foreignKeyName(step.table, column), 'foreign key name', 'Use a shorter table or column name.');
     // The constraint a oneOf() gives a column that has no list yet: the migrations know its name before the run.
     for (const { column } of step.kind === 'alter' ? parts.oneOfChanges : []) {
       const found = listCheck?.(index, step.table, column);
+
       if (found) checksOf(step.table).add(found.name);
       if (found && !hadList(found, parts, column)) add(found.name, 'check constraint name');
     }
+
     // The drops of columns run last, after the foreign keys, indexes and checks that may still name the column.
     for (const column of step.kind === 'alter' ? parts.drops : []) {
       acts('column', 'dropColumn()', column, columns.has(column));
@@ -252,6 +320,7 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
       columns.delete(column);
     }
   }
+
   return names;
 }
 
@@ -262,22 +331,27 @@ export function pgsqlNames(steps: readonly PlanStep[], cuts: ReadonlyMap<string,
 export function pgsqlCompared(steps: readonly PlanStep[]): string[] {
   const found = new Set<string>();
   const table = (name: string) => tableParts(name).forEach((part) => found.add(part.name));
+
   for (const step of steps) {
     if (step.kind === 'drop') table(step.table);
     if (step.kind === 'rename') {
       table(step.from);
       table(step.to);
     }
+
     if (step.kind !== 'create' && step.kind !== 'alter') continue;
     table(step.table);
     const parts = blueprintParts(step.blueprint);
+
     for (const { name } of parts.columns) found.add(name);
     for (const { from, to } of parts.renames) {
       found.add(from);
       found.add(to);
     }
+
     for (const column of parts.drops) found.add(column);
   }
+
   return [...found];
 }
 
@@ -292,15 +366,25 @@ export function pgsqlCompared(steps: readonly PlanStep[]): string[] {
 export async function pgsqlCuts(db: Kysely<any>, steps: readonly PlanStep[]): Promise<Map<string, string>> {
   const asked = pgsqlCompared(steps);
   const cuts = new Map<string, string>();
+
   if (asked.length === 0) return cuts;
   let rows: { c: string }[];
+
   try {
-    ({ rows } = await underCatalogPath(db, (read) => sql<{ c: string }>`select pg_catalog.encode(pg_catalog.convert_to(n::name::text, pg_catalog.current_setting('server_encoding')), 'hex') as c from pg_catalog.unnest(${asked}::text[]) with ordinality as t(n, i) order by i`.execute(read)));
+    ({ rows } = await underCatalogPath(db, (read) =>
+      sql<{
+        c: string;
+      }>`select pg_catalog.encode(pg_catalog.convert_to(n::name::text, pg_catalog.current_setting('server_encoding')), 'hex') as c from pg_catalog.unnest(${asked}::text[]) with ordinality as t(n, i) order by i`.execute(
+        read,
+      ),
+    ));
   } catch (error) {
     throw untranslatable(error, asked);
   }
+
   if (rows.length !== asked.length) throw new Error(`Postgres answered ${rows.length} cuts for ${asked.length} names.`);
   for (const [index, name] of asked.entries()) cuts.set(name, rows[index]!.c);
+
   return cuts;
 }
 
@@ -310,10 +394,15 @@ const UNTRANSLATABLE = new Set(['22P05', '22021']);
 /** The D5 for a name the encoding cannot hold; any other error of a query asking the server is returned as it is, to be thrown: the plan then does not run. */
 function untranslatable(error: unknown, names: readonly string[]): unknown {
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+
   if (typeof code !== 'string' || !UNTRANSLATABLE.has(code)) return error;
   const listed = names.filter((name) => /\P{ASCII}|\0/u.test(name)).map((name) => `"${printable(name)}"`);
+
   return new SchemaError(
-    withCode('D5', `One of these names cannot be held in this database's encoding: ${(listed.length ? listed : names.map((name) => `"${printable(name)}"`)).join(', ')}. Give it a name made of characters the database's encoding has.`),
+    withCode(
+      'D5',
+      `One of these names cannot be held in this database's encoding: ${(listed.length ? listed : names.map((name) => `"${printable(name)}"`)).join(', ')}. Give it a name made of characters the database's encoding has.`,
+    ),
     { cause: error },
   );
 }
@@ -327,15 +416,35 @@ function untranslatable(error: unknown, names: readonly string[]): unknown {
 export async function assertNamesFitPgsql(db: Kysely<any>, names: readonly PgsqlName[]): Promise<void> {
   if (names.length === 0) return;
   let rows: { n: string }[];
+
   try {
-    ({ rows } = await underCatalogPath(db, (read) => sql<{ n: string }>`select n from pg_catalog.unnest(${names.map((entry) => entry.name)}::pg_catalog.text[]) with ordinality as t(n, i) where n::pg_catalog.name::pg_catalog.text is distinct from n order by i limit 1`.execute(read)));
+    ({ rows } = await underCatalogPath(db, (read) =>
+      sql<{
+        n: string;
+      }>`select n from pg_catalog.unnest(${names.map((entry) => entry.name)}::pg_catalog.text[]) with ordinality as t(n, i) where n::pg_catalog.name::pg_catalog.text is distinct from n order by i limit 1`.execute(
+        read,
+      ),
+    ));
   } catch (error) {
-    throw untranslatable(error, names.map((entry) => entry.name));
+    throw untranslatable(
+      error,
+      names.map((entry) => entry.name),
+    );
   }
+
   if (rows.length === 0) return;
-  const { name, what, hint, effect } = names.find((entry) => entry.name === rows[0]!.n) ?? { name: rows[0]!.n, what: 'name', hint: DEFAULT_NAME_HINT, effect: undefined };
+  const { name, what, hint, effect } = names.find((entry) => entry.name === rows[0]!.n) ?? {
+    name: rows[0]!.n,
+    what: 'name',
+    hint: DEFAULT_NAME_HINT,
+    effect: undefined,
+  };
+
   throw new SchemaError(
-    withCode('D5', `The ${what} "${printable(name)}" is longer than Postgres's 63 bytes in this database's encoding${effect ?? '; Postgres would cut it and so change it silently.'} ${hint}`),
+    withCode(
+      'D5',
+      `The ${what} "${printable(name)}" is longer than Postgres's 63 bytes in this database's encoding${effect ?? '; Postgres would cut it and so change it silently.'} ${hint}`,
+    ),
   );
 }
 
@@ -350,7 +459,12 @@ export function assertRawFitsMysql(steps: readonly PlanStep[], who: string): voi
     throw new SchemaError(
       withCode(
         'D18',
-        `${who} has a schema.raw() step (step ${index + 1} of its plan) with a statement for ${Object.entries(step.statements).filter(([driver, statement]) => driver !== 'mysql' && statement).map(([driver]) => driver).join(' and ') || 'no driver'} and none for MySQL, ` +
+        `${who} has a schema.raw() step (step ${index + 1} of its plan) with a statement for ${
+          Object.entries(step.statements)
+            .filter(([driver, statement]) => driver !== 'mysql' && statement)
+            .map(([driver]) => driver)
+            .join(' and ') || 'no driver'
+        } and none for MySQL, ` +
           'which runs no statement written for another driver. Add `mysql: sql`…`` to it, or `mysql: null` when nothing is to run there. See docs/migrations.md#raw-sql.',
       ),
     );
@@ -368,10 +482,12 @@ export function check(driver: Driver, steps: readonly PlanStep[]): void {
     // MySQL commits every DDL statement as it runs, so what it refuses has to be found here: a plan that stops half way leaves the first half in place, and a rerun fails on it.
     checkMysqlPlan(steps);
   }
+
   for (const step of steps) {
     if (step.kind !== 'create' && step.kind !== 'alter') continue;
     for (const index of step.blueprint.allIndexes()) fits(driver, index.name, 'index name');
     const parts = blueprintParts(step.blueprint);
+
     for (const spec of parts.columns) if (spec.oneOf) fits(driver, oneOfName(step.table, spec.name), 'check constraint name');
     for (const { name } of parts.checks) fits(driver, name, 'check constraint name');
     if (step.kind === 'alter' && driver === 'sqlite' && parts.oneOfChanges.length) {
@@ -383,7 +499,9 @@ export function check(driver: Driver, steps: readonly PlanStep[]): void {
         ),
       );
     }
-    for (const { column } of parts.foreignKeys) fits(driver, foreignKeyName(step.table, column), 'foreign key name', 'Use a shorter table or column name.');
+
+    for (const { column } of parts.foreignKeys)
+      fits(driver, foreignKeyName(step.table, column), 'foreign key name', 'Use a shorter table or column name.');
     if (step.kind === 'alter' && driver === 'sqlite' && parts.foreignKeys.length) {
       throw new SchemaError(
         withCode(
@@ -393,8 +511,10 @@ export function check(driver: Driver, steps: readonly PlanStep[]): void {
         ),
       );
     }
+
     if (step.kind === 'alter' && driver === 'sqlite' && (parts.checks.length || parts.dropChecks.length)) {
       const call = parts.checks.length ? `check('${parts.checks[0]!.name}', …)` : `dropCheck('${parts.dropChecks[0]}')`;
+
       throw new SchemaError(
         withCode(
           'D18',
@@ -403,8 +523,10 @@ export function check(driver: Driver, steps: readonly PlanStep[]): void {
         ),
       );
     }
+
     if (step.kind === 'alter' && driver === 'sqlite' && parts.nullability.length) {
       const { column, nullable } = parts.nullability[0]!;
+
       throw new SchemaError(
         withCode(
           'D18',
@@ -414,15 +536,21 @@ export function check(driver: Driver, steps: readonly PlanStep[]): void {
         ),
       );
     }
+
     if (step.kind === 'alter' && (driver === 'sqlite' || driver === 'mysql')) {
       const generated = parts.columns.find((spec) => spec.default && 'uuidv7' in spec.default);
+
       if (generated) {
-        const [database, reason] = driver === 'sqlite' ? ['SQLite', 'SQLite adds no column whose default is computed'] : ['MySQL', 'MySQL refuses to add a column whose default is computed from the time and random bytes (error 1674)'];
+        const [database, reason] =
+          driver === 'sqlite'
+            ? ['SQLite', 'SQLite adds no column whose default is computed']
+            : ['MySQL', 'MySQL refuses to add a column whose default is computed from the time and random bytes (error 1674)'];
+
         throw new SchemaError(
           withCode(
             'D18',
-          `schema.alter('${step.table}') cannot add the UUIDv7 column "${generated.name}" on ${database}: ${reason}. ` +
-            'Create the table with the column instead (on Postgres, alter works). See docs/migrations.md#uuid-keys.',
+            `schema.alter('${step.table}') cannot add the UUIDv7 column "${generated.name}" on ${database}: ${reason}. ` +
+              'Create the table with the column instead (on Postgres, alter works). See docs/migrations.md#uuid-keys.',
           ),
         );
       }
@@ -430,7 +558,12 @@ export function check(driver: Driver, steps: readonly PlanStep[]): void {
   }
 }
 
-async function run(db: Kysely<any>, driver: Driver, step: PlanStep, listCheck?: (table: string, column: string) => { readonly name: string; readonly had: boolean } | undefined): Promise<void> {
+async function run(
+  db: Kysely<any>,
+  driver: Driver,
+  step: PlanStep,
+  listCheck?: (table: string, column: string) => { readonly name: string; readonly had: boolean } | undefined,
+): Promise<void> {
   switch (step.kind) {
     case 'create':
       return create(db, driver, step.blueprint);
@@ -438,16 +571,23 @@ async function run(db: Kysely<any>, driver: Driver, step: PlanStep, listCheck?: 
       return alter(db, driver, step.blueprint, listCheck);
     case 'drop':
       await (step.ifExists ? db.schema.dropTable(step.table).ifExists() : db.schema.dropTable(step.table)).execute();
+
       return;
     case 'rename': {
       if (driver === 'mysql') {
         // The indexes follow the table in the one statement that renames it: they change their names together, or none does. They are read, and
         // their new names held, before it: a refusal then leaves the table as it was.
         const renames = step.indexes ? await mysqlRenames(db, step.from, step.to) : [];
-        if (renames.length) await sql`alter table ${sql.table(step.from)} rename to ${sql.table(step.to)}, ${sql.join(renames.map(([from, to]) => sql`rename index ${sql.id(from)} to ${sql.id(to)}`))}`.execute(db);
+
+        if (renames.length)
+          await sql`alter table ${sql.table(step.from)} rename to ${sql.table(step.to)}, ${sql.join(renames.map(([from, to]) => sql`rename index ${sql.id(from)} to ${sql.id(to)}`))}`.execute(
+            db,
+          );
         else await db.schema.alterTable(step.from).renameTo(step.to).execute();
+
         return;
       }
+
       await db.schema.alterTable(step.from).renameTo(step.to).execute();
       if (step.indexes) {
         switch (driver) {
@@ -461,20 +601,30 @@ async function run(db: Kysely<any>, driver: Driver, step: PlanStep, listCheck?: 
             return unknownDriver(driver);
         }
       }
+
       return;
     }
+
     case 'raw': {
       // MySQL's `null` runs nothing, like a driver without a statement.
       const statement = step.statements[driver];
+
       if (statement) await statement.execute(db);
+
       return;
     }
+
     case 'data': {
       // The migrator's tables are its to write, and a schema change here would be missing from the plan.
-      const guarded = async (on: Kysely<any>) => step.run(on.withPlugin(noMigratorWrites(driver)).withPlugin(noSchemaChanges(driver)) as unknown as Connection<any>, { driver });
+      const guarded = async (on: Kysely<any>) =>
+        step.run(on.withPlugin(noMigratorWrites(driver)).withPlugin(noSchemaChanges(driver)) as unknown as Connection<any>, {
+          driver,
+        });
+
       // MySQL's migration has no transaction around it (its DDL would end it): the rows of a data step are its own, committed or rolled back with it.
       if (driver === 'mysql' && !db.isTransaction) await db.transaction().execute(guarded);
       else await guarded(db);
+
       return;
     }
   }
@@ -483,63 +633,105 @@ async function run(db: Kysely<any>, driver: Driver, step: PlanStep, listCheck?: 
 async function create(db: Kysely<any>, driver: Driver, blueprint: Blueprint): Promise<void> {
   const parts = blueprintParts(blueprint);
   let builder = db.schema.createTable(blueprint.table);
+
   for (const spec of parts.columns) builder = builder.addColumn(spec.name, ...compileColumn(spec, driver, blueprint));
   for (const { name, sql: condition } of parts.checks) builder = builder.addCheckConstraint(name, sql.raw(condition));
   if (driver === 'mysql') {
     for (const [name, column, { table, column: referenced, onDelete }] of mysqlForeignKeys(parts.columns, blueprint.table)) {
-      builder = builder.addForeignKeyConstraint(name, [column] as never[], table, [referenced], (key) => (onDelete ? key.onDelete(onDelete) : key));
+      builder = builder.addForeignKeyConstraint(name, [column] as never[], table, [referenced], (key) =>
+        onDelete ? key.onDelete(onDelete) : key,
+      );
     }
   }
+
   // The table's own collation, binary like the session's: a token or an email compares byte for byte, as on SQLite and Postgres.
   await (driver === 'mysql' ? builder.modifyEnd(sql`default character set utf8mb4 collate utf8mb4_0900_bin`) : builder).execute();
   await createIndexes(db, blueprint);
 }
 
 /** Every change runs as its own statement, because SQLite's ALTER TABLE takes one change at a time. */
-async function alter(db: Kysely<any>, driver: Driver, blueprint: Blueprint, listCheck?: (table: string, column: string) => { readonly name: string; readonly had: boolean } | undefined): Promise<void> {
+async function alter(
+  db: Kysely<any>,
+  driver: Driver,
+  blueprint: Blueprint,
+  listCheck?: (table: string, column: string) => { readonly name: string; readonly had: boolean } | undefined,
+): Promise<void> {
   const parts = blueprintParts(blueprint);
   const table = blueprint.table;
+
   // MySQL names the table an index is dropped from.
-  for (const name of parts.dropIndexes) await (driver === 'mysql' ? db.schema.dropIndex(name).on(table) : db.schema.dropIndex(name)).execute();
+  for (const name of parts.dropIndexes)
+    await (driver === 'mysql' ? db.schema.dropIndex(name).on(table) : db.schema.dropIndex(name)).execute();
   for (const name of parts.dropChecks) await db.schema.alterTable(table).dropConstraint(name).execute();
   for (const { from, to } of parts.renames) {
     await db.schema.alterTable(table).renameColumn(from, to).execute();
   }
-  for (const spec of parts.columns) await db.schema.alterTable(table).addColumn(spec.name, ...compileColumn(spec, driver, blueprint)).execute();
-  if (driver === 'mysql') {
-    for (const [name, column, { table: target, column: referenced, onDelete }] of mysqlForeignKeys(parts.columns, table)) {
-      await db.schema.alterTable(table).addForeignKeyConstraint(name, [column], target, [referenced], (key) => (onDelete ? key.onDelete(onDelete) : key)).execute();
-    }
-  }
-  for (const { column, nullable } of parts.nullability) {
-    await db.schema.alterTable(table).alterColumn(column, (change) => (nullable ? change.dropNotNull() : change.setNotNull())).execute();
-  }
-  for (const { column, references } of parts.foreignKeys) {
-    const { table: target, column: referenced, onDelete } = references!;
+
+  for (const spec of parts.columns)
     await db.schema
       .alterTable(table)
-      .addForeignKeyConstraint(foreignKeyName(table, column), [column], target, [referenced], (key) => (onDelete ? key.onDelete(onDelete) : key))
+      .addColumn(spec.name, ...compileColumn(spec, driver, blueprint))
+      .execute();
+  if (driver === 'mysql') {
+    for (const [name, column, { table: target, column: referenced, onDelete }] of mysqlForeignKeys(parts.columns, table)) {
+      await db.schema
+        .alterTable(table)
+        .addForeignKeyConstraint(name, [column], target, [referenced], (key) => (onDelete ? key.onDelete(onDelete) : key))
+        .execute();
+    }
+  }
+
+  for (const { column, nullable } of parts.nullability) {
+    await db.schema
+      .alterTable(table)
+      .alterColumn(column, (change) => (nullable ? change.dropNotNull() : change.setNotNull()))
       .execute();
   }
+
+  for (const { column, references } of parts.foreignKeys) {
+    const { table: target, column: referenced, onDelete } = references!;
+
+    await db.schema
+      .alterTable(table)
+      .addForeignKeyConstraint(foreignKeyName(table, column), [column], target, [referenced], (key) =>
+        onDelete ? key.onDelete(onDelete) : key,
+      )
+      .execute();
+  }
+
   for (const { column, values } of parts.oneOfChanges) {
     const found = listCheck?.(table, column);
+
     if (!found) throw unknownList(table, column);
     const had = hadList(found, parts, column);
+
     if (!had) {
-      if (driver === 'pgsql') await assertNamesFitPgsql(db, [{ name: found.name, what: 'check constraint name', hint: DEFAULT_NAME_HINT }]);
+      if (driver === 'pgsql')
+        await assertNamesFitPgsql(db, [{ name: found.name, what: 'check constraint name', hint: DEFAULT_NAME_HINT }]);
       else fits(driver, found.name, 'check constraint name');
     }
+
     // One statement: no row is unchecked between the old list and the new one.
     const drop = had ? sql`drop constraint ${sql.id(found.name)}, ` : sql``;
-    await sql`alter table ${sql.table(table)} ${drop}add constraint ${sql.id(found.name)} ${oneOfCondition(column, values)}`.execute(db);
+
+    await sql`alter table ${sql.table(table)} ${drop}add constraint ${sql.id(found.name)} ${oneOfCondition(column, values)}`.execute(
+      db,
+    );
   }
-  for (const { name, sql: condition } of parts.checks) await db.schema.alterTable(table).addCheckConstraint(name, sql.raw(condition)).execute();
+
+  for (const { name, sql: condition } of parts.checks)
+    await db.schema.alterTable(table).addCheckConstraint(name, sql.raw(condition)).execute();
   await createIndexes(db, blueprint);
   for (const column of parts.drops) await db.schema.alterTable(table).dropColumn(column).execute();
 }
 
 function unknownList(table: string, column: string): SchemaError {
-  return new SchemaError(withCode('D19', `schema.alter('${table}') gives "${column}" a list with oneOf(), but the migrations do not know which constraint holds it now. Run it through migrate, or name the constraint with dropCheck() and check().`));
+  return new SchemaError(
+    withCode(
+      'D19',
+      `schema.alter('${table}') gives "${column}" a list with oneOf(), but the migrations do not know which constraint holds it now. Run it through migrate, or name the constraint with dropCheck() and check().`,
+    ),
+  );
 }
 
 /** Whether the column has a list to replace: one from before, or one that this very alter() gives it with its column. */
@@ -552,8 +744,10 @@ function checkMysqlLists(steps: readonly PlanStep[], listCheck: ListCheck | unde
   for (const [index, step] of steps.entries()) {
     if (step.kind !== 'alter') continue;
     const parts = blueprintParts(step.blueprint);
+
     for (const { column } of parts.oneOfChanges) {
       const found = listCheck?.(index, step.table, column);
+
       if (!found) throw unknownList(step.table, column);
       if (!hadList(found, parts, column)) fits('mysql', found.name, 'check constraint name');
     }
@@ -562,12 +756,22 @@ function checkMysqlLists(steps: readonly PlanStep[], listCheck: ListCheck | unde
 
 async function createIndexes(db: Kysely<any>, blueprint: Blueprint): Promise<void> {
   for (const index of blueprint.allIndexes()) {
-    let builder = db.schema.createIndex(index.name).on(blueprint.table).columns([...index.columns]);
+    let builder = db.schema
+      .createIndex(index.name)
+      .on(blueprint.table)
+      .columns([...index.columns]);
+
     if (index.unique) builder = builder.unique();
     // Kysely writes these values into the statement as literals, with its own escaping; the blueprint admits no other kind.
     for (const [column, value] of Object.entries(index.where ?? {})) {
-      builder = value === null ? builder.where(column, 'is', null) : typeof value === 'object' ? builder.where(column, 'is not', null) : builder.where(column, '=', value);
+      builder =
+        value === null
+          ? builder.where(column, 'is', null)
+          : typeof value === 'object'
+            ? builder.where(column, 'is not', null)
+            : builder.where(column, '=', value);
     }
+
     await builder.execute();
   }
 }
@@ -576,14 +780,27 @@ async function renameNamesPgsql(db: Kysely<any>, from: string, to: string): Prom
   const prefix = `${from}_`;
   const renamed = (name: string) => `${to}_${name.slice(prefix.length)}`;
   // The table is the one an unqualified name finds: asked under the app's search path, by function and qualified casts only. What is read about it runs under `pg_catalog`.
-  const { constraints, indexes, sequences } = await underCatalogPath<{ constraints: string[]; indexes: string[]; sequences: string[] }, number | null>(
+  const { constraints, indexes, sequences } = await underCatalogPath<
+    { constraints: string[]; indexes: string[]; sequences: string[] },
+    number | null
+  >(
     db,
     async (read, table) => {
       // Every name is read before the first is changed: `to` may itself begin with `<from>_`, and a name already renamed must not be taken for an old one.
-      const names = async (query: ReturnType<typeof sql<{ name: string }>>) => (await query.execute(read)).rows.map((row) => row.name).filter((name) => name.startsWith(prefix));
+      const names = async (query: ReturnType<typeof sql<{ name: string }>>) =>
+        (await query.execute(read)).rows.map((row) => row.name).filter((name) => name.startsWith(prefix));
+
       return {
-        constraints: await names(sql<{ name: string }>`select c.conname as name from pg_catalog.pg_constraint c join pg_catalog.pg_class t on t.oid = c.conrelid where t.oid = ${table}::pg_catalog.oid order by c.conname`),
-        indexes: await names(sql<{ name: string }>`select i.relname as name from pg_catalog.pg_index x join pg_catalog.pg_class t on t.oid = x.indrelid join pg_catalog.pg_class i on i.oid = x.indexrelid where t.oid = ${table}::pg_catalog.oid order by i.relname`),
+        constraints: await names(
+          sql<{
+            name: string;
+          }>`select c.conname as name from pg_catalog.pg_constraint c join pg_catalog.pg_class t on t.oid = c.conrelid where t.oid = ${table}::pg_catalog.oid order by c.conname`,
+        ),
+        indexes: await names(
+          sql<{
+            name: string;
+          }>`select i.relname as name from pg_catalog.pg_index x join pg_catalog.pg_class t on t.oid = x.indrelid join pg_catalog.pg_class i on i.oid = x.indexrelid where t.oid = ${table}::pg_catalog.oid order by i.relname`,
+        ),
         sequences: await names(sql<{ name: string }>`
           select s.relname as name from pg_catalog.pg_class s
           join pg_catalog.pg_depend d on d.objid = s.oid and d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass and d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass and d.deptype in ('a', 'i')
@@ -592,14 +809,29 @@ async function renameNamesPgsql(db: Kysely<any>, from: string, to: string): Prom
           order by s.relname`),
       };
     },
-    async (app) => (await sql<{ oid: number | null }>`select pg_catalog.to_regclass(pg_catalog.quote_ident(${to}::pg_catalog.text))::pg_catalog.oid as oid`.execute(app)).rows[0]?.oid ?? null,
+    async (app) =>
+      (
+        await sql<{
+          oid: number | null;
+        }>`select pg_catalog.to_regclass(pg_catalog.quote_ident(${to}::pg_catalog.text))::pg_catalog.oid as oid`.execute(app)
+      ).rows[0]?.oid ?? null,
   );
-  await assertNamesFitPgsql(db, [...constraints, ...indexes, ...sequences].map((name) => ({ name: renamed(name), what: 'name after the rename', hint: DEFAULT_NAME_HINT })));
-  for (const name of constraints) await sql`alter table ${sql.table(to)} rename constraint ${sql.id(name)} to ${sql.id(renamed(name))}`.execute(db);
+
+  await assertNamesFitPgsql(
+    db,
+    [...constraints, ...indexes, ...sequences].map((name) => ({
+      name: renamed(name),
+      what: 'name after the rename',
+      hint: DEFAULT_NAME_HINT,
+    })),
+  );
+  for (const name of constraints)
+    await sql`alter table ${sql.table(to)} rename constraint ${sql.id(name)} to ${sql.id(renamed(name))}`.execute(db);
   // Renaming a constraint renamed the index behind it (the primary key, a unique constraint) too.
   for (const name of indexes) {
     if (!constraints.includes(name)) await sql`alter index ${sql.id(name)} rename to ${sql.id(renamed(name))}`.execute(db);
   }
+
   for (const name of sequences) await sql`alter sequence ${sql.id(name)} rename to ${sql.id(renamed(name))}`.execute(db);
 }
 
@@ -608,21 +840,48 @@ async function renameNamesPgsql(db: Kysely<any>, from: string, to: string): Prom
  * Refuses a table with a foreign key or check named after it first: MySQL renames neither.
  */
 async function mysqlRenames(db: Kysely<any>, from: string, to: string): Promise<[string, string][]> {
-  const constraints = await sql<{ name: string }>`select constraint_name as name from information_schema.table_constraints where table_schema = database() and table_name = ${from} and constraint_type in ('CHECK', 'FOREIGN KEY')`.execute(db);
-  refuseNamedConstraints(from, to, constraints.rows.map((row) => row.name));
-  const indexes = await sql<{ name: string }>`select distinct index_name as name from information_schema.statistics where table_schema = database() and table_name = ${from} and index_name <> 'PRIMARY' order by index_name`.execute(db);
-  return indexRenamesOf(from, to, indexes.rows.map((row) => row.name));
+  const constraints = await sql<{
+    name: string;
+  }>`select constraint_name as name from information_schema.table_constraints where table_schema = database() and table_name = ${from} and constraint_type in ('CHECK', 'FOREIGN KEY')`.execute(
+    db,
+  );
+
+  refuseNamedConstraints(
+    from,
+    to,
+    constraints.rows.map((row) => row.name),
+  );
+  const indexes = await sql<{
+    name: string;
+  }>`select distinct index_name as name from information_schema.statistics where table_schema = database() and table_name = ${from} and index_name <> 'PRIMARY' order by index_name`.execute(
+    db,
+  );
+
+  return indexRenamesOf(
+    from,
+    to,
+    indexes.rows.map((row) => row.name),
+  );
 }
 
 /** SQLite renames no index: it drops each and creates it again under the new name, from the statement it was created with. */
 async function renameIndexesSqlite(db: Kysely<any>, from: string, to: string): Promise<void> {
   const prefix = `${from}_`;
   // Indexes behind a primary key or a column's `unique` have no statement (`sql is null`) and no name to choose.
-  const indexes = await sql<{ name: string; sql: string }>`select name, sql from sqlite_master where type = 'index' and tbl_name = ${to} and sql is not null order by name`.execute(db);
+  const indexes = await sql<{
+    name: string;
+    sql: string;
+  }>`select name, sql from sqlite_master where type = 'index' and tbl_name = ${to} and sql is not null order by name`.execute(db);
+
   for (const { name, sql: statement } of indexes.rows) {
     if (!name.startsWith(prefix)) continue;
-    const created = statement.replace(/^(\s*create\s+(?:unique\s+)?index\s+(?:if\s+not\s+exists\s+)?)(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|(\S+))/i, (_, head: string) => `${head}"${to}_${name.slice(prefix.length)}"`);
-    if (created === statement) throw new Error(`Cannot rename the index "${name}": its statement is not a plain "create index" (${statement}).`);
+    const created = statement.replace(
+      /^(\s*create\s+(?:unique\s+)?index\s+(?:if\s+not\s+exists\s+)?)(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|(\S+))/i,
+      (_, head: string) => `${head}"${to}_${name.slice(prefix.length)}"`,
+    );
+
+    if (created === statement)
+      throw new Error(`Cannot rename the index "${name}": its statement is not a plain "create index" (${statement}).`);
     await sql`drop index ${sql.id(name)}`.execute(db);
     await sql.raw(created).execute(db);
   }

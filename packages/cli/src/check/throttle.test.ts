@@ -2,7 +2,16 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Application } from '@marmeon/core';
-import { defineMiddleware, defineRoutes, everyone, Router, type HttpContext, type MiddlewareClass, type Next, type Route } from '@marmeon/router';
+import {
+  defineMiddleware,
+  defineRoutes,
+  everyone,
+  Router,
+  type HttpContext,
+  type MiddlewareClass,
+  type Next,
+  type Route,
+} from '@marmeon/router';
 import { FRAMEWORK_ROUTES } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
@@ -16,8 +25,10 @@ function declaring(name: string, ensures?: unknown): MiddlewareClass<{}, {}> {
       return next();
     }
   };
+
   Object.defineProperty(Declared, 'name', { value: name });
   if (ensures !== undefined) Object.defineProperty(Declared, 'ensures', { value: ensures });
+
   return Declared;
 }
 
@@ -36,6 +47,7 @@ const HERE = fileURLToPath(new URL('.', import.meta.url));
 function run(router: Router, root = HERE, middleware: Record<string, readonly unknown[]> = {}): Found {
   const app = { root, definition: { middleware }, container: { has: () => false } } as unknown as Application;
   const result = new ThrottleCheck(router, app).handle() as unknown as Found;
+
   return { problems: result.problems, silenced: result.silenced };
 }
 
@@ -53,6 +65,7 @@ describe('ThrottleCheck', () => {
       Route.any('/d', () => 'x');
     });
     const found = run(router);
+
     expect(messages(found)).toEqual(['POST /contact (contact)', 'PUT /a', 'PATCH /b', 'DELETE /c', 'POST|PUT|PATCH|DELETE /d']);
     expect(found.problems[0]).toMatchObject({
       severity: 'warning',
@@ -75,6 +88,7 @@ describe('ThrottleCheck', () => {
       Route.match(['GET', 'HEAD'], '/b', () => 'x');
       Route.options('/c', () => 'x');
     });
+
     expect(run(router).problems).toEqual([]);
   });
 
@@ -83,36 +97,55 @@ describe('ThrottleCheck', () => {
       open((Route) => {
         Route.middleware(limited).post('/on-route', () => 'x');
         Route.middleware(signedIn).delete('/signed-in', () => 'x');
-        Route.prefix('/g').middleware(limited).group((Route) => {
-          Route.post('/in-group', () => 'x');
-          Route.prefix('/deeper').group((Route) => void Route.put('/inherited', () => 'x'));
-        });
-        Route.middleware(plain).middleware(limited).post('/second', () => 'x');
+        Route.prefix('/g')
+          .middleware(limited)
+          .group((Route) => {
+            Route.post('/in-group', () => 'x');
+            Route.prefix('/deeper').group((Route) => void Route.put('/inherited', () => 'x'));
+          });
+        Route.middleware(plain)
+          .middleware(limited)
+          .post('/second', () => 'x');
       }),
     );
+
     expect(run(router).problems).toEqual([]);
 
-    const named = new Router().load({ group: 'web' }, open((Route) => void Route.post('/in-named-group', () => 'x')));
+    const named = new Router().load(
+      { group: 'web' },
+      open((Route) => void Route.post('/in-named-group', () => 'x')),
+    );
+
     expect(messages(run(named))).toEqual(['POST /in-named-group']);
     named.middleware.append('web', limited);
     expect(run(named).problems).toEqual([]);
 
     const global = routerOf((Route) => void Route.post('/everywhere', () => 'x'));
+
     global.middleware.append('global', signedIn);
     expect(run(global).problems).toEqual([]);
   });
 
   it('reads the middleware of the application definition, which the router gets only when the app boots', () => {
-    const router = new Router().load({ group: 'web' }, open((Route) => void Route.post('/in-web', () => 'x')));
+    const router = new Router().load(
+      { group: 'web' },
+      open((Route) => void Route.post('/in-web', () => 'x')),
+    );
+
     expect(messages(run(router))).toEqual(['POST /in-web']);
     expect(run(router, HERE, { web: [limited] }).problems).toEqual([]);
     expect(run(router, HERE, { global: [signedIn] }).problems).toEqual([]);
     // Another group's list, or one that declares nothing, is no proof.
     expect(messages(run(router, HERE, { api: [limited], web: [plain] }))).toEqual(['POST /in-web']);
-    const api = new Router().load({ group: 'api' }, open((Route) => void Route.post('/in-api', () => 'x')));
+    const api = new Router().load(
+      { group: 'api' },
+      open((Route) => void Route.post('/in-api', () => 'x')),
+    );
+
     expect(run(api, HERE, { api: [limited] }).problems).toEqual([]);
     expect(messages(run(api, HERE, { web: [limited] }))).toEqual(['POST /in-api']);
     const ungrouped = routerOf((Route) => void Route.post('/none', () => 'x'));
+
     expect(messages(run(ungrouped, HERE, { web: [limited], api: [limited] }))).toEqual(['POST /none']);
   });
 
@@ -125,13 +158,27 @@ describe('ThrottleCheck', () => {
       Route.middleware(declaring('object', { 0: 'rate-limited', length: 1 })).post('/object', () => 'x');
       Route.middleware(defineMiddleware('object-middleware', (_ctx, next) => next())).post('/defined', () => 'x');
     });
-    expect(messages(run(router))).toEqual(['POST /plain', 'POST /string', 'POST /unknown', 'POST /empty', 'POST /object', 'POST /defined']);
+
+    expect(messages(run(router))).toEqual([
+      'POST /plain',
+      'POST /string',
+      'POST /unknown',
+      'POST /empty',
+      'POST /object',
+      'POST /defined',
+    ]);
   });
 
   it('counts a middleware object that declares ensures', () => {
     const router = routerOf((Route) => {
-      Route.middleware(Object.assign(defineMiddleware('limit', (_ctx, next) => next()), { ensures: ['rate-limited'] })).post('/x', () => 'x');
+      Route.middleware(
+        Object.assign(
+          defineMiddleware('limit', (_ctx, next) => next()),
+          { ensures: ['rate-limited'] },
+        ),
+      ).post('/x', () => 'x');
     });
+
     expect(run(router).problems).toEqual([]);
   });
 
@@ -139,17 +186,24 @@ describe('ThrottleCheck', () => {
     const router = new Router().load(
       defineRoutes((Route) => {
         Route.authorize(() => true).post('/policy', () => 'x');
-        Route.authorize(everyone).authorize(() => true).post('/both', () => 'x');
+        Route.authorize(everyone)
+          .authorize(() => true)
+          .post('/both', () => 'x');
       }),
     );
+
     expect(run(router).problems).toEqual([]);
     expect(run(new Router().load(defineRoutes((Route) => void Route.post('/undecided', () => 'x')))).problems).toEqual([]);
   });
 
   it('is quiet about a route of the framework, and warns at one that only looks like it', () => {
     const router = new Router()
-      .load({ framework: FRAMEWORK_ROUTES }, defineRoutes((Route) => void Route.authorize(everyone).post('/_marmeon/own', () => 'x')))
+      .load(
+        { framework: FRAMEWORK_ROUTES },
+        defineRoutes((Route) => void Route.authorize(everyone).post('/_marmeon/own', () => 'x')),
+      )
       .load(open((Route) => void Route.post('/_marmeon-fake', () => 'x')));
+
     expect(messages(run(router))).toEqual(['POST /_marmeon-fake']);
   });
 
@@ -158,6 +212,7 @@ describe('ThrottleCheck', () => {
       Route.get('/public', () => 'x');
       Route.post('/public', () => 'x');
     });
+
     expect(messages(run(router))).toEqual(['POST /public']);
   });
 });
@@ -165,15 +220,20 @@ describe('ThrottleCheck', () => {
 describe('ThrottleCheck (silenced)', () => {
   function appWithRoutes(source: string): { root: string; router: Router } {
     const root = realpathSync(tempDir('marmeon-throttle-'));
+
     mkdirSync(join(root, 'modules'), { recursive: true });
     writeFileSync(join(root, 'modules/routes.mjs'), source);
+
     return { root, router: new Router() };
   }
 
   async function load(source: string): Promise<{ root: string; router: Router }> {
     const { root, router } = appWithRoutes(source);
-    const register = ((await import(join(root, 'modules/routes.mjs'))) as { default: (Route: Route, everyone: unknown) => void }).default;
+    const register = ((await import(join(root, 'modules/routes.mjs'))) as { default: (Route: Route, everyone: unknown) => void })
+      .default;
+
     router.load(defineRoutes((Root) => register(Root, everyone)));
+
     return { root, router };
   }
 
@@ -189,6 +249,7 @@ describe('ThrottleCheck (silenced)', () => {
         '',
       ].join('\n'),
     );
+
     expect(run(router, root).problems.map((problem) => [problem.file, problem.line])).toEqual([
       ['modules/routes.mjs', 2],
       ['modules/routes.mjs', 5],
@@ -199,7 +260,7 @@ describe('ThrottleCheck (silenced)', () => {
     const { root, router } = await load(
       [
         'export default (Route, everyone) => {',
-        '  // marmeon-check-ignore throttle: sets the visitor\'s own language, touches no record',
+        "  // marmeon-check-ignore throttle: sets the visitor's own language, touches no record",
         '  Route.authorize(everyone).post("/locale", () => "x");',
         '  Route.authorize(everyone).post("/open", () => "x"); // marmeon-check-ignore throttle',
         '  Route.authorize(everyone).post("/other", () => "x");',
@@ -208,7 +269,15 @@ describe('ThrottleCheck (silenced)', () => {
       ].join('\n'),
     );
     const found = run(router, root);
-    expect(found.silenced).toMatchObject([{ file: 'modules/routes.mjs', line: 3, rule: 'marmeon(throttle)', reason: "sets the visitor's own language, touches no record" }]);
+
+    expect(found.silenced).toMatchObject([
+      {
+        file: 'modules/routes.mjs',
+        line: 3,
+        rule: 'marmeon(throttle)',
+        reason: "sets the visitor's own language, touches no record",
+      },
+    ]);
     expect(found.problems.map((problem) => [problem.line, problem.rule])).toEqual([
       [4, 'marmeon(throttle)'],
       [5, 'marmeon(throttle)'],
@@ -229,6 +298,7 @@ describe('ThrottleCheck (silenced)', () => {
       ].join('\n'),
     );
     const found = run(router, root);
+
     expect(found.silenced).toEqual([]);
     expect(found.problems.map((problem) => problem.rule)).toEqual(['marmeon(throttle)', 'marmeon(check-ignore)']);
   });

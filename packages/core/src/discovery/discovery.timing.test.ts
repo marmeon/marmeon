@@ -11,11 +11,17 @@ describe('the time discovery needs for a hostile package.json', () => {
   it('reads a field of 200 000 keys, 5 000 levels and 100 000 entries in linear time', () => {
     // Walking each key against all the others would be 4·10¹⁰ steps, minutes against the bound of 2 s; the linear read takes
     // a few tens of milliseconds.
-    const field = (marmeon: unknown): PackageInfo => ({ name: '@acme/marmeon-audit', dir: '/x', json: { name: '@acme/marmeon-audit', marmeon } as PackageInfo['json'] });
+    const field = (marmeon: unknown): PackageInfo => ({
+      name: '@acme/marmeon-audit',
+      dir: '/x',
+      json: { name: '@acme/marmeon-audit', marmeon } as PackageInfo['json'],
+    });
     const many = Object.fromEntries(Array.from({ length: 200_000 }, (_, index) => [`key${index}`, index]));
     let deep: unknown = 'leaf';
+
     for (let level = 0; level < 5_000; level++) deep = { next: deep };
     const started = performance.now();
+
     expect(() => marmeonField(field(many))).toThrow('unknown key "key0"');
     expect(() => marmeonField(field({ providers: ['A'], extra: deep }))).toThrow('unknown key "extra"');
     expect(() => marmeonField(field({ providers: deep }))).toThrow('"providers" is not a list');
@@ -29,9 +35,11 @@ describe('the time discovery needs for a hostile package.json', () => {
     for (const dependencies of ['x'.repeat(10_000_000), 42, true, ['a', 'b'], null]) {
       const root = tempDir('marmeon-hostile-');
       const app = join(root, 'app');
+
       mkdirSync(app, { recursive: true });
       writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', type: 'module', dependencies }));
       const started = performance.now();
+
       expect(generateManifest({ root: app, conditions: runtimeConditions([], '') }).summary.packages).toEqual([]);
       expect(performance.now() - started).toBeLessThan(1_000);
     }

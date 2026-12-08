@@ -11,7 +11,9 @@ import Links from './views/Links.tsx';
 // The rename form of the links page: what a person does with a conflict (keep my label, cancel), and who is offered the form.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const messages = createMessageLoader({ 'modules/user-profile/lang/en.ts': () => import('./lang/en.ts') });
-const resolve = resolveModulePages({ '/modules/user-profile/views/Links.tsx': async () => ({ default: Links as PageComponent }) });
+const resolve = resolveModulePages({
+  '/modules/user-profile/views/Links.tsx': async () => ({ default: Links as PageComponent }),
+});
 const routes: RouteManifest = {
   'user-profile.show': { method: 'get', path: '/users/:user' },
   'user-profile.links.index': { method: 'get', path: '/users/:user/links' },
@@ -25,7 +27,14 @@ const V2 = '2026-01-02T00:00:00.000Z';
 const link = (label: string, version: string) => ({ id: '7', label, url: 'https://blog.example', version });
 const page = (props: Record<string, unknown>): PageObject => ({
   component: 'user-profile/Links',
-  props: { owner: { public_id: 'u1', name: 'Ada' }, abilities: { update: true }, links: [link('Notes', V1)], errors: {}, _conflict: null, ...props },
+  props: {
+    owner: { public_id: 'u1', name: 'Ada' },
+    abilities: { update: true },
+    links: [link('Notes', V1)],
+    errors: {},
+    _conflict: null,
+    ...props,
+  },
   url: '/users/u1/links',
   queryDefaults: { q: '' },
   version: null,
@@ -40,8 +49,13 @@ beforeEach(() => {
   answers = [];
   sent = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
-    sent.push({ url: String(input).replace(window.location.origin, ''), body: typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
-    return new Response(JSON.stringify(answers.shift() ?? page({})), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
+    sent.push({
+      url: String(input).replace(window.location.origin, ''),
+      body: typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+    });
+    return new Response(JSON.stringify(answers.shift() ?? page({})), {
+      headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION },
+    });
   });
 });
 afterEach(() => vi.restoreAllMocks());
@@ -58,7 +72,8 @@ async function until(check: () => void) {
   check();
 }
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
-const buttons = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].filter((button) => button.textContent === label);
+const buttons = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('button')].filter((button) => button.textContent === label);
 const click = (element: HTMLElement) => act(async () => element.click());
 const type = (input: HTMLInputElement, value: string) =>
   act(async () => {
@@ -73,11 +88,22 @@ async function mount(initial: PageObject) {
 }
 
 const editor = () => $('form[novalidate] input') as HTMLInputElement | null;
-const stale = (label: string) => page({ _conflict: { message: 'Someone else changed this in the meantime.', current: { label, savedAt: V2 } }, links: [link(label, V2)] });
+const stale = (label: string) =>
+  page({
+    _conflict: { message: 'Someone else changed this in the meantime.', current: { label, savedAt: V2 } },
+    links: [link(label, V2)],
+  });
 
 describe('the featured link on the links page', () => {
   it('marks the featured link and offers Unfeature for it and Feature for the others (a form button — only GET is a link), to a viewer who may update the profile', async () => {
-    await mount(page({ links: [{ ...link('Notes', V1), id: '7', featured: true }, { ...link('Blog', V1), id: '8', featured: false }] }));
+    await mount(
+      page({
+        links: [
+          { ...link('Notes', V1), id: '7', featured: true },
+          { ...link('Blog', V1), id: '8', featured: false },
+        ],
+      }),
+    );
     expect(document.body.textContent).toContain('Featured');
     expect(document.querySelectorAll('li strong')).toHaveLength(1);
     expect($('form[action$="/links/7/feature"] button')?.textContent).toBe('Unfeature');

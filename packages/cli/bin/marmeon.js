@@ -36,6 +36,7 @@ if (process.env.MARMEON_CHILD === '1') {
   // `marmeon dev --help` prints the help and ends — nothing to watch.
   const own = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
   const watch = command === 'dev' && !own.includes('--help') && !own.includes('-h');
+
   if (source || watch) {
     // `marmeon dev`: checked here too (on a copy — the child resolves for itself), or `node --watch` would wait for changes after
     // the child's start error.
@@ -47,6 +48,7 @@ if (process.env.MARMEON_CHILD === '1') {
       stdio: 'inherit',
       env: { ...process.env, MARMEON_CHILD: '1', MARMEON_LAUNCH: command },
     });
+
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
     child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
   } else {
@@ -73,6 +75,7 @@ async function runHere(args, launch) {
   // `build` builds for production without one (Vite would read a NODE_ENV of the .env files itself).
   const fallback = launch === 'start' || launch === 'build' ? 'production' : launch === 'dev' ? 'development' : undefined;
   let resolved;
+
   try {
     resolved = resolveEnvironment(process.cwd(), { fallback });
   } catch (error) {
@@ -80,29 +83,37 @@ async function runHere(args, launch) {
     if (error?.name !== 'ConfigError') throw error;
     process.stderr.write(`✗ ${error.message}\n`);
     process.exitCode = 1;
+
     return;
   }
+
   for (const warning of resolved.warnings) process.stderr.write(`⚠ ${warning}\n`);
   // A developer's .env on a server must never start the development stack: the server (`start`, `serve`) runs as development or
   // test only when the process environment says so — `marmeon dev` alone takes it from .env. Nothing of the app is loaded.
   const fromDotEnv = resolved.source === '.env' && (environment.isDevelopment() || process.env.NODE_ENV === 'test');
+
   if (args[0] === 'serve' && launch !== 'dev' && fromDotEnv) {
     const name = process.env.NODE_ENV;
     const way =
       name === 'development'
         ? 'run `marmeon dev`, set NODE_ENV=production to try the build, or set NODE_ENV=development in the environment to start it on purpose'
         : 'run `marmeon dev`, or set NODE_ENV=production to try the build';
+
     process.stderr.write(`✗ marmeon ${launch ?? 'serve'} runs in production. NODE_ENV=${name} comes from .env only — ${way}.\n`);
     process.exitCode = 1;
+
     return;
   }
+
   if (launch === 'build') {
     // What the build bakes into dist/client: production unless the environment says development — never a NODE_ENV=development
     // of .env, never test.
     const { notes, warnings } = buildEnvironment();
+
     for (const note of notes) process.stderr.write(`${note}\n`);
     for (const warning of warnings) process.stderr.write(`⚠ ${warning}\n`);
   }
+
   if (launch === 'dev') {
     // `marmeon dev` is development by itself — its server, worker and scheduler are no production commands, whatever .env says.
     if (environment.isDevelopment()) delete process.env[DOTENV_MARKER];
@@ -112,6 +123,7 @@ async function runHere(args, launch) {
       );
     }
   }
+
   delete process.env.MARMEON_LAUNCH;
   // `marmeon docs | head`: a reader that closes the pipe early is no failure of the command. It stops writing (Node drops later
   // writes to the closed stream) and ends with its own exit code. Any other write error stays one. The server (`serve`) is left
@@ -123,13 +135,16 @@ async function runHere(args, launch) {
       });
     }
   }
+
   await import('@marmeon/core/register');
   const { run } = await import('marmeon/main');
+
   process.exitCode = await run(args, process.cwd(), launch);
   // `marmeon check` and `marmeon doctor` ran app code and checks of packages: one that left a timer or a socket open must not keep the report waiting.
   if (args[0] === 'check' || args[0] === 'doctor') {
     process.stderr.write('', () => process.stdout.write('', () => process.exit()));
   }
+
   // A worker of `marmeon start --workers=N` that could not start (its app failed to boot): its channel to the primary would keep it
   // alive — and the primary, waiting for it to end, with it. It ends with its code once its output is written (letting
   // go of the channel instead would end it with 0: node:cluster's own rule).
@@ -142,14 +157,18 @@ async function runHere(args, launch) {
 async function environmentKnown(env) {
   // Without this condition the monorepo's core resolves to its dist/ — not built yet in a fresh checkout: the child checks then.
   const loaded = await import('@marmeon/core/environment').catch(() => undefined);
+
   if (!loaded) return true;
   const { resolveEnvironment } = loaded;
+
   try {
     resolveEnvironment(process.cwd(), { env });
+
     return true;
   } catch (error) {
     if (error?.name !== 'ConfigError') throw error;
     process.stderr.write(`✗ ${error.message}\n`);
+
     return false;
   }
 }
@@ -157,13 +176,16 @@ async function environmentKnown(env) {
 /** Whether `rest` fits the options of `marmeon dev` — else the error is written. Not checked when the CLI cannot be loaded (the child does). */
 async function argumentsKnown(args) {
   const loaded = await import('marmeon/main').catch(() => undefined);
+
   if (!loaded) return true;
   try {
     loaded.checkArgs('serve', args, 'dev');
+
     return true;
   } catch (error) {
     if (error?.name !== 'CommandArgumentsError') throw error;
     process.stderr.write(`✗ ${error.message}\n`);
+
     return false;
   }
 }
@@ -171,5 +193,6 @@ async function argumentsKnown(args) {
 /** Started with the condition already (`node --conditions=@marmeon/source …/marmeon.js`, `NODE_OPTIONS`): no second Node. */
 function sourceConditionActive() {
   const flags = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? '').split(/\s+/)].join(' ');
+
   return new RegExp(`(?:--conditions|-C)[= ]${SOURCE_CONDITION.replace('/', '\\/')}(?:\\s|$)`).test(flags);
 }

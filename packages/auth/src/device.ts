@@ -33,6 +33,7 @@ const SYSTEMS: readonly (readonly [RegExp, string])[] = [
  */
 export function describeDevice(userAgent: string | undefined): DeviceDescription {
   if (!userAgent) return { browser: undefined, system: undefined };
+
   return {
     browser: BROWSERS.find(([pattern]) => pattern.test(userAgent))?.[1],
     system: SYSTEMS.find(([pattern]) => pattern.test(userAgent))?.[1],

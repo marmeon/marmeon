@@ -20,7 +20,10 @@ export const SESSION_READERS = new Map<number, (data: SessionPayload) => Session
  * - `dropped` — no mark or one that means nothing (a session of an older release, a broken record): never interpreted, the
  *   request starts a new session.
  */
-export type OpenedPayload = { readonly kind: 'ok'; readonly data: SessionPayload } | { readonly kind: 'foreign' } | { readonly kind: 'dropped' };
+export type OpenedPayload =
+  | { readonly kind: 'ok'; readonly data: SessionPayload }
+  | { readonly kind: 'foreign' }
+  | { readonly kind: 'dropped' };
 
 const DROPPED: OpenedPayload = { kind: 'dropped' };
 const FOREIGN: OpenedPayload = { kind: 'foreign' };
@@ -28,16 +31,21 @@ const FOREIGN: OpenedPayload = { kind: 'foreign' };
 /** Reads a session's JSON by its mark. Never guesses: an unmarked or malformed payload is dropped, a newer one foreign. */
 export function openPayload(json: string): OpenedPayload {
   let parsed: unknown;
+
   try {
     parsed = JSON.parse(json);
   } catch {
     return DROPPED;
   }
+
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return DROPPED;
   const { [FORMAT_KEY]: version, ...data } = parsed as SessionPayload;
+
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) return DROPPED;
   const reader = SESSION_READERS.get(version);
+
   if (reader) return { kind: 'ok', data: reader(data) };
+
   return version > Math.max(...SESSION_READERS.keys()) ? FOREIGN : DROPPED;
 }
 

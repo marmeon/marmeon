@@ -18,11 +18,14 @@ const KNOWN: readonly string[] = ['authenticated', 'rate-limited'];
  */
 export function ensuresOf(middleware: AnyMiddleware): readonly MiddlewareEnsures[] {
   let declared: unknown;
+
   try {
     declared = (middleware as { ensures?: unknown } | null | undefined)?.ensures;
   } catch {
     return [];
   }
+
   if (!Array.isArray(declared)) return [];
+
   return declared.filter((entry): entry is MiddlewareEnsures => typeof entry === 'string' && KNOWN.includes(entry));
 }

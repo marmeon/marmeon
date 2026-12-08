@@ -24,6 +24,7 @@ describe('isIslandAction', () => {
 
   it('is false for a closure, also one that carries the mark', () => {
     const closure = () => 'x';
+
     expect(isIslandAction(closure as never)).toBe(false);
     expect(isIslandAction(Object.assign(() => 'x', { [marker]: true }) as never)).toBe(false);
   });

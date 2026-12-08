@@ -1,7 +1,22 @@
-import { defineSolutions, ErrorSolutions, escapeHtml, Logger, Redactor, token, type Application, type ServiceProvider } from '@marmeon/core';
+import {
+  defineSolutions,
+  ErrorSolutions,
+  escapeHtml,
+  Logger,
+  Redactor,
+  token,
+  type Application,
+  type ServiceProvider,
+} from '@marmeon/core';
 import { CSP_NONCE_PLACEHOLDER } from '@marmeon/core/internal';
 import { DevtoolsClearCommand, DevtoolsListCommand, DevtoolsPruneCommand } from './commands.ts';
-import { DevtoolsConfig, DevtoolsSetupError, loadDevtoolsOptions, resolveOptions, type ResolvedDevtoolsOptions } from './config.ts';
+import {
+  DevtoolsConfig,
+  DevtoolsSetupError,
+  loadDevtoolsOptions,
+  resolveOptions,
+  type ResolvedDevtoolsOptions,
+} from './config.ts';
 import { FileDevtoolsStore } from './file-store.ts';
 import { Recorder } from './recorder.ts';
 import { DevtoolsStore, MemoryDevtoolsStore } from './store.ts';
@@ -62,14 +77,21 @@ export class DevtoolsServiceProvider implements ServiceProvider {
   async boot(app: Application): Promise<void> {
     const config = app.container.make(DevtoolsConfig);
     const test = app.container.has(DevtoolsTestOptIn) ? app.container.make(DevtoolsTestOptIn) : undefined;
+
     if (test && config.protected) {
       throw new DevtoolsSetupError(
         `The devtools were opted in (createTestApp(…, { devtools: true })) with NODE_ENV=${config.environment ?? '(unset)'} — they never run in production or without NODE_ENV.`,
       );
     }
+
     if (config.ineffective && !test) {
-      app.container.make(Logger).warn(`DEVTOOLS_ENABLED is on, which has no effect with NODE_ENV=${config.environment ?? '(unset)'}: the devtools run with NODE_ENV=development only.`);
+      app.container
+        .make(Logger)
+        .warn(
+          `DEVTOOLS_ENABLED is on, which has no effect with NODE_ENV=${config.environment ?? '(unset)'}: the devtools run with NODE_ENV=development only.`,
+        );
     }
+
     if (!config.enabled && !test) return;
 
     const options = resolveOptions(test ? {} : await loadDevtoolsOptions(app.root), app.root);
@@ -77,7 +99,12 @@ export class DevtoolsServiceProvider implements ServiceProvider {
       ? test.store
       : options.storage.driver === 'memory'
         ? new MemoryDevtoolsStore()
-        : new FileDevtoolsStore({ directory: options.storage.path, maxBytes: options.storage.maxBytes, maxAgeHours: options.storage.maxAgeHours });
+        : new FileDevtoolsStore({
+            directory: options.storage.path,
+            maxBytes: options.storage.maxBytes,
+            maxAgeHours: options.storage.maxAgeHours,
+          });
+
     // The ring starts within its limits (files of yesterday's session go now, not with the first write).
     if (store instanceof FileDevtoolsStore) await store.prune();
     app.container.instance(DevtoolsSettings, options);
@@ -85,18 +112,25 @@ export class DevtoolsServiceProvider implements ServiceProvider {
     // Without HTTP in the app there is no router: a page report then keeps no path.
     const router = await import('@marmeon/router').catch(() => undefined);
     const routing = await import('@marmeon/router/internal').catch(() => undefined);
+
     this.#recorder = new Recorder({
       app,
       store,
       redactor: app.container.has(Redactor) ? app.container.make(Redactor) : new Redactor(),
       options,
       ...(app.container.has(ErrorSolutions) ? { solutions: app.container.make(ErrorSolutions) } : {}),
-      ...(router && routing && app.container.has(router.Router) ? { routesFor: (pathname: string) => routePatternsFor(pathname, addressPatterns(app.container.make(router.Router)), routing.matchParams) } : {}),
+      ...(router && routing && app.container.has(router.Router)
+        ? {
+            routesFor: (pathname: string) =>
+              routePatternsFor(pathname, addressPatterns(app.container.make(router.Router)), routing.matchParams),
+          }
+        : {}),
     }).start();
     app.container.instance(Recorder, this.#recorder);
 
     // The pages under /_marmeon/devtools: registered only here — in production the routes do not exist.
     const { registerDevtoolsPages } = await import('./pages/index.ts');
+
     await registerDevtoolsPages({
       app,
       store,
@@ -107,18 +141,24 @@ export class DevtoolsServiceProvider implements ServiceProvider {
     // The in-page bar in every document `marmeon dev` renders: HTML the dev renderer adds to the document's head —
     // its client comes from the Vite dev server, never from a client chunk. Bound by @marmeon/server only with NODE_ENV=development.
     const server = await import('@marmeon/server/internal').catch(() => undefined);
+
     if (server && app.container.has(server.DevDocument)) app.container.make(server.DevDocument).add(barMarkup, { at: 'head' });
   }
 
   async shutdown(): Promise<void> {
     const recorder = this.#recorder;
+
     this.#recorder = undefined;
     await recorder?.close();
   }
 }
 
 /** The routes' patterns and, with a locale served without a prefix, those of its addresses (`/reset/:token` for `/:locale/reset/:token`): what a request's path can match. */
-function addressPatterns(router: { routes: readonly { path: string }[]; registrationOrder: readonly { path: string }[]; fallbacks: readonly { path: string }[] }): string[] {
+function addressPatterns(router: {
+  routes: readonly { path: string }[];
+  registrationOrder: readonly { path: string }[];
+  fallbacks: readonly { path: string }[];
+}): string[] {
   return [...new Set([...router.routes, ...router.registrationOrder, ...router.fallbacks].map((route) => route.path))];
 }
 
@@ -126,8 +166,13 @@ function addressPatterns(router: { routes: readonly { path: string }[]; registra
  * Every pattern a path matches — whatever the method, in the router's own reading (constraints, optional parameters, a trailing
  * slash) — with each segment compared decoded, as the router does. An undecodable path matches none.
  */
-function routePatternsFor(pathname: string, patterns: readonly string[], matchParams: (pattern: string, pathname: string) => unknown): string[] {
+function routePatternsFor(
+  pathname: string,
+  patterns: readonly string[],
+  matchParams: (pattern: string, pathname: string) => unknown,
+): string[] {
   let decoded: string;
+
   try {
     decoded = pathname
       .split('/')
@@ -136,5 +181,6 @@ function routePatternsFor(pathname: string, patterns: readonly string[], matchPa
   } catch {
     return [];
   }
+
   return patterns.filter((pattern) => matchParams(pattern, decoded) !== undefined);
 }

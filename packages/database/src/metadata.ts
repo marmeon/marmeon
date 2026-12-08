@@ -22,25 +22,46 @@ interface Facts {
   readonly timestamps: ReadonlySet<string>;
 }
 
-const NO_FACTS: Facts = { kinds: new Map(), types: new Map(), secrets: new Map(), columns: new Map(), primaryKeys: new Map(), relations: new Map(), problems: [], softDeletes: new Set(), timestamps: new Set() };
+const NO_FACTS: Facts = {
+  kinds: new Map(),
+  types: new Map(),
+  secrets: new Map(),
+  columns: new Map(),
+  primaryKeys: new Map(),
+  relations: new Map(),
+  problems: [],
+  softDeletes: new Set(),
+  timestamps: new Set(),
+};
 
 /** The facts of a catalog reading or of a projection (in the form of one), derived by the same code. */
 function factsFrom(found: Introspected, driver: Driver): Facts {
   const kinds = new Map<string, Map<string, ColumnKind>>();
+
   // A projected column has the kind of its driver-neutral type, whatever the driver: the catalog's word for it is never read.
-  for (const [table, types] of found.neutralTypes ?? found.types) kinds.set(table, new Map([...types].map(([column, type]) => [column, found.neutralTypes ? kindOf(type, 'pgsql') : kindOf(type, driver)])));
+  for (const [table, types] of found.neutralTypes ?? found.types)
+    kinds.set(
+      table,
+      new Map([...types].map(([column, type]) => [column, found.neutralTypes ? kindOf(type, 'pgsql') : kindOf(type, driver)])),
+    );
   const secrets = new Map<string, Set<string>>();
+
   for (const { table, column } of found.secretColumns) {
     let columns = secrets.get(table);
+
     if (!columns) secrets.set(table, (columns = new Set()));
     columns.add(column);
   }
+
   const derived = deriveRelations(found);
+
   return {
     kinds,
     types: found.neutralTypes ?? found.types,
     secrets,
-    columns: new Map([...found.columns].map(([table, columns]) => [table, columns.filter((column) => !secrets.get(table)?.has(column))])),
+    columns: new Map(
+      [...found.columns].map(([table, columns]) => [table, columns.filter((column) => !secrets.get(table)?.has(column))]),
+    ),
     primaryKeys: found.primaryKeys,
     relations: derived.relations,
     problems: derived.problems,
@@ -54,9 +75,12 @@ const projected = new WeakMap<SchemaProjection, Map<Driver, Facts>>();
 /** The facts of a projection for a driver — once per projection: the check for secret columns keeps what it derives from the maps. */
 function factsOfProjection(projection: SchemaProjection, driver: Driver): Facts {
   let byDriver = projected.get(projection);
+
   if (!byDriver) projected.set(projection, (byDriver = new Map()));
   let facts = byDriver.get(driver);
+
   if (!facts) byDriver.set(driver, (facts = factsFrom(factsOf(projection, driver), driver)));
+
   return facts;
 }
 
@@ -239,8 +263,10 @@ export class SchemaMetadata {
    */
   as<T>(owner: object, work: () => T): T {
     const own = this.#during.get(owner);
+
     if (own === undefined) return work();
     const before = this.#current;
+
     this.#current = own;
     try {
       return work();
@@ -275,6 +301,7 @@ export class SchemaMetadata {
     if (!this.#idle) {
       let resolve!: () => void;
       const promise = new Promise<void>((r) => (resolve = r));
+
       this.#idle = { promise, resolve };
     }
   }
@@ -316,24 +343,30 @@ export class SchemaMetadata {
   async settle(connection: DatabaseConnection, owner: object, { limit, name }: { limit: number; name: string }): Promise<void> {
     if (this.#managed) return this.refresh(connection, owner);
     const deadline = Date.now() + limit;
+
     for (;;) {
       if (this.#idle && !this.#changing.has(owner)) {
         await this.#ended(this.#idle.promise, deadline, limit, name);
         continue;
       }
+
       await this.refresh(connection, owner);
       if (this.#idle && !this.#changing.has(owner)) continue;
       if (this.#changing.has(owner) && this.#loadedOn !== owner) {
         this.#stale = true; // loaded on another connection: not this transaction's view
         continue;
       }
+
       return;
     }
   }
 
   async #ended(idle: Promise<void>, deadline: number, limit: number, name: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()))));
+    const late = new Promise<'late'>(
+      (resolve) => (timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()))),
+    );
+
     try {
       if ((await Promise.race([idle, late])) === 'late') {
         throw new Error(
@@ -365,8 +398,11 @@ export class SchemaMetadata {
   async #learnEncoding(connection: DatabaseConnection): Promise<void> {
     try {
       // Qualified: a `current_setting` in a schema the search_path names before pg_catalog would answer otherwise.
-      const { rows } = await connection.executeQuery<{ e: unknown }>(CompiledQuery.raw("select pg_catalog.current_setting('server_encoding') as e"));
+      const { rows } = await connection.executeQuery<{ e: unknown }>(
+        CompiledQuery.raw("select pg_catalog.current_setting('server_encoding') as e"),
+      );
       const encoding = rows[0]?.e;
+
       if (typeof encoding === 'string') this.#encoding = encoding;
     } catch {
       // Left unknown: the load goes on, and the schema it reads next fails the way it would have.
@@ -376,6 +412,7 @@ export class SchemaMetadata {
   /** Throws when the catalog cannot be read: nothing is loaded then, and every query of the connection fails (stale stays set). */
   async #loadCatalog(connection: DatabaseConnection, owner: object): Promise<void> {
     const found = await introspect(catalogRunnerOn(connection, this.#driver), this.#driver);
+
     // Not a database Marmeon migrates: with its record of migrations the catalog alone would hide what the migrations say.
     assertNotMigrated(found.columns, this.#name);
     this.#published = this.#current = factsFrom(found, this.#driver);
@@ -389,6 +426,7 @@ export class SchemaMetadata {
     if (this.#handedOver) return;
     const generation = this.#generation;
     const projection = await (this.#source?.projection?.() ?? Promise.resolve(emptyProjection));
+
     // The migrator of this process may have handed over its own while the files were read, or a reload asked for them again.
     if (this.#handedOver || this.#generation !== generation) return;
     if (!this.#ready) {
@@ -396,7 +434,14 @@ export class SchemaMetadata {
         // A connection that follows `default` is as ready as it is; its own database holds no record of migrations.
         if (this.#source?.follow) await this.#source.follow();
         else {
-          const { unknown } = await checkMigrationState(catalogRunnerOn(connection, this.#driver), this.#driver, this.#name, projection.migrations.map((m) => m.name), async (text) => (await connection.executeQuery<any>(CompiledQuery.raw(text))).rows);
+          const { unknown } = await checkMigrationState(
+            catalogRunnerOn(connection, this.#driver),
+            this.#driver,
+            this.#name,
+            projection.migrations.map((m) => m.name),
+            async (text) => (await connection.executeQuery<any>(CompiledQuery.raw(text))).rows,
+          );
+
           if (unknown.length > 0) this.#source?.ahead?.(unknown);
         }
       } catch (error) {
@@ -405,9 +450,11 @@ export class SchemaMetadata {
         if (error instanceof MigrationStateError) this.#refused = { error, at: Date.now() };
         throw error;
       }
+
       if (this.#handedOver || this.#generation !== generation) return;
       this.#ready = true;
     }
+
     this.#projection = projection;
     this.#published = this.#current = factsOfProjection(projection, this.#driver);
     this.#loaded = true;
@@ -425,23 +472,27 @@ const MYSQL_INTEGER = /^(?:tinyint|smallint|mediumint|int|bigint)(?:\(\d+\))?(?:
 export function kindOf(type: string, driver: Driver): ColumnKind {
   if (driver === 'mysql') return mysqlKindOf(type);
   const decimal = /^(?:numeric|decimal)\(\s*\d+\s*,\s*(\d+)\s*\)$/.exec(type);
+
   if (decimal) return { decimal: Number(decimal[1]) };
   if (type === 'boolean' || type === 'bool') return 'boolean';
   if (type === 'json' || type === 'jsonb') return 'json';
   if (type === 'datetime' || type.startsWith('timestamp')) return 'timestamp';
   if (type === 'uuid') return 'uuid';
   if (INTEGERS.has(type)) return 'integer';
+
   return 'other';
 }
 
 /** MySQL's `column_type`: `tinyint(1)` is the boolean, any other width of an integer is an integer; `char(36)` is text, only a projection says uuid. */
 function mysqlKindOf(type: string): ColumnKind {
   const decimal = /^decimal\(\s*\d+\s*,\s*(\d+)\s*\)(?: unsigned)?$/.exec(type);
+
   if (decimal) return { decimal: Number(decimal[1]) };
   if (type === 'tinyint(1)') return 'boolean';
   if (type === 'json') return 'json';
   if (/^(?:datetime|timestamp)(?:\(\d\))?$/.test(type)) return 'timestamp';
   if (MYSQL_INTEGER.test(type)) return 'integer';
+
   return 'other';
 }
 
@@ -469,20 +520,25 @@ export function isRawSchemaChange(sql: string, withDo = false): boolean {
   const end = sql.length;
   let i = 0;
   let atStart = true;
+
   while (i < end) {
     const char = sql[i]!;
+
     if (char === "'" || char === '"') {
       i = endOfQuoted(sql, i, char);
       atStart = false;
     } else if (char === '-' && sql[i + 1] === '-') {
       const newline = sql.indexOf('\n', i);
+
       i = newline < 0 ? end : newline + 1;
     } else if (char === '/' && sql[i + 1] === '*') {
       const close = sql.indexOf('*/', i + 2);
+
       i = close < 0 ? end : close + 2;
     } else if (char === '$' && !/[\w$]/.test(sql[i - 1] ?? '') && (DOLLAR_TAG.lastIndex = i) >= 0 && DOLLAR_TAG.exec(sql)) {
       const tag = sql.slice(i, DOLLAR_TAG.lastIndex);
       const close = sql.indexOf(tag, i + tag.length);
+
       i = close < 0 ? end : close + tag.length;
       atStart = false;
     } else if (char === ';') {
@@ -495,18 +551,22 @@ export function isRawSchemaChange(sql: string, withDo = false): boolean {
         statement.lastIndex = i;
         if (statement.test(sql)) return true;
       }
+
       atStart = false;
       i++;
     }
   }
+
   return false;
 }
 
 /** Index after the quoted literal or identifier that opens at `start` (a doubled quote stays inside it). Linear, without recursion. */
 function endOfQuoted(sql: string, start: number, quote: string): number {
   let from = start + 1;
+
   for (;;) {
     const close = sql.indexOf(quote, from);
+
     if (close < 0) return sql.length;
     if (sql[close + 1] !== quote) return close + 1;
     from = close + 2;
@@ -522,7 +582,11 @@ function endOfQuoted(sql: string, start: number, quote: string): number {
  * run. `executable` says that one that runs came before the first word, and so did `/*+`, a hint. Without the version, which reading errs on the safe
  * side depends on the caller: one that refuses a statement it takes for a `begin` wants all of them ({@link leadingReadings}).
  */
-export function leadingWords(sql: string, count: number, executableComments: 'code' | 'comment' | number = 'code'): { words: string[]; executable: boolean } {
+export function leadingWords(
+  sql: string,
+  count: number,
+  executableComments: 'code' | 'comment' | number = 'code',
+): { words: string[]; executable: boolean } {
   const words: string[] = [];
   let executable = false;
   let open = 0;
@@ -530,10 +594,13 @@ export function leadingWords(sql: string, count: number, executableComments: 'co
   const end = sql.length;
   const toNewline = () => {
     const newline = sql.indexOf('\n', i);
+
     i = newline < 0 ? end : newline + 1;
   };
+
   while (i < end && words.length < count) {
     const char = sql[i]!;
+
     if (/\s/.test(char)) i++;
     else if (char === '#') toNewline();
     else if (char === '-' && sql[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : sql.charCodeAt(i + 2))) toNewline();
@@ -544,19 +611,28 @@ export function leadingWords(sql: string, count: number, executableComments: 'co
         const digits = /^\d*/.exec(sql.slice(i + 3, i + 10))![0];
         const six = digits.length === 6 && /\s/.test(sql[i + 9] ?? '');
         const length = six ? 6 : digits.length >= 5 ? 5 : 0;
+
         if (length > 0 && Number(digits.slice(0, length)) > executableComments) {
           // A skipped version comment may hold one level of `/* … */` (two are a syntax error to the server): its `*/` does not end the comment.
           let from = i + 3;
           let close = sql.indexOf('*/', from);
-          for (let nested = sql.indexOf('/*', from); close >= 0 && nested >= 0 && nested < close; nested = sql.indexOf('/*', from)) {
+
+          for (
+            let nested = sql.indexOf('/*', from);
+            close >= 0 && nested >= 0 && nested < close;
+            nested = sql.indexOf('/*', from)
+          ) {
             const inner = sql.indexOf('*/', nested + 2);
+
             if (inner < 0) {
               close = -1;
               break;
             }
+
             from = inner + 2;
             close = sql.indexOf('*/', from);
           }
+
           i = close < 0 ? end : close + 2;
         } else {
           executable = true;
@@ -571,6 +647,7 @@ export function leadingWords(sql: string, count: number, executableComments: 'co
       } else {
         if (sql[i + 2] === '+' || (sql[i + 2] === '!' && typeof executableComments !== 'number')) executable = true;
         const close = sql.indexOf('*/', i + 2);
+
         i = close < 0 ? end : close + 2;
       }
     } else if (char === '*' && sql[i + 1] === '/' && open > 0) {
@@ -578,10 +655,12 @@ export function leadingWords(sql: string, count: number, executableComments: 'co
       i += 2;
     } else if (/[A-Za-z_]/.test(char)) {
       const start = i;
+
       while (i < end && /\w/.test(sql[i]!)) i++;
       words.push(sql.slice(start, i).toLowerCase());
     } else break;
   }
+
   return { words, executable };
 }
 
@@ -593,26 +672,37 @@ export function leadingWords(sql: string, count: number, executableComments: 'co
 export function leadingReadings(sql: string, count: number): string[][] {
   const code = leadingWords(sql, count);
   const readings = [code.words];
+
   if (!code.executable) return readings;
   readings.push(leadingWords(sql, count, 'comment').words);
   const end = sql.length;
   let i = 0;
+
   while (i < end) {
     const char = sql[i]!;
+
     if (/\s/.test(char)) i++;
-    else if (char === '#' || (char === '-' && sql[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : sql.charCodeAt(i + 2)))) {
+    else if (
+      char === '#' ||
+      (char === '-' && sql[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : sql.charCodeAt(i + 2)))
+    ) {
       const newline = sql.indexOf('\n', i);
+
       i = newline < 0 ? end : newline + 1;
     } else if (char === '/' && sql[i + 1] === '*') {
       const close = sql.indexOf('*/', i + 2);
       const after = close < 0 ? end : close + 2;
+
       if (sql[i + 2] === '!') {
         let start = i + 3;
+
         while (start < end && /\d/.test(sql[start]!)) start++;
         readings.push(leadingWords(`${sql.slice(start, close < 0 ? end : close)} ${sql.slice(after)}`, count).words);
       }
+
       i = after;
     } else break;
   }
+
   return readings;
 }

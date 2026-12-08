@@ -30,6 +30,7 @@ function shown(value: unknown): string {
  */
 function slotSchema(base: StandardSchemaV1, slotName: string): StandardSchemaV1 {
   const inner = base['~standard'];
+
   return {
     '~standard': {
       version: 1,
@@ -38,10 +39,13 @@ function slotSchema(base: StandardSchemaV1, slotName: string): StandardSchemaV1 
         const add = (result: StandardResult<unknown>): StandardResult<unknown> => {
           if (result.issues !== undefined) return result;
           const guard = (input as { readonly guard?: unknown } | null | undefined)?.guard;
+
           if (!isMode(guard)) return { issues: [{ message: ISSUE, path: ['guard'] }] };
+
           return { ...result, value: { ...(result.value as object), guard, slot: slotName } };
         };
         const result = inner.validate(input, options);
+
         return result instanceof Promise ? result.then(add) : add(result);
       },
     },
@@ -59,18 +63,25 @@ export function slotEventSet(slotName: string): SlotEventSet {
     schema: (base) => slotSchema(base, slotName),
     construct(Base, [guard, ...parameters], own) {
       // Never the value as it is: an untyped caller that passed a user first would put the record into a log.
-      if (!isMode(guard)) throw new TypeError(`A guard slot's event takes the mode it happened in: 'web' or a guard's name; got ${shown(guard)}.`);
+      if (!isMode(guard))
+        throw new TypeError(`A guard slot's event takes the mode it happened in: 'web' or a guard's name; got ${shown(guard)}.`);
       Object.assign(own, new Base(...(parameters as never[])));
       Object.defineProperty(own, 'guard', { value: guard, enumerable: true });
     },
   });
+
   return {
     events: events as unknown as SlotEvents<never>,
     map(base, guard) {
       // The exact class, not `instanceof`: an event that is not one of the listed classes is dropped.
       const Own = derived.get((base as { constructor?: unknown }).constructor);
+
       if (Own === undefined) return undefined;
-      return Object.defineProperty(Object.assign(Object.create(Own.prototype) as object, base), 'guard', { value: guard, enumerable: true });
+
+      return Object.defineProperty(Object.assign(Object.create(Own.prototype) as object, base), 'guard', {
+        value: guard,
+        enumerable: true,
+      });
     },
   };
 }
@@ -96,10 +107,13 @@ export function slotOfEvent(Class: unknown): { readonly slot: object; readonly n
 export function slotEventsFor(container: Pick<Container, 'has' | 'make'>, target: 'web' | Guard, base: object): object[] {
   if (!container.has(SlotBindings)) return [];
   const relayed: object[] = [];
+
   for (const [slot, bound] of container.make(SlotBindings).entries()) {
     if (bound !== target) continue;
     const event = SETS.get(slot)?.map(base, target === 'web' ? 'web' : target.name);
+
     if (event !== undefined) relayed.push(event);
   }
+
   return relayed;
 }

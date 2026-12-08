@@ -27,7 +27,12 @@ export class ConfirmNewEmailMail implements Mailable {
   /** The preview (`/_marmeon/mail/auth/ConfirmNewEmailMail`, development only). */
   static preview(context: MailPreviewContext): ConfirmNewEmailMail {
     const { user, url, t } = previewData(context);
-    return new ConfirmNewEmailMail(user, 'ada.lovelace@example.com', url('/email/change/1/preview?expires=0&signature=preview'), t);
+    return new ConfirmNewEmailMail(
+      user,
+      'ada.lovelace@example.com',
+      url('/email/change/1/preview?expires=0&signature=preview'),
+      t,
+    );
   }
 
   envelope() {

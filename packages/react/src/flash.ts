@@ -15,7 +15,10 @@ export function useFlash<const K extends string>(key: CheckFlashKey<K>, handler:
   const navigator = useRouterContext().navigator();
   // The handler is typed per key; the router hands over any key's message, and only `key`'s ever arrives. Stored untyped:
   // with several `FlashData` keys a call through `FlashHandler<K & FlashKey>` would need the intersection of their data.
-  const latest = useRef<(data: unknown, message: FlashMessage) => void>(handler as (data: unknown, message: FlashMessage) => void);
+  const latest = useRef<(data: unknown, message: FlashMessage) => void>(
+    handler as (data: unknown, message: FlashMessage) => void,
+  );
+
   latest.current = handler as (data: unknown, message: FlashMessage) => void;
   useEffect(() => navigator?.onFlash(key as FlashKey, (message) => latest.current(message.data, message)), [navigator, key]);
 }

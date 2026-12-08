@@ -5,6 +5,7 @@ import type { ShowOverviewController } from '../ShowOverviewController.ts';
 /** The back office's page: a greeting, what the editor may do, and the pages of the own mode when there are any. */
 export default function Overview({ name, users, canPublish }: PageProps<ShowOverviewController>) {
   const t = useTranslation('office');
+
   return (
     <main data-area="office">
       <Head title={t('overview.title')} />
@@ -15,7 +16,9 @@ export default function Overview({ name, users, canPublish }: PageProps<ShowOver
       {users === 'own' && (
         <>
           <p>
-            <Link route="office.sessions">{t('overview.sessions')}</Link> · <Link route="office.security">{t('overview.security')}</Link> · <Link route="office.secure">{t('overview.secure')}</Link>
+            <Link route="office.sessions">{t('overview.sessions')}</Link> ·{' '}
+            <Link route="office.security">{t('overview.security')}</Link> ·{' '}
+            <Link route="office.secure">{t('overview.secure')}</Link>
           </p>
           <div>
             <Link route="office.logout">{t('overview.logout')}</Link>

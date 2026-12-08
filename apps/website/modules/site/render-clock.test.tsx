@@ -32,7 +32,15 @@ class FakeObserver {
   disconnect() {}
 }
 
-const entry = (fields: Partial<PerformanceResourceTiming>) => ({ entryType: 'resource', name: 'http://localhost/islands/render-clock', encodedBodySize: 410, transferSize: 600, duration: 23.4, ...fields }) as PerformanceResourceTiming;
+const entry = (fields: Partial<PerformanceResourceTiming>) =>
+  ({
+    entryType: 'resource',
+    name: 'http://localhost/islands/render-clock',
+    encodedBodySize: 410,
+    transferSize: 600,
+    duration: 23.4,
+    ...fields,
+  }) as PerformanceResourceTiming;
 const renderedAt = '2030-01-01T00:00:00.000Z';
 const show = () => act(async () => root.render(<RenderClock renderedAt={renderedAt} />));
 
@@ -89,7 +97,9 @@ describe('the render-clock island', () => {
     expect(container.querySelector('.island-request')?.textContent).toBe('GET /islands/render-clock · 0.4 KB · 23 ms');
     entries = [entry({ encodedBodySize: 2048, duration: 5 }), entry({ transferSize: 0 })];
     await act(async () => observers[0]!.deliver());
-    expect(container.querySelector('.island-request')?.textContent).toBe('GET /islands/render-clock · 0.4 KB · 23 ms · from the browser cache');
+    expect(container.querySelector('.island-request')?.textContent).toBe(
+      'GET /islands/render-clock · 0.4 KB · 23 ms · from the browser cache',
+    );
   });
 
   it('shows no request line without a measurement, and never a style attribute', async () => {

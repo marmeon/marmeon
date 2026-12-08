@@ -70,31 +70,43 @@ export class LiveBroadcaster implements Broadcaster {
   async refresh(channel: string, options: RefreshOptions = {}): Promise<void> {
     const name = checkedChannel(channel, 'broadcast.refresh()');
     const given = (options as { only?: unknown }).only;
+
     if (given !== undefined && (!Array.isArray(given) || !given.every((prop) => typeof prop === 'string' && prop !== ''))) {
-      throw new TypeError(`broadcast.refresh(${JSON.stringify(name)}): only is a list of prop names, got ${JSON.stringify(given)}.`);
+      throw new TypeError(
+        `broadcast.refresh(${JSON.stringify(name)}): only is a list of prop names, got ${JSON.stringify(given)}.`,
+      );
     }
+
     const only = given === undefined ? null : [...(given as string[])];
     const except = this.#connection;
     const transaction = outermostTransaction();
     const key = hintKey(name, only, except);
+
     // After the commit — and outside of any transaction: it is no part of one. Equal hints of one transaction go out once:
     // decided when they run, so a hint of a savepoint that rolled back never takes the place of one that stays.
     await afterCommit(() =>
       outsideTransaction(async () => {
         if (transaction) {
           const sent = sentInTransaction.get(transaction) ?? new Set<string>();
+
           sentInTransaction.set(transaction, sent);
           if (sent.has(key)) return;
           sent.add(key);
         }
+
         this.#recorder?.record({ channel: name, only, connection: except });
         try {
           const send = () => this.#backend().refresh(name, only, except);
-          if (this.#app && refreshes.hasSubscribers) await trace(refreshes, { ...messageBase(this.#app), channel: name, only }, send);
+
+          if (this.#app && refreshes.hasSubscribers)
+            await trace(refreshes, { ...messageBase(this.#app), channel: name, only }, send);
           else await send();
         } catch (error) {
           // The change is committed; its hint is lost — a tab that reconnects later still compares sequences.
-          this.#logger.error(`A live hint on "${name}" could not be sent`, { channel: name, exception: this.#redactor.text(String(error)) });
+          this.#logger.error(`A live hint on "${name}" could not be sent`, {
+            channel: name,
+            exception: this.#redactor.text(String(error)),
+          });
         }
       }),
     );

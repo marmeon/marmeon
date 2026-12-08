@@ -14,8 +14,12 @@ afterAll(removeDirectories);
 
 describe('storage without @marmeon/http installed', () => {
   it('starts, serves its disks and says what is missing for temporary URLs', async () => {
-    const app = await createApplication({ root: freshDirectory(), discover: false, providers: [StorageServiceProvider] }, { env: { LOG_LEVEL: 'silent' } });
+    const app = await createApplication(
+      { root: freshDirectory(), discover: false, providers: [StorageServiceProvider] },
+      { env: { LOG_LEVEL: 'silent' } },
+    );
     const disk = app.container.make(Storage).disk('local');
+
     await disk.put('a.txt', 'hi');
     expect(await disk.text('a.txt')).toBe('hi');
     await expect(disk.temporaryUrl('a.txt', { expiresIn: 60 })).rejects.toMatchObject({

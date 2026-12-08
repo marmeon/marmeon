@@ -17,7 +17,13 @@ export const SurveyLabRequest = defineRequest({
         // A choice takes one of its options, which the column's type says are a list of words; a free text takes any text.
         const choice = question.options?.length ? r.in(question.options as [string, ...string[]]) : undefined;
         const text = r.string().trim().max(500);
-        const rule = choice ? (question.required ? choice : choice.optional()) : question.required ? text.required() : text.optional();
+        const rule = choice
+          ? question.required
+            ? choice
+            : choice.optional()
+          : question.required
+            ? text.required()
+            : text.optional();
         return [question.name, rule as Rule<string | undefined, string | undefined>];
       }),
     );
@@ -40,7 +46,12 @@ export class ShowSurveyLabController extends LabController {
     const questions = await this.#surveys.questionsOf(ctx.params.survey.slug);
     return this.view('lab/Survey', {
       survey: ctx.params.survey.slug,
-      questions: questions.map((question) => ({ name: question.name, label: question.label, required: question.required, options: question.options ?? [] })),
+      questions: questions.map((question) => ({
+        name: question.name,
+        label: question.label,
+        required: question.required,
+        options: question.options ?? [],
+      })),
     });
   }
 }
@@ -52,7 +63,10 @@ export class StoreSurveyLabController extends LabController {
   handle(ctx: ContextOf<typeof SurveyLabRequest>) {
     this.enabled();
     const count = Object.values(ctx.body.answers).filter((answer) => answer !== '').length;
-    return this.redirect(`/lab/surveys/${ctx.params.survey.slug}`).flash('toast', { kind: 'success', message: `Thank you: ${count} answers — nothing was saved.` });
+    return this.redirect(`/lab/surveys/${ctx.params.survey.slug}`).flash('toast', {
+      kind: 'success',
+      message: `Thank you: ${count} answers — nothing was saved.`,
+    });
   }
 }
 
@@ -63,7 +77,12 @@ export class StoreSurveyLabController extends LabController {
 export const AddQuestionLabRequest = defineRequest({
   schema: r.object({
     // The name becomes a key of the answers and of their errors, so it is a plain word.
-    name: r.string().trim().required().max(60).regex(/^[a-z][a-z0-9_]*$/),
+    name: r
+      .string()
+      .trim()
+      .required()
+      .max(60)
+      .regex(/^[a-z][a-z0-9_]*$/),
     label: r.string().trim().required().max(200),
     options: OptionsRule,
   }),

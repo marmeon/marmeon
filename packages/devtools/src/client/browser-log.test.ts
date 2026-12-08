@@ -8,11 +8,15 @@ function page() {
   const listen = (type: string, listener: unknown) => void listeners.set(type, listener as (event: never) => void);
   const calls = { error: [] as unknown[][], warn: [] as unknown[][] };
   const target = {
-    console: { error: (...args: unknown[]) => void calls.error.push(args), warn: (...args: unknown[]) => void calls.warn.push(args) },
+    console: {
+      error: (...args: unknown[]) => void calls.error.push(args),
+      warn: (...args: unknown[]) => void calls.warn.push(args),
+    },
     addEventListener: listen,
     removeEventListener: (type: string) => void listeners.delete(type),
   } as unknown as BrowserLogTarget;
   const fire = (type: string, event: object) => listeners.get(type)!(event as never);
+
   return { target, calls, listeners, fire };
 }
 
@@ -24,6 +28,7 @@ describe('installBrowserLog', () => {
   it('console.error: the original runs with its arguments, and the report is a console report with the page and request', () => {
     const { target, calls } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     target.console.error('x', { a: 1 });
     expect(calls.error).toEqual([['x', { a: 1 }]]);
@@ -33,8 +38,10 @@ describe('installBrowserLog', () => {
   it('console.warn is kept apart by its level; an Error argument brings its stack', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), { page: () => '/' });
     const error = new Error('boom');
+
     target.console.warn('careful', error);
     expect(sent[0]).toMatchObject({ kind: 'console', level: 'warn', stack: error.stack });
     expect(sent[0]).not.toHaveProperty('requestId');
@@ -43,15 +50,28 @@ describe('installBrowserLog', () => {
   it('an uncaught error: message, the stack and where it was raised', () => {
     const { target, fire } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     const error = new TypeError('nope');
+
     fire('error', { message: 'Uncaught TypeError: nope', filename: 'https://app.test/a.js', lineno: 3, colno: 9, error });
-    expect(sent).toEqual([{ kind: 'error', level: 'error', message: 'Uncaught TypeError: nope', stack: error.stack, source: { url: 'https://app.test/a.js', line: 3, column: 9 }, page: '/lab?x=1', requestId: 'req-1' }]);
+    expect(sent).toEqual([
+      {
+        kind: 'error',
+        level: 'error',
+        message: 'Uncaught TypeError: nope',
+        stack: error.stack,
+        source: { url: 'https://app.test/a.js', line: 3, column: 9 },
+        page: '/lab?x=1',
+        requestId: 'req-1',
+      },
+    ]);
   });
 
   it('an error without a location leaves out the source, not the report', () => {
     const { target, fire } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     fire('error', { message: 'Script error.', filename: '', lineno: 0, colno: 0 });
     expect(sent[0]).toMatchObject({ kind: 'error', message: 'Script error.' });
@@ -61,8 +81,10 @@ describe('installBrowserLog', () => {
   it('an unhandled rejection: an Error gives name, message and stack; anything else is formatted', () => {
     const { target, fire } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     const error = new RangeError('too far');
+
     fire('unhandledrejection', { reason: error });
     fire('unhandledrejection', { reason: 'plain text' });
     fire('unhandledrejection', { reason: { code: 7 } });
@@ -77,6 +99,7 @@ describe('installBrowserLog', () => {
   it('a send that throws, or one that logs, does not report itself again — the original runs exactly once', () => {
     const { target, calls } = page();
     let sends = 0;
+
     installBrowserLog(
       target,
       () => {
@@ -93,10 +116,13 @@ describe('installBrowserLog', () => {
 
   it('a throwing original keeps its behaviour — the error reaches the caller, nothing is reported', () => {
     const { target } = page();
+
     target.console.warn = () => {
       throw new Error('original');
     };
+
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     expect(() => target.console.warn('x')).toThrow('original');
   });
@@ -104,11 +130,26 @@ describe('installBrowserLog', () => {
   it('a cyclic object is `[Circular]`; a getter that throws or a hostile proxy blanks only that argument', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     const cyclic: Record<string, unknown> = { name: 'loop' };
+
     cyclic.self = cyclic;
-    const getter = Object.defineProperty({}, 'bad', { enumerable: true, get: () => { throw new Error('getter'); } });
-    const proxy = new Proxy({}, { ownKeys: () => { throw new Error('trap'); } });
+    const getter = Object.defineProperty({}, 'bad', {
+      enumerable: true,
+      get: () => {
+        throw new Error('getter');
+      },
+    });
+    const proxy = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error('trap');
+        },
+      },
+    );
+
     expect(() => target.console.error('Checkout failed', getter, proxy, cyclic)).not.toThrow();
     expect(sent[0]!.message).toBe('Checkout failed [unprintable] [unprintable] { name: "loop", self: [Circular] }');
   });
@@ -116,13 +157,16 @@ describe('installBrowserLog', () => {
   it('a wide, deep, shared structure is written within a bounded number of steps and about the limit in text', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     let reads = 0;
     // Four levels, 50 wide, every level the same children again (shared, not cyclic): 50^3 leaves if expanded in full.
-    const counted = <T extends object>(value: T): T => new Proxy(value, { get: (object, key) => (reads++, Reflect.get(object, key)) });
+    const counted = <T extends object>(value: T): T =>
+      new Proxy(value, { get: (object, key) => (reads++, Reflect.get(object, key)) });
     const leaf = counted(Array.from({ length: 50 }, (_, index) => index));
     const level = (child: unknown[]) => counted(Array.from({ length: 50 }, () => child));
     const wide = level(level(level(leaf)));
+
     target.console.error(wide);
     expect(sent[0]!.message.length).toBeLessThanOrEqual(4096);
     expect(sent[0]!.message.endsWith('…') || sent[0]!.message.includes('…')).toBe(true);
@@ -132,9 +176,15 @@ describe('installBrowserLog', () => {
   it('a typed array is read by index and capped like an array, not turned into a string per element', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     let keys = 0;
-    const spy = vi.spyOn(Object, 'keys').mockImplementation(((value: object) => (keys++, Reflect.ownKeys(value).filter((key) => typeof key === 'string'))) as typeof Object.keys);
+    const spy = vi
+      .spyOn(Object, 'keys')
+      .mockImplementation(
+        ((value: object) => (keys++, Reflect.ownKeys(value).filter((key) => typeof key === 'string'))) as typeof Object.keys,
+      );
+
     target.console.error(new Uint8ClampedArray(3.3e7));
     spy.mockRestore();
     expect(keys).toBe(0);
@@ -144,9 +194,14 @@ describe('installBrowserLog', () => {
   it('a long key is cut and charged to the budget', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     const read: string[] = [];
-    const object = new Proxy({ ['k'.repeat(5e6)]: 1, second: 2 }, { get: (target, key) => (read.push(String(key).slice(0, 6)), Reflect.get(target, key)) });
+    const object = new Proxy(
+      { ['k'.repeat(5e6)]: 1, second: 2 },
+      { get: (target, key) => (read.push(String(key).slice(0, 6)), Reflect.get(target, key)) },
+    );
+
     target.console.error(object);
     expect(sent[0]!.message.length).toBeLessThanOrEqual(4096);
     // The key used the whole budget: nothing after it is read.
@@ -156,8 +211,19 @@ describe('installBrowserLog', () => {
   it('% specifiers are filled (%s %d %i %f %o %O), %c goes with its argument, %% is one %, the rest follows', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
-    target.console.error('Warning: %s of %s is %d%% done, %i %f %o %O', 'Form', 'Page', 42.5, '7.9', '1.5', { a: 1 }, [2], 'tail');
+    target.console.error(
+      'Warning: %s of %s is %d%% done, %i %f %o %O',
+      'Form',
+      'Page',
+      42.5,
+      '7.9',
+      '1.5',
+      { a: 1 },
+      [2],
+      'tail',
+    );
     target.console.warn('%cstyled%c text', 'color: red', '', { z: 1 });
     target.console.error('100%', 'no specifier here', '%s');
     target.console.error('%s and %s', 'one');
@@ -172,12 +238,14 @@ describe('installBrowserLog', () => {
   it('objects are shown to depth 3; the message is cut at the server’s limit, the stack too', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     target.console.error({ a: { b: { c: { d: { e: 1 } } } } });
     expect(sent[0]!.message).toBe('{ a: { b: { c: { d: [Object] } } } }');
     target.console.error('x'.repeat(10_000));
     expect(sent[1]!.message).toHaveLength(4096);
     const long = new Error('long');
+
     long.stack = 's'.repeat(40_000);
     target.console.error(long);
     expect(sent[2]!.stack).toHaveLength(16_384);
@@ -187,7 +255,13 @@ describe('installBrowserLog', () => {
     const { target, calls } = page();
     let clock = 0;
     const sent: BrowserReport[] = [];
-    installBrowserLog(target, (report) => sent.push(report), context, () => clock);
+
+    installBrowserLog(
+      target,
+      (report) => sent.push(report),
+      context,
+      () => clock,
+    );
     for (let index = 0; index < 100; index++) target.console.error(`n${index}`);
     expect(sent).toHaveLength(20);
     expect(calls.error).toHaveLength(100);
@@ -200,11 +274,18 @@ describe('installBrowserLog', () => {
     const { target } = page();
     let clock = 0;
     const sent: BrowserReport[] = [];
-    installBrowserLog(target, (report) => sent.push(report), context, () => clock);
+
+    installBrowserLog(
+      target,
+      (report) => sent.push(report),
+      context,
+      () => clock,
+    );
     for (let index = 0; index < 22; index++) target.console.error('n');
     clock += 1000;
     target.console.error('x'.repeat(5000), ...Array.from({ length: 30 }, () => 'y'));
     const { message } = sent.at(-1)!;
+
     expect(message.length).toBeLessThanOrEqual(4096);
     expect(message.endsWith('… 11 more arguments (2 more held back on the page)')).toBe(true);
   });
@@ -212,6 +293,7 @@ describe('installBrowserLog', () => {
   it('a `[vite]` call is only a send failure with exactly one Error after it', async () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(
       target,
       (report) => {
@@ -233,7 +315,13 @@ describe('installBrowserLog', () => {
     const { target } = page();
     let clock = 0;
     const sent: BrowserReport[] = [];
-    installBrowserLog(target, (report) => sent.push(report), context, () => clock);
+
+    installBrowserLog(
+      target,
+      (report) => sent.push(report),
+      context,
+      () => clock,
+    );
     for (let index = 0; index < 25; index++) target.console.error(`n${index}`);
     expect(sent).toHaveLength(20);
     clock += 1000;
@@ -251,6 +339,7 @@ describe('installBrowserLog', () => {
     const { target, calls } = page();
     const sent: BrowserReport[] = [];
     let clock = 0;
+
     installBrowserLog(
       target,
       (report) => {
@@ -274,9 +363,13 @@ describe('installBrowserLog', () => {
   it('only the first 20 arguments are read, and the message says how many were left out', () => {
     const { target } = page();
     const sent: BrowserReport[] = [];
+
     installBrowserLog(target, (report) => sent.push(report), context);
     let reads = 0;
-    const errors = Array.from({ length: 1000 }, () => Object.defineProperty(new Error('e'), 'stack', { get: () => (reads++, '') }));
+    const errors = Array.from({ length: 1000 }, () =>
+      Object.defineProperty(new Error('e'), 'stack', { get: () => (reads++, '') }),
+    );
+
     target.console.error('many', ...errors);
     // Once to look for a stack and once to print the Error, for 20 arguments at most.
     expect(reads).toBeLessThanOrEqual(40);
@@ -288,8 +381,10 @@ describe('installBrowserLog', () => {
     const sent: BrowserReport[] = [];
     const stop = installBrowserLog(target, (report) => sent.push(report), context);
     const ours = target.console.error;
+
     target.console.error = (...args) => ours(...args); // another hook wraps ours
     const theirs = target.console.error;
+
     stop();
     expect(target.console.error).toBe(theirs);
     target.console.error('late');
@@ -300,6 +395,7 @@ describe('installBrowserLog', () => {
   it('without a channel nothing is installed; the returned function takes the hook away', () => {
     const bare = page();
     const original = bare.target.console.error;
+
     installBrowserLog(bare.target, undefined, context)();
     expect(bare.target.console.error).toBe(original);
     expect(bare.listeners.size).toBe(0);
@@ -308,6 +404,7 @@ describe('installBrowserLog', () => {
     const first = target.console.error;
     const sent: BrowserReport[] = [];
     const stop = installBrowserLog(target, (report) => sent.push(report), context);
+
     expect(listeners.size).toBe(2);
     stop();
     expect(target.console.error).toBe(first);

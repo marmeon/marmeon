@@ -38,35 +38,45 @@ function fileBody(handle: FileHandle, bytes?: { readonly start: number; readonly
   const last = bytes?.end;
   const release = () => {
     abandoned.unregister(handle);
+
     return handle.close();
   };
-  const body = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const wanted = position === undefined || last === undefined ? CHUNK_BYTES : Math.min(CHUNK_BYTES, last - position + 1);
-        if (wanted > 0) {
-          const chunk = new Uint8Array(wanted);
-          const { bytesRead } = await handle.read(chunk, 0, wanted, position ?? null);
-          if (position !== undefined && bytesRead === 0) throw new StorageError('The file became shorter while it was read.');
-          if (position !== undefined) position += bytesRead;
-          // A short read is copied: a chunk's buffer holds that chunk alone.
-          if (bytesRead > 0) return controller.enqueue(bytesRead < wanted ? chunk.slice(0, bytesRead) : chunk);
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const wanted = position === undefined || last === undefined ? CHUNK_BYTES : Math.min(CHUNK_BYTES, last - position + 1);
+
+          if (wanted > 0) {
+            const chunk = new Uint8Array(wanted);
+            const { bytesRead } = await handle.read(chunk, 0, wanted, position ?? null);
+
+            if (position !== undefined && bytesRead === 0) throw new StorageError('The file became shorter while it was read.');
+            if (position !== undefined) position += bytesRead;
+            // A short read is copied: a chunk's buffer holds that chunk alone.
+            if (bytesRead > 0) return controller.enqueue(bytesRead < wanted ? chunk.slice(0, bytesRead) : chunk);
+          }
+        } catch (error) {
+          await release().catch(() => {});
+          throw error;
         }
-      } catch (error) {
-        await release().catch(() => {});
-        throw error;
-      }
-      await release();
-      controller.close();
+
+        await release();
+        controller.close();
+      },
+      cancel: release,
     },
-    cancel: release,
-  }, { highWaterMark: 0 });
+    { highWaterMark: 0 },
+  );
+
   abandoned.register(body, handle, handle);
+
   return releasable(body);
 }
 
 function isMissing(error: unknown): boolean {
   const code = (error as { code?: unknown }).code;
+
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
@@ -100,6 +110,7 @@ export class LocalDisk implements Disk {
       mkdirSync(this.#root, { recursive: true });
       this.#real = realpathSync.native(this.#root);
     }
+
     return this.#real;
   }
 
@@ -107,6 +118,7 @@ export class LocalDisk implements Disk {
     normalizeKey(key);
     const directory = await this.#directoryFor(key, { create: true });
     const temporary = join(directory, `${TEMP_PREFIX}${randomUUID()}`);
+
     try {
       // 'wx' = O_CREAT | O_EXCL: fails on an existing name — a symlink included, so it never writes through one.
       await pipeline(toReadable(contents), createWriteStream(temporary, { flags: 'wx', mode: 0o644 }));
@@ -121,6 +133,7 @@ export class LocalDisk implements Disk {
 
   async get(key: string): Promise<Uint8Array> {
     const handle = await this.#openFile(key);
+
     try {
       return new Uint8Array(await handle.readFile());
     } finally {
@@ -139,17 +152,22 @@ export class LocalDisk implements Disk {
   async open(key: string, options: OpenOptions = {}): Promise<OpenedFile> {
     const range = options.range === undefined ? undefined : checkRange(options.range);
     const handle = await this.#openFile(key);
+
     try {
       const stats = await handle.stat();
       const found = { size: stats.size, lastModified: stats.mtime, contentType: mimeTypeOf(key), acceptsRanges: true };
       const resolved = range === undefined ? undefined : resolveRange(range, stats.size);
+
       // An empty file with a range asked: nothing to read, and nothing a later append may add to the body.
       if (range !== undefined && (resolved === 'unsatisfiable' || resolved === undefined)) {
         await handle.close();
         const empty = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+
         return resolved === undefined ? { ...found, body: empty } : { ...found, body: empty, range: resolved };
       }
+
       const body = fileBody(handle, typeof resolved === 'object' ? resolved : undefined);
+
       return typeof resolved === 'object' ? { ...found, body, range: resolved } : { ...found, body };
     } catch (error) {
       await handle.close();
@@ -169,16 +187,20 @@ export class LocalDisk implements Disk {
   async delete(key: string): Promise<boolean> {
     normalizeKey(key);
     let directory: string;
+
     try {
       directory = await this.#directoryFor(key, { create: false });
     } catch (error) {
       if (error instanceof FileNotFoundError) return false;
       throw error;
     }
+
     const path = join(directory, basename(key));
+
     try {
       if ((await lstat(path)).isDirectory()) return false;
       await unlink(path); // a symlink is removed itself, never its target
+
       return true;
     } catch (error) {
       if (isMissing(error)) return false;
@@ -188,8 +210,10 @@ export class LocalDisk implements Disk {
 
   async move(from: string, to: string): Promise<void> {
     const source = await this.#existing(from);
+
     normalizeKey(to);
     const directory = await this.#directoryFor(to, { create: true });
+
     await rename(source, join(directory, basename(to)));
   }
 
@@ -203,6 +227,7 @@ export class LocalDisk implements Disk {
 
   async mimeType(key: string): Promise<string> {
     await this.#stat(key);
+
     return mimeTypeOf(key);
   }
 
@@ -213,12 +238,14 @@ export class LocalDisk implements Disk {
   async list(directory = '', options: ListOptions = {}): Promise<string[]> {
     const prefix = normalizeDirectory(directory);
     let start: string;
+
     try {
       start = prefix === '' ? this.root : this.#inside(await realpath(join(this.root, prefix)), prefix);
     } catch (error) {
       if (isMissing(error)) return [];
       throw error;
     }
+
     const keys: string[] = [];
     const visited = new Set<string>();
     const walk = async (dir: string, keyPrefix: string): Promise<void> => {
@@ -230,41 +257,52 @@ export class LocalDisk implements Disk {
         let isFile = entry.isFile();
         let isDirectory = entry.isDirectory();
         let path = join(dir, entry.name);
+
         if (entry.isSymbolicLink()) {
           try {
             path = await realpath(path);
           } catch {
             continue; // dangling
           }
+
           if (!this.#contains(path)) continue; // leads out of the root: not this disk's file
           const stats = await stat(path);
+
           isFile = stats.isFile();
           isDirectory = stats.isDirectory();
         }
+
         try {
           normalizeKey(key);
         } catch {
           continue; // a name no key can address (a backslash, a control character)
         }
+
         if (isFile) keys.push(key);
         else if (isDirectory && options.recursive) await walk(path, key);
       }
     };
+
     try {
       await walk(start, prefix);
     } catch (error) {
       if (isMissing(error)) return [];
       throw error;
     }
+
     return keys.sort();
   }
 
   url(key: string): string {
     normalizeKey(key);
     if (this.visibility !== 'public') {
-      throw new StorageError(`The disk "${this.name}" is private: its files have no public URL — use temporaryUrl(key, { expiresIn }).`);
+      throw new StorageError(
+        `The disk "${this.name}" is private: its files have no public URL — use temporaryUrl(key, { expiresIn }).`,
+      );
     }
+
     if (this.#url === undefined) throw new StorageError(`The disk "${this.name}" has no url in its configuration.`);
+
     return `${this.#url}/${encodeKey(key)}`;
   }
 
@@ -275,12 +313,14 @@ export class LocalDisk implements Disk {
   /** Whether a real path lies inside the root. */
   #contains(real: string): boolean {
     const root = this.root;
+
     return real === root || real.startsWith(root.endsWith(sep) ? root : root + sep);
   }
 
   /** `real` when it lies inside the root — else the key is refused. */
   #inside(real: string, key: string): string {
     if (!this.#contains(real)) throw new InvalidKeyError(key, `it leads out of the root of the disk "${this.name}" (a symlink)`);
+
     return real;
   }
 
@@ -299,7 +339,9 @@ export class LocalDisk implements Disk {
     const stats = await stat(await this.#existing(key)).catch((error: unknown) => {
       throw isMissing(error) ? new FileNotFoundError(this.name, key) : error;
     });
+
     if (!stats.isFile()) throw new FileNotFoundError(this.name, key);
+
     return stats;
   }
 
@@ -307,20 +349,24 @@ export class LocalDisk implements Disk {
   async #openFile(key: string) {
     const real = await this.#existing(key);
     let handle;
+
     try {
       handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW);
     } catch (error) {
       const code = (error as { code?: unknown }).code;
+
       if (isMissing(error)) throw new FileNotFoundError(this.name, key);
       if (code === 'ELOOP' || code === 'EMLINK') throw new InvalidKeyError(key, 'it became a symlink while it was opened');
       throw error;
     }
+
     try {
       if (!(await handle.stat()).isFile()) throw new FileNotFoundError(this.name, key);
     } catch (error) {
       await handle.close();
       throw error;
     }
+
     return handle;
   }
 
@@ -332,9 +378,11 @@ export class LocalDisk implements Disk {
   async #directoryFor(key: string, { create }: { create: boolean }): Promise<string> {
     let current = this.root;
     const segments = dirname(key) === '.' ? [] : dirname(key).split('/');
+
     for (const segment of segments) {
       const next = join(current, segment);
       let stats;
+
       try {
         stats = await lstat(next);
       } catch (error) {
@@ -345,17 +393,21 @@ export class LocalDisk implements Disk {
         } catch (mkdirError) {
           if ((mkdirError as { code?: unknown }).code !== 'EEXIST') throw mkdirError;
         }
+
         stats = await lstat(next);
       }
+
       if (stats.isSymbolicLink()) {
         current = this.#inside(await realpath(next), key);
-        if (!(await stat(current)).isDirectory()) throw new StorageError(`"${key}": "${segment}" is a file, not a directory, on the disk "${this.name}".`);
+        if (!(await stat(current)).isDirectory())
+          throw new StorageError(`"${key}": "${segment}" is a file, not a directory, on the disk "${this.name}".`);
       } else if (stats.isDirectory()) {
         current = next;
       } else {
         throw new StorageError(`"${key}": "${segment}" is a file, not a directory, on the disk "${this.name}".`);
       }
     }
+
     return current;
   }
 }

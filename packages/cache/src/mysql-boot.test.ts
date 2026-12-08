@@ -27,18 +27,30 @@ describe.runIf(MYSQL_URL !== undefined)('CACHE_DRIVER=database on DB_DRIVER=mysq
         root: import.meta.dirname,
         discover: false,
         providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, CacheServiceProvider, Limits],
-        modules: [defineModule({ name: 'limits', apiRoutes: openRoutes((Route) => Route.middleware(throttle('login')).post('/login', () => ({ ok: true }))) })],
+        modules: [
+          defineModule({
+            name: 'limits',
+            apiRoutes: openRoutes((Route) => Route.middleware(throttle('login')).post('/login', () => ({ ok: true }))),
+          }),
+        ],
       },
-      { env: { APP_KEY: generateKey(), DB_DRIVER: 'mysql', DB_URL: database.url, DB_MANAGED: 'false', CACHE_DRIVER: 'database' } },
+      {
+        env: { APP_KEY: generateKey(), DB_DRIVER: 'mysql', DB_URL: database.url, DB_MANAGED: 'false', CACHE_DRIVER: 'database' },
+      },
     );
+
     try {
       expect(app.container.make(Connections).options().driver).toBe('mysql');
       const cache = app.container.make(Cache);
+
       expect(cache).toBeInstanceOf(StoreCache);
       await cache.put('greeting', 'hello', 60);
       expect(await cache.get('greeting')).toBe('hello');
       const kernel = createHttpKernel(app);
-      const statuses = await Promise.all(Array.from({ length: 6 }, async () => (await kernel.request('/api/login', { method: 'POST' })).status));
+      const statuses = await Promise.all(
+        Array.from({ length: 6 }, async () => (await kernel.request('/api/login', { method: 'POST' })).status),
+      );
+
       expect(statuses.sort()).toEqual([200, 200, 200, 429, 429, 429]);
     } finally {
       await app.shutdown();

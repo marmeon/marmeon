@@ -6,7 +6,9 @@ import { OfficeTwoFactor } from './guard.ts';
 
 export const PasskeyStepUpRequest = defineRequest({
   schema: r.object({
-    response: r.value<AuthenticationResponseJSON>((value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.challenge.failed')),
+    response: r.value<AuthenticationResponseJSON>((value) =>
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.challenge.failed',
+    ),
   }),
 });
 
@@ -26,13 +28,17 @@ export class OfficePasskeyStepUpController extends Controller {
 
   async handle(ctx: ContextOf<typeof PasskeyStepUpRequest>) {
     const done = await this.#twoFactor.stepUp({ passkey: ctx.body.response });
+
     if (done.ok) return this.redirect().intended().route('office.security');
     switch (done.error.kind) {
       case 'no-challenge':
       case 'expired':
         return this.redirect().route('office.security');
       case 'throttled':
-        return this.json({ error: this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds }) }, { status: 429 });
+        return this.json(
+          { error: this.#translator.get('office.challenge.throttled', { seconds: done.error.retryAfterSeconds }) },
+          { status: 429 },
+        );
       case 'invalid-code':
         return this.json({ error: this.#translator.get('office.challenge.failed') }, { status: 422 });
     }

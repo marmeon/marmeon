@@ -12,7 +12,11 @@ export const ShutdownConfig = defineConfig('shutdown', {
      * A provider that takes longer is left behind (its promise is not cancelled), so the providers before it in the order
      * (the database pool, the queue) still stop. Keep the sum with `SERVER_SHUTDOWN_DELAY_SECONDS` below the supervisor's grace period.
      */
-    APP_SHUTDOWN_TIMEOUT_SECONDS: env.number('Expected seconds, like 10 or 0.5').min(0.1, 'Expected at least 0.1 seconds').max(300, 'Expected at most 300 seconds').default(10),
+    APP_SHUTDOWN_TIMEOUT_SECONDS: env
+      .number('Expected seconds, like 10 or 0.5')
+      .min(0.1, 'Expected at least 0.1 seconds')
+      .max(300, 'Expected at most 300 seconds')
+      .default(10),
   }),
   resolve: (e) => ({
     /** The limit for one provider's `shutdown()`, in milliseconds. */

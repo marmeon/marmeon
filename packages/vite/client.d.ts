@@ -6,6 +6,7 @@ declare module 'virtual:marmeon/pages' {
    * (`/modules/user-profile/views/Show.tsx`) and loaded lazily. Hand it to `resolveModulePages(pages)` of `@marmeon/react`.
    */
   const pages: Record<string, () => Promise<unknown>>;
+
   export default pages;
 }
 
@@ -15,6 +16,7 @@ declare module 'virtual:marmeon/pages/*' {
    * (`status::entries/Edit`) and loaded lazily. See docs/vite.md#packages-with-pages-or-components.
    */
   const pages: Record<string, () => Promise<unknown>>;
+
   export default pages;
 }
 
@@ -24,6 +26,7 @@ declare module 'virtual:marmeon/lang' {
    * per file, so the browser loads only the locale it shows. Hand it to `createMessageLoader(lang)` of `@marmeon/i18n/messages`.
    */
   const lang: Record<string, () => Promise<unknown>>;
+
   export default lang;
 }
 
@@ -34,6 +37,7 @@ declare module 'virtual:marmeon/lang/*' {
    * does not hold these texts.
    */
   const lang: Record<string, () => Promise<unknown>>;
+
   export default lang;
 }
 
@@ -62,5 +66,6 @@ declare module '*?image' {
    * size in development. See docs/images.md#images-of-the-app.
    */
   const image: import('@marmeon/http/page').ImageSource;
+
   export default image;
 }

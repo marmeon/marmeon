@@ -34,5 +34,9 @@ export default function Search({ q, entries, meta, unavailable }: PageProps<Sear
 /** An excerpt is segments of text, never HTML: React escapes every one, and only the matches are wrapped in `<mark>`. */
 function Excerpt({ segments }: { segments: readonly ExcerptSegment[] }) {
   if (segments.length === 0) return null;
-  return <p>{segments.map((segment, i) => (segment.match ? <mark key={i}>{segment.text}</mark> : <span key={i}>{segment.text}</span>))}</p>;
+  return (
+    <p>
+      {segments.map((segment, i) => (segment.match ? <mark key={i}>{segment.text}</mark> : <span key={i}>{segment.text}</span>))}
+    </p>
+  );
 }

@@ -19,7 +19,33 @@ interface PageLink {
  * of contents). `sectionNumber` comes from the page's own navigation (a line's pages use the line's); `packages` come from the
  * newest pages only.
  */
-export function DocArticle({ home = '/docs', slug, title, section, sectionNumber, packages = [], body, toc, markdown, previous, next, children }: { home?: string; slug?: string; title: string; section: string; sectionNumber?: number; packages?: readonly string[]; body: DocNode[]; toc: TocEntry[]; markdown: string; previous: PageLink | null; next: PageLink | null; children?: ReactNode }) {
+export function DocArticle({
+  home = '/docs',
+  slug,
+  title,
+  section,
+  sectionNumber,
+  packages = [],
+  body,
+  toc,
+  markdown,
+  previous,
+  next,
+  children,
+}: {
+  home?: string;
+  slug?: string;
+  title: string;
+  section: string;
+  sectionNumber?: number;
+  packages?: readonly string[];
+  body: DocNode[];
+  toc: TocEntry[];
+  markdown: string;
+  previous: PageLink | null;
+  next: PageLink | null;
+  children?: ReactNode;
+}) {
   return (
     <div className="page doc-page">
       {children}
@@ -37,7 +63,16 @@ export function DocArticle({ home = '/docs', slug, title, section, sectionNumber
           <div className="doc-actions">
             {/* A plain link, not `<Link>`: the answer is no page, the browser opens it. */}
             <a className="doc-source" href={markdown} type="text/markdown">
-              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                focusable="false"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
                 <path d="M3 6h18v12H3zM6 15V9l2.5 3L11 9v6M15 12l2 3 2-3M17 9v6" />
               </svg>
               View as Markdown
@@ -61,7 +96,9 @@ export function DocArticle({ home = '/docs', slug, title, section, sectionNumber
         <nav className="pager" aria-label="More pages">
           {previous ? (
             <Link href={previous.path} prefetch rel="prev">
-              <span className="pager-label"><span aria-hidden="true">← </span>Previous · {previous.section}</span>
+              <span className="pager-label">
+                <span aria-hidden="true">← </span>Previous · {previous.section}
+              </span>
               <span className="pager-title">{previous.title}</span>
             </Link>
           ) : (
@@ -69,7 +106,10 @@ export function DocArticle({ home = '/docs', slug, title, section, sectionNumber
           )}
           {next && (
             <Link href={next.path} prefetch rel="next">
-              <span className="pager-label">Next · {next.section}<span aria-hidden="true"> →</span></span>
+              <span className="pager-label">
+                Next · {next.section}
+                <span aria-hidden="true"> →</span>
+              </span>
               <span className="pager-title">{next.title}</span>
             </Link>
           )}

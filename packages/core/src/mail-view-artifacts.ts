@@ -40,6 +40,7 @@ export function computeMailViewArtifacts(root: string): MailViewsFile {
   const realRoot = realpathSync.native(root);
   const files: Record<string, { sha256: string; code: string }> = {};
   let jsx: { importSource: string } | undefined; // read with the first view: an app without one has no use for the setting
+
   for (const file of mailViewFiles(root)) {
     jsx ??= jsxOptions(realRoot);
     const real = mailViewPath(root, file);
@@ -47,8 +48,10 @@ export function computeMailViewArtifacts(root: string): MailViewsFile {
     const name = mailViewName(realRoot, real);
     const source = bytes.toString('utf8');
     const injected = source.includes('constructor') ? injectConstructorDependencies(source, name) : source;
+
     files[name] = { sha256: sha256(bytes), code: compileMailView(name, injected, { ...jsx, sourceName: basename(real) }) };
   }
+
   return { format: FORMAT, jsxImportSource: jsx?.importSource ?? '', files };
 }
 
@@ -60,23 +63,32 @@ export function computeMailViewArtifacts(root: string): MailViewsFile {
 export function writeMailViewArtifacts({ root }: { root: string }): { path: string; views: number } {
   const path = join(root, MAIL_VIEWS_FILE);
   const refused = unsafeGeneratedPath(root, path);
+
   if (refused !== undefined) throw new ConfigError(refused);
   const { files, jsxImportSource } = computeMailViewArtifacts(root);
   const names = Object.keys(files).sort();
+
   if (names.length === 0) {
     rmSync(path, { force: true });
+
     return { path, views: 0 };
   }
+
   const lines = names.map((name) => `  ${JSON.stringify(name)}: ${JSON.stringify(files[name])}`);
   const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(temporary, `{\n "format": ${FORMAT},\n "jsxImportSource": ${JSON.stringify(jsxImportSource)},\n "files": {\n${lines.join(',\n')}\n }\n}\n`);
+    writeFileSync(
+      temporary,
+      `{\n "format": ${FORMAT},\n "jsxImportSource": ${JSON.stringify(jsxImportSource)},\n "files": {\n${lines.join(',\n')}\n }\n}\n`,
+    );
     renameSync(temporary, path);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
   }
+
   return { path, views: names.length };
 }
 
@@ -98,27 +110,47 @@ export class PrecomputedMailViews {
   static load(root: string): PrecomputedMailViews {
     const file = join(root, MAIL_VIEWS_FILE);
     const refused = unreadableGeneratedPath(root, file);
+
     if (refused !== undefined) throw new ConfigError(refused);
     let text: string;
+
     try {
       text = readFileSync(file, 'utf8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new PrecomputedMailViews({});
-      throw new ConfigError(`${MAIL_VIEWS_FILE} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}) — run marmeon build again.`);
+      throw new ConfigError(
+        `${MAIL_VIEWS_FILE} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}) — run marmeon build again.`,
+      );
     }
-    const malformed = () => new ConfigError(`${MAIL_VIEWS_FILE} is not what marmeon build writes (format ${FORMAT}) — delete it and run marmeon build again.`);
+
+    const malformed = () =>
+      new ConfigError(
+        `${MAIL_VIEWS_FILE} is not what marmeon build writes (format ${FORMAT}) — delete it and run marmeon build again.`,
+      );
     let parsed: unknown;
+
     try {
       parsed = JSON.parse(text);
     } catch {
       throw malformed();
     }
+
     const { format, files, jsxImportSource } = (parsed ?? {}) as { format?: unknown; files?: unknown; jsxImportSource?: unknown };
-    if (format !== FORMAT || typeof jsxImportSource !== 'string' || typeof files !== 'object' || files === null || Array.isArray(files)) throw malformed();
+
+    if (
+      format !== FORMAT ||
+      typeof jsxImportSource !== 'string' ||
+      typeof files !== 'object' ||
+      files === null ||
+      Array.isArray(files)
+    )
+      throw malformed();
     for (const entry of Object.values(files)) {
       const { sha256, code } = (entry ?? {}) as { sha256?: unknown; code?: unknown };
+
       if (typeof entry !== 'object' || typeof sha256 !== 'string' || typeof code !== 'string') throw malformed();
     }
+
     return new PrecomputedMailViews(files as MailViewsFile['files'], jsxImportSource);
   }
 
@@ -126,6 +158,7 @@ export class PrecomputedMailViews {
   code(name: string, bytes: Uint8Array, jsxImportSource: string): string | undefined {
     if (this.#jsxImportSource !== jsxImportSource) return undefined;
     const entry = Object.hasOwn(this.#files, name) ? this.#files[name] : undefined;
+
     return entry !== undefined && entry.sha256 === sha256(bytes) ? entry.code : undefined;
   }
 }

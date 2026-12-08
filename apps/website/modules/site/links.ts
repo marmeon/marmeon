@@ -10,6 +10,8 @@ export const COMPANY_NAME = 'BespokeCode UG (haftungsbeschränkt)';
 export const COMPANY_URL = 'https://bespokecode.de';
 
 export const DOCS_URL = '/docs';
+/** The overview of the comparison pages; each comparison is `${COMPARE_URL}/<slug>`. */
+export const COMPARE_URL = '/compare';
 /** The docs page "Get started" leads to: the header's button and the menu's feature link both name it. */
 export const GET_STARTED_SLUG = 'installation';
 export const PACKAGES_URL = '/docs/packages';

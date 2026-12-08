@@ -14,6 +14,11 @@ export class ShowOfficeTwoFactorVerifyController extends Controller {
 
   async handle() {
     const { factors } = await this.#twoFactor.status();
-    return this.view('office::Challenge', { step: 'verify' as const, totp: factors.includes('totp'), passkey: factors.includes('passkey') });
+
+    return this.view('office::Challenge', {
+      step: 'verify' as const,
+      totp: factors.includes('totp'),
+      passkey: factors.includes('passkey'),
+    });
   }
 }

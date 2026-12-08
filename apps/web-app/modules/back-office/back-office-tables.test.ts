@@ -26,10 +26,26 @@ async function shown(table: string, values: Record<string, unknown>): Promise<st
 }
 
 describe('the tables of the back office, as the app migrated them', () => {
-  const requirement = (table: string) => app.make(SchemaRequirements).all().find((entry) => entry.table === table)!;
+  const requirement = (table: string) =>
+    app
+      .make(SchemaRequirements)
+      .all()
+      .find((entry) => entry.table === table)!;
 
   it.each([
-    ['office_users', { name: 'Zed', email: 'zed@office.example.com', role: 'viewer', password: 'hash', session_key: 'k'.repeat(32), created_at: NOW, updated_at: NOW }, ['password', 'session_key']],
+    [
+      'office_users',
+      {
+        name: 'Zed',
+        email: 'zed@office.example.com',
+        role: 'viewer',
+        password: 'hash',
+        session_key: 'k'.repeat(32),
+        created_at: NOW,
+        updated_at: NOW,
+      },
+      ['password', 'session_key'],
+    ],
     [
       'office_sign_ins',
       {
@@ -50,9 +66,21 @@ describe('the tables of the back office, as the app migrated them', () => {
       },
       ['remember_selector', 'remember_validator_hash', 'remember_previous_validator_hash'],
     ],
-    ['office_password_reset_tokens', { email: 'zed@office.example.com', token_hash: 't'.repeat(64), created_at: NOW }, ['token_hash']],
-    ['office_two_factor_authentications', { user_id: 0, secret: 'encrypted', confirmed_at: NOW, last_used_step: 7, created_at: NOW, updated_at: NOW }, ['secret']],
-    ['office_two_factor_recovery_codes', { user_id: 0, code_hash: 'h'.repeat(64), used_at: NOW, created_at: NOW, updated_at: NOW }, ['code_hash']],
+    [
+      'office_password_reset_tokens',
+      { email: 'zed@office.example.com', token_hash: 't'.repeat(64), created_at: NOW },
+      ['token_hash'],
+    ],
+    [
+      'office_two_factor_authentications',
+      { user_id: 0, secret: 'encrypted', confirmed_at: NOW, last_used_step: 7, created_at: NOW, updated_at: NOW },
+      ['secret'],
+    ],
+    [
+      'office_two_factor_recovery_codes',
+      { user_id: 0, code_hash: 'h'.repeat(64), used_at: NOW, created_at: NOW, updated_at: NOW },
+      ['code_hash'],
+    ],
     [
       'office_passkeys',
       {
@@ -74,15 +102,28 @@ describe('the tables of the back office, as the app migrated them', () => {
       },
       [],
     ],
-  ])('%s has exactly the columns the code requires, and a select-all shows none of the secrets', async (table, row, expectedSecrets) => {
-    const { columns, secrets = [] } = requirement(table);
-    const introspected = (await app.make(Connections).get<any>().introspection.getTables()).find((entry: { name: string }) => entry.name === table);
-    expect(introspected!.columns.map((column: { name: string }) => column.name).sort()).toEqual([...columns].sort());
-    // The secrets the code marks are the ones the stub marks: a column the code reads as a secret is never in a select-all.
-    expect([...secrets].sort()).toEqual([...expectedSecrets].sort());
-    const [{ id: editor }] = (await app.make(Connections).get().selectFrom('office_users').select('id').orderBy('id').execute()) as [{ id: number }];
-    expect(await shown(table, 'user_id' in row ? { ...row, user_id: editor } : row)).toEqual(columns.filter((column) => !secrets.includes(column)).sort());
-  });
+  ])(
+    '%s has exactly the columns the code requires, and a select-all shows none of the secrets',
+    async (table, row, expectedSecrets) => {
+      const { columns, secrets = [] } = requirement(table);
+      const introspected = (await app.make(Connections).get<any>().introspection.getTables()).find(
+        (entry: { name: string }) => entry.name === table,
+      );
+      expect(introspected!.columns.map((column: { name: string }) => column.name).sort()).toEqual([...columns].sort());
+      // The secrets the code marks are the ones the stub marks: a column the code reads as a secret is never in a select-all.
+      expect([...secrets].sort()).toEqual([...expectedSecrets].sort());
+      const [{ id: editor }] = (await app
+        .make(Connections)
+        .get()
+        .selectFrom('office_users')
+        .select('id')
+        .orderBy('id')
+        .execute()) as [{ id: number }];
+      expect(await shown(table, 'user_id' in row ? { ...row, user_id: editor } : row)).toEqual(
+        columns.filter((column) => !secrets.includes(column)).sort(),
+      );
+    },
+  );
 
   it('asks readiness for exactly the columns of `OFFICE_USERS_COLUMNS` on the editors’ table', () => {
     expect(requirement('office_users').columns).toEqual(OFFICE_USERS_COLUMNS);

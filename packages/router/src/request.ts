@@ -62,10 +62,14 @@ const MAX_DEPTH = 20;
 /** Nesting limit of a JSON body; far below where V8's own recursion gives out, far above any real payload. */
 const MAX_JSON_DEPTH = 256;
 
-export function createRequestState(request: Request, { maxBodyBytes = DEFAULT_MAX_BODY_BYTES, ip, nonce = new RequestNonce(), cookies }: RequestStateOptions = {}): RequestState {
+export function createRequestState(
+  request: Request,
+  { maxBodyBytes = DEFAULT_MAX_BODY_BYTES, ip, nonce = new RequestNonce(), cookies }: RequestStateOptions = {},
+): RequestState {
   const query = new URL(request.url).searchParams;
   let input: Promise<Input> | undefined;
   let read: Input | undefined;
+
   limits.set(request, maxBodyBytes);
 
   return {
@@ -73,6 +77,7 @@ export function createRequestState(request: Request, { maxBodyBytes = DEFAULT_MA
     input: () =>
       (input ??= parseInput(request).then((parsed) => {
         read = parsed;
+
         return parsed;
       })),
     inputRead: () => read,
@@ -93,20 +98,33 @@ export function createRequestState(request: Request, { maxBodyBytes = DEFAULT_MA
  * `trusted`: the proxies' addresses (`'*'` for all), or a check — the server's, which also knows CIDR ranges
  * (`SERVER_TRUSTED_PROXIES=10.0.0.0/8`). Addresses reach it without the IPv4-mapped `::ffff:` prefix.
  */
-export function clientIp(remote: string | undefined, forwardedFor: string | null, trusted: readonly string[] | ((address: string) => boolean)): string | undefined {
+export function clientIp(
+  remote: string | undefined,
+  forwardedFor: string | null,
+  trusted: readonly string[] | ((address: string) => boolean),
+): string | undefined {
   const normalize = (address: string) => address.trim().replace(/^::ffff:/, '');
+
   if (remote === undefined) return undefined;
   if (typeof trusted !== 'function' && trusted.includes('*')) {
     // The direct peer is the proxy: the entry it added — the right-most —, never one before it.
     const nearest = forwardedFor?.split(',').map(normalize).filter(Boolean).at(-1);
+
     return nearest ?? normalize(remote);
   }
-  const isTrusted = typeof trusted === 'function' ? (address: string) => trusted(normalize(address)) : (address: string) => trusted.includes(normalize(address));
+
+  const isTrusted =
+    typeof trusted === 'function'
+      ? (address: string) => trusted(normalize(address))
+      : (address: string) => trusted.includes(normalize(address));
+
   if (!isTrusted(remote) || !forwardedFor) return normalize(remote);
   const chain = forwardedFor.split(',').map(normalize).filter(Boolean);
+
   for (let i = chain.length - 1; i >= 0; i--) {
     if (!isTrusted(chain[i]!) || i === 0) return chain[i];
   }
+
   return normalize(remote);
 }
 
@@ -117,17 +135,30 @@ export function clientIp(remote: string | undefined, forwardedFor: string | null
 export const EXPECTS_JSON_VARY = ['Accept', 'X-Requested-With'] as const;
 
 /** Appends `names` to the `Vary` of `headers` (any spelling of the key), keeping what is there; `*` already covers all. */
-export function addVary(headers: Readonly<Record<string, string>> | undefined, names: readonly string[]): Record<string, string> & { vary: string } {
+export function addVary(
+  headers: Readonly<Record<string, string>> | undefined,
+  names: readonly string[],
+): Record<string, string> & { vary: string } {
   const rest: Record<string, string> = {};
   const listed: string[] = [];
+
   for (const [name, value] of Object.entries(headers ?? {})) {
-    if (name.toLowerCase() === 'vary') listed.push(...value.split(',').map((token) => token.trim()).filter(Boolean));
+    if (name.toLowerCase() === 'vary')
+      listed.push(
+        ...value
+          .split(',')
+          .map((token) => token.trim())
+          .filter(Boolean),
+      );
     else rest[name] = value;
   }
+
   if (!listed.includes('*')) {
     const known = new Set(listed.map((entry) => entry.toLowerCase()));
+
     for (const name of names) if (!known.has(name.toLowerCase())) listed.push(name);
   }
+
   return { ...rest, vary: listed.join(', ') };
 }
 
@@ -135,7 +166,9 @@ export function addVary(headers: Readonly<Record<string, string>> | undefined, n
 export function expectsJson(request: Request): boolean {
   const accept = request.headers.get('accept') ?? '';
   const first = accept.split(',')[0]!.split(';')[0]!.trim().toLowerCase();
+
   if (/[/+]json$/.test(first)) return true;
+
   return request.headers.get('x-requested-with') === 'XMLHttpRequest' && (first === '' || first === '*/*');
 }
 
@@ -144,17 +177,22 @@ function dropProtoKeys(root: object): void {
   // Parallel stacks instead of tuples: this runs over every node of a body up to the size limit.
   const nodes: object[] = [root];
   const depths: number[] = [1];
+
   while (nodes.length > 0) {
     const node = nodes.pop()!;
     const depth = depths.pop()!;
+
     if (depth > MAX_JSON_DEPTH) throw new HttpError(400, 'JSON body nested too deeply.');
     const record = node as Record<string, unknown>;
+
     for (const key in record) {
       if (key === '__proto__') {
         delete record[key];
         continue;
       }
+
       const value = record[key];
+
       if (typeof value === 'object' && value !== null) {
         nodes.push(value);
         depths.push(depth + 1);
@@ -165,14 +203,17 @@ function dropProtoKeys(root: object): void {
 
 async function parseInput(request: Request): Promise<Input> {
   const type = mediaType(request);
+
   if (request.method === 'GET' || request.method === 'HEAD' || request.body === null || type === undefined) {
     return build([]);
   }
 
   if (type === 'application/json' || type.endsWith('+json')) {
     const text = new TextDecoder().decode(await requestBytes(request));
+
     if (text.trim() === '') return build([]);
     let body: unknown;
+
     try {
       body = JSON.parse(text);
     } catch (error) {
@@ -180,27 +221,34 @@ async function parseInput(request: Request): Promise<Input> {
       if (error instanceof RangeError) throw new HttpError(400, 'JSON body nested too deeply.');
       throw new HttpError(400, 'Malformed JSON body.');
     }
+
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       throw new HttpError(400, 'The JSON body must be an object.');
     }
+
     dropProtoKeys(body);
+
     return { ...body };
   }
 
   if (type === 'application/x-www-form-urlencoded') {
     const form = new URLSearchParams(new TextDecoder().decode(await requestBytes(request)));
+
     return build(form);
   }
 
   if (type === 'multipart/form-data') {
     const bytes = await requestBytes(request);
+
     bodies.delete(request); // uploads are not kept in memory a second time
     let form: FormData;
+
     try {
       form = await new Response(bytes, { headers: { 'content-type': request.headers.get('content-type')! } }).formData();
     } catch {
       throw new HttpError(400, 'Malformed multipart body.');
     }
+
     return build(form);
   }
 
@@ -219,6 +267,7 @@ export function checkedBodyLimit(bytes: unknown, where: string): number {
   if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0) {
     throw new TypeError(`maxBodyBytes() takes a positive whole number of bytes — got ${String(bytes)} — ${where}.`);
   }
+
   return bytes;
 }
 
@@ -228,12 +277,16 @@ export function checkedBodyLimit(bytes: unknown, where: string): number {
  */
 export function lowerBodyLimit(request: Request, bytes: number): Promise<void> | undefined {
   const limit = Math.min(bytes, limits.get(request) ?? DEFAULT_MAX_BODY_BYTES);
+
   limits.set(request, limit);
   const tooLarge = () => new HttpError(413, `The request body exceeds ${limit} bytes.`);
   const declared = request.headers.get('content-length');
+
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) return Promise.reject(tooLarge());
   const read = sizes.get(request);
+
   if (!read) return undefined;
+
   return read.then((size) => {
     if (size > limit) throw tooLarge();
   });
@@ -251,17 +304,23 @@ const sizes = new WeakMap<Request, Promise<number>>();
  */
 export function requestBytes(request: Request): Promise<Uint8Array<ArrayBuffer>> {
   let bytes = bodies.get(request);
+
   if (!bytes) {
-    bytes = request.body === null ? Promise.resolve(new Uint8Array(0)) : readBody(request, limits.get(request) ?? DEFAULT_MAX_BODY_BYTES);
+    bytes =
+      request.body === null
+        ? Promise.resolve(new Uint8Array(0))
+        : readBody(request, limits.get(request) ?? DEFAULT_MAX_BODY_BYTES);
     bodies.set(request, bytes);
     // Only the first read counts: a later one on a body already taken fails, and must not stand in for its size.
     if (!sizes.has(request)) {
       // Keeps a failed read as it is, so a limit that applies later answers with that error. The branch nobody awaits is handled here.
       const size = bytes.then((body) => body.byteLength);
+
       size.catch(() => undefined);
       sizes.set(request, size);
     }
   }
+
   return bytes;
 }
 
@@ -269,28 +328,34 @@ export function requestBytes(request: Request): Promise<Uint8Array<ArrayBuffer>>
 async function readBody(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   const tooLarge = () => new HttpError(413, `The request body exceeds ${limit} bytes.`);
   const declared = Number(request.headers.get('content-length'));
+
   if (declared > limit) throw tooLarge();
 
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = request.body!.getReader();
+
   for (;;) {
     const { done, value } = await reader.read();
+
     if (done) break;
     size += value.byteLength;
     if (size > limit) {
       await reader.cancel();
       throw tooLarge();
     }
+
     chunks.push(value);
   }
 
   const body = new Uint8Array(size);
   let offset = 0;
+
   for (const chunk of chunks) {
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
+
   return body;
 }
 
@@ -306,10 +371,12 @@ type Node = { [key: string]: Node | string | File };
  */
 function build(entries: Iterable<[string, string | File]>): Input {
   const root: Node = Object.create(null);
+
   for (const [key, value] of entries) {
     if (typeof value !== 'string' && value.name === '' && value.size === 0) continue;
     assign(root, segments(key), value);
   }
+
   return finalize(root) as Input;
 }
 
@@ -320,22 +387,28 @@ function build(entries: Iterable<[string, string | File]>): Input {
  */
 function segments(key: string): string[] {
   let position = 0;
+
   while (position < key.length && key[position] !== '[' && key[position] !== ']') position++;
   if (position === 0 || position === key.length) return [key];
   if (key[position] === ']') return [key];
   const name = key.slice(0, position);
   const nested: string[] = [];
   let tooDeep = false;
+
   while (position < key.length) {
     const close = key.indexOf(']', position + 1);
+
     if (key[position] !== '[' || close === -1) return [key];
     const open = key.indexOf('[', position + 1);
+
     if (open !== -1 && open < close) return [key];
     if (nested.length < MAX_DEPTH) nested.push(key.slice(position + 1, close));
     else tooDeep = true;
     position = close + 1;
   }
+
   if (tooDeep) throw new HttpError(400, `Input "${name}" is nested too deeply.`);
+
   return [name, ...nested];
 }
 
@@ -349,17 +422,23 @@ function put(node: Node, key: string, value: Node | string | File): void {
 
 function assign(root: Node, path: string[], value: string | File): void {
   let node = root;
+
   for (let i = 0; i < path.length; i++) {
     const key = path[i] === '' ? String(nextIndexes.get(node) ?? 0) : path[i]!;
+
     if (key === '__proto__') return;
     if (i === path.length - 1) {
       put(node, key, value);
+
       return;
     }
+
     const child = node[key];
+
     if (typeof child === 'object' && !(child instanceof File)) node = child;
     else {
       const created: Node = Object.create(null);
+
       put(node, key, created);
       node = created;
     }
@@ -369,8 +448,11 @@ function assign(root: Node, path: string[], value: string | File): void {
 function finalize(node: Node | string | File): unknown {
   if (typeof node === 'string' || node instanceof File) return node;
   const keys = Object.keys(node);
+
   if (keys.length > 0 && keys.every((key, index) => key === String(index))) return keys.map((key) => finalize(node[key]!));
   const result: Record<string, unknown> = {};
+
   for (const key of keys) result[key] = finalize(node[key]!);
+
   return result;
 }

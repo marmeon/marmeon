@@ -61,6 +61,7 @@ export class Webhooks {
   define(name: string, definition: WebhookDefinition): this {
     if (this.#definitions.has(name)) throw new TypeError(withCode('H12', `Webhook [${name}] is defined twice.`));
     this.#definitions.set(name, compile(name, definition));
+
     return this;
   }
 
@@ -77,8 +78,10 @@ export class Webhooks {
 
 function compile(name: string, { scheme, secrets, tolerance }: WebhookDefinition): CompiledDefinition {
   const invalid = (reason: string) => new TypeError(withCode('H12', `Webhook [${name}]: ${reason}.`));
+
   if (!SCHEMES.includes(scheme)) throw invalid(`the scheme must be 'standard', 'stripe' or 'github'`);
   const list = typeof secrets === 'string' ? [secrets] : [...secrets];
+
   if (list.length === 0) throw invalid('needs at least one secret');
 
   const keys = list.map((secret, index) => {
@@ -86,24 +89,35 @@ function compile(name: string, { scheme, secrets, tolerance }: WebhookDefinition
     if (scheme === 'standard') {
       const encoded = /^whsec_([A-Za-z0-9+/]+={0,2})$/.exec(secret)?.[1];
       const key = encoded === undefined ? undefined : Buffer.from(encoded, 'base64');
+
       if (key === undefined || key.byteLength < MIN_STANDARD_SECRET_BYTES) {
-        throw invalid(`secret ${index + 1} must be 'whsec_' and the base64 of at least ${MIN_STANDARD_SECRET_BYTES} bytes, as the sender shows it`);
+        throw invalid(
+          `secret ${index + 1} must be 'whsec_' and the base64 of at least ${MIN_STANDARD_SECRET_BYTES} bytes, as the sender shows it`,
+        );
       }
+
       return key;
     }
-    if (secret.length < MIN_PLAIN_SECRET_LENGTH) throw invalid(`secret ${index + 1} must have at least ${MIN_PLAIN_SECRET_LENGTH} characters`);
+
+    if (secret.length < MIN_PLAIN_SECRET_LENGTH)
+      throw invalid(`secret ${index + 1} must have at least ${MIN_PLAIN_SECRET_LENGTH} characters`);
+
     return Buffer.from(secret, 'utf8');
   });
 
   let toleranceSeconds = DEFAULT_TOLERANCE_SECONDS;
+
   if (tolerance !== undefined) {
     try {
       toleranceSeconds = Math.floor(durationToSeconds(tolerance));
     } catch {
       throw invalid('the tolerance is not a span of time');
     }
-    if (!(toleranceSeconds >= 1 && toleranceSeconds <= MAX_TOLERANCE_SECONDS)) throw invalid('the tolerance must be between 1 second and 30 minutes');
+
+    if (!(toleranceSeconds >= 1 && toleranceSeconds <= MAX_TOLERANCE_SECONDS))
+      throw invalid('the tolerance must be between 1 second and 30 minutes');
   }
+
   return { scheme, keys, toleranceSeconds };
 }
 
@@ -129,48 +143,67 @@ function claimOf(scheme: WebhookScheme, headers: Headers): Claim | undefined {
     const id = headers.get('webhook-id');
     const timestamp = headers.get('webhook-timestamp');
     const header = headers.get('webhook-signature');
+
     if (id === null || timestamp === null || header === null || !ID.test(id) || !TIMESTAMP.test(timestamp)) return undefined;
     // A repeated header arrives joined with ", ": a sender writes one header, entries separated by a space.
     if (header.includes(', ')) return undefined;
     const entries = header.split(' ');
+
     if (entries.length > MAX_SIGNATURES) return undefined;
     const signatures = entries.flatMap((entry) => {
       const encoded = BASE64_SIGNATURE.exec(entry)?.[1];
+
       return encoded === undefined ? [] : [Buffer.from(encoded, 'base64')];
     });
+
     return { id, timestamp: Number(timestamp), prefix: `${id}.${timestamp}.`, signatures };
   }
 
   if (scheme === 'stripe') {
     const header = headers.get('stripe-signature');
+
     if (header === null) return undefined;
     const pairs = header.split(',');
+
     if (pairs.length > MAX_SIGNATURES + 1 || !pairs.every((pair) => PAIR.test(pair))) return undefined;
     const times = pairs.filter((pair) => pair.startsWith('t='));
     const time = times[0]?.slice(2);
+
     if (times.length !== 1 || time === undefined || !TIMESTAMP.test(time)) return undefined;
     const signatures = pairs.flatMap((pair) => {
       const hex = pair.startsWith('v1=') ? pair.slice(3) : '';
+
       return HEX_SIGNATURE.test(hex) ? [Buffer.from(hex, 'hex')] : [];
     });
+
     return { id: undefined, timestamp: Number(time), prefix: `${time}.`, signatures };
   }
 
   const hex = GITHUB_SIGNATURE.exec(headers.get('x-hub-signature-256') ?? '')?.[1];
+
   if (hex === undefined) return undefined;
   const delivery = headers.get('x-github-delivery');
-  return { id: delivery !== null && ID.test(delivery) ? delivery : undefined, timestamp: undefined, prefix: '', signatures: [Buffer.from(hex, 'hex')] };
+
+  return {
+    id: delivery !== null && ID.test(delivery) ? delivery : undefined,
+    timestamp: undefined,
+    prefix: '',
+    signatures: [Buffer.from(hex, 'hex')],
+  };
 }
 
 /** Whether any key signed the claim's prefix and the body into any of its signatures — every pair is compared, none stops the others. */
 function signedBy(keys: readonly Buffer[], { prefix, signatures }: Claim, body: Uint8Array): boolean {
   let matched = false;
+
   for (const key of keys) {
     const expected = createHmac('sha256', key).update(prefix).update(body).digest();
+
     for (const signature of signatures) {
       if (signature.byteLength === expected.byteLength && timingSafeEqual(expected, signature)) matched = true;
     }
   }
+
   return matched;
 }
 
@@ -203,7 +236,10 @@ export function verifyWebhook(name: string): MiddlewareClass<{}, { webhook: Webh
     static [START_CHECK](container: Resolver, route: string): void {
       if (container.make(Webhooks).has(name)) return;
       throw new Error(
-        withCode('H12', `Webhook [${name}] is not defined, but ${route} uses verifyWebhook('${name}'). Define it in a provider's boot(): app.container.make(Webhooks).define('${name}', { scheme: 'standard', secrets: … }).`),
+        withCode(
+          'H12',
+          `Webhook [${name}] is not defined, but ${route} uses verifyWebhook('${name}'). Define it in a provider's boot(): app.container.make(Webhooks).define('${name}', { scheme: 'standard', secrets: … }).`,
+        ),
       );
     }
 
@@ -217,23 +253,39 @@ export function verifyWebhook(name: string): MiddlewareClass<{}, { webhook: Webh
 
     async handle(ctx: HttpContext, next: Next<{ webhook: WebhookContext }>): Promise<Response> {
       const definition = this.#webhooks.definition(name);
-      if (!definition) throw new Error(withCode('H12', `Webhook [${name}] is not defined. Define it with Webhooks.define('${name}', …).`));
+
+      if (!definition)
+        throw new Error(withCode('H12', `Webhook [${name}] is not defined. Define it with Webhooks.define('${name}', …).`));
 
       // The headers and the time first: a request that cannot be right is refused before its body is read.
       const claim = claimOf(definition.scheme, ctx.request.headers);
+
       if (claim === undefined || claim.signatures.length === 0) return REFUSED();
-      if (claim.timestamp !== undefined && Math.abs(Math.floor(this.#clock.now() / 1000) - claim.timestamp) > definition.toleranceSeconds) return REFUSED();
+      if (
+        claim.timestamp !== undefined &&
+        Math.abs(Math.floor(this.#clock.now() / 1000) - claim.timestamp) > definition.toleranceSeconds
+      )
+        return REFUSED();
 
       // The bytes that are checked are the bytes `ctx.input()` parses: the router reads the body once.
       const bytes = await requestBytes(ctx.request);
+
       if (!signedBy(definition.keys, claim, bytes)) return REFUSED();
 
-      return next({ webhook: { id: claim.id, timestamp: claim.timestamp === undefined ? undefined : new Date(claim.timestamp * 1000), body: new TextDecoder().decode(bytes) } });
+      return next({
+        webhook: {
+          id: claim.id,
+          timestamp: claim.timestamp === undefined ? undefined : new Date(claim.timestamp * 1000),
+          body: new TextDecoder().decode(bytes),
+        },
+      });
     }
   };
+
   MADE.add(VerifyWebhook);
   // Readable in `route:list` and stack traces.
   Object.defineProperty(VerifyWebhook, 'name', { value: `verifyWebhook:${name}` });
+
   return VerifyWebhook;
 }
 
@@ -243,18 +295,28 @@ export function verifyWebhook(name: string): MiddlewareClass<{}, { webhook: Webh
  *
  * @internal
  */
-export function signWebhook(scheme: WebhookScheme, secret: string, body: string, { id = randomUUID(), timestamp = new Date() }: { id?: string; timestamp?: Date } = {}): Record<string, string> {
+export function signWebhook(
+  scheme: WebhookScheme,
+  secret: string,
+  body: string,
+  { id = randomUUID(), timestamp = new Date() }: { id?: string; timestamp?: Date } = {},
+): Record<string, string> {
   const seconds = Math.floor(timestamp.getTime() / 1000);
   const sign = (key: Buffer, content: string) => createHmac('sha256', key).update(content);
+
   if (scheme === 'standard') {
     const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+
     return {
       'webhook-id': id,
       'webhook-timestamp': String(seconds),
       'webhook-signature': `v1,${sign(key, `${id}.${seconds}.${body}`).digest('base64')}`,
     };
   }
+
   const key = Buffer.from(secret, 'utf8');
+
   if (scheme === 'stripe') return { 'stripe-signature': `t=${seconds},v1=${sign(key, `${seconds}.${body}`).digest('hex')}` };
+
   return { 'x-hub-signature-256': `sha256=${sign(key, body).digest('hex')}`, 'x-github-delivery': id };
 }

@@ -8,11 +8,22 @@ import { useTable, type Table } from './table.ts';
 
 export function untyped(data: AnyTableData) {
   const table = useTable(data);
+
   void table.run('anything', table.rows[0]!);
   void table.runBulk('anything');
 }
 
-type WithInput = TableData<{ id: number }, 'name', never, 'setRole', 'setRole', never, 'name', { setRole: { role: string } }, { setRole: { role: string } }>;
+type WithInput = TableData<
+  { id: number },
+  'name',
+  never,
+  'setRole',
+  'setRole',
+  never,
+  'name',
+  { setRole: { role: string } },
+  { setRole: { role: string } }
+>;
 
 export function typed(table: Table<WithInput>) {
   void table.run('setRole', table.rows[0]!, { input: { role: 'admin' } });
@@ -23,7 +34,20 @@ export function typed(table: Table<WithInput>) {
   void table.runBulk('setRole');
 }
 
-type WithAnswers = TableData<{ id: number }, 'name', 'status' | 'joined', 'archive', 'archive', never, 'name', {}, {}, { status: 'select'; joined: 'dateRange' }, { archive: TableAnswer<{ at: string }> }, { archive: TableAnswer<{ count: number }> }>;
+type WithAnswers = TableData<
+  { id: number },
+  'name',
+  'status' | 'joined',
+  'archive',
+  'archive',
+  never,
+  'name',
+  {},
+  {},
+  { status: 'select'; joined: 'dateRange' },
+  { archive: TableAnswer<{ at: string }> },
+  { archive: TableAnswer<{ count: number }> }
+>;
 
 export function answered(table: Table<WithAnswers>) {
   expectTypeOf(table.filter('status')?.options).toEqualTypeOf<readonly string[] | undefined>();

@@ -16,6 +16,7 @@ export class DevProcesses {
 
   add(process: DevProcess): this {
     this.#processes.set(process.name, process);
+
     return this;
   }
 

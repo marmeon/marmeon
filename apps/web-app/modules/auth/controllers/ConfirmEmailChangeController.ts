@@ -22,7 +22,9 @@ export class ConfirmEmailChangeController extends Controller {
   }
 
   async handle(ctx: HttpContext<Authenticated, { id: string; token: string }>) {
-    const changed = await this.#emailChange.confirm(ctx.params.id, ctx.params.token, (id, email, at) => this.#users.applyEmailChange(id, email, at));
+    const changed = await this.#emailChange.confirm(ctx.params.id, ctx.params.token, (id, email, at) =>
+      this.#users.applyEmailChange(id, email, at),
+    );
     if (!changed.ok) {
       // A valid signature proves the app made the link — not that it is yours.
       if (changed.error.kind === 'not-found') abort(404);
@@ -31,6 +33,11 @@ export class ConfirmEmailChangeController extends Controller {
       // Registered (or changed to) by another account since: the unique index decided, the link is used up.
       abort(409, this.#translator.get('auth.email_change.taken'));
     }
-    return this.redirect().route(HOME).flash('toast', { kind: 'success', message: this.#translator.get('auth.email_change.done', { email: changed.value.email }) });
+    return this.redirect()
+      .route(HOME)
+      .flash('toast', {
+        kind: 'success',
+        message: this.#translator.get('auth.email_change.done', { email: changed.value.email }),
+      });
   }
 }

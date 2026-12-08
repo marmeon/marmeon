@@ -6,7 +6,27 @@ import { describe, expect, it } from 'vitest';
 import { upgradeGuide } from '../packages/cli/src/framework/upgrade-guide.ts';
 import { parseVersion } from '../packages/cli/src/framework/versions.ts';
 import { frameworkPackages } from './packages.ts';
-import { check, checkApiLabelWorkflow, checkCanaryWorkflow, checkPackageNames, checkPublishConfig, checkChangelogs, checkCodeqlWorkflow, checkCiWorkflow, checkLabelWorkflow, checkReleaseConfig, checkScorecardWorkflow, checkTrust, checkUpgrading, checkVersion, checkWorkflow, CHANGESETS_UNTIL, packagesNewSinceLastRelease, runScripts, UPGRADING_ANCHORS } from './check-release.ts';
+import {
+  check,
+  checkApiLabelWorkflow,
+  checkCanaryWorkflow,
+  checkPackageNames,
+  checkPublishConfig,
+  checkChangelogs,
+  checkCodeqlWorkflow,
+  checkCiWorkflow,
+  checkLabelWorkflow,
+  checkReleaseConfig,
+  checkScorecardWorkflow,
+  checkTrust,
+  checkUpgrading,
+  checkVersion,
+  checkWorkflow,
+  CHANGESETS_UNTIL,
+  packagesNewSinceLastRelease,
+  runScripts,
+  UPGRADING_ANCHORS,
+} from './check-release.ts';
 import { tempDir } from './test/temp-dir.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -14,7 +34,9 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** A repository with nothing but this UPGRADING.md. */
 function repositoryWith(upgrading: string): string {
   const directory = tempDir('marmeon-check-release-');
+
   writeFileSync(join(directory, 'UPGRADING.md'), upgrading);
+
   return directory;
 }
 
@@ -45,13 +67,16 @@ const anchors = {
 function pinOf(workflow: string, action: string): string {
   const name = action.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`${name}@[0-9a-f]{40} # v[\\w.]+`).exec(workflow);
+
   if (!match) throw new Error(`no pinned ${action} in the workflow`);
+
   return match[0];
 }
 
 /** The problems found against those wanted — both in the message: Vitest shortens the lists in its own ("[ Array(1) ]"). */
 function expectProblems(problems: readonly string[], wanted: readonly string[]): void {
   const list = (items: readonly string[]) => (items.length === 0 ? 'nothing' : items.join(' | '));
+
   expect(problems, `found: ${list(problems)} — wanted: ${list(wanted)}`).toEqual(wanted);
 }
 
@@ -60,14 +85,23 @@ describe('checkUpgrading — before the first release', () => {
     const [low, high] = [parseVersion('0.0.0'), parseVersion('999.0.0')];
     const sections = upgradeGuide(readFileSync(join(root, 'UPGRADING.md'), 'utf8'), low!, high!);
     const listed = Object.keys(UPGRADING_ANCHORS);
-    expect(sections.map((section) => section.version.text).filter((version) => listed.includes(version)).sort()).toEqual(listed.sort());
+
+    expect(
+      sections
+        .map((section) => section.version.text)
+        .filter((version) => listed.includes(version))
+        .sort(),
+    ).toEqual(listed.sort());
     for (const section of sections.filter((s) => listed.includes(s.version.text))) {
-      expect(section.entries.map((e) => e.anchor).sort(), section.version.text).toEqual([...UPGRADING_ANCHORS[section.version.text]!].sort());
+      expect(section.entries.map((e) => e.anchor).sort(), section.version.text).toEqual(
+        [...UPGRADING_ANCHORS[section.version.text]!].sort(),
+      );
     }
   });
 
   it('passes the repository’s UPGRADING.md', () => {
     const problems = checkUpgrading(root, UPGRADING_ANCHORS, frameworkPackages(root)[0]?.manifest.version);
+
     expect(problems, problems.join('\n')).toEqual([]);
   });
 
@@ -82,7 +116,9 @@ describe('checkUpgrading — before the first release', () => {
   });
 
   it('still refuses a placeholder', () => {
-    expectProblems(checkUpgrading(repositoryWith(`${unreleased}\n<!-- the entries of 0.2.0 -->\n`), {}), ['UPGRADING.md still has a placeholder or a comment']);
+    expectProblems(checkUpgrading(repositoryWith(`${unreleased}\n<!-- the entries of 0.2.0 -->\n`), {}), [
+      'UPGRADING.md still has a placeholder or a comment',
+    ]);
   });
 });
 
@@ -90,6 +126,7 @@ describe('checkUpgrading — from the first release on', () => {
   it('passes every listed entry under its release — a step heading inside a release keeps the release as the section', () => {
     // The problems as the message too: Vitest shortens the list in its own ("[ Array(1) ]").
     const problems = checkUpgrading(repositoryWith(released()), anchors);
+
     expect(problems, problems.join('\n')).toEqual([]);
   });
 
@@ -106,8 +143,14 @@ describe('checkUpgrading — from the first release on', () => {
   });
 
   it('names an entry that moved into another release', () => {
-    const moved = released('').replace('## Upgrading to 0.2.0 from 0.1.0\n', `## Upgrading to 0.2.0 from 0.1.0\n\n${entry('Low: a change of 0.3.0')}`);
-    expectProblems(checkUpgrading(repositoryWith(moved), anchors), ['UPGRADING.md: #low-a-change-of-030 (an entry of 0.3.0) is under 0.2.0']);
+    const moved = released('').replace(
+      '## Upgrading to 0.2.0 from 0.1.0\n',
+      `## Upgrading to 0.2.0 from 0.1.0\n\n${entry('Low: a change of 0.3.0')}`,
+    );
+
+    expectProblems(checkUpgrading(repositoryWith(moved), anchors), [
+      'UPGRADING.md: #low-a-change-of-030 (an entry of 0.3.0) is under 0.2.0',
+    ]);
   });
 
   it('names a listed release whose section is gone', () => {
@@ -119,6 +162,7 @@ describe('checkUpgrading — from the first release on', () => {
 
   it('names an entry without its impact or its likelihood', () => {
     const vague = released().replace(entry('Medium: a change of 0.2.0'), '#### A change of 0.2.0\n\nWhat changed.\n');
+
     expectProblems(checkUpgrading(repositoryWith(vague), { ...anchors, '0.2.0': ['a-change-of-020'] }), [
       'UPGRADING.md: "#### A change of 0.2.0" — an entry starts with its impact (High:, Medium:, Low:)',
       'UPGRADING.md: #a-change-of-020 does not say its likelihood of impact',
@@ -129,7 +173,8 @@ describe('checkUpgrading — from the first release on', () => {
 const section = (heading: string, body = entry('Low: a change of 0.2.0')) => `${unreleased}\n${heading}\n\n${body}`;
 
 describe('checkUpgrading — the headings', () => {
-  const wanted = (heading: string) => `UPGRADING.md: "${heading}" — a release's section is headed exactly "## Upgrading to <x.y.z> from <x.y.z>"`;
+  const wanted = (heading: string) =>
+    `UPGRADING.md: "${heading}" — a release's section is headed exactly "## Upgrading to <x.y.z> from <x.y.z>"`;
 
   it('refuses a section without its "from"', () => {
     expectProblems(checkUpgrading(repositoryWith(section('## Upgrading to 0.2.0')), {}), [
@@ -146,15 +191,23 @@ describe('checkUpgrading — the headings', () => {
   });
 
   it('refuses a lower-case heading', () => {
-    expectProblems(checkUpgrading(repositoryWith(section('## upgrading to 0.2.0 from 0.1.0', '')), {}), [wanted('## upgrading to 0.2.0 from 0.1.0')]);
+    expectProblems(checkUpgrading(repositoryWith(section('## upgrading to 0.2.0 from 0.1.0', '')), {}), [
+      wanted('## upgrading to 0.2.0 from 0.1.0'),
+    ]);
   });
 
   it('refuses a version that is no x.y.z', () => {
-    expectProblems(checkUpgrading(repositoryWith(section('## Upgrading to 0.2 from 0.1', '')), {}), [wanted('## Upgrading to 0.2 from 0.1')]);
+    expectProblems(checkUpgrading(repositoryWith(section('## Upgrading to 0.2 from 0.1', '')), {}), [
+      wanted('## Upgrading to 0.2 from 0.1'),
+    ]);
   });
 
   it('keeps an ordinary step heading inside a release', () => {
-    const page = section('## Upgrading to 0.2.0 from 0.1.0', `### Upgrading the session table\n\n${entry('Low: a change of 0.2.0')}`);
+    const page = section(
+      '## Upgrading to 0.2.0 from 0.1.0',
+      `### Upgrading the session table\n\n${entry('Low: a change of 0.2.0')}`,
+    );
+
     expectProblems(checkUpgrading(repositoryWith(page), { '0.2.0': ['low-a-change-of-020'] }), []);
   });
 
@@ -175,11 +228,15 @@ describe('checkUpgrading — bound to the version', () => {
 
   it('refuses a section that does not go up', () => {
     const problems = checkUpgrading(repositoryWith(section('## Upgrading to 0.1.0 from 0.1.0')), { '0.1.0': listed['0.2.0'] });
-    expectProblems(problems, ['UPGRADING.md: "## Upgrading to 0.1.0 from 0.1.0" — a release upgrades from a lower version to a higher one']);
+
+    expectProblems(problems, [
+      'UPGRADING.md: "## Upgrading to 0.1.0 from 0.1.0" — a release upgrades from a lower version to a higher one',
+    ]);
   });
 
   it('accepts the section of a rejected breaking release moved to the patch that replaced it', () => {
     const moved = section('## Upgrading to 1.0.1 from 0.9.3');
+
     expectProblems(checkUpgrading(repositoryWith(moved), { '1.0.1': ['low-a-change-of-020'] }, '1.0.1'), []);
   });
 
@@ -214,21 +271,30 @@ describe('checkUpgrading — bound to the version', () => {
   it('starts 1.0.0 from any 0.y.z and 2.0.0 from 1.x only', () => {
     const at = (version: string, from: string) =>
       checkUpgrading(repositoryWith(section(`## Upgrading to ${version} from ${from}`)), { [version]: listed['0.2.0'] }, version);
+
     expectProblems(at('1.0.0', '0.7.2'), []);
     expectProblems(at('2.0.0', '1.8.4'), []);
-    expectProblems(at('2.0.0', '0.9.0'), ['UPGRADING.md: the section of 2.0.0 upgrades from 0.9.0, but it starts from 1.x — "## Upgrading to 2.0.0 from <a 1.x version>"']);
-    expect(at('1.0.0', '1.0.0')).toContain('UPGRADING.md: "## Upgrading to 1.0.0 from 1.0.0" — a release upgrades from a lower version to a higher one');
+    expectProblems(at('2.0.0', '0.9.0'), [
+      'UPGRADING.md: the section of 2.0.0 upgrades from 0.9.0, but it starts from 1.x — "## Upgrading to 2.0.0 from <a 1.x version>"',
+    ]);
+    expect(at('1.0.0', '1.0.0')).toContain(
+      'UPGRADING.md: "## Upgrading to 1.0.0 from 1.0.0" — a release upgrades from a lower version to a higher one',
+    );
   });
 
   it('refuses the placeholder the release preparation writes', () => {
-    const placeholder = '<!-- One entry per breaking pull request: #12, #14 — then list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->';
+    const placeholder =
+      '<!-- One entry per breaking pull request: #12, #14 — then list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->';
+
     expect(checkUpgrading(repositoryWith(section('## Upgrading to 0.2.0 from 0.1.2', placeholder)), listed, '0.2.0')).toContain(
       'UPGRADING.md still has a placeholder or a comment',
     );
   });
 
   it('refuses a section whose versions are no plain x.y.z', () => {
-    expect(checkUpgrading(repositoryWith(section('## Upgrading to 0.02.0 from 0.1.0')), {}).join('\n')).toContain('plain versions');
+    expect(checkUpgrading(repositoryWith(section('## Upgrading to 0.02.0 from 0.1.0')), {}).join('\n')).toContain(
+      'plain versions',
+    );
   });
 });
 
@@ -244,7 +310,10 @@ describe('release candidates', () => {
 describe('prereleases', () => {
   it('refuses a prerelease version', () => {
     const problems = checkUpgrading(repositoryWith(unreleased), {}, '0.2.0-beta.0');
-    expectProblems(problems, ['the packages are at 0.2.0-beta.0 — prerelease versions are not supported by this check: the sections of UPGRADING.md cannot be bound to them']);
+
+    expectProblems(problems, [
+      'the packages are at 0.2.0-beta.0 — prerelease versions are not supported by this check: the sections of UPGRADING.md cannot be bound to them',
+    ]);
   });
 });
 
@@ -254,17 +323,21 @@ function write(directory: string, files: Record<string, unknown>): string {
     mkdirSync(join(directory, path, '..'), { recursive: true });
     writeFileSync(join(directory, path), typeof content === 'string' ? content : JSON.stringify(content));
   }
+
   return directory;
 }
 
 const manifest = (name: string, version: string, extra: object = {}) => ({ name, version, ...extra });
-const changelog = (name: string, ...sections: [version: string, body: string][]) => `# ${name}\n\n${sections.map(([version, body]) => `## ${version}\n\n${body}\n`).join('\n')}`;
+const changelog = (name: string, ...sections: [version: string, body: string][]) =>
+  `# ${name}\n\n${sections.map(([version, body]) => `## ${version}\n\n${body}\n`).join('\n')}`;
 
 /** A repository of two published packages (and a private one) at `version`. */
 function repositoryOfPackages(version = '0.1.2', extra: Record<string, unknown> = {}): string {
   return write(repositoryWith(unreleased), {
     'packages/core/package.json': manifest('@marmeon/core', version),
-    'packages/http/package.json': manifest('@marmeon/http', version, { dependencies: { '@marmeon/core': 'workspace:*', valibot: '^1.0.0' } }),
+    'packages/http/package.json': manifest('@marmeon/http', version, {
+      dependencies: { '@marmeon/core': 'workspace:*', valibot: '^1.0.0' },
+    }),
     'packages/private/package.json': manifest('@marmeon/private', '9.9.9', { private: true }),
     ...extra,
   });
@@ -283,18 +356,27 @@ describe('checkVersion', () => {
 
   it('refuses two versions', () => {
     const directory = repositoryOfPackages('0.1.2', { 'packages/http/package.json': manifest('@marmeon/http', '0.1.3') });
-    expectProblems(problemsOf(directory), ['the packages have 2 versions (0.1.2: @marmeon/core; 0.1.3: @marmeon/http) — one version for all (pnpm release:prepare)']);
+
+    expectProblems(problemsOf(directory), [
+      'the packages have 2 versions (0.1.2: @marmeon/core; 0.1.3: @marmeon/http) — one version for all (pnpm release:prepare)',
+    ]);
   });
 
   it('wants every internal range workspace:*, in dependencies, peers and optional dependencies', () => {
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
-      const directory = repositoryOfPackages('0.1.2', { 'packages/http/package.json': manifest('@marmeon/http', '0.1.2', { [field]: { '@marmeon/core': '^0.1.2' } }) });
+      const directory = repositoryOfPackages('0.1.2', {
+        'packages/http/package.json': manifest('@marmeon/http', '0.1.2', { [field]: { '@marmeon/core': '^0.1.2' } }),
+      });
+
       expect(problemsOf(directory).join('\n')).toContain(`@marmeon/http: ${field}["@marmeon/core"] is "^0.1.2"`);
     }
   });
 
   it('lets a range on a package that is not a framework package be anything', () => {
-    const directory = repositoryOfPackages('0.1.2', { 'packages/http/package.json': manifest('@marmeon/http', '0.1.2', { dependencies: { '@marmeon/private': '^1.0.0' } }) });
+    const directory = repositoryOfPackages('0.1.2', {
+      'packages/http/package.json': manifest('@marmeon/http', '0.1.2', { dependencies: { '@marmeon/private': '^1.0.0' } }),
+    });
+
     expectProblems(problemsOf(directory), []);
   });
 });
@@ -304,20 +386,42 @@ describe('checkPackageNames — the names the stage job accepts', () => {
 
   it('passes the repository and the unscoped names', () => {
     expectProblems(checkPackageNames(frameworkPackages(root)), []);
-    expectProblems(problemsOf(repositoryOfPackages('0.1.2', { 'packages/cli/package.json': manifest('marmeon', '0.1.2'), 'packages/create/package.json': manifest('create-marmeon', '0.1.2') })), []);
+    expectProblems(
+      problemsOf(
+        repositoryOfPackages('0.1.2', {
+          'packages/cli/package.json': manifest('marmeon', '0.1.2'),
+          'packages/create/package.json': manifest('create-marmeon', '0.1.2'),
+        }),
+      ),
+      [],
+    );
   });
 
   it('refuses a published package the stage job would stop at, and ignores a private one', () => {
     for (const name of ['@marmeon/Upper', '@marmeon/with_underscore', '@marmeon/a/b', '@other/x', 'marmeon-extra']) {
       const directory = repositoryOfPackages('0.1.2', { 'packages/odd/package.json': manifest(name, '0.1.2') });
+
       expect(problemsOf(directory).join('\n'), name).toContain(`${name}: not a name the stage job accepts`);
     }
-    expectProblems(problemsOf(repositoryOfPackages('0.1.2', { 'packages/odd/package.json': manifest('Odd Name', '0.1.2', { private: true }) })), []);
+
+    expectProblems(
+      problemsOf(
+        repositoryOfPackages('0.1.2', { 'packages/odd/package.json': manifest('Odd Name', '0.1.2', { private: true }) }),
+      ),
+      [],
+    );
   });
 });
 
 describe('checkPublishConfig — the manifests the stage job accepts', () => {
-  const problemsOf = (config: unknown) => checkPublishConfig(frameworkPackages(repositoryOfPackages('0.1.2', { 'packages/odd/package.json': manifest('@marmeon/odd', '0.1.2', config === undefined ? {} : { publishConfig: config }) })));
+  const problemsOf = (config: unknown) =>
+    checkPublishConfig(
+      frameworkPackages(
+        repositoryOfPackages('0.1.2', {
+          'packages/odd/package.json': manifest('@marmeon/odd', '0.1.2', config === undefined ? {} : { publishConfig: config }),
+        }),
+      ),
+    );
 
   it('passes the repository, and the source shape with exports', () => {
     expectProblems(checkPublishConfig(frameworkPackages(root)), []);
@@ -326,13 +430,24 @@ describe('checkPublishConfig — the manifests the stage job accepts', () => {
   });
 
   it('refuses an extra key, another value and a publishConfig that is no object', () => {
-    for (const config of [{ access: 'public', provenance: true, registry: 'https://registry.example' }, { 'https-proxy': 'x' }, { access: 'restricted' }, { provenance: false }, 'x', null, []]) {
+    for (const config of [
+      { access: 'public', provenance: true, registry: 'https://registry.example' },
+      { 'https-proxy': 'x' },
+      { access: 'restricted' },
+      { provenance: false },
+      'x',
+      null,
+      [],
+    ]) {
       expect(problemsOf(config).join('\n'), JSON.stringify(config)).toContain('@marmeon/odd: publishConfig holds more than');
     }
   });
 
   it('runs inside check()', () => {
-    const directory = repositoryOfPackages('0.1.2', { 'packages/odd/package.json': manifest('@marmeon/odd', '0.1.2', { publishConfig: { registry: 'https://registry.example' } }) });
+    const directory = repositoryOfPackages('0.1.2', {
+      'packages/odd/package.json': manifest('@marmeon/odd', '0.1.2', { publishConfig: { registry: 'https://registry.example' } }),
+    });
+
     expect(check(directory).join('\n')).toContain('@marmeon/odd: publishConfig holds more than');
   });
 });
@@ -355,16 +470,21 @@ describe('checkChangelogs', () => {
   it('lets sections differ up to the last per-package version', () => {
     expect(CHANGESETS_UNTIL).toBe('0.1.2');
     const files = { ...same('0.1.2'), 'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['0.1.2', '- Something else']) };
+
     expectProblems(problemsOf(repositoryOfPackages('0.1.2', files)), []);
   });
 
   it('refuses a section that differs in one package after the per-package sections', () => {
     const files = { ...same('0.1.3'), 'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['0.1.3', '- Something else']) };
-    expectProblems(problemsOf(repositoryOfPackages('0.1.3', files)), ["The \"## 0.1.3\" section of @marmeon/http differs from @marmeon/core's."]);
+
+    expectProblems(problemsOf(repositoryOfPackages('0.1.3', files)), [
+      'The "## 0.1.3" section of @marmeon/http differs from @marmeon/core\'s.',
+    ]);
   });
 
   it('refuses a package whose first section is an older version', () => {
     const files = { ...same('0.1.3'), 'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['0.1.2', '- Old']) };
+
     expectProblems(problemsOf(repositoryOfPackages('0.1.3', files)), [
       '@marmeon/http: packages/http/CHANGELOG.md: its first section is "## 0.1.2", but the package is at 0.1.3 — pnpm release:prepare writes it',
     ]);
@@ -372,18 +492,30 @@ describe('checkChangelogs', () => {
 
   it('refuses an Unreleased heading', () => {
     const files = { ...same('0.1.3'), 'packages/http/CHANGELOG.md': '# @marmeon/http\n\n## Unreleased\n\n- A change\n' };
+
     expect(problemsOf(repositoryOfPackages('0.1.3', files)).join('\n')).toContain('is not "## x.y.z"');
   });
 
   it('accepts a heading-only changelog for a package the record does not list, and leaves it out of the shared section', () => {
     const files = { ...same('0.1.3'), 'packages/http/CHANGELOG.md': '# @marmeon/http\n\n' };
-    expectProblems(checkChangelogs(repositoryOfPackages('0.1.3', files), frameworkPackages(repositoryOfPackages('0.1.3', files)), new Set(['@marmeon/http'])), []);
+
+    expectProblems(
+      checkChangelogs(
+        repositoryOfPackages('0.1.3', files),
+        frameworkPackages(repositoryOfPackages('0.1.3', files)),
+        new Set(['@marmeon/http']),
+      ),
+      [],
+    );
   });
 
   it('refuses a heading-only changelog for a package that existed at the last release, and for every package when no record says which are new', () => {
     const files = { ...same('0.1.3'), 'packages/http/CHANGELOG.md': '# @marmeon/http\n\n' };
     const directory = repositoryOfPackages('0.1.3', files);
-    const missing = ['@marmeon/http: packages/http/CHANGELOG.md: its first section is missing, but the package is at 0.1.3 — pnpm release:prepare writes it'];
+    const missing = [
+      '@marmeon/http: packages/http/CHANGELOG.md: its first section is missing, but the package is at 0.1.3 — pnpm release:prepare writes it',
+    ];
+
     expectProblems(checkChangelogs(directory, frameworkPackages(directory), new Set(['@marmeon/core'])), missing);
     expectProblems(checkChangelogs(directory, frameworkPackages(directory), new Set()), missing);
     expectProblems(problemsOf(directory), missing);
@@ -392,21 +524,32 @@ describe('checkChangelogs', () => {
   it('keeps refusing a package that is new but whose changelog has an older section', () => {
     const files = { ...same('0.1.3'), 'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['0.1.2', '- Old']) };
     const directory = repositoryOfPackages('0.1.3', files);
-    expect(checkChangelogs(directory, frameworkPackages(directory), new Set(['@marmeon/http'])).join('\n')).toContain('its first section is "## 0.1.2"');
+
+    expect(checkChangelogs(directory, frameworkPackages(directory), new Set(['@marmeon/http'])).join('\n')).toContain(
+      'its first section is "## 0.1.2"',
+    );
   });
 
   it('refuses a missing changelog and an empty one', () => {
-    const files = { 'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['0.1.2', 'x']), 'packages/http/CHANGELOG.md': '# @marmeon/http\n' };
-    expectProblems(problemsOf(repositoryOfPackages('0.1.2', files)), ['@marmeon/http: packages/http/CHANGELOG.md: its first section is missing, but the package is at 0.1.2 — pnpm release:prepare writes it']);
-    expectProblems(problemsOf(repositoryOfPackages('0.1.2', { 'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['0.1.2', 'x']) })), [
-      '@marmeon/http: packages/http/CHANGELOG.md is missing',
+    const files = {
+      'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['0.1.2', 'x']),
+      'packages/http/CHANGELOG.md': '# @marmeon/http\n',
+    };
+
+    expectProblems(problemsOf(repositoryOfPackages('0.1.2', files)), [
+      '@marmeon/http: packages/http/CHANGELOG.md: its first section is missing, but the package is at 0.1.2 — pnpm release:prepare writes it',
     ]);
+    expectProblems(
+      problemsOf(repositoryOfPackages('0.1.2', { 'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['0.1.2', 'x']) })),
+      ['@marmeon/http: packages/http/CHANGELOG.md is missing'],
+    );
   });
 });
 
 describe('check', () => {
   it('passes the repository', () => {
     const problems = check(root);
+
     expect(problems, problems.join('\n')).toEqual([]);
   });
 
@@ -415,11 +558,15 @@ describe('check', () => {
       'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['0.2.0', 'x']),
       'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['0.2.0', 'x']),
     });
-    expect(check(directory)).toContain('0.2.0 is a breaking release — UPGRADING.md needs its section "## Upgrading to 0.2.0 from <a 0.1.x version>"');
+
+    expect(check(directory)).toContain(
+      '0.2.0 is a breaking release — UPGRADING.md needs its section "## Upgrading to 0.2.0 from <a 0.1.x version>"',
+    );
   });
 
   it('holds every published package to the names the stage job accepts', () => {
     const directory = repositoryOfPackages('0.1.2', { 'packages/odd/package.json': manifest('@marmeon/Upper', '0.1.2') });
+
     expect(check(directory).join('\n')).toContain('@marmeon/Upper: not a name the stage job accepts');
   });
 });
@@ -484,28 +631,53 @@ describe('checkWorkflow — the release run', () => {
   const cut = real.indexOf('\n  release:\n');
 
   /** A repository with this release.yml and the real package.json (or this one). */
-  function repositoryWithWorkflow(workflow: string, packageJson: string = readFileSync(join(root, 'package.json'), 'utf8')): string {
+  function repositoryWithWorkflow(
+    workflow: string,
+    packageJson: string = readFileSync(join(root, 'package.json'), 'utf8'),
+  ): string {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/release.yml'), workflow);
     writeFileSync(join(directory, 'package.json'), packageJson);
+
     return directory;
   }
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string | RegExp, to: string, part: 'file' | 'build' | 'stage' | 'release' = 'file'): string {
-    const [start, end] = part === 'file' ? [0, real.length] : part === 'build' ? [0, cutStage] : part === 'stage' ? [cutStage, cut] : [cut, real.length];
+    const [start, end] =
+      part === 'file'
+        ? [0, real.length]
+        : part === 'build'
+          ? [0, cutStage]
+          : part === 'stage'
+            ? [cutStage, cut]
+            : [cut, real.length];
     const result = real.slice(0, start) + real.slice(start, end).replace(from, to) + real.slice(end);
+
     expect(result, `the mutation of ${String(from)} changed nothing`).not.toBe(real);
+
     return result;
   }
+
   const problemsOf = (workflow: string) => checkWorkflow(repositoryWithWorkflow(workflow)).join('\n');
 
   /** The real workflow's steps by their first line, to move or drop them. */
   const step = (first: string) => {
     const start = real.indexOf(first);
+
     expect(start, `no step starts with ${first}`).toBeGreaterThanOrEqual(0);
-    const to = [real.indexOf('\n      # ', start + 1), real.indexOf('\n      - ', start + 1), real.indexOf('\n\n  stage:', start + 1), real.indexOf('\n\n  release:', start + 1)].filter((index) => index > 0).sort((a, b) => a - b)[0] ?? real.length;
+    const to =
+      [
+        real.indexOf('\n      # ', start + 1),
+        real.indexOf('\n      - ', start + 1),
+        real.indexOf('\n\n  stage:', start + 1),
+        real.indexOf('\n\n  release:', start + 1),
+      ]
+        .filter((index) => index > 0)
+        .sort((a, b) => a - b)[0] ?? real.length;
+
     return real.slice(start, to + 1);
   };
   const guardStep = '      - id: guard\n        run: node scripts/release-guard.ts\n';
@@ -523,6 +695,7 @@ describe('checkWorkflow — the release run', () => {
   describe('the draft', () => {
     it('refuses a release that is not a draft', () => {
       const line = draft.replace(' --draft', '');
+
       expectProblems(checkWorkflow(repositoryWithWorkflow(real.replace(draft, line))), [
         `release.yml: "${line.trim()}" creates a public GitHub Release — only a draft (--draft): the maintainer publishes it after approving on npm`,
         'release.yml: the job "release" drafts the GitHub release (gh release create … --draft)',
@@ -531,12 +704,17 @@ describe('checkWorkflow — the release run', () => {
 
     it('refuses a release whose command continues on the next line without the flag', () => {
       const split = real.replace(draft, 'gh release create "v$VERSION" \\\n            --verify-tag');
+
       expect(problemsOf(split)).toContain('creates a public GitHub Release');
     });
 
     it('refuses --draft=false, also as a second flag', () => {
-      expect(problemsOf(real.replace(draft, draft.replace(' --draft', ' --draft=false')))).toContain('creates a public GitHub Release');
-      expect(problemsOf(real.replace(draft, draft.replace(' --draft', ' --draft --draft=false')))).toContain('creates a public GitHub Release');
+      expect(problemsOf(real.replace(draft, draft.replace(' --draft', ' --draft=false')))).toContain(
+        'creates a public GitHub Release',
+      );
+      expect(problemsOf(real.replace(draft, draft.replace(' --draft', ' --draft --draft=false')))).toContain(
+        'creates a public GitHub Release',
+      );
     });
 
     it('refuses gh release edit --draft=false, gh api and a release action', () => {
@@ -548,26 +726,32 @@ describe('checkWorkflow — the release run', () => {
 
     it('lets only the release job tag and draft', () => {
       const withDraft = real.replace(draftStep, '').replace(stagingStep, `${stagingStep}${draftStep}`);
+
       expect(problemsOf(withDraft)).toContain('the job "stage" tags or drafts the release');
       const withTag = real.replace(tagStep, '').replace(stagingStep, `${stagingStep}${tagStep}`);
+
       expect(problemsOf(withTag)).toContain('the job "stage" tags or drafts the release');
     });
 
     it('wants the tag first, then the draft', () => {
       const swapped = real.replace(tagStep, '').replace(draftStep, `${draftStep}${tagStep}`);
+
       expect(problemsOf(swapped)).toContain('tags the release commit, then drafts');
       expect(problemsOf(real.replace(draftStep, ''))).toContain('tags the release commit, then drafts');
     });
 
     it('wants --verify-tag, no --target and the staging job’s latest flag', () => {
       expect(problemsOf(mutated(' --verify-tag', ''))).toContain('drafts with --verify-tag and without --target');
-      expect(problemsOf(mutated(' --verify-tag', ' --verify-tag --target main'))).toContain('drafts with --verify-tag and without --target');
+      expect(problemsOf(mutated(' --verify-tag', ' --verify-tag --target main'))).toContain(
+        'drafts with --verify-tag and without --target',
+      );
       expect(problemsOf(mutated(' --latest="$LATEST"', ''))).toContain('--latest="$LATEST"');
       expect(problemsOf(mutated('LATEST: ${{ needs.build.outputs.latest }}', 'LATEST: true'))).toContain('--latest="$LATEST"');
     });
 
     it('wants --prerelease="$PRERELEASE" from the build job’s output, so only the guard decides', () => {
       const wanted = 'drafts with --prerelease="$PRERELEASE"';
+
       expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ''))).toContain(wanted);
       expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ' --prerelease=false'))).toContain(wanted);
       expect(problemsOf(mutated('PRERELEASE: ${{ needs.build.outputs.prerelease }}', 'PRERELEASE: false'))).toContain(wanted);
@@ -576,137 +760,296 @@ describe('checkWorkflow — the release run', () => {
 
   describe('the trigger and the whole file', () => {
     it('refuses every trigger but workflow_dispatch', () => {
-      expect(problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n'))).toContain('"on:" holds push, workflow_dispatch');
-      expect(problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on:\n  pull_request_target:\n'))).toContain('"on:" holds pull_request_target');
+      expect(
+        problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n')),
+      ).toContain('"on:" holds push, workflow_dispatch');
+      expect(problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on:\n  pull_request_target:\n'))).toContain(
+        '"on:" holds pull_request_target',
+      );
       expect(problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on: push\n'))).toContain('"on:" holds no block of events');
-      expect(problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on: [push, workflow_dispatch]\n'))).toContain('"on:" holds no block of events');
+      expect(problemsOf(mutated('on:\n  workflow_dispatch:\n', 'on: [push, workflow_dispatch]\n'))).toContain(
+        '"on:" holds no block of events',
+      );
     });
 
     it('refuses a secret anywhere', () => {
-      expect(problemsOf(mutated('LATEST: ${{ needs.build.outputs.latest }}', 'LATEST: ${{ needs.build.outputs.latest }}\n          X: ${{ secrets.NPM_TOKEN }}'))).toContain('a secret');
+      expect(
+        problemsOf(
+          mutated(
+            'LATEST: ${{ needs.build.outputs.latest }}',
+            'LATEST: ${{ needs.build.outputs.latest }}\n          X: ${{ secrets.NPM_TOKEN }}',
+          ),
+        ),
+      ).toContain('a secret');
       expect(problemsOf(mutated('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'))).toContain('a secret');
     });
 
     it('refuses an expression inside a run script, inline or in a block', () => {
-      expect(problemsOf(mutated('run: node scripts/release-guard.ts', 'run: echo ${{ github.ref_name }}'))).toContain('an expression inside a run script');
-      expect(problemsOf(mutated('test "$(git rev-parse HEAD)" = "$COMMIT"', 'echo "${{ github.ref_name }}"', 'release'))).toContain('an expression inside a run script');
+      expect(problemsOf(mutated('run: node scripts/release-guard.ts', 'run: echo ${{ github.ref_name }}'))).toContain(
+        'an expression inside a run script',
+      );
+      expect(
+        problemsOf(mutated('test "$(git rev-parse HEAD)" = "$COMMIT"', 'echo "${{ github.ref_name }}"', 'release')),
+      ).toContain('an expression inside a run script');
     });
 
     it('refuses a push of anything but the tag, however the command is chained', () => {
       const push = 'push origin "refs/tags/v$VERSION"';
-      for (const to of ['push origin --tags', 'push origin main', `${push} --mirror`, `${push} && git push origin main`, `${push}; git push origin main`, `${push} || git push --all`]) {
+
+      for (const to of [
+        'push origin --tags',
+        'push origin main',
+        `${push} --mirror`,
+        `${push} && git push origin main`,
+        `${push}; git push origin main`,
+        `${push} || git push --all`,
+      ]) {
         expect(problemsOf(mutated(push, to)), to).toContain('a push is only the');
       }
+
       expect(problemsOf(mutated(push, `${push}\n          echo x | git push origin main`))).toContain('a push is only the');
     });
 
     it('refuses a tag step that skips without comparing the commit, or that never looks for an existing tag', () => {
-      expect(problemsOf(mutated('elif [ "$existing" = "$COMMIT" ]; then', 'elif [ -n "$existing" ]; then', 'release'))).toContain('looks for a tag that exists');
-      expect(problemsOf(mutated('            exit 1\n', '            echo x\n', 'release'))).toContain('looks for a tag that exists');
-      expect(problemsOf(mutated('"refs/tags/v$VERSION^{}" | cut -f1', '"refs/tags/v$VERSION" | cut -f1', 'release'))).toContain('looks for a tag that exists');
+      expect(problemsOf(mutated('elif [ "$existing" = "$COMMIT" ]; then', 'elif [ -n "$existing" ]; then', 'release'))).toContain(
+        'looks for a tag that exists',
+      );
+      expect(problemsOf(mutated('            exit 1\n', '            echo x\n', 'release'))).toContain(
+        'looks for a tag that exists',
+      );
+      expect(problemsOf(mutated('"refs/tags/v$VERSION^{}" | cut -f1', '"refs/tags/v$VERSION" | cut -f1', 'release'))).toContain(
+        'looks for a tag that exists',
+      );
     });
 
     it('refuses a run script with a pipe that does not start with pipefail', () => {
-      expect(problemsOf(mutated('set -o pipefail\n          test "$(git rev-parse HEAD)" = "$COMMIT"', 'test "$(git rev-parse HEAD)" = "$COMMIT"', 'release'))).toContain('must start with "set -o pipefail"');
+      expect(
+        problemsOf(
+          mutated(
+            'set -o pipefail\n          test "$(git rev-parse HEAD)" = "$COMMIT"',
+            'test "$(git rev-parse HEAD)" = "$COMMIT"',
+            'release',
+          ),
+        ),
+      ).toContain('must start with "set -o pipefail"');
     });
 
     it('refuses a cache in either job', () => {
-      expect(problemsOf(mutated('node-version-file: .nvmrc', 'node-version-file: .nvmrc\n          cache: pnpm', 'build'))).toContain('a cache');
-      expect(problemsOf(mutated('node-version: 26.10.0', 'node-version: 26.10.0\n          cache: npm', 'stage'))).toContain('a cache');
-      expect(problemsOf(mutated('node-version-file: .nvmrc', 'node-version-file: .nvmrc\n          cache: pnpm', 'release'))).toContain('a cache');
+      expect(
+        problemsOf(mutated('node-version-file: .nvmrc', 'node-version-file: .nvmrc\n          cache: pnpm', 'build')),
+      ).toContain('a cache');
+      expect(problemsOf(mutated('node-version: 26.10.0', 'node-version: 26.10.0\n          cache: npm', 'stage'))).toContain(
+        'a cache',
+      );
+      expect(
+        problemsOf(mutated('node-version-file: .nvmrc', 'node-version-file: .nvmrc\n          cache: pnpm', 'release')),
+      ).toContain('a cache');
       expect(problemsOf(mutated(installStep, `      - uses: actions/cache@v4\n${installStep}`))).toContain('a cache');
     });
 
     it('refuses a setup-node step that does not turn its implicit cache off', () => {
-      for (const [part, version] of [['build', 'node-version-file: .nvmrc'], ['stage', 'node-version: 26.10.0'], ['release', 'node-version-file: .nvmrc']] as const) {
+      for (const [part, version] of [
+        ['build', 'node-version-file: .nvmrc'],
+        ['stage', 'node-version: 26.10.0'],
+        ['release', 'node-version-file: .nvmrc'],
+      ] as const) {
         const off = `${version}\n          package-manager-cache: false`;
+
         expect(problemsOf(mutated(off, version, part))).toContain('without "package-manager-cache: false"');
-        expect(problemsOf(mutated(off, `${version}\n          package-manager-cache: true`, part))).toContain('without "package-manager-cache: false"');
+        expect(problemsOf(mutated(off, `${version}\n          package-manager-cache: true`, part))).toContain(
+          'without "package-manager-cache: false"',
+        );
       }
-      const setup = '      - uses: ' + setupNode + '\n        with:\n          node-version-file: .nvmrc\n          package-manager-cache: false # the action\'s default restores a pnpm store by itself\n';
+
+      const setup =
+        '      - uses: ' +
+        setupNode +
+        "\n        with:\n          node-version-file: .nvmrc\n          package-manager-cache: false # the action's default restores a pnpm store by itself\n";
       const named = '      - name: node\n        uses: ' + setupNode + '\n        with:\n          node-version-file: .nvmrc\n';
+
       expect(problemsOf(mutated(setup, named, 'build'))).toContain('without "package-manager-cache: false"');
-      expect(problemsOf(mutated(setup, named.replace('with:', 'env:\n          package-manager-cache: false\n        with:'), 'release'))).toContain('without "package-manager-cache: false"');
-      expect(problemsOf(mutated(setup, named + '          package-manager-cache: false\n', 'release'))).not.toContain('package-manager-cache');
+      expect(
+        problemsOf(
+          mutated(setup, named.replace('with:', 'env:\n          package-manager-cache: false\n        with:'), 'release'),
+        ),
+      ).toContain('without "package-manager-cache: false"');
+      expect(problemsOf(mutated(setup, named + '          package-manager-cache: false\n', 'release'))).not.toContain(
+        'package-manager-cache',
+      );
       expect(problemsOf(real)).not.toContain('package-manager-cache');
     });
 
     it('refuses defaults: and shell:', () => {
-      expect(problemsOf(mutated('\njobs:\n', '\ndefaults:\n  run:\n    shell: sh\n\njobs:\n'))).toContain('"defaults:" or "shell:"');
-      expect(problemsOf(mutated(installStep, '      - run: pnpm install --frozen-lockfile\n        shell: bash\n'))).toContain('"defaults:" or "shell:"');
+      expect(problemsOf(mutated('\njobs:\n', '\ndefaults:\n  run:\n    shell: sh\n\njobs:\n'))).toContain(
+        '"defaults:" or "shell:"',
+      );
+      expect(problemsOf(mutated(installStep, '      - run: pnpm install --frozen-lockfile\n        shell: bash\n'))).toContain(
+        '"defaults:" or "shell:"',
+      );
     });
 
     it('wants every action pinned by its SHA, those of actions/* too', () => {
-      expect(problemsOf(mutated(/pnpm\/action-setup@[0-9a-f]{40}/, 'pnpm/action-setup@v6.1.0'))).toContain('is not pinned to a commit');
-      expect(problemsOf(mutated(/pnpm\/action-setup@[0-9a-f]{40}/, 'pnpm/action-setup@main'))).toContain('is not pinned to a commit');
-      expect(problemsOf(mutated(/actions\/checkout@[0-9a-f]{40}/, 'actions/checkout@v5'))).toContain('"actions/checkout@v5" is not pinned to a commit');
-      expect(problemsOf(mutated(/actions\/setup-node@[0-9a-f]{40}/, 'actions/setup-node@v5', 'release'))).toContain('"actions/setup-node@v5" is not pinned to a commit');
-      expect(problemsOf(mutated(/actions\/setup-node@[0-9a-f]{40}/, 'actions/setup-node@' + 'a'.repeat(39), 'stage'))).toContain('is not pinned to a commit');
-      expect(problemsOf(mutated(/actions\/upload-artifact@[0-9a-f]{40}/, 'actions/upload-artifact@v7'))).toContain('"actions/upload-artifact@v7" is not pinned to a commit');
-      expect(problemsOf(mutated(/actions\/download-artifact@[0-9a-f]{40}/, 'actions/download-artifact@v8'))).toContain('"actions/download-artifact@v8" is not pinned to a commit');
+      expect(problemsOf(mutated(/pnpm\/action-setup@[0-9a-f]{40}/, 'pnpm/action-setup@v6.1.0'))).toContain(
+        'is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/pnpm\/action-setup@[0-9a-f]{40}/, 'pnpm/action-setup@main'))).toContain(
+        'is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/actions\/checkout@[0-9a-f]{40}/, 'actions/checkout@v5'))).toContain(
+        '"actions/checkout@v5" is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/actions\/setup-node@[0-9a-f]{40}/, 'actions/setup-node@v5', 'release'))).toContain(
+        '"actions/setup-node@v5" is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/actions\/setup-node@[0-9a-f]{40}/, 'actions/setup-node@' + 'a'.repeat(39), 'stage'))).toContain(
+        'is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/actions\/upload-artifact@[0-9a-f]{40}/, 'actions/upload-artifact@v7'))).toContain(
+        '"actions/upload-artifact@v7" is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/actions\/download-artifact@[0-9a-f]{40}/, 'actions/download-artifact@v8'))).toContain(
+        '"actions/download-artifact@v8" is not pinned to a commit',
+      );
     });
 
-    it.each([['a quoted key', '"uses":'], ['a space before the colon', 'uses :'], ['single quotes', "'uses':"]])('sees a uses key written with %s', (_form, key) => {
+    it.each([
+      ['a quoted key', '"uses":'],
+      ['a space before the colon', 'uses :'],
+      ['single quotes', "'uses':"],
+    ])('sees a uses key written with %s', (_form, key) => {
       const unpinned = `      - ${key} actions/cache@v4\n`;
+
       expect(problemsOf(mutated(installStep, unpinned + installStep))).toContain('"actions/cache@v4" is not pinned to a commit');
-      expect(problemsOf(mutated(installStep, `      - ${key} softprops/action-gh-release@v2\n${installStep}`))).toContain('a release action');
-      expect(problemsOf(mutated(installStep, `      - ${key} actions/checkout@v5\n${installStep}`))).toContain('is not pinned to a commit');
-      expect(problemsOf(mutated(/uses: actions\/setup-node@[0-9a-f]{40}/, `${key} actions/setup-node@v5`, 'release'))).toContain('is not pinned to a commit');
+      expect(problemsOf(mutated(installStep, `      - ${key} softprops/action-gh-release@v2\n${installStep}`))).toContain(
+        'a release action',
+      );
+      expect(problemsOf(mutated(installStep, `      - ${key} actions/checkout@v5\n${installStep}`))).toContain(
+        'is not pinned to a commit',
+      );
+      expect(problemsOf(mutated(/uses: actions\/setup-node@[0-9a-f]{40}/, `${key} actions/setup-node@v5`, 'release'))).toContain(
+        'is not pinned to a commit',
+      );
     });
 
     it('sees an action after the guard however its uses key is written', () => {
       for (const key of ['"uses":', 'uses :']) {
-        expect(problemsOf(mutated(installStep, `      - ${key} actions/setup-node@${'a'.repeat(40)}\n${installStep}`))).toContain('uses an action after the guard');
+        expect(problemsOf(mutated(installStep, `      - ${key} actions/setup-node@${'a'.repeat(40)}\n${installStep}`))).toContain(
+          'uses an action after the guard',
+        );
       }
     });
 
     it('refuses a write permission but contents and id-token', () => {
-      expect(problemsOf(mutated('      contents: write', '      contents: write\n      pull-requests: write'))).toContain('"pull-requests: write"');
-      expect(problemsOf(mutated('      id-token: write', '      id-token: write\n      packages: write'))).toContain('"packages: write"');
+      expect(problemsOf(mutated('      contents: write', '      contents: write\n      pull-requests: write'))).toContain(
+        '"pull-requests: write"',
+      );
+      expect(problemsOf(mutated('      id-token: write', '      id-token: write\n      packages: write'))).toContain(
+        '"packages: write"',
+      );
     });
 
     it('lets only the two known jobs write: contents in the job after the staging, id-token in the staging job', () => {
-      expect(problemsOf(mutated('      contents: read\n', '      contents: write\n', 'stage'))).toContain('the job "stage" asks for "contents: write"');
-      expect(problemsOf(`${real}\n  third:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    steps:\n      - run: echo\n`)).toContain('the job "third" asks for "contents: write"');
-      expect(problemsOf(`${real}\n  third:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - run: echo\n`)).toContain('the job "third" asks for "pull-requests: write"');
-      expect(problemsOf(mutated('      contents: write', '      contents: write\n      id-token: write'))).toContain('the job "release" has "id-token: write" but stages nothing');
+      expect(problemsOf(mutated('      contents: read\n', '      contents: write\n', 'stage'))).toContain(
+        'the job "stage" asks for "contents: write"',
+      );
+      expect(
+        problemsOf(
+          `${real}\n  third:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    steps:\n      - run: echo\n`,
+        ),
+      ).toContain('the job "third" asks for "contents: write"');
+      expect(
+        problemsOf(
+          `${real}\n  third:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - run: echo\n`,
+        ),
+      ).toContain('the job "third" asks for "pull-requests: write"');
+      expect(problemsOf(mutated('      contents: write', '      contents: write\n      id-token: write'))).toContain(
+        'the job "release" has "id-token: write" but stages nothing',
+      );
       expect(problemsOf(mutated('      id-token: write', '', 'stage'))).toContain('without "id-token: write"');
     });
 
     it('stages from the protected environment, in the staging job and in no other', () => {
-      expect(problemsOf(mutated('    environment: npm-release\n', '', 'stage'))).toContain('the job "stage" stages without "environment: npm-release"');
-      expect(problemsOf(mutated('    environment: npm-release', '    environment: other', 'stage'))).toContain('the job "stage" stages without "environment: npm-release"');
-      expect(problemsOf(mutated('    permissions:\n      contents: write', '    environment: npm-release\n    permissions:\n      contents: write', 'release'))).toContain('the job "release" has an "environment:"');
+      expect(problemsOf(mutated('    environment: npm-release\n', '', 'stage'))).toContain(
+        'the job "stage" stages without "environment: npm-release"',
+      );
+      expect(problemsOf(mutated('    environment: npm-release', '    environment: other', 'stage'))).toContain(
+        'the job "stage" stages without "environment: npm-release"',
+      );
+      expect(
+        problemsOf(
+          mutated(
+            '    permissions:\n      contents: write',
+            '    environment: npm-release\n    permissions:\n      contents: write',
+            'release',
+          ),
+        ),
+      ).toContain('the job "release" has an "environment:"');
     });
 
     it('wants the trust script to pass the environment', () => {
       const directory = tempDir('marmeon-check-release-');
+
       mkdirSync(join(directory, 'scripts'));
-      writeFileSync(join(directory, 'scripts/npm-trust.sh'), '#!/usr/bin/env bash\nnpm trust github "$package" --repository marmeon/marmeon --file release.yml --allow-stage-publish --yes\n');
+      writeFileSync(
+        join(directory, 'scripts/npm-trust.sh'),
+        '#!/usr/bin/env bash\nnpm trust github "$package" --repository marmeon/marmeon --file release.yml --allow-stage-publish --yes\n',
+      );
       expect(checkTrust(directory)).toEqual([expect.stringContaining('does not pass --environment npm-release')]);
       expect(checkTrust(root)).toEqual([]);
     });
 
     it('wants the default permissions exactly "contents: read" — a blank line does not end the block early', () => {
-      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  id-token: write\n'))).toContain('default "permissions:"');
+      expect(
+        problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  id-token: write\n')),
+      ).toContain('default "permissions:"');
     });
 
-    it('wants a grant in every job\'s own permissions block — an empty one may read as unset', () => {
-      expect(problemsOf(mutated('    permissions:\n      contents: read\n    outputs:', '    permissions:\n    outputs:', 'build'))).toContain('the job "build" has no "permissions:" block of its own');
+    it("wants a grant in every job's own permissions block — an empty one may read as unset", () => {
+      expect(
+        problemsOf(mutated('    permissions:\n      contents: read\n    outputs:', '    permissions:\n    outputs:', 'build')),
+      ).toContain('the job "build" has no "permissions:" block of its own');
     });
 
     it('wants one workflow-level permissions block and every grant on an indented line', () => {
-      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions: contents: read\n'))).toContain('exactly one workflow-level "permissions:"');
-      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\npermissions:\n  contents: read\n'))).toContain('exactly one workflow-level "permissions:"');
-      expect(problemsOf(mutated('    permissions:\n      contents: read\n    outputs:', '    permissions: contents: read\n    outputs:', 'build'))).toContain('has its permissions on the "permissions:" line');
+      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions: contents: read\n'))).toContain(
+        'exactly one workflow-level "permissions:"',
+      );
+      expect(
+        problemsOf(
+          mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\npermissions:\n  contents: read\n'),
+        ),
+      ).toContain('exactly one workflow-level "permissions:"');
+      expect(
+        problemsOf(
+          mutated(
+            '    permissions:\n      contents: read\n    outputs:',
+            '    permissions: contents: read\n    outputs:',
+            'build',
+          ),
+        ),
+      ).toContain('has its permissions on the "permissions:" line');
     });
 
     it('refuses a scope a job names twice — GitHub would refuse the whole workflow', () => {
-      expect(problemsOf(mutated('    permissions:\n      contents: read\n    outputs:', '    permissions:\n      contents: read\n      contents: read\n    outputs:', 'build'))).toContain('names contents twice');
+      expect(
+        problemsOf(
+          mutated(
+            '    permissions:\n      contents: read\n    outputs:',
+            '    permissions:\n      contents: read\n      contents: read\n    outputs:',
+            'build',
+          ),
+        ),
+      ).toContain('names contents twice');
     });
 
     describe('a write grant of the build job, spelled so that a plain-text reader misses it', () => {
-      const build = (grant: string) => mutated('    permissions:\n      contents: read\n    outputs:', `    permissions:\n      contents: read\n${grant}\n    outputs:`, 'build');
+      const build = (grant: string) =>
+        mutated(
+          '    permissions:\n      contents: read\n    outputs:',
+          `    permissions:\n      contents: read\n${grant}\n    outputs:`,
+          'build',
+        );
+
       it.each([
         ['a quoted id-token key', '      "id-token": write', 'the job "build" has "id-token: write"'],
         ['a quoted contents key', '      "contents": write', 'the job "build" asks for "contents: write"'],
@@ -722,105 +1065,195 @@ describe('checkWorkflow — the release run', () => {
     });
 
     it('gives the OIDC token to the staging job only — not to the build job, which runs the repository’s code', () => {
-      const withToken = mutated('    permissions:\n      contents: read\n    outputs:', '    permissions:\n      contents: read\n      id-token: write\n    outputs:', 'build');
+      const withToken = mutated(
+        '    permissions:\n      contents: read\n    outputs:',
+        '    permissions:\n      contents: read\n      id-token: write\n    outputs:',
+        'build',
+      );
+
       expect(problemsOf(withToken)).toContain('the job "build" has "id-token: write" but stages nothing');
     });
 
     it('keeps the default exactly contents: read — no further scope for every job', () => {
-      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: write\n'))).toContain('default "permissions:"');
-      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n'))).toContain('default "permissions:"');
-      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  id-token: write\n  contents: read\n'))).toContain('default "permissions:"');
+      expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: write\n'))).toContain(
+        'default "permissions:"',
+      );
+      expect(
+        problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n')),
+      ).toContain('default "permissions:"');
+      expect(
+        problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  id-token: write\n  contents: read\n')),
+      ).toContain('default "permissions:"');
     });
 
     it('wants a permissions: block on every job — the split cannot be undone by a default that grants id-token', () => {
       const own = '    permissions:\n      contents: read\n    outputs:';
-      const undone = mutated(own, '    outputs:', 'build').replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n');
+      const undone = mutated(own, '    outputs:', 'build').replace(
+        'permissions:\n  contents: read\n',
+        'permissions:\n  contents: read\n  id-token: write\n',
+      );
+
       expect(problemsOf(undone)).toContain('the job "build" has no "permissions:" block');
       expect(problemsOf(undone)).toContain('default "permissions:"');
-      expect(problemsOf(mutated('    permissions:\n      contents: write # the tag and the draft GitHub Release\n', '', 'release'))).toContain('the job "release" has no "permissions:" block');
+      expect(
+        problemsOf(mutated('    permissions:\n      contents: write # the tag and the draft GitHub Release\n', '', 'release')),
+      ).toContain('the job "release" has no "permissions:" block');
     });
 
     it('wants the job after the staging to depend on it, and on the build job', () => {
       expect(problemsOf(mutated('    needs: [build, stage]\n', ''))).toContain('0 jobs run after the staging job');
       expect(problemsOf(mutated('    needs: [build, stage]\n', ''))).toContain('github.token without a release job');
-      expect(problemsOf(mutated('    needs: [build, stage]\n', '    needs: stage\n'))).toContain('the job "release" waits for the build job too');
+      expect(problemsOf(mutated('    needs: [build, stage]\n', '    needs: stage\n'))).toContain(
+        'the job "release" waits for the build job too',
+      );
     });
 
     it('wants the staging job to wait for exactly the build job', () => {
       expect(problemsOf(mutated('    needs: build\n', '', 'stage'))).toContain('the staging job waits for 0 jobs');
-      expect(problemsOf(mutated('    needs: build\n', '    needs: [build, release]\n', 'stage'))).toContain('the staging job waits for 2 jobs');
+      expect(problemsOf(mutated('    needs: build\n', '    needs: [build, release]\n', 'stage'))).toContain(
+        'the staging job waits for 2 jobs',
+      );
     });
 
     it('wants exactly one staging job, on a GitHub-hosted runner, and the build to run pack:check and check-release', () => {
-      expect(problemsOf(`${real}\n  again:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm stage publish ./x.tgz\n`)).toContain('2 jobs stage the packages');
-      expect(problemsOf(mutated('    runs-on: ubuntu-latest\n', '    runs-on: self-hosted\n', 'stage'))).toContain('must run on a GitHub-hosted runner');
-      expect(problemsOf(mutated('pnpm run ci --only build,pack:check,check-release', 'pnpm run ci --only build'))).toContain('runs pack:check before the tarballs are packed');
-      expect(problemsOf(mutated('pnpm run ci --only build,pack:check,check-release', 'pnpm run ci --only build,pack:check'))).toContain('runs check-release before the tarballs are packed');
+      expect(
+        problemsOf(`${real}\n  again:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm stage publish ./x.tgz\n`),
+      ).toContain('2 jobs stage the packages');
+      expect(problemsOf(mutated('    runs-on: ubuntu-latest\n', '    runs-on: self-hosted\n', 'stage'))).toContain(
+        'must run on a GitHub-hosted runner',
+      );
+      expect(problemsOf(mutated('pnpm run ci --only build,pack:check,check-release', 'pnpm run ci --only build'))).toContain(
+        'runs pack:check before the tarballs are packed',
+      );
+      expect(
+        problemsOf(mutated('pnpm run ci --only build,pack:check,check-release', 'pnpm run ci --only build,pack:check')),
+      ).toContain('runs check-release before the tarballs are packed');
     });
 
     it('refuses npm publish, a plain pnpm publish, pnpm stage and a token', () => {
       const cd = 'cd "$TARBALLS"';
+
       expect(problemsOf(mutated(cd, `npm publish && ${cd}`, 'stage'))).toContain('"npm publish"');
       expect(problemsOf(mutated(cd, `pnpm publish -r && ${cd}`, 'stage'))).toContain('a plain "pnpm publish"');
-      expect(problemsOf(mutated(installStep, `      - run: pnpm run release:stage\n${installStep}`))).toContain('pnpm stage or release:stage');
-      expect(problemsOf(mutated(installStep, `      - run: pnpm stage publish -r\n${installStep}`))).toContain('pnpm stage or release:stage');
-      expect(problemsOf(mutated('node-version-file: .nvmrc', 'node-version-file: .nvmrc\n          registry-url: https://registry.npmjs.org'))).toContain('registry-url');
+      expect(problemsOf(mutated(installStep, `      - run: pnpm run release:stage\n${installStep}`))).toContain(
+        'pnpm stage or release:stage',
+      );
+      expect(problemsOf(mutated(installStep, `      - run: pnpm stage publish -r\n${installStep}`))).toContain(
+        'pnpm stage or release:stage',
+      );
+      expect(
+        problemsOf(
+          mutated('node-version-file: .nvmrc', 'node-version-file: .nvmrc\n          registry-url: https://registry.npmjs.org'),
+        ),
+      ).toContain('registry-url');
     });
 
     it('refuses an if: or continue-on-error: on a step or on a job', () => {
-      expect(problemsOf(mutated('      - id: guard\n', '      - id: guard\n        if: false\n'))).toContain('"if:" or "continue-on-error:"');
-      expect(problemsOf(mutated('      - id: guard\n', '      - id: guard\n        continue-on-error: true\n'))).toContain('"if:" or "continue-on-error:"');
-      expect(problemsOf(mutated('    timeout-minutes: 30\n', '    timeout-minutes: 30\n    if: github.ref == \'refs/heads/main\'\n'))).toContain('"if:" or "continue-on-error:"');
-      expect(problemsOf(mutated('    timeout-minutes: 10\n', '    timeout-minutes: 10\n    if: always()\n'))).toContain('"if:" or "continue-on-error:"');
+      expect(problemsOf(mutated('      - id: guard\n', '      - id: guard\n        if: false\n'))).toContain(
+        '"if:" or "continue-on-error:"',
+      );
+      expect(problemsOf(mutated('      - id: guard\n', '      - id: guard\n        continue-on-error: true\n'))).toContain(
+        '"if:" or "continue-on-error:"',
+      );
+      expect(
+        problemsOf(mutated('    timeout-minutes: 30\n', "    timeout-minutes: 30\n    if: github.ref == 'refs/heads/main'\n")),
+      ).toContain('"if:" or "continue-on-error:"');
+      expect(problemsOf(mutated('    timeout-minutes: 10\n', '    timeout-minutes: 10\n    if: always()\n'))).toContain(
+        '"if:" or "continue-on-error:"',
+      );
     });
 
     it('wants every checkout without persisted credentials', () => {
-      expect(problemsOf(mutated(/ {10}persist-credentials: false.*\n/, '', 'build'))).toContain('the job "build" checks out without "persist-credentials: false"');
-      expect(problemsOf(mutated(/ {10}persist-credentials: false.*\n/, '', 'release'))).toContain('the job "release" checks out without "persist-credentials: false"');
+      expect(problemsOf(mutated(/ {10}persist-credentials: false.*\n/, '', 'build'))).toContain(
+        'the job "build" checks out without "persist-credentials: false"',
+      );
+      expect(problemsOf(mutated(/ {10}persist-credentials: false.*\n/, '', 'release'))).toContain(
+        'the job "release" checks out without "persist-credentials: false"',
+      );
     });
   });
 
   describe('the build job: the guard and the release commit', () => {
     it('wants the guard step', () => {
       expect(problemsOf(mutated(guardStep, ''))).toContain('has no step "node scripts/release-guard.ts" with the id "guard"');
-      expect(problemsOf(mutated(guardStep, '      - run: node scripts/release-guard.ts\n'))).toContain('has no step "node scripts/release-guard.ts" with the id "guard"');
-      expect(problemsOf(mutated(guardStep, '      - id: guard\n        run: node scripts/release-guard.ts --force\n'))).toContain('has no step "node scripts/release-guard.ts"');
+      expect(problemsOf(mutated(guardStep, '      - run: node scripts/release-guard.ts\n'))).toContain(
+        'has no step "node scripts/release-guard.ts" with the id "guard"',
+      );
+      expect(problemsOf(mutated(guardStep, '      - id: guard\n        run: node scripts/release-guard.ts --force\n'))).toContain(
+        'has no step "node scripts/release-guard.ts"',
+      );
     });
 
     it('refuses the guard only in a comment', () => {
-      expect(problemsOf(mutated(guardStep, '      # - id: guard\n      #   run: node scripts/release-guard.ts\n'))).toContain('has no step "node scripts/release-guard.ts"');
+      expect(problemsOf(mutated(guardStep, '      # - id: guard\n      #   run: node scripts/release-guard.ts\n'))).toContain(
+        'has no step "node scripts/release-guard.ts"',
+      );
     });
 
     it('refuses the guard in another job', () => {
-      expect(problemsOf(`${mutated(guardStep, '')}\n  other:\n    runs-on: ubuntu-latest\n    steps:\n${guardStep}`)).toContain('has no step "node scripts/release-guard.ts"');
+      expect(problemsOf(`${mutated(guardStep, '')}\n  other:\n    runs-on: ubuntu-latest\n    steps:\n${guardStep}`)).toContain(
+        'has no step "node scripts/release-guard.ts"',
+      );
     });
 
     it('wants the guard before the install, the checks and the packing', () => {
-      expect(problemsOf(mutated(guardStep, '').replace(installStep, `${installStep}${guardStep}`))).toContain('pnpm install must come after the guard');
-      expect(problemsOf(mutated(guardStep, '').replace(packStep, `${packStep}${guardStep}`))).toContain('pnpm install must come after the guard');
+      expect(problemsOf(mutated(guardStep, '').replace(installStep, `${installStep}${guardStep}`))).toContain(
+        'pnpm install must come after the guard',
+      );
+      expect(problemsOf(mutated(guardStep, '').replace(packStep, `${packStep}${guardStep}`))).toContain(
+        'pnpm install must come after the guard',
+      );
     });
 
     it('wants packing after pack:check', () => {
       const check = step('      - run: pnpm run ci --only');
-      expect(problemsOf(real.replace(check, '').replace(packStep, `${packStep}${check}`))).toContain('packing must come after pack:check');
+
+      expect(problemsOf(real.replace(check, '').replace(packStep, `${packStep}${check}`))).toContain(
+        'packing must come after pack:check',
+      );
       expect(problemsOf(real.replace(check, ''))).toContain('pack:check must come after pnpm install');
     });
 
     it('refuses a script before the guard', () => {
-      expect(problemsOf(mutated(guardStep, `      - run: node scripts/other.ts\n${guardStep}`))).toContain('runs a script before the guard');
+      expect(problemsOf(mutated(guardStep, `      - run: node scripts/other.ts\n${guardStep}`))).toContain(
+        'runs a script before the guard',
+      );
     });
 
     it('refuses a checkout, a switch or a reset after the guard', () => {
-      const commands = ['git checkout main', 'git switch main', 'git reset --hard origin/main', 'git -C . checkout main', 'git restore .', 'git pull', 'git merge origin/main', 'git worktree add ../x main', 'git stash', 'git read-tree HEAD', 'git apply x.patch', 'git am x.patch'];
+      const commands = [
+        'git checkout main',
+        'git switch main',
+        'git reset --hard origin/main',
+        'git -C . checkout main',
+        'git restore .',
+        'git pull',
+        'git merge origin/main',
+        'git worktree add ../x main',
+        'git stash',
+        'git read-tree HEAD',
+        'git apply x.patch',
+        'git am x.patch',
+      ];
+
       for (const command of commands) {
-        expect(problemsOf(mutated(installStep, `      - run: ${command}\n${installStep}`)), command).toContain('checks out or moves the tree after the guard');
+        expect(problemsOf(mutated(installStep, `      - run: ${command}\n${installStep}`)), command).toContain(
+          'checks out or moves the tree after the guard',
+        );
       }
-      expect(problemsOf(mutated(installStep, `      - uses: ${checkoutPin}\n${installStep}`))).toContain('checks out or moves the tree after the guard');
-      expect(problemsOf(mutated(installStep, `      - run: |\n          echo hi\n          git checkout main\n${installStep}`))).toContain('checks out or moves the tree after the guard');
+
+      expect(problemsOf(mutated(installStep, `      - uses: ${checkoutPin}\n${installStep}`))).toContain(
+        'checks out or moves the tree after the guard',
+      );
+      expect(
+        problemsOf(mutated(installStep, `      - run: |\n          echo hi\n          git checkout main\n${installStep}`)),
+      ).toContain('checks out or moves the tree after the guard');
     });
 
     it('allows only run steps after the guard', () => {
-      expect(problemsOf(mutated(installStep, `      - uses: ${setupNode}\n${installStep}`))).toContain('uses an action after the guard');
+      expect(problemsOf(mutated(installStep, `      - uses: ${setupNode}\n${installStep}`))).toContain(
+        'uses an action after the guard',
+      );
     });
 
     it('wants the checkout with the whole history', () => {
@@ -830,12 +1263,25 @@ describe('checkWorkflow — the release run', () => {
 
     it('wants the packing step exactly: HEAD is the release commit, the tree is clean, the tarballs go to one directory', () => {
       const wanted = 'packs with exactly';
+
       expect(problemsOf(mutated('          test "$(git rev-parse HEAD)" = "$COMMIT"\n', '', 'build'))).toContain(wanted);
       expect(problemsOf(mutated('          status=$(git status --porcelain)\n', '', 'build'))).toContain(wanted);
       expect(problemsOf(mutated('          test -z "$status"\n', '', 'build'))).toContain(wanted);
-      expect(problemsOf(mutated('          test -z "$status"\n', '          test -z "$(git status --porcelain)"\n', 'build'))).toContain(wanted);
-      expect(problemsOf(mutated('node scripts/release-pack.ts "$RUNNER_TEMP/tarballs"', 'node scripts/release-pack.ts "$RUNNER_TEMP/other"', 'build'))).toContain(wanted);
-      expect(problemsOf(mutated('COMMIT: ${{ steps.guard.outputs.commit }}', 'COMMIT: ${{ github.sha }}'))).toContain('takes COMMIT of it from the guard');
+      expect(
+        problemsOf(mutated('          test -z "$status"\n', '          test -z "$(git status --porcelain)"\n', 'build')),
+      ).toContain(wanted);
+      expect(
+        problemsOf(
+          mutated(
+            'node scripts/release-pack.ts "$RUNNER_TEMP/tarballs"',
+            'node scripts/release-pack.ts "$RUNNER_TEMP/other"',
+            'build',
+          ),
+        ),
+      ).toContain(wanted);
+      expect(problemsOf(mutated('COMMIT: ${{ steps.guard.outputs.commit }}', 'COMMIT: ${{ github.sha }}'))).toContain(
+        'takes COMMIT of it from the guard',
+      );
       expect(problemsOf(mutated('      - id: pack\n', '      - id: other\n'))).toContain('packs in the step with the id "pack"');
     });
 
@@ -845,19 +1291,37 @@ describe('checkWorkflow — the release run', () => {
 
     it('wants the guard’s commit, version, latest and dist-tag and the pack step’s sums as outputs', () => {
       for (const key of ['commit', 'version', 'latest', 'prerelease', 'dist-tag']) {
-        expect(problemsOf(mutated(`      ${key}: \${{ steps.guard.outputs.${key} }}\n`, '', 'build')), key).toContain(`hands the guard's "${key}" on`);
+        expect(problemsOf(mutated(`      ${key}: \${{ steps.guard.outputs.${key} }}\n`, '', 'build')), key).toContain(
+          `hands the guard's "${key}" on`,
+        );
       }
-      expect(problemsOf(mutated('      sums: ${{ steps.pack.outputs.sums }}\n', '', 'build'))).toContain('hands the hash of SHA512SUMS on as the output "sums"');
+
+      expect(problemsOf(mutated('      sums: ${{ steps.pack.outputs.sums }}\n', '', 'build'))).toContain(
+        'hands the hash of SHA512SUMS on as the output "sums"',
+      );
     });
 
     it('ends by uploading the artifact, pinned, for a day, and nothing else uses an action after the guard', () => {
       const wanted = 'ends by uploading the artifact';
+
       expect(problemsOf(mutated(uploadStep, ''))).toContain(wanted);
-      expect(problemsOf(mutated('          name: tarballs\n          path: ${{ runner.temp }}/tarballs\n          retention-days: 1', '          name: other\n          path: ${{ runner.temp }}/tarballs\n          retention-days: 1', 'build'))).toContain(wanted);
+      expect(
+        problemsOf(
+          mutated(
+            '          name: tarballs\n          path: ${{ runner.temp }}/tarballs\n          retention-days: 1',
+            '          name: other\n          path: ${{ runner.temp }}/tarballs\n          retention-days: 1',
+            'build',
+          ),
+        ),
+      ).toContain(wanted);
       expect(problemsOf(mutated('retention-days: 1', 'retention-days: 90'))).toContain(wanted);
       expect(problemsOf(mutated(uploadStep, `${uploadStep}      - run: echo hi\n`))).toContain(wanted);
-      expect(problemsOf(mutated(uploadStep, `${uploadStep}      - uses: actions/upload-artifact@${'a'.repeat(40)}\n`))).toContain('uses an action after the guard');
-      expect(problemsOf(mutated(installStep, `      - uses: actions/upload-artifact@${'a'.repeat(40)}\n${installStep}`))).toContain('uses an action after the guard');
+      expect(problemsOf(mutated(uploadStep, `${uploadStep}      - uses: actions/upload-artifact@${'a'.repeat(40)}\n`))).toContain(
+        'uses an action after the guard',
+      );
+      expect(
+        problemsOf(mutated(installStep, `      - uses: actions/upload-artifact@${'a'.repeat(40)}\n${installStep}`)),
+      ).toContain('uses an action after the guard');
     });
   });
 
@@ -867,56 +1331,95 @@ describe('checkWorkflow — the release run', () => {
     it('has no checkout, because the repository’s code would run next to the token', () => {
       const checkout = '      - uses: ' + checkoutPin + '\n        with:\n          persist-credentials: false\n';
       const first = '      - uses: actions/download-artifact';
+
       expect(problemsOf(mutated(first, `${checkout}${first}`, 'stage'))).toContain('the job "stage" checks out the repository');
       expect(problemsOf(mutated(first, `${checkout}${first}`, 'stage'))).toContain('has exactly three steps');
     });
 
     it('installs and runs nothing of the repository: no pnpm, node, git, npm install or other npm command', () => {
       const cd = 'cd "$TARBALLS"';
-      for (const command of ['pnpm install --frozen-lockfile', 'pnpm run build', 'npm ci', 'npm install', 'npm run build', 'npm exec x', 'npx x', 'yarn', 'corepack enable', 'node scripts/other.ts', 'git status', 'bun x']) {
-        expect(problemsOf(mutated(cd, `${command}\n          ${cd}`, 'stage')), command).toContain('it holds the OIDC token: no pnpm, node, git or install');
+
+      for (const command of [
+        'pnpm install --frozen-lockfile',
+        'pnpm run build',
+        'npm ci',
+        'npm install',
+        'npm run build',
+        'npm exec x',
+        'npx x',
+        'yarn',
+        'corepack enable',
+        'node scripts/other.ts',
+        'git status',
+        'bun x',
+      ]) {
+        expect(problemsOf(mutated(cd, `${command}\n          ${cd}`, 'stage')), command).toContain(
+          'it holds the OIDC token: no pnpm, node, git or install',
+        );
       }
-      expect(problemsOf(mutated(cd, `# ${'pnpm install'}\n          ${cd}`, 'stage'))).not.toContain('no pnpm, node, git or install');
+
+      expect(problemsOf(mutated(cd, `# ${'pnpm install'}\n          ${cd}`, 'stage'))).not.toContain(
+        'no pnpm, node, git or install',
+      );
     });
 
     it('uses no action but the download of the artifact and setup-node', () => {
       const first = '      - uses: actions/download-artifact';
-      expect(problemsOf(mutated(first, `      - uses: ${pnpmPin}\n${first}`, 'stage'))).toContain('the job "stage" uses pnpm/action-setup@');
-      expect(problemsOf(mutated(first, `      - uses: actions/cache@${'a'.repeat(40)}\n${first}`, 'stage'))).toContain('the job "stage" uses actions/cache@');
+
+      expect(problemsOf(mutated(first, `      - uses: ${pnpmPin}\n${first}`, 'stage'))).toContain(
+        'the job "stage" uses pnpm/action-setup@',
+      );
+      expect(problemsOf(mutated(first, `      - uses: actions/cache@${'a'.repeat(40)}\n${first}`, 'stage'))).toContain(
+        'the job "stage" uses actions/cache@',
+      );
     });
 
     it('has exactly three steps: the download, setup-node, the staging', () => {
-      expect(problemsOf(mutated(stagingStep, `${stagingStep}      - run: echo hi\n`, 'stage'))).toContain('has exactly three steps');
+      expect(problemsOf(mutated(stagingStep, `${stagingStep}      - run: echo hi\n`, 'stage'))).toContain(
+        'has exactly three steps',
+      );
       expect(problemsOf(mutated('          node-version: 26.10.0\n', '', 'stage'))).toContain('sets up Node with');
       expect(problemsOf(mutated(stagingStep, '', 'stage'))).toContain('0 jobs stage the packages');
     });
 
     it('downloads the artifact the build job uploads', () => {
       const wantedDownload = 'downloads the artifact "tarballs"';
+
       expect(problemsOf(mutated('          name: tarballs\n', '          name: other\n', 'stage'))).toContain(wantedDownload);
-      expect(problemsOf(mutated('          path: ${{ runner.temp }}/tarballs\n', '          path: ${{ runner.temp }}/elsewhere\n', 'stage'))).toContain(wantedDownload);
+      expect(
+        problemsOf(
+          mutated('          path: ${{ runner.temp }}/tarballs\n', '          path: ${{ runner.temp }}/elsewhere\n', 'stage'),
+        ),
+      ).toContain(wantedDownload);
     });
 
     it('sets up the Node of .nvmrc — there is no checkout to read the file from', () => {
       const version = readFileSync(join(root, '.nvmrc'), 'utf8').trim();
+
       expect(real).toContain(`node-version: ${version}`);
       const repository = repositoryWithWorkflow(real);
+
       writeFileSync(join(repository, '.nvmrc'), '99.0.0\n');
       expect(checkWorkflow(repository).join('\n')).toContain('sets up Node with "node-version: 99.0.0"');
       writeFileSync(join(repository, '.nvmrc'), `${version}\n`);
       expect(checkWorkflow(repository)).toEqual([]);
-      expect(problemsOf(mutated('          node-version: 26.10.0\n', '          node-version-file: .nvmrc\n', 'stage'))).toContain('sets up Node with');
+      expect(
+        problemsOf(mutated('          node-version: 26.10.0\n', '          node-version-file: .nvmrc\n', 'stage')),
+      ).toContain('sets up Node with');
     });
 
     it('checks the hash of SHA512SUMS and of every tarball before the first npm stage publish, and stages the files SHA512SUMS names', () => {
       const hashCheck = '          printf \'%s  SHA512SUMS\\n\' "$SUMS" | sha512sum --check --strict -\n';
+
       expect(real).toContain(hashCheck);
       expect(problemsOf(mutated(hashCheck, '', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated(hashCheck, hashCheck.replace('--strict ', ''), 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('          sha512sum --check --strict SHA512SUMS\n', '', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated(hashCheck, '', 'stage'))).toContain('before the first npm stage publish');
       expect(problemsOf(mutated('          set -o pipefail\n', '', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated('          done < "$TARBALLS/SHA512SUMS"\n', '          done < /dev/null\n', 'stage'))).toContain(wanted);
+      expect(problemsOf(mutated('          done < "$TARBALLS/SHA512SUMS"\n', '          done < /dev/null\n', 'stage'))).toContain(
+        wanted,
+      );
       expect(problemsOf(mutated('          cat SHA512SUMS\n', '', 'stage'))).toContain(wanted);
     });
 
@@ -924,28 +1427,53 @@ describe('checkWorkflow — the release run', () => {
       const start = real.indexOf('          # Every package must trust this workflow');
       const lastLine = '          test "$failures" = 0 || exit 1\n';
       const end = real.indexOf(lastLine) + lastLine.length;
+
       expect(start).toBeGreaterThan(0);
       const check = real.slice(start, end);
       const without = mutated(check, '', 'stage');
+
       expect(problemsOf(without)).toContain('trusted publisher of every package are checked before the first npm stage publish');
-      expect(problemsOf(without.replace('          done < "$TARBALLS/SHA512SUMS"\n', `          done < "$TARBALLS/SHA512SUMS"\n${check}`))).toContain(wanted);
+      expect(
+        problemsOf(
+          without.replace('          done < "$TARBALLS/SHA512SUMS"\n', `          done < "$TARBALLS/SHA512SUMS"\n${check}`),
+        ),
+      ).toContain(wanted);
       const hashCheck = '          printf \'%s  SHA512SUMS\\n\' "$SUMS" | sha512sum --check --strict -\n';
+
       expect(problemsOf(without.replace(hashCheck, `${check}${hashCheck}`))).toContain(wanted);
       expect(problemsOf(mutated(lastLine, '', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated(' --max-time 10 -X POST', ' --max-time 10 -x http://proxy.example -X POST', 'stage'))).toContain(wanted);
-      for (const flag of [' --registry=https://registry.npmjs.org/', ' --@marmeon:registry=https://registry.npmjs.org/', ' --scope=@marmeon', ' --strict-ssl=true', ' --proxy=null', ' --https-proxy=null', ' --cafile=null']) {
+      expect(problemsOf(mutated(' --max-time 10 -X POST', ' --max-time 10 -x http://proxy.example -X POST', 'stage'))).toContain(
+        wanted,
+      );
+      for (const flag of [
+        ' --registry=https://registry.npmjs.org/',
+        ' --@marmeon:registry=https://registry.npmjs.org/',
+        ' --scope=@marmeon',
+        ' --strict-ssl=true',
+        ' --proxy=null',
+        ' --https-proxy=null',
+        ' --cafile=null',
+      ]) {
         expect(problemsOf(mutated(flag, '', 'stage')), flag).toContain(wanted);
       }
+
       expect(problemsOf(mutated('tar -tizf', 'tar -tzf', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('tar -xizOf', 'tar -xzOf', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated("| cut -c1) || kinds=\n", ") || kinds=\n", 'stage'))).toContain(wanted);
+      expect(problemsOf(mutated('| cut -c1) || kinds=\n', ') || kinds=\n', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated(' -X POST -H @-', ' -X POST -H "Authorization: Bearer $token"', 'stage'))).toContain(wanted);
     });
 
     it('refuses every other npm call, also inside the trust check', () => {
       const cat = '          cat SHA512SUMS\n';
-      for (const line of ['npm view marmeon version', 'npm whoami', 'npm trust list marmeon', 'echo npm:registry.npmjs.org.evil | npm ping']) {
+
+      for (const line of [
+        'npm view marmeon version',
+        'npm whoami',
+        'npm trust list marmeon',
+        'echo npm:registry.npmjs.org.evil | npm ping',
+      ]) {
         const problems = problemsOf(mutated(cat, `${cat}          ${line}\n`, 'stage'));
+
         expect(problems, line).toContain(wanted);
         expect(problems, line).toContain('it holds the OIDC token: no pnpm, node, git or install');
       }
@@ -954,60 +1482,133 @@ describe('checkWorkflow — the release run', () => {
     it('refuses any file in the artifact besides SHA512SUMS and the tarballs it names — npm would read a planted .npmrc', () => {
       for (const line of ['          expected=', '          found=', '          test "$expected" = "$found"']) {
         const start = real.indexOf(line);
+
         expect(start, line).toBeGreaterThan(0);
         const text = real.slice(start, real.indexOf('\n', start) + 1);
+
         expect(problemsOf(mutated(text, '', 'stage')), line).toContain(wanted);
       }
+
       expect(problemsOf(mutated('find . -mindepth 1', 'find . -mindepth 1 -not -name ".*"', 'stage'))).toContain(wanted);
     });
 
     it('runs npm in an empty directory, on tarballs named by absolute path, without an npmrc of the user or the machine', () => {
       expect(problemsOf(mutated('          cd "$RUNNER_TEMP/empty"\n', '', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('"$TARBALLS/$name" --provenance', '"./$name" --provenance', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated('NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/no-userconfig', 'NPM_CONFIG_USERCONFIG: /tmp/npmrc', 'stage'))).toContain('stages with the env');
+      expect(
+        problemsOf(
+          mutated('NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/no-userconfig', 'NPM_CONFIG_USERCONFIG: /tmp/npmrc', 'stage'),
+        ),
+      ).toContain('stages with the env');
       // npm exits 1 when both name /dev/null ("double-loading config").
-      expect(problemsOf(mutated('NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/no-userconfig', 'NPM_CONFIG_USERCONFIG: /dev/null', 'stage'))).toContain('stages with the env');
-      expect(problemsOf(mutated('NPM_CONFIG_GLOBALCONFIG: ${{ runner.temp }}/no-globalconfig', 'NPM_CONFIG_GLOBALCONFIG: ${{ runner.temp }}/no-userconfig', 'stage'))).toContain('stages with the env');
+      expect(
+        problemsOf(
+          mutated('NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/no-userconfig', 'NPM_CONFIG_USERCONFIG: /dev/null', 'stage'),
+        ),
+      ).toContain('stages with the env');
+      expect(
+        problemsOf(
+          mutated(
+            'NPM_CONFIG_GLOBALCONFIG: ${{ runner.temp }}/no-globalconfig',
+            'NPM_CONFIG_GLOBALCONFIG: ${{ runner.temp }}/no-userconfig',
+            'stage',
+          ),
+        ),
+      ).toContain('stages with the env');
       expect(problemsOf(mutated(/ {10}NPM_CONFIG_GLOBALCONFIG: .*\n/, '', 'stage'))).toContain('stages with the env');
     });
 
     it('starts npm with the two config files of the workflow (the same file for both makes npm exit 1)', () => {
       const dir = tempDir('marmeon-check-release-');
-      const env = { ...process.env, NPM_CONFIG_USERCONFIG: join(dir, 'no-userconfig'), NPM_CONFIG_GLOBALCONFIG: join(dir, 'no-globalconfig') };
+      const env = {
+        ...process.env,
+        NPM_CONFIG_USERCONFIG: join(dir, 'no-userconfig'),
+        NPM_CONFIG_GLOBALCONFIG: join(dir, 'no-globalconfig'),
+      };
+
       expect(spawnSync('npm', ['--version'], { env, encoding: 'utf8' }).status).toBe(0);
       const same = { ...env, NPM_CONFIG_USERCONFIG: '/dev/null', NPM_CONFIG_GLOBALCONFIG: '/dev/null' };
+
       expect(spawnSync('npm', ['--version'], { env: same, encoding: 'utf8' }).status).not.toBe(0);
     });
 
     it('validates the dist-tag before any npm call and passes it as --tag="$DIST_TAG"', () => {
-      const check = '          if [[ "$VERSION" == *-rc.* ]]; then [[ "$DIST_TAG" == next ]] || { echo "::error::a release candidate goes out under next only"; exit 1; }; else [[ "$DIST_TAG" =~ ^latest(-[0-9]+(\\.[0-9]+)?)?$ ]] || { echo "::error::a release goes out under latest or latest-<line>, never next"; exit 1; }; fi\n';
+      const check =
+        '          if [[ "$VERSION" == *-rc.* ]]; then [[ "$DIST_TAG" == next ]] || { echo "::error::a release candidate goes out under next only"; exit 1; }; else [[ "$DIST_TAG" =~ ^latest(-[0-9]+(\\.[0-9]+)?)?$ ]] || { echo "::error::a release goes out under latest or latest-<line>, never next"; exit 1; }; fi\n';
+
       expect(problemsOf(mutated(check, '', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('^latest(-[0-9]+(\\.[0-9]+)?)?$', '^.*$', 'stage'))).toContain(wanted);
       // A candidate may only be staged under next, and nothing else may be: both halves of the check are pinned.
-      expect(problemsOf(mutated('[[ "$DIST_TAG" == next ]] ||', '[[ "$DIST_TAG" =~ ^(next|latest)$ ]] ||', 'stage'))).toContain(wanted);
+      expect(problemsOf(mutated('[[ "$DIST_TAG" == next ]] ||', '[[ "$DIST_TAG" =~ ^(next|latest)$ ]] ||', 'stage'))).toContain(
+        wanted,
+      );
       expect(problemsOf(mutated('"$VERSION" == *-rc.*', '"$VERSION" == *-beta.*', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated('^latest(-[0-9]+(\\.[0-9]+)?)?$', '^(latest|next)(-[0-9]+(\\.[0-9]+)?)?$', 'stage'))).toContain(wanted);
+      expect(problemsOf(mutated('^latest(-[0-9]+(\\.[0-9]+)?)?$', '^(latest|next)(-[0-9]+(\\.[0-9]+)?)?$', 'stage'))).toContain(
+        wanted,
+      );
       expect(problemsOf(mutated('--tag="$DIST_TAG"', '--tag "$DIST_TAG"', 'stage'))).toContain(wanted);
     });
 
     it('takes the dist-tag and the prerelease flag from the guard, never from a workflow input or a literal', () => {
       const input = 'on:\n  workflow_dispatch:\n    inputs:\n      tag:\n        description: the dist-tag\n';
-      expect(problemsOf(real.replace('on:\n  workflow_dispatch:\n', input).replace('DIST_TAG: ${{ needs.build.outputs.dist-tag }}', 'DIST_TAG: ${{ inputs.tag }}'))).toContain('a workflow input');
+
+      expect(
+        problemsOf(
+          real
+            .replace('on:\n  workflow_dispatch:\n', input)
+            .replace('DIST_TAG: ${{ needs.build.outputs.dist-tag }}', 'DIST_TAG: ${{ inputs.tag }}'),
+        ),
+      ).toContain('a workflow input');
       expect(problemsOf(real.replace('on:\n  workflow_dispatch:\n', input))).toContain('a workflow input');
-      expect(problemsOf(mutated('DIST_TAG: ${{ needs.build.outputs.dist-tag }}', 'DIST_TAG: ${{ github.event.inputs.tag }}', 'stage'))).toContain('a workflow input');
+      expect(
+        problemsOf(mutated('DIST_TAG: ${{ needs.build.outputs.dist-tag }}', 'DIST_TAG: ${{ github.event.inputs.tag }}', 'stage')),
+      ).toContain('a workflow input');
       expect(problemsOf(mutated('--tag="$DIST_TAG"', '--tag=next', 'stage'))).toContain('sets a --tag other than');
       expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ' --prerelease'))).toContain('sets a --prerelease other than');
-      expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ' --prerelease="${{ github.event.inputs.pre }}"'))).toContain('sets a --prerelease other than');
-      expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ' --prerelease="$PRERELEASE" --tag latest'))).toContain('sets a --tag other than');
+      expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ' --prerelease="${{ github.event.inputs.pre }}"'))).toContain(
+        'sets a --prerelease other than',
+      );
+      expect(problemsOf(mutated(' --prerelease="$PRERELEASE"', ' --prerelease="$PRERELEASE" --tag latest'))).toContain(
+        'sets a --tag other than',
+      );
     });
 
     it('allows the step no other variable, and no env on the job, the workflow or another step', () => {
       const takes = 'stages with the env';
-      expect(problemsOf(mutated('          SUMS: ${{', '          NODE_OPTIONS: --require /tmp/x.js\n          SUMS: ${{', 'stage'))).toContain(takes);
-      expect(problemsOf(mutated('          NPM_CONFIG_USERCONFIG', '          NPM_CONFIG_REGISTRY: https://example.com\n          NPM_CONFIG_USERCONFIG', 'stage'))).toContain(takes);
-      expect(problemsOf(mutated('    timeout-minutes: 25\n', '    timeout-minutes: 25\n    env:\n      NODE_OPTIONS: --require /tmp/x.js\n', 'stage'))).toContain('has an env: besides');
-      expect(problemsOf(mutated('          package-manager-cache: false # the action\'s default restores a pnpm store by itself\n', '          package-manager-cache: false\n        env:\n          HTTPS_PROXY: http://example.com\n', 'stage'))).toContain('has an env: besides');
-      expect(problemsOf(mutated('\njobs:\n', '\nenv:\n  NODE_OPTIONS: --require /tmp/x.js\n\njobs:\n'))).toContain('an env: for the whole workflow');
+
+      expect(
+        problemsOf(mutated('          SUMS: ${{', '          NODE_OPTIONS: --require /tmp/x.js\n          SUMS: ${{', 'stage')),
+      ).toContain(takes);
+      expect(
+        problemsOf(
+          mutated(
+            '          NPM_CONFIG_USERCONFIG',
+            '          NPM_CONFIG_REGISTRY: https://example.com\n          NPM_CONFIG_USERCONFIG',
+            'stage',
+          ),
+        ),
+      ).toContain(takes);
+      expect(
+        problemsOf(
+          mutated(
+            '    timeout-minutes: 25\n',
+            '    timeout-minutes: 25\n    env:\n      NODE_OPTIONS: --require /tmp/x.js\n',
+            'stage',
+          ),
+        ),
+      ).toContain('has an env: besides');
+      expect(
+        problemsOf(
+          mutated(
+            "          package-manager-cache: false # the action's default restores a pnpm store by itself\n",
+            '          package-manager-cache: false\n        env:\n          HTTPS_PROXY: http://example.com\n',
+            'stage',
+          ),
+        ),
+      ).toContain('has an env: besides');
+      expect(problemsOf(mutated('\njobs:\n', '\nenv:\n  NODE_OPTIONS: --require /tmp/x.js\n\njobs:\n'))).toContain(
+        'an env: for the whole workflow',
+      );
     });
 
     it('stages every tarball with provenance, the public access and the guard’s dist-tag, and only one of the version', () => {
@@ -1019,28 +1620,70 @@ describe('checkWorkflow — the release run', () => {
     });
 
     it('pins the job limit of the staging job to the arithmetic of its time gate', () => {
-      for (const minutes of [5, 360]) expect(problemsOf(mutated('    timeout-minutes: 25\n', `    timeout-minutes: ${minutes}\n`, 'stage')), String(minutes)).toContain('"timeout-minutes: 25"');
+      for (const minutes of [5, 360])
+        expect(
+          problemsOf(mutated('    timeout-minutes: 25\n', `    timeout-minutes: ${minutes}\n`, 'stage')),
+          String(minutes),
+        ).toContain('"timeout-minutes: 25"');
       expect(problemsOf(mutated('    timeout-minutes: 25\n', '', 'stage'))).toContain('"timeout-minutes: 25"');
       // A step's own limit of 25 does not stand in for the job's.
-      expect(problemsOf(mutated('    timeout-minutes: 25\n', '    timeout-minutes: 5\n', 'stage').replace('        env:\n          TARBALLS:', '        timeout-minutes: 25\n        env:\n          TARBALLS:'))).toContain('"timeout-minutes: 25"');
+      expect(
+        problemsOf(
+          mutated('    timeout-minutes: 25\n', '    timeout-minutes: 5\n', 'stage').replace(
+            '        env:\n          TARBALLS:',
+            '        timeout-minutes: 25\n        env:\n          TARBALLS:',
+          ),
+        ),
+      ).toContain('"timeout-minutes: 25"');
     });
 
     it('wants --json, the fetch timeout, the time limit before every attempt, three attempts at most and no other npm call in the staging loop', () => {
-      expect(problemsOf(mutated(' --cafile=null --fetch-timeout=60000 --json', ' --cafile=null --json', 'stage'))).toContain(wanted);
+      expect(problemsOf(mutated(' --cafile=null --fetch-timeout=60000 --json', ' --cafile=null --json', 'stage'))).toContain(
+        wanted,
+      );
       expect(problemsOf(mutated(' --fetch-timeout=60000 --json', ' --fetch-timeout=600000 --json', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated(' --cafile=null --fetch-timeout=60000 --json', ' --cafile=null --fetch-timeout=60000', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated('              test "$SECONDS" -lt 780 || { echo "::error::$package ran out of time; this attempt may have staged packages: Re-run failed jobs"; exit 1; }\n', '', 'stage'))).toContain(wanted);
+      expect(
+        problemsOf(mutated(' --cafile=null --fetch-timeout=60000 --json', ' --cafile=null --fetch-timeout=60000', 'stage')),
+      ).toContain(wanted);
+      expect(
+        problemsOf(
+          mutated(
+            '              test "$SECONDS" -lt 780 || { echo "::error::$package ran out of time; this attempt may have staged packages: Re-run failed jobs"; exit 1; }\n',
+            '',
+            'stage',
+          ),
+        ),
+      ).toContain(wanted);
       expect(problemsOf(mutated('-lt 780', '-lt 1500', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('test "$attempt" -lt 3 ||', 'test "$attempt" -lt 30 ||', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('|504)$ ||', '|504|403)$ ||', 'stage'))).toContain(wanted);
       expect(problemsOf(mutated('[[ "$status" == 409 ]]', '[[ "$status" =~ ^4 ]]', 'stage'))).toContain(wanted);
-      expect(problemsOf(mutated('              attempt=$((attempt + 1))\n', '              attempt=$((attempt + 1))\n              npm stage list\n', 'stage'))).toContain('it holds the OIDC token');
-      expect(problemsOf(mutated('              attempt=$((attempt + 1))\n', '              attempt=$((attempt + 1))\n              npm whoami\n', 'stage'))).toContain(wanted);
+      expect(
+        problemsOf(
+          mutated(
+            '              attempt=$((attempt + 1))\n',
+            '              attempt=$((attempt + 1))\n              npm stage list\n',
+            'stage',
+          ),
+        ),
+      ).toContain('it holds the OIDC token');
+      expect(
+        problemsOf(
+          mutated(
+            '              attempt=$((attempt + 1))\n',
+            '              attempt=$((attempt + 1))\n              npm whoami\n',
+            'stage',
+          ),
+        ),
+      ).toContain(wanted);
     });
 
     it('takes the hash, the version and the dist-tag from the build job’s outputs', () => {
       const takes = 'takes SUMS, VERSION and DIST_TAG of the staging from the build job';
-      expect(problemsOf(mutated('SUMS: ${{ needs.build.outputs.sums }}', 'SUMS: ${{ needs.build.outputs.version }}', 'stage'))).toContain(takes);
+
+      expect(
+        problemsOf(mutated('SUMS: ${{ needs.build.outputs.sums }}', 'SUMS: ${{ needs.build.outputs.version }}', 'stage')),
+      ).toContain(takes);
       expect(problemsOf(mutated('VERSION: ${{ needs.build.outputs.version }}', 'VERSION: 1.0.0', 'stage'))).toContain(takes);
       expect(problemsOf(mutated('DIST_TAG: ${{ needs.build.outputs.dist-tag }}', 'DIST_TAG: latest', 'stage'))).toContain(takes);
       expect(problemsOf(mutated('TARBALLS: ${{ runner.temp }}/tarballs', 'TARBALLS: /tmp', 'stage'))).toContain(takes);
@@ -1143,34 +1786,72 @@ describe('checkWorkflow — the release run', () => {
       const directory = tempDir('marmeon-stage-trust-');
       const tarballs = join(directory, 'tarballs');
       const bin = join(directory, 'bin');
+
       mkdirSync(tarballs);
       mkdirSync(bin);
       const names: string[] = [];
+
       for (const [index, entry] of packages.entries()) {
         const [name, version] = typeof entry === 'string' ? [entry, '1.0.0'] : entry;
         const source = join(directory, `source-${index}`);
+
         mkdirSync(join(source, 'package'), { recursive: true });
         if (options.noManifest && index === 0) writeFileSync(join(source, 'package/README.md'), 'no manifest');
-        if (options.manifestText !== undefined && index === 0) writeFileSync(join(source, 'package/package.json'), options.manifestText);
-        else if (!(options.noManifest && index === 0)) writeFileSync(join(source, 'package/package.json'), JSON.stringify({ name, version, ...(index === 0 && options.publishConfig !== undefined ? { publishConfig: options.publishConfig } : {}) }));
-        const tarball = options.fileName !== undefined && index === 0 ? options.fileName : `${name.replaceAll('@', '').replaceAll('/', '-').toLowerCase()}-${version}.tgz`;
+        if (options.manifestText !== undefined && index === 0)
+          writeFileSync(join(source, 'package/package.json'), options.manifestText);
+        else if (!(options.noManifest && index === 0))
+          writeFileSync(
+            join(source, 'package/package.json'),
+            JSON.stringify({
+              name,
+              version,
+              ...(index === 0 && options.publishConfig !== undefined ? { publishConfig: options.publishConfig } : {}),
+            }),
+          );
+        const tarball =
+          options.fileName !== undefined && index === 0
+            ? options.fileName
+            : `${name.replaceAll('@', '').replaceAll('/', '-').toLowerCase()}-${version}.tgz`;
+
         if (options.rawTarball !== undefined && index === 0) copyFileSync(options.rawTarball, join(tarballs, tarball));
-        else expect(spawnSync('tar', ['-czf', join(tarballs, tarball), '-C', source, options.noManifest && index === 0 ? 'package/README.md' : 'package/package.json']).status).toBe(0);
+        else
+          expect(
+            spawnSync('tar', [
+              '-czf',
+              join(tarballs, tarball),
+              '-C',
+              source,
+              options.noManifest && index === 0 ? 'package/README.md' : 'package/package.json',
+            ]).status,
+          ).toBe(0);
         names.push(tarball);
       }
-      const sums = (options.rewriteSums ?? ((text: string) => text))(spawnSync('sha512sum', names, { cwd: tarballs, encoding: 'utf8' }).stdout);
+
+      const sums = (options.rewriteSums ?? ((text: string) => text))(
+        spawnSync('sha512sum', names, { cwd: tarballs, encoding: 'utf8' }).stdout,
+      );
+
       writeFileSync(join(tarballs, 'SHA512SUMS'), sums);
       const log = join(directory, 'calls.log');
+
       writeFileSync(log, '');
       writeFileSync(join(bin, 'curl'), curlStandIn, { mode: 0o755 });
       if (!gnuTar) {
         // bsdtar has no -i: the stand-in drops it, so a macOS run exercises the step with the same listing and extraction.
-        writeFileSync(join(bin, 'tar'), `#!/bin/bash\nargs=("$@")\ncase "$1" in -tizf) args[0]=-tzf ;; -tvizf) args[0]=-tvzf ;; -xizOf) args[0]=-xzOf ;; esac\nexec ${systemTar} "\${args[@]}"\n`, { mode: 0o755 });
+        writeFileSync(
+          join(bin, 'tar'),
+          `#!/bin/bash\nargs=("$@")\ncase "$1" in -tizf) args[0]=-tzf ;; -tvizf) args[0]=-tvzf ;; -xizOf) args[0]=-xzOf ;; esac\nexec ${systemTar} "\${args[@]}"\n`,
+          { mode: 0o755 },
+        );
       }
+
       writeFileSync(join(bin, 'npm'), npmStandIn, { mode: 0o755 });
       writeFileSync(join(bin, 'sleep'), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n', { mode: 0o755 });
       // A DEBUG trap in front of the script moves `$SECONDS` when the first npm call starts: the stand-ins do not take time.
-      const late = options.lateAfterFirstStage === undefined ? '' : `trap '[[ "$BASH_COMMAND" == *"npm stage publish"* && -z "$LATE_DONE" ]] && { LATE_DONE=1; SECONDS=${options.lateAfterFirstStage}; }; true' DEBUG\n`;
+      const late =
+        options.lateAfterFirstStage === undefined
+          ? ''
+          : `trap '[[ "$BASH_COMMAND" == *"npm stage publish"* && -z "$LATE_DONE" ]] && { LATE_DONE=1; SECONDS=${options.lateAfterFirstStage}; }; true' DEBUG\n`;
       const result = spawnSync('bash', ['-e', '-c', `${late}${script}`], {
         cwd: directory,
         timeout: 30_000, // a loop that never ends fails the test instead of hanging
@@ -1178,7 +1859,12 @@ describe('checkWorkflow — the release run', () => {
         env: {
           PATH: `${bin}:${process.env.PATH}`,
           LOG: log,
-          ...(options.runAttempt === null ? {} : { GITHUB_RUN_ATTEMPT: typeof options.runAttempt === 'function' ? options.runAttempt(directory) : (options.runAttempt ?? '1') }),
+          ...(options.runAttempt === null
+            ? {}
+            : {
+                GITHUB_RUN_ATTEMPT:
+                  typeof options.runAttempt === 'function' ? options.runAttempt(directory) : (options.runAttempt ?? '1'),
+              }),
           NPM_ANSWERS: (options.npm ?? []).join('\n'),
           FAIL: (options.fail ?? []).join(' '),
           NO_ID_TOKEN: options.noIdToken ? 'yes' : '',
@@ -1194,12 +1880,17 @@ describe('checkWorkflow — the release run', () => {
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fake-request-token',
         },
       });
-      const calls = readFileSync(log, 'utf8').split('\n').filter((line) => line !== '');
+      const calls = readFileSync(log, 'utf8')
+        .split('\n')
+        .filter((line) => line !== '');
+
       return { result, calls, names, tarballs, directory };
     }
+
     /** An npm error code of an HTTP status: the repository rules take a letter and three digits for a decision number. */
     const E = (status: number) => `E${status}`;
-    const exchanges = (calls: string[]) => calls.filter((call) => call.startsWith('curl ') && call.includes('/oidc/token/exchange/'));
+    const exchanges = (calls: string[]) =>
+      calls.filter((call) => call.startsWith('curl ') && call.includes('/oidc/token/exchange/'));
     const staged = (calls: string[]) => calls.filter((call) => call.startsWith('npm '));
     const slept = (calls: string[]) => calls.filter((call) => call.startsWith('sleep '));
     const warningsOf = (stdout: string) => stdout.split('\n').filter((line) => line.startsWith('::warning::'));
@@ -1209,35 +1900,51 @@ describe('checkWorkflow — the release run', () => {
     const ASK = 'could not ask the registry';
 
     it.skipIf(!hasTools)('stages nothing when packages have no trust, and names every one without it', () => {
-      const { result, calls } = stage(['marmeon', '@marmeon/alpha', '@marmeon/beta'], { fail: ['@marmeon%2Falpha=404', '@marmeon%2Fbeta=404'] });
+      const { result, calls } = stage(['marmeon', '@marmeon/alpha', '@marmeon/beta'], {
+        fail: ['@marmeon%2Falpha=404', '@marmeon%2Fbeta=404'],
+      });
+
       expect(result.status).not.toBe(0);
       const errors = errorsOf(result.stdout);
+
       expect(errors).toHaveLength(2);
       expect(errors[0]).toContain('@marmeon/alpha');
       expect(errors[0]).toContain('(exchange: 404)');
-      expect(errors[0]).toContain('npm trust github @marmeon/alpha --repository marmeon/marmeon --file release.yml --environment npm-release --allow-stage-publish');
+      expect(errors[0]).toContain(
+        'npm trust github @marmeon/alpha --repository marmeon/marmeon --file release.yml --environment npm-release --allow-stage-publish',
+      );
       expect(errors[1]).toContain('@marmeon/beta');
       expect(exchanges(calls)).toHaveLength(3);
       expect(staged(calls)).toEqual([]);
     });
 
-    it.skipIf(!hasTools)('stages every tarball once, in order, when every exchange answers 2xx, each with its own ID token request', () => {
-      const { result, calls, names, tarballs } = stage(['marmeon', '@marmeon/alpha']);
-      expect(result.status, result.stderr).toBe(0);
-      expect(staged(calls)).toEqual(names.map((name) => `npm stage publish ${tarballs}/${name} --provenance --access public --tag=latest --registry=https://registry.npmjs.org/ --@marmeon:registry=https://registry.npmjs.org/ --scope=@marmeon --strict-ssl=true --proxy=null --https-proxy=null --cafile=null --fetch-timeout=60000 --json`));
-      expect(calls.filter((call) => call.includes('audience=npm:registry.npmjs.org'))).toHaveLength(2);
-      expect(exchanges(calls)).toEqual([
-        expect.stringContaining('https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/marmeon'),
-        expect.stringContaining('https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@marmeon%2Falpha'),
-      ]);
-      for (const call of calls.filter((line) => line.startsWith('curl '))) expect(call).toMatch(/^curl -q --proto =https -sS /);
-      expect(calls).toContain('stdin Authorization: Bearer fake-request-token');
-      expect(calls).toContain(`stdin Authorization: Bearer ${IDENTITY}`);
-    });
+    it.skipIf(!hasTools)(
+      'stages every tarball once, in order, when every exchange answers 2xx, each with its own ID token request',
+      () => {
+        const { result, calls, names, tarballs } = stage(['marmeon', '@marmeon/alpha']);
+
+        expect(result.status, result.stderr).toBe(0);
+        expect(staged(calls)).toEqual(
+          names.map(
+            (name) =>
+              `npm stage publish ${tarballs}/${name} --provenance --access public --tag=latest --registry=https://registry.npmjs.org/ --@marmeon:registry=https://registry.npmjs.org/ --scope=@marmeon --strict-ssl=true --proxy=null --https-proxy=null --cafile=null --fetch-timeout=60000 --json`,
+          ),
+        );
+        expect(calls.filter((call) => call.includes('audience=npm:registry.npmjs.org'))).toHaveLength(2);
+        expect(exchanges(calls)).toEqual([
+          expect.stringContaining('https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/marmeon'),
+          expect.stringContaining('https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@marmeon%2Falpha'),
+        ]);
+        for (const call of calls.filter((line) => line.startsWith('curl '))) expect(call).toMatch(/^curl -q --proto =https -sS /);
+        expect(calls).toContain('stdin Authorization: Bearer fake-request-token');
+        expect(calls).toContain(`stdin Authorization: Bearer ${IDENTITY}`);
+      },
+    );
 
     it.skipIf(!hasTools)('keeps both credentials off every command line', () => {
       const { calls } = stage(['marmeon', '@marmeon/alpha'], { fail: ['marmeon=404'] });
       const arguments_ = calls.filter((call) => call.startsWith('curl '));
+
       expect(arguments_.length).toBeGreaterThan(0);
       for (const call of arguments_) {
         expect(call).not.toContain('Bearer');
@@ -1249,11 +1956,13 @@ describe('checkWorkflow — the release run', () => {
     it.skipIf(!hasTools)('refuses a tarball whose name is not ours, first or last, and stages nothing', () => {
       for (const name of ['evil', '@other/pkg', '@marmeon/UPPER', 'marmeon/../x']) {
         const first = stage([name, 'marmeon']);
+
         expect(first.result.status, name).not.toBe(0);
         expect(first.result.stdout, name).toContain('::error::');
         expect(exchanges(first.calls), name).toEqual([]);
         expect(staged(first.calls), name).toEqual([]);
         const last = stage(['marmeon', name]);
+
         expect(last.result.status, name).not.toBe(0);
         expect(last.result.stdout, name).toContain('is not one of ours');
         expect(staged(last.calls), name).toEqual([]);
@@ -1262,29 +1971,42 @@ describe('checkWorkflow — the release run', () => {
 
     it.skipIf(!hasTools)('refuses a tarball of another version before anything is staged, also the second one', () => {
       const { result, calls } = stage(['marmeon', ['@marmeon/alpha', '2.0.0']]);
+
       expect(result.status).not.toBe(0);
       expect(result.stdout).toContain('::error::marmeon-alpha-2.0.0.tgz is not a tarball of version 1.0.0');
       expect(staged(calls)).toEqual([]);
     });
 
-    it.skipIf(!hasTools)('refuses a tarball without package/package.json, and a manifest without a name, and stages nothing', () => {
-      const missing = stage(['marmeon', '@marmeon/alpha'], { noManifest: true });
-      expect(missing.result.status).not.toBe(0);
-      expect(errorsOf(missing.result.stdout)).toEqual(['::error::marmeon-1.0.0.tgz is not a tarball the stage job accepts; this attempt staged nothing']);
-      for (const manifestText of ['not json', '{"version":"1.0.0"}', '{"name":{"a":1}}', '[]']) {
-        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { manifestText });
-        expect(result.status, manifestText).not.toBe(0);
-        expect(errorsOf(result.stdout), manifestText).toEqual(['::error::marmeon-1.0.0.tgz holds a package name that is not one of ours']);
-        expect(exchanges(calls), manifestText).toEqual([]);
-        expect(staged(calls), manifestText).toEqual([]);
-      }
-    });
+    it.skipIf(!hasTools)(
+      'refuses a tarball without package/package.json, and a manifest without a name, and stages nothing',
+      () => {
+        const missing = stage(['marmeon', '@marmeon/alpha'], { noManifest: true });
+
+        expect(missing.result.status).not.toBe(0);
+        expect(errorsOf(missing.result.stdout)).toEqual([
+          '::error::marmeon-1.0.0.tgz is not a tarball the stage job accepts; this attempt staged nothing',
+        ]);
+        for (const manifestText of ['not json', '{"version":"1.0.0"}', '{"name":{"a":1}}', '[]']) {
+          const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { manifestText });
+
+          expect(result.status, manifestText).not.toBe(0);
+          expect(errorsOf(result.stdout), manifestText).toEqual([
+            '::error::marmeon-1.0.0.tgz holds a package name that is not one of ours',
+          ]);
+          expect(exchanges(calls), manifestText).toEqual([]);
+          expect(staged(calls), manifestText).toEqual([]);
+        }
+      },
+    );
 
     it.skipIf(!hasTools)('counts a 2xx whose body has no token as a failed exchange, and never prints a token', () => {
       for (const answer of ['{}', 'not json', '{"token":""}', '{"token":5}', '[]', '"x"', '{"other":"npm_fake-exchange-body"}']) {
         const { result, calls } = stage(['marmeon'], { answer });
+
         expect(result.status, answer).not.toBe(0);
-        expect(errorsOf(result.stdout), answer).toEqual([expect.stringContaining(`${ASK} (exchange: 200-without-token); this attempt staged nothing: Re-run failed jobs`)]);
+        expect(errorsOf(result.stdout), answer).toEqual([
+          expect.stringContaining(`${ASK} (exchange: 200-without-token); this attempt staged nothing: Re-run failed jobs`),
+        ]);
         expect(staged(calls), answer).toEqual([]);
         expect(`${result.stdout}${result.stderr}`, answer).not.toContain(EXCHANGE_BODY);
       }
@@ -1294,6 +2016,7 @@ describe('checkWorkflow — the release run', () => {
       for (const options of [{}, { fail: ['marmeon=404'] }, { fail: ['marmeon=exit'] }, { answer: '{}' }]) {
         const { result } = stage(['marmeon', '@marmeon/alpha'], options);
         const output = `${result.stdout}\n${result.stderr}`;
+
         expect(output, JSON.stringify(options)).not.toContain(EXCHANGE_BODY);
         expect(output, JSON.stringify(options)).not.toContain(IDENTITY);
         expect(output, JSON.stringify(options)).not.toContain('add-mask');
@@ -1301,11 +2024,19 @@ describe('checkWorkflow — the release run', () => {
     });
 
     it.skipIf(!hasTools)('refuses a file name that could switch off the runner’s commands, before any command prints it', () => {
-      for (const fileName of ['##[stop-commands]tok-marmeon-1.0.0.tgz', 'MARMEON-1.0.0.tgz', 'marmeon 1.0.0.tgz', 'marmeon-1.0.0.tar']) {
+      for (const fileName of [
+        '##[stop-commands]tok-marmeon-1.0.0.tgz',
+        'MARMEON-1.0.0.tgz',
+        'marmeon 1.0.0.tgz',
+        'marmeon-1.0.0.tar',
+      ]) {
         const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { fileName });
         const output = `${result.stdout}\n${result.stderr}`;
+
         expect(result.status, fileName).not.toBe(0);
-        expect(errorsOf(result.stdout), fileName).toEqual(['::error::SHA512SUMS has a line that is not a hash and a tarball name']);
+        expect(errorsOf(result.stdout), fileName).toEqual([
+          '::error::SHA512SUMS has a line that is not a hash and a tarball name',
+        ]);
         expect(output, fileName).not.toContain(fileName);
         expect(output, fileName).not.toContain('stop-commands');
         expect(output, fileName).not.toContain(IDENTITY);
@@ -1317,8 +2048,11 @@ describe('checkWorkflow — the release run', () => {
       for (const suffix of ['  ##[stop-commands]tok', '  ::error::forged']) {
         const { result, calls } = stage(['marmeon'], { sumsSuffix: suffix });
         const output = `${result.stdout}\n${result.stderr}`;
+
         expect(result.status, suffix).not.toBe(0);
-        expect(errorsOf(result.stdout), suffix).toEqual(["::error::the build job's hash of SHA512SUMS is not a SHA-512 hash; this attempt staged nothing"]);
+        expect(errorsOf(result.stdout), suffix).toEqual([
+          "::error::the build job's hash of SHA512SUMS is not a SHA-512 hash; this attempt staged nothing",
+        ]);
         expect(output, suffix).not.toContain('stop-commands');
         expect(output, suffix).not.toContain('forged');
         expect(calls, suffix).toEqual([]);
@@ -1343,18 +2077,29 @@ describe('checkWorkflow — the release run', () => {
         [],
         5,
       ];
+
       for (const publishConfig of bad) {
         const label = JSON.stringify(publishConfig);
         const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { publishConfig });
+
         expect(result.status, label).not.toBe(0);
-        expect(errorsOf(result.stdout), label).toEqual(['::error::marmeon has a publishConfig the stage job does not accept; this attempt staged nothing']);
+        expect(errorsOf(result.stdout), label).toEqual([
+          '::error::marmeon has a publishConfig the stage job does not accept; this attempt staged nothing',
+        ]);
         expect(calls, label).toEqual([]);
       }
     });
 
     it.skipIf(!hasTools)('lets the publishConfig of a packed package pass: access and provenance, either alone, or none', () => {
-      for (const publishConfig of [{ access: 'public', provenance: true }, { access: 'public' }, { provenance: true }, {}, undefined]) {
+      for (const publishConfig of [
+        { access: 'public', provenance: true },
+        { access: 'public' },
+        { provenance: true },
+        {},
+        undefined,
+      ]) {
         const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { publishConfig });
+
         expect(result.status, JSON.stringify(publishConfig) + result.stdout).toBe(0);
         expect(staged(calls)).toHaveLength(2);
       }
@@ -1364,28 +2109,52 @@ describe('checkWorkflow — the release run', () => {
     const crafted = (() => {
       const hasPython = spawnSync('python3', ['--version']).status === 0;
       const directory = hasPython ? tempDir('marmeon-stage-craft-') : '';
+
       if (hasPython) {
         writeFileSync(join(directory, 'make.py'), CRAFT_PYTHON);
         expect(spawnSync('python3', ['-I', join(directory, 'make.py'), directory], { encoding: 'utf8' }).status).toBe(0);
       }
+
       return { hasPython, file: (name: string) => join(directory, `${name}.tgz`) };
     })();
 
-    it.skipIf(!hasTools || !crafted.hasPython)('refuses a tarball npm could read another manifest from, before any exchange', () => {
-      const attacks = ['other-dir', 'upper', 'dot', 'long', 'pax', 'twice', 'doubleslash', 'dotdot', 'symlink', ...(gnuTar ? ['zeroblock'] : [])];
-      for (const attack of attacks) {
-        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { rawTarball: crafted.file(attack) });
-        expect(result.status, attack).not.toBe(0);
-        expect(errorsOf(result.stdout), attack).toEqual(['::error::marmeon-1.0.0.tgz is not a tarball the stage job accepts; this attempt staged nothing']);
-        expect(calls, attack).toEqual([]);
-      }
-    });
+    it.skipIf(!hasTools || !crafted.hasPython)(
+      'refuses a tarball npm could read another manifest from, before any exchange',
+      () => {
+        const attacks = [
+          'other-dir',
+          'upper',
+          'dot',
+          'long',
+          'pax',
+          'twice',
+          'doubleslash',
+          'dotdot',
+          'symlink',
+          ...(gnuTar ? ['zeroblock'] : []),
+        ];
 
-    it.skipIf(!hasTools || !crafted.hasPython)('accepts a tarball of the real shape: plain files below package/, one package/package.json', () => {
-      const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { rawTarball: crafted.file('plain') });
-      expect(result.status, result.stdout).toBe(0);
-      expect(staged(calls)).toHaveLength(2);
-    });
+        for (const attack of attacks) {
+          const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { rawTarball: crafted.file(attack) });
+
+          expect(result.status, attack).not.toBe(0);
+          expect(errorsOf(result.stdout), attack).toEqual([
+            '::error::marmeon-1.0.0.tgz is not a tarball the stage job accepts; this attempt staged nothing',
+          ]);
+          expect(calls, attack).toEqual([]);
+        }
+      },
+    );
+
+    it.skipIf(!hasTools || !crafted.hasPython)(
+      'accepts a tarball of the real shape: plain files below package/, one package/package.json',
+      () => {
+        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { rawTarball: crafted.file('plain') });
+
+        expect(result.status, result.stdout).toBe(0);
+        expect(staged(calls)).toHaveLength(2);
+      },
+    );
 
     it.skipIf(!hasTools)('refuses a SHA512SUMS line that is not a full lower-case hash, two spaces and a tarball name', () => {
       const rewrites: Array<(sums: string) => string> = [
@@ -1395,10 +2164,14 @@ describe('checkWorkflow — the release run', () => {
         (sums) => `${sums}\n`,
         (sums) => sums.replace('.tgz', '.tgz '),
       ];
+
       for (const [index, rewriteSums] of rewrites.entries()) {
         const { result, calls } = stage(['marmeon'], { rewriteSums });
+
         expect(result.status, String(index)).not.toBe(0);
-        expect(errorsOf(result.stdout), String(index)).toEqual(['::error::SHA512SUMS has a line that is not a hash and a tarball name']);
+        expect(errorsOf(result.stdout), String(index)).toEqual([
+          '::error::SHA512SUMS has a line that is not a hash and a tarball name',
+        ]);
         expect(calls, String(index)).toEqual([]);
       }
     });
@@ -1406,80 +2179,131 @@ describe('checkWorkflow — the release run', () => {
     it.skipIf(!hasTools)('stops after a slow trust check, before the first stage, and keeps quiet about the files', () => {
       for (const seconds of [300, 1000]) {
         const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { seconds });
+
         expect(result.status, String(seconds)).not.toBe(0);
-        expect(errorsOf(result.stdout)[0], String(seconds)).toMatch(/^::error::the trust check took \d+ seconds; this attempt staged nothing: Re-run failed jobs$/);
+        expect(errorsOf(result.stdout)[0], String(seconds)).toMatch(
+          /^::error::the trust check took \d+ seconds; this attempt staged nothing: Re-run failed jobs$/,
+        );
         expect(exchanges(calls), String(seconds)).toHaveLength(2);
         expect(staged(calls), String(seconds)).toEqual([]);
       }
+
       const inTime = stage(['marmeon', '@marmeon/alpha'], { seconds: 200 });
+
       expect(inTime.result.status, inTime.result.stderr).toBe(0);
       expect(staged(inTime.calls)).toHaveLength(2);
     });
 
     it.skipIf(!hasTools)('skips a tarball the registry answers 409 for, stages the rest and counts the skip', () => {
-      const { result, calls, names } = stage(['marmeon', '@marmeon/alpha', '@marmeon/beta'], { npm: ['ok', E(409), 'ok'], runAttempt: '2' });
+      const { result, calls, names } = stage(['marmeon', '@marmeon/alpha', '@marmeon/beta'], {
+        npm: ['ok', E(409), 'ok'],
+        runAttempt: '2',
+      });
+
       expect(result.status, result.stderr).toBe(0);
       expect(staged(calls)).toHaveLength(3);
       expect(staged(calls)[2]).toContain(names[2]);
-      expect(warningsOf(result.stdout)).toEqual(['::warning::@marmeon/alpha@1.0.0 was staged before (the registry answered 409); skipped, pnpm release:verify shows whether it is this run\'s tarball']);
-      expect(noticesOf(result.stdout)).toEqual([expect.stringContaining('1 package(s) were staged before this attempt and skipped: pnpm release:verify must pass before you approve')]);
+      expect(warningsOf(result.stdout)).toEqual([
+        "::warning::@marmeon/alpha@1.0.0 was staged before (the registry answered 409); skipped, pnpm release:verify shows whether it is this run's tarball",
+      ]);
+      expect(noticesOf(result.stdout)).toEqual([
+        expect.stringContaining(
+          '1 package(s) were staged before this attempt and skipped: pnpm release:verify must pass before you approve',
+        ),
+      ]);
       expect(errorsOf(result.stdout)).toEqual([]);
       expect(slept(calls)).toEqual([]);
     });
 
-    it.skipIf(!hasTools)('stops on a 409 at the first try of a first attempt: the version was there before this run, and no tarball after it is tried', () => {
-      const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(409)], runAttempt: '1' });
-      expect(result.status).not.toBe(0);
-      expect(staged(calls)).toHaveLength(1);
-      expect(slept(calls)).toEqual([]);
-      expect(errorsOf(result.stdout)).toEqual([expect.stringContaining('marmeon@1.0.0 is on the registry already: it was staged or rejected before this run')]);
-      expect(errorsOf(result.stdout)[0]).toContain('do not re-run: a re-run skips it and tags v1.0.0');
-      expect(warningsOf(result.stdout)).toEqual([]);
-      expect(noticesOf(result.stdout)).toEqual([]);
-    });
+    it.skipIf(!hasTools)(
+      'stops on a 409 at the first try of a first attempt: the version was there before this run, and no tarball after it is tried',
+      () => {
+        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(409)], runAttempt: '1' });
+
+        expect(result.status).not.toBe(0);
+        expect(staged(calls)).toHaveLength(1);
+        expect(slept(calls)).toEqual([]);
+        expect(errorsOf(result.stdout)).toEqual([
+          expect.stringContaining('marmeon@1.0.0 is on the registry already: it was staged or rejected before this run'),
+        ]);
+        expect(errorsOf(result.stdout)[0]).toContain('do not re-run: a re-run skips it and tags v1.0.0');
+        expect(warningsOf(result.stdout)).toEqual([]);
+        expect(noticesOf(result.stdout)).toEqual([]);
+      },
+    );
 
     it.skipIf(!hasTools)('skips a 409 at the first try of a re-run, where an earlier attempt may have staged the tarball', () => {
       const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(409), 'ok'], runAttempt: '2' });
+
       expect(result.status, result.stderr).toBe(0);
       expect(staged(calls)).toHaveLength(2);
       expect(warningsOf(result.stdout)).toHaveLength(1);
     });
 
-    it.skipIf(!hasTools)('skips a 409 after an error that leaves the POST uncertain, in a first attempt: the lost answer was this run’s upload', () => {
-      for (const first of ['ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_SOCKET_TIMEOUT', 'FETCH_ERROR', 'ECONNECTIONTIMEOUT', 'EIDLETIMEOUT', 'ERESPONSETIMEOUT', 'ETRANSFERTIMEOUT', E(500), E(502), E(503), E(504)]) {
-        const { result, calls } = stage(['marmeon'], { npm: [first, E(409)], runAttempt: '1' });
-        expect(result.status, first).toBe(0);
-        expect(staged(calls), first).toHaveLength(2);
-        expect(warningsOf(result.stdout), first).toHaveLength(1);
-      }
-    });
+    it.skipIf(!hasTools)(
+      'skips a 409 after an error that leaves the POST uncertain, in a first attempt: the lost answer was this run’s upload',
+      () => {
+        for (const first of [
+          'ETIMEDOUT',
+          'ECONNRESET',
+          'EPIPE',
+          'ERR_SOCKET_TIMEOUT',
+          'FETCH_ERROR',
+          'ECONNECTIONTIMEOUT',
+          'EIDLETIMEOUT',
+          'ERESPONSETIMEOUT',
+          'ETRANSFERTIMEOUT',
+          E(500),
+          E(502),
+          E(503),
+          E(504),
+        ]) {
+          const { result, calls } = stage(['marmeon'], { npm: [first, E(409)], runAttempt: '1' });
+
+          expect(result.status, first).toBe(0);
+          expect(staged(calls), first).toHaveLength(2);
+          expect(warningsOf(result.stdout), first).toHaveLength(1);
+        }
+      },
+    );
 
     it.skipIf(!hasTools)('does not carry the uncertainty of one tarball over to the next', () => {
       const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: ['ETIMEDOUT', 'ok', E(409)], runAttempt: '1' });
+
       expect(result.status).not.toBe(0);
       expect(staged(calls)).toHaveLength(3);
       expect(errorsOf(result.stdout)).toEqual([expect.stringContaining('@marmeon/alpha@1.0.0 is on the registry already')]);
       expect(warningsOf(result.stdout)).toEqual([]);
     });
 
-    it.skipIf(!hasTools)('stops on a 409 after an error that never reached the POST, in a first attempt, and says a re-run would skip it', () => {
-      for (const first of ['ENEEDAUTH', E(429), 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']) {
-        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [first, E(409)], runAttempt: '1' });
-        expect(result.status, first).not.toBe(0);
-        expect(staged(calls), first).toHaveLength(2);
-        expect(errorsOf(result.stdout), first).toEqual([expect.stringContaining('do not re-run: a re-run skips it and tags v1.0.0')]);
-        expect(warningsOf(result.stdout), first).toEqual([]);
-      }
-      const retried = stage(['marmeon'], { npm: ['ENEEDAUTH', E(409)], runAttempt: '2' });
-      expect(retried.result.status, retried.result.stderr).toBe(0);
-    });
+    it.skipIf(!hasTools)(
+      'stops on a 409 after an error that never reached the POST, in a first attempt, and says a re-run would skip it',
+      () => {
+        for (const first of ['ENEEDAUTH', E(429), 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']) {
+          const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [first, E(409)], runAttempt: '1' });
+
+          expect(result.status, first).not.toBe(0);
+          expect(staged(calls), first).toHaveLength(2);
+          expect(errorsOf(result.stdout), first).toEqual([
+            expect.stringContaining('do not re-run: a re-run skips it and tags v1.0.0'),
+          ]);
+          expect(warningsOf(result.stdout), first).toEqual([]);
+        }
+
+        const retried = stage(['marmeon'], { npm: ['ENEEDAUTH', E(409)], runAttempt: '2' });
+
+        expect(retried.result.status, retried.result.stderr).toBe(0);
+      },
+    );
 
     it.skipIf(!hasTools)('counts a missing or garbled GITHUB_RUN_ATTEMPT as the first attempt', () => {
       // The payload runs a command if the value ever reaches bash's arithmetic: the guard keeps it out.
       const payload = (directory: string) => `a[$(touch ${directory}/injected)]`;
+
       for (const runAttempt of [null, '', 'abc', '2x', '-3', '0', '1234567', '9999999', payload]) {
         const { result, calls, directory } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(409)], runAttempt });
         const label = typeof runAttempt === 'function' ? 'payload' : String(runAttempt);
+
         expect(existsSync(join(directory, 'injected')), label).toBe(false);
         expect(result.status, label).not.toBe(0);
         expect(staged(calls), label).toHaveLength(1);
@@ -1487,17 +2311,26 @@ describe('checkWorkflow — the release run', () => {
       }
     });
 
-    it.skipIf(!hasTools)('prints no notice when nothing was skipped, and one marker line per package with the stage id, nothing of npm’s JSON', () => {
-      const { result } = stage(['marmeon', '@marmeon/alpha']);
-      expect(result.status).toBe(0);
-      expect(noticesOf(result.stdout)).toEqual([]);
-      expect(warningsOf(result.stdout)).toEqual([]);
-      expect(result.stdout.split('\n').filter((line) => line.startsWith('+ '))).toEqual(['+ marmeon@1.0.0 (staged with id 0b9f2c3e-5d1a-4e7b-8c6d-1a2b3c4d5e6f)', '+ @marmeon/alpha@1.0.0 (staged with id 0b9f2c3e-5d1a-4e7b-8c6d-1a2b3c4d5e6f)']);
-      for (const part of ['"files"', '"integrity"', 'package.json', 'sha512-abc']) expect(result.stdout, part).not.toContain(part);
-    });
+    it.skipIf(!hasTools)(
+      'prints no notice when nothing was skipped, and one marker line per package with the stage id, nothing of npm’s JSON',
+      () => {
+        const { result } = stage(['marmeon', '@marmeon/alpha']);
+
+        expect(result.status).toBe(0);
+        expect(noticesOf(result.stdout)).toEqual([]);
+        expect(warningsOf(result.stdout)).toEqual([]);
+        expect(result.stdout.split('\n').filter((line) => line.startsWith('+ '))).toEqual([
+          '+ marmeon@1.0.0 (staged with id 0b9f2c3e-5d1a-4e7b-8c6d-1a2b3c4d5e6f)',
+          '+ @marmeon/alpha@1.0.0 (staged with id 0b9f2c3e-5d1a-4e7b-8c6d-1a2b3c4d5e6f)',
+        ]);
+        for (const part of ['"files"', '"integrity"', 'package.json', 'sha512-abc'])
+          expect(result.stdout, part).not.toContain(part);
+      },
+    );
 
     it.skipIf(!hasTools)('tries a transient error again after a wait and stages the rest', () => {
       const { result, calls, names } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(503), 'ok', 'ok'] });
+
       expect(result.status, result.stderr).toBe(0);
       expect(staged(calls).map((call) => call.split(' ')[3]!.split('/').pop())).toEqual([names[0], names[0], names[1]]);
       expect(slept(calls)).toEqual(['sleep 15']);
@@ -1505,27 +2338,53 @@ describe('checkWorkflow — the release run', () => {
     });
 
     it.skipIf(!hasTools)('retries every code that passes, and waits 15 then 45 seconds', () => {
-      for (const code of [E(429), E(500), E(502), E(503), E(504), 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'EPIPE', 'ERR_SOCKET_TIMEOUT', 'FETCH_ERROR', 'ENEEDAUTH', 'ECONNECTIONTIMEOUT', 'EIDLETIMEOUT', 'ERESPONSETIMEOUT', 'ETRANSFERTIMEOUT']) {
+      for (const code of [
+        E(429),
+        E(500),
+        E(502),
+        E(503),
+        E(504),
+        'ETIMEDOUT',
+        'ECONNRESET',
+        'ECONNREFUSED',
+        'EAI_AGAIN',
+        'ENOTFOUND',
+        'EPIPE',
+        'ERR_SOCKET_TIMEOUT',
+        'FETCH_ERROR',
+        'ENEEDAUTH',
+        'ECONNECTIONTIMEOUT',
+        'EIDLETIMEOUT',
+        'ERESPONSETIMEOUT',
+        'ETRANSFERTIMEOUT',
+      ]) {
         const { result, calls } = stage(['marmeon'], { npm: [code, code, 'ok'] });
+
         expect(result.status, code).toBe(0);
         expect(staged(calls), code).toHaveLength(3);
         expect(slept(calls), code).toEqual(['sleep 15', 'sleep 45']);
       }
     });
 
-    it.skipIf(!hasTools)('takes the code npm reports for an expired fetch timeout as transient: a retry, and a 409 after it is a skip', () => {
-      const again = stage(['marmeon', '@marmeon/alpha'], { npm: ['FETCH_ERROR', 'ok', 'ok'] });
-      expect(again.result.status, again.result.stderr).toBe(0);
-      expect(staged(again.calls)).toHaveLength(3);
-      expect(slept(again.calls)).toEqual(['sleep 15']);
-      const landed = stage(['marmeon'], { npm: ['FETCH_ERROR', E(409)] });
-      expect(landed.result.status, landed.result.stderr).toBe(0);
-      expect(staged(landed.calls)).toHaveLength(2);
-      expect(warningsOf(landed.result.stdout)).toEqual([expect.stringContaining('marmeon@1.0.0 was staged before')]);
-    });
+    it.skipIf(!hasTools)(
+      'takes the code npm reports for an expired fetch timeout as transient: a retry, and a 409 after it is a skip',
+      () => {
+        const again = stage(['marmeon', '@marmeon/alpha'], { npm: ['FETCH_ERROR', 'ok', 'ok'] });
+
+        expect(again.result.status, again.result.stderr).toBe(0);
+        expect(staged(again.calls)).toHaveLength(3);
+        expect(slept(again.calls)).toEqual(['sleep 15']);
+        const landed = stage(['marmeon'], { npm: ['FETCH_ERROR', E(409)] });
+
+        expect(landed.result.status, landed.result.stderr).toBe(0);
+        expect(staged(landed.calls)).toHaveLength(2);
+        expect(warningsOf(landed.result.stdout)).toEqual([expect.stringContaining('marmeon@1.0.0 was staged before')]);
+      },
+    );
 
     it.skipIf(!hasTools)('tries ENEEDAUTH again: npm ends a timed-out token exchange with it, before the POST', () => {
       const { result, calls } = stage(['marmeon'], { npm: ['ENEEDAUTH', 'ok'] });
+
       expect(result.status, result.stderr).toBe(0);
       expect(staged(calls)).toHaveLength(2);
       expect(slept(calls)).toEqual(['sleep 15']);
@@ -1533,64 +2392,91 @@ describe('checkWorkflow — the release run', () => {
 
     it.skipIf(!hasTools)('accepts an upper-case stage id', () => {
       const { result } = stage(['marmeon'], { npm: ['upper'] });
+
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain('+ marmeon@1.0.0 (staged with id 0B9F2C3E-5D1A-4E7B-8C6D-1A2B3C4D5E6F)');
     });
 
     it.skipIf(!hasTools)('takes a 409 after a lost answer as the earlier upload that landed', () => {
       const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: ['ETIMEDOUT', E(409), 'ok'] });
+
       expect(result.status, result.stderr).toBe(0);
       expect(staged(calls)).toHaveLength(3);
       expect(warningsOf(result.stdout)).toEqual([expect.stringContaining('marmeon@1.0.0 was staged before')]);
       expect(noticesOf(result.stdout)).toEqual([expect.stringContaining('1 package(s)')]);
     });
 
-    it.skipIf(!hasTools)('stops after 3 attempts of a transient error, names package and code, and tries no further tarball', () => {
-      const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(503)] });
-      expect(result.status).not.toBe(0);
-      expect(staged(calls)).toHaveLength(3);
-      expect(slept(calls)).toEqual(['sleep 15', 'sleep 45']);
-      expect(errorsOf(result.stdout)).toEqual([`::error::marmeon is not confirmed as staged after 3 attempts: the registry answered ${E(503)}; this attempt may have staged packages: Re-run failed jobs`]);
-      expect(staged(calls).some((call) => call.includes('alpha'))).toBe(false);
-    });
+    it.skipIf(!hasTools)(
+      'stops after 3 attempts of a transient error, names package and code, and tries no further tarball',
+      () => {
+        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [E(503)] });
+
+        expect(result.status).not.toBe(0);
+        expect(staged(calls)).toHaveLength(3);
+        expect(slept(calls)).toEqual(['sleep 15', 'sleep 45']);
+        expect(errorsOf(result.stdout)).toEqual([
+          `::error::marmeon is not confirmed as staged after 3 attempts: the registry answered ${E(503)}; this attempt may have staged packages: Re-run failed jobs`,
+        ]);
+        expect(staged(calls).some((call) => call.includes('alpha'))).toBe(false);
+      },
+    );
 
     it.skipIf(!hasTools)('stops at once on any other code, without a retry', () => {
       for (const code of [E(403), E(401), E(404), E(400), 'EUNKNOWN']) {
         const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [code] });
+
         expect(result.status, code).not.toBe(0);
         expect(staged(calls), code).toHaveLength(1);
         expect(slept(calls), code).toEqual([]);
-        expect(errorsOf(result.stdout), code).toEqual([`::error::marmeon is not confirmed as staged: the registry answered ${code}; this attempt may have staged packages`]);
+        expect(errorsOf(result.stdout), code).toEqual([
+          `::error::marmeon is not confirmed as staged: the registry answered ${code}; this attempt may have staged packages`,
+        ]);
       }
     });
 
-    it.skipIf(!hasTools)('stops at once on output it cannot read, also a success without a stage id of the registry (a UUID), never as a success', () => {
-      for (const answer of ['garbage', 'nocode', 'badid', 'noid', 'wrongkey']) {
-        const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [answer] });
-        expect(result.status, answer).not.toBe(0);
-        expect(staged(calls), answer).toHaveLength(1);
-        expect(slept(calls), answer).toEqual([]);
-        expect(errorsOf(result.stdout), answer).toEqual(['::error::marmeon is not confirmed as staged: the registry answered unreadable; this attempt may have staged packages']);
-      }
-    });
+    it.skipIf(!hasTools)(
+      'stops at once on output it cannot read, also a success without a stage id of the registry (a UUID), never as a success',
+      () => {
+        for (const answer of ['garbage', 'nocode', 'badid', 'noid', 'wrongkey']) {
+          const { result, calls } = stage(['marmeon', '@marmeon/alpha'], { npm: [answer] });
+
+          expect(result.status, answer).not.toBe(0);
+          expect(staged(calls), answer).toHaveLength(1);
+          expect(slept(calls), answer).toEqual([]);
+          expect(errorsOf(result.stdout), answer).toEqual([
+            '::error::marmeon is not confirmed as staged: the registry answered unreadable; this attempt may have staged packages',
+          ]);
+        }
+      },
+    );
 
     it.skipIf(!hasTools)('lets no code of a registry text reach the error line', () => {
       const { result } = stage(['marmeon'], { npm: [`${E(403)}::error::forged`] });
+
       expect(result.status).not.toBe(0);
       expect(result.stdout).not.toContain('forged');
-      expect(errorsOf(result.stdout)).toEqual(['::error::marmeon is not confirmed as staged: the registry answered unreadable; this attempt may have staged packages']);
+      expect(errorsOf(result.stdout)).toEqual([
+        '::error::marmeon is not confirmed as staged: the registry answered unreadable; this attempt may have staged packages',
+      ]);
     });
 
     it.skipIf(!hasTools)('makes no attempt past the time limit: no retry, no next tarball', () => {
       const retry = stage(['marmeon'], { npm: [E(503)], lateAfterFirstStage: 780 });
+
       expect(retry.result.status).not.toBe(0);
       expect(staged(retry.calls)).toHaveLength(1);
-      expect(errorsOf(retry.result.stdout)).toEqual(['::error::marmeon ran out of time; this attempt may have staged packages: Re-run failed jobs']);
+      expect(errorsOf(retry.result.stdout)).toEqual([
+        '::error::marmeon ran out of time; this attempt may have staged packages: Re-run failed jobs',
+      ]);
       const next = stage(['marmeon', '@marmeon/alpha'], { npm: ['ok'], lateAfterFirstStage: 900 });
+
       expect(next.result.status).not.toBe(0);
       expect(staged(next.calls)).toHaveLength(1);
-      expect(errorsOf(next.result.stdout)).toEqual(['::error::@marmeon/alpha ran out of time; this attempt may have staged packages: Re-run failed jobs']);
+      expect(errorsOf(next.result.stdout)).toEqual([
+        '::error::@marmeon/alpha ran out of time; this attempt may have staged packages: Re-run failed jobs',
+      ]);
       const inTime = stage(['marmeon'], { npm: [E(503), 'ok'], lateAfterFirstStage: 700 });
+
       expect(inTime.result.status, inTime.result.stderr).toBe(0);
       expect(staged(inTime.calls)).toHaveLength(2);
     });
@@ -1598,34 +2484,47 @@ describe('checkWorkflow — the release run', () => {
     it.skipIf(!hasTools)('says the trust is missing for 401, 403 and 404 and passes every 2xx', () => {
       for (const code of ['401', '403', '404']) {
         const { result, calls } = stage(['marmeon'], { fail: [`marmeon=${code}`] });
+
         expect(result.status, code).not.toBe(0);
-        expect(errorsOf(result.stdout), code).toEqual([expect.stringContaining(`${TRUST} for the environment npm-release (exchange: ${code})`)]);
+        expect(errorsOf(result.stdout), code).toEqual([
+          expect.stringContaining(`${TRUST} for the environment npm-release (exchange: ${code})`),
+        ]);
         expect(staged(calls), code).toEqual([]);
       }
+
       const created = stage(['marmeon'], { fail: ['marmeon=201'] });
+
       expect(created.result.status).toBe(0);
       expect(staged(created.calls)).toHaveLength(1);
     });
 
-    it.skipIf(!hasTools)('says it could not ask npm — without the trust hint — for 302, 429, 503, a failing curl and a missing ID token', () => {
-      const cases: Array<[string, Options, string]> = [
-        ['302', { fail: ['marmeon=302'] }, '302'],
-        ['429', { fail: ['marmeon=429'] }, '429'],
-        ['503', { fail: ['marmeon=503'] }, '503'],
-        ['curl exits non-zero', { fail: ['marmeon=exit'] }, 'failed'],
-        ['the ID-token request fails', { noIdToken: true }, 'no-id-token'],
-        ['the ID-token answer has no value', { idBody: '{"message":"x"}' }, 'no-id-token'],
-      ];
-      for (const [label, options, status] of cases) {
-        const { result, calls } = stage(['marmeon'], options);
-        expect(result.status, label).not.toBe(0);
-        const errors = errorsOf(result.stdout);
-        expect(errors, label).toEqual([expect.stringContaining(`${ASK} (exchange: ${status}); this attempt staged nothing: Re-run failed jobs`)]);
-        expect(errors[0], label).not.toContain('npm trust');
-        expect(staged(calls), label).toEqual([]);
-        if (status === 'no-id-token') expect(exchanges(calls), label).toEqual([]);
-      }
-    });
+    it.skipIf(!hasTools)(
+      'says it could not ask npm — without the trust hint — for 302, 429, 503, a failing curl and a missing ID token',
+      () => {
+        const cases: Array<[string, Options, string]> = [
+          ['302', { fail: ['marmeon=302'] }, '302'],
+          ['429', { fail: ['marmeon=429'] }, '429'],
+          ['503', { fail: ['marmeon=503'] }, '503'],
+          ['curl exits non-zero', { fail: ['marmeon=exit'] }, 'failed'],
+          ['the ID-token request fails', { noIdToken: true }, 'no-id-token'],
+          ['the ID-token answer has no value', { idBody: '{"message":"x"}' }, 'no-id-token'],
+        ];
+
+        for (const [label, options, status] of cases) {
+          const { result, calls } = stage(['marmeon'], options);
+
+          expect(result.status, label).not.toBe(0);
+          const errors = errorsOf(result.stdout);
+
+          expect(errors, label).toEqual([
+            expect.stringContaining(`${ASK} (exchange: ${status}); this attempt staged nothing: Re-run failed jobs`),
+          ]);
+          expect(errors[0], label).not.toContain('npm trust');
+          expect(staged(calls), label).toEqual([]);
+          if (status === 'no-id-token') expect(exchanges(calls), label).toEqual([]);
+        }
+      },
+    );
 
     it.skipIf(hasTools)('needs jq, tar and sha512sum to run the shipped script', () => {
       expect.fail('jq, tar or sha512sum is not installed: the trust check was not run');
@@ -1634,41 +2533,61 @@ describe('checkWorkflow — the release run', () => {
 
   describe('the release job', () => {
     it('starts with the release commit’s checkout', () => {
-      expect(problemsOf(mutated('          ref: ${{ needs.build.outputs.commit }}\n', '', 'release'))).toContain('starts by checking out the release commit');
-      expect(problemsOf(mutated('ref: ${{ needs.build.outputs.commit }}', 'ref: main', 'release'))).toContain('starts by checking out the release commit');
-      expect(problemsOf(mutated('ref: ${{ needs.build.outputs.commit }}', 'ref: ${{ github.sha }}', 'release'))).toContain('starts by checking out the release commit');
+      expect(problemsOf(mutated('          ref: ${{ needs.build.outputs.commit }}\n', '', 'release'))).toContain(
+        'starts by checking out the release commit',
+      );
+      expect(problemsOf(mutated('ref: ${{ needs.build.outputs.commit }}', 'ref: main', 'release'))).toContain(
+        'starts by checking out the release commit',
+      );
+      expect(problemsOf(mutated('ref: ${{ needs.build.outputs.commit }}', 'ref: ${{ github.sha }}', 'release'))).toContain(
+        'starts by checking out the release commit',
+      );
     });
 
     it('installs nothing and uses nothing but actions/* — setup-node without a cache', () => {
       const setup = '      - uses: ' + setupNode + '\n        with:\n          node-version-file: .nvmrc\n';
       const afterSetup = (step: string) => mutated(setup, `${setup}${step}`, 'release');
+
       expect(problemsOf(afterSetup('      - run: pnpm install --frozen-lockfile\n'))).toContain('installs or runs a package');
       expect(problemsOf(afterSetup('      - run: npx something\n'))).toContain('installs or runs a package');
       expect(problemsOf(afterSetup('      - uses: ' + pnpmSha + '\n'))).toContain('the job "release" uses pnpm/action-setup');
       expect(problemsOf(afterSetup('      - uses: actions/cache@v4\n'))).toContain('the job "release" uses actions/cache@v4');
-      expect(problemsOf(afterSetup('      - uses: ' + checkoutPin + '\n        with:\n          persist-credentials: false\n'))).toContain(`the job "release" uses ${checkoutPin.split(' ')[0]}`);
+      expect(
+        problemsOf(afterSetup('      - uses: ' + checkoutPin + '\n        with:\n          persist-credentials: false\n')),
+      ).toContain(`the job "release" uses ${checkoutPin.split(' ')[0]}`);
     });
 
     it('has exactly four steps: the checkout, setup-node, the tag, the draft', () => {
       const wanted = 'has exactly four steps';
+
       expect(problemsOf(mutated(tagStep, `      - run: node scripts/build.ts\n${tagStep}`))).toContain(wanted);
       expect(problemsOf(`${real}      - run: node scripts/build.ts\n`)).toContain(wanted);
       expect(problemsOf(mutated(tagStep, `${tagStep}      - run: echo hi\n`))).toContain(wanted);
     });
 
     it('refuses a move of the tree', () => {
-      expect(problemsOf(mutated(tagStep, `      - run: git checkout main\n${tagStep}`))).toContain('the job "release" moves the tree');
+      expect(problemsOf(mutated(tagStep, `      - run: git checkout main\n${tagStep}`))).toContain(
+        'the job "release" moves the tree',
+      );
     });
 
     it('wants the tag step to assert HEAD, tag "$COMMIT" from the staging job and mask the encoded token', () => {
-      expect(problemsOf(mutated('          test "$(git rev-parse HEAD)" = "$COMMIT"\n', '', 'release'))).toContain('asserts that HEAD is "$COMMIT"');
-      expect(problemsOf(mutated('"v$VERSION" -m "v$VERSION" "$COMMIT"', '"v$VERSION" -m "v$VERSION"'))).toContain('tags "$COMMIT"');
-      expect(problemsOf(mutated('COMMIT: ${{ needs.build.outputs.commit }}', 'COMMIT: ${{ github.sha }}', 'release'))).toContain('tags "$COMMIT"');
+      expect(problemsOf(mutated('          test "$(git rev-parse HEAD)" = "$COMMIT"\n', '', 'release'))).toContain(
+        'asserts that HEAD is "$COMMIT"',
+      );
+      expect(problemsOf(mutated('"v$VERSION" -m "v$VERSION" "$COMMIT"', '"v$VERSION" -m "v$VERSION"'))).toContain(
+        'tags "$COMMIT"',
+      );
+      expect(problemsOf(mutated('COMMIT: ${{ needs.build.outputs.commit }}', 'COMMIT: ${{ github.sha }}', 'release'))).toContain(
+        'tags "$COMMIT"',
+      );
       expect(problemsOf(mutated('          echo "::add-mask::$encoded"\n', ''))).toContain('masks the encoded token');
     });
 
     it('wants contents: write', () => {
-      expect(problemsOf(mutated('      contents: write # the tag and the draft GitHub Release\n', '      contents: read\n'))).toContain('needs "contents: write"');
+      expect(
+        problemsOf(mutated('      contents: write # the tag and the draft GitHub Release\n', '      contents: read\n')),
+      ).toContain('needs "contents: write"');
     });
   });
 
@@ -1676,15 +2595,33 @@ describe('checkWorkflow — the release run', () => {
     const token = 'GH_TOKEN: ${{ github.token }}';
 
     it('reaches the tag and draft steps only', () => {
-      expect(problemsOf(mutated(installStep, `${installStep.trimEnd()}\n        env:\n          ${token}\n`))).toContain('github.token outside the release job\'s tag and draft steps');
-      expect(problemsOf(mutated(stagingStep, stagingStep.replace('        env:\n', `        env:\n          ${token}\n`)))).toContain('github.token outside');
-      expect(problemsOf(mutated('      - uses: ' + setupNode + '\n        with:\n          node-version-file: .nvmrc\n', `      - uses: ${setupNode}\n        env:\n          ${token}\n        with:\n          node-version-file: .nvmrc\n`, 'release'))).toContain('github.token outside');
+      expect(problemsOf(mutated(installStep, `${installStep.trimEnd()}\n        env:\n          ${token}\n`))).toContain(
+        "github.token outside the release job's tag and draft steps",
+      );
+      expect(
+        problemsOf(mutated(stagingStep, stagingStep.replace('        env:\n', `        env:\n          ${token}\n`))),
+      ).toContain('github.token outside');
+      expect(
+        problemsOf(
+          mutated(
+            '      - uses: ' + setupNode + '\n        with:\n          node-version-file: .nvmrc\n',
+            `      - uses: ${setupNode}\n        env:\n          ${token}\n        with:\n          node-version-file: .nvmrc\n`,
+            'release',
+          ),
+        ),
+      ).toContain('github.token outside');
     });
 
     it('is no job-level or workflow-level env', () => {
-      expect(problemsOf(mutated('    timeout-minutes: 10\n', `    timeout-minutes: 10\n    env:\n      ${token}\n`))).toContain('github.token outside');
-      expect(problemsOf(mutated('    timeout-minutes: 30\n', `    timeout-minutes: 30\n    env:\n      ${token}\n`))).toContain('github.token outside');
-      expect(problemsOf(mutated('\npermissions:\n  contents: read\n', `\nenv:\n  ${token}\n\npermissions:\n  contents: read\n`))).toContain('github.token outside');
+      expect(problemsOf(mutated('    timeout-minutes: 10\n', `    timeout-minutes: 10\n    env:\n      ${token}\n`))).toContain(
+        'github.token outside',
+      );
+      expect(problemsOf(mutated('    timeout-minutes: 30\n', `    timeout-minutes: 30\n    env:\n      ${token}\n`))).toContain(
+        'github.token outside',
+      );
+      expect(
+        problemsOf(mutated('\npermissions:\n  contents: read\n', `\nenv:\n  ${token}\n\npermissions:\n  contents: read\n`)),
+      ).toContain('github.token outside');
     });
   });
 });
@@ -1693,8 +2630,10 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
   const real = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
   const problemsOf = (workflow: string) => {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/ci.yml'), workflow);
+
     return checkCiWorkflow(directory).join('\n');
   };
 
@@ -1708,13 +2647,20 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
 
   it('refuses an action on a tag, whichever way the key is written', () => {
     const pinned = pinOf(real, 'actions/checkout');
+
     expect(problemsOf(real.replace(pinned, 'actions/checkout@v5'))).toContain('"actions/checkout@v5" is not pinned to a commit');
-    expect(problemsOf(real.replace(/uses: actions\/checkout@[0-9a-f]{40}/, '"uses": actions/checkout@v5'))).toContain('is not pinned to a commit');
-    expect(problemsOf(real.replace(/uses: actions\/checkout@[0-9a-f]{40}/, 'uses : actions/checkout@main'))).toContain('is not pinned to a commit');
+    expect(problemsOf(real.replace(/uses: actions\/checkout@[0-9a-f]{40}/, '"uses": actions/checkout@v5'))).toContain(
+      'is not pinned to a commit',
+    );
+    expect(problemsOf(real.replace(/uses: actions\/checkout@[0-9a-f]{40}/, 'uses : actions/checkout@main'))).toContain(
+      'is not pinned to a commit',
+    );
   });
 
   it('refuses a checkout that keeps the token', () => {
-    expect(problemsOf(real.replace('persist-credentials: false', 'fetch-depth: 1'))).toContain('without "persist-credentials: false"');
+    expect(problemsOf(real.replace('persist-credentials: false', 'fetch-depth: 1'))).toContain(
+      'without "persist-credentials: false"',
+    );
   });
 
   it('refuses a cache save that is not limited to main', () => {
@@ -1727,65 +2673,117 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
   });
 
   it('refuses the combined cache action, which a pull request would write', () => {
-    expect(problemsOf(real.replace('actions/cache/restore@', 'actions/cache@'))).toContain('a pull request would write the cache');
+    expect(problemsOf(real.replace('actions/cache/restore@', 'actions/cache@'))).toContain(
+      'a pull request would write the cache',
+    );
   });
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
     const result = real.replace(from, to);
+
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
     return result;
   }
 
   it('refuses a job with a grant beyond reading the contents', () => {
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions:\n      security-events: write\n'))).toContain('more than "contents: read" (security-events: write)');
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions: write-all\n'))).toContain('more than "contents: read" (write-all)');
+    expect(
+      problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions:\n      security-events: write\n')),
+    ).toContain('more than "contents: read" (security-events: write)');
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions: write-all\n'))).toContain(
+      'more than "contents: read" (write-all)',
+    );
   });
 
   it('refuses a default permission block that is not exactly contents: read, and a quoted job key', () => {
-    expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions: write-all\n'))).toContain('default "permissions:" must be exactly');
-    expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  security-events: write\n'))).toContain('default "permissions:" must be exactly');
-    expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: write\n'))).toContain('default "permissions:" must be exactly');
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    "permissions":\n      contents: write\n'))).toContain('more than "contents: read" (contents: write)');
+    expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions: write-all\n'))).toContain(
+      'default "permissions:" must be exactly',
+    );
+    expect(
+      problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  security-events: write\n')),
+    ).toContain('default "permissions:" must be exactly');
+    expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: write\n'))).toContain(
+      'default "permissions:" must be exactly',
+    );
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    "permissions":\n      contents: write\n'))).toContain(
+      'more than "contents: read" (contents: write)',
+    );
   });
 
   it('reads a permission block past a blank line and a key with a space before the colon', () => {
-    expect(problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  security-events: write\n'))).toContain('default "permissions:" must be exactly');
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions:\n\n      contents: write\n'))).toContain('(contents: write)');
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions :\n      contents: write\n'))).toContain('(contents: write)');
+    expect(
+      problemsOf(mutated('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  security-events: write\n')),
+    ).toContain('default "permissions:" must be exactly');
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions:\n\n      contents: write\n'))).toContain(
+      '(contents: write)',
+    );
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    permissions :\n      contents: write\n'))).toContain(
+      '(contents: write)',
+    );
   });
 
   it('refuses a zizmor checkout of another repository or ref', () => {
-    const checkout = /(- uses: actions\/checkout@[0-9a-f]{40} # v[\w.]+\n {8}with:\n {10}persist-credentials: false\n)(?= {6}- uses: zizmorcore)/.exec(real)![1]!;
+    const checkout =
+      /(- uses: actions\/checkout@[0-9a-f]{40} # v[\w.]+\n {8}with:\n {10}persist-credentials: false\n)(?= {6}- uses: zizmorcore)/.exec(
+        real,
+      )![1]!;
+
     for (const extra of ['repository: other/repo', 'ref: refs/heads/other', 'path: x', 'token: x']) {
-      expect(problemsOf(mutated(`${checkout}      - uses: zizmorcore`, `${checkout}          ${extra}\n      - uses: zizmorcore`)), extra).toContain('first step of the zizmor job');
+      expect(
+        problemsOf(mutated(`${checkout}      - uses: zizmorcore`, `${checkout}          ${extra}\n      - uses: zizmorcore`)),
+        extra,
+      ).toContain('first step of the zizmor job');
     }
   });
 
   it('refuses keys the rules cannot read as text', () => {
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    ? continue-on-error\n    : true\n'))).toContain('explicit key');
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    "continue\\x2don-error": true\n'))).toContain('escaped quoted key');
-    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    "permissions\\x3a": x\n'))).toContain('escaped quoted key');
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    ? continue-on-error\n    : true\n'))).toContain(
+      'explicit key',
+    );
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    "continue\\x2don-error": true\n'))).toContain(
+      'escaped quoted key',
+    );
+    expect(problemsOf(mutated('    name: zizmor\n', '    name: zizmor\n    "permissions\\x3a": x\n'))).toContain(
+      'escaped quoted key',
+    );
   });
 
   it('refuses a workflow-level env and a ZIZMOR_ variable', () => {
     expect(problemsOf(mutated('\njobs:\n', '\nenv:\n  A: b\n\njobs:\n'))).toContain('an env for the whole workflow');
-    expect(problemsOf(mutated('\njobs:\n', '\n"env":\n  GH_HOST: example.com\n\njobs:\n'))).toContain('an env for the whole workflow');
-    expect(problemsOf(mutated('          MARMEON_SIZE_BASE:', '          ZIZMOR_OFFLINE: 1\n          MARMEON_SIZE_BASE:'))).toContain('ZIZMOR_ variable');
+    expect(problemsOf(mutated('\njobs:\n', '\n"env":\n  GH_HOST: example.com\n\njobs:\n'))).toContain(
+      'an env for the whole workflow',
+    );
+    expect(
+      problemsOf(mutated('          MARMEON_SIZE_BASE:', '          ZIZMOR_OFFLINE: 1\n          MARMEON_SIZE_BASE:')),
+    ).toContain('ZIZMOR_ variable');
   });
 
   it('refuses a zizmor job that could let a finding pass', () => {
     const lines = ['continue-on-error: true', 'if: false', 'env:\n      A: b', 'container: node', 'runs-on: self-hosted'];
+
     for (const extra of lines) {
-      const text = extra.startsWith('runs-on') ? mutated('runs-on: ubuntu-latest\n    timeout-minutes: 10', `${extra}\n    timeout-minutes: 10`) : mutated('    name: zizmor\n', `    name: zizmor\n    ${extra}\n`);
+      const text = extra.startsWith('runs-on')
+        ? mutated('runs-on: ubuntu-latest\n    timeout-minutes: 10', `${extra}\n    timeout-minutes: 10`)
+        : mutated('    name: zizmor\n', `    name: zizmor\n    ${extra}\n`);
+
       expect(problemsOf(text), extra).toMatch(/zizmor job/);
     }
-    expect(problemsOf(mutated('          annotations: true', '          annotations: true\n          token: ${{ secrets.X }}'))).toContain('beyond version');
+
+    expect(
+      problemsOf(mutated('          annotations: true', '          annotations: true\n          token: ${{ secrets.X }}')),
+    ).toContain('beyond version');
     for (const extra of ['min-severity: high', 'config: x.yml', 'inputs: .', 'fail-on-no-inputs: false']) {
-      expect(problemsOf(mutated('          annotations: true', `          annotations: true\n          ${extra}`)), extra).toContain('beyond version');
+      expect(
+        problemsOf(mutated('          annotations: true', `          annotations: true\n          ${extra}`)),
+        extra,
+      ).toContain('beyond version');
     }
+
     expect(problemsOf(mutated('online-audits: true', 'online-audits: false'))).toContain('"online-audits: true"');
-    expect(problemsOf(mutated('          annotations: true', '          annotations: true\n        env:\n          A: b'))).toContain('zizmor job has continue-on-error, if, env');
+    expect(
+      problemsOf(mutated('          annotations: true', '          annotations: true\n        env:\n          A: b')),
+    ).toContain('zizmor job has continue-on-error, if, env');
   });
 
   it('refuses the zizmor action with a SARIF upload, a loose version or another persona', () => {
@@ -1795,7 +2793,9 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
   });
 
   it('refuses a zizmor action on a tag, and a workflow without the zizmor job', () => {
-    expect(problemsOf(mutated(pinOf(real, 'zizmorcore/zizmor-action'), 'zizmorcore/zizmor-action@v0.8.0'))).toContain('no job named "zizmor"');
+    expect(problemsOf(mutated(pinOf(real, 'zizmorcore/zizmor-action'), 'zizmorcore/zizmor-action@v0.8.0'))).toContain(
+      'no job named "zizmor"',
+    );
     expect(problemsOf(mutated('    name: zizmor\n', '    name: audit\n'))).toContain('no job named "zizmor"');
     expect(problemsOf(real.slice(0, real.indexOf('\n  zizmor:\n')))).toContain('no job named "zizmor"');
   });
@@ -1807,16 +2807,22 @@ describe('checkLabelWorkflow — the release label check', () => {
 
   function repositoryWithLabelWorkflow(workflow: string): string {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/pr-label.yml'), workflow);
+
     return directory;
   }
+
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
     const result = real.replace(from, to);
+
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
     return result;
   }
+
   const problemsOf = (workflow: string) => checkLabelWorkflow(repositoryWithLabelWorkflow(workflow)).join('\n');
 
   it('passes the repository’s workflow', () => {
@@ -1845,34 +2851,56 @@ describe('checkLabelWorkflow — the release label check', () => {
   it('wants permissions: {} and none in a job', () => {
     expect(problemsOf(mutated('permissions: {}', 'permissions: write-all'))).toContain('must be "{}"');
     expect(problemsOf(mutated('permissions: {}', 'permissions:\n  contents: read'))).toContain('must be "{}"');
-    expect(problemsOf(mutated('    timeout-minutes: 2\n', '    timeout-minutes: 2\n    permissions:\n      contents: read\n'))).toContain('a job asks for permissions');
+    expect(
+      problemsOf(mutated('    timeout-minutes: 2\n', '    timeout-minutes: 2\n    permissions:\n      contents: read\n')),
+    ).toContain('a job asks for permissions');
   });
 
   it('refuses a checkout, any action, a secret and the token', () => {
     const checkout = '    steps:\n      - uses: ' + checkoutPin + '\n';
+
     expect(problemsOf(mutated('    steps:\n', checkout))).toContain('a "uses:" step');
     expect(problemsOf(mutated('    steps:\n', '    steps:\n      - uses: someone/else@v1\n'))).toContain('a "uses:" step');
-    expect(problemsOf(mutated('          CATEGORIES:', '          TOKEN: ${{ secrets.TOKEN }}\n          CATEGORIES:'))).toContain('a secret or the token');
-    expect(problemsOf(mutated('          CATEGORIES:', '          TOKEN: ${{ github.token }}\n          CATEGORIES:'))).toContain('a secret or the token');
-    expect(problemsOf(mutated('          CATEGORIES:', "          TOKEN: ${{ secrets['NPM'] }}\n          CATEGORIES:"))).toContain('a secret or the token');
-    expect(problemsOf(mutated('          CATEGORIES:', '          ALL: ${{ toJSON(secrets) }}\n          CATEGORIES:'))).toContain('a secret or the token');
-    expect(problemsOf(mutated('          CATEGORIES:', "          TOKEN: ${{ github['token'] }}\n          CATEGORIES:"))).toContain('a secret or the token');
+    expect(
+      problemsOf(mutated('          CATEGORIES:', '          TOKEN: ${{ secrets.TOKEN }}\n          CATEGORIES:')),
+    ).toContain('a secret or the token');
+    expect(problemsOf(mutated('          CATEGORIES:', '          TOKEN: ${{ github.token }}\n          CATEGORIES:'))).toContain(
+      'a secret or the token',
+    );
+    expect(
+      problemsOf(mutated('          CATEGORIES:', "          TOKEN: ${{ secrets['NPM'] }}\n          CATEGORIES:")),
+    ).toContain('a secret or the token');
+    expect(
+      problemsOf(mutated('          CATEGORIES:', '          ALL: ${{ toJSON(secrets) }}\n          CATEGORIES:')),
+    ).toContain('a secret or the token');
+    expect(
+      problemsOf(mutated('          CATEGORIES:', "          TOKEN: ${{ github['token'] }}\n          CATEGORIES:")),
+    ).toContain('a secret or the token');
   });
 
   it('refuses an expression inside the script', () => {
-    expect(problemsOf(mutated('          count=$(', '          echo "${{ github.event.pull_request.title }}"\n          count=$('))).toContain('an expression inside a run script');
-    expect(problemsOf(mutated('        run: |\n', '        run: echo ${{ github.head_ref }}\n        # |\n'))).toContain('an expression inside a run script');
+    expect(
+      problemsOf(mutated('          count=$(', '          echo "${{ github.event.pull_request.title }}"\n          count=$(')),
+    ).toContain('an expression inside a run script');
+    expect(problemsOf(mutated('        run: |\n', '        run: echo ${{ github.head_ref }}\n        # |\n'))).toContain(
+      'an expression inside a run script',
+    );
   });
 
   it('wants the labels in env from the event and the job named after the required check', () => {
-    expect(problemsOf(mutated('toJSON(github.event.pull_request.labels.*.name)', 'toJSON(github.event.pull_request.title)'))).toContain('LABELS must be');
+    expect(
+      problemsOf(mutated('toJSON(github.event.pull_request.labels.*.name)', 'toJSON(github.event.pull_request.title)')),
+    ).toContain('LABELS must be');
     expect(problemsOf(mutated('name: release label', 'name: label'))).toContain('named "release label"');
   });
 
   it('keeps CATEGORIES the list of the release rules: a sixth, a missing, a reordered one', () => {
     const list = 'CATEGORIES: breaking feature fix docs internal';
+
     expect(problemsOf(mutated(list, `${list} chore`))).toContain('CATEGORIES is "breaking feature fix docs internal chore"');
-    expect(problemsOf(mutated(list, 'CATEGORIES: breaking feature fix docs'))).toContain('CATEGORIES is "breaking feature fix docs"');
+    expect(problemsOf(mutated(list, 'CATEGORIES: breaking feature fix docs'))).toContain(
+      'CATEGORIES is "breaking feature fix docs"',
+    );
     expect(problemsOf(mutated(list, 'CATEGORIES: feature breaking fix docs internal'))).toContain('one list, in the same order');
   });
 
@@ -1896,6 +2924,7 @@ describe('checkLabelWorkflow — the release label check', () => {
     it.skipIf(!hasJq)('fails none, two and a label that is no category — naming the labels', () => {
       for (const labels of ['[]', '["fix","docs"]', '["bug"]', '["dependencies"]']) {
         const result = run(labels);
+
         expect(result.status, labels).toBe(1);
         expect(result.stdout, labels).toContain('::error');
         for (const name of ['breaking', 'feature', 'fix', 'docs', 'internal']) expect(result.stdout, labels).toContain(name);
@@ -1905,7 +2934,12 @@ describe('checkLabelWorkflow — the release label check', () => {
     it.skipIf(!hasJq)('treats hostile label names as data: nothing runs, nothing is injected, case counts', () => {
       const directory = tempDir('marmeon-check-release-');
       const hostile = ['fix', '$(touch pwned)', '`touch pwned2`', 'a"b', 'x\n::error::injected', 'Fix'];
-      const result = spawnSync('bash', ['-e', '-c', script], { cwd: directory, env: env(JSON.stringify(hostile)), encoding: 'utf8' });
+      const result = spawnSync('bash', ['-e', '-c', script], {
+        cwd: directory,
+        env: env(JSON.stringify(hostile)),
+        encoding: 'utf8',
+      });
+
       expect(result.status).toBe(0);
       expect(result.stdout).not.toContain('::error');
       expect(readdirSync(directory)).toEqual([]);
@@ -1924,21 +2958,28 @@ describe('checkApiLabelWorkflow — the API label check', () => {
   /** A repository with the real workflow and scripts, the workflow replaced by `workflow` and a script by `scripts`. */
   function repositoryWithApi(workflow: string, scripts: Record<string, string> = {}): string {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     mkdirSync(join(directory, 'scripts'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/api-label.yml'), workflow);
     for (const name of ['api-label.ts', 'api-snapshot.ts']) {
       writeFileSync(join(directory, 'scripts', name), scripts[name] ?? readFileSync(join(root, 'scripts', name), 'utf8'));
     }
+
     return directory;
   }
+
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
     const result = real.replace(from, to);
+
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
     return result;
   }
-  const problemsOf = (workflow: string, scripts?: Record<string, string>) => checkApiLabelWorkflow(repositoryWithApi(workflow, scripts)).join('\n');
+
+  const problemsOf = (workflow: string, scripts?: Record<string, string>) =>
+    checkApiLabelWorkflow(repositoryWithApi(workflow, scripts)).join('\n');
   const realScript = (name: string) => readFileSync(join(root, 'scripts', name), 'utf8');
 
   it('passes the repository’s workflow', () => {
@@ -1948,6 +2989,7 @@ describe('checkApiLabelWorkflow — the API label check', () => {
   it('refuses a missing workflow and a missing script', () => {
     expect(checkApiLabelWorkflow(repositoryWith(unreleased)).join()).toContain('is missing');
     const directory = repositoryWithApi(real);
+
     rmSync(join(directory, 'scripts/api-label.ts'));
     expect(checkApiLabelWorkflow(directory).join()).toContain('scripts/api-label.ts is missing');
   });
@@ -1965,69 +3007,127 @@ describe('checkApiLabelWorkflow — the API label check', () => {
   it('wants permissions: {} on top and nothing but contents: read in the job', () => {
     expect(problemsOf(mutated('permissions: {}', 'permissions: write-all'))).toContain('must be "{}"');
     expect(problemsOf(mutated('permissions: {}', 'permissions:\n  contents: read'))).toContain('must be "{}"');
-    expect(problemsOf(mutated('      contents: read\n', '      contents: write\n'))).toContain('more than "contents: read" (contents: write)');
-    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain('(id-token: write)');
-    expect(problemsOf(mutated('    permissions:\n      contents: read\n', '    permissions: write-all\n'))).toContain('(write-all)');
-    expect(problemsOf(mutated('    permissions:\n      contents: read\n', ''))).toContain('must say "permissions: contents: read"');
+    expect(problemsOf(mutated('      contents: read\n', '      contents: write\n'))).toContain(
+      'more than "contents: read" (contents: write)',
+    );
+    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain(
+      '(id-token: write)',
+    );
+    expect(problemsOf(mutated('    permissions:\n      contents: read\n', '    permissions: write-all\n'))).toContain(
+      '(write-all)',
+    );
+    expect(problemsOf(mutated('    permissions:\n      contents: read\n', ''))).toContain(
+      'must say "permissions: contents: read"',
+    );
   });
 
   it('wants every action pinned by SHA and only the checkout and setup-node', () => {
-    expect(problemsOf(mutated(pinOf(real, 'actions/checkout').split(' #')[0]!, 'actions/checkout@v7'))).toContain('"actions/checkout@v7" is not pinned');
-    expect(problemsOf(mutated(/actions\/setup-node@[0-9a-f]{40}/.exec(real)![0], 'actions/setup-node@v7'))).toContain('"actions/setup-node@v7" is not pinned');
+    expect(problemsOf(mutated(pinOf(real, 'actions/checkout').split(' #')[0]!, 'actions/checkout@v7'))).toContain(
+      '"actions/checkout@v7" is not pinned',
+    );
+    expect(problemsOf(mutated(/actions\/setup-node@[0-9a-f]{40}/.exec(real)![0], 'actions/setup-node@v7'))).toContain(
+      '"actions/setup-node@v7" is not pinned',
+    );
     const pinned = '      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413\n      - uses: actions/setup-node';
-    expect(problemsOf(mutated('      - uses: actions/setup-node', pinned))).toContain('only actions/checkout and actions/setup-node');
+
+    expect(problemsOf(mutated('      - uses: actions/setup-node', pinned))).toContain(
+      'only actions/checkout and actions/setup-node',
+    );
   });
 
   it('wants persist-credentials: false and fetch-depth: 0 on the checkout', () => {
     expect(problemsOf(mutated('          persist-credentials: false\n', ''))).toContain('without "persist-credentials: false"');
-    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: true\n'))).toContain('without "persist-credentials: false"');
+    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: true\n'))).toContain(
+      'without "persist-credentials: false"',
+    );
     expect(problemsOf(mutated('          fetch-depth: 0\n', ''))).toContain('"fetch-depth: 0"');
   });
 
   it('wants setup-node without a cache', () => {
     expect(problemsOf(mutated('          package-manager-cache: false\n', ''))).toContain('"package-manager-cache: false"');
-    expect(problemsOf(mutated('          package-manager-cache: false\n', '          package-manager-cache: false\n          cache: pnpm\n'))).toContain('no "cache:"');
+    expect(
+      problemsOf(
+        mutated('          package-manager-cache: false\n', '          package-manager-cache: false\n          cache: pnpm\n'),
+      ),
+    ).toContain('no "cache:"');
   });
 
   it('refuses a package manager in a script, an install, and any other script', () => {
     const step = (run: string) => mutated('        run: node scripts/api-label.ts\n', `        run: ${run}\n`);
+
     expect(problemsOf(step('pnpm install && node scripts/api-label.ts'))).toContain('a package manager in a run script');
     expect(problemsOf(step('npm ci'))).toContain('a package manager in a run script');
     expect(problemsOf(step('corepack enable'))).toContain('a package manager in a run script');
     expect(problemsOf(step('node scripts/other.ts'))).toContain('a run script other than');
-    expect(problemsOf(mutated('        run: node scripts/api-label.ts\n', '        run: node scripts/api-label.ts\n      - run: pnpm install\n'))).toContain('exactly one run script');
+    expect(
+      problemsOf(
+        mutated(
+          '        run: node scripts/api-label.ts\n',
+          '        run: node scripts/api-label.ts\n      - run: pnpm install\n',
+        ),
+      ),
+    ).toContain('exactly one run script');
   });
 
   it('refuses an expression inside a script', () => {
-    expect(problemsOf(mutated('        run: node scripts/api-label.ts\n', '        run: node scripts/api-label.ts ${{ github.head_ref }}\n'))).toContain('an expression inside a run script');
-    expect(problemsOf(mutated('        run: node scripts/api-label.ts\n', '        run: |\n          echo "${{ github.event.pull_request.title }}"\n          node scripts/api-label.ts\n'))).toContain('an expression inside a run script');
+    expect(
+      problemsOf(
+        mutated('        run: node scripts/api-label.ts\n', '        run: node scripts/api-label.ts ${{ github.head_ref }}\n'),
+      ),
+    ).toContain('an expression inside a run script');
+    expect(
+      problemsOf(
+        mutated(
+          '        run: node scripts/api-label.ts\n',
+          '        run: |\n          echo "${{ github.event.pull_request.title }}"\n          node scripts/api-label.ts\n',
+        ),
+      ),
+    ).toContain('an expression inside a run script');
   });
 
   it('refuses a secret and the token', () => {
     const env = (line: string) => mutated('        run: node', `          ${line}\n        run: node`);
+
     expect(problemsOf(env('TOKEN: ${{ secrets.TOKEN }}'))).toContain('a secret or the token');
     expect(problemsOf(env('TOKEN: ${{ github.token }}'))).toContain('a secret or the token');
     expect(problemsOf(env('TOKEN: ${{ github["token"] }}'))).toContain('a secret or the token');
     expect(problemsOf(env('ALL: ${{ toJSON(secrets) }}'))).toContain('a secret or the token');
-    expect(problemsOf(mutated('    steps:\n', '    steps:\n      - name: x # GITHUB_TOKEN\n        run: true\n'))).not.toContain('a secret or the token');
+    expect(problemsOf(mutated('    steps:\n', '    steps:\n      - name: x # GITHUB_TOKEN\n        run: true\n'))).not.toContain(
+      'a secret or the token',
+    );
   });
 
   it('wants the labels and the base commit in env from the event and the job named after the required check', () => {
-    expect(problemsOf(mutated('toJSON(github.event.pull_request.labels.*.name)', 'toJSON(github.event.pull_request.title)'))).toContain('LABELS must be');
-    expect(problemsOf(mutated('        run: node', '          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n        run: node'))).toContain('first parent');
+    expect(
+      problemsOf(mutated('toJSON(github.event.pull_request.labels.*.name)', 'toJSON(github.event.pull_request.title)')),
+    ).toContain('LABELS must be');
+    expect(
+      problemsOf(
+        mutated('        run: node', '          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n        run: node'),
+      ),
+    ).toContain('first parent');
     expect(problemsOf(mutated('name: api label', 'name: label'))).toContain('named "api label"');
   });
 
   it('lets the script load only node:* and its snapshot module', () => {
     const label = realScript('api-label.ts');
     const withImport = (line: string) => `${line}\n${label}`;
-    expect(problemsOf(real, { 'api-label.ts': withImport("import { parse } from 'oxc-parser';") })).toContain('imports "oxc-parser"');
-    expect(problemsOf(real, { 'api-label.ts': withImport("import { frameworkPackages } from './packages.ts';") })).toContain('imports "./packages.ts"');
+
+    expect(problemsOf(real, { 'api-label.ts': withImport("import { parse } from 'oxc-parser';") })).toContain(
+      'imports "oxc-parser"',
+    );
+    expect(problemsOf(real, { 'api-label.ts': withImport("import { frameworkPackages } from './packages.ts';") })).toContain(
+      'imports "./packages.ts"',
+    );
     expect(problemsOf(real, { 'api-label.ts': withImport("export { x } from 'left-pad';") })).toContain('imports "left-pad"');
     expect(problemsOf(real, { 'api-label.ts': withImport("await import('hono');") })).toContain('imports "hono"');
     expect(problemsOf(real, { 'api-label.ts': withImport("import 'side-effect';") })).toContain('imports "side-effect"');
-    expect(problemsOf(real, { 'api-snapshot.ts': `import { x } from './packages.ts';\n${realScript('api-snapshot.ts')}` })).toContain('scripts/api-snapshot.ts imports "./packages.ts"');
-    expect(problemsOf(real, { 'api-snapshot.ts': `import { x } from './api-label.ts';\n${realScript('api-snapshot.ts')}` })).toContain('scripts/api-snapshot.ts imports "./api-label.ts"');
+    expect(
+      problemsOf(real, { 'api-snapshot.ts': `import { x } from './packages.ts';\n${realScript('api-snapshot.ts')}` }),
+    ).toContain('scripts/api-snapshot.ts imports "./packages.ts"');
+    expect(
+      problemsOf(real, { 'api-snapshot.ts': `import { x } from './api-label.ts';\n${realScript('api-snapshot.ts')}` }),
+    ).toContain('scripts/api-snapshot.ts imports "./api-label.ts"');
   });
 });
 
@@ -2038,9 +3138,15 @@ describe('checkReleaseConfig', () => {
 
   it('refuses a hand-edited file and a missing one', () => {
     const edited = repositoryWith(unreleased);
+
     mkdirSync(join(edited, '.github'), { recursive: true });
-    writeFileSync(join(edited, '.github/release.yml'), `${readFileSync(join(root, '.github/release.yml'), 'utf8')}# my own category\n`);
-    expectProblems(checkReleaseConfig(edited), ['.github/release.yml: missing or out of date — run node scripts/release-rules.ts']);
+    writeFileSync(
+      join(edited, '.github/release.yml'),
+      `${readFileSync(join(root, '.github/release.yml'), 'utf8')}# my own category\n`,
+    );
+    expectProblems(checkReleaseConfig(edited), [
+      '.github/release.yml: missing or out of date — run node scripts/release-rules.ts',
+    ]);
     expect(checkReleaseConfig(repositoryWith(unreleased))).toHaveLength(1);
   });
 });
@@ -2050,16 +3156,22 @@ describe('checkCanaryWorkflow — the scheduled Kysely canary', () => {
 
   function repositoryWithCanary(workflow: string): string {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/kysely-canary.yml'), workflow);
+
     return directory;
   }
+
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
     const result = real.replace(from, to);
+
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
     return result;
   }
+
   const problemsOf = (workflow: string) => checkCanaryWorkflow(repositoryWithCanary(workflow)).join('\n');
   const build = "      - if: steps.kysely.outputs.run == 'true'\n        run: pnpm build\n";
 
@@ -2073,43 +3185,71 @@ describe('checkCanaryWorkflow — the scheduled Kysely canary', () => {
 
   it('refuses a pull request, a push and any other event, and wants the schedule', () => {
     for (const event of ['pull_request', 'push', 'pull_request_target']) {
-      expect(problemsOf(mutated('  workflow_dispatch:\n', `  workflow_dispatch:\n  ${event}:\n`))).toContain('exactly schedule and workflow_dispatch');
+      expect(problemsOf(mutated('  workflow_dispatch:\n', `  workflow_dispatch:\n  ${event}:\n`))).toContain(
+        'exactly schedule and workflow_dispatch',
+      );
     }
-    expect(problemsOf(mutated("  schedule:\n    - cron: '17 5 * * 1'\n", ''))).toContain('exactly schedule and workflow_dispatch');
+
+    expect(problemsOf(mutated("  schedule:\n    - cron: '17 5 * * 1'\n", ''))).toContain(
+      'exactly schedule and workflow_dispatch',
+    );
   });
 
   it('wants empty workflow permissions and nothing but contents: read in the job', () => {
     expect(problemsOf(mutated('permissions: {}', 'permissions:\n  contents: read'))).toContain('must be "{}"');
     expect(problemsOf(mutated('      contents: read\n', '      contents: write\n'))).toContain('more than "contents: read"');
-    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain('more than "contents: read"');
-    expect(problemsOf(mutated('    permissions:\n      contents: read\n', ''))).toContain('must say "permissions: contents: read"');
+    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain(
+      'more than "contents: read"',
+    );
+    expect(problemsOf(mutated('    permissions:\n      contents: read\n', ''))).toContain(
+      'must say "permissions: contents: read"',
+    );
   });
 
   it('wants every action pinned by its full SHA', () => {
-    expect(problemsOf(mutated(pinOf(real, 'actions/checkout').split(' #')[0]!, 'actions/checkout@v7'))).toContain('is not pinned to a commit');
-    expect(problemsOf(mutated(pinOf(real, 'pnpm/action-setup').split(' #')[0]!, 'pnpm/action-setup@ea17c68'))).toContain('is not pinned to a commit');
+    expect(problemsOf(mutated(pinOf(real, 'actions/checkout').split(' #')[0]!, 'actions/checkout@v7'))).toContain(
+      'is not pinned to a commit',
+    );
+    expect(problemsOf(mutated(pinOf(real, 'pnpm/action-setup').split(' #')[0]!, 'pnpm/action-setup@ea17c68'))).toContain(
+      'is not pinned to a commit',
+    );
   });
 
   it('refuses a cache action, saving or restoring, and any other action', () => {
     const sha = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
-    expect(problemsOf(mutated(build, `      - uses: actions/cache@${sha}\n        with:\n          path: x\n          key: y\n${build}`))).toContain('only actions/checkout');
+
+    expect(
+      problemsOf(
+        mutated(build, `      - uses: actions/cache@${sha}\n        with:\n          path: x\n          key: y\n${build}`),
+      ),
+    ).toContain('only actions/checkout');
     expect(problemsOf(mutated(build, `      - uses: actions/cache/save@${sha}\n${build}`))).toContain('only actions/checkout');
     expect(problemsOf(mutated(build, `      - uses: actions/cache/restore@${sha}\n${build}`))).toContain('only actions/checkout');
-    expect(problemsOf(mutated(build, `      - uses: somebody/else@0123456789abcdef0123456789abcdef01234567\n${build}`))).toContain('only actions/checkout');
+    expect(
+      problemsOf(mutated(build, `      - uses: somebody/else@0123456789abcdef0123456789abcdef01234567\n${build}`)),
+    ).toContain('only actions/checkout');
   });
 
   it('wants the checkout to leave no credentials behind', () => {
     expect(problemsOf(mutated('          persist-credentials: false\n', ''))).toContain('without "persist-credentials: false"');
-    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: true\n'))).toContain('without "persist-credentials: false"');
+    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: true\n'))).toContain(
+      'without "persist-credentials: false"',
+    );
   });
 
   it('wants setup-node without a cache', () => {
     expect(problemsOf(mutated('          package-manager-cache: false\n', ''))).toContain('"package-manager-cache: false"');
-    expect(problemsOf(mutated('          package-manager-cache: false\n', '          package-manager-cache: false\n          cache: pnpm\n'))).toContain('no "cache:"');
+    expect(
+      problemsOf(
+        mutated('          package-manager-cache: false\n', '          package-manager-cache: false\n          cache: pnpm\n'),
+      ),
+    ).toContain('no "cache:"');
   });
 
   it('refuses a secret and the token', () => {
-    const env = (line: string) => mutated('        env:\n          VERSION', `        env:\n          ${line}\n          VERSION`);
+    const env = (line: string) =>
+      mutated('        env:\n          VERSION', `        env:\n          ${line}\n          VERSION`);
+
     expect(problemsOf(env('TOKEN: ${{ secrets.TOKEN }}'))).toContain('a secret or the token');
     expect(problemsOf(env('TOKEN: ${{ github.token }}'))).toContain('a secret or the token');
     expect(problemsOf(env('TOKEN: ${{ secrets.GITHUB_TOKEN }}'))).toContain('a secret or the token');
@@ -2118,36 +3258,78 @@ describe('checkCanaryWorkflow — the scheduled Kysely canary', () => {
   it('refuses a cache input of any action, pnpm/action-setup included', () => {
     const pinned = pinOf(real, 'pnpm/action-setup');
     const pnpmSetup = pinned.slice(0, pinned.indexOf(' #'));
-    expect(problemsOf(mutated(`${pinned}\n`, `${pnpmSetup}\n        with:\n          cache: true\n`))).toContain('may not read or write a cache');
-    expect(problemsOf(mutated(`${pinned}\n`, `${pnpmSetup}\n        with:\n          cache_save: true\n`))).toContain('may not read or write a cache');
-    expect(problemsOf(mutated('package-manager-cache: false', 'package-manager-cache: true'))).toContain('may not read or write a cache');
+
+    expect(problemsOf(mutated(`${pinned}\n`, `${pnpmSetup}\n        with:\n          cache: true\n`))).toContain(
+      'may not read or write a cache',
+    );
+    expect(problemsOf(mutated(`${pinned}\n`, `${pnpmSetup}\n        with:\n          cache_save: true\n`))).toContain(
+      'may not read or write a cache',
+    );
+    expect(problemsOf(mutated('package-manager-cache: false', 'package-manager-cache: true'))).toContain(
+      'may not read or write a cache',
+    );
   });
 
   it('refuses an override of the release-age gate and the trust policy', () => {
     const update = 'pnpm -r --filter "./packages/database" update "kysely@$VERSION"';
-    for (const override of ['--config.minimum-release-age=0', '--config.trust-policy=off', '--minimum-release-age=0', 'minimumReleaseAge=0', 'trustPolicy: off']) {
+
+    for (const override of [
+      '--config.minimum-release-age=0',
+      '--config.trust-policy=off',
+      '--minimum-release-age=0',
+      'minimumReleaseAge=0',
+      'trustPolicy: off',
+    ]) {
       expect(problemsOf(mutated(update, `${update} ${override}`)), override).toContain('an override of the release-age gate');
     }
-    expect(problemsOf(mutated('        env:\n          VERSION', '        env:\n          pnpm_config_minimum_release_age: 0\n          VERSION'))).toContain('an override of the release-age gate');
-    expect(problemsOf(mutated(update, `pnpm config set minimum-release-age 0 && ${update}`))).toContain('an override of the release-age gate');
+
+    expect(
+      problemsOf(
+        mutated(
+          '        env:\n          VERSION',
+          '        env:\n          pnpm_config_minimum_release_age: 0\n          VERSION',
+        ),
+      ),
+    ).toContain('an override of the release-age gate');
+    expect(problemsOf(mutated(update, `pnpm config set minimum-release-age 0 && ${update}`))).toContain(
+      'an override of the release-age gate',
+    );
   });
 
   it('refuses a script that changes pnpm-workspace.yaml but not one that reads it', () => {
     const update = 'pnpm -r --filter "./packages/database" update "kysely@$VERSION"';
-    for (const write of ["sed -i '/^minimum/d' pnpm-workspace.yaml", "sed -ni '1p' pnpm-workspace.yaml", 'echo x > pnpm-workspace.yaml', 'echo x >> pnpm-workspace.yaml', 'rm pnpm-workspace.yaml', 'tee pnpm-workspace.yaml </dev/null']) {
-      expect(problemsOf(mutated(update, `${write}\n          ${update}`).replace('run: ' + write, 'run: |\n          ' + write)), write).toContain('changes pnpm-workspace.yaml');
+
+    for (const write of [
+      "sed -i '/^minimum/d' pnpm-workspace.yaml",
+      "sed -ni '1p' pnpm-workspace.yaml",
+      'echo x > pnpm-workspace.yaml',
+      'echo x >> pnpm-workspace.yaml',
+      'rm pnpm-workspace.yaml',
+      'tee pnpm-workspace.yaml </dev/null',
+    ]) {
+      expect(
+        problemsOf(mutated(update, `${write}\n          ${update}`).replace('run: ' + write, 'run: |\n          ' + write)),
+        write,
+      ).toContain('changes pnpm-workspace.yaml');
     }
-    expect(problemsOf(mutated(update, `cat pnpm-workspace.yaml\n          ${update}`))).not.toContain('changes pnpm-workspace.yaml');
+
+    expect(problemsOf(mutated(update, `cat pnpm-workspace.yaml\n          ${update}`))).not.toContain(
+      'changes pnpm-workspace.yaml',
+    );
   });
 
   it('allows no expression but a step output', () => {
-    const env = (line: string) => mutated('        env:\n          VERSION', `        env:\n          ${line}\n          VERSION`);
+    const env = (line: string) =>
+      mutated('        env:\n          VERSION', `        env:\n          ${line}\n          VERSION`);
+
     expect(problemsOf(env('CTX: ${{ toJSON(github) }}'))).toContain('only ${{ steps.<id>.outputs.<name> }} is allowed');
     expect(problemsOf(env('OS: ${{ runner.os }}'))).toContain('only ${{ steps.<id>.outputs.<name> }} is allowed');
   });
 
   it('refuses an expression inside a script', () => {
-    expect(problemsOf(mutated('update "kysely@$VERSION"', 'update "kysely@${{ steps.kysely.outputs.version }}"'))).toContain('an expression inside a run script');
+    expect(problemsOf(mutated('update "kysely@$VERSION"', 'update "kysely@${{ steps.kysely.outputs.version }}"'))).toContain(
+      'an expression inside a run script',
+    );
   });
 });
 
@@ -2156,16 +3338,22 @@ describe('checkScorecardWorkflow — the OpenSSF Scorecard', () => {
 
   function problemsOf(workflow: string): string {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/scorecard.yml'), workflow);
+
     return checkScorecardWorkflow(directory).join('\n');
   }
+
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
     const result = real.replace(from, to);
+
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
     return result;
   }
+
   const differs = 'differs from the expected shape';
 
   it('passes the repository’s workflow', () => {
@@ -2191,11 +3379,19 @@ describe('checkScorecardWorkflow — the OpenSSF Scorecard', () => {
   });
 
   it('wants exactly its four actions, each pinned by its full SHA', () => {
-    for (const action of ['actions/checkout', 'ossf/scorecard-action', 'actions/upload-artifact', 'github/codeql-action/upload-sarif']) {
+    for (const action of [
+      'actions/checkout',
+      'ossf/scorecard-action',
+      'actions/upload-artifact',
+      'github/codeql-action/upload-sarif',
+    ]) {
       const line = real.split('\n').find((candidate) => candidate.includes(`uses: ${action}@`))!;
+
       expect(problemsOf(mutated(line, line.replace(/@[0-9a-f]{40}/, '@v1'))), action).toContain(differs);
     }
+
     const checkout = real.split('\n').find((line) => line.includes('uses: actions/checkout@'))!;
+
     expect(problemsOf(mutated(checkout, `${checkout}\n      - uses: actions/setup-node@${'0'.repeat(40)}`))).toContain(differs);
     expect(problemsOf(mutated(checkout, `${checkout}\n      - run: pnpm install`))).toContain(differs);
   });
@@ -2208,18 +3404,31 @@ describe('checkScorecardWorkflow — the OpenSSF Scorecard', () => {
   it('wants the results published, and no other input', () => {
     expect(problemsOf(mutated('publish_results: true', 'publish_results: false'))).toContain(differs);
     expect(problemsOf(mutated('          publish_results: true\n', ''))).toContain(differs);
-    expect(problemsOf(mutated('          publish_results: true\n', '          publish_results: true\n          repo_token: ${{ secrets.TOKEN }}\n'))).toContain(differs);
+    expect(
+      problemsOf(
+        mutated(
+          '          publish_results: true\n',
+          '          publish_results: true\n          repo_token: ${{ secrets.TOKEN }}\n',
+        ),
+      ),
+    ).toContain(differs);
   });
 
   it('refuses a top-level env or defaults, and a container or services in the job', () => {
     expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\nenv:\n  X: y\n'))).toContain(differs);
     expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\ndefaults:\n  run:\n    shell: bash\n'))).toContain(differs);
-    expect(problemsOf(mutated('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    container: node:latest\n'))).toContain(differs);
-    expect(problemsOf(mutated('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    services:\n      x:\n        image: y\n'))).toContain(differs);
+    expect(problemsOf(mutated('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    container: node:latest\n'))).toContain(
+      differs,
+    );
+    expect(
+      problemsOf(mutated('    timeout-minutes: 15\n', '    timeout-minutes: 15\n    services:\n      x:\n        image: y\n')),
+    ).toContain(differs);
   });
 
   it('wants the concurrency block', () => {
-    expect(problemsOf(mutated('concurrency:\n  group: scorecard-${{ github.ref }}\n  cancel-in-progress: false\n', ''))).toContain(differs);
+    expect(
+      problemsOf(mutated('concurrency:\n  group: scorecard-${{ github.ref }}\n  cancel-in-progress: false\n', '')),
+    ).toContain(differs);
     expect(problemsOf(mutated('cancel-in-progress: false', 'cancel-in-progress: true'))).toContain(differs);
   });
 
@@ -2235,18 +3444,24 @@ describe('checkCodeqlWorkflow — code scanning', () => {
 
   function repositoryWithCodeql(workflow: string, config: string | null = realConfig): string {
     const directory = repositoryWith(unreleased);
+
     mkdirSync(join(directory, '.github/workflows'), { recursive: true });
     mkdirSync(join(directory, '.github/codeql'), { recursive: true });
     writeFileSync(join(directory, '.github/workflows/codeql.yml'), workflow);
     if (config !== null) writeFileSync(join(directory, '.github/codeql/codeql-config.yml'), config);
+
     return directory;
   }
+
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
     const result = real.replace(from, to);
+
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
     return result;
   }
+
   const problemsOf = (workflow: string) => checkCodeqlWorkflow(repositoryWithCodeql(workflow)).join('\n');
 
   it('passes the repository’s workflow', () => {
@@ -2259,83 +3474,157 @@ describe('checkCodeqlWorkflow — code scanning', () => {
 
   it('refuses pull_request_target and any other event, and wants the three it has', () => {
     for (const event of ['pull_request_target', 'workflow_dispatch', 'issue_comment']) {
-      expect(problemsOf(mutated('  pull_request:\n', `  pull_request:\n  ${event}:\n`)), event).toContain('exactly pull_request, push and schedule');
+      expect(problemsOf(mutated('  pull_request:\n', `  pull_request:\n  ${event}:\n`)), event).toContain(
+        'exactly pull_request, push and schedule',
+      );
     }
+
     expect(problemsOf(mutated('  pull_request:\n', '  pull_request_target:\n'))).toContain('never pull_request_target');
-    expect(problemsOf(mutated("  schedule:\n    - cron: '23 4 * * 2'\n", ''))).toContain('exactly pull_request, push and schedule');
+    expect(problemsOf(mutated("  schedule:\n    - cron: '23 4 * * 2'\n", ''))).toContain(
+      'exactly pull_request, push and schedule',
+    );
   });
 
   it('wants empty workflow permissions and exactly the two grants in the job', () => {
     expect(problemsOf(mutated('permissions: {}', 'permissions:\n  contents: read'))).toContain('must be "{}"');
-    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      actions: write\n'))).toContain('more than "contents: read"');
-    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain('more than "contents: read"');
+    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      actions: write\n'))).toContain(
+      'more than "contents: read"',
+    );
+    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain(
+      'more than "contents: read"',
+    );
     expect(problemsOf(mutated('      contents: read\n', '      contents: write\n'))).toContain('more than "contents: read"');
     expect(problemsOf(mutated('      security-events: write\n', ''))).toContain('must say "permissions: security-events: write"');
     expect(problemsOf(mutated('      contents: read\n', ''))).toContain('must say "permissions: contents: read"');
   });
 
   it('wants every action pinned by its full SHA', () => {
-    expect(problemsOf(mutated(pinOf(real, 'actions/checkout').split(' #')[0]!, 'actions/checkout@v7'))).toContain('is not pinned to a commit');
-    expect(problemsOf(mutated(`codeql-action/init@${codeqlSha}`, 'codeql-action/init@v4'))).toContain('is not pinned to a commit');
+    expect(problemsOf(mutated(pinOf(real, 'actions/checkout').split(' #')[0]!, 'actions/checkout@v7'))).toContain(
+      'is not pinned to a commit',
+    );
+    expect(problemsOf(mutated(`codeql-action/init@${codeqlSha}`, 'codeql-action/init@v4'))).toContain(
+      'is not pinned to a commit',
+    );
   });
 
   it('refuses autobuild and any other action', () => {
-    const step = (action: string) => mutated('      - uses: github/codeql-action/analyze', `      - uses: ${action}@${codeqlSha}\n      - uses: github/codeql-action/analyze`);
-    expect(problemsOf(step('github/codeql-action/autobuild'))).toContain('only actions/checkout and github/codeql-action/init and analyze');
+    const step = (action: string) =>
+      mutated(
+        '      - uses: github/codeql-action/analyze',
+        `      - uses: ${action}@${codeqlSha}\n      - uses: github/codeql-action/analyze`,
+      );
+
+    expect(problemsOf(step('github/codeql-action/autobuild'))).toContain(
+      'only actions/checkout and github/codeql-action/init and analyze',
+    );
     expect(problemsOf(step('actions/setup-node'))).toContain('only actions/checkout');
   });
 
   it('refuses a run step — nothing of the repository runs in the job that writes scanning results', () => {
-    expect(problemsOf(mutated('      - uses: github/codeql-action/analyze', '      - run: pnpm install\n      - uses: github/codeql-action/analyze'))).toContain('a "run:" step');
-    expect(problemsOf(mutated('      - uses: github/codeql-action/analyze', '      - run: |\n          node scripts/x.ts\n      - uses: github/codeql-action/analyze'))).toContain('a "run:" step');
+    expect(
+      problemsOf(
+        mutated(
+          '      - uses: github/codeql-action/analyze',
+          '      - run: pnpm install\n      - uses: github/codeql-action/analyze',
+        ),
+      ),
+    ).toContain('a "run:" step');
+    expect(
+      problemsOf(
+        mutated(
+          '      - uses: github/codeql-action/analyze',
+          '      - run: |\n          node scripts/x.ts\n      - uses: github/codeql-action/analyze',
+        ),
+      ),
+    ).toContain('a "run:" step');
   });
 
   it('wants the checkout to leave no credentials behind', () => {
     expect(problemsOf(mutated('          persist-credentials: false\n', ''))).toContain('without "persist-credentials: false"');
-    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: true\n'))).toContain('without "persist-credentials: false"');
+    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: true\n'))).toContain(
+      'without "persist-credentials: false"',
+    );
   });
 
   it('wants init and analyze on the same commit', () => {
     const other = '0123456789abcdef0123456789abcdef01234567';
-    expect(problemsOf(mutated(`codeql-action/analyze@${codeqlSha}`, `codeql-action/analyze@${other}`))).toContain('the same commit');
+
+    expect(problemsOf(mutated(`codeql-action/analyze@${codeqlSha}`, `codeql-action/analyze@${other}`))).toContain(
+      'the same commit',
+    );
   });
 
   it('refuses a secret and the token', () => {
     const env = (line: string) => mutated('          category:', `          token: ${line}\n          category:`);
+
     expect(problemsOf(env('${{ secrets.TOKEN }}'))).toContain('a secret or the token');
     expect(problemsOf(env('${{ github.token }}'))).toContain('a secret or the token');
   });
 
   it('wants a build-free analysis from the repository’s config and both languages', () => {
     expect(problemsOf(mutated('          build-mode: none\n', ''))).toContain('every "build-mode:" must be "none"');
-    expect(problemsOf(mutated('config-file: ./.github/codeql/codeql-config.yml', 'config-file: ./other.yml'))).toContain('config-file');
-    expect(problemsOf(mutated('[javascript-typescript, actions]', '[javascript-typescript]'))).toContain('matrix must be exactly');
-    expect(problemsOf(mutated('[javascript-typescript, actions]', '[javascript-typescript, actions, python]'))).toContain('matrix must be exactly');
+    expect(problemsOf(mutated('config-file: ./.github/codeql/codeql-config.yml', 'config-file: ./other.yml'))).toContain(
+      'config-file',
+    );
+    expect(problemsOf(mutated('[javascript-typescript, actions]', '[javascript-typescript]'))).toContain(
+      'matrix must be exactly',
+    );
+    expect(problemsOf(mutated('[javascript-typescript, actions]', '[javascript-typescript, actions, python]'))).toContain(
+      'matrix must be exactly',
+    );
   });
 
   it('allows only the known inputs of each step, and no container', () => {
     const init = '          languages: ${{ matrix.language }}\n';
-    for (const input of ['tools: https://evil.example/codeql.tgz', 'tools: nightly', 'packs: someone/queries', 'queries: security-and-quality', 'config: x']) {
-      expect(problemsOf(mutated(init, `${init}          ${input}\n`)), input).toContain(`the input "${input.split(':')[0]}" of github/codeql-action/init`);
+
+    for (const input of [
+      'tools: https://evil.example/codeql.tgz',
+      'tools: nightly',
+      'packs: someone/queries',
+      'queries: security-and-quality',
+      'config: x',
+    ]) {
+      expect(problemsOf(mutated(init, `${init}          ${input}\n`)), input).toContain(
+        `the input "${input.split(':')[0]}" of github/codeql-action/init`,
+      );
     }
-    expect(problemsOf(mutated('          category:', '          upload: never\n          category:'))).toContain('the input "upload" of github/codeql-action/analyze');
-    expect(problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: false\n          ref: x\n'))).toContain('the input "ref" of actions/checkout');
-    expect(problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    container: node:latest\n'))).toContain('"container:" or "services:"');
-    expect(problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    services:\n      x:\n        image: y\n'))).toContain('"container:" or "services:"');
-    expect(problemsOf(mutated('        with:\n          languages', '        env:\n          X: y\n        with:\n          languages'))).toContain('"env:" on a step');
+
+    expect(problemsOf(mutated('          category:', '          upload: never\n          category:'))).toContain(
+      'the input "upload" of github/codeql-action/analyze',
+    );
+    expect(
+      problemsOf(mutated('          persist-credentials: false\n', '          persist-credentials: false\n          ref: x\n')),
+    ).toContain('the input "ref" of actions/checkout');
+    expect(problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    container: node:latest\n'))).toContain(
+      '"container:" or "services:"',
+    );
+    expect(
+      problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    services:\n      x:\n        image: y\n')),
+    ).toContain('"container:" or "services:"');
+    expect(
+      problemsOf(
+        mutated('        with:\n          languages', '        env:\n          X: y\n        with:\n          languages'),
+      ),
+    ).toContain('"env:" on a step');
   });
 
   it('refuses a run step in flow style, quoted or behind an anchor, and anchors in general', () => {
     const analyze = '      - uses: github/codeql-action/analyze';
+
     for (const step of ['- { run: pnpm install }', '- &s { run: "pnpm install" }', '- "run": pnpm install']) {
       expect(problemsOf(mutated(analyze, `      ${step}\n${analyze}`)), step).toContain('a "run:" step');
     }
+
     expect(problemsOf(mutated(analyze, `      - &s\n        name: x\n${analyze}`))).toContain('anchor or alias');
   });
 
   it('wants every build-mode to be none', () => {
-    expect(problemsOf(mutated('          build-mode: none\n', '          build-mode: none\n          build-mode: autobuild\n'))).toContain('every "build-mode:" must be "none"');
-    expect(problemsOf(mutated('          build-mode: none', '          build-mode: ${{ matrix.mode }}'))).toContain('every "build-mode:" must be "none"');
+    expect(
+      problemsOf(mutated('          build-mode: none\n', '          build-mode: none\n          build-mode: autobuild\n')),
+    ).toContain('every "build-mode:" must be "none"');
+    expect(problemsOf(mutated('          build-mode: none', '          build-mode: ${{ matrix.mode }}'))).toContain(
+      'every "build-mode:" must be "none"',
+    );
   });
 
   it('refuses what only the shape sees: a quoted flow step, a wide dash, an explicit key, an env, defaults, another runner, two documents', () => {
@@ -2347,10 +3636,20 @@ describe('checkCodeqlWorkflow — code scanning', () => {
       'a wide dash': `      -   uses: github/codeql-action/init@${sha}\n        with:\n          languages: actions\n          tools: nightly\n`,
       'an explicit key': `      - uses: github/codeql-action/init@${sha}\n        with:\n          languages: actions\n          ? tools\n          : nightly\n`,
     };
-    for (const [name, step] of Object.entries(cases)) expect(problemsOf(shaped(step)), name).toContain('differs from the expected shape');
-    expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\n\nenv:\n  NODE_OPTIONS: --require ./x.js\n'))).toContain('differs from the expected shape');
-    expect(problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    env:\n      CODEQL_ACTION_X: y\n'))).toContain('differs from the expected shape');
-    expect(problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    defaults:\n      run:\n        shell: bash\n'))).toContain('differs from the expected shape');
+
+    for (const [name, step] of Object.entries(cases))
+      expect(problemsOf(shaped(step)), name).toContain('differs from the expected shape');
+    expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\n\nenv:\n  NODE_OPTIONS: --require ./x.js\n'))).toContain(
+      'differs from the expected shape',
+    );
+    expect(
+      problemsOf(mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    env:\n      CODEQL_ACTION_X: y\n')),
+    ).toContain('differs from the expected shape');
+    expect(
+      problemsOf(
+        mutated('    timeout-minutes: 45\n', '    timeout-minutes: 45\n    defaults:\n      run:\n        shell: bash\n'),
+      ),
+    ).toContain('differs from the expected shape');
     expect(problemsOf(mutated('runs-on: ubuntu-latest', 'runs-on: self-hosted'))).toContain('differs from the expected shape');
     expect(problemsOf(`${real}---\nname: second\n`)).toContain('differs from the expected shape');
     expect(problemsOf(`---\n${real}`)).toContain('differs from the expected shape');
@@ -2359,6 +3658,7 @@ describe('checkCodeqlWorkflow — code scanning', () => {
   it('does not read a no-break space as the start of a comment, nor a BOM as part of the file', () => {
     const line = 'config-file: ./.github/codeql/codeql-config.yml';
     const problems = problemsOf(mutated(line, `${line}\u00a0#evil`));
+
     expect(problems).toContain('config-file');
     expect(problems).toContain('differs from the expected shape');
     expect(problemsOf(`\uFEFF${real}`)).toBe('');
@@ -2366,8 +3666,13 @@ describe('checkCodeqlWorkflow — code scanning', () => {
 
   it('refuses packs, a remote query and paths in the config, and keeps paths-ignore and query-filters', () => {
     const problemsOfConfig = (config: string) => checkCodeqlWorkflow(repositoryWithCodeql(real, config)).join('\n');
+
     expect(problemsOfConfig(`${realConfig}\npacks:\n  - evil/pack\n`)).toContain('"packs:"');
-    expect(problemsOfConfig(realConfig.replace('  - uses: security-extended\n', '  - uses: security-extended\n  - uses: evil/repo/q.ql@main\n'))).toContain('other than security-extended');
+    expect(
+      problemsOfConfig(
+        realConfig.replace('  - uses: security-extended\n', '  - uses: security-extended\n  - uses: evil/repo/q.ql@main\n'),
+      ),
+    ).toContain('other than security-extended');
     expect(problemsOfConfig(`${realConfig}\npaths:\n  - x\n`)).toContain('"paths:"');
     expect(problemsOfConfig(`${realConfig}\nquery-filters:\n  - exclude:\n      id: js/x\n`)).toBe('');
     expect(problemsOfConfig(realConfig)).toBe('');
@@ -2377,7 +3682,10 @@ describe('checkCodeqlWorkflow — code scanning', () => {
     const problemsOfConfig = (config: string) => checkCodeqlWorkflow(repositoryWithCodeql(real, config)).join('\n');
     const suite = '  - uses: security-extended\n';
     const withQueries = (extra: string) => realConfig.replace(suite, `${suite}${extra}`);
-    expect(problemsOfConfig(withQueries('  - { uses: evil/repo/q.ql@main }\n'))).toContain('nothing other than security-extended');
+
+    expect(problemsOfConfig(withQueries('  - { uses: evil/repo/q.ql@main }\n'))).toContain(
+      'nothing other than security-extended',
+    );
     expect(problemsOfConfig(withQueries('  - "uses": evil/repo/q.ql@main\n'))).toContain('nothing other than security-extended');
     expect(problemsOfConfig(withQueries("  - 'uses': evil/repo/q.ql@main\n"))).toContain('a quoted key');
     expect(problemsOfConfig(`${realConfig}other: x\n`)).toContain('top-level "other:"');
@@ -2393,7 +3701,9 @@ describe('checkCodeqlWorkflow — code scanning', () => {
 
   it('wants the config file, with the security-extended suite', () => {
     expect(checkCodeqlWorkflow(repositoryWithCodeql(real, null)).join()).toContain('codeql-config.yml is missing');
-    expect(checkCodeqlWorkflow(repositoryWithCodeql(real, realConfig.replaceAll('security-extended', 'security-and-quality'))).join()).toContain('security-extended');
+    expect(
+      checkCodeqlWorkflow(repositoryWithCodeql(real, realConfig.replaceAll('security-extended', 'security-and-quality'))).join(),
+    ).toContain('security-extended');
   });
 });
 
@@ -2407,14 +3717,26 @@ describe('packagesNewSinceLastRelease', () => {
 
   it('names the packages the record does not list, with no git involved', () => {
     const directory = withRecord('@marmeon/core\n');
+
     expect([...packagesNewSinceLastRelease(directory, frameworkPackages(directory))]).toEqual(['@marmeon/http']);
     expectProblems(checkChangelogs(directory, frameworkPackages(directory)), []);
   });
 
   it('names nobody when the record is missing or malformed, so the heading-only changelog is refused', () => {
-    const missing = ['@marmeon/http: packages/http/CHANGELOG.md: its first section is missing, but the package is at 0.1.3 — pnpm release:prepare writes it'];
-    for (const record of [undefined, '', '@marmeon/core', '@marmeon/http\n@marmeon/core\n', '@marmeon/core\n@marmeon/core\n', '../x\n']) {
+    const missing = [
+      '@marmeon/http: packages/http/CHANGELOG.md: its first section is missing, but the package is at 0.1.3 — pnpm release:prepare writes it',
+    ];
+
+    for (const record of [
+      undefined,
+      '',
+      '@marmeon/core',
+      '@marmeon/http\n@marmeon/core\n',
+      '@marmeon/core\n@marmeon/core\n',
+      '../x\n',
+    ]) {
       const directory = withRecord(record);
+
       expect(packagesNewSinceLastRelease(directory, frameworkPackages(directory)).size, JSON.stringify(record)).toBe(0);
       expectProblems(checkChangelogs(directory, frameworkPackages(directory)), missing);
     }
@@ -2422,6 +3744,7 @@ describe('packagesNewSinceLastRelease', () => {
 
   it('refuses a heading-only changelog of a package the record lists', () => {
     const directory = withRecord('@marmeon/core\n@marmeon/http\n');
+
     expect(checkChangelogs(directory, frameworkPackages(directory)).join('\n')).toContain('its first section is missing');
   });
 });

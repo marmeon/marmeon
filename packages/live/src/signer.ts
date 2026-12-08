@@ -3,13 +3,17 @@ import type { LiveSigner } from '@marmeon/http/internal';
 
 /** The keys of live tokens: from `APP_KEY` (and the previous keys, still accepted) by HKDF, context `live`. */
 export function liveKeys(key: Uint8Array, previousKeys: readonly Uint8Array[] = []): readonly Uint8Array[] {
-  return [key, ...previousKeys].map((secret) => new Uint8Array(hkdfSync('sha256', secret, new Uint8Array(0), 'marmeon:live', 32)));
+  return [key, ...previousKeys].map(
+    (secret) => new Uint8Array(hkdfSync('sha256', secret, new Uint8Array(0), 'marmeon:live', 32)),
+  );
 }
 
 /** Account scopes start with this (a session scope never holds a colon): the hub tells the two apart without a field on the message. */
 export const ACCOUNT_PREFIX = 'a:';
-const accountDigest = (key: Uint8Array, unkeyed: string) => ACCOUNT_PREFIX + createHmac('sha256', key).update(`marmeon:live-account\n${unkeyed}`).digest('base64url');
-const digest = (key: Uint8Array, scope: string, channel: string) => createHmac('sha256', key).update(`${scope}\n${channel}`).digest('base64url');
+const accountDigest = (key: Uint8Array, unkeyed: string) =>
+  ACCOUNT_PREFIX + createHmac('sha256', key).update(`marmeon:live-account\n${unkeyed}`).digest('base64url');
+const digest = (key: Uint8Array, scope: string, channel: string) =>
+  createHmac('sha256', key).update(`${scope}\n${channel}`).digest('base64url');
 
 /**
  * Signs channels for sessions: a token is an HMAC over the channel and the session's scope (a hash of its id, never the
@@ -50,8 +54,10 @@ export class LiveTokens {
   /** Whether `token` is `channel`'s for `scope` — under the current key or a previous one; constant time. */
   verify(scope: string, channel: string, token: string): boolean {
     const given = Buffer.from(token);
+
     return this.#keys.some((key) => {
       const expected = Buffer.from(digest(key, scope, channel));
+
       return expected.length === given.length && timingSafeEqual(expected, given);
     });
   }
@@ -65,10 +71,14 @@ export class LiveTokens {
     return {
       sign: (channel) => {
         const current = scope();
+
         if (current === undefined) {
           if (readOnly()) return undefined;
-          throw new Error(`The live channel "${channel}" is signed for the session — this request has none (a route outside the web group?).`);
+          throw new Error(
+            `The live channel "${channel}" is signed for the session — this request has none (a route outside the web group?).`,
+          );
         }
+
         return this.sign(current, channel);
       },
     };

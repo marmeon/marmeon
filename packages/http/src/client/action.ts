@@ -30,7 +30,13 @@ export type ActionError =
  * `cancelled`: aborted (`cancel()`, a newer call with the same `key`, the document left).
  */
 export type ActionOutcome =
-  | { readonly ok: true; readonly kind: 'data'; readonly status: number; readonly data: unknown; readonly flash: readonly FlashMessage[] }
+  | {
+      readonly ok: true;
+      readonly kind: 'data';
+      readonly status: number;
+      readonly data: unknown;
+      readonly flash: readonly FlashMessage[];
+    }
   | { readonly ok: true; readonly kind: 'redirect'; readonly redirect: string; readonly flash: readonly FlashMessage[] }
   | { readonly ok: false; readonly kind: 'invalid'; readonly errors: ValidationErrors; readonly message: string | undefined }
   | { readonly ok: false; readonly kind: 'conflict'; readonly current: unknown; readonly message: string }
@@ -88,7 +94,11 @@ export interface ActionHost {
   changed(): void;
   visit(url: string): Promise<unknown>;
   /** The request of an action: URL, headers (XSRF for a write) and body. */
-  request(target: URL, method: ActionMethod, data: ActionOptions['data']): { url: string; headers: Record<string, string>; body?: BodyInit };
+  request(
+    target: URL,
+    method: ActionMethod,
+    data: ActionOptions['data'],
+  ): { url: string; headers: Record<string, string>; body?: BodyInit };
   /** Asks the user: whether to send it. */
   confirm(confirm: Confirm): Promise<boolean>;
   /** The flash messages its answer delivered: they fire, once each. */
@@ -108,8 +118,10 @@ export class Submissions {
   /** Lists one; returns the function that takes it out. */
   add(entry: Omit<Submission, 'id'>): () => void {
     const submission: Submission = { id: ++this.#next, ...entry };
+
     this.#list = [...this.#list, submission];
     this.#emit();
+
     return () => {
       if (!this.#list.includes(submission)) return;
       this.#list = this.#list.filter((item) => item !== submission);
@@ -125,6 +137,7 @@ export class Submissions {
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   };
 
@@ -137,15 +150,21 @@ export class Submissions {
  * The patches of an action that succeeded: on a target it reloads, they go once the reload landed; on any other, they become
  * its state at once. Resolves once every reload is settled.
  */
-export async function reconcile(applied: ReadonlyMap<PatchTarget, readonly number[]>, reloads: readonly Reloading[]): Promise<void> {
+export async function reconcile(
+  applied: ReadonlyMap<PatchTarget, readonly number[]>,
+  reloads: readonly Reloading[],
+): Promise<void> {
   const reloaded = new Set(reloads.map((reload) => reload.target));
+
   for (const [target, ids] of applied) if (!reloaded.has(target)) target.settle(ids, true);
   // One reload per target: what several reloads of it asked for, together.
   const byTarget = new Map<PatchTarget, Reloading['spec'][]>();
+
   for (const { target, spec } of reloads) byTarget.set(target, [...(byTarget.get(target) ?? []), spec]);
   await Promise.all(
     [...byTarget].map(([target, specs]) => {
       const spec = specs.reduce<ReloadSpec | undefined>((united, one) => unite(united, one), undefined) ?? {};
+
       return target.revalidate(spec, applied.get(target) ?? []);
     }),
   );
@@ -174,39 +193,49 @@ export class Actions {
 
   async run(url: string, options: ActionOptions = {}): Promise<ActionOutcome> {
     const { method = 'post', data, headers = {}, name, key, signal, onRedirect } = options;
+
     if (this.#host.left || signal?.aborted) return CANCELLED;
     const target = new URL(url, this.#host.href);
+
     // The XSRF token goes with a write: never to another site — and the request is sent to this origin, whatever the path starts with.
-    if (target.origin !== new URL(this.#host.href).origin) throw new Error(`An action goes to this site, not to ${target.origin} (${url}).`);
+    if (target.origin !== new URL(this.#host.href).origin)
+      throw new Error(`An action goes to this site, not to ${target.origin} (${url}).`);
     // Asked first: a no sends nothing — no request, no patch, no listing.
     if (options.confirm !== undefined && !(await this.#host.confirm(options.confirm))) return CANCELLED;
     if (this.#host.left || signal?.aborted) return CANCELLED;
 
     const controller = new AbortController();
+
     if (key !== undefined) {
       this.#keyed.get(key)?.abort();
       this.#keyed.set(key, controller);
     }
+
     this.#running.add(controller);
     const abort = () => controller.abort();
+
     signal?.addEventListener('abort', abort, { once: true });
     const request = this.#host.request(target, method, data);
     const untrack = this.#submissions.add({ name, method, url: request.url, input: options.input ?? data });
     const applied = applyPatches(listOf(options.optimistic));
     let outcome: ActionOutcome = CANCELLED;
+
     try {
       outcome = await this.#send(request, method, headers, controller.signal);
       if (controller.signal.aborted || this.#host.left) outcome = CANCELLED;
       if (!outcome.ok) {
         rollBack(applied);
+
         return outcome;
       }
+
       if (method !== 'get') this.#host.changed();
       // Its patches reconciled with the server's props — the submission stays listed until they are (no gap for a ghost row).
       await reconcile(applied, listOf(options.reload));
       // Its flash messages — delivered with its answer, fired once what it reloads is on screen.
       if (!this.#host.left) this.#host.flash(outcome.flash);
       if (outcome.kind === 'redirect' && onRedirect === 'visit' && !this.#host.left) await this.#host.visit(outcome.redirect);
+
       return outcome;
     } catch (error) {
       // A bug of a patch or reload — the action itself ended; nothing it patched stays.
@@ -220,8 +249,14 @@ export class Actions {
     }
   }
 
-  async #send(request: { url: string; headers: Record<string, string>; body?: BodyInit }, method: ActionMethod, headers: Record<string, string>, signal: AbortSignal): Promise<ActionOutcome> {
+  async #send(
+    request: { url: string; headers: Record<string, string>; body?: BodyInit },
+    method: ActionMethod,
+    headers: Record<string, string>,
+    signal: AbortSignal,
+  ): Promise<ActionOutcome> {
     let response: Response;
+
     try {
       response = await this.#host.fetch(request.url, {
         method: method.toUpperCase(),
@@ -235,47 +270,79 @@ export class Actions {
         credentials: 'same-origin',
       });
     } catch (cause) {
-      return signal.aborted || this.#host.left ? CANCELLED : { ok: false, kind: 'exception', exception: { type: 'network', cause } };
+      return signal.aborted || this.#host.left
+        ? CANCELLED
+        : { ok: false, kind: 'exception', exception: { type: 'network', cause } };
     }
+
     if (signal.aborted || this.#host.left) {
       await response.body?.cancel();
+
       return CANCELLED;
     }
+
     const location = response.status === 409 ? response.headers.get(LOCATION_HEADER) : null;
+
     if (location) {
       // Signed out (or in) through the action, a new build: the document changes — nothing of this one stays in memory.
       await response.body?.cancel();
       this.#host.leaveFor(location);
+
       return CANCELLED;
     }
+
     // The flash messages it took: with the outcome — and, for a failure, fired as they are.
     const flash = flashOfResponse(response);
+
     if (!response.ok && response.status !== 204) this.#host.flash(flash);
     const redirect = response.headers.get(ACTION_REDIRECT_HEADER);
+
     if (redirect !== null) {
       await response.body?.cancel();
+
       return { ok: true, kind: 'redirect', redirect, flash };
     }
+
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
       // A redirect the server did not turn (a proxy in front of it): never followed, and where it points is unknown.
       return { ok: false, kind: 'exception', exception: { type: 'server', status: response.status || 302, message: undefined } };
     }
+
     const body = await readJson(response);
+
     // After the location check: a document change always wins. Without the header (an app's own `abort(409)`) it stays an exception.
     if (response.status === 409 && response.headers.get(CONFLICT_HEADER) === '1') {
       if (typeof body === 'object' && body !== null && typeof (body as { message?: unknown }).message === 'string') {
-        return { ok: false, kind: 'conflict', current: (body as { current?: unknown }).current, message: (body as { message: string }).message };
+        return {
+          ok: false,
+          kind: 'conflict',
+          current: (body as { current?: unknown }).current,
+          message: (body as { message: string }).message,
+        };
       }
+
       // Fail closed: a conflict that does not say what it is must not look like one.
       return { ok: false, kind: 'exception', exception: { type: 'server', status: 409, message: undefined } };
     }
+
     if (response.status === 422 && isErrors(body)) {
-      return { ok: false, kind: 'invalid', errors: body.errors, message: typeof body.message === 'string' ? body.message : undefined };
+      return {
+        ok: false,
+        kind: 'invalid',
+        errors: body.errors,
+        message: typeof body.message === 'string' ? body.message : undefined,
+      };
     }
+
     if (!response.ok) {
-      const message = typeof body === 'object' && body !== null && typeof (body as { message?: unknown }).message === 'string' ? (body as { message: string }).message : undefined;
+      const message =
+        typeof body === 'object' && body !== null && typeof (body as { message?: unknown }).message === 'string'
+          ? (body as { message: string }).message
+          : undefined;
+
       return { ok: false, kind: 'exception', exception: { type: 'server', status: response.status, message } };
     }
+
     return { ok: true, kind: 'data', status: response.status, data: body, flash };
   }
 }
@@ -283,10 +350,13 @@ export class Actions {
 async function readJson(response: Response): Promise<unknown> {
   if (response.status === 204) return undefined;
   const type = response.headers.get('content-type') ?? '';
+
   if (!type.includes('json')) {
     await response.body?.cancel();
+
     return undefined;
   }
+
   try {
     return (await response.json()) as unknown;
   } catch {
@@ -297,5 +367,6 @@ async function readJson(response: Response): Promise<unknown> {
 function isErrors(body: unknown): body is { errors: ValidationErrors; message?: unknown } {
   if (typeof body !== 'object' || body === null) return false;
   const errors = (body as { errors?: unknown }).errors;
+
   return typeof errors === 'object' && errors !== null && Object.values(errors).every((messages) => Array.isArray(messages));
 }

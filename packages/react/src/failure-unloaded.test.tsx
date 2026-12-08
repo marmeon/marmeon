@@ -25,11 +25,13 @@ afterEach(async () => {
 
 async function render(node: React.ReactNode): Promise<HTMLElement> {
   const container = document.createElement('div');
+
   document.body.replaceChildren(container);
   root = createRoot(container);
   await act(async () => root!.render(node));
   // The import's rejection, then React's retry of the suspended lazy component.
   for (let tries = 0; tries < 20; tries++) await act(async () => void (await new Promise((done) => setTimeout(done, 5))));
+
   return container;
 }
 
@@ -42,6 +44,7 @@ describe('when the failure chunk cannot load', () => {
         <VisitFailure failure={failure} resolve={resolve} onDismiss={() => {}} />
       </>,
     );
+
     expect(container.querySelector('[data-marmeon-failure="network"]')?.textContent).toContain('could not be reached');
     expect(container.querySelector('[data-page]')).not.toBeNull();
   });
@@ -54,6 +57,7 @@ describe('when the failure chunk cannot load', () => {
         <RenderErrorFallback resolve={resolve} error={new Error('the page threw')} />
       </ErrorBoundary>,
     );
+
     expect(caught).not.toHaveBeenCalled();
     expect(container.querySelector('[data-page]')).not.toBeNull();
     expect(container.querySelector('[data-outer]')).toBeNull();

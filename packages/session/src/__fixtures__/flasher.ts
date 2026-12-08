@@ -22,10 +22,13 @@ for await (const line of createInterface({ input: process.stdin })) if (line ===
 const saved = await Promise.all(
   Array.from({ length: Number(countText) }, async (_, n) => {
     const session = new Session(store, config, plainSessionCodec);
+
     await session.start(id);
     session.queueFlash({ id: `${prefix}-${n}`, key: 'toast', data: { n } });
+
     return session.save();
   }),
 );
+
 process.stdout.write(`${saved.filter(Boolean).length}\n`);
 await close();

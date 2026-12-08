@@ -2,7 +2,16 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Application, createApplication, defineModule, ErrorSolutions, EventDispatcher, EventRegistry, Logger, type ServiceProviderClass } from '@marmeon/core';
+import {
+  Application,
+  createApplication,
+  defineModule,
+  ErrorSolutions,
+  EventDispatcher,
+  EventRegistry,
+  Logger,
+  type ServiceProviderClass,
+} from '@marmeon/core';
 import { coreSolutions, messageBase, trace } from '@marmeon/core/internal';
 import { EventFake } from '@marmeon/core/testing';
 import { channels } from '@marmeon/core/diagnostics';
@@ -36,6 +45,7 @@ class ReportJob {
   constructor(db: Database) {
     this.#db = db;
   }
+
   async handle(payload: { personId: number }) {
     await sql`select count(*) as n from people where id = ${payload.personId}`.execute(this.#db);
   }
@@ -72,9 +82,11 @@ class ResetMail implements Mailable {
   constructor(token: string) {
     this.#token = token;
   }
+
   envelope() {
     return { to: 'ada@example.com', subject: 'Reset your password' };
   }
+
   content() {
     return html`<a href="http://localhost/reset-password/${this.#token}?email=ada%40example.com">Reset</a> <a href="http://localhost/verify/1?expires=99&signature=sig-a1b2c3d4">Verify</a></p><p><a href="http://localhost/notes/7/shared?expires=99&signature=sig-visible9">http://localhost/notes/7/shared?expires=99&signature=sig-visible9</a></p><p style="color:#888">Sent by Notes</p>`;
   }
@@ -91,13 +103,20 @@ class ShowPersonController {
     this.#logger = logger;
     this.#events = events;
   }
+
   async handle(ctx: HttpContext<{}, { person: string }>) {
     const person = Number(ctx.params.person);
-    await this.#db.selectFrom('people' as never).selectAll().where('email' as never, '=', 'ada@example.com' as never).execute();
+
+    await this.#db
+      .selectFrom('people' as never)
+      .selectAll()
+      .where('email' as never, '=', 'ada@example.com' as never)
+      .execute();
     await this.#queue.dispatch(ReportJob, { personId: person });
     await this.#queue.dispatch(SecretJob, { code: 'top-secret-code' });
     this.#logger.info('Looked at a person', { person, api_key: 'key-123' });
     await this.#events.dispatch(new PersonViewed(person, 'event-token-value'));
+
     return view('people/Show', { person: { id: person, name: 'Ada' }, list: Array.from({ length: 50 }, (_, i) => i) });
   }
 }
@@ -107,9 +126,12 @@ class LoginController {
   constructor(db: Database) {
     this.#db = db;
   }
+
   async handle(ctx: HttpContext) {
     const input = await ctx.input();
+
     await sql`update people set password = ${HASH} where email = ${String(input.email)}`.execute(this.#db);
+
     return { ok: true };
   }
 }
@@ -119,8 +141,10 @@ class ResetController {
   constructor(mailer: Mailer) {
     this.#mailer = mailer;
   }
+
   async handle(ctx: HttpContext<{}, { token: string }>) {
     await this.#mailer.send(new ResetMail(ctx.params.token));
+
     return { ok: true };
   }
 }
@@ -130,11 +154,13 @@ class TransactionController {
   constructor(connections: Connections) {
     this.#connections = connections;
   }
+
   async handle() {
     await this.#connections.transaction(async () => {
       await sql`insert into people (email, password) values (${'grace@example.com'}, ${'x'})`.execute(this.#connections.get());
       await sql`select count(*) from people`.execute(this.#connections.get());
     });
+
     return { ok: true };
   }
 }
@@ -145,8 +171,10 @@ class ShowOriginsController {
   constructor(shared: SharedData) {
     this.#shared = shared;
   }
+
   handle() {
     (this.#shared as unknown as { share(key: string, value: unknown): void }).share('auth', { user: 'ada' });
+
     return view('people/Origins', { own: 1, stats: optional(() => ({ links: 3 })) });
   }
 }
@@ -186,62 +214,109 @@ interface Booted {
   readonly tester?: DevtoolsTester;
 }
 
-async function boot(env: Record<string, string> = {}, options: { test?: boolean; config?: string; providers?: ServiceProviderClass[]; routes?: RouteDefinitions; urlLocales?: UrlLocales } = {}): Promise<Booted> {
+async function boot(
+  env: Record<string, string> = {},
+  options: {
+    test?: boolean;
+    config?: string;
+    providers?: ServiceProviderClass[];
+    routes?: RouteDefinitions;
+    urlLocales?: UrlLocales;
+  } = {},
+): Promise<Booted> {
   const root = workspaceTempDir('marmeon-devtools-');
+
   if (options.config) {
     mkdirSync(join(root, 'config'));
     writeFileSync(join(root, 'config', 'devtools.ts'), options.config);
   }
+
   let tester: DevtoolsTester | undefined;
-  const app = await createApplication({
-    root,
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, QueueServiceProvider, MailServiceProvider, ...(options.providers ?? [DevtoolsServiceProvider])],
-    modules: [defineModule({ name: 'people', routes: options.routes ?? routes, jobs: [ReportJob, SecretJob, NoteJob], migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
-  }, {
-    env: { NODE_ENV: 'test', APP_KEY: generateKey(), DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'db.sqlite'), QUEUE_DRIVER: 'sync', MAIL_DRIVER: 'array', ...env },
-    override: (container) => {
-      if (options.test) tester = enableDevtoolsForTests(container);
-      if (options.urlLocales) container.instance(UrlLocales, options.urlLocales);
+  const app = await createApplication(
+    {
+      root,
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        DatabaseServiceProvider,
+        QueueServiceProvider,
+        MailServiceProvider,
+        ...(options.providers ?? [DevtoolsServiceProvider]),
+      ],
+      modules: [
+        defineModule({
+          name: 'people',
+          routes: options.routes ?? routes,
+          jobs: [ReportJob, SecretJob, NoteJob],
+          migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+        }),
+      ],
     },
-  });
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        DB_DRIVER: 'sqlite',
+        DB_DATABASE: join(root, 'db.sqlite'),
+        QUEUE_DRIVER: 'sync',
+        MAIL_DRIVER: 'array',
+        ...env,
+      },
+      override: (container) => {
+        if (options.test) tester = enableDevtoolsForTests(container);
+        if (options.urlLocales) container.instance(UrlLocales, options.urlLocales);
+      },
+    },
+  );
   const connections = app.container.make(Connections);
+
   // `people.password` is `.secret()` in its migration — the migrations tell the query channel.
   await new Migrator(app, connections).migrate();
   await sql`insert into people (email) values ('ada@example.com')`.execute(connections.get());
+
   return { app, root, kernel: createHttpKernel(app), ...(tester ? { tester } : {}) };
 }
 
 /** Every line in the app's devtools directory, as text. */
 function files(root: string): string {
   const directory = join(root, 'storage', 'framework', 'devtools');
+
   if (!existsSync(directory)) return '';
+
   return readdirSync(directory)
     .map((name) => readFileSync(join(directory, name), 'utf8'))
     .join('');
 }
 
 describe('the gate (fail closed, development only)', () => {
-  it.each([[{ NODE_ENV: 'test' }], [{ NODE_ENV: 'production', APP_ENV: 'local' }], [{}]])('subscribes to nothing and writes nothing with %j', async (environment) => {
-    const { app, root, kernel } = await boot(environment);
-    try {
-      expect(app.container.has(Recorder)).toBe(false);
-      expect(app.container.has(DevtoolsStore)).toBe(false);
-      await kernel.request('/people/1');
-      expect(channels.built(app)).toBe(0);
-      expect(existsSync(join(root, 'storage', 'framework', 'devtools'))).toBe(false);
-    } finally {
-      await app.shutdown();
-    }
-  });
+  it.each([[{ NODE_ENV: 'test' }], [{ NODE_ENV: 'production', APP_ENV: 'local' }], [{}]])(
+    'subscribes to nothing and writes nothing with %j',
+    async (environment) => {
+      const { app, root, kernel } = await boot(environment);
+
+      try {
+        expect(app.container.has(Recorder)).toBe(false);
+        expect(app.container.has(DevtoolsStore)).toBe(false);
+        await kernel.request('/people/1');
+        expect(channels.built(app)).toBe(0);
+        expect(existsSync(join(root, 'storage', 'framework', 'devtools'))).toBe(false);
+      } finally {
+        await app.shutdown();
+      }
+    },
+  );
 
   it('records with NODE_ENV=development — into NDJSON files under storage/framework/devtools', async () => {
     const { app, root, kernel } = await boot({ NODE_ENV: 'development' });
+
     try {
       expect(app.container.make(DevtoolsStore)).toBeInstanceOf(FileDevtoolsStore);
       await kernel.request('/people/1');
       await app.container.make(Recorder).settled();
       const lines = files(root).trim().split('\n');
+
       expect(lines.length).toBeGreaterThan(3);
       expect(lines.map((line) => (JSON.parse(line) as AnyEntry).type)).toContain('request');
     } finally {
@@ -251,6 +326,7 @@ describe('the gate (fail closed, development only)', () => {
 
   it('stays off in development with DEVTOOLS_ENABLED=false', async () => {
     const { app, root, kernel } = await boot({ NODE_ENV: 'development', DEVTOOLS_ENABLED: 'false' });
+
     try {
       await kernel.request('/people/1');
       expect(app.container.has(Recorder)).toBe(false);
@@ -261,23 +337,41 @@ describe('the gate (fail closed, development only)', () => {
   });
 
   it('fails the start with DEVTOOLS_ENABLED=true where the app is protected — and a test opt-in there (no NODE_ENV too; APP_ENV opens nothing)', async () => {
-    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'true' })).rejects.toThrow(/DEVTOOLS_ENABLED is on with production \(APP_ENV=production\)[\s\S]*never run in production or without NODE_ENV, whatever APP_ENV says/);
-    await expect(boot({ NODE_ENV: 'production', APP_ENV: 'local', DEVTOOLS_ENABLED: 'true' })).rejects.toThrow(/DEVTOOLS_ENABLED is on with production \(APP_ENV=local\)/);
-    await expect(boot({ NODE_ENV: '', DEVTOOLS_ENABLED: 'true' })).rejects.toThrow(/DEVTOOLS_ENABLED is on with production \(APP_ENV=production, NODE_ENV unset\)/);
+    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'true' })).rejects.toThrow(
+      /DEVTOOLS_ENABLED is on with production \(APP_ENV=production\)[\s\S]*never run in production or without NODE_ENV, whatever APP_ENV says/,
+    );
+    await expect(boot({ NODE_ENV: 'production', APP_ENV: 'local', DEVTOOLS_ENABLED: 'true' })).rejects.toThrow(
+      /DEVTOOLS_ENABLED is on with production \(APP_ENV=local\)/,
+    );
+    await expect(boot({ NODE_ENV: '', DEVTOOLS_ENABLED: 'true' })).rejects.toThrow(
+      /DEVTOOLS_ENABLED is on with production \(APP_ENV=production, NODE_ENV unset\)/,
+    );
     // In any case, and 1 counts as on too (env.boolean()): no spelling is a way round the check; the message does not quote the raw value.
-    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'TRUE' })).rejects.toThrow(/DEVTOOLS_ENABLED is on with production \(APP_ENV=production\)/);
-    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: '1' })).rejects.toThrow(/DEVTOOLS_ENABLED is on with production \(APP_ENV=production\)/);
-    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'yes' })).rejects.toThrow(/devtools: DEVTOOLS_ENABLED — DEVTOOLS_ENABLED must be true or false/);
-    await expect(boot({ NODE_ENV: 'production' }, { test: true })).rejects.toThrow(/NODE_ENV=production — they never run in production/);
-    await expect(boot({ NODE_ENV: 'production', APP_ENV: 'local' }, { test: true })).rejects.toThrow(/NODE_ENV=production — they never run/);
+    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'TRUE' })).rejects.toThrow(
+      /DEVTOOLS_ENABLED is on with production \(APP_ENV=production\)/,
+    );
+    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: '1' })).rejects.toThrow(
+      /DEVTOOLS_ENABLED is on with production \(APP_ENV=production\)/,
+    );
+    await expect(boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'yes' })).rejects.toThrow(
+      /devtools: DEVTOOLS_ENABLED — DEVTOOLS_ENABLED must be true or false/,
+    );
+    await expect(boot({ NODE_ENV: 'production' }, { test: true })).rejects.toThrow(
+      /NODE_ENV=production — they never run in production/,
+    );
+    await expect(boot({ NODE_ENV: 'production', APP_ENV: 'local' }, { test: true })).rejects.toThrow(
+      /NODE_ENV=production — they never run/,
+    );
     // What `marmeon` prints with it: the devtools' own solution — not "set the variables in .env".
     const error = await boot({ NODE_ENV: 'production', DEVTOOLS_ENABLED: 'true' }).catch((failure: unknown) => failure);
     const solutions = await new ErrorSolutions([...DevtoolsServiceProvider.solutions, ...coreSolutions]).find(error);
+
     expect(solutions.map((solution) => solution.title)).toEqual(['Remove DEVTOOLS_ENABLED in production']);
   });
 
   it('cannot be turned on outside development with DEVTOOLS_ENABLED=true', async () => {
     const { app } = await boot({ NODE_ENV: 'test', DEVTOOLS_ENABLED: 'true' });
+
     try {
       expect(app.container.has(Recorder)).toBe(false);
       expect(channels.built(app)).toBe(0);
@@ -288,6 +382,7 @@ describe('the gate (fail closed, development only)', () => {
 
   it('records in a test only when it opts in — into memory', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       expect(app.container.make(DevtoolsStore)).toBeInstanceOf(MemoryDevtoolsStore);
       await kernel.request('/people/1');
@@ -301,9 +396,13 @@ describe('the gate (fail closed, development only)', () => {
 describe('what the recorder keeps', () => {
   it('records the value of `state` and `code` in the query as [redacted], in the query object and in the URL', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
-      await kernel.request('/people/7?state=state-secret&page=2&code=code-secret', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+      await kernel.request('/people/7?state=state-secret&page=2&code=code-secret', {
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+      });
       const request = tester!.assertRecorded('request', (content) => content.route === 'people.show');
+
       expect(request.content.query).toEqual({ state: '[redacted]', page: '2', code: '[redacted]' });
       expect(request.content.url).toBe('http://localhost/people/7?state=[redacted]&page=2&code=[redacted]');
       expect(JSON.stringify(tester!.entries())).not.toMatch(/state-secret|code-secret/);
@@ -314,43 +413,76 @@ describe('what the recorder keeps', () => {
 
   it('a request with its queries, jobs, log entries and events — one batch, tied by the request id', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
-      const response = await kernel.request('/people/7?page=2&token=query-token', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, cookie: 'marmeon_session=sess-10n', authorization: `Bearer ${API_TOKEN}` } });
+      const response = await kernel.request('/people/7?page=2&token=query-token', {
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, cookie: 'marmeon_session=sess-10n', authorization: `Bearer ${API_TOKEN}` },
+      });
       const requestId = response.headers.get('x-request-id')!;
       const request = tester!.assertRecorded('request', (content) => content.route === 'people.show');
+
       expect(request.requestId).toBe(requestId);
       expect(request.tags).toEqual(expect.arrayContaining(['status:200', 'route:people.show', 'GET']));
-      expect(request.content).toMatchObject({ method: 'GET', path: '/people/7', routePath: '/people/:person', controller: 'ShowPersonController', status: 200, inProcess: false });
+      expect(request.content).toMatchObject({
+        method: 'GET',
+        path: '/people/7',
+        routePath: '/people/:person',
+        controller: 'ShowPersonController',
+        status: 200,
+        inProcess: false,
+      });
       expect(request.content.query).toEqual({ page: '2', token: '[redacted]' });
       expect(request.content.url).toBe('http://localhost/people/7?page=2&token=[redacted]');
       expect(request.content.headers.cookie).toBe('[redacted]');
       expect(request.content.headers.authorization).toBe('[redacted]');
       // Prop sizes per key, never the values.
-      expect(request.content.page).toMatchObject({ kind: 'page', component: 'people/Show', props: { person: JSON.stringify({ id: 7, name: 'Ada' }).length, list: JSON.stringify(Array.from({ length: 50 }, (_, i) => i)).length } });
+      expect(request.content.page).toMatchObject({
+        kind: 'page',
+        component: 'people/Show',
+        props: {
+          person: JSON.stringify({ id: 7, name: 'Ada' }).length,
+          list: JSON.stringify(Array.from({ length: 50 }, (_, i) => i)).length,
+        },
+      });
       expect(JSON.stringify(request.content.page)).not.toContain('Ada');
       // Where the props came from: shared and left-out optional props, by name.
       await kernel.request('/origins', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
-      expect(tester!.assertRecorded('request', (content) => content.route === 'origins').content.page).toMatchObject({ component: 'people/Origins', shared: ['auth'], optional: ['stats'] });
+      expect(tester!.assertRecorded('request', (content) => content.route === 'origins').content.page).toMatchObject({
+        component: 'people/Origins',
+        shared: ['auth'],
+        optional: ['stats'],
+      });
 
       const batch = tester!.batch(request.batch);
+
       expect(batch.map((entry) => entry.type)).toEqual(expect.arrayContaining(['request', 'query', 'job', 'log', 'event']));
       expect(batch.filter((entry) => entry.type === 'job').map((entry) => entry.content.status)).toEqual(['queued', 'queued']);
       expect(batch.filter((entry) => entry.type === 'job').map((entry) => entry.content.delaySeconds)).toEqual([0, 0]);
       expect(batch.every((entry) => entry.requestId === requestId)).toBe(true);
       // The sync job ran inside the request: its attempt is a batch of its own, tied to the request.
       const attempt = tester!.assertRecorded('job', (job) => job.status === 'done' && job.name === 'test.report');
+
       expect(attempt.requestId).toBe(requestId);
       expect(attempt.batch).not.toBe(request.batch);
       expect(attempt.content.payload).toEqual({ personId: 7 });
-      expect(tester!.batch(attempt.batch).some((entry) => entry.type === 'query' && entry.content.sql.includes('count(*)'))).toBe(true);
+      expect(tester!.batch(attempt.batch).some((entry) => entry.type === 'query' && entry.content.sql.includes('count(*)'))).toBe(
+        true,
+      );
       // An encrypted job's payload is never shown — neither queued nor run.
       const secret = tester!.entries('job').filter((job) => job.content.name === 'test.secret');
+
       expect(secret.map((job) => job.content.status).sort()).toEqual(['done', 'queued']);
       expect(secret.every((job) => job.content.payload === '[encrypted]')).toBe(true);
       expect(JSON.stringify(tester!.entries())).not.toContain('top-secret-code');
       // Log context and event fields by key.
-      expect(tester!.assertRecorded('log', (log) => log.message === 'Looked at a person').content.context).toMatchObject({ person: 7, api_key: '[redacted]' });
-      expect(tester!.assertRecorded('event', (event) => event.name === 'people.viewed').content).toMatchObject({ class: 'PersonViewed', payload: { person: 7, token: '[redacted]' } });
+      expect(tester!.assertRecorded('log', (log) => log.message === 'Looked at a person').content.context).toMatchObject({
+        person: 7,
+        api_key: '[redacted]',
+      });
+      expect(tester!.assertRecorded('event', (event) => event.name === 'people.viewed').content).toMatchObject({
+        class: 'PersonViewed',
+        payload: { person: 7, token: '[redacted]' },
+      });
       expect(JSON.stringify(tester!.entries())).not.toMatch(/sess-10n|query-token|event-token-value|key-123/);
       expect(JSON.stringify(tester!.entries())).not.toContain(API_TOKEN.slice('marmeon_'.length, -8));
     } finally {
@@ -360,19 +492,39 @@ describe('what the recorder keeps', () => {
 
   it('shows batch() and flow() as their own kind on each queued job, an encrypted payload masked', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const queue = app.container.make(Queue);
-      await queue.batch([[ReportJob, { personId: 1 }], [NoteJob, { note: 'batch-member-note' }]], { finally: [NoteJob, { note: 'batch-finally-note' }] });
-      await queue.flow(NoteJob, { note: 'flow-parent-note' }, [[ReportJob, { personId: 2 }], [NoteJob, { note: 'flow-child-note' }]]);
+
+      await queue.batch(
+        [
+          [ReportJob, { personId: 1 }],
+          [NoteJob, { note: 'batch-member-note' }],
+        ],
+        { finally: [NoteJob, { note: 'batch-finally-note' }] },
+      );
+      await queue.flow(NoteJob, { note: 'flow-parent-note' }, [
+        [ReportJob, { personId: 2 }],
+        [NoteJob, { note: 'flow-child-note' }],
+      ]);
       await tester!.settled();
       const queued = tester!.entries('job').filter((job) => job.content.status === 'queued');
-      expect(queued.map((job) => `${job.content.kind} ${job.content.name}`)).toEqual(['batch test.report', 'batch test.note', 'flow test.report', 'flow test.note']);
+
+      expect(queued.map((job) => `${job.content.kind} ${job.content.name}`)).toEqual([
+        'batch test.report',
+        'batch test.note',
+        'flow test.report',
+        'flow test.note',
+      ]);
       expect(queued.map((job) => job.content.payload)).toEqual([{ personId: 1 }, '[encrypted]', { personId: 2 }, '[encrypted]']);
       // The finally job and the parent have no dispatch entry of their own; their attempts do appear, masked.
       const notes = tester!.entries('job').filter((job) => job.content.name === 'test.note');
+
       expect(notes.map((job) => job.content.status).sort()).toEqual(['done', 'done', 'done', 'done', 'queued', 'queued']);
       expect(notes.every((job) => job.content.payload === '[encrypted]')).toBe(true);
-      expect(JSON.stringify(tester!.entries())).not.toMatch(/batch-member-note|batch-finally-note|flow-child-note|flow-parent-note/);
+      expect(JSON.stringify(tester!.entries())).not.toMatch(
+        /batch-member-note|batch-finally-note|flow-child-note|flow-parent-note/,
+      );
     } finally {
       await app.shutdown();
     }
@@ -380,12 +532,23 @@ describe('what the recorder keeps', () => {
 
   it('a statement touching secret columns without its parameters, the body without passwords', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
-      await kernel.request('/login', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'email=ada%40example.com&password=hunter-2&_token=csrf-value' });
+      await kernel.request('/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'email=ada%40example.com&password=hunter-2&_token=csrf-value',
+      });
       const update = tester!.assertRecorded('query', (query) => query.sql.startsWith('update people'));
+
       expect(update.content).toMatchObject({ sensitive: true, parameters: ['[redacted]', '[redacted]'] });
-      expect(tester!.assertRecorded('request', (request) => request.route === 'login').content.input).toEqual({ email: 'ada@example.com', password: '[redacted]', _token: '[redacted]' });
+      expect(tester!.assertRecorded('request', (request) => request.route === 'login').content.input).toEqual({
+        email: 'ada@example.com',
+        password: '[redacted]',
+        _token: '[redacted]',
+      });
       const all = JSON.stringify(tester!.entries());
+
       expect(all).not.toMatch(/hunter-2|csrf-value|\$argon2id\$/);
     } finally {
       await app.shutdown();
@@ -394,11 +557,17 @@ describe('what the recorder keeps', () => {
 
   it('mails with a signed link written as visible text: the link masked, the markup and the parenthesis after it kept', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       await kernel.request('/reset-password/xcTSGsRRdFsBwbUDGMbH_yNyUBMgdklqlolrXjzXiiI');
       const mail = tester!.assertRecorded('mail', (content) => content.subject === 'Reset your password');
-      expect(mail.content.html).toContain('<a href="http://localhost/notes/7/shared?expires=99&signature=[redacted]">http://localhost/notes/7/shared?expires=99&signature=[redacted]</a></p><p style="color:#888">Sent by Notes</p>');
-      expect(mail.content.text).toContain('Verify (http://localhost/verify/1?expires=99&signature=[redacted])\n\nhttp://localhost/notes/7/shared?expires=99&signature=[redacted]\n\nSent by Notes');
+
+      expect(mail.content.html).toContain(
+        '<a href="http://localhost/notes/7/shared?expires=99&signature=[redacted]">http://localhost/notes/7/shared?expires=99&signature=[redacted]</a></p><p style="color:#888">Sent by Notes</p>',
+      );
+      expect(mail.content.text).toContain(
+        'Verify (http://localhost/verify/1?expires=99&signature=[redacted])\n\nhttp://localhost/notes/7/shared?expires=99&signature=[redacted]\n\nSent by Notes',
+      );
       expect(JSON.stringify(mail.content)).not.toContain('sig-visible9');
     } finally {
       await app.shutdown();
@@ -407,17 +576,23 @@ describe('what the recorder keeps', () => {
 
   it('mails with the tokens and signatures in their links masked — and the token path of the request', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       // Fixed, not random: 32 random bytes as the app makes them — this one without a digit; redact.test.ts covers the
       // random ones.
       const token = 'xcTSGsRRdFsBwbUDGMbH_yNyUBMgdklqlolrXjzXiiI';
+
       await kernel.request(`/reset-password/${token}`);
       const mail = tester!.assertRecorded('mail', (content) => content.subject === 'Reset your password');
+
       expect(mail.content).toMatchObject({ mailable: 'ResetMail', mode: 'send', to: ['ada@example.com'] });
       expect(mail.content.html).toContain('/reset-password/[redacted]?email=ada%40example.com');
       expect(mail.content.html).toContain('signature=[redacted]');
-      expect(tester!.assertRecorded('request', (request) => request.route === 'password.reset').content.path).toBe('/reset-password/[redacted]');
+      expect(tester!.assertRecorded('request', (request) => request.route === 'password.reset').content.path).toBe(
+        '/reset-password/[redacted]',
+      );
       const all = JSON.stringify(tester!.entries());
+
       expect(all).not.toContain(token);
       expect(all).not.toContain('sig-a1b2c3d4');
     } finally {
@@ -427,11 +602,14 @@ describe('what the recorder keeps', () => {
 
   it('an exception with its message redacted and its solutions, in the request batch', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const response = await kernel.request('/fail');
+
       expect(response.status).toBe(500);
       await tester!.settled();
       const exception = tester!.assertRecorded('exception');
+
       expect(exception.content).toMatchObject({ class: 'Error', in: 'request', status: 500, method: 'GET', path: '/fail' });
       expect(exception.content.message).toBe(`The report failed, password=[redacted] with marmeon_[redacted]`);
       expect(Array.isArray(exception.content.solutions)).toBe(true);
@@ -441,8 +619,9 @@ describe('what the recorder keeps', () => {
     }
   });
 
-  it('an exception masks a short sensitive route parameter by the route\'s pattern', async () => {
+  it("an exception masks a short sensitive route parameter by the route's pattern", async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       await kernel.request('/invite/pin-4839');
       await tester!.settled();
@@ -455,26 +634,32 @@ describe('what the recorder keeps', () => {
 
   it('masks a short sensitive route parameter in the location of a redirect and in the referer', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       await kernel.request('/to-invite', { headers: { referer: 'http://localhost/invite/pin-4839?x=1' } });
       await kernel.request('/to-unknown', { headers: { referer: 'http://localhost/unrouted/pin-4839' } });
       await kernel.request('/ignored', { headers: { referer: 'https://elsewhere.example/invite/pin-4839' } });
       await tester!.settled();
       const first = tester!.assertRecorded('request', (request) => request.path === '/to-invite').content;
+
       expect(first.location).toBe('/invite/[redacted]');
       expect(first.headers.referer).toBe('http://localhost/invite/[redacted]?x=1');
       const unknown = tester!.assertRecorded('request', (request) => request.path === '/to-unknown').content;
+
       expect(unknown.location).toBe('/unrouted/pin-4839');
       expect(unknown.headers.referer).toBe('http://localhost/unrouted/pin-4839');
       const foreign = tester!.assertRecorded('request', (request) => request.path === '/ignored').content;
+
       expect(foreign.headers.referer).toBe('https://elsewhere.example/invite/pin-4839');
       expect(JSON.stringify(first)).not.toContain('pin-4839');
       await kernel.request('/to-code', { headers: { referer: 'http://localhost/invite/1?code=SECRETCODE' } });
       await kernel.request('/to-fragment');
       await tester!.settled();
       const coded = tester!.assertRecorded('request', (request) => request.path === '/to-code').content;
+
       expect(JSON.stringify(coded)).not.toContain('SECRETCODE');
       const fragment = tester!.assertRecorded('request', (request) => request.path === '/to-fragment').content;
+
       expect(fragment.location).toBe('/invite/[redacted]');
     } finally {
       await app.shutdown();
@@ -483,10 +668,12 @@ describe('what the recorder keeps', () => {
 
   it('shows the host of a redirect to another site, with its path and query still masked', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       await kernel.request('/to-elsewhere');
       await tester!.settled();
       const entry = tester!.assertRecorded('request', (request) => request.path === '/to-elsewhere').content;
+
       expect(entry.location).toBe('//evil.example/x?token=[redacted]');
     } finally {
       await app.shutdown();
@@ -495,11 +682,13 @@ describe('what the recorder keeps', () => {
 
   it('cuts an entry at 64 KB', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       // Each string alone is within 64 KB (strings are cut there anyway) — together they are not.
       app.container.make(Logger).info('big', { one: 'y'.repeat(50_000), two: 'z'.repeat(50_000), three: 'w'.repeat(50_000) });
       await tester!.settled();
       const log = tester!.assertRecorded('log', (content) => content.message === 'big');
+
       expect(Buffer.byteLength(JSON.stringify(log))).toBeLessThan(66 * 1024);
     } finally {
       await app.shutdown();
@@ -508,10 +697,14 @@ describe('what the recorder keeps', () => {
 
   it('records queries inside an SQLite transaction without ever using the database itself', async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const response = await kernel.request('/transaction');
+
       expect(response.status).toBe(200);
-      expect(tester!.entries('query').map((query) => query.content.sql)).toEqual(expect.arrayContaining([expect.stringContaining('insert into people'), 'select count(*) from people']));
+      expect(tester!.entries('query').map((query) => query.content.sql)).toEqual(
+        expect.arrayContaining([expect.stringContaining('insert into people'), 'select count(*) from people']),
+      );
     } finally {
       await app.shutdown();
     }
@@ -520,14 +713,18 @@ describe('what the recorder keeps', () => {
   it('leaves out ignored paths with everything they did, and queries the app does not want', async () => {
     const config = `import { defineDevtools } from '${pathToFileURL(join(import.meta.dirname, 'index.ts')).href}';\nexport default defineDevtools({ ignore: { paths: ['/ignored'], queries: (query) => query.sql.includes('count(*)') } });\n`;
     const { app, kernel } = await boot({ NODE_ENV: 'development' }, { config });
+
     try {
       const store = app.container.make(DevtoolsStore);
+
       await kernel.request('/ignored');
       await kernel.request('/people/3');
       await app.container.make(Recorder).settled();
       const requests = await store.list({ type: 'request' });
+
       expect(requests.map((entry) => (entry.type === 'request' ? entry.content.path : ''))).toEqual(['/people/3']);
       const queries = await store.list({ type: 'query' });
+
       expect(queries.some((entry) => entry.type === 'query' && entry.content.sql.includes('count(*)'))).toBe(false);
     } finally {
       await app.shutdown();
@@ -537,9 +734,11 @@ describe('what the recorder keeps', () => {
   it('records events a test fake holds back — the fake keeps its slot', async () => {
     const fake: { value?: EventFake } = {};
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       fake.value = new EventFake(app.container.make(EventRegistry), 'all');
       const dispatcher = new EventDispatcher(app.container.make(EventRegistry), app.container, { app, observer: fake.value });
+
       await dispatcher.dispatch(new PersonViewed(1, 'x'));
       fake.value.assertDispatched(PersonViewed);
       await tester!.settled();
@@ -551,25 +750,36 @@ describe('what the recorder keeps', () => {
 
   it('browser reports: the value of `state` and `code` in the page query is [redacted], whatever its spelling', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const publish = channels.event('browser.log');
-      publish.publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'A', page: '/people/7?state=abc123&page=2&%73tate=enc0ded&%63ode=c0de' });
+
+      publish.publish({
+        ...messageBase(app),
+        kind: 'console',
+        level: 'warn',
+        message: 'A',
+        page: '/people/7?state=abc123&page=2&%73tate=enc0ded&%63ode=c0de',
+      });
       await tester!.settled();
       const entry = tester!.assertRecorded('browser', (content) => content.message === 'A');
+
       expect(entry.content.page).toBe('/people/7?state=[redacted]&page=2&%73tate=[redacted]&%63ode=[redacted]');
     } finally {
       await app.shutdown();
     }
   });
 
-  it('browser reports: masked in every text field, the page URL like a request\'s, tied to the page\'s request by its id', async () => {
+  it("browser reports: masked in every text field, the page URL like a request's, tied to the page's request by its id", async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const response = await kernel.request('/people/7');
       const requestId = response.headers.get('x-request-id')!;
       // Joined at run time: a token-shaped literal in the source would trip secret scanners.
       const token = ['Qm9yZ2VkVG9rZW5Gb3JUZXN0c0Fub3RoZXJPbmVI', 'ZXJl'].join('');
       const publish = channels.event('browser.log');
+
       publish.publish({
         ...messageBase(app),
         requestId,
@@ -581,12 +791,25 @@ describe('what the recorder keeps', () => {
         page: `/invite/pin-4839?token=${token}`,
         dropped: 2,
       });
-      publish.publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'Each child needs a key', page: '/people/7' });
+      publish.publish({
+        ...messageBase(app),
+        kind: 'console',
+        level: 'warn',
+        message: 'Each child needs a key',
+        page: '/people/7',
+      });
       // A path no route answers is not kept: it could hold a token the route's pattern would have named.
-      publish.publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'Elsewhere', page: `/nowhere/pin-4839?token=${token}` });
+      publish.publish({
+        ...messageBase(app),
+        kind: 'console',
+        level: 'warn',
+        message: 'Elsewhere',
+        page: `/nowhere/pin-4839?token=${token}`,
+      });
       await tester!.settled();
       const entry = tester!.assertRecorded('browser', (content) => content.kind === 'error');
       const request = tester!.assertRecorded('request', (content) => content.route === 'people.show');
+
       expect(entry.batch).toBe(request.batch);
       expect(entry.requestId).toBe(requestId);
       expect(entry.tags).toEqual(['level:error', 'kind:error']);
@@ -594,13 +817,17 @@ describe('what the recorder keeps', () => {
       expect(entry.content.page).toBe('/invite/[redacted]?token=[redacted]');
       // The warning is kept apart by its level, in a batch of its own.
       const warning = tester!.assertRecorded('browser', (content) => content.kind === 'console');
+
       expect(warning.tags).toEqual(['level:warn', 'kind:console']);
       expect(warning.batch).not.toBe(request.batch);
       const stored = JSON.stringify(tester!.entries('browser'));
+
       expect(stored).not.toContain(token);
       expect(stored).not.toContain('hunter-2');
       expect(stored).not.toContain('pin-4839');
-      expect(tester!.assertRecorded('browser', (content) => content.message === 'Elsewhere').content.page).toBe('[unmatched page]?token=[redacted]');
+      expect(tester!.assertRecorded('browser', (content) => content.message === 'Elsewhere').content.page).toBe(
+        '[unmatched page]?token=[redacted]',
+      );
       expect(warning.content.page).toBe('/people/7');
     } finally {
       await app.shutdown();
@@ -614,10 +841,12 @@ describe('what the recorder keeps', () => {
     ['a literal with non-ASCII characters', '/einladung/%C3%BCber/abc123', '/einladung/%C3%BCber/[redacted]'],
   ])('browser reports mask the page by every route it could reach: %s', async (_name, page, expected) => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       channels.event('browser.log').publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'x', page });
       await tester!.settled();
       const shown = tester!.assertRecorded('browser').content.page;
+
       expect(shown).toBe(expected);
       expect(shown).not.toContain('abc');
     } finally {
@@ -632,10 +861,14 @@ describe('what the recorder keeps', () => {
     });
     const urlLocales: UrlLocales = { supported: ['de', 'en'], unprefixed: 'de', preferred: async () => 'de' };
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true, routes: localized, urlLocales });
+
     try {
-      channels.event('browser.log').publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'x', page: '/reset/s3cr3t' });
+      channels
+        .event('browser.log')
+        .publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'x', page: '/reset/s3cr3t' });
       await tester!.settled();
       const shown = tester!.assertRecorded('browser').content.page;
+
       expect(shown).toBe('/reset/[redacted]');
       expect(shown).not.toContain('s3cr3t');
     } finally {
@@ -644,11 +877,19 @@ describe('what the recorder keeps', () => {
   });
 
   it('keeps the page of a localized fallback served without a prefix: `/help/a/b` is matched, not recorded as unmatched', async () => {
-    const localized = openRoutes((Route) => void Route.localized().prefix('/help').fallback(() => ({ ok: true })));
+    const localized = openRoutes(
+      (Route) =>
+        void Route.localized()
+          .prefix('/help')
+          .fallback(() => ({ ok: true })),
+    );
     const urlLocales: UrlLocales = { supported: ['de', 'en'], unprefixed: 'de', preferred: async () => 'de' };
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true, routes: localized, urlLocales });
+
     try {
-      channels.event('browser.log').publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'x', page: '/help/a/b' });
+      channels
+        .event('browser.log')
+        .publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'x', page: '/help/a/b' });
       await tester!.settled();
       expect(tester!.assertRecorded('browser').content.page).toBe('/help/a/b');
     } finally {
@@ -658,30 +899,59 @@ describe('what the recorder keeps', () => {
 
   it('masks the value of a query parameter whose name is written percent-encoded — also on a path no route matches', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const publish = channels.event('browser.log');
-      publish.publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'a', page: '/people/7?%74oken=short-secret&page=2' });
-      publish.publish({ ...messageBase(app), kind: 'console', level: 'warn', message: 'b', page: '/nowhere?%74oken=short-secret' });
+
+      publish.publish({
+        ...messageBase(app),
+        kind: 'console',
+        level: 'warn',
+        message: 'a',
+        page: '/people/7?%74oken=short-secret&page=2',
+      });
+      publish.publish({
+        ...messageBase(app),
+        kind: 'console',
+        level: 'warn',
+        message: 'b',
+        page: '/nowhere?%74oken=short-secret',
+      });
       await tester!.settled();
-      expect(tester!.assertRecorded('browser', (content) => content.message === 'a').content.page).toBe('/people/7?%74oken=[redacted]&page=2');
-      expect(tester!.assertRecorded('browser', (content) => content.message === 'b').content.page).toBe('[unmatched page]?%74oken=[redacted]');
+      expect(tester!.assertRecorded('browser', (content) => content.message === 'a').content.page).toBe(
+        '/people/7?%74oken=[redacted]&page=2',
+      );
+      expect(tester!.assertRecorded('browser', (content) => content.message === 'b').content.page).toBe(
+        '[unmatched page]?%74oken=[redacted]',
+      );
       expect(JSON.stringify(tester!.entries('browser'))).not.toContain('short-secret');
     } finally {
       await app.shutdown();
     }
   });
 
-  it('keeps a request\'s batch within the limit across the late writes of browser reports', async () => {
+  it("keeps a request's batch within the limit across the late writes of browser reports", async () => {
     const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const response = await kernel.request('/people/7');
       const requestId = response.headers.get('x-request-id')!;
       const request = tester!.assertRecorded('request', (content) => content.route === 'people.show');
       const publish = channels.event('browser.log');
+
       for (let round = 0; round < 3; round++) {
-        for (let i = 0; i < 500; i++) publish.publish({ ...messageBase(app), requestId, kind: 'console', level: 'warn', message: `report ${round}-${i}`, page: '/people/7' });
+        for (let i = 0; i < 500; i++)
+          publish.publish({
+            ...messageBase(app),
+            requestId,
+            kind: 'console',
+            level: 'warn',
+            message: `report ${round}-${i}`,
+            page: '/people/7',
+          });
         await tester!.settled();
       }
+
       expect(tester!.batch(request.batch).length).toBeLessThanOrEqual(MAX_BATCH_ENTRIES);
     } finally {
       await app.shutdown();
@@ -691,11 +961,13 @@ describe('what the recorder keeps', () => {
   it('records no browser reports when `record` leaves them out — and every other type still', async () => {
     const config = `import { defineDevtools } from '${pathToFileURL(join(import.meta.dirname, 'index.ts')).href}';\nexport default defineDevtools({ record: ['requests'] });\n`;
     const { app, kernel } = await boot({ NODE_ENV: 'development' }, { config });
+
     try {
       await kernel.request('/people/3');
       channels.event('browser.log').publish({ ...messageBase(app), kind: 'console', level: 'error', message: 'nope', page: '/' });
       await app.container.make(Recorder).settled();
       const store = app.container.make(DevtoolsStore);
+
       expect(await store.list({ type: 'browser' })).toEqual([]);
       expect((await store.list({ type: 'request' })).length).toBeGreaterThan(0);
     } finally {
@@ -705,32 +977,57 @@ describe('what the recorder keeps', () => {
 
   it('keeps a command as one batch — its arguments redacted', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const commands = channels.tracing('command.run');
-      await trace(commands, { ...messageBase(app), command: 'users:import', args: ['--password=hunter2', 'file.csv'] }, async () => {
-        app.container.make(Logger).info('Imported 3 users');
-        await sql`select 1`.execute(app.container.make(Connections).get());
-        return 0;
-      }, (ended, code) => {
-        ended.exitCode = code;
-      });
+
+      await trace(
+        commands,
+        { ...messageBase(app), command: 'users:import', args: ['--password=hunter2', 'file.csv'] },
+        async () => {
+          app.container.make(Logger).info('Imported 3 users');
+          await sql`select 1`.execute(app.container.make(Connections).get());
+
+          return 0;
+        },
+        (ended, code) => {
+          ended.exitCode = code;
+        },
+      );
       await tester!.settled();
       const command = tester!.assertRecorded('command');
-      expect(command.content).toMatchObject({ command: 'users:import', args: ['--password=[redacted]', 'file.csv'], exitCode: 0 });
-      expect(tester!.batch(command.batch).map((entry) => entry.type).sort()).toEqual(['command', 'log', 'query']);
+
+      expect(command.content).toMatchObject({
+        command: 'users:import',
+        args: ['--password=[redacted]', 'file.csv'],
+        exitCode: 0,
+      });
+      expect(
+        tester!
+          .batch(command.batch)
+          .map((entry) => entry.type)
+          .sort(),
+      ).toEqual(['command', 'log', 'query']);
     } finally {
       await app.shutdown();
     }
   });
 
-  it('records no batch for the devtools\' own commands — reading the entries must not add to them', async () => {
+  it("records no batch for the devtools' own commands — reading the entries must not add to them", async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       for (const command of ['devtools:list', 'devtools:prune', 'devtools:other', 'users:import']) {
-        await trace(channels.tracing('command.run'), { ...messageBase(app), command, args: [] }, async () => 0, (ended, code) => {
-          ended.exitCode = code;
-        });
+        await trace(
+          channels.tracing('command.run'),
+          { ...messageBase(app), command, args: [] },
+          async () => 0,
+          (ended, code) => {
+            ended.exitCode = code;
+          },
+        );
       }
+
       await tester!.settled();
       expect(tester!.entries('command').map((entry) => entry.content.command)).toEqual(['users:import']);
     } finally {
@@ -740,13 +1037,21 @@ describe('what the recorder keeps', () => {
 
   it('keeps the time a scheduled task was due as dueAt', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       const dueAt = Date.parse('2026-10-03T12:10:00Z');
-      await trace(channels.tracing('schedule.task'), { ...messageBase(app), task: 'prune', dueAt, reason: 'due' }, async () => 0, (ended) => {
-        ended.outcome = 'ran';
-      });
+
+      await trace(
+        channels.tracing('schedule.task'),
+        { ...messageBase(app), task: 'prune', dueAt, reason: 'due' },
+        async () => 0,
+        (ended) => {
+          ended.outcome = 'ran';
+        },
+      );
       await tester!.settled();
       const run = tester!.assertRecorded('schedule');
+
       expect(run.content).toMatchObject({ task: 'prune', dueAt, reason: 'due', outcome: 'ran' });
       expect(run.content).not.toHaveProperty('minute');
     } finally {
@@ -756,15 +1061,22 @@ describe('what the recorder keeps', () => {
 
   it('masks password hashes and API tokens by their pattern — where no key or secret column gives them away', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       await trace(channels.tracing('command.run'), { ...messageBase(app), command: 'tokens:check', args: [] }, async () => {
         await sql`select ${HASH} as h, ${`token ${API_TOKEN}`} as t`.execute(app.container.make(Connections).get());
         app.container.make(Logger).info(`Checked ${API_TOKEN} against ${HASH}`);
+
         return 0;
       });
       await tester!.settled();
-      expect(tester!.assertRecorded('query', (query) => query.sql.startsWith('select ? as h')).content).toMatchObject({ sensitive: false, parameters: ['[redacted]', 'token marmeon_[redacted]'] });
-      expect(tester!.assertRecorded('log', (log) => log.message.startsWith('Checked')).content.message).toBe('Checked marmeon_[redacted] against [redacted]');
+      expect(tester!.assertRecorded('query', (query) => query.sql.startsWith('select ? as h')).content).toMatchObject({
+        sensitive: false,
+        parameters: ['[redacted]', 'token marmeon_[redacted]'],
+      });
+      expect(tester!.assertRecorded('log', (log) => log.message.startsWith('Checked')).content.message).toBe(
+        'Checked marmeon_[redacted] against [redacted]',
+      );
     } finally {
       await app.shutdown();
     }
@@ -772,6 +1084,7 @@ describe('what the recorder keeps', () => {
 
   it('does not record queries outside of a request, job, run or command — a worker polling its queue', async () => {
     const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+
     try {
       await sql`select 42`.execute(app.container.make(Connections).get());
       app.container.make(Logger).warn('Outside of everything');

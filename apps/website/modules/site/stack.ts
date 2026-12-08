@@ -20,7 +20,10 @@ export const STACK_LAYERS: readonly StackLayerSpec[] = [
 ];
 
 /** The batteries around the layers: the package, and the short name on its chip. */
-export const STACK_BATTERIES: { readonly above: readonly { readonly name: string; readonly label: string }[]; readonly below: readonly { readonly name: string; readonly label: string }[] } = {
+export const STACK_BATTERIES: {
+  readonly above: readonly { readonly name: string; readonly label: string }[];
+  readonly below: readonly { readonly name: string; readonly label: string }[];
+} = {
   above: [
     { name: '@marmeon/auth', label: 'Auth' },
     { name: '@marmeon/mail', label: 'Mail' },
@@ -53,10 +56,15 @@ export interface Stack {
  * Resolves the hero's diagram to links the way the menu does: a docs slug `docs.config.ts` does not list, or a package
  * `packages.ts` does not list, throws — so the diagram never links a 404 and the app does not start.
  */
-export function buildStack(docs: DocsDefinition, packages: readonly PackageEntry[], spec = { layers: STACK_LAYERS, batteries: STACK_BATTERIES }): Stack {
+export function buildStack(
+  docs: DocsDefinition,
+  packages: readonly PackageEntry[],
+  spec = { layers: STACK_LAYERS, batteries: STACK_BATTERIES },
+): Stack {
   const pages = pageIndex(docs);
   const docsHref = (slug: string): string => {
-    if (!pages.has(slug)) throw new Error(`The hero's stack points at the docs page '${slug}', which docs.config.ts does not list.`);
+    if (!pages.has(slug))
+      throw new Error(`The hero's stack points at the docs page '${slug}', which docs.config.ts does not list.`);
     return `${DOCS_URL}/${slug}`;
   };
   const chip = ({ name, label }: { readonly name: string; readonly label: string }): StackLink => {

@@ -4,7 +4,19 @@ import type { OAuthEndpoints } from './definition.ts';
 
 /** The parameters the flow sets itself; one that a provider sets would replace a protection (state, PKCE, nonce, the callback, the request object). */
 export const RESERVED_PARAMS: readonly string[] = [
-  'response_type', 'response_mode', 'client_id', 'redirect_uri', 'scope', 'state', 'code_challenge', 'code_challenge_method', 'nonce', 'prompt', 'max_age', 'request', 'request_uri',
+  'response_type',
+  'response_mode',
+  'client_id',
+  'redirect_uri',
+  'scope',
+  'state',
+  'code_challenge',
+  'code_challenge_method',
+  'nonce',
+  'prompt',
+  'max_age',
+  'request',
+  'request_uri',
 ];
 
 /** An {@link OAuthSetupError} for an endpoint, with `reason`: which endpoint and why, in a fixed text that holds nothing of the address — safe for a log. */
@@ -37,20 +49,29 @@ export function checkEndpoint(url: unknown, what: string, code: EndpointCode, lo
   const refuse = (why: string): never => {
     throw new EndpointError(coded(code, `${what} is not a usable endpoint: ${why}`), why);
   };
+
   if (typeof url !== 'string') return refuse('it must be a string.');
   let parsed: URL;
+
   try {
     parsed = new URL(url);
   } catch {
     return refuse('it must be an absolute URL.');
   }
+
   if (parsed.username !== '' || parsed.password !== '') return refuse('it must not carry a user name or password.');
   if (parsed.hash !== '' || url.includes('#')) return refuse('it must not carry a fragment.');
   if (parsed.protocol === 'https:') return parsed;
   if (parsed.protocol === 'http:') {
     if (local && LOOPBACK.has(parsed.hostname)) return parsed;
-    return refuse(local ? 'http is accepted only for localhost, 127.0.0.1 or [::1]; use https.' : 'it must use https (http is accepted for a loopback host only while developing or testing).');
+
+    return refuse(
+      local
+        ? 'http is accepted only for localhost, 127.0.0.1 or [::1]; use https.'
+        : 'it must use https (http is accepted for a loopback host only while developing or testing).',
+    );
   }
+
   return refuse('it must use https.');
 }
 
@@ -72,14 +93,27 @@ export function checkEndpoints(endpoints: unknown, where: string, code: Endpoint
       throw error;
     }
   };
-  if (typeof endpoints !== 'object' || endpoints === null) return fail('needs endpoints: an object with authorizeUrl and tokenUrl, or a function that finds them.', 'endpoints: it must be an object with authorizeUrl and tokenUrl.');
+
+  if (typeof endpoints !== 'object' || endpoints === null)
+    return fail(
+      'needs endpoints: an object with authorizeUrl and tokenUrl, or a function that finds them.',
+      'endpoints: it must be an object with authorizeUrl and tokenUrl.',
+    );
   const { authorizeUrl, tokenUrl, issuer } = endpoints as Record<string, unknown>;
   const authorize = check(authorizeUrl, 'authorizeUrl');
+
   for (const key of authorize.searchParams.keys()) {
-    if (RESERVED_PARAMS.includes(key.toLowerCase())) fail(`sets "${key}" in the query of authorizeUrl, but the flow sets it itself.`, 'authorizeUrl: its query sets a parameter that the flow sets itself.');
+    if (RESERVED_PARAMS.includes(key.toLowerCase()))
+      fail(
+        `sets "${key}" in the query of authorizeUrl, but the flow sets it itself.`,
+        'authorizeUrl: its query sets a parameter that the flow sets itself.',
+      );
   }
+
   const token = check(tokenUrl, 'tokenUrl');
+
   if (issuer === undefined) return Object.freeze({ authorizeUrl: authorize.href, tokenUrl: token.href });
   check(issuer, 'issuer');
+
   return Object.freeze({ authorizeUrl: authorize.href, tokenUrl: token.href, issuer: issuer as string });
 }

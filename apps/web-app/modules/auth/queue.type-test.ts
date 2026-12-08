@@ -75,9 +75,17 @@ export function Assertions(app: TestApp) {
 // Unique jobs, chains, middleware, job.once.
 export async function Unique(queue: Queue) {
   // A unique dispatch may queue nothing: its id is string | undefined.
-  const maybe: string | undefined = await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members', uniqueFor: { minutes: 10 }, uniqueUntil: 'processing' });
+  const maybe: string | undefined = await queue.dispatch(
+    RebuildMemberStatsJob,
+    {},
+    { unique: 'members', uniqueFor: { minutes: 10 }, uniqueUntil: 'processing' },
+  );
   // 'expiry' holds the key for uniqueFor; it needs uniqueFor at run time (a QueueError), not in the type.
-  const kept: string | undefined = await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members', uniqueFor: 60, uniqueUntil: 'expiry' });
+  const kept: string | undefined = await queue.dispatch(
+    RebuildMemberStatsJob,
+    {},
+    { unique: 'members', uniqueFor: 60, uniqueUntil: 'expiry' },
+  );
   // @ts-expect-error — so it is not a plain string
   const id: string = await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members' });
   // @ts-expect-error — uniqueUntil is 'processing', 'done' or 'expiry'
@@ -94,8 +102,11 @@ export async function Chains(queue: Queue) {
     [SendWelcomeMailJob, { userId: 1 }],
     [RebuildMemberStatsJob, {}],
   ]);
-  // @ts-expect-error — every payload of a chain is checked against its job's schema
-  await queue.chain([[SendWelcomeMailJob, { userId: 1 }], [SendWelcomeMailJob, { userId: 'x' }]]);
+  await queue.chain([
+    [SendWelcomeMailJob, { userId: 1 }],
+    // @ts-expect-error — every payload of a chain is checked against its job's schema
+    [SendWelcomeMailJob, { userId: 'x' }],
+  ]);
   // @ts-expect-error — chain() takes no unique key
   await queue.chain([[RebuildMemberStatsJob, {}]], { unique: 'members' });
   return ids;
@@ -106,7 +117,9 @@ export class TypedMiddlewareJob {
   static readonly job = 'auth.typed-middleware';
   static readonly schema = ByUser;
   // The type argument types the payload of the key function.
-  static readonly middleware = [withoutOverlapping<typeof TypedMiddlewareJob>((payload) => `user:${payload.userId}`, { releaseAfter: 10 })];
+  static readonly middleware = [
+    withoutOverlapping<typeof TypedMiddlewareJob>((payload) => `user:${payload.userId}`, { releaseAfter: 10 }),
+  ];
   handle() {}
 }
 export class UntypedMiddlewareJob {
@@ -141,7 +154,11 @@ export function BoundToATransaction(queue: Queue, trx: Transaction<Tables>, db: 
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 
-export function RowsByTableName(equal: Equal<Row<'users'>, RowOf<Tables['users']>>, idOptional: Equal<{} extends Pick<NewRow<'users'>, 'id'> ? true : false, true>, nameOptional: Equal<{} extends Pick<NewRow<'users'>, 'name'> ? true : false, false>) {
+export function RowsByTableName(
+  equal: Equal<Row<'users'>, RowOf<Tables['users']>>,
+  idOptional: Equal<{} extends Pick<NewRow<'users'>, 'id'> ? true : false, true>,
+  nameOptional: Equal<{} extends Pick<NewRow<'users'>, 'name'> ? true : false, false>,
+) {
   // @ts-expect-error — the table name must be one of the app's tables
   const missing: Row<'nope'> | undefined = undefined;
   const same: true = equal;

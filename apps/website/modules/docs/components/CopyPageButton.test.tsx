@@ -12,7 +12,8 @@ const written: string[] = [];
 const label = () => container.querySelector('button')?.textContent;
 const live = () => container.querySelector('[aria-live]')?.textContent;
 
-const markdown = (body = '# Routing', type = 'text/markdown; charset=utf-8', status = 200) => new Response(body, { status, headers: { 'content-type': type } });
+const markdown = (body = '# Routing', type = 'text/markdown; charset=utf-8', status = 200) =>
+  new Response(body, { status, headers: { 'content-type': type } });
 
 /** The clipboard as a browser has it: `write` takes the pending text of a `ClipboardItem`, `writeText` the text itself. */
 function clipboard(options: { items: boolean; refuse?: boolean }) {
@@ -21,7 +22,12 @@ function clipboard(options: { items: boolean; refuse?: boolean }) {
     if (options.refuse) throw new Error('refused');
     written.push(value);
   };
-  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn((text: string) => settle(Promise.resolve(text))), write: options.items ? vi.fn((items: { data: Promise<string> }[]) => settle(items[0]!.data)) : undefined } });
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: vi.fn((text: string) => settle(Promise.resolve(text))),
+      write: options.items ? vi.fn((items: { data: Promise<string> }[]) => settle(items[0]!.data)) : undefined,
+    },
+  });
   if (options.items) {
     vi.stubGlobal(
       'ClipboardItem',
@@ -84,7 +90,10 @@ describe.each([
     ['a 200 that is no Markdown', () => markdown('<html></html>', 'text/html; charset=utf-8')],
     ['a rejected fetch', () => Promise.reject(new Error('offline'))],
   ])('writes nothing and keeps its label after %s', async (_case, answer) => {
-    vi.stubGlobal('fetch', vi.fn(async () => answer()));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => answer()),
+    );
     await mount();
     await click();
     expect(written).toEqual([]);
@@ -94,7 +103,10 @@ describe.each([
 
   it('keeps its label when the clipboard refuses the write', async () => {
     clipboard({ items, refuse: true });
-    vi.stubGlobal('fetch', vi.fn(async () => markdown()));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => markdown()),
+    );
     await mount();
     await click();
     expect(label()).toBe('Copy page');
@@ -148,7 +160,10 @@ describe.each([
       vi.fn((_url: string, init: RequestInit) => {
         signals.push(init.signal!);
         // The first answer never comes; it ends when it is cancelled.
-        if (signals.length === 1) return new Promise<Response>((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted'))));
+        if (signals.length === 1)
+          return new Promise<Response>((_resolve, reject) =>
+            init.signal!.addEventListener('abort', () => reject(new Error('aborted'))),
+          );
         return Promise.resolve(markdown('# second'));
       }),
     );
@@ -165,7 +180,10 @@ describe.each([
 
   it('keeps "Copied" for two seconds after the second of two copies within two seconds', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('fetch', vi.fn(async () => markdown()));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => markdown()),
+    );
     await mount();
     await click();
     await act(async () => void vi.advanceTimersByTime(1500));
@@ -178,7 +196,11 @@ describe.each([
 });
 
 describe('the write inside the click', () => {
-  const pending = () => vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+  const pending = () =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
 
   it('starts with ClipboardItem while the fetch is still pending, and writes no text yet', async () => {
     clipboard({ items: true });
@@ -199,7 +221,10 @@ describe('the write inside the click', () => {
         }
       },
     );
-    vi.stubGlobal('fetch', vi.fn(async () => markdown('# Routing')));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => markdown('# Routing')),
+    );
     await mount();
     await click();
     expect(navigator.clipboard.write).not.toHaveBeenCalled();
@@ -219,7 +244,10 @@ it('leaves no unhandled rejection when the ClipboardItem constructor throws and 
       }
     },
   );
-  vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new Error('offline'))));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Promise.reject(new Error('offline'))),
+  );
   const unhandled: unknown[] = [];
   const record = (reason: unknown) => void unhandled.push(reason);
   process.on('unhandledRejection', record);

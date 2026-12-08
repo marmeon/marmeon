@@ -9,7 +9,15 @@ export interface Survey {
 }
 
 /** A question to add: the table's columns without the ones the database fills in. */
-export type NewQuestion = { survey: string; name: string; label: string; required?: boolean; position?: number; kind?: 'text' | 'choice'; options?: readonly string[] };
+export type NewQuestion = {
+  survey: string;
+  name: string;
+  label: string;
+  required?: boolean;
+  position?: number;
+  kind?: 'text' | 'choice';
+  options?: readonly string[];
+};
 
 /** The words a choice offers: the type of the column is a promise, so the words are checked here, before `JSON.stringify` writes them. */
 export const OptionsRule = r.array(r.string().trim().required().max(100)).min(1).max(20);
@@ -28,13 +36,19 @@ export class SurveyRepository extends Repository<'lab_survey_questions'> {
    * Safe to run again, also at the same moment. Resolves with the questions it added.
    */
   async addMissing(questions: readonly NewQuestion[]): Promise<Pick<Row<'lab_survey_questions'>, 'survey' | 'name'>[]> {
-    const rows = await Promise.all(questions.map(async ({ options, ...question }) => ({ ...question, ...(options && { kind: 'choice' as const, options: JSON.stringify(await this.#checked(options)) }) })));
+    const rows = await Promise.all(
+      questions.map(async ({ options, ...question }) => ({
+        ...question,
+        ...(options && { kind: 'choice' as const, options: JSON.stringify(await this.#checked(options)) }),
+      })),
+    );
     return this.insertMissing(rows, { on: ['survey', 'name'], returning: ['survey', 'name'] });
   }
 
   async #checked(options: readonly string[]): Promise<string[]> {
     const checked = await validate(OptionsRule, options);
-    if (!checked.ok) throw new TypeError(`The options of a question are not a list of words: ${JSON.stringify(checked.error.errors)}`);
+    if (!checked.ok)
+      throw new TypeError(`The options of a question are not a list of words: ${JSON.stringify(checked.error.errors)}`);
     return checked.value;
   }
 

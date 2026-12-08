@@ -21,6 +21,7 @@ const decoder = new TextDecoder();
 const decode = (source: Uint8Array) => decoder.decode(source);
 
 const precomputed = environment.isProtected() ? PrecomputedInjections.load(process.cwd()) : undefined;
+
 if (precomputed) usePrecomputedInjections(precomputed);
 const precompiledViews = precomputed ? PrecomputedMailViews.load(process.cwd()) : undefined;
 
@@ -34,33 +35,48 @@ function loadMailView(file: string) {
   const path = mailViewPath(root, file);
   const bytes = readFileSync(path);
   const realRoot = realpathSync.native(root);
+
   if (precompiledViews) {
     const name = mailViewName(realRoot, path);
     const code = precompiledViews.code(name, bytes, jsxOptions(realRoot).importSource);
+
     if (code !== undefined) return { format: 'module' as const, source: code, shortCircuit: true };
-    if (!mailViewTransformerAvailable()) throw new ConfigError(`${name} changed since marmeon build (or is not part of it) — run marmeon build.`);
+    if (!mailViewTransformerAvailable())
+      throw new ConfigError(`${name} changed since marmeon build (or is not part of it) — run marmeon build.`);
     precomputed?.noteStale(name);
   }
+
   const text = decode(bytes);
-  const injected = precomputed ? precomputed.transform(file, bytes, decode) : mayHaveInsertions(text) ? injectConstructorDependencies(text, file) : text;
+  const injected = precomputed
+    ? precomputed.transform(file, bytes, decode)
+    : mayHaveInsertions(text)
+      ? injectConstructorDependencies(text, file)
+      : text;
+
   return { format: 'module' as const, source: compileMailView(path, injected, jsxOptions(realRoot)), shortCircuit: true };
 }
 
 registerHooks({
   load(url, context, nextLoad) {
     const view = tsxFileOf(url);
+
     if (view !== undefined) return loadMailView(view);
     const result = nextLoad(url, context);
     const typescript = result.format === 'module-typescript' || result.format === 'commonjs-typescript';
+
     if (!typescript || url.includes('/node_modules/') || result.source == null) return result;
     const file = fileURLToPath(url);
+
     if (isBrowserSource(file)) return result; // never built by the container
 
     if (precomputed) {
       const raw = result.source instanceof ArrayBuffer ? new Uint8Array(result.source) : (result.source as string | Uint8Array);
+
       return { ...result, source: precomputed.transform(file, raw, decode) };
     }
+
     const source = typeof result.source === 'string' ? result.source : decoder.decode(result.source);
+
     return { ...result, source: injectConstructorDependencies(source, file) };
   },
 });

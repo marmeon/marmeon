@@ -1,4 +1,12 @@
-import { defineMiddleware, type AnyMiddleware, type EmptyObject, type MiddlewareClass, type Next, type RequestContext, type ReservedContextKey } from './index.ts';
+import {
+  defineMiddleware,
+  type AnyMiddleware,
+  type EmptyObject,
+  type MiddlewareClass,
+  type Next,
+  type RequestContext,
+  type ReservedContextKey,
+} from './index.ts';
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assertEqual = <_ extends true>() => {};

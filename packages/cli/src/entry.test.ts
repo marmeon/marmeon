@@ -6,7 +6,8 @@ import * as main from './main.ts';
 
 describe('the entry points of the CLI', () => {
   it('keeps what an app and a package document in the main entry', () => {
-    for (const name of ['CliServiceProvider', 'DevProcesses', 'Output', 'CommandSetupError', 'CommandArgumentsError']) expect(cli, name).toHaveProperty(name);
+    for (const name of ['CliServiceProvider', 'DevProcesses', 'Output', 'CommandSetupError', 'CommandArgumentsError'])
+      expect(cli, name).toHaveProperty(name);
   });
 
   it('exports the class of the core, so an instanceof holds for a package that throws it', () => {

@@ -4,7 +4,16 @@ import { defineRoutes } from '@marmeon/router';
 import { expectTypeOf } from 'vitest';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
-import { Repository, type LinkWriter, type ModuleTables, type PrimaryKeyOf, type RelatedWriter, type RelationWriter, type WithRelations, type WritableRelationName } from './index.ts';
+import {
+  Repository,
+  type LinkWriter,
+  type ModuleTables,
+  type PrimaryKeyOf,
+  type RelatedWriter,
+  type RelationWriter,
+  type WithRelations,
+  type WritableRelationName,
+} from './index.ts';
 
 class Posts extends Repository<'posts', FixtureTables> {
   static table = 'posts' as const;
@@ -16,7 +25,18 @@ class Keys extends Repository<'api_keys', FixtureTables> {
 /** The blog module's view: its own tables, and `users` exposed by another module — readable, never writable. */
 type Blog = ModuleTables<
   FixtureTables,
-  { users: 'auth'; api_keys: 'auth'; post_user: 'readers'; posts: 'blog'; comments: 'blog'; tags: 'blog'; post_tag: 'blog'; post_stats: 'blog'; categories: 'blog'; articles: 'blog' },
+  {
+    users: 'auth';
+    api_keys: 'auth';
+    post_user: 'readers';
+    posts: 'blog';
+    comments: 'blog';
+    tags: 'blog';
+    post_tag: 'blog';
+    post_stats: 'blog';
+    categories: 'blog';
+    articles: 'blog';
+  },
   { users: true; post_user: true },
   'blog'
 >;
@@ -51,9 +71,13 @@ export async function finderTypes() {
   expectTypeOf(await keys.pluck('name')).toEqualTypeOf<string[]>();
 
   expectTypeOf(await posts.insertMany([{ title: 'A', author_id: 1 }])).toEqualTypeOf<number>();
-  expectTypeOf(await posts.insertMany([{ title: 'A', author_id: 1 }], { returning: ['id', 'title'] })).toEqualTypeOf<{ id: number; title: string }[]>();
+  expectTypeOf(await posts.insertMany([{ title: 'A', author_id: 1 }], { returning: ['id', 'title'] })).toEqualTypeOf<
+    { id: number; title: string }[]
+  >();
   expectTypeOf(await posts.insertMissing([{ title: 'A', author_id: 1 }], { on: ['title'] })).toEqualTypeOf<number>();
-  expectTypeOf(await posts.insertMissing([{ title: 'A', author_id: 1 }], { on: ['title'], returning: ['id'] })).toEqualTypeOf<{ id: number }[]>();
+  expectTypeOf(await posts.insertMissing([{ title: 'A', author_id: 1 }], { on: ['title'], returning: ['id'] })).toEqualTypeOf<
+    { id: number }[]
+  >();
   // @ts-expect-error — a secret column is not one insertMany() returns (refused when it runs, too)
   void keys.insertMany([], { returning: ['token'] });
   // @ts-expect-error — nor one tryInsertMany() returns
@@ -72,6 +96,7 @@ export async function finderTypes() {
   void posts.firstWhere({ autor_id: 1 });
 
   const post = await posts.findOrFail(1, { with: ['author', 'tags'] });
+
   expectTypeOf(post.tags).toEqualTypeOf<{ id: number; slug: string }[]>();
   expectTypeOf(post.title).toEqualTypeOf<string>();
   // Type '"autor"' is not assignable to type '"author" | "comments" | "editor" | "post_stats" | "post_tag" | "post_user" | "tags" | "users"'.
@@ -94,11 +119,13 @@ export function routeBindingTypes() {
       // Property 'comments' does not exist on type '{ author: { balance: string; …; } | null; ... 9 more ...; updated_at: string; }'.
       // @ts-expect-error — not named, not loaded
       void ctx.params.post.comments;
+
       return null;
     });
     // Without relations, the row as it is.
     Route.bind('post', Posts).get('/posts/:post', (ctx) => {
       expectTypeOf(ctx.params.post).toEqualTypeOf<NonNullable<Awaited<ReturnType<Posts['find']>>>>();
+
       return null;
     });
     // Type '"autor"' is not assignable to type '"author" | "comments" | "editor" | "post_stats" | "post_tag" | "post_user" | "tags" | "users"'.
@@ -110,6 +137,7 @@ export function routeBindingTypes() {
 
 export async function relationWriteTypes() {
   const { attached, detached } = await posts.relation(1, 'tags').sync([1, 2]);
+
   expectTypeOf(attached).toEqualTypeOf<number[]>();
   expectTypeOf(detached).toEqualTypeOf<number[]>();
   // Type 'string' is not assignable to type 'number'.
@@ -122,8 +150,12 @@ export async function relationWriteTypes() {
   void posts.relation(1, 'tags').detach(removed);
 
   const comment = await posts.relation(1, 'comments').create({ user_id: 2, body: 'hello' });
+
   expectTypeOf(comment.post_id).toEqualTypeOf<number>();
-  await posts.relation(1, 'comments').createMany([{ user_id: 2, body: 'one', approved: true }, { user_id: 2, body: 'two' }]);
+  await posts.relation(1, 'comments').createMany([
+    { user_id: 2, body: 'one', approved: true },
+    { user_id: 2, body: 'two' },
+  ]);
   // Type 'number' is not assignable to type 'never'.
   // @ts-expect-error — the relation sets the foreign key: it is not among the values
   void posts.relation(1, 'comments').create({ user_id: 2, body: 'hello', post_id: 3 });
@@ -154,7 +186,9 @@ export async function relationWriteTypes() {
 
 /** The exported names of what a finder with relations and `relation()` return — for an app's own signatures. */
 export async function namedTypes() {
-  expectTypeOf(await posts.findOrFail(1, { with: ['author', 'tags'] })).toEqualTypeOf<WithRelations<FixtureTables, 'posts', 'author' | 'tags'>>();
+  expectTypeOf(await posts.findOrFail(1, { with: ['author', 'tags'] })).toEqualTypeOf<
+    WithRelations<FixtureTables, 'posts', 'author' | 'tags'>
+  >();
   expectTypeOf(posts.relation(1, 'tags')).toEqualTypeOf<RelationWriter<FixtureTables, 'posts', 'tags'>>();
   expectTypeOf(posts.relation(1, 'tags')).toEqualTypeOf<LinkWriter<number>>();
   expectTypeOf(posts.relation(1, 'comments')).toEqualTypeOf<RelatedWriter<FixtureTables, 'comments', 'post_id'>>();

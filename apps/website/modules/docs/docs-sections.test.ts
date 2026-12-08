@@ -57,7 +57,10 @@ describe('the docs: sections of pages under /docs', () => {
   it('leads from page to page across the sections — the first has no previous page, the last no next', async () => {
     /** `previous ← page → next`, the pages under /docs by their slugs — short enough that a failure shows the whole line. */
     const neighbours = async (slug: string) => {
-      const props = (await app.navigating().get(`/docs/${slug}`).assertOk()).page()!.props as Record<'previous' | 'next', { path: string } | null>;
+      const props = (await app.navigating().get(`/docs/${slug}`).assertOk()).page()!.props as Record<
+        'previous' | 'next',
+        { path: string } | null
+      >;
       const name = (link: { path: string } | null) => link?.path.replace(/^\/docs\//, '') ?? 'none';
       return `${name(props.previous)} ← ${slug} → ${name(props.next)}`;
     };
@@ -73,7 +76,17 @@ describe('the docs: sections of pages under /docs', () => {
     expect(await neighbours('health')).toBe('observability ← health → agents');
     expect(await neighbours('agents')).toBe('health ← agents → mcp');
     expect(await neighbours('mcp')).toBe('agents ← mcp → package-development');
-    const packageSection = ['package-development', 'package-commands', 'package-tables', 'package-routes', 'package-pages', 'package-areas', 'package-users', 'package-publishing', 'package-workspace'];
+    const packageSection = [
+      'package-development',
+      'package-commands',
+      'package-tables',
+      'package-routes',
+      'package-pages',
+      'package-areas',
+      'package-users',
+      'package-publishing',
+      'package-workspace',
+    ];
     for (const [index, slug] of packageSection.entries()) {
       if (index === 0 || index === packageSection.length - 1) continue;
       expect(await neighbours(slug)).toBe(`${packageSection[index - 1]} ← ${slug} → ${packageSection[index + 1]}`);
@@ -85,7 +98,9 @@ describe('the docs: sections of pages under /docs', () => {
     const page = (await app.navigating().get('/docs').assertOk().assertPage('docs/Home')).page()!;
     const sections = page.props.sections as { title: string; pages: { label: string; path: string }[] }[];
     expect(sections.map((section) => section.title)).toEqual(SECTIONS);
-    expect(sections.flatMap((section) => section.pages)).toEqual(ENTRIES.map((entry) => ({ label: entry.label, path: `/docs/${entry.slug}` })));
+    expect(sections.flatMap((section) => section.pages)).toEqual(
+      ENTRIES.map((entry) => ({ label: entry.label, path: `/docs/${entry.slug}` })),
+    );
     expect(JSON.stringify(sections)).not.toContain('/packages/');
   });
 
@@ -110,7 +125,9 @@ describe('the docs: sections of pages under /docs', () => {
 
   it('the start cards name the section and the title the docs configuration gives their page', () => {
     for (const page of START) {
-      const section = docsConfig.sections.find((candidate) => candidate.pages.some((entry) => `/docs/${entry.slug}` === page.path));
+      const section = docsConfig.sections.find((candidate) =>
+        candidate.pages.some((entry) => `/docs/${entry.slug}` === page.path),
+      );
       expect(section?.title, page.path).toBe(page.section);
       expect(section?.pages.find((entry) => `/docs/${entry.slug}` === page.path)?.label, page.path).toBe(page.label);
     }
@@ -124,10 +141,17 @@ describe('the docs: sections of pages under /docs', () => {
     expect(triggers[0]).toContain('href="/docs/search"');
     expect(triggers[0]).toContain('data-search-trigger');
     expect(triggers[0]).toContain('aria-keyshortcuts="Control+K Meta+K"');
-    const recipes = docsConfig.sections.find((section) => section.title === 'Recipes')!.pages.map((entry) => `/docs/${entry.slug}`);
+    const recipes = docsConfig.sections
+      .find((section) => section.title === 'Recipes')!
+      .pages.map((entry) => `/docs/${entry.slug}`);
     expect(recipes).toHaveLength(5);
     expect(hrefsIn(slice(html, 'class="docs-home-recipes"', '</ul>'))).toEqual(recipes);
-    expect(hrefsIn(slice(html, 'id="for-agents"', '</section>'))).toEqual(['/llms.txt', '/llms-full.txt', '/docs/installation.md', '/docs/mcp']);
+    expect(hrefsIn(slice(html, 'id="for-agents"', '</section>'))).toEqual([
+      '/llms.txt',
+      '/llms-full.txt',
+      '/docs/installation.md',
+      '/docs/mcp',
+    ]);
     expect(html).toContain('<h1 id="home-title">Marmeon <span class="serif-accent">documentation</span></h1>');
   });
 
@@ -145,7 +169,12 @@ describe('the docs: sections of pages under /docs', () => {
     const docs = app.make(DocsRepository);
     const tables = JSON.stringify(docs.doc('tables')!.body);
     expect(tables).toContain('"href":"/docs/requests#how-a-query-is-parsed","data-internal":""');
-    expect(docs.pages().flatMap((page) => page.fileLinks).filter((file) => /^docs\/|^[A-Z]+\.md$/.test(file) && file !== 'README.md')).toEqual([]);
+    expect(
+      docs
+        .pages()
+        .flatMap((page) => page.fileLinks)
+        .filter((file) => /^docs\/|^[A-Z]+\.md$/.test(file) && file !== 'README.md'),
+    ).toEqual([]);
     expect(docs.pages().some((page) => page.fileLinks.includes('README.md'))).toBe(true);
   });
 });

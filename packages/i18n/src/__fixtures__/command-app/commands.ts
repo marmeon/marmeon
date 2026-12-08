@@ -14,6 +14,7 @@ export class GreetCommand {
 
   handle({ output }: CommandInput): number {
     output.line(`${this.#translator.locale}: ${this.#translator.text('marmeon.errors.throttled', {}, 'Too many attempts.')}`);
+
     return this.#translator.locale === 'de' ? 0 : 3;
   }
 }

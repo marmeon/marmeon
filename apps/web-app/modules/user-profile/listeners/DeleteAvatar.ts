@@ -16,6 +16,11 @@ export class DeleteAvatar {
   async handle(event: AccountDeleted): Promise<void> {
     const path = event.user.avatar_path;
     if (!path) return;
-    await afterCommit(() => this.#storage.disk('public').delete(path).catch(() => false));
+    await afterCommit(() =>
+      this.#storage
+        .disk('public')
+        .delete(path)
+        .catch(() => false),
+    );
   }
 }

@@ -16,7 +16,6 @@ import { softDelete, softDeleteFilter } from './schema-resolver.ts';
 import { Connections, cursorPaginate, Migrator, Repository } from './index.ts';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
-
 const fixtures = (name: string) => new URL(`./__fixtures__/migrations/${name}/`, import.meta.url);
 const modules: ModuleDefinition[] = [
   { name: 'auth', migrations: fixtures('auth') },
@@ -32,10 +31,20 @@ class CommentRepository extends Repository<'comments', FixtureTables> {
 
 /** Two `Connections` on one database — the second one a process that has not loaded anything yet. */
 async function sharedDatabase(driver: 'sqlite' | 'pgsql' | 'mysql', { managed = true }: { managed?: boolean } = {}) {
-  const fresh = driver === 'sqlite' ? { options: { driver: 'sqlite' as const, database: join(mkdtempSync(join(tempDir('marmeon-metadata-'), 'db-')), 'app.sqlite') }, drop: async () => {} } : await freshDatabase(driver);
+  const fresh =
+    driver === 'sqlite'
+      ? {
+          options: {
+            driver: 'sqlite' as const,
+            database: join(mkdtempSync(join(tempDir('marmeon-metadata-'), 'db-')), 'app.sqlite'),
+          },
+          drop: async () => {},
+        }
+      : await freshDatabase(driver);
   const options = managed ? fresh.options : { ...fresh.options, managed: false };
   const open = () => new Connections({ connections: { default: options }, root, logger: silent, ...(managed ? { app } : {}) });
   const first = open();
+
   return { first, open, drop: fresh.drop };
 }
 
@@ -47,7 +56,9 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
   const others: Connections[] = [];
   const cold = () => {
     const connections = open();
+
     others.push(connections);
+
     return connections;
   };
 
@@ -70,21 +81,32 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
   const seed = async (db: Kysely<FixtureTables>) => {
     const insertedId = async (query: { executeTakeFirstOrThrow(): Promise<unknown> }): Promise<number> => {
       const result = (await query.executeTakeFirstOrThrow()) as { id?: number; insertId?: bigint };
+
       return Number(driver === 'mysql' ? result.insertId : result.id);
     };
     const insert = <T extends 'users' | 'posts'>(table: T, values: never) => {
       const query = db.insertInto(table).values(values);
+
       return insertedId(driver === 'mysql' ? query : query.returning('id' as never));
     };
     const ada = await insert('users', { name: 'Ada', email: 'ada@example.com' } as never);
     const post = await insert('posts', { author_id: ada, title: 'Notes' } as never);
-    await db.insertInto('comments').values([{ post_id: post, user_id: ada, body: 'kept' }, { post_id: post, user_id: ada, body: 'deleted', deleted_at: new Date() }]).execute();
+
+    await db
+      .insertInto('comments')
+      .values([
+        { post_id: post, user_id: ada, body: 'kept' },
+        { post_id: post, user_id: ada, body: 'deleted', deleted_at: new Date() },
+      ])
+      .execute();
   };
 
   it('loads relations, markers and the columns a relation may load — derived like db:types does', async () => {
     const db = connections.get<FixtureTables>();
+
     await db.selectFrom('users').select('id').execute();
     const metadata = connections.metadata();
+
     expect(metadata.relations).toEqual(deriveRelations(factsOf(connections.projection(), driver)).relations);
     expect(metadata.relations.get('posts')?.get('tags')).toMatchObject({ kind: 'belongsToMany', pivot: 'post_tag' });
     expect([...metadata.softDeletes].sort()).toEqual(['comments', 'users']);
@@ -97,8 +119,10 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
     await seed(connections.get<FixtureTables>());
     const fresh = cold();
     const log: string[] = [];
+
     fresh.onQuery((query) => log.push(query.sql));
     const bodies = (await new CommentRepository(fresh).query().select('body').execute()).map((row) => row.body);
+
     expect(bodies).toEqual(['kept']);
     // One query in the log, the SQL that ran — the catalog queries that loaded the metadata are not in it.
     expect(log).toHaveLength(1);
@@ -108,18 +132,30 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
 
   it('resolves every read and write of a repository on a process that has loaded nothing yet', async () => {
     await seed(connections.get<FixtureTables>());
-    const [kept, deleted] = await connections.get<FixtureTables>().selectFrom('comments').select(['id', 'body']).orderBy('id').execute();
+    const [kept, deleted] = await connections
+      .get<FixtureTables>()
+      .selectFrom('comments')
+      .select(['id', 'body'])
+      .orderBy('id')
+      .execute();
     const comments = () => new CommentRepository(cold());
+
     expect(await comments().count()).toBe(1);
     expect(await comments().exists(deleted!.id)).toBe(false);
     expect(await comments().find(deleted!.id)).toBeUndefined();
     expect(await comments().resolveRouteBinding(String(deleted!.id), { ctx: {} as never })).toBeUndefined();
     const repository = comments();
-    expect((await repository.paginate(repository.query().select('body').orderBy('id'), { page: 1, perPage: 10 })).meta.total).toBe(1);
-    expect((await cursorPaginate(comments().query().select(['id', 'body']), { column: 'id', encrypter: testEncrypter() })).data).toEqual([kept]);
+
+    expect(
+      (await repository.paginate(repository.query().select('body').orderBy('id'), { page: 1, perPage: 10 })).meta.total,
+    ).toBe(1);
+    expect(
+      (await cursorPaginate(comments().query().select(['id', 'body']), { column: 'id', encrypter: testEncrypter() })).data,
+    ).toEqual([kept]);
     expect(await comments().update(deleted!.id, { body: 'changed' })).toBeUndefined(); // a soft-deleted row is left alone
     // MySQL takes no `Z` in a write.
     const old = driver === 'mysql' ? '2020-01-01 00:00:00.000' : '2020-01-01T00:00:00.000Z';
+
     await connections.get<FixtureTables>().updateTable('comments').set({ updated_at: old }).execute();
     expect((await comments().update(kept!.id, { body: 'changed' }))!.updated_at > old).toBe(true);
     expect(await comments().delete(kept!.id)).toBe(true);
@@ -128,7 +164,9 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
   });
 
   it('refuses a soft delete with parts an update by the WHERE would lose', async () => {
-    await expect(connections.get<FixtureTables>().deleteFrom('comments').where(softDelete('comments')).orderBy('id').execute()).rejects.toThrow(
+    await expect(
+      connections.get<FixtureTables>().deleteFrom('comments').where(softDelete('comments')).orderBy('id').execute(),
+    ).rejects.toThrow(
       '[marmeon:D12] A soft delete of "comments" runs as an update of the table by its WHERE; it cannot keep orderBy.',
     );
   });
@@ -137,6 +175,7 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
     await seed(connections.get<FixtureTables>());
     const query = new CommentRepository(cold()).query().select('body');
     const [all, kept] = await Promise.all([query.execute(), query.where('body', '=', 'kept').execute()]);
+
     expect(all.map((row) => row.body)).toEqual(['kept']);
     expect(kept.map((row) => row.body)).toEqual(['kept']);
   });
@@ -144,6 +183,7 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
   it.runIf(driver === 'sqlite')('resolves a streamed query the same way', async () => {
     await seed(connections.get<FixtureTables>());
     const rows: string[] = [];
+
     for await (const row of new CommentRepository(cold()).query().select('body').stream()) rows.push(row.body);
     expect(rows).toEqual(['kept']);
   });
@@ -151,7 +191,10 @@ describe.each(drivers)('schema metadata on %s', (driver) => {
   it('resolves only its own queries — an infrastructure connection’s placeholder is refused, not resolved', async () => {
     const fresh = cold();
     const infrastructure = fresh.infrastructure<FixtureTables>();
-    await expect(infrastructure.selectFrom('comments').select('body').where(softDeleteFilter('comments')).execute()).rejects.toThrow(
+
+    await expect(
+      infrastructure.selectFrom('comments').select('body').where(softDeleteFilter('comments')).execute(),
+    ).rejects.toThrow(
       `only the app's connection resolves — it was not sent: it runs on the database connection "default" without Marmeon's plugins`,
     );
   });
@@ -166,7 +209,9 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
   const others: Connections[] = [];
   const cold = () => {
     const connections = open();
+
     others.push(connections);
+
     return connections;
   };
 
@@ -182,8 +227,10 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
 
   it('reads the columns and keys from the catalog, and knows no secret column, no soft delete, no timestamps', async () => {
     const fresh = cold();
+
     await fresh.get<any>().selectFrom('users').select('id').execute();
     const metadata = fresh.metadata();
+
     expect([...(metadata.kinds.get('users')?.keys() ?? [])]).toEqual(['id', 'name']);
     expect(metadata.secrets.size).toBe(0);
     expect(metadata.softDeletes.size).toBe(0);
@@ -193,8 +240,10 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
   it('is not fresh while it loads, and never while a transaction that changed the schema is open', async () => {
     const fresh = cold();
     const metadata = fresh.metadata();
+
     expect(metadata.fresh).toBe(false);
     const loading = fresh.get<any>().selectFrom('users').select('id').execute();
+
     await Promise.resolve();
     expect(metadata.fresh).toBe(false);
     await loading;
@@ -202,14 +251,25 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
 
     if (driver === 'mysql') {
       // MySQL commits at a schema change, so the driver refuses it inside transaction(): no transaction holds a changed schema.
-      await expect(fresh.transaction(async (transaction) => void (await (transaction as unknown as Kysely<any>).schema.createTable('scratch').addColumn('id', 'integer').execute()))).rejects.toThrow('[marmeon:D30]');
+      await expect(
+        fresh.transaction(
+          async (transaction) =>
+            void (await (transaction as unknown as Kysely<any>).schema
+              .createTable('scratch')
+              .addColumn('id', 'integer')
+              .execute()),
+        ),
+      ).rejects.toThrow('[marmeon:D30]');
       expect(metadata.fresh).toBe(false); // refused, but not known to have changed nothing
       await fresh.get<any>().selectFrom('users').select('id').execute();
       expect(metadata.fresh).toBe(true);
+
       return;
     }
+
     await fresh.transaction(async (transaction) => {
       const trx = transaction as unknown as Kysely<any>;
+
       await trx.schema.createTable('scratch').addColumn('id', 'integer').execute();
       expect(metadata.fresh).toBe(false);
       await fresh.get<any>().selectFrom('users').select('id').execute(); // joins the transaction and loads again on its connection
@@ -222,6 +282,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     await expect(
       fresh.transaction(async (transaction) => {
         const trx = transaction as unknown as Kysely<any>;
+
         await trx.schema.createTable('scratch').addColumn('id', 'integer').execute();
         throw new Error('undo it');
       }),
@@ -235,6 +296,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     const fresh = cold();
     const metadata = fresh.metadata();
     const read = () => fresh.get<any>().selectFrom('users').select('id').execute();
+
     await read();
     await fresh.transaction(async () => {
       await read();
@@ -248,7 +310,15 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
       expect(metadata.fresh).toBe(true);
       if (driver === 'mysql') {
         // A schema change inside the savepoint is refused (D30), so there is no change to load again.
-        await expect(fresh.transaction(async (transaction) => void (await (transaction as unknown as Kysely<any>).schema.createTable('scratch').addColumn('id', 'integer').execute()))).rejects.toThrow('[marmeon:D30]');
+        await expect(
+          fresh.transaction(
+            async (transaction) =>
+              void (await (transaction as unknown as Kysely<any>).schema
+                .createTable('scratch')
+                .addColumn('id', 'integer')
+                .execute()),
+          ),
+        ).rejects.toThrow('[marmeon:D30]');
         expect(metadata.fresh).toBe(false); // refused, but not known to have changed nothing
         await read();
         expect(metadata.fresh).toBe(false); // a transaction that may have changed the schema is still open: the next read after it makes it fresh
@@ -273,14 +343,18 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
   it('treats a savepoint Kysely rolls back itself the same way', async () => {
     const fresh = cold();
     const metadata = fresh.metadata();
+
     await fresh.get<any>().selectFrom('users').select('id').execute();
     const trx = await fresh.get<any>().startTransaction().execute();
+
     try {
       const plain = await trx.savepoint('plain').execute();
+
       await plain.selectFrom('users').select('id').execute();
       await plain.rollbackToSavepoint('plain').execute();
       expect(metadata.fresh).toBe(true);
       const ddl = await trx.savepoint('ddl').execute();
+
       if (driver === 'mysql') {
         await expect(ddl.schema.createTable('scratch').addColumn('id', 'integer').execute()).rejects.toThrow('[marmeon:D30]');
         expect(metadata.fresh).toBe(false); // refused, but not known to have changed nothing
@@ -297,6 +371,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     } finally {
       await trx.rollback().execute();
     }
+
     await fresh.get<any>().selectFrom('users').select('id').execute();
     expect(metadata.fresh).toBe(true);
   });
@@ -304,6 +379,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
   it('is stale after a schema change outside a transaction — also after an index — not before it ran', async () => {
     const fresh = cold();
     const metadata = fresh.metadata();
+
     await fresh.get<any>().selectFrom('users').select('id').execute();
     expect(metadata.fresh).toBe(true);
     await fresh.get<any>().schema.createIndex('users_name_index').on('users').column('name').execute();
@@ -311,6 +387,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     await fresh.get<any>().selectFrom('users').select('id').execute();
     expect(metadata.fresh).toBe(true);
     const dropIndex = fresh.get<any>().schema.dropIndex('users_name_index');
+
     await (driver === 'mysql' ? dropIndex.on('users') : dropIndex).execute(); // MySQL names the table of an index it drops
     expect(metadata.fresh).toBe(false);
   });
@@ -320,6 +397,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     const metadata = fresh.metadata();
     const db = fresh.get<any>();
     const read = () => db.selectFrom('users').select('id').execute();
+
     await read();
     await sql`create table raw_probe (id integer)`.execute(db);
     expect(metadata.fresh).toBe(false);
@@ -345,8 +423,10 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
       await read();
       expect(metadata.fresh).toBe(true);
       expect(metadata.kinds.has('raw_probe')).toBe(false);
+
       return;
     }
+
     await fresh.transaction(async (transaction) => {
       await read();
       await sql`drop table raw_probe`.execute(transaction as unknown as Kysely<any>);
@@ -362,6 +442,7 @@ describe.each(drivers)('schema metadata of a connection another tool manages, on
     const fresh = cold();
     const metadata = fresh.metadata();
     const db = fresh.get<any>();
+
     await db.selectFrom('users').select('id').execute();
     expect(metadata.fresh).toBe(true);
     for (const statement of [
@@ -379,9 +460,11 @@ select 1`,
 
   it('gives up waiting for another connection’s schema change after the limit — with an error, never a guess', async () => {
     const fresh = cold();
+
     await fresh.get<any>().selectFrom('users').select('id').execute();
     const metadata = fresh.metadata();
     const migration = {};
+
     metadata.hold(migration);
     try {
       await expect(metadata.settle({} as never, {}, { limit: 20, name: 'default' })).rejects.toThrow(
@@ -398,22 +481,26 @@ describe('schema metadata, unit', () => {
   const fake = (gated?: { sql: string; gate: Promise<void> }): DatabaseConnection => ({
     async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
       if (gated && query.sql === gated.sql) await gated.gate;
+
       return { rows: [] };
     },
     async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
   });
   const gate = () => {
     let open!: () => void;
+
     return { gate: new Promise<void>((resolve) => (open = resolve)), open: () => open() };
   };
 
   it('is not fresh while it loads again — what it had is being replaced', async () => {
     const metadata = new SchemaMetadata('sqlite', 'default', false);
+
     await metadata.refresh(fake());
     expect(metadata.fresh).toBe(true);
     metadata.invalidate();
     const { gate: slow, open } = gate();
-    const reloading = metadata.refresh(fake({ sql: (await firstCatalogQuery()), gate: slow }));
+    const reloading = metadata.refresh(fake({ sql: await firstCatalogQuery(), gate: slow }));
+
     expect(metadata.fresh).toBe(false);
     open();
     await reloading;
@@ -430,6 +517,7 @@ describe('schema metadata, unit', () => {
     };
     const metadata = new SchemaMetadata('sqlite', 'other', true, { projection: async () => emptyProjection, follow });
     const loading = metadata.refresh(fake());
+
     await Promise.resolve();
     metadata.reload();
     open();
@@ -443,16 +531,26 @@ describe('schema metadata, unit', () => {
     const connection: DatabaseConnection = {
       async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
         sent.push(query.sql);
+
         return { rows: [] };
       },
       async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
     };
     const driver = new MarmeonDriver(
-      { init: async () => {}, acquireConnection: async () => connection, releaseConnection: async () => {}, beginTransaction: async () => {}, commitTransaction: async () => {}, rollbackTransaction: async () => {}, destroy: async () => {} },
+      {
+        init: async () => {},
+        acquireConnection: async () => connection,
+        releaseConnection: async () => {},
+        beginTransaction: async () => {},
+        commitTransaction: async () => {},
+        rollbackTransaction: async () => {},
+        destroy: async () => {},
+      },
       { name: 'default', driver: 'sqlite', target: 'fake', metadata },
     );
     const acquired = await driver.acquireConnection();
     const loaded = sent.length;
+
     expect(loaded).toBeGreaterThan(0);
     await driver.beginTransaction(acquired, {});
     await driver.beginTransaction(acquired, {});
@@ -461,11 +559,16 @@ describe('schema metadata, unit', () => {
     expect(sent.slice(loaded)).toEqual(['savepoint marmeon_savepoint_1', 'rollback to savepoint marmeon_savepoint_1']);
     expect(metadata.fresh).toBe(true);
 
-    const ddl = new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) }).schema.createTable('x').addColumn('id', 'integer').compile();
+    const ddl = new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) }).schema
+      .createTable('x')
+      .addColumn('id', 'integer')
+      .compile();
+
     await driver.beginTransaction(acquired, {});
     await acquired.executeQuery(ddl);
     await metadata.refresh(connection, acquired); // the transaction's own view
     const before = sent.length;
+
     await driver.rollbackTransaction(acquired);
     await metadata.refresh(connection, acquired);
     expect(sent.length - before).toBeGreaterThan(1); // the rollback, then the catalog again
@@ -493,20 +596,36 @@ describe('schema metadata, unit', () => {
     const connection: DatabaseConnection = {
       async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
         sent.push(query.sql);
+
         return { rows: [] };
       },
       async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
     };
     const driver = new MarmeonDriver(
-      { init: async () => {}, acquireConnection: async () => connection, releaseConnection: async () => {}, beginTransaction: async () => {}, commitTransaction: async () => {}, rollbackTransaction: async () => {}, destroy: async () => {} },
+      {
+        init: async () => {},
+        acquireConnection: async () => connection,
+        releaseConnection: async () => {},
+        beginTransaction: async () => {},
+        commitTransaction: async () => {},
+        rollbackTransaction: async () => {},
+        destroy: async () => {},
+      },
       { name: 'default', driver: 'sqlite', target: 'fake', metadata },
     );
     const acquired = await driver.acquireConnection();
+
     await driver.beginTransaction(acquired, {});
-    await acquired.executeQuery(new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) }).schema.createTable('x').addColumn('id', 'integer').compile());
+    await acquired.executeQuery(
+      new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) }).schema
+        .createTable('x')
+        .addColumn('id', 'integer')
+        .compile(),
+    );
     await metadata.refresh(connection, acquired);
     await acquired.executeQuery(CompiledQuery.raw(statement));
     const before = sent.length;
+
     await metadata.refresh(connection, acquired);
     expect(sent.length > before).toBe(undone);
     await driver.rollbackTransaction(acquired);
@@ -515,6 +634,7 @@ describe('schema metadata, unit', () => {
 
   it('takes DDL for a schema change and a write to a table for none', () => {
     const builder = new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) });
+
     expect(changesSchema(builder.schema.createTable('x').addColumn('id', 'integer').toOperationNode())).toBe(true);
     expect(changesSchema(builder.schema.dropTable('x').toOperationNode())).toBe(true);
     expect(changesSchema(builder.insertInto('users').values({ name: 'a' }).toOperationNode())).toBe(false);
@@ -524,14 +644,26 @@ describe('schema metadata, unit', () => {
   it('is stale after a schema change has run — also when it was loaded again while the change was under way', async () => {
     const metadata = new SchemaMetadata('sqlite', 'default', false);
     const { gate: slow, open } = gate();
-    const ddl = new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) }).schema.createTable('x').addColumn('id', 'integer').compile();
+    const ddl = new Kysely<any>({ dialect: new SqliteDialect({ database: async () => ({}) as never }) }).schema
+      .createTable('x')
+      .addColumn('id', 'integer')
+      .compile();
     const connection = fake({ sql: ddl.sql, gate: slow });
     const driver = new MarmeonDriver(
-      { init: async () => {}, acquireConnection: async () => connection, releaseConnection: async () => {}, beginTransaction: async () => {}, commitTransaction: async () => {}, rollbackTransaction: async () => {}, destroy: async () => {} },
+      {
+        init: async () => {},
+        acquireConnection: async () => connection,
+        releaseConnection: async () => {},
+        beginTransaction: async () => {},
+        commitTransaction: async () => {},
+        rollbackTransaction: async () => {},
+        destroy: async () => {},
+      },
       { name: 'default', driver: 'sqlite', target: 'fake', metadata },
     );
     const acquired = await driver.acquireConnection();
     const running = acquired.executeQuery(ddl);
+
     await metadata.refresh(fake()); // another connection loads meanwhile — before the table exists
     expect(metadata.fresh).toBe(true);
     open();
@@ -544,21 +676,30 @@ describe('schema metadata, unit', () => {
 /** The first statement a load sends (to hold it there). */
 async function firstCatalogQuery(): Promise<string> {
   const sent: string[] = [];
+
   await new SchemaMetadata('sqlite', 'default', false).refresh({
     async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
       sent.push(query.sql);
+
       return { rows: [] };
     },
     async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
   });
+
   return sent[0]!;
 }
 
 describe('SQLite connections', () => {
   it('enforce foreign keys', async () => {
-    const connections = new Connections({ connections: { default: { driver: 'sqlite', database: ':memory:' } }, root, logger: silent });
+    const connections = new Connections({
+      connections: { default: { driver: 'sqlite', database: ':memory:' } },
+      root,
+      logger: silent,
+    });
+
     try {
       const row = await sql<{ foreign_keys: number }>`pragma foreign_keys`.execute(connections.get());
+
       expect(row.rows).toEqual([{ foreign_keys: 1 }]);
     } finally {
       await connections.destroy();

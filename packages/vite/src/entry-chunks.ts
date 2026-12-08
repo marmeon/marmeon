@@ -18,7 +18,9 @@ interface Reach {
  */
 function tiers(entries: number): [number, number][] {
   const pairs: [number, number][] = [];
+
   for (let size = 2; size <= entries; size++) for (let loaded = 0; loaded <= size; loaded++) pairs.push([size, loaded]);
+
   return pairs;
 }
 
@@ -41,37 +43,56 @@ export function entryChunks(entries: ReadonlyMap<string, string>): Rolldown.Code
   const compute = (ctx: Rolldown.ChunkingContext): Map<string, Reach> => {
     const initial = new Map<string, Set<string>>();
     const any = new Map<string, Set<string>>();
+
     for (const [entryId, name] of entries) {
-      for (const [map, dynamic] of [[initial, false], [any, true]] as const) {
+      for (const [map, dynamic] of [
+        [initial, false],
+        [any, true],
+      ] as const) {
         const seen = new Set<string>();
         const stack = [entryId];
+
         for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
           if (seen.has(id)) continue;
           seen.add(id);
           let names = map.get(id);
+
           if (names === undefined) map.set(id, (names = new Set()));
           names.add(name);
           const info = ctx.getModuleInfo(id);
+
           if (info === null) continue;
           stack.push(...info.importedIds, ...(dynamic ? info.dynamicallyImportedIds : []));
         }
       }
     }
+
     return new Map([...any].map(([id, names]) => [id, { initial: [...(initial.get(id) ?? [])].sort(), any: [...names].sort() }]));
   };
 
-  const of = (id: string, ctx: Rolldown.ChunkingContext): Reach | undefined => (runs.get(ctx) ?? runs.set(ctx, compute(ctx)).get(ctx)!).get(id);
-  const hash = ({ initial, any }: Reach): string => createHash('sha256').update(`${initial.join('+')}|${any.join('+')}`).digest('hex').slice(0, 8);
+  const of = (id: string, ctx: Rolldown.ChunkingContext): Reach | undefined =>
+    (runs.get(ctx) ?? runs.set(ctx, compute(ctx)).get(ctx)!).get(id);
+  const hash = ({ initial, any }: Reach): string =>
+    createHash('sha256')
+      .update(`${initial.join('+')}|${any.join('+')}`)
+      .digest('hex')
+      .slice(0, 8);
   const shared = (prefix: string, size: number, loaded: number) => (id: string, ctx: Rolldown.ChunkingContext) => {
     const found = of(id, ctx);
-    return found !== undefined && found.any.length === size && found.initial.length === loaded ? `${prefix}-${hash(found)}` : null;
+
+    return found !== undefined && found.any.length === size && found.initial.length === loaded
+      ? `${prefix}-${hash(found)}`
+      : null;
   };
   // The app's chunk is `index` (`vendor` for third-party code), a package's `pkg-<namespace>` (`vendor-pkg-<namespace>`).
   const alone = (vendor: boolean) => (id: string, ctx: Rolldown.ChunkingContext) => {
     const found = of(id, ctx);
+
     if (found === undefined || found.any.length !== 1) return null;
     const name = found.any[0]!;
+
     if (!vendor) return name;
+
     return name === 'index' ? 'vendor' : `vendor-${name}`;
   };
 
@@ -79,8 +100,19 @@ export function entryChunks(entries: ReadonlyMap<string, string>): Rolldown.Code
   return {
     groups: [
       ...tiers(entries.size).flatMap(([size, loaded], rank) => [
-        { debugName: `vendor-shared ${size}/${loaded}`, name: shared('vendor-shared', size, loaded), test: isThirdParty, tags: ['$initial'] as Rolldown.BuiltinModuleTag[], priority: 2 * rank + 4 },
-        { debugName: `shared ${size}/${loaded}`, name: shared('shared', size, loaded), tags: ['$initial'] as Rolldown.BuiltinModuleTag[], priority: 2 * rank + 3 },
+        {
+          debugName: `vendor-shared ${size}/${loaded}`,
+          name: shared('vendor-shared', size, loaded),
+          test: isThirdParty,
+          tags: ['$initial'] as Rolldown.BuiltinModuleTag[],
+          priority: 2 * rank + 4,
+        },
+        {
+          debugName: `shared ${size}/${loaded}`,
+          name: shared('shared', size, loaded),
+          tags: ['$initial'] as Rolldown.BuiltinModuleTag[],
+          priority: 2 * rank + 3,
+        },
       ]),
       { debugName: 'vendor-alone', name: alone(true), test: isThirdParty, tags: ['$initial'], priority: 2 },
       { debugName: 'alone', name: alone(false), tags: ['$initial'], priority: 1 },

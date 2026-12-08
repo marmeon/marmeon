@@ -6,7 +6,15 @@ const rfcSecret = base32Encode(rfcKey);
 const at = (seconds: number) => new Date(seconds * 1000);
 
 describe('Base32 (RFC 4648)', () => {
-  const vectors: [string, string][] = [['', ''], ['f', 'MY'], ['fo', 'MZXQ'], ['foo', 'MZXW6'], ['foob', 'MZXW6YQ'], ['fooba', 'MZXW6YTB'], ['foobar', 'MZXW6YTBOI']];
+  const vectors: [string, string][] = [
+    ['', ''],
+    ['f', 'MY'],
+    ['fo', 'MZXQ'],
+    ['foo', 'MZXW6'],
+    ['foob', 'MZXW6YQ'],
+    ['fooba', 'MZXW6YTB'],
+    ['foobar', 'MZXW6YTBOI'],
+  ];
 
   it.each(vectors)('encodes %j as %s without padding', (plain, encoded) => {
     expect(base32Encode(Buffer.from(plain))).toBe(encoded);
@@ -29,6 +37,7 @@ describe('Base32 (RFC 4648)', () => {
 describe('generateSecret', () => {
   it('is 20 random bytes as 32 Base32 characters', () => {
     const secret = generateSecret();
+
     expect(secret).toMatch(/^[A-Z2-7]{32}$/);
     expect(base32Decode(secret)).toHaveLength(20);
     expect(generateSecret()).not.toBe(secret);
@@ -75,9 +84,12 @@ describe('verifyTotp', () => {
     expect(verifyTotp(rfcSecret, codeAt(step + 1), now, 0)).toBeUndefined();
   });
 
-  it.each(['abcdef', '', '12345 ', ' 123456', '1234567', '12345', '12345a', '１２３４５６'])('refuses the malformed input %j', (code) => {
-    expect(verifyTotp(rfcSecret, code, now)).toBeUndefined();
-  });
+  it.each(['abcdef', '', '12345 ', ' 123456', '1234567', '12345', '12345a', '１２３４５６'])(
+    'refuses the malformed input %j',
+    (code) => {
+      expect(verifyTotp(rfcSecret, code, now)).toBeUndefined();
+    },
+  );
 
   it('refuses a wrong code and a secret that is not Base32', () => {
     expect(verifyTotp(rfcSecret, '000000', now)).toBeUndefined();
@@ -87,9 +99,11 @@ describe('verifyTotp', () => {
 
   it('refuses a secret that does not decode to exactly 20 bytes, however lenient the decoding', () => {
     const short = Buffer.from('1234567890123456'); // 128 bits, but not what we generate
+
     expect(verifyTotp(base32Encode(short), hotp(short, step), now)).toBeUndefined();
     expect(verifyTotp(base32Encode(Buffer.from('1')), hotp(Buffer.from('1'), step), now)).toBeUndefined();
     const long = Buffer.from('123456789012345678901');
+
     expect(verifyTotp(base32Encode(long), hotp(long, step), now)).toBeUndefined();
     expect(verifyTotp(`${rfcSecret}${'='.repeat(9)}`, codeAt(step), now)).toBe(step); // padding is ignored, the length still is 20
   });
@@ -108,6 +122,7 @@ describe('otpauthUri', () => {
 
   it('URL-encodes issuer and account, replacing colons with a space and collapsing whitespace', () => {
     const uri = otpauthUri({ issuer: 'My: App & Co', account: 'a b+c@example.com', secret: 'AAAA' });
+
     expect(uri).toContain('otpauth://totp/My%20App%20%26%20Co:a%20b%2Bc%40example.com?');
     expect(uri).toContain('&issuer=My%20App%20%26%20Co&');
     expect(new URL(uri).searchParams.get('issuer')).toBe('My App & Co');
@@ -121,6 +136,7 @@ describe('otpauthUri', () => {
   });
 
   it('throws for an issuer that is empty once normalized', () => {
-    for (const issuer of ['', '  ', ':', ' : ']) expect(() => otpauthUri({ issuer, account: 'a', secret: 'AAAA' })).toThrow(TypeError);
+    for (const issuer of ['', '  ', ':', ' : '])
+      expect(() => otpauthUri({ issuer, account: 'a', secret: 'AAAA' })).toThrow(TypeError);
   });
 });

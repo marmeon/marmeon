@@ -1,7 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { afterCommit } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
-import { keyNotStored, missingEmailChangeMethod, missingSignInMethod, passwordHashWritten, writeRefused } from './account-sessions.ts';
+import {
+  keyNotStored,
+  missingEmailChangeMethod,
+  missingSignInMethod,
+  passwordHashWritten,
+  writeRefused,
+} from './account-sessions.ts';
 import { PasskeyRemoved, TwoFactorDisabled } from './events.ts';
 import type { PasswordHash } from './hashing.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
@@ -53,34 +59,57 @@ export class NewPassword {
    * `AccountSessions.end()` that landed meanwhile would bring the ended session back, so a refused write — or a later key found
    * when it is read back — throws {@link AccountClaimLost}. Everything runs in one transaction, so that also rolls the tokens back.
    */
-  async store(users: UserProvider, id: AuthUserId, hash: PasswordHash, via: 'change' | 'reset', user?: AuthUser, read?: string | null, keep?: string): Promise<{ readonly revoked: number; readonly sessionKey: string; readonly failure?: { readonly error: unknown } }> {
+  async store(
+    users: UserProvider,
+    id: AuthUserId,
+    hash: PasswordHash,
+    via: 'change' | 'reset',
+    user?: AuthUser,
+    read?: string | null,
+    keep?: string,
+  ): Promise<{ readonly revoked: number; readonly sessionKey: string; readonly failure?: { readonly error: unknown } }> {
     const sessionKey = randomBytes(32).toString('base64url');
     const unconfirmed = via === 'reset' && user !== undefined && neverConfirmed(user);
-    if (via === 'reset' && user !== undefined && (user as { email_verified_at?: unknown }).email_verified_at === undefined) this.#warnVerificationUnknown();
+
+    if (via === 'reset' && user !== undefined && (user as { email_verified_at?: unknown }).email_verified_at === undefined)
+      this.#warnVerificationUnknown();
     const changes = this.#guard.emailChanges();
+
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod('NewPassword', 'forget');
     const removed: { passkeys: boolean; factors: boolean } = { passkeys: false, factors: false };
     // A reset has no session of its own to keep: it writes over whatever key stands.
     const guarded = via === 'change' && read !== undefined;
     const write = async (revoke: boolean): Promise<number> => {
       const state = unconfirmed ? this.#guard.factors() : undefined;
+
       if (state) {
         const had = await state.factors(id);
+
         // Always: `factors()` counts only confirmed factors, and an authenticator still being set up (its secret included) must go too.
         await state.removeAll(id);
         const left = await state.factors(id);
+
         removed.passkeys = had.includes('passkey') && !left.includes('passkey');
         // The owner is told only when nothing is left, so the mail is true.
         removed.factors = had.length > 0 && left.length === 0;
-        if (left.length > 0) logQuietly(this.#guard.logger(), 'error', 'A password reset could not remove every second factor of an account whose address is not confirmed', { user: id, left });
+        if (left.length > 0)
+          logQuietly(
+            this.#guard.logger(),
+            'error',
+            'A password reset could not remove every second factor of an account whose address is not confirmed',
+            { user: id, left },
+          );
       }
+
       // The tokens go first: a revocation that fails writes no hash, also where the provider keeps its accounts outside this
       // transaction — a new password never stands next to live tokens.
       const revoked = revoke ? ((await this.#guard.accessTokens()?.revokeAll(id)) ?? 0) : 0;
       // The sign-ins go before the hash and key, tokens with them: a remember-me sign-in that is running (it consumed its token, then
       // reads the account) must not see the new key next to a token that still exists. A change keeps its own sign-in, but not its token.
       const signIns = this.#guard.signIns();
-      if (typeof signIns.endAll !== 'function' || typeof signIns.dropToken !== 'function') throw missingSignInMethod('NewPassword', typeof signIns.endAll !== 'function' ? 'endAll' : 'dropToken');
+
+      if (typeof signIns.endAll !== 'function' || typeof signIns.dropToken !== 'function')
+        throw missingSignInMethod('NewPassword', typeof signIns.endAll !== 'function' ? 'endAll' : 'dropToken');
       await signIns.endAll(id, via === 'change' ? keep : undefined);
       if (via === 'change' && keep !== undefined) await signIns.dropToken(id, keep);
       // A change of address a thief asked for under the old password must not survive the new one.
@@ -89,18 +118,25 @@ export class NewPassword {
       // other session (the fingerprint is made of the id and the key), written in the same statement as the hash.
       // The key a reset replaces is read now, so the read-back below can tell an ignored `sessionKey` from a later ending.
       const previous = read !== undefined ? read : ((await users.findById(id as never))?.sessionKey ?? null);
-      const wrote = passwordHashWritten(await users.updatePasswordHash(id as never, hash, guarded ? { sessionKey, expectedSessionKey: read } : { sessionKey }), 'NewPassword');
+      const wrote = passwordHashWritten(
+        await users.updatePasswordHash(id as never, hash, guarded ? { sessionKey, expectedSessionKey: read } : { sessionKey }),
+        'NewPassword',
+      );
+
       if (!wrote) {
         if (guarded) throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
         throw writeRefused('NewPassword');
       }
+
       // Read back, as `rotateSessionKey()` does: a key that is not a string, or the old one, means the provider ignored `sessionKey` and
       // no other session would end. Another string is a later ending, which ended them as well.
       const stored = await users.findById(id as never);
+
       if (stored !== undefined && stored.sessionKey !== sessionKey) {
         if (typeof stored.sessionKey !== 'string' || stored.sessionKey === previous) throw keyNotStored('NewPassword');
         if (guarded) throw new AccountClaimLost('The sessions of the account ended before its password was changed.');
       }
+
       // A link mailed before the new password (to a mailbox a thief read) must not set another one.
       await forgetResetLinks(this.#guard.passwordResets(), stored?.user ?? user ?? {});
       // What a package holds as a way in of its own goes in this transaction too: a hook that throws undoes the reset. Only the app's
@@ -109,22 +145,33 @@ export class NewPassword {
         // Unconfirmed when either view says so: the account as the reset found it, and as it reads back after the write (a provider whose write
         // also confirms the address must not make the reset keep what the owner never had).
         const emailConfirmed = isConfirmed(user) && (stored === undefined || isConfirmed(stored.user));
+
         for (const hook of passwordResetHooks(this.#guard.reauthenticationRoot())) await hook({ userId: id, emailConfirmed });
       }
+
       return revoked;
     };
     // The tokens go with every reset of an address nobody confirmed, also where `first_verified_at` keeps the factors: that mark may
     // be of an earlier address, whose holder made the tokens and then switched the account to this one (written at once with open
     // registration). The factors stay there, so the holder of a mistyped new address cannot wipe them; losing the tokens lets nobody in.
-    const revokeTokens = this.#guard.settings.revokeTokensOnPasswordChange || (via === 'reset' && user !== undefined && (user as { email_verified_at?: unknown }).email_verified_at === null);
+    const revokeTokens =
+      this.#guard.settings.revokeTokensOnPasswordChange ||
+      (via === 'reset' && user !== undefined && (user as { email_verified_at?: unknown }).email_verified_at === null);
     // Always in a transaction: a provider that breaks its contract (error A5) or a lost claim leaves neither the hash nor the revocations.
     // MySQL: the outermost transaction runs at READ COMMITTED, so that the factors read again after their removal are what is committed now, not the snapshot of the first read.
     const connections = this.#guard.connections();
     const revoked = await readCommittedTransaction(connections, () => write(revokeTokens));
-    if (revokeTokens) logQuietly(this.#guard.logger(), 'info', 'A new password revoked the API tokens of the user', { user: id, tokens: revoked, via });
+
+    if (revokeTokens)
+      logQuietly(this.#guard.logger(), 'info', 'A new password revoked the API tokens of the user', {
+        user: id,
+        tokens: revoked,
+        via,
+      });
     // A listener that throws must not keep the reset from ending the streams of the account: the new password already stands. A reset hands the failure
     // back, so that its caller can finish (free the account) before it throws it.
     let failure: { readonly error: unknown } | undefined;
+
     try {
       if (unconfirmed && user !== undefined) {
         if (removed.passkeys) await this.#dispatch(new PasskeyRemoved(user, 'reset'));
@@ -133,6 +180,7 @@ export class NewPassword {
     } catch (error) {
       failure = { error };
     }
+
     // A reset ends every sign-in: the live streams of the account close once it committed (a change is announced by `Auth`, which
     // keeps its own session). Clean-up after the real effect: a failure is logged, never thrown.
     if (via === 'reset') {
@@ -140,11 +188,15 @@ export class NewPassword {
         try {
           await this.#guard.endings()?.endAccount(this.#guard.names.accountScope(id));
         } catch (error) {
-          logQuietly(this.#guard.logger(), 'error', 'The live streams of an account could not be told its sign-ins ended', { error });
+          logQuietly(this.#guard.logger(), 'error', 'The live streams of an account could not be told its sign-ins ended', {
+            error,
+          });
         }
       });
     }
+
     if (failure !== undefined) return { revoked, sessionKey, failure };
+
     return { revoked, sessionKey };
   }
 
@@ -154,8 +206,10 @@ export class NewPassword {
    */
   assertReady(): void {
     const changes = this.#guard.emailChanges();
+
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod('NewPassword', 'forget');
     const state = this.#guard.factors();
+
     if (factorSources(state).some((source) => typeof source.removeAll !== 'function')) {
       throw new TypeError(
         withCode(
@@ -173,18 +227,27 @@ export class NewPassword {
   /** A user without `email_verified_at` is never treated as unconfirmed — which with factors bound means the rule is off, and the app should know. */
   #warnVerificationUnknown(): void {
     if (this.#warnedUnknownVerification || this.#guard.factors() instanceof NoTwoFactorState) return;
-    this.#warnedUnknownVerification = logQuietly(this.#guard.logger(), 'warn', 'The user has no email_verified_at, so a password reset cannot tell an unconfirmed account and keeps its second factors and API tokens. Load the column in the UserProvider, or ignore this if the app does not verify addresses.');
+    this.#warnedUnknownVerification = logQuietly(
+      this.#guard.logger(),
+      'warn',
+      'The user has no email_verified_at, so a password reset cannot tell an unconfirmed account and keeps its second factors and API tokens. Load the column in the UserProvider, or ignore this if the app does not verify addresses.',
+    );
   }
 }
 
 /** Whether `email_verified_at` of `user` is set; a user that does not say counts as unconfirmed. */
 function isConfirmed(user: AuthUser | undefined): boolean {
   const confirmed = (user as { email_verified_at?: unknown } | undefined)?.email_verified_at;
+
   return confirmed !== null && confirmed !== undefined;
 }
 
 /** Whether the address of `user` never was confirmed — not once before a later change of address cleared `email_verified_at`. */
 function neverConfirmed(user: AuthUser): boolean {
-  const { email_verified_at: confirmed, first_verified_at: first } = user as { email_verified_at?: unknown; first_verified_at?: unknown };
+  const { email_verified_at: confirmed, first_verified_at: first } = user as {
+    email_verified_at?: unknown;
+    first_verified_at?: unknown;
+  };
+
   return confirmed === null && (first === null || first === undefined);
 }

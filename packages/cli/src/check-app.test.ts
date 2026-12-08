@@ -6,7 +6,13 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { marmeon, repo } from './__fixtures__/cli.js';
 
 const blank = join(repo, 'apps/blank-app');
-const env = (root: string) => ({ DB_DATABASE: join(root, 'storage/app.sqlite'), NODE_ENV: 'development', APP_KEY: generateKey(), APP_NAME: 'Mark', APP_URL: 'https://example.test' });
+const env = (root: string) => ({
+  DB_DATABASE: join(root, 'storage/app.sqlite'),
+  NODE_ENV: 'development',
+  APP_KEY: generateKey(),
+  APP_NAME: 'Mark',
+  APP_URL: 'https://example.test',
+});
 
 interface Fixture {
   /** Extra files, relative to the app. */
@@ -18,34 +24,49 @@ interface Fixture {
 /** A copy of the blank app (SQLite) with a `probe.ts` that `bootstrap/app.ts` lists as a provider and a module. */
 function app({ files = {}, probe }: Fixture = {}): string {
   const root = realpathSync(tempDir('marmeon-check-app-'));
-  cpSync(blank, root, { recursive: true, filter: (source) => !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source) });
+
+  cpSync(blank, root, {
+    recursive: true,
+    filter: (source) =>
+      !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source),
+  });
   symlinkSync(join(blank, 'node_modules'), join(root, 'node_modules'), 'dir');
   mkdirSync(join(root, 'storage'));
   const all: Record<string, string> = { ...files };
+
   if (probe !== undefined) {
     all['probe.ts'] = probe;
     const entry = readFileSync(join(root, 'bootstrap/app.ts'), 'utf8')
-      .replace("import { AppConfig }", "import { ProbeProvider, probeModule } from '../probe.ts';\nimport { AppConfig }")
+      .replace('import { AppConfig }', "import { ProbeProvider, probeModule } from '../probe.ts';\nimport { AppConfig }")
       .replace('modules: [system],', 'modules: [system, probeModule],\n  providers: [ProbeProvider],');
+
     all['bootstrap/app.ts'] = entry;
   }
+
   for (const [name, text] of Object.entries(all)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), text);
   }
+
   return root;
 }
 
 /** `marmeon check` for the app checks only (no tsc, no oxlint): `--only` names what to run. */
-const check = (root: string, args: string[], extra: Record<string, string> = {}) => marmeon(root, ['check', ...args], { ...env(root), ...extra }, 90_000);
+const check = (root: string, args: string[], extra: Record<string, string> = {}) =>
+  marmeon(root, ['check', ...args], { ...env(root), ...extra }, 90_000);
+
 /** The app with its migrations run, so its readiness checks find their tables. */
 function migrated(options: Fixture = {}): string {
   const root = app(options);
+
   expect(marmeon(root, ['migrate'], env(root), 60_000).code).toBe(0);
+
   return root;
 }
+
 const names = (stdout: string) => (JSON.parse(stdout).checks as { name: string }[]).map((report) => report.name);
-const reportOf = (stdout: string, name: string) => JSON.parse(stdout).checks.find((report: { name: string }) => report.name === name);
+const reportOf = (stdout: string, name: string) =>
+  JSON.parse(stdout).checks.find((report: { name: string }) => report.name === name);
 
 const PROBE = `
 import { defineModule } from '@marmeon/core';
@@ -65,12 +86,38 @@ export const probeModule = defineModule({ name: 'probe', checks: [BarCheck] });
 
 describe('marmeon check (the app)', { timeout: 120_000 }, () => {
   it('runs the checks of a provider and of a module, in the order build, run, readiness', () => {
-    const { code, stdout } = check(migrated({ probe: PROBE }), ['--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages', '--json']);
+    const { code, stdout } = check(migrated({ probe: PROBE }), [
+      '--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages',
+      '--json',
+    ]);
+
     expect(code).toBe(0);
-    expect(names(stdout)).toEqual(['boot', 'route-types', 'modules', 'throttle', 'package-migrations', 'bar', 'hsts', 'db-types', 'guard-slots', 'foo', 'readiness']);
+    expect(names(stdout)).toEqual([
+      'boot',
+      'route-types',
+      'modules',
+      'throttle',
+      'package-migrations',
+      'bar',
+      'hsts',
+      'db-types',
+      'guard-slots',
+      'foo',
+      'readiness',
+    ]);
     expect(reportOf(stdout, 'foo')).toMatchObject({
       status: 'warning',
-      problems: [{ severity: 'warning', message: 'foo found something', file: 'src/foo.ts', line: 3, column: null, code: null, fix: 'do-the-thing' }],
+      problems: [
+        {
+          severity: 'warning',
+          message: 'foo found something',
+          file: 'src/foo.ts',
+          line: 3,
+          column: null,
+          code: null,
+          fix: 'do-the-thing',
+        },
+      ],
     });
     expect(reportOf(stdout, 'bar')).toMatchObject({ status: 'passed', problems: [] });
     expect(reportOf(stdout, 'boot')).toMatchObject({ status: 'passed' });
@@ -86,8 +133,10 @@ export class ProbeProvider { boot() {} }
 export const probeModule = defineModule({ name: 'probe', listeners: [listen(EditorSlot.events.SignedIn, RecordEditorSignIn as never)] });
 `;
     const { code, stdout } = check(app({ probe }), ['--only=boot,guard-slots', '--json']);
+
     expect(code).toBe(1);
     const report = reportOf(stdout, 'guard-slots');
+
     expect(report.status).toBe('failed');
     expect(report.problems).toHaveLength(1);
     expect(report.problems[0]).toMatchObject({ severity: 'error', code: 'A8' });
@@ -115,8 +164,10 @@ export class ProbeProvider { static checks = [QuietCheck]; }
 export const probeModule = { name: 'probe' };
 `;
     const { code, stdout } = check(app({ probe }), ['--only=quiet', '--json']);
+
     expect(code).toBe(1);
     const report = reportOf(stdout, 'quiet');
+
     expect(report).toMatchObject({ status: 'failed', silenced: [{ file: 'src/a.ts', line: 2, reason: 'checked by hand' }] });
     expect(report.silenced).toHaveLength(1);
     expect(report.silenced[0].message).not.toContain('geheim');
@@ -139,8 +190,10 @@ export const probeModule = { name: 'probe' };
 `;
     const root = app({ probe });
     const reason: string = reportOf(check(root, ['--only=long', '--json']).stdout, 'long').silenced[0].reason;
+
     expect(reason).toBe(`\\x1b[31mab\\x0acd${'x'.repeat(190)}`);
     const text = check(root, ['--only=long']);
+
     expect(text.stdout).toContain(reason);
     expect(text.stdout).not.toContain('\u001b[31m');
   });
@@ -156,12 +209,17 @@ export class ProbeProvider { static checks = [OddCheck]; }
 export const probeModule = { name: 'probe' };
 `;
     const { code, stdout } = check(app({ probe }), ['--only=odd', '--json']);
+
     expect(code).toBe(3);
-    expect(reportOf(stdout, 'odd')).toMatchObject({ status: 'error', reason: 'handle() must return a list of findings, or { problems, silenced }' });
+    expect(reportOf(stdout, 'odd')).toMatchObject({
+      status: 'error',
+      reason: 'handle() must return a list of findings, or { problems, silenced }',
+    });
   });
 
   it('shows the checks of a package in the text', () => {
     const { code, stdout, stderr } = check(app({ probe: PROBE }), ['--only=foo']);
+
     expect(code).toBe(0);
     expect(stderr).toContain('foo — 1 warning');
     expect(stdout).toContain('src/foo.ts:3  foo found something');
@@ -175,17 +233,23 @@ export class DownCheck { static check = 'cache-down'; handle() { throw new Error
 `;
     const root = migrated({ probe });
     const failed = check(root, ['--only=readiness', '--json']);
+
     expect(failed.code).toBe(1);
-    expect(reportOf(failed.stdout, 'readiness')).toMatchObject({ status: 'failed', problems: [{ severity: 'error', rule: 'cache-down' }] });
+    expect(reportOf(failed.stdout, 'readiness')).toMatchObject({
+      status: 'failed',
+      problems: [{ severity: 'error', rule: 'cache-down' }],
+    });
     expect(reportOf(failed.stdout, 'readiness').problems[0].message).toMatch(/^cache-down: connect failed /);
     // The password of the connection URL is in no output, with or without --json.
     expect(failed.stdout + failed.stderr).not.toContain('geheim');
     const text = check(root, ['--only=readiness']);
+
     expect(text.code).toBe(1);
     expect(text.stdout).toContain('cache-down: connect failed');
     expect(text.stdout + text.stderr).not.toContain('geheim');
     // CI without services.
     const skipped = check(root, ['--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages,readiness']);
+
     expect(skipped.code).toBe(0);
     expect(skipped.stdout).not.toContain('readiness');
   });
@@ -196,18 +260,25 @@ export class SlowCheck { static check = 'slow'; static timeout = { milliseconds:
 (ProbeProvider as { health?: unknown }).health = [SlowCheck];
 `;
     const { code, stdout } = check(migrated({ probe }), ['--only=readiness', '--json']);
+
     expect(code).toBe(1);
     expect(reportOf(stdout, 'readiness').problems[0]).toMatchObject({ message: 'slow took longer than 100 ms' });
   });
 
   it('fails boot with the code and the fix of an invalid configuration, and skips the run checks', () => {
-    const { code, stdout } = check(app({ probe: PROBE }), ['--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages', '--json'], { APP_KEY: '' });
+    const { code, stdout } = check(
+      app({ probe: PROBE }),
+      ['--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages', '--json'],
+      { APP_KEY: '' },
+    );
+
     expect(code).toBe(1);
     expect(reportOf(stdout, 'boot')).toMatchObject({ status: 'failed', problems: [{ severity: 'error', code: 'K6' }] });
     expect(reportOf(stdout, 'boot').problems[0].fix).toEqual(expect.any(String));
     // The build phase needs no secret: its checks ran, the run checks and readiness were left out.
     expect(reportOf(stdout, 'bar').status).toBe('passed');
-    for (const name of ['db-types', 'foo', 'readiness']) expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: 'the app did not load' });
+    for (const name of ['db-types', 'foo', 'readiness'])
+      expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: 'the app did not load' });
   });
 
   it('fails boot when the build phase fails, and skips every check that needs the app', () => {
@@ -216,13 +287,18 @@ class A { static command = 'dup'; handle() { return 0; } }
 class B { static command = 'dup'; handle() { return 0; } }
 (ProbeProvider as { commands?: unknown }).commands = [A, B];
 `;
-    const { code, stdout } = check(app({ probe }), ['--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages', '--json']);
+    const { code, stdout } = check(app({ probe }), [
+      '--skip=types,lint,internal-imports,raw-sql,inner-html,agents,packages',
+      '--json',
+    ]);
+
     expect(code).toBe(1);
     expect(reportOf(stdout, 'boot')).toMatchObject({ status: 'failed', problems: [{ code: 'K8' }] });
     // Those of the installed packages are known without the app; a check only the app adds (`foo`, `bar`) is not.
     for (const name of ['route-types', 'modules', 'db-types', 'readiness']) {
       expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: 'the app did not load' });
     }
+
     expect(names(stdout)).not.toContain('foo');
   });
 
@@ -233,6 +309,7 @@ class B { static command = 'dup'; handle() { return 0; } }
 (ProbeProvider as { commands?: unknown }).commands = [A, B];
 `;
     const { code, stdout } = check(app({ probe }), ['--only=route-types', '--json']);
+
     expect(code).toBe(3);
     expect(reportOf(stdout, 'route-types')).toMatchObject({ status: 'error' });
     expect(reportOf(stdout, 'route-types').reason).toContain('Two commands are named "dup"');
@@ -245,8 +322,10 @@ class B { static command = 'dup'; handle() { return 0; } }
 };
 `;
     const root = app({ probe });
+
     for (const args of [['--only=boot'], ['--only=boot', '--json']]) {
       const { code, stdout, stderr } = check(root, args);
+
       expect(code).toBe(1);
       expect(stdout + stderr).toContain('cannot connect');
       for (const secret of ['hunter2', 's3cret']) expect(stdout + stderr).not.toContain(secret);
@@ -280,15 +359,20 @@ export class ProbeProvider {
     const key = ['wa', 'live', 'q8fz0kzb3t5wyvlp9nr2xcj7'].join('_');
 
     it('masks what the report quotes with the patterns of the definition', () => {
-      const root = app({ files: { 'probe.ts': probe, 'bootstrap/app.ts': definition('{ patterns: [/\\bwa_live_[a-z0-9]{24}\\b/] }') } });
+      const root = app({
+        files: { 'probe.ts': probe, 'bootstrap/app.ts': definition('{ patterns: [/\\bwa_live_[a-z0-9]{24}\\b/] }') },
+      });
       const { code, stdout, stderr } = check(root, ['--only=boot', '--json']);
+
       expect(code).toBe(1);
       expect(reportOf(stdout, 'boot').problems[0].message).toContain('the partner refused [redacted]');
       expect(stdout + stderr).not.toContain(key);
       const plain = check(root, ['--only=boot']);
+
       expect(plain.stdout + plain.stderr).not.toContain(key);
       // Without the boot check selected, the check that could not run says why, masked as well.
       const other = check(root, ['--only=route-types', '--json']);
+
       expect(reportOf(other.stdout, 'route-types').reason).toContain('the partner refused [redacted]');
       expect(other.stdout + other.stderr).not.toContain(key);
     });
@@ -302,8 +386,14 @@ export class ProbeProvider {
         },
         patterns: [/\\bwa_live_[a-z0-9]{24}\\b/],
       }`;
-      const root = app({ files: { 'probe.ts': 'export class ProbeProvider { register() { throw new Error("the partner refused"); } }', 'bootstrap/app.ts': definition(redact) } });
+      const root = app({
+        files: {
+          'probe.ts': 'export class ProbeProvider { register() { throw new Error("the partner refused"); } }',
+          'bootstrap/app.ts': definition(redact),
+        },
+      });
       const { stdout, stderr } = check(root, ['--only=boot', '--json']);
+
       expect(JSON.parse(stdout).warnings).toEqual(expect.arrayContaining([expect.stringContaining('left behind [redacted]')]));
       expect(stdout + stderr).not.toContain(key);
     });
@@ -311,6 +401,7 @@ export class ProbeProvider {
     it('stops the start of an app with a pattern it refuses (K15), before the provider runs', () => {
       const root = app({ files: { 'probe.ts': probe, 'bootstrap/app.ts': definition('{ patterns: [/(a+)+$/] }') } });
       const { code, stdout, stderr } = check(root, ['--only=boot', '--json']);
+
       expect(code).toBe(1);
       expect(reportOf(stdout, 'boot')).toMatchObject({ status: 'failed', problems: [{ severity: 'error', code: 'K15' }] });
       // The provider never registered: its error is not in the report.
@@ -325,11 +416,19 @@ import { defineRoutes } from '@marmeon/router';
 export default defineModule({ name: 'open', routes: defineRoutes((Route) => { Route.get('/open', () => 'x').name('open'); }) });
 `;
     const root = app({ files: { 'modules/open/index.ts': routes } });
-    writeFileSync(join(root, 'bootstrap/app.ts'), readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace("import { AppConfig }", "import open from '#modules/open';\nimport { AppConfig }").replace('modules: [system]', 'modules: [system, open]'));
+
+    writeFileSync(
+      join(root, 'bootstrap/app.ts'),
+      readFileSync(join(root, 'bootstrap/app.ts'), 'utf8')
+        .replace('import { AppConfig }', "import open from '#modules/open';\nimport { AppConfig }")
+        .replace('modules: [system]', 'modules: [system, open]'),
+    );
     const { code, stdout } = check(root, ['--only=route-types', '--json']);
+
     expect(code).toBe(1);
     expect(reportOf(stdout, 'route-types')).toMatchObject({ status: 'failed' });
     const problem = reportOf(stdout, 'route-types').problems.find((found: { code: string | null }) => found.code === 'H3');
+
     expect(problem).toMatchObject({ severity: 'error', code: 'H3', file: 'modules/open/index.ts' });
     expect(problem.message).toContain('GET /open (open) does not say who may call it');
   });
@@ -343,10 +442,18 @@ const second = defineMiddleware('second', (_ctx, next) => next({ team: 2 }), { a
 export default defineModule({ name: 'twice', routes: defineRoutes((Route) => { Route.authorize(everyone).middleware(first).middleware(second).get('/twice', () => 'x').name('twice'); }) });
 `;
     const root = app({ files: { 'modules/twice/index.ts': routes } });
-    writeFileSync(join(root, 'bootstrap/app.ts'), readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace("import { AppConfig }", "import twice from '#modules/twice';\nimport { AppConfig }").replace('modules: [system]', 'modules: [system, twice]'));
+
+    writeFileSync(
+      join(root, 'bootstrap/app.ts'),
+      readFileSync(join(root, 'bootstrap/app.ts'), 'utf8')
+        .replace('import { AppConfig }', "import twice from '#modules/twice';\nimport { AppConfig }")
+        .replace('modules: [system]', 'modules: [system, twice]'),
+    );
     const { code, stdout } = check(root, ['--only=route-types', '--json']);
+
     expect(code).toBe(1);
     const problem = reportOf(stdout, 'route-types').problems.find((found: { code: string | null }) => found.code === 'H8');
+
     expect(problem).toMatchObject({ severity: 'error', code: 'H8', file: 'modules/twice/index.ts' });
     expect(problem.message).toContain('GET /twice: "first" and "second" both add "team" to the context');
   });
@@ -366,14 +473,27 @@ export default defineModule({ name: 'twoguards', routes: defineRoutes((Route) =>
 }) });
 `;
     const root = app({ files: { 'modules/twoguards/index.ts': routes } });
-    writeFileSync(join(root, 'bootstrap/app.ts'), readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace("import { AppConfig }", "import twoguards from '#modules/twoguards';\nimport { AppConfig }").replace('modules: [system]', 'modules: [system, twoguards]'));
+
+    writeFileSync(
+      join(root, 'bootstrap/app.ts'),
+      readFileSync(join(root, 'bootstrap/app.ts'), 'utf8')
+        .replace('import { AppConfig }', "import twoguards from '#modules/twoguards';\nimport { AppConfig }")
+        .replace('modules: [system]', 'modules: [system, twoguards]'),
+    );
     const { code, stdout } = check(root, ['--only=route-types', '--json']);
+
     expect(code).toBe(1);
     const found = reportOf(stdout, 'route-types').problems.filter((problem: { code: string | null }) => problem.code === 'A9');
+
     expect(found).toHaveLength(1);
-    expect(found[0]).toMatchObject({ severity: 'error', code: 'A9', file: 'modules/twoguards/index.ts', docs: 'docs/errors.md#server-error-codes' });
+    expect(found[0]).toMatchObject({
+      severity: 'error',
+      code: 'A9',
+      file: 'modules/twoguards/index.ts',
+      docs: 'docs/errors.md#server-error-codes',
+    });
     expect(found[0].message).toContain('GET /mixed: ');
-    expect(found[0].message).toContain("a route belongs to one guard");
+    expect(found[0].message).toContain('a route belongs to one guard');
   });
 
   it('sees the global middleware of the definition, which the router only gets at boot: a guard in it and a route of another guard is A9', () => {
@@ -392,13 +512,19 @@ export default defineModule({ name: 'globalguard', routes: defineRoutes((Route) 
 `;
     const root = app({ files: { 'guards.ts': guards, 'modules/globalguard/index.ts': routes } });
     const entry = readFileSync(join(root, 'bootstrap/app.ts'), 'utf8')
-      .replace("import { AppConfig }", "import globalguard from '#modules/globalguard';\nimport { OfficeGuard } from '../guards.ts';\nimport { AppConfig }")
+      .replace(
+        'import { AppConfig }',
+        "import globalguard from '#modules/globalguard';\nimport { OfficeGuard } from '../guards.ts';\nimport { AppConfig }",
+      )
       .replace('modules: [system]', 'modules: [system, globalguard]')
       .replace('global: [', "global: [OfficeGuard.guest({ homeRoute: 'mixed' } as never), ");
+
     writeFileSync(join(root, 'bootstrap/app.ts'), entry);
     const { code, stdout } = check(root, ['--only=route-types', '--json']);
+
     expect(code).toBe(1);
     const found = reportOf(stdout, 'route-types').problems.filter((problem: { code: string | null }) => problem.code === 'A9');
+
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ severity: 'error', file: 'modules/globalguard/index.ts' });
     expect(found[0].message).toContain('GET /mixed: ');
@@ -415,57 +541,108 @@ ${body}
     const root = app({
       files: {
         'modules/first/index.ts': module('first', "  Route.authorize(everyone).get('/notes/:id', () => 'a').name('first.show');"),
-        'modules/second/index.ts': module('second', "  Route.authorize(everyone).get('/notes/:note', () => 'b').name('second.show');"),
+        'modules/second/index.ts': module(
+          'second',
+          "  Route.authorize(everyone).get('/notes/:note', () => 'b').name('second.show');",
+        ),
       },
     });
-    writeFileSync(join(root, 'bootstrap/app.ts'), readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace("import { AppConfig }", "import first from '#modules/first';\nimport second from '#modules/second';\nimport { AppConfig }").replace('modules: [system]', 'modules: [system, first, second]'));
+
+    writeFileSync(
+      join(root, 'bootstrap/app.ts'),
+      readFileSync(join(root, 'bootstrap/app.ts'), 'utf8')
+        .replace(
+          'import { AppConfig }',
+          "import first from '#modules/first';\nimport second from '#modules/second';\nimport { AppConfig }",
+        )
+        .replace('modules: [system]', 'modules: [system, first, second]'),
+    );
     const { stdout } = check(root, ['--only=route-types', '--json']);
     const problem = reportOf(stdout, 'route-types').problems.find((found: { code: string | null }) => found.code === 'H15');
+
     expect(problem).toMatchObject({ severity: 'warning', code: 'H15', file: 'modules/second/index.ts', line: 5 });
-    expect(problem.message).toContain('GET /notes/:note (modules/second/index.ts:5) never answers: GET /notes/:id (modules/first/index.ts:5)');
+    expect(problem.message).toContain(
+      'GET /notes/:note (modules/second/index.ts:5) never answers: GET /notes/:id (modules/first/index.ts:5)',
+    );
   });
 
   it('reports out-of-date generated types with the command that fixes them, and nothing once they are current', () => {
-    const root = migrated({ files: { 'modules/system/jobs/Send.ts': "export class SendJob {\n  static readonly job = 'system.send';\n}\n" } });
+    const root = migrated({
+      files: { 'modules/system/jobs/Send.ts': "export class SendJob {\n  static readonly job = 'system.send';\n}\n" },
+    });
+
     rmSync(join(root, 'bootstrap/routes.ts'));
     rmSync(join(root, 'bootstrap/database.d.ts'));
     const first = check(root, ['--only=route-types,db-types', '--json']);
+
     expect(first.code).toBe(1);
-    expect(reportOf(first.stdout, 'route-types').problems[0]).toMatchObject({ severity: 'error', message: 'bootstrap/routes.ts does not exist', fix: 'marmeon route:types' });
-    expect(reportOf(first.stdout, 'db-types').problems[0]).toMatchObject({ severity: 'error', message: 'bootstrap/database.d.ts does not exist', fix: 'marmeon db:types' });
+    expect(reportOf(first.stdout, 'route-types').problems[0]).toMatchObject({
+      severity: 'error',
+      message: 'bootstrap/routes.ts does not exist',
+      fix: 'marmeon route:types',
+    });
+    expect(reportOf(first.stdout, 'db-types').problems[0]).toMatchObject({
+      severity: 'error',
+      message: 'bootstrap/database.d.ts does not exist',
+      fix: 'marmeon db:types',
+    });
     expect(marmeon(root, ['route:types'], env(root)).code).toBe(0);
     expect(marmeon(root, ['db:types'], env(root)).code).toBe(0);
     expect(check(root, ['--only=route-types,db-types', '--json']).code).toBe(0);
     writeFileSync(join(root, 'bootstrap/routes.ts'), `${readFileSync(join(root, 'bootstrap/routes.ts'), 'utf8')}\n// edited\n`);
-    writeFileSync(join(root, 'bootstrap/database.d.ts'), `${readFileSync(join(root, 'bootstrap/database.d.ts'), 'utf8')}\n// edited\n`);
+    writeFileSync(
+      join(root, 'bootstrap/database.d.ts'),
+      `${readFileSync(join(root, 'bootstrap/database.d.ts'), 'utf8')}\n// edited\n`,
+    );
     const stale = check(root, ['--only=boot,route-types,modules,db-types,readiness', '--json']);
+
     expect(stale.code).toBe(1);
     // The variants of the app's checks, pinned beside the tools' document.
     // The stored sample predates the causes in the db-types message; the assertion below pins that text, the sample the rest of the format.
     const sample = readFileSync(new URL('./__fixtures__/formats/cli-check/v1-app.json', import.meta.url), 'utf8').replace(
       'database.d.ts is out of date"',
-      "database.d.ts is out of date — a migration or a module's `exposes` may have changed\"",
+      'database.d.ts is out of date — a migration or a module\'s `exposes` may have changed"',
     );
+
     expect(JSON.parse(stale.stdout)).toMatchObject(JSON.parse(sample));
-    expect(reportOf(stale.stdout, 'route-types').problems[0]).toMatchObject({ message: 'bootstrap/routes.ts is out of date', file: 'bootstrap/routes.ts', fix: 'marmeon route:types' });
-    expect(reportOf(stale.stdout, 'db-types').problems[0]).toMatchObject({ message: "bootstrap/database.d.ts is out of date — a migration or a module's `exposes` may have changed", file: 'bootstrap/database.d.ts', fix: 'marmeon db:types' });
+    expect(reportOf(stale.stdout, 'route-types').problems[0]).toMatchObject({
+      message: 'bootstrap/routes.ts is out of date',
+      file: 'bootstrap/routes.ts',
+      fix: 'marmeon route:types',
+    });
+    expect(reportOf(stale.stdout, 'db-types').problems[0]).toMatchObject({
+      message: "bootstrap/database.d.ts is out of date — a migration or a module's `exposes` may have changed",
+      file: 'bootstrap/database.d.ts',
+      fix: 'marmeon db:types',
+    });
   });
 
   it('names a generated file of another Marmeon version with its code, and the command that writes it again', () => {
     const root = migrated({});
+
     for (const file of ['bootstrap/routes.ts', 'bootstrap/database.d.ts']) {
       writeFileSync(join(root, file), readFileSync(join(root, file), 'utf8').replace(/^\/\/ @marmeon-format \d+\n/m, ''));
     }
+
     const { code, stdout } = check(root, ['--only=route-types,db-types', '--json']);
+
     expect(code).toBe(1);
-    expect(JSON.parse(stdout)).toMatchObject(JSON.parse(readFileSync(new URL('./__fixtures__/formats/cli-check/v1-app-other-version.json', import.meta.url), 'utf8')));
+    expect(JSON.parse(stdout)).toMatchObject(
+      JSON.parse(readFileSync(new URL('./__fixtures__/formats/cli-check/v1-app-other-version.json', import.meta.url), 'utf8')),
+    );
   });
 
   it('warns about a job class no module lists, and exits 0', () => {
-    const root = app({ files: { 'modules/system/jobs/Send.ts': "export class SendJob {\n  static readonly job = 'system.send';\n}\n" } });
+    const root = app({
+      files: { 'modules/system/jobs/Send.ts': "export class SendJob {\n  static readonly job = 'system.send';\n}\n" },
+    });
     const { code, stdout } = check(root, ['--only=modules', '--json']);
+
     expect(code).toBe(0);
-    expect(reportOf(stdout, 'modules')).toMatchObject({ status: 'warning', problems: [{ severity: 'warning', file: 'modules/system/jobs/Send.ts' }] });
+    expect(reportOf(stdout, 'modules')).toMatchObject({
+      status: 'warning',
+      problems: [{ severity: 'warning', file: 'modules/system/jobs/Send.ts' }],
+    });
   });
 
   it('does not warn about a job class a provider lists, and still warns about one it does not', () => {
@@ -480,8 +657,10 @@ export const probeModule = defineModule({ name: 'probe' });
       'modules/system/jobs/Unlisted.ts': "export class UnlistedJob {\n  static readonly job = 'system.unlisted';\n}\n",
     };
     const { code, stdout } = check(app({ files, probe }), ['--only=modules', '--json']);
+
     expect(code).toBe(0);
     const problems = reportOf(stdout, 'modules').problems;
+
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatchObject({ severity: 'warning', file: 'modules/system/jobs/Unlisted.ts' });
   });
@@ -492,16 +671,20 @@ export class OtherFoo { static check = 'foo'; static phase = 'run' as const; han
 (probeModule as { checks?: unknown }).checks = [OtherFoo];
 `;
     const { code, stdout } = check(app({ probe }), ['--only=boot', '--json']);
+
     expect(code).toBe(1);
-    expect(reportOf(stdout, 'boot').problems[0].message).toMatch(/Two checks are named "foo": FooCheck \(ProbeProvider\) and OtherFoo \(module probe\)/);
+    expect(reportOf(stdout, 'boot').problems[0].message).toMatch(
+      /Two checks are named "foo": FooCheck \(ProbeProvider\) and OtherFoo \(module probe\)/,
+    );
   });
 
-  it('stops the start on a check named like one of marmeon\'s own', () => {
+  it("stops the start on a check named like one of marmeon's own", () => {
     const probe = `${PROBE}
 export class Types { static check = 'types'; static phase = 'run' as const; handle() { return []; } }
 (ProbeProvider as { checks?: unknown }).checks = [Types];
 `;
     const { code, stdout } = check(app({ probe }), ['--only=boot', '--json']);
+
     expect(code).toBe(1);
     expect(reportOf(stdout, 'boot').problems[0].message).toContain('"types" is one of marmeon\'s own checks');
   });
@@ -512,6 +695,7 @@ export class Odd { static check = 'Not Kebab'; static phase = 'run' as const; ha
 (ProbeProvider as { checks?: unknown }).checks = [Odd];
 `;
     const { stdout } = check(app({ probe }), ['--only=boot', '--json']);
+
     expect(reportOf(stdout, 'boot').problems[0].message).toContain('needs a `static check` in kebab-case');
   });
 
@@ -525,6 +709,7 @@ export class Spy { shutdown() { appendFileSync(${JSON.stringify(log)}, 'down\\n'
 (ProbeProvider.prototype as { shutdown?: unknown }).shutdown = Spy.prototype.shutdown;
 `;
     const { code, stdout } = check(app({ probe }), ['--only=throws,foo', '--json']);
+
     expect(code).toBe(3);
     expect(reportOf(stdout, 'throws')).toMatchObject({ status: 'error', reason: 'boom' });
     // One check failing does not hide another's result.
@@ -535,6 +720,7 @@ export class Spy { shutdown() { appendFileSync(${JSON.stringify(log)}, 'down\\n'
 
   it('answers a name no check has, after the app loaded, with exit 2', () => {
     const { code, stderr } = check(app({ probe: PROBE }), ['--only=nope']);
+
     expect(code).toBe(2);
     expect(stderr).toContain('--only names no check: nope');
     expect(stderr).toContain('foo');
@@ -547,8 +733,10 @@ export class Spy { shutdown() { appendFileSync(${JSON.stringify(log)}, 'down\\n'
 };
 `;
     const { code, stdout } = check(app({ probe }), ['--only=fooo', '--json']);
+
     expect(code).toBe(1);
     const document = JSON.parse(stdout);
+
     expect(names(stdout)).toEqual(['boot']);
     expect(document.warnings).toEqual([
       'The app did not load, so the checks it adds itself are not in this report.',
@@ -563,13 +751,17 @@ export class Spy { shutdown() { appendFileSync(${JSON.stringify(log)}, 'down\\n'
 };
 `;
     const { stdout, stderr } = check(app({ probe }), ['--only=boot', '--json']);
+
     expect(JSON.parse(stdout).warnings).toEqual(['The app did not load, so the checks it adds itself are not in this report.']);
     expect(stderr).toBe('');
-    expect(check(app({ probe }), ['--only=boot']).stderr).toContain('The app did not load, so the checks it adds itself are not in this report.');
+    expect(check(app({ probe }), ['--only=boot']).stderr).toContain(
+      'The app did not load, so the checks it adds itself are not in this report.',
+    );
   });
 
   it('answers --only and --skip that leave nothing with exit 2', () => {
     const { code } = check(app({ probe: PROBE }), ['--only=foo', '--skip=foo']);
+
     expect(code).toBe(2);
   });
 
@@ -580,6 +772,7 @@ export class Numbered { static check = 'numbered'; static phase = 'build' as con
 (ProbeProvider as { checks?: unknown }).checks = [FooCheck, Naked, Numbered];
 `;
     const { code, stdout } = check(app({ probe }), ['--only=boot,foo,naked,numbered', '--json']);
+
     expect(code).toBe(3);
     expect(reportOf(stdout, 'naked')).toMatchObject({ status: 'error', reason: 'a value that is no Error' });
     expect(reportOf(stdout, 'numbered')).toMatchObject({ status: 'error', reason: '(no message)' });
@@ -593,6 +786,7 @@ export class Chatty { static check = 'chatty'; static phase = 'run' as const; ha
 (ProbeProvider as { checks?: unknown }).checks = [Chatty];
 `;
     const { code, stdout, stderr } = check(app({ probe }), ['--only=chatty', '--json']);
+
     expect(code).toBe(0);
     expect(JSON.parse(stdout)).toMatchObject({ format: 1, ok: true });
     expect(stderr).toContain('hello');
@@ -605,6 +799,7 @@ export class Hangs { static check = 'hangs'; static phase = 'run' as const; stat
 (ProbeProvider as { checks?: unknown }).checks = [Hangs];
 `;
     const { code, stdout } = check(app({ probe }), ['--only=hangs,boot', '--json']);
+
     expect(code).toBe(3);
     expect(reportOf(stdout, 'hangs')).toMatchObject({ status: 'error', reason: 'took longer than 300 ms' });
     expect(reportOf(stdout, 'boot').status).toBe('passed');
@@ -615,14 +810,18 @@ export class Hangs { static check = 'hangs'; static phase = 'run' as const; stat
 export class Leaks { static check = 'leaks'; static phase = 'run' as const; async handle() { Promise.reject(new Error('lost password=hunter2 postgres://u:s3cret@h/db')); await new Promise((resolve) => setTimeout(resolve, 100)); return []; } }
 (ProbeProvider as { checks?: unknown }).checks = [Leaks];
 `;
+
     for (const args of [['--only=leaks', '--json'], ['--only=leaks']]) {
       const { code, stdout, stderr } = check(app({ probe }), args);
+
       expect(code).toBe(1);
       const all = stdout + stderr;
+
       expect(all).toContain('lost');
       for (const secret of ['hunter2', 's3cret']) expect(all).not.toContain(secret);
       expect(all).not.toMatch(/\n\s+at /);
     }
+
     expect(reportOf(check(app({ probe }), ['--only=leaks', '--json']).stdout, 'leaks')).toMatchObject({ status: 'failed' });
   });
 
@@ -632,6 +831,7 @@ export class Evil { static check = 'evil'; static phase = 'run' as const; handle
 (ProbeProvider as { checks?: unknown }).checks = [Evil];
 `;
     const { stdout } = check(app({ probe }), ['--only=evil']);
+
     for (const character of ['\x1b', '\r', '\x07']) expect(stdout).not.toContain(character);
     expect(stdout).toContain('first\\x0d\\x1b[2Ksecond\n    third');
     expect(stdout).toContain('$ x\\x1b]52;c;ZXZpbA==\\x07');
@@ -644,6 +844,7 @@ export class Refused { static check = 'refused'; static phase = 'run' as const; 
 `;
     const { stdout } = check(app({ probe }), ['--only=refused', '--json']);
     const { reason } = reportOf(stdout, 'refused');
+
     expect(reason).toContain('ECONNREFUSED: connect ECONNREFUSED ::1:5432');
     expect(reason).toContain('connect ECONNREFUSED 127.0.0.1:5432');
     expect(reason).not.toContain('hunter2');
@@ -651,7 +852,10 @@ export class Refused { static check = 'refused'; static phase = 'run' as const; 
 
   it('pins a failed boot beside the tools document', () => {
     const { stdout } = check(app({ probe: PROBE }), ['--only=boot,route-types,modules,readiness', '--json'], { APP_KEY: '' });
-    expect(JSON.parse(stdout)).toMatchObject(JSON.parse(readFileSync(new URL('./__fixtures__/formats/cli-check/v1-boot-failed.json', import.meta.url), 'utf8')));
+
+    expect(JSON.parse(stdout)).toMatchObject(
+      JSON.parse(readFileSync(new URL('./__fixtures__/formats/cli-check/v1-boot-failed.json', import.meta.url), 'utf8')),
+    );
   });
 
   it('leaves stdout as exactly the one document although a check makes an Output of its own', () => {
@@ -661,8 +865,10 @@ export class Forger { static check = 'forger'; static phase = 'run' as const; ha
 (ProbeProvider as { checks?: unknown }).checks = [Forger];
 `;
     const { code, stdout, stderr } = check(app({ probe }), ['--only=forger', '--json']);
+
     expect(code).toBe(0);
     const document = JSON.parse(stdout);
+
     expect(document.checks.map((report: { name: string }) => report.name)).toEqual(['forger']);
     expect(stdout).not.toContain('fake');
     expect(stderr).toContain('fake');
@@ -676,6 +882,7 @@ export class Steady { static check = 'steady'; static phase = 'run' as const; as
 `;
     const { code, stdout } = check(app({ probe }), ['--only=late,steady', '--json']);
     const document = JSON.parse(stdout);
+
     expect(reportOf(stdout, 'late')).toMatchObject({ status: 'error', reason: 'took longer than 200 ms' });
     expect(reportOf(stdout, 'steady')).toMatchObject({ status: 'passed', problems: [] });
     expect(document.warnings).toEqual([expect.stringContaining('belongs to no check: left behind')]);

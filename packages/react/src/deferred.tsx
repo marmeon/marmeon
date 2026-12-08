@@ -20,6 +20,8 @@ export function Deferred<T = unknown>({ data, fallback = null, children }: Defer
   const { props } = usePage<Record<string, unknown>>();
   const names: readonly string[] = typeof data === 'string' ? [data] : (data as readonly string[]);
   const ready = names.every((name) => props[name] !== undefined);
+
   if (!ready) return <>{fallback}</>;
+
   return <>{typeof children === 'function' ? children() : children}</>;
 }

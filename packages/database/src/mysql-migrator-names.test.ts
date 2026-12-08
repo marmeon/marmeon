@@ -21,12 +21,15 @@ const DOTTED_I = String.fromCodePoint(0x130);
 
 describe('the name of a table of the migrator', () => {
   it('matches a table by its own name, exactly, on MySQL and Postgres; SQLite folds ASCII case', () => {
-    for (const name of ['migrations', 'migration_lock', 'migration_interruption']) expect(isMigratorTable(name, 'mysql'), name).toBe(true);
-    for (const name of ['Migrations', 'MIGRATIONS', 'MIGRATION_LOCK', FULLWIDTH, `MIGRAT${DOTTED_I}ONS`, `${FULLWIDTH}_lock`]) expect(isMigratorTable(name, 'mysql'), name).toBe(false);
+    for (const name of ['migrations', 'migration_lock', 'migration_interruption'])
+      expect(isMigratorTable(name, 'mysql'), name).toBe(true);
+    for (const name of ['Migrations', 'MIGRATIONS', 'MIGRATION_LOCK', FULLWIDTH, `MIGRAT${DOTTED_I}ONS`, `${FULLWIDTH}_lock`])
+      expect(isMigratorTable(name, 'mysql'), name).toBe(false);
     for (const name of ['Migrations', 'MIGRATIONS', 'Migration_Lock']) {
       expect(isMigratorTable(name, 'pgsql'), name).toBe(false);
       expect(isMigratorTable(name, 'sqlite'), name).toBe(true);
     }
+
     expect(isMigratorTable('migrations', 'pgsql')).toBe(true);
   });
 
@@ -37,17 +40,45 @@ describe('the name of a table of the migrator', () => {
   });
 
   it('counts such a table as a table of the app', () => {
-    const columns = new Map([[FULLWIDTH, ['id']], ['migrations', ['id']], ['migration_lock', ['id']], ['users', ['id']]]);
+    const columns = new Map([
+      [FULLWIDTH, ['id']],
+      ['migrations', ['id']],
+      ['migration_lock', ['id']],
+      ['users', ['id']],
+    ]);
+
     expect(appTables(columns, 'mysql')).toEqual([FULLWIDTH, 'users']);
-    expect(appTables(new Map([['MIGRATIONS', ['id']], ['migrations', ['id']]]), 'mysql')).toEqual(['MIGRATIONS']);
-    expect(appTables(new Map([['MIGRATIONS', ['id']], ['migrations', ['id']]]), 'pgsql')).toEqual(['MIGRATIONS']);
+    expect(
+      appTables(
+        new Map([
+          ['MIGRATIONS', ['id']],
+          ['migrations', ['id']],
+        ]),
+        'mysql',
+      ),
+    ).toEqual(['MIGRATIONS']);
+    expect(
+      appTables(
+        new Map([
+          ['MIGRATIONS', ['id']],
+          ['migrations', ['id']],
+        ]),
+        'pgsql',
+      ),
+    ).toEqual(['MIGRATIONS']);
   });
 
   it('is refused where a write or a plan names it', async () => {
     const planner = new KyselyClass<any>({
-      dialect: { createAdapter: () => new MysqlAdapter(), createDriver: () => new DummyDriver(), createIntrospector: (db) => new MysqlIntrospector(db), createQueryCompiler: () => new MysqlQueryCompiler() },
+      dialect: {
+        createAdapter: () => new MysqlAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new MysqlIntrospector(db),
+        createQueryCompiler: () => new MysqlQueryCompiler(),
+      },
       plugins: [noMigratorWrites('mysql')],
     });
+
     await expect(planner.insertInto(FULLWIDTH).values({ id: 1 }).execute()).rejects.toThrow(/^\[marmeon:D4\] Cannot write to/);
     // Raw SQL is not asserted: the word scanner of a statement reads ASCII words only, and MySQL would not read this name as the migrator's table anyway.
     expect(() => new Schema().drop(FULLWIDTH)).toThrow(/^\[marmeon:D4\] Cannot drop/);
@@ -64,7 +95,21 @@ describe.runIf(MYSQL_URL !== undefined)('a table named like the migrator under a
   beforeAll(async () => {
     // No record of migrations: a database with tables and none is the case of an unmigrated database.
     ({ connections, close } = await freshConnections('mysql', { record: false }));
-    other = new Connections({ connections: { default: { driver: 'mysql', url: (connections.options() as { url: string }).url, managed: false, poolMax: 2 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } as never });
+    other = new Connections({
+      connections: {
+        default: { driver: 'mysql', url: (connections.options() as { url: string }).url, managed: false, poolMax: 2 },
+      },
+      root: '/',
+      logger: {
+        debug() {},
+        info() {},
+        warn() {},
+        error() {},
+        child() {
+          return this;
+        },
+      } as never,
+    });
     db = other.get<any>();
   }, 60_000);
   afterAll(async () => {
@@ -74,10 +119,16 @@ describe.runIf(MYSQL_URL !== undefined)('a table named like the migrator under a
 
   it('is a table of its own on the server: apart from migrations, and from a name of another case', async () => {
     const setting = (await sql<{ v: string }>`select @@lower_case_table_names as v`.execute(db)).rows[0]!.v;
+
     await sql`create table ${sql.id(FULLWIDTH)} (id int primary key)`.execute(db);
     await sql`create table ${sql.id(`${DOTTED_I}t`)} (id int primary key)`.execute(db);
     await sql`create table it (id int primary key)`.execute(db);
-    const names = (await sql<{ name: string }>`select table_name as name from information_schema.tables where table_schema = database()`.execute(db)).rows.map((row) => row.name);
+    const names = (
+      await sql<{
+        name: string;
+      }>`select table_name as name from information_schema.tables where table_schema = database()`.execute(db)
+    ).rows.map((row) => row.name);
+
     if (String(setting) === '0') expect(names).toEqual(expect.arrayContaining([FULLWIDTH, `${DOTTED_I}t`, 'it']));
     expect(names).not.toContain('migrations');
   });
@@ -91,11 +142,14 @@ describe.runIf(MYSQL_URL !== undefined)('a table named like the migrator under a
 
   it('counts an uppercase MIGRATIONS as a table of the app where table names keep their case', async (context) => {
     const setting = (await sql<{ v: string }>`select @@lower_case_table_names as v`.execute(db)).rows[0]!.v;
+
     if (String(setting) !== '0') return context.skip();
     await sql`drop table if exists ${sql.id(FULLWIDTH)}`.execute(db);
     await sql`create table MIGRATIONS (id int primary key)`.execute(db);
     await sql`create table Migration_Lock (id int primary key)`.execute(db);
     expect(isMigratorTable('MIGRATIONS', 'mysql')).toBe(false);
-    await expect(connections.get<any>().selectFrom('MIGRATIONS').selectAll().execute()).rejects.toMatchObject({ reason: 'unmigrated' });
+    await expect(connections.get<any>().selectFrom('MIGRATIONS').selectAll().execute()).rejects.toMatchObject({
+      reason: 'unmigrated',
+    });
   });
 });

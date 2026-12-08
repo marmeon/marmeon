@@ -13,7 +13,10 @@ const Request = defineRequest({
     starts_at: r.localDateTime('Europe/Berlin').optional(),
     flag: r.boolean(),
     settings: r.object({ limit: r.integer().default(10), label: r.string() }),
-    contact: r.union([r.object({ kind: r.literal('mail'), address: r.string(), copies: r.integer().default(1) }), r.object({ kind: r.literal('post'), street: r.string() })]),
+    contact: r.union([
+      r.object({ kind: r.literal('mail'), address: r.string(), copies: r.integer().default(1) }),
+      r.object({ kind: r.literal('post'), street: r.string() }),
+    ]),
     rows: r.array(r.object({ size: r.integer(), note: r.string().default('') })),
   }),
 });
@@ -97,8 +100,8 @@ export function numbers(
   startsAt: Equal<typeof form.data.starts_at, string | undefined>,
   flag: Equal<typeof form.data.flag, boolean>,
   limit: Equal<typeof form.data.settings.limit, number | ''>,
-  size: Equal<typeof form.data.rows[number]['size'], number>,
-  note: Equal<typeof form.data.rows[number]['note'], string>,
+  size: Equal<(typeof form.data.rows)[number]['size'], number>,
+  note: Equal<(typeof form.data.rows)[number]['note'], string>,
   partIds: Equal<typeof part.data.resource_ids, number[]>,
   copies: Equal<Extract<typeof form.data.contact, { kind: 'mail' }>['copies'], number | ''>,
 ) {
@@ -117,7 +120,11 @@ export function numbers(
   form.set('resource_ids', ['1']);
   // The number input the forms page shows.
   const input = (
-    <input type="number" value={form.data.capacity ?? ''} onChange={(event) => form.set('capacity', event.target.value === '' ? '' : event.target.valueAsNumber)} />
+    <input
+      type="number"
+      value={form.data.capacity ?? ''}
+      onChange={(event) => form.set('capacity', event.target.value === '' ? '' : event.target.valueAsNumber)}
+    />
   );
   return [checked, direct, input];
 }
@@ -133,11 +140,34 @@ export function initial() {
     rows: [],
   });
   // @ts-expect-error — a field with a default is present in the form, so it belongs in `initial`
-  useForm<Resources>({ count: 1, ratio: 1, flag: false, settings: { limit: 10, label: '' }, contact: { kind: 'post', street: '' }, rows: [] });
-  // @ts-expect-error — also inside an object
-  useForm<Resources>({ count: 1, ratio: 1, resource_ids: [], flag: false, settings: { label: '' }, contact: { kind: 'post', street: '' }, rows: [] });
-  // @ts-expect-error — a numeric string is not a number
-  useForm<Resources>({ count: '1', ratio: 1, resource_ids: [], flag: false, settings: { limit: 10, label: '' }, contact: { kind: 'post', street: '' }, rows: [] });
+  useForm<Resources>({
+    count: 1,
+    ratio: 1,
+    flag: false,
+    settings: { limit: 10, label: '' },
+    contact: { kind: 'post', street: '' },
+    rows: [],
+  });
+  useForm<Resources>({
+    count: 1,
+    ratio: 1,
+    resource_ids: [],
+    flag: false,
+    // @ts-expect-error — also inside an object
+    settings: { label: '' },
+    contact: { kind: 'post', street: '' },
+    rows: [],
+  });
+  useForm<Resources>({
+    // @ts-expect-error — a numeric string is not a number
+    count: '1',
+    ratio: 1,
+    resource_ids: [],
+    flag: false,
+    settings: { limit: 10, label: '' },
+    contact: { kind: 'post', street: '' },
+    rows: [],
+  });
   return full;
 }
 
@@ -176,7 +206,11 @@ class PairsForm extends LabController {
 }
 
 /** A tuple's elements are paired with the output's by position: a default in the first does not make the second required. */
-export function tuples(form: FormHandle<PairsForm>, first: Equal<typeof form.data.pair[0]['n'], number | ''>, second: Equal<typeof form.data.pair[1]['n'], number | '' | undefined>) {
+export function tuples(
+  form: FormHandle<PairsForm>,
+  first: Equal<(typeof form.data.pair)[0]['n'], number | ''>,
+  second: Equal<(typeof form.data.pair)[1]['n'], number | '' | undefined>,
+) {
   const checked: true[] = [first, second];
   return checked;
 }

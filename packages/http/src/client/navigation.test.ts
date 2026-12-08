@@ -15,8 +15,13 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
   describe('Navigator — the history without props', () => {
     it('keeps only { component, url, scroll, key } in the entry’s state (+ its `index` in the History fallback) — never the props', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
-      win.handler = () => pageResponse(page('/settings/tokens', { plainText: 'marmeon_1|secret-token', email: 'ada@example.com' }, 'auth/AccessTokens'));
+
+      win.handler = () =>
+        pageResponse(
+          page('/settings/tokens', { plainText: 'marmeon_1|secret-token', email: 'ada@example.com' }, 'auth/AccessTokens'),
+        );
       const { navigator } = boot(win, page('/users/1', { email: 'ada@example.com' }));
+
       await navigator.visit('/settings/tokens');
 
       expect(win.entries.map((entry) => entry.url)).toEqual([`${ORIGIN}/users/1`, `${ORIGIN}/settings/tokens`]);
@@ -24,18 +29,27 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
         expect(disk, 'props in a history entry').not.toContain('secret-token');
         expect(disk, 'props in a history entry').not.toContain('ada@example.com');
         // `index`: the entry's position the History fallback counts (for the navigation guard) — a number, like the scroll.
-        expect(Object.keys(JSON.parse(state)).sort()).toEqual(path === 'history' ? ['component', 'index', 'key', 'scroll', 'url'] : ['component', 'key', 'scroll', 'url']);
+        expect(Object.keys(JSON.parse(state)).sort()).toEqual(
+          path === 'history' ? ['component', 'index', 'key', 'scroll', 'url'] : ['component', 'key', 'scroll', 'url'],
+        );
         expect(isHistoryState(JSON.parse(state))).toBe(true);
       }
+
       // With the Navigation API, `history.state` stays null: the entry's state is the Navigation API's.
       if (path !== 'history') for (const entry of win.entries) expect(entry.history).toBe('null');
-      expect(JSON.parse(win.current.state)).toMatchObject({ component: 'auth/AccessTokens', url: '/settings/tokens', scroll: { x: 0, y: 0 } });
+      expect(JSON.parse(win.current.state)).toMatchObject({
+        component: 'auth/AccessTokens',
+        url: '/settings/tokens',
+        scroll: { x: 0, y: 0 },
+      });
     });
 
     it('goes back from memory, without a request', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/b', { name: 'b' }));
       const { navigator, visible } = boot(win, page('/a', { name: 'a' }));
+
       await navigator.visit('/b');
       const before = win.requests.length;
 
@@ -47,8 +61,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('remembers where the page being left was scrolled to', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/b'));
       const { navigator } = boot(win, page('/a'));
+
       win.scrollTo(0, 640);
       await navigator.visit('/b');
       expect(JSON.parse(win.entries[0]!.state).scroll).toEqual({ x: 0, y: 640 });
@@ -57,8 +73,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('after a reload or a session restore, Back asks the server — and shows what it answers now', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/settings/tokens', { plainText: 'marmeon_1|secret-token' }));
       const first = boot(win, page('/users/1', { email: 'ada@example.com' }));
+
       await first.navigator.visit('/settings/tokens');
       first.stop();
 
@@ -66,14 +84,23 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       win.handler = (url) => {
         // Signed out meanwhile: the server sends the login page for /users/1.
         expect(url).toBe(`${ORIGIN}/users/1`);
+
         return pageResponse(page('/login', { status: null }, 'auth/Login'));
       };
+
       const restored = boot(win, page('/settings/tokens', { plainText: null }));
       const requests = win.requests.length;
+
       win.back();
       await settle();
 
-      expect(win.requests.slice(requests)).toEqual([expect.objectContaining({ url: `${ORIGIN}/users/1`, method: 'GET', headers: expect.objectContaining({ [PAGE_HEADER]: PROTOCOL_VERSION }) })]);
+      expect(win.requests.slice(requests)).toEqual([
+        expect.objectContaining({
+          url: `${ORIGIN}/users/1`,
+          method: 'GET',
+          headers: expect.objectContaining({ [PAGE_HEADER]: PROTOCOL_VERSION }),
+        }),
+      ]);
       expect(restored.visible()).toMatchObject({ component: 'auth/Login', url: '/login' });
       expect(win.current.url).toBe(`${ORIGIN}/login`); // the entry is the login page now
       expect(JSON.parse(win.current.state).key).toBe(JSON.parse(win.entries[0]!.state).key);
@@ -81,6 +108,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('never shows the props a script left in history.state', async () => {
       const win = new FakeWindow(`${ORIGIN}/settings/tokens`);
+
       // Written by a script: the whole page, plain-text token included.
       win.history.pushState(page('/settings/tokens', { plainText: 'marmeon_1|secret-token' }), '', '/settings/tokens');
       win.history.pushState(null, '', '/login');
@@ -97,13 +125,16 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('keeps a bounded number of pages: the least recently shown is fetched again', async () => {
       const win = new FakeWindow(`${ORIGIN}/0`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname));
       const { navigator, visible } = boot(win, page('/0'), { cacheSize: 2 });
+
       await navigator.visit('/1');
       await navigator.visit('/2');
       expect(navigator.cachedPages).toBe(2);
 
       const requests = win.requests.length;
+
       win.back(); // /1 — still in memory
       await settle();
       expect(win.requests.length).toBe(requests);
@@ -116,6 +147,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('loads fully on 409 + x-marmeon-location and forgets every page kept in memory', async () => {
       const win = new FakeWindow(`${ORIGIN}/settings/tokens`);
       const { navigator } = boot(win, page('/settings/tokens', { plainText: 'marmeon_1|secret-token' }));
+
       win.handler = () => new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
       expect(await navigator.visit('/logout', { method: 'post' })).toBeUndefined();
       expect(win.loads).toEqual(['assign https://app.test/login']);
@@ -129,23 +161,28 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('a 409 for another version of the protocol loads fully exactly once — whatever the page still sends afterwards (no reload loop)', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       const { navigator } = boot(win, page('/a'));
-      win.handler = () => new Response(null, { status: 409, headers: { [LOCATION_HEADER]: `${ORIGIN}/b`, [RELOAD_HEADER]: 'version' } });
+
+      win.handler = () =>
+        new Response(null, { status: 409, headers: { [LOCATION_HEADER]: `${ORIGIN}/b`, [RELOAD_HEADER]: 'version' } });
       expect(await navigator.visit('/b')).toBeUndefined();
       expect(await navigator.visit('/c')).toBeUndefined();
       await navigator.reload();
       expect(win.loads).toEqual(['assign https://app.test/b']);
     });
 
-    it('follows the path of a new build\'s 409 onto its own origin', async () => {
+    it("follows the path of a new build's 409 onto its own origin", async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       const { navigator } = boot(win, page('/a'));
-      win.handler = () => new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/b?x=1', [RELOAD_HEADER]: 'version' } });
+
+      win.handler = () =>
+        new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/b?x=1', [RELOAD_HEADER]: 'version' } });
       expect(await navigator.visit('/b?x=1')).toBeUndefined();
       expect(win.loads).toEqual(['assign https://app.test/b?x=1']);
     });
 
     it('does not reload a document restored from the back/forward cache that was not left for a full load', () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       boot(win, page('/a'));
       win.dispatch('pageshow', { persisted: true });
       expect(win.loads).toEqual([]);
@@ -154,6 +191,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('hands visits to other sites to the browser — their answers are never read', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       const { navigator } = boot(win, page('/a'));
+
       expect(await navigator.visit('https://evil.test/x')).toBeUndefined();
       expect(win.requests).toEqual([]);
       expect(win.loads).toEqual(['assign https://evil.test/x']);
@@ -162,6 +200,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('ignores Back/Forward to a fragment’s entry (#section) on the same page', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       const { shown } = boot(win, page('/a'));
+
       win.entries.push(new FakeEntry(`${ORIGIN}/a#links`));
       win.forward();
       await settle();
@@ -181,6 +220,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
   function record(navigator: Navigator) {
     const events: string[] = [];
     const errors: VisitError[] = [];
+
     navigator.on('start', (visit) => events.push(`start ${visit.method} ${visit.url}`));
     navigator.on('progress', (progress) => events.push(`progress ${progress.percentage}`));
     navigator.on('success', (_page, visit) => events.push(`success ${visit.url}`));
@@ -188,6 +228,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     navigator.on('cancel', (visit) => events.push(`cancel ${visit.url}`));
     navigator.on('exception', (exception) => (events.push(`exception ${exception.type}`), errors.push(exception)));
     navigator.on('finish', (visit) => events.push(`finish ${visit.url}`));
+
     return { events, errors };
   }
 
@@ -196,7 +237,11 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
      * A navigator whose render of a page waits for its own `release()` — the page's view code still loading: the pages under
      * `/slow`, and those added to `hold`.
      */
-    function slowBoot(win: FakeWindow, initial: PageObject, options: Pick<ConstructorParameters<typeof Navigator>[0], 'loadLayers'> = {}) {
+    function slowBoot(
+      win: FakeWindow,
+      initial: PageObject,
+      options: Pick<ConstructorParameters<typeof Navigator>[0], 'loadLayers'> = {},
+    ) {
       const held = new Map<string, () => void>();
       const hold = new Set<string>();
       const shown: string[] = [];
@@ -211,22 +256,27 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
             owners.set(next.url, owner);
             await new Promise<void>((release) => held.set(next.url, release));
           }
+
           if (signal?.aborted) return;
           shown.push(next.url);
         },
       });
+
       navigator.start();
+
       return { navigator, held, hold, shown, owners };
     }
 
     it('lets a newer visit win when an older one’s view is still loading', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname));
       const { navigator, held, shown, owners } = slowBoot(win, page('/start'));
       const { events } = record(navigator);
       const length = win.entries.length;
 
       const older = navigator.visit('/slow-a');
+
       await settle();
       expect(held.has('/slow-a')).toBe(true);
       await navigator.visit('/b');
@@ -249,12 +299,15 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('lets Back win when the view of a visit is still loading', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname));
       const { navigator, held, shown } = slowBoot(win, page('/start'));
+
       await navigator.visit('/b');
       const length = win.entries.length;
 
       const older = navigator.visit('/slow-a');
+
       await settle();
       expect(held.has('/slow-a')).toBe(true);
       win.back();
@@ -271,8 +324,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('lets the later Back/Forward win when an earlier one’s view is still loading — and scrolls only for the later', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname));
       const { navigator, held, hold, shown } = slowBoot(win, page('/start'));
+
       await navigator.visit('/b');
       win.scroll(300);
       await navigator.visit('/c');
@@ -295,11 +350,13 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('lets a visit in the background lose to a foreground visit that landed while its view loaded', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname));
       const { navigator, held, shown } = slowBoot(win, page('/start'));
       const length = win.entries.length;
 
       const background = navigator.visit('/slow-a', { async: true });
+
       await settle();
       expect(held.has('/slow-a')).toBe(true);
       await navigator.visit('/b');
@@ -315,17 +372,23 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('keeps the messages of a page still loading until that page is on screen — a dropped render fires none', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
       const message = { id: 'm1', key: 'toast', data: { message: 'Saved.' } };
+
       win.handler = (url) => {
         const path = new URL(url).pathname;
+
         return pageResponse(path === '/slow-c' ? { ...page(path), flash: [message] as never } : page(path));
       };
+
       const { navigator, held } = slowBoot(win, page('/start'));
       const fired: string[] = [];
+
       navigator.on('flash', (flash) => fired.push(flash.id));
 
       const older = navigator.visit('/slow-a');
+
       await settle();
       const newer = navigator.visit('/slow-c');
+
       await settle();
       held.get('/slow-a')!();
       expect(await older).toBeUndefined();
@@ -340,15 +403,20 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('keeps the messages of a page still loading when a request in the background ends meanwhile', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
       const message = { id: 'm1', key: 'toast', data: { message: 'Saved.' } };
+
       win.handler = (url) => {
         const path = new URL(url).pathname;
+
         return pageResponse(path === '/slow-c' ? { ...page(path), flash: [message] as never } : page(path));
       };
+
       const { navigator, held } = slowBoot(win, page('/start'));
       const fired: string[] = [];
+
       navigator.on('flash', (flash) => fired.push(flash.id));
 
       const newer = navigator.visit('/slow-c');
+
       await settle();
       expect(held.has('/slow-c')).toBe(true);
       await navigator.visit('/d', { async: true });
@@ -361,12 +429,15 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('keeps a background visit from landing while the newest draw is still held — a stale draw ending does not end it', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname));
       const { navigator, held, shown } = slowBoot(win, page('/start'));
 
       const stale = navigator.visit('/slow-a');
+
       await settle();
       const newest = navigator.visit('/slow-b');
+
       await settle();
       held.get('/slow-a')!();
       expect(await stale).toBeUndefined();
@@ -380,16 +451,21 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('does not cancel a visit when a layer closes (Escape) while its view is loading — the page lands', async () => {
       const win = new FakeWindow(`${ORIGIN}/start`);
+
       win.handler = (url) => {
         const path = new URL(url).pathname;
+
         return pageResponse(path === '/edit' ? { ...page(path), layer: { key: path, base: '/start' } } : page(path));
       };
+
       const { navigator, held, shown } = slowBoot(win, page('/start'));
       const { events } = record(navigator);
+
       await navigator.visit('/edit', { layer: true });
       expect(navigator.layers).toHaveLength(1);
 
       const visit = navigator.visit('/slow-a');
+
       await settle();
       expect(held.has('/slow-a')).toBe(true);
       await navigator.layers[0]!.close();
@@ -397,6 +473,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
       held.get('/slow-a')!();
       const landed = await visit;
+
       await settle();
       expect(landed?.url).toBe('/slow-a');
       expect(shown.at(-1)).toBe('/slow-a');
@@ -406,10 +483,12 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('reports start and finish of a visit — per visit too', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/b'));
       const { navigator } = boot(win, page('/a'));
       const { events } = record(navigator);
       const own: string[] = [];
+
       await navigator.visit('/b', {
         onStart: () => own.push('start'),
         onSuccess: () => own.push('success'),
@@ -423,12 +502,19 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('reports validation errors as `error` — the page with them is shown', async () => {
       const win = new FakeWindow(`${ORIGIN}/edit`);
+
       // A failed form: the server redirects back, the page carries the errors.
       win.handler = () => pageResponse(page('/edit', { errors: { name: ['The name is required.'] } }));
       const { navigator, visible } = boot(win, page('/edit', { errors: {} }));
       const { events } = record(navigator);
       const own: unknown[] = [];
-      const shown = await navigator.visit('/edit', { method: 'put', data: { name: '' }, onError: (errors) => void own.push(errors), onSuccess: () => void own.push('success') });
+      const shown = await navigator.visit('/edit', {
+        method: 'put',
+        data: { name: '' },
+        onError: (errors) => void own.push(errors),
+        onSuccess: () => void own.push('success'),
+      });
+
       expect(events).toEqual(['start put /edit', 'error name', 'finish /edit']);
       expect(own).toEqual([{ name: ['The name is required.'] }]);
       expect(shown).toBe(visible());
@@ -436,15 +522,22 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('turns a network failure into an exception event — not a rejection — and leaves page and history as they are', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => {
         throw new TypeError('Failed to fetch');
       };
+
       const { navigator, shown } = boot(win, page('/a'));
       const { events, errors } = record(navigator);
       const own: VisitError[] = [];
       const invalid: unknown[] = [];
 
-      await expect(navigator.visit('/b', { onException: (exception) => void own.push(exception), onError: (errors) => void invalid.push(errors) })).resolves.toBeUndefined();
+      await expect(
+        navigator.visit('/b', {
+          onException: (exception) => void own.push(exception),
+          onError: (errors) => void invalid.push(errors),
+        }),
+      ).resolves.toBeUndefined();
       expect(invalid).toEqual([]);
       expect(events).toEqual(['start get /b', 'exception network', 'finish /b']);
       expect(errors[0]).toMatchObject({ type: 'network', visit: { url: '/b', method: 'get' }, cause: expect.any(TypeError) });
@@ -456,7 +549,12 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('reports a 5xx with the server’s error page — the page on screen stays, no history entry', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
-      const errorPage = page('/b', { status: 500, title: 'Server Error', message: 'boom', exception: { name: 'Error', message: 'boom', stack: '…' } }, 'system/errors/Error');
+      const errorPage = page(
+        '/b',
+        { status: 500, title: 'Server Error', message: 'boom', exception: { name: 'Error', message: 'boom', stack: '…' } },
+        'system/errors/Error',
+      );
+
       win.handler = () => new Response(JSON.stringify(errorPage), { status: 500, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
       const { navigator, shown } = boot(win, page('/a'));
       const { events, errors } = record(navigator);
@@ -473,9 +571,11 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('gives callbacks and listeners the page as PageInfo — no wire fields', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/b'));
       const { navigator } = boot(win, page('/a'));
       const seen: object[] = [];
+
       navigator.on('success', (next) => {
         // @ts-expect-error `version` is a wire field: apps use `useNewVersion()` / `on('version')`
         void next.version;
@@ -497,9 +597,11 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('hands plain HTML of a 5xx (a proxy, say) to the exception event instead of loading it', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => new Response('<h1>502 Bad Gateway</h1>', { status: 502, headers: { 'content-type': 'text/html' } });
       const { navigator } = boot(win, page('/a'));
       const { errors } = record(navigator);
+
       await navigator.visit('/b');
       expect(errors[0]).toMatchObject({ type: 'server', status: 502, page: undefined, html: '<h1>502 Bad Gateway</h1>' });
       expect(win.loads).toEqual([]);
@@ -507,7 +609,9 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('keeps the page when the answer to a form is no page — a proxy’s 413 as HTML, a 429 as JSON — and loads nothing', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
-      win.handler = () => new Response('<h1>413 Payload Too Large</h1>', { status: 413, headers: { 'content-type': 'text/html' } });
+
+      win.handler = () =>
+        new Response('<h1>413 Payload Too Large</h1>', { status: 413, headers: { 'content-type': 'text/html' } });
       const { navigator, shown } = boot(win, page('/a'));
       const { events, errors } = record(navigator);
 
@@ -531,20 +635,29 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('loads a download a write redirected to — fetch path and upload path — instead of reporting an exception', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => {
-        const response = new Response('%PDF-1.7', { status: 200, headers: { 'content-type': 'application/pdf', 'content-disposition': 'attachment' } });
+        const response = new Response('%PDF-1.7', {
+          status: 200,
+          headers: { 'content-type': 'application/pdf', 'content-disposition': 'attachment' },
+        });
+
         Object.defineProperty(response, 'redirected', { value: true });
         Object.defineProperty(response, 'url', { value: `${ORIGIN}/files/notes.pdf` });
+
         return response;
       };
+
       const { navigator } = boot(win, page('/a'));
       const { errors } = record(navigator);
+
       await navigator.visit('/export', { method: 'post' });
       expect(errors).toEqual([]);
       expect(win.loads).toEqual([`assign ${ORIGIN}/files/notes.pdf`]);
 
       // Over XHR (an upload) the response is rebuilt: `redirected` is false, only its URL differs from the write's.
       const upload = new FakeWindow(`${ORIGIN}/a`);
+
       upload.XMLHttpRequest = class FakeXhr extends EventTarget {
         readonly upload = new EventTarget();
         status = 0;
@@ -556,6 +669,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
         getAllResponseHeaders() {
           return 'content-type: application/pdf\r\n';
         }
+
         abort() {}
         send() {
           Object.assign(this, { status: 200, responseText: '%PDF-1.7', responseURL: `${ORIGIN}/files/notes.pdf` });
@@ -565,6 +679,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       const second = boot(upload, page('/a'));
       const seen = record(second.navigator);
       const data = new FormData();
+
       data.append('file', new Blob(['…']), 'f.txt');
       await second.navigator.visit('/export', { method: 'post', data, onProgress: () => {} });
       expect(seen.errors).toEqual([]);
@@ -573,9 +688,11 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('still loads a read’s answer that is no page (a download) fully', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => new Response('%PDF-1.7', { headers: { 'content-type': 'application/pdf' } });
       const { navigator } = boot(win, page('/a'));
       const { errors } = record(navigator);
+
       await navigator.visit('/report.pdf');
       expect(errors).toEqual([]);
       expect(win.loads).toEqual([`assign ${ORIGIN}/report.pdf`]);
@@ -583,9 +700,15 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('shows 4xx pages as pages (404, 403) — they are answers, not failures', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
-      win.handler = () => new Response(JSON.stringify(page('/missing', { status: 404 }, 'system/errors/Error')), { status: 404, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+
+      win.handler = () =>
+        new Response(JSON.stringify(page('/missing', { status: 404 }, 'system/errors/Error')), {
+          status: 404,
+          headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+        });
       const { navigator, visible } = boot(win, page('/a'));
       const { errors } = record(navigator);
+
       await navigator.visit('/missing');
       expect(errors).toEqual([]);
       expect(visible().component).toBe('system/errors/Error');
@@ -593,17 +716,28 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('cancels the older of two visits — the newer one wins', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = (url, init) =>
         url.endsWith('/slow')
-          ? new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+          ? new Promise((_resolve, reject) =>
+              init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))),
+            )
           : pageResponse(page('/fast'));
       const { navigator, visible } = boot(win, page('/a'));
       const { events } = record(navigator);
       const own: string[] = [];
       const slow = navigator.visit('/slow', { onCancel: () => own.push('cancelled') });
+
       await navigator.visit('/fast');
       expect(await slow).toBeUndefined();
-      expect(events).toEqual(['start get /slow', 'start get /fast', 'cancel /slow', 'finish /slow', 'success /fast', 'finish /fast']);
+      expect(events).toEqual([
+        'start get /slow',
+        'start get /fast',
+        'cancel /slow',
+        'finish /slow',
+        'success /fast',
+        'finish /fast',
+      ]);
       expect(own).toEqual(['cancelled']);
       expect(visible().url).toBe('/fast');
     });
@@ -611,6 +745,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('reports the upload progress of FormData — over XHR, the page headers included', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       const sent: { method: string; url: string; headers: Record<string, string>; body: unknown }[] = [];
+
       win.XMLHttpRequest = class FakeXhr extends EventTarget {
         readonly upload = new EventTarget();
         status = 0;
@@ -621,17 +756,25 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
         open(method: string, url: string) {
           this.#request = { method, url, headers: {} };
         }
+
         setRequestHeader(name: string, value: string) {
           this.#request.headers[name] = value;
         }
+
         getAllResponseHeaders() {
           return `content-type: application/json\r\n${PAGE_HEADER}: ${PROTOCOL_VERSION}\r\n`;
         }
+
         abort() {}
         send(body: unknown) {
           sent.push({ ...this.#request, body });
-          for (const loaded of [250, 1000]) this.upload.dispatchEvent(Object.assign(new Event('progress'), { loaded, total: 1000, lengthComputable: true }));
-          Object.assign(this, { status: 200, responseText: JSON.stringify(page('/a', { uploaded: true })), responseURL: `${ORIGIN}/a` });
+          for (const loaded of [250, 1000])
+            this.upload.dispatchEvent(Object.assign(new Event('progress'), { loaded, total: 1000, lengthComputable: true }));
+          Object.assign(this, {
+            status: 200,
+            responseText: JSON.stringify(page('/a', { uploaded: true })),
+            responseURL: `${ORIGIN}/a`,
+          });
           this.dispatchEvent(new Event('load'));
         }
       } as never;
@@ -639,24 +782,36 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       const { events } = record(navigator);
       const own: number[] = [];
       const data = new FormData();
+
       data.append('avatar', new Blob(['…'], { type: 'image/png' }), 'avatar.png');
 
       await navigator.visit('/a', { method: 'post', data, onProgress: (progress) => void own.push(progress.percentage!) });
       expect(events).toEqual(['start post /a', 'progress 25', 'progress 100', 'success /a', 'finish /a']);
       expect(own).toEqual([25, 100]);
-      expect(sent[0]).toMatchObject({ method: 'POST', url: `${ORIGIN}/a`, headers: { [PAGE_HEADER]: PROTOCOL_VERSION }, body: data });
+      expect(sent[0]).toMatchObject({
+        method: 'POST',
+        url: `${ORIGIN}/a`,
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+        body: data,
+      });
       expect(visible().props).toEqual({ uploaded: true });
     });
 
     it('sends data with a file in it as multipart, nested keys in brackets', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       let body: unknown;
+
       win.handler = (_url, init) => ((body = init.body), pageResponse(page('/a')));
       const { navigator } = boot(win, page('/a'));
       const avatar = new File(['…'], 'avatar.png', { type: 'image/png' });
-      await navigator.visit('/a', { method: 'post', data: { name: 'Ada', public: true, avatar, links: [{ url: 'https://ada.dev' }], note: null } });
+
+      await navigator.visit('/a', {
+        method: 'post',
+        data: { name: 'Ada', public: true, avatar, links: [{ url: 'https://ada.dev' }], note: null },
+      });
       expect(body).toBeInstanceOf(FormData);
       const form = body as FormData;
+
       expect([...form.keys()]).toEqual(['name', 'public', 'avatar', 'links[0][url]', 'note']);
       expect(form.get('public')).toBe('1');
       expect(form.get('avatar')).toBeInstanceOf(File);
@@ -665,8 +820,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('reload() fetches the current page again in place, keeping the scroll position', async () => {
       const win = new FakeWindow(`${ORIGIN}/a?tab=links`);
+
       win.handler = () => pageResponse(page('/a?tab=links', { fresh: true }));
       const { navigator, visible } = boot(win, page('/a?tab=links', { fresh: false }));
+
       win.scroll(400);
       await navigator.reload();
       expect(win.requests.at(-1)).toMatchObject({ url: `${ORIGIN}/a?tab=links`, method: 'GET' });
@@ -682,12 +839,14 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('takes over scroll restoration from the browser', () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       boot(win, page('/a'));
       expect(win.scrollRestoration).toBe('manual');
     });
 
     it('restores the window and every scroll-region on Back and Forward — new pages start at the top', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.regions = [
         { scrollLeft: 0, scrollTop: 0 },
         { scrollLeft: 0, scrollTop: 0 },
@@ -710,8 +869,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('a position still waiting to be saved never lands in the entry Back went to', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/b'));
       const { navigator } = boot(win, page('/a'));
+
       win.scroll(500);
       await navigator.visit('/b');
       win.scroll(300); // and Back right away, before the debounced save
@@ -724,8 +885,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('writes the position into the entry, so a reload or a session restore comes back to it', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.regions = [{ scrollLeft: 0, scrollTop: 0 }];
       const first = boot(win, page('/a'));
+
       win.scroll(700, 90);
       await debounce();
       // `scrollRegions` — not `regions`, the name islands' regions (which never go into the entry) would collide with.
@@ -743,8 +906,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('keeps the position with preserveScroll', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/a', { saved: true }));
       const { navigator } = boot(win, page('/a'));
+
       win.scroll(250);
       await navigator.visit('/a', { method: 'put', data: {}, preserveScroll: true });
       expect(win.scrollY).toBe(250);
@@ -752,17 +917,21 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('scrolls only after the page is on screen — render resolves first', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/b'));
       const order: string[] = [];
       const navigator = new Navigator({
         features: historyFeatures(win),
         initialPage: page('/a'),
-        window: Object.assign(win, { scrollTo: (x: number, y: number) => (order.push(`scroll ${y}`), FakeWindow.prototype.scrollTo.call(win, x, y)) }),
+        window: Object.assign(win, {
+          scrollTo: (x: number, y: number) => (order.push(`scroll ${y}`), FakeWindow.prototype.scrollTo.call(win, x, y)),
+        }),
         render: async () => {
           await new Promise((resolve) => setTimeout(resolve, 5));
           order.push('rendered');
         },
       });
+
       navigator.start();
       win.scroll(500);
       await navigator.visit('/b');
@@ -773,17 +942,24 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
   });
 
   describe('Navigator — deferred groups streamed with the document', () => {
-    const streamed = (): PageObject => ({ ...page('/users/1', { name: 'Ada' }), deferredProps: { default: ['activity'], slow: ['audit'] }, streamedProps: ['default'] });
+    const streamed = (): PageObject => ({
+      ...page('/users/1', { name: 'Ada' }),
+      deferredProps: { default: ['activity'], slow: ['audit'] },
+      streamedProps: ['default'],
+    });
 
     it('does not ask for a group the server streams — it lands what the adapter hands over, once the document has arrived', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.readyState = 'loading';
       win.handler = () => pageResponse(page('/users/1', { audit: ['log'] }));
       const { navigator, visible } = boot(win, streamed());
+
       await settle(); // the loading code is a chunk of its own
       // Only the group that is not streamed is asked for.
       expect(win.requests.map((request) => request.headers['x-marmeon-partial-data'])).toEqual(['audit']);
       const landing = navigator.receiveStreamed('default', { props: { activity: ['signed in'] } });
+
       await settle();
       // Still streaming: an update now would make the adapter render a part that is still on its way in the browser.
       expect(visible().props).not.toHaveProperty('activity');
@@ -796,8 +972,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('takes only the props of the group from a streamed block — never its component, URL or other props', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/users/1', { audit: ['log'] }));
       const { navigator, visible } = boot(win, streamed());
+
       await navigator.receiveStreamed('default', {
         component: 'Admin',
         url: '/admin',
@@ -811,8 +989,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('without streamedProps every group is asked for', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/users/1', {}));
       const { streamedProps: _streamed, ...withoutStreaming } = streamed();
+
       boot(win, withoutStreaming);
       await settle();
       expect(win.requests.map((request) => request.headers['x-marmeon-partial-data']).sort()).toEqual(['activity', 'audit']);
@@ -820,8 +1000,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('asks for a streamed group that did not come (null) — and takes nothing for a group it never waited for', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/users/1', { activity: ['fetched'], audit: ['log'] }));
       const { navigator, visible } = boot(win, streamed());
+
       await navigator.receiveStreamed('default', null);
       await settle();
       expect(win.requests.map((request) => request.headers['x-marmeon-partial-data']).sort()).toEqual(['activity', 'audit']);
@@ -836,13 +1018,16 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     function gate() {
       let open!: () => void;
       const opened = new Promise<void>((resolve) => (open = resolve));
+
       return { open, opened };
     }
 
     it('reload({ only }) asks for some props of the page on screen and merges them into it — in memory too, never in the history', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/users/1', { stats: { links: 3 } }));
       const { navigator, visible } = boot(win, page('/users/1', { name: 'Ada', errors: {} }));
+
       await navigator.reload({ only: ['stats'] });
 
       expect(win.requests.at(-1)!.headers).toMatchObject({
@@ -858,6 +1043,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       win.handler = () => pageResponse(page('/other'));
       await navigator.visit('/other');
       const requests = win.requests.length;
+
       win.back();
       await settle();
       expect(visible().props).toEqual({ name: 'Ada', errors: {}, stats: { links: 3 } });
@@ -866,20 +1052,41 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('sends except, and merges nothing when another page comes back (a redirect to the login)', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/login', { status: null }, 'auth/Login'));
       const { navigator, visible } = boot(win, page('/users/1', { name: 'Ada' }));
+
       await navigator.reload({ except: ['others'] });
-      expect(win.requests.at(-1)!.headers).toMatchObject({ 'x-marmeon-partial-component': 'pages/Show', 'x-marmeon-partial-except': 'others' });
+      expect(win.requests.at(-1)!.headers).toMatchObject({
+        'x-marmeon-partial-component': 'pages/Show',
+        'x-marmeon-partial-except': 'others',
+      });
       expect(win.requests.at(-1)!.headers).not.toHaveProperty('x-marmeon-partial-data');
       expect(visible()).toMatchObject({ component: 'auth/Login', props: { status: null } });
     });
 
     it('appends merge props, merges deepMerge props all the way down — unless reset', async () => {
       const win = new FakeWindow(`${ORIGIN}/people`);
-      const initial = { ...page('/people', { links: [1, 2], feed: { data: [1], meta: { page: 1 } }, total: 4 }), mergeProps: ['links'], deepMergeProps: ['feed'] };
-      win.handler = () => pageResponse({ ...page('/people?page=2', { links: [3, 4], feed: { data: [2], meta: { page: 2 } } }), mergeProps: ['links'], deepMergeProps: ['feed'] });
+      const initial = {
+        ...page('/people', { links: [1, 2], feed: { data: [1], meta: { page: 1 } }, total: 4 }),
+        mergeProps: ['links'],
+        deepMergeProps: ['feed'],
+      };
+
+      win.handler = () =>
+        pageResponse({
+          ...page('/people?page=2', { links: [3, 4], feed: { data: [2], meta: { page: 2 } } }),
+          mergeProps: ['links'],
+          deepMergeProps: ['feed'],
+        });
       const { navigator, visible } = boot(win, initial);
-      await navigator.visit('/people?page=2', { only: ['links', 'feed'], preserveState: true, preserveScroll: true, replace: true });
+
+      await navigator.visit('/people?page=2', {
+        only: ['links', 'feed'],
+        preserveState: true,
+        preserveScroll: true,
+        replace: true,
+      });
       expect(visible().props).toEqual({ links: [1, 2, 3, 4], feed: { data: [1, 2], meta: { page: 2 } }, total: 4 });
       expect(visible().url).toBe('/people?page=2');
 
@@ -890,10 +1097,13 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('a deferred prop does not hold up the first render: the page is shown without it, the group is loaded after', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
+
       win.handler = async () => {
         await slow.opened; // the server takes its time
+
         return pageResponse(page('/users/1', { activity: ['signed in'], errors: { stale: ['from the request before'] } }));
       };
+
       const events: string[] = [];
       const shown: PageObject[] = [];
       const navigator = new Navigator({
@@ -902,6 +1112,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
         window: win,
         render: async (next) => void shown.push(next),
       });
+
       navigator.on('start', (visit) => events.push(`start${visit.async ? ' async' : ''}`));
       navigator.on('success', () => events.push('success'));
       navigator.on('finish', (visit) => events.push(`finish${visit.async ? ' async' : ''}`));
@@ -912,7 +1123,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       expect(shown).toEqual([]);
       expect(navigator.page.props).not.toHaveProperty('activity');
       expect(win.requests).toHaveLength(1);
-      expect(win.requests[0]!.headers).toMatchObject({ 'x-marmeon-partial-component': 'pages/Show', 'x-marmeon-partial-data': 'activity' });
+      expect(win.requests[0]!.headers).toMatchObject({
+        'x-marmeon-partial-component': 'pages/Show',
+        'x-marmeon-partial-data': 'activity',
+      });
 
       slow.open();
       await settle();
@@ -925,13 +1139,21 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('loads groups in parallel, and lands a group in the page it was for — also after leaving it', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
+
       win.handler = async (url, init) => {
         const asked = (init.headers as Record<string, string>)['x-marmeon-partial-data'];
+
         if (asked === 'audit') await slow.opened;
         if (asked === undefined) return pageResponse(page('/other', { other: true }, 'pages/Other'));
+
         return pageResponse(page('/users/1', asked === 'audit' ? { audit: ['log'] } : { activity: ['a'], teams: ['t'] }));
       };
-      const { navigator, visible } = boot(win, { ...page('/users/1', { name: 'Ada' }), deferredProps: { default: ['activity', 'teams'], slow: ['audit'] } });
+
+      const { navigator, visible } = boot(win, {
+        ...page('/users/1', { name: 'Ada' }),
+        deferredProps: { default: ['activity', 'teams'], slow: ['audit'] },
+      });
+
       await settle();
       expect(win.requests.map((request) => request.headers['x-marmeon-partial-data'])).toEqual(['activity,teams', 'audit']);
       await settle();
@@ -945,6 +1167,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       await settle();
       expect(visible().props).toEqual({ other: true });
       const requests = win.requests.length;
+
       win.back();
       await settle();
       expect(visible().props).toEqual({ name: 'Ada', activity: ['a'], teams: ['t'], audit: ['log'] });
@@ -954,14 +1177,22 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('drops deferred props for a URL the entry no longer shows (a replacing visit to another user)', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
+
       win.handler = async (url, init) => {
         if ((init.headers as Record<string, string>)['x-marmeon-partial-data'] === 'activity') {
           await slow.opened;
+
           return pageResponse(page('/users/1', { activity: ['of user 1'] }));
         }
+
         return pageResponse(page('/users/2', { name: 'Grace' }));
       };
-      const { navigator, visible } = boot(win, { ...page('/users/1', { name: 'Ada' }), deferredProps: { default: ['activity'] } });
+
+      const { navigator, visible } = boot(win, {
+        ...page('/users/1', { name: 'Ada' }),
+        deferredProps: { default: ['activity'] },
+      });
+
       await navigator.visit('/users/2', { replace: true });
       slow.open();
       await settle();
@@ -972,15 +1203,20 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
       let signal: AbortSignal | undefined;
+
       win.handler = async (url, init) => {
         if ((init.headers as Record<string, string>)['x-marmeon-partial-data'] === 'activity') {
           signal = init.signal ?? undefined;
           await slow.opened;
+
           return pageResponse(page('/users/1', { activity: ['of ada'] }));
         }
+
         return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: `${ORIGIN}/login` } });
       };
+
       const { navigator, shown } = boot(win, { ...page('/users/1', { name: 'Ada' }), deferredProps: { default: ['activity'] } });
+
       await settle(); // the loading code is a chunk of its own: the group's request is out
       await navigator.visit('/logout', { method: 'post' });
       expect(win.loads).toEqual([`assign ${ORIGIN}/login`]);
@@ -992,11 +1228,13 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('loads the deferred props of a page a visit arrives at — and of one Back brings from the server', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = (url, init) =>
         (init.headers as Record<string, string>)['x-marmeon-partial-data'] === 'activity'
           ? pageResponse(page('/users/1', { activity: ['x'] }))
           : pageResponse({ ...page('/users/1', { name: 'Ada' }), deferredProps: { default: ['activity'] } });
       const { navigator, visible } = boot(win, page('/a'));
+
       await navigator.visit('/users/1');
       await settle();
       expect(visible().props).toEqual({ name: 'Ada', activity: ['x'] });
@@ -1007,6 +1245,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
   function gate() {
     let open!: () => void;
     const opened = new Promise<void>((resolve) => (open = resolve));
+
     return { open, opened };
   }
 
@@ -1019,19 +1258,27 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       let next = 0;
       const patchTarget: PatchTarget = {
         add: () => (calls.push('add'), ++next),
-        settle: (ids, commit, options) => void calls.push(`settle ${ids.join(',')} ${commit ? 'commit' : 'drop'}${options?.quiet ? ' quiet' : ''}`),
+        settle: (ids, commit, options) =>
+          void calls.push(`settle ${ids.join(',')} ${commit ? 'commit' : 'drop'}${options?.quiet ? ' quiet' : ''}`),
         revalidate: async () => undefined,
       };
+
       return { calls, patchTarget };
     }
 
     it('the core shows them while the visit is under way, and takes them out with its answer — no feature attached', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
+
       win.handler = async () => (await slow.opened, pageResponse(page('/users/1', { name: 'Grace' })));
       const { navigator } = boot(win, page('/users/1'), { features: [] });
       const { calls, patchTarget } = target();
-      const visiting = navigator.visit('/users/1', { method: 'put', data: {}, optimistic: { target: patchTarget, patch: () => ({ name: 'Saving…' }) } });
+      const visiting = navigator.visit('/users/1', {
+        method: 'put',
+        data: {},
+        optimistic: { target: patchTarget, patch: () => ({ name: 'Saving…' }) },
+      });
+
       await settle();
       expect(calls).toEqual(['add']);
       slow.open();
@@ -1042,10 +1289,19 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('a visit that fails rolls its patches back', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => Promise.reject(new TypeError('offline'));
       const { navigator } = boot(win, page('/users/1'), { features: [] });
       const { calls, patchTarget } = target();
-      await navigator.visit('/users/1', { method: 'put', data: {}, optimistic: [{ target: patchTarget, patch: () => ({}) }, { target: patchTarget, patch: () => ({}) }] });
+
+      await navigator.visit('/users/1', {
+        method: 'put',
+        data: {},
+        optimistic: [
+          { target: patchTarget, patch: () => ({}) },
+          { target: patchTarget, patch: () => ({}) },
+        ],
+      });
       expect(calls).toEqual(['add', 'add', 'settle 1,2 drop']);
     });
   });
@@ -1053,13 +1309,22 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
   describe('Navigator — prefetching', () => {
     it('fetches a page ahead (GET, Purpose: prefetch) — the visit shows it without asking again', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname, { name: 'Grace' }));
       const { navigator, visible } = boot(win, page('/users/1', { name: 'Ada' }));
+
       await navigator.use(prefetch).prefetch('/users/2');
-      expect(win.requests).toEqual([{ url: `${ORIGIN}/users/2`, method: 'GET', headers: expect.objectContaining({ [PAGE_HEADER]: PROTOCOL_VERSION, purpose: 'prefetch' }) }]);
+      expect(win.requests).toEqual([
+        {
+          url: `${ORIGIN}/users/2`,
+          method: 'GET',
+          headers: expect.objectContaining({ [PAGE_HEADER]: PROTOCOL_VERSION, purpose: 'prefetch' }),
+        },
+      ]);
       expect(visible().props).toEqual({ name: 'Ada' }); // fetched, not shown
 
       const events: string[] = [];
+
       await navigator.visit('/users/2', { onSuccess: () => events.push('success'), onFinish: () => events.push('finish') });
       expect(visible().props).toEqual({ name: 'Grace' });
       expect(win.requests).toHaveLength(1);
@@ -1072,14 +1337,19 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('a visit while the prefetch is still under way waits for it — one request, not two', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
+
       win.handler = async () => {
         await slow.opened;
+
         return pageResponse(page('/users/2', { name: 'Grace' }));
       };
+
       const { navigator, visible } = boot(win, page('/users/1'));
+
       void navigator.use(prefetch).prefetch('/users/2');
       void navigator.use(prefetch).prefetch('/users/2'); // hovered again: still the one request
       const visiting = navigator.visit('/users/2');
+
       slow.open();
       await visiting;
       expect(visible().props).toEqual({ name: 'Grace' });
@@ -1088,16 +1358,24 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('a press on a link fetched ahead asks nothing again — once loaded, the prefetch code prefetches at once', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname, { name: 'Grace' }));
       // The page takes a moment to render (React commits later): the visit is under way a while after it took the page.
       const rendered = gate();
-      const navigator = new Navigator({ initialPage: page('/users/1'), window: win, render: () => rendered.opened, features: historyFeatures(win) });
+      const navigator = new Navigator({
+        initialPage: page('/users/1'),
+        window: win,
+        render: () => rendered.opened,
+        features: historyFeatures(win),
+      });
+
       navigator.start();
       await prefetchWith(navigator, '/users/2'); // hovered: the code loads, the page comes
       // Pressed (the link prefetches on mousedown, for touch screens), then clicked: the press must find the page fetched ahead
       // before the click's visit takes it — else it fetches it once more, for nobody.
       const pressed = prefetchWith(navigator, '/users/2');
       const visiting = navigator.visit('/users/2');
+
       await pressed;
       rendered.open();
       await visiting;
@@ -1109,15 +1387,25 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('the very first press (no hover before, the prefetch code not here yet) asks once — the click’s visit, not a prefetch for nobody', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
+
       win.handler = async (url) => {
         await slow.opened;
+
         return pageResponse(page(new URL(url).pathname, { name: 'Grace' }));
       };
-      const navigator = new Navigator({ initialPage: page('/users/1'), window: win, render: async () => undefined, features: historyFeatures(win) });
+
+      const navigator = new Navigator({
+        initialPage: page('/users/1'),
+        window: win,
+        render: async () => undefined,
+        features: historyFeatures(win),
+      });
+
       navigator.start();
       // Pressed (a touch screen, or a click without a hover first): the prefetch code starts loading — then the click's visit goes.
       const pressed = prefetchWith(navigator, '/users/2');
       const visiting = navigator.visit('/users/2');
+
       await settle();
       slow.open();
       await Promise.all([pressed, visiting]);
@@ -1128,9 +1416,12 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('never prefetches anything but a GET — nor another site', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
+
       win.handler = () => pageResponse(page('/x'));
       const { navigator } = boot(win, page('/users/1'));
-      for (const method of ['post', 'put', 'patch', 'delete', 'POST']) await navigator.use(prefetch).prefetch('/logout', { method } as never);
+
+      for (const method of ['post', 'put', 'patch', 'delete', 'POST'])
+        await navigator.use(prefetch).prefetch('/logout', { method } as never);
       await navigator.use(prefetch).prefetch('https://elsewhere.test/page');
       await navigator.use(prefetch).prefetch('/users/1'); // the page on screen
       expect(win.requests).toEqual([]);
@@ -1139,8 +1430,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     it('uses a prefetched page once, within cacheForMs — then the server is asked again', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       let n = 0;
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname, { n: ++n }));
       const { navigator, visible } = boot(win, page('/a'));
+
       await navigator.use(prefetch).prefetch('/b');
       await navigator.visit('/b');
       await navigator.visit('/a');
@@ -1159,14 +1452,21 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
     ] as const)('after a hard page change — %s — a prefetched protected page is never shown', async (_, method) => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       let signedIn = true;
+
       win.handler = (url) => {
         if (url.endsWith('/logout')) {
           signedIn = false;
+
           return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
         }
-        return signedIn ? pageResponse(page('/settings/security', { email: 'ada@example.com' }, 'auth/Security')) : pageResponse(page('/login', {}, 'auth/Login'));
+
+        return signedIn
+          ? pageResponse(page('/settings/security', { email: 'ada@example.com' }, 'auth/Security'))
+          : pageResponse(page('/login', {}, 'auth/Login'));
       };
+
       const { navigator, visible } = boot(win, page('/users/1', { name: 'Ada' }));
+
       await navigator.use(prefetch).prefetch('/settings/security');
       expect(navigator.use(prefetch).size).toBe(1);
       await navigator.visit('/logout', { method });
@@ -1185,14 +1485,18 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       const win = new FakeWindow(`${ORIGIN}/users/1`);
       const slow = gate();
       let signal: AbortSignal | undefined;
+
       win.handler = async (url, init) => {
         if (init.method === 'POST') return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
         signal = init.signal ?? undefined;
         await slow.opened;
+
         return pageResponse(page('/settings/security', { email: 'ada@example.com' }));
       };
+
       const { navigator } = boot(win, page('/users/1'));
       const prefetching = navigator.use(prefetch).prefetch('/settings/security');
+
       await navigator.visit('/logout', { method: 'post' });
       expect(signal?.aborted).toBe(true);
       slow.open();
@@ -1209,10 +1513,12 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
           throw new TypeError('Failed to fetch');
         },
       ];
+
       for (const answer of answers) {
         win.handler = answer;
         const { navigator, stop } = boot(win, page('/a'));
         const exceptions: unknown[] = [];
+
         navigator.on('exception', (exception) => exceptions.push(exception));
         navigator.on('start', (visit) => exceptions.push(visit));
         await navigator.use(prefetch).prefetch('/b');
@@ -1221,17 +1527,25 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
         expect(navigator.use(prefetch).size).toBe(0);
         stop();
       }
+
       // A 5xx error page with the page header is not kept either.
-      win.handler = () => new Response(JSON.stringify(page('/b', {}, 'system/errors/Error')), { status: 500, headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
+      win.handler = () =>
+        new Response(JSON.stringify(page('/b', {}, 'system/errors/Error')), {
+          status: 500,
+          headers: { [PAGE_HEADER]: PROTOCOL_VERSION },
+        });
       const { navigator } = boot(win, page('/a'));
+
       await navigator.use(prefetch).prefetch('/b');
       expect(navigator.use(prefetch).size).toBe(0);
     });
 
     it('a form (non-GET visit) drops every prefetched page — what they show may have changed', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = (url, init) => pageResponse(page(init.method === 'POST' ? '/a' : new URL(url).pathname));
       const { navigator } = boot(win, page('/a'));
+
       await navigator.use(prefetch).prefetch('/b');
       await navigator.use(prefetch).prefetch('/c');
       expect(navigator.use(prefetch).size).toBe(2);
@@ -1241,8 +1555,10 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('takes data into the query string — and never a prefetch for a partial reload or a visit with its own headers', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = (url) => pageResponse(page(new URL(url).pathname + new URL(url).search));
       const { navigator } = boot(win, page('/a'));
+
       await navigator.use(prefetch).prefetch('/b', { data: { tab: 'links' } });
       expect(win.requests[0]!.url).toBe(`${ORIGIN}/b?tab=links`);
       await navigator.visit('/b?tab=links', { headers: { 'x-custom': '1' } });
@@ -1255,16 +1571,22 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       const win = new FakeWindow(`${ORIGIN}/a`);
       const slow = gate();
       const cancelled: string[] = [];
+
       win.handler = async (url, init) => {
         if ((init.headers as Record<string, string>)['x-marmeon-partial-data'] === 'count') {
           await slow.opened;
+
           return pageResponse(page('/a', { count: 2 }));
         }
+
         return pageResponse(page('/b', { name: 'b' }));
       };
+
       const { navigator, visible } = boot(win, page('/a', { count: 1 }));
+
       navigator.on('cancel', (visit) => cancelled.push(visit.url));
       const poll = navigator.reload({ only: ['count'], async: true });
+
       await navigator.visit('/b'); // the user moves on meanwhile
       slow.open();
       expect(await poll).toBeUndefined();
@@ -1274,9 +1596,11 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('an async reload of the page on screen merges in place, without a progress-bar visit', async () => {
       const win = new FakeWindow(`${ORIGIN}/a`);
+
       win.handler = () => pageResponse(page('/a', { count: 2 }));
       const { navigator, visible } = boot(win, page('/a', { count: 1, name: 'a' }));
       const visits: unknown[] = [];
+
       navigator.on('start', (visit) => visits.push(visit));
       await navigator.reload({ only: ['count'], async: true });
       expect(visible().props).toEqual({ count: 2, name: 'a' });
@@ -1285,23 +1609,33 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
     it('"load more": reload({ data, only, preserveUrl }) appends the next page — the URL stays, Back/Forward keep what was loaded, a reload starts over', async () => {
       const win = new FakeWindow(`${ORIGIN}/people`);
-      const people = (cursor: string | null) => (cursor === null ? [{ id: 1 }, { id: 2 }] : cursor === 'c2' ? [{ id: 3 }, { id: 4 }] : [{ id: 5 }]);
+      const people = (cursor: string | null) =>
+        cursor === null ? [{ id: 1 }, { id: 2 }] : cursor === 'c2' ? [{ id: 3 }, { id: 4 }] : [{ id: 5 }];
       const next = (cursor: string | null) => (cursor === null ? 'c2' : cursor === 'c2' ? 'c3' : null);
+
       win.handler = (url) => {
         const { pathname, search, searchParams } = new URL(url);
+
         if (pathname === '/other') return pageResponse(page('/other', {}, 'pages/Other'));
         const cursor = searchParams.get('cursor');
+
         return pageResponse({
           ...page(pathname + search, { list: { data: people(cursor), meta: { nextCursor: next(cursor) } } }),
           deepMergeProps: ['list'],
           matchPropsOn: ['list.data.id'],
         });
       };
-      const first = (cursor: string | null) => ({ ...page('/people', { list: { data: people(cursor), meta: { nextCursor: next(cursor) } } }) });
+
+      const first = (cursor: string | null) => ({
+        ...page('/people', { list: { data: people(cursor), meta: { nextCursor: next(cursor) } } }),
+      });
       const { navigator, visible, stop } = boot(win, first(null));
+
       await navigator.reload({ data: { cursor: 'c2' }, only: ['list'], preserveUrl: true });
       expect(win.requests[0]!.url).toBe(`${ORIGIN}/people?cursor=c2`);
-      expect(visible().props).toEqual({ list: { data: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }], meta: { nextCursor: 'c3' } } });
+      expect(visible().props).toEqual({
+        list: { data: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }], meta: { nextCursor: 'c3' } },
+      });
       expect(visible().url).toBe('/people');
       expect(win.entries.map((entry) => entry.url)).toEqual([`${ORIGIN}/people`]);
       // As a link (`<Link href="?cursor=c3" only preserveUrl>`): a visit, not a reload — still no new entry.
@@ -1311,6 +1645,7 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
 
       await navigator.visit('/other');
       const requests = win.requests.length;
+
       win.back();
       await settle();
       expect((visible().props.list as { data: unknown[] }).data).toHaveLength(5); // from memory, as it was left
@@ -1319,26 +1654,55 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       // A reload of the tab: a new document on /people — the server sends the first page, nothing appended.
       stop();
       const reloaded = boot(win, first(null));
+
       expect((reloaded.visible().props.list as { data: unknown[] }).data).toEqual([{ id: 1 }, { id: 2 }]);
     });
 
     it('the same page fetched twice is merged without duplicates (matchPropsOn) — items with a known key take the old one’s place', () => {
-      const current = page('/people', { list: { data: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], meta: { next: 'c2' } }, flat: [{ id: 1 }] });
+      const current = page('/people', {
+        list: {
+          data: [
+            { id: 1, name: 'a' },
+            { id: 2, name: 'b' },
+          ],
+          meta: { next: 'c2' },
+        },
+        flat: [{ id: 1 }],
+      });
       const again: PageObject = {
-        ...page('/people', { list: { data: [{ id: 2, name: 'b2' }, { id: 3, name: 'c' }], meta: { next: 'c3' } }, flat: [{ id: 1 }, { id: 9 }] }),
+        ...page('/people', {
+          list: {
+            data: [
+              { id: 2, name: 'b2' },
+              { id: 3, name: 'c' },
+            ],
+            meta: { next: 'c3' },
+          },
+          flat: [{ id: 1 }, { id: 9 }],
+        }),
         deepMergeProps: ['list'],
         mergeProps: ['flat'],
         matchPropsOn: ['list.data.id', 'flat.id'],
       };
       const once = mergePage(current, again);
       const twice = mergePage(once, again);
+
       for (const merged of [once, twice]) {
-        expect(merged.props.list).toEqual({ data: [{ id: 1, name: 'a' }, { id: 2, name: 'b2' }, { id: 3, name: 'c' }], meta: { next: 'c3' } });
+        expect(merged.props.list).toEqual({
+          data: [
+            { id: 1, name: 'a' },
+            { id: 2, name: 'b2' },
+            { id: 3, name: 'c' },
+          ],
+          meta: { next: 'c3' },
+        });
         expect(merged.props.flat).toEqual([{ id: 1 }, { id: 9 }]);
       }
+
       expect(twice.matchPropsOn).toEqual(['list.data.id', 'flat.id']);
       // Without a key to match on, the same page twice is appended twice (what matchOn is for).
       const { matchPropsOn: _, ...unmatched } = again;
+
       expect((mergePage(mergePage(current, unmatched), unmatched).props.list as { data: unknown[] }).data).toHaveLength(6);
     });
   });

@@ -8,7 +8,17 @@ import { rules as r } from '@marmeon/validation';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { migratorConnection } from './migrator-connection.ts';
-import { cursorPaginate, InvalidCursorError, Migrator, pageQuery, paginate, type Connections, type CursorEncrypter, type QueryEvent, type Timestamp } from './index.ts';
+import {
+  cursorPaginate,
+  InvalidCursorError,
+  Migrator,
+  pageQuery,
+  paginate,
+  type Connections,
+  type CursorEncrypter,
+  type QueryEvent,
+  type Timestamp,
+} from './index.ts';
 
 const modules: ModuleDefinition[] = [
   { name: 'auth', migrations: new URL('./__fixtures__/migrations/auth/', import.meta.url) },
@@ -25,8 +35,20 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
     await new Migrator(appOf(modules, '/'), connections).migrate();
     db = connections.get<FixtureTables>();
     for (let i = 1; i <= 12; i++) {
-      const user = await db.insertInto('users').values({ name: `User ${String(i).padStart(2, '0')}`, email: `u${i}@example.com` }).returning('id').executeTakeFirstOrThrow();
-      if (i <= 2) await db.insertInto('articles').values([{ user_id: user.id, title: 'a' }, { user_id: user.id, title: 'b' }]).execute();
+      const user = await db
+        .insertInto('users')
+        .values({ name: `User ${String(i).padStart(2, '0')}`, email: `u${i}@example.com` })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+
+      if (i <= 2)
+        await db
+          .insertInto('articles')
+          .values([
+            { user_id: user.id, title: 'a' },
+            { user_id: user.id, title: 'b' },
+          ])
+          .execute();
     }
   });
   afterAll(() => close());
@@ -42,19 +64,33 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
     const queries: QueryEvent[] = [];
     const stop = connections.onQuery((query) => queries.push(query));
     const page = await paginate(db, people(), { page: 2, perPage: 5 });
+
     stop();
     expect(page.data.map((person) => person.name)).toEqual(['User 06', 'User 07', 'User 08', 'User 09', 'User 10']);
     expect(page.meta).toEqual({ page: 2, perPage: 5, total: 12, lastPage: 3, from: 6, to: 10 });
     expectTypeOf(page.data[0]!).toEqualTypeOf<{ name: string } & { articles: { title: string }[] }>();
     const count = queries.find((query) => /count\(\*\)/.test(query.sql))!.sql;
+
     expect(count).not.toMatch(/order by|json/i);
   });
 
   it('keeps the filter in the count, and answers past the last page with no rows', async () => {
     const filtered = await paginate(db, people().where('users.name', 'like', 'User 1%'), { perPage: 2 });
+
     expect(filtered.meta).toEqual({ page: 1, perPage: 2, total: 3, lastPage: 2, from: 1, to: 2 });
-    expect((await paginate(db, people(), { page: 9, perPage: 5 })).meta).toEqual({ page: 9, perPage: 5, total: 12, lastPage: 3, from: null, to: null });
-    expect((await paginate(db, people().where('users.name', '=', 'nobody'))).meta).toMatchObject({ total: 0, lastPage: 1, from: null });
+    expect((await paginate(db, people(), { page: 9, perPage: 5 })).meta).toEqual({
+      page: 9,
+      perPage: 5,
+      total: 12,
+      lastPage: 3,
+      from: null,
+      to: null,
+    });
+    expect((await paginate(db, people().where('users.name', '=', 'nobody'))).meta).toMatchObject({
+      total: 0,
+      lastPage: 1,
+      from: null,
+    });
     await expect(paginate(db, people(), { page: 0 })).rejects.toThrow('page must be a whole number ≥ 1');
   });
 
@@ -62,12 +98,19 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
     // 4 articles by 2 authors: the same author twice is still one row of distinct author ids.
     const authors = () => db.selectFrom('articles').select('articles.user_id').distinct().orderBy('articles.user_id');
     const page = await paginate(db, authors(), { perPage: 1 });
+
     expect(page.meta).toMatchObject({ total: 2, lastPage: 2 });
     expect(page.data).toHaveLength(1);
   });
 
   it.runIf(driver === 'pgsql')('counts the pages of a distinctOn() query by its distinct rows', async () => {
-    const authors = db.selectFrom('articles').select(['articles.user_id', 'articles.title']).distinctOn('articles.user_id').orderBy('articles.user_id').orderBy('articles.title');
+    const authors = db
+      .selectFrom('articles')
+      .select(['articles.user_id', 'articles.title'])
+      .distinctOn('articles.user_id')
+      .orderBy('articles.user_id')
+      .orderBy('articles.title');
+
     expect((await paginate(db, authors, { perPage: 1 })).meta).toMatchObject({ total: 2, lastPage: 2 });
   });
 
@@ -76,35 +119,62 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
   it('pages by cursor through large tables — stable while rows are added', async () => {
     const ids = db.selectFrom('users').select(['id', 'name']);
     const first = await cursorPaginate(ids, { column: 'id', perPage: 5, encrypter });
+
     expect(first.data.map((u) => u.name)).toEqual(['User 01', 'User 02', 'User 03', 'User 04', 'User 05']);
     await db.insertInto('users').values({ name: 'User 00 (late)', email: 'late@example.com' }).execute(); // appended at the end
     const second = await cursorPaginate(ids, { column: 'id', perPage: 5, cursor: first.meta.nextCursor, encrypter });
+
     expect(second.data.map((u) => u.name)).toEqual(['User 06', 'User 07', 'User 08', 'User 09', 'User 10']);
     const third = await cursorPaginate(ids, { column: 'id', perPage: 5, cursor: second.meta.nextCursor, encrypter });
+
     expect(third.data.map((u) => u.name)).toEqual(['User 11', 'User 12', 'User 00 (late)']);
     expect(third.meta.nextCursor).toBeNull();
     const backwards = await cursorPaginate(ids, { column: 'id', perPage: 2, direction: 'desc', encrypter });
+
     expect(backwards.data.map((u) => u.name)).toEqual(['User 00 (late)', 'User 12']);
   });
 
   it('orders by its own columns only — an orderBy of the query does not come first', async () => {
-    const page = await cursorPaginate(db.selectFrom('users').select(['id', 'name']).orderBy('email', 'desc'), { column: 'id', perPage: 3, encrypter });
-    expect(page.data.map((u) => u.name), 'the query’s order came first').toEqual(['User 01', 'User 02', 'User 03']);
-    const next = await cursorPaginate(db.selectFrom('users').select(['id', 'name']).orderBy('email', 'desc'), { column: 'id', perPage: 3, cursor: page.meta.nextCursor, encrypter });
+    const page = await cursorPaginate(db.selectFrom('users').select(['id', 'name']).orderBy('email', 'desc'), {
+      column: 'id',
+      perPage: 3,
+      encrypter,
+    });
+
+    expect(
+      page.data.map((u) => u.name),
+      'the query’s order came first',
+    ).toEqual(['User 01', 'User 02', 'User 03']);
+    const next = await cursorPaginate(db.selectFrom('users').select(['id', 'name']).orderBy('email', 'desc'), {
+      column: 'id',
+      perPage: 3,
+      cursor: page.meta.nextCursor,
+      encrypter,
+    });
+
     expect(next.data.map((u) => u.name)).toEqual(['User 04', 'User 05', 'User 06']);
   });
 
   it('pages by a column that is not unique: the key (id) breaks the tie by itself — no row twice, none skipped', async () => {
     // Three people of the same name, across a page boundary (page 2 ends with the first of the four "User 05").
-    for (const email of ['twin1@example.com', 'twin2@example.com', 'twin3@example.com']) await db.insertInto('users').values({ name: 'User 05', email }).execute();
+    for (const email of ['twin1@example.com', 'twin2@example.com', 'twin3@example.com'])
+      await db.insertInto('users').values({ name: 'User 05', email }).execute();
     const byName = db.selectFrom('users').select(['id', 'name', 'email']).where('email', 'not like', 'late%');
     const seen: string[] = [];
     let cursor: string | null = null;
+
     do {
-      const page: { data: { email: string }[]; meta: { nextCursor: string | null } } = await cursorPaginate(byName, { column: 'name', perPage: 3, cursor, encrypter });
+      const page: { data: { email: string }[]; meta: { nextCursor: string | null } } = await cursorPaginate(byName, {
+        column: 'name',
+        perPage: 3,
+        cursor,
+        encrypter,
+      });
+
       seen.push(...page.data.map((u) => u.email));
       cursor = page.meta.nextCursor;
     } while (cursor);
+
     expect(seen).toHaveLength(15);
     expect(new Set(seen).size).toBe(15);
     expect(seen.slice(4, 8)).toEqual(['u5@example.com', 'twin1@example.com', 'twin2@example.com', 'twin3@example.com']);
@@ -113,28 +183,40 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
   it('pages by a nullable column: NULLs last in both directions, and a NULL is a cursor like any other (never page 1 again)', async () => {
     // Birthdays for some; the others have none — two pages of NULLs.
     const born = ['1990-05-01', '1985-01-01', null, '1990-05-01', null, '2001-12-24', null, null, '1970-07-07', null, null, null];
-    for (const [index, day] of born.entries()) await db.updateTable('users').set({ born_on: day }).where('email', '=', `u${index + 1}@example.com`).execute();
+
+    for (const [index, day] of born.entries())
+      await db
+        .updateTable('users')
+        .set({ born_on: day })
+        .where('email', '=', `u${index + 1}@example.com`)
+        .execute();
     const byBirthday = db.selectFrom('users').select(['id', 'email', 'born_on']).where('email', 'like', 'u%@example.com');
+
     for (const direction of ['asc', 'desc'] as const) {
       const seen: { email: string; born_on: string | null }[] = [];
       const cursors: string[] = [];
       let cursor: string | null = null;
+
       do {
-        const page: { data: { email: string; born_on: string | null }[]; meta: { nextCursor: string | null } } = await cursorPaginate(byBirthday, {
-          column: 'born_on',
-          perPage: 2,
-          cursor,
-          direction,
-          encrypter,
-        });
+        const page: { data: { email: string; born_on: string | null }[]; meta: { nextCursor: string | null } } =
+          await cursorPaginate(byBirthday, {
+            column: 'born_on',
+            perPage: 2,
+            cursor,
+            direction,
+            encrypter,
+          });
+
         seen.push(...page.data);
         cursor = page.meta.nextCursor;
         if (cursor) cursors.push(cursor);
         expect(cursors.length, 'paging never ends: a NULL cursor starts over').toBeLessThan(10);
       } while (cursor);
+
       expect(seen.map((row) => row.email).sort()).toEqual(born.map((_, index) => `u${index + 1}@example.com`).sort());
       const days = seen.map((row) => (row.born_on === null ? null : String(row.born_on).slice(0, 10)));
       const dated = born.filter((day) => day !== null).sort();
+
       expect(days).toEqual([...(direction === 'asc' ? dated : dated.reverse()), null, null, null, null, null, null, null]);
     }
   });
@@ -144,6 +226,7 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
     const { meta } = await cursorPaginate(byEmail, { column: 'email', perPage: 1, encrypter });
     // The cursor read as plain base64url holds no value of the row it ends at.
     const readable = Buffer.from(meta.nextCursor!, 'base64url').toString('latin1');
+
     expect(readable, 'the cursor shows the last row').not.toContain('"u10@example.com"');
     expect(readable).not.toContain('@example.com');
   });
@@ -156,9 +239,11 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
         () => undefined,
         (error: unknown) => error,
       );
+
       expect(failure, `cursor ${value.slice(0, 12)}… was taken`).toBeInstanceOf(InvalidCursorError);
       expect((failure as InvalidCursorError).status).toBe(400);
     };
+
     await rejected(`${cursor.slice(0, -2)}${cursor.at(-2) === 'A' ? 'B' : 'A'}${cursor.at(-1)}`);
     await rejected('not-a-cursor');
     await rejected(Buffer.from(JSON.stringify(['u10@example.com', 10])).toString('base64url'));
@@ -171,9 +256,16 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
   it('a named list takes only its own cursors — another list with the same order is a 400', async () => {
     const byEmail = db.selectFrom('users').select(['id', 'email']).where('email', 'like', 'u%@example.com');
     const page = (list: string | undefined, cursor?: string) =>
-      cursorPaginate(byEmail, { column: 'email', perPage: 1, encrypter, ...(list === undefined ? {} : { name: list }), ...(cursor ? { cursor } : {}) });
+      cursorPaginate(byEmail, {
+        column: 'email',
+        perPage: 1,
+        encrypter,
+        ...(list === undefined ? {} : { name: list }),
+        ...(cursor ? { cursor } : {}),
+      });
     const members = (await page('table:members')).meta.nextCursor!;
     const staff = (await page('table:staff')).meta.nextCursor!;
+
     // Its own goes on; another list's — the same columns, the same direction — does not decrypt.
     expect((await page('table:members', members)).data).toHaveLength(1);
     await expect(page('table:members', staff)).rejects.toBeInstanceOf(InvalidCursorError);
@@ -184,25 +276,44 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
   });
 
   it('needs the key selected — it orders by it last', async () => {
-    await expect(cursorPaginate(db.selectFrom('users').select(['name']), { column: 'name', perPage: 1, encrypter })).rejects.toThrow('does not select it');
+    await expect(
+      cursorPaginate(db.selectFrom('users').select(['name']), { column: 'name', perPage: 1, encrypter }),
+    ).rejects.toThrow('does not select it');
   });
 
   it('reads every fixture of the cursor: the plain payload and the context it is sealed under', async () => {
     const directory = new URL('./__fixtures__/formats/cursor/', import.meta.url);
     const names = readdirSync(directory).filter((name) => name.endsWith('.json'));
+
     expect(names).toEqual(expect.arrayContaining(['v1.json', 'v1-named.json']));
     for (const name of names) {
-      const fixture = JSON.parse(readFileSync(new URL(name, directory), 'utf8')) as { name?: string; context: string; columns: string[]; payload: string };
+      const fixture = JSON.parse(readFileSync(new URL(name, directory), 'utf8')) as {
+        name?: string;
+        context: string;
+        columns: string[];
+        payload: string;
+      };
       // The encrypter hands back the payload only for the context the fixture was sealed under, as the real one does.
       const sealed: CursorEncrypter = {
         encrypt: async (plaintext) => plaintext,
         decrypt: async (_cursor, context) => {
           if (context !== fixture.context) throw new Error('The payload is invalid.');
+
           return fixture.payload;
         },
       };
-      const page = await cursorPaginate(db.selectFrom('users').select(['id', 'email']).where('email', 'like', 'u%@example.com'), { column: fixture.columns[0] as 'email', perPage: 2, cursor: 'sealed', encrypter: sealed, ...(fixture.name === undefined ? {} : { name: fixture.name }) });
-      expect(page.data.map((user) => user.email), name).toEqual(['u6@example.com', 'u7@example.com']);
+      const page = await cursorPaginate(db.selectFrom('users').select(['id', 'email']).where('email', 'like', 'u%@example.com'), {
+        column: fixture.columns[0] as 'email',
+        perPage: 2,
+        cursor: 'sealed',
+        encrypter: sealed,
+        ...(fixture.name === undefined ? {} : { name: fixture.name }),
+      });
+
+      expect(
+        page.data.map((user) => user.email),
+        name,
+      ).toEqual(['u6@example.com', 'u7@example.com']);
       // What the code writes for the same page is the payload's form again.
       expect(page.meta.nextCursor, name).toBe('["u7@example.com",7]');
     }
@@ -212,14 +323,20 @@ describe.each(otherDrivers)('pagination on %s', (driver) => {
     const { parseQuery } = await import('@marmeon/router');
     const schema = r.query({ ...pageQuery({ perPage: [5, 10] }), q: r.string().default('') });
     const parsed = await parseQuery(schema, new URLSearchParams('page=2&per_page=5&q=x'));
+
     expect(parsed.value).toEqual({ page: 2, per_page: 5, q: 'x' });
     const page = await paginate(db, people(), parsed.value as InferOutput<typeof schema>);
+
     expect(page.meta).toMatchObject({ page: 2, perPage: 5 });
     // Invalid values fall back to their defaults (the first size); the defaults stay out of the canonical query.
     const fallback = await parseQuery(schema, new URLSearchParams('page=-1&per_page=100000'));
+
     expect(fallback.value).toEqual({ page: 1, per_page: 5, q: '' });
     expect(fallback.canonical).toEqual({});
-    expect((await paginate(db, people(), fallback.value as InferOutput<typeof schema>)).meta).toMatchObject({ page: 1, perPage: 5 });
+    expect((await paginate(db, people(), fallback.value as InferOutput<typeof schema>)).meta).toMatchObject({
+      page: 1,
+      perPage: 5,
+    });
   });
 });
 
@@ -242,19 +359,29 @@ describe.each(drivers)('cursor pages with NULLs last on %s', (driver) => {
       .execute();
     db = connections.get<Tables>();
     const labels = ['b', null, 'a', 'b', null, 'c', 'a'];
-    await db.insertInto('tasks').values(labels.map((label, index) => ({ id: index + 1, label }))).execute();
+
+    await db
+      .insertInto('tasks')
+      .values(labels.map((label, index) => ({ id: index + 1, label })))
+      .execute();
   }, 60_000);
   afterAll(() => close());
 
   async function ids(column: 'label', direction: 'asc' | 'desc', perPage: number): Promise<number[]> {
     const seen: number[] = [];
     let cursor: string | null = null;
+
     do {
-      const page: { data: { id: number }[]; meta: { nextCursor: string | null } } = await cursorPaginate(db.selectFrom('tasks').select(['id', column]), { column, perPage, cursor, direction, encrypter });
+      const page: { data: { id: number }[]; meta: { nextCursor: string | null } } = await cursorPaginate(
+        db.selectFrom('tasks').select(['id', column]),
+        { column, perPage, cursor, direction, encrypter },
+      );
+
       seen.push(...page.data.map((row) => row.id));
       cursor = page.meta.nextCursor;
       expect(seen.length, 'paging never ends').toBeLessThanOrEqual(7);
     } while (cursor);
+
     return seen;
   }
 
@@ -267,7 +394,15 @@ describe.each(drivers)('cursor pages with NULLs last on %s', (driver) => {
 
   it('orders by nullsFirst() too, as the other drivers do', async () => {
     const order = async (direction: 'asc' | 'desc') =>
-      (await db.selectFrom('tasks').select('id').orderBy('label', (o) => o[direction]().nullsFirst()).orderBy('id').execute()).map((row) => row.id);
+      (
+        await db
+          .selectFrom('tasks')
+          .select('id')
+          .orderBy('label', (o) => o[direction]().nullsFirst())
+          .orderBy('id')
+          .execute()
+      ).map((row) => row.id);
+
     expect(await order('asc')).toEqual([2, 5, 3, 7, 1, 4, 6]);
     expect(await order('desc')).toEqual([2, 5, 6, 1, 4, 3, 7]);
   });
@@ -282,16 +417,30 @@ describe.each(drivers)('cursor pages with NULLs last on %s', (driver) => {
         .orderBy('label', (o) => o.asc().nullsLast())
         .orderBy('id')
         .execute();
+
     if (driver === 'mysql') await expect(read()).rejects.toThrow(/^\[marmeon:D29\] .*names an expression "label"/);
     else expect((await read()).map((row) => row.id)).toEqual([2, 5, 3, 7, 1, 4, 6]);
     // The same column under its own name is read the same everywhere; an expression under any other name is refused on MySQL, which cannot tell it from a column.
-    const same = await db.selectFrom('tasks').select(['id', 'label']).orderBy('label', (o) => o.asc().nullsLast()).orderBy('id').execute();
+    const same = await db
+      .selectFrom('tasks')
+      .select(['id', 'label'])
+      .orderBy('label', (o) => o.asc().nullsLast())
+      .orderBy('id')
+      .execute();
+
     expect(same.map((row) => row.id)).toEqual([3, 7, 1, 4, 6, 2, 5]);
   });
 
   it('compiles the order as the driver spells it', () => {
-    const text = db.selectFrom('tasks').select('id').orderBy('label', (o) => o.asc().nullsLast()).orderBy('id', (o) => o.desc().nullsFirst()).compile().sql;
-    if (driver === 'mysql') expect(text).toMatch(/order by \(`label` is null\) asc, `label` asc, \(`id` is null\) desc, `id` desc$/);
+    const text = db
+      .selectFrom('tasks')
+      .select('id')
+      .orderBy('label', (o) => o.asc().nullsLast())
+      .orderBy('id', (o) => o.desc().nullsFirst())
+      .compile().sql;
+
+    if (driver === 'mysql')
+      expect(text).toMatch(/order by \(`label` is null\) asc, `label` asc, \(`id` is null\) desc, `id` desc$/);
     else expect(text).toMatch(/nulls last, "id" desc nulls first$/);
   });
 });
@@ -308,23 +457,40 @@ describe.each(drivers.filter((driver) => driver !== 'sqlite'))('cursor pages by 
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator(appOf([{ name: 'keys', migrations: new URL('./__fixtures__/migrations/mysql-keys/', import.meta.url) }], workspaceTempDir('marmeon-pagination-')), connections).migrate();
+    await new Migrator(
+      appOf(
+        [{ name: 'keys', migrations: new URL('./__fixtures__/migrations/mysql-keys/', import.meta.url) }],
+        workspaceTempDir('marmeon-pagination-'),
+      ),
+      connections,
+    ).migrate();
     db = connections.get<Ledger>();
     // Four rows share one instant to the millisecond, which a `datetime(3)` column keeps exactly; one is earlier, two have none.
-    const at = (index: number) => ([2, 4, 7, 5].includes(index) ? '2026-10-01T12:00:00.123Z' : index === 1 ? '2026-09-30T00:00:00.000Z' : null);
-    await db.insertInto('ledger').values([1, 2, 3, 4, 5, 6, 7].map((index) => ({ id: index, body: `row ${index}`, seen_at: at(index) }))).execute();
+    const at = (index: number) =>
+      [2, 4, 7, 5].includes(index) ? '2026-10-01T12:00:00.123Z' : index === 1 ? '2026-09-30T00:00:00.000Z' : null;
+
+    await db
+      .insertInto('ledger')
+      .values([1, 2, 3, 4, 5, 6, 7].map((index) => ({ id: index, body: `row ${index}`, seen_at: at(index) })))
+      .execute();
   }, 60_000);
   afterAll(() => close());
 
   async function ids(direction: 'asc' | 'desc', perPage: number): Promise<number[]> {
     const seen: number[] = [];
     let cursor: string | null = null;
+
     do {
-      const page: { data: { id: number }[]; meta: { nextCursor: string | null } } = await cursorPaginate(db.selectFrom('ledger').select(['id', 'seen_at']), { column: 'seen_at', perPage, cursor, direction, encrypter });
+      const page: { data: { id: number }[]; meta: { nextCursor: string | null } } = await cursorPaginate(
+        db.selectFrom('ledger').select(['id', 'seen_at']),
+        { column: 'seen_at', perPage, cursor, direction, encrypter },
+      );
+
       seen.push(...page.data.map((row) => row.id));
       cursor = page.meta.nextCursor;
       expect(seen.length, 'paging never ends').toBeLessThanOrEqual(7);
     } while (cursor);
+
     return seen;
   }
 
@@ -342,21 +508,34 @@ describe.each(drivers)('a page ordered by a secret column on %s', (driver) => {
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    const accounts: ModuleDefinition[] = [...modules, { name: 'accounts', migrations: new URL('./__fixtures__/migrations/accounts/', import.meta.url) }];
+    const accounts: ModuleDefinition[] = [
+      ...modules,
+      { name: 'accounts', migrations: new URL('./__fixtures__/migrations/accounts/', import.meta.url) },
+    ];
+
     await new Migrator(appOf(accounts, workspaceTempDir('marmeon-pagination-')), connections).migrate();
   }, 60_000);
   afterAll(() => close());
 
   const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA';
-  const failure = (work: Promise<unknown>) => work.then(() => undefined, (error: unknown) => error);
+  const failure = (work: Promise<unknown>) =>
+    work.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
 
   it('sends an order by a secret column that is not selected, with nullsLast as without: the rows carry no secret column', async () => {
-    await connections.get<any>().insertInto('accounts').values({ email: 'ada@example.com', password: HASH, totp_secret: 'JBSWY3DP' }).execute();
+    await connections
+      .get<any>()
+      .insertInto('accounts')
+      .values({ email: 'ada@example.com', password: HASH, totp_secret: 'JBSWY3DP' })
+      .execute();
     for (const read of [
       (q: any) => q.orderBy('totp_secret'),
       (q: any) => q.orderBy('totp_secret', (o: any) => o.asc().nullsLast()),
     ]) {
       const rows = await read(connections.get<any>().selectFrom('accounts').select(['id', 'email'])).execute();
+
       expect(rows).toHaveLength(1);
       expect(Object.keys(rows[0]).sort()).toEqual(['email', 'id']);
     }
@@ -366,14 +545,19 @@ describe.each(drivers)('a page ordered by a secret column on %s', (driver) => {
     const leak = (eb: any) => eb.selectFrom('accounts as other').select('other.totp_secret').limit(1);
     const accounts = () => connections.get<any>().selectFrom('accounts').select('id');
     const plain = await failure(accounts().orderBy(leak).execute());
-    const withNulls = await failure(accounts().orderBy(leak, (o: any) => o.asc().nullsLast()).execute());
+    const withNulls = await failure(
+      accounts()
+        .orderBy(leak, (o: any) => o.asc().nullsLast())
+        .execute(),
+    );
+
     expect((plain as Error).message).toMatch(/^\[marmeon:D9\] /);
     expect((withNulls as Error).message).toBe((plain as Error).message);
   });
 });
 
 describe('the page of a request', () => {
-  it('comes from the route\'s parsed query alone — pageQuery() in its schema, paginate(ctx.query); nothing reads the search params', async () => {
+  it("comes from the route's parsed query alone — pageQuery() in its schema, paginate(ctx.query); nothing reads the search params", async () => {
     expect(Object.keys(await import('./index.ts'))).not.toContain('paginationFrom');
   });
 });

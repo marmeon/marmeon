@@ -9,7 +9,15 @@
  * comments. Items are sorted by name, so the file does not depend on the order of the source.
  */
 
-export type ApiSection = 'stable' | 'referenced' | 'augments' | 'experimental' | 'experimentalReferenced' | 'environment' | 'commands' | 'hidden';
+export type ApiSection =
+  | 'stable'
+  | 'referenced'
+  | 'augments'
+  | 'experimental'
+  | 'experimentalReferenced'
+  | 'environment'
+  | 'commands'
+  | 'hidden';
 
 export interface ApiItem {
   /** The import specifier of the entry point (`@marmeon/http/page`); empty for the package-wide sections `environment`, `commands`, `hidden` and `experimental`. */
@@ -53,29 +61,40 @@ const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /** The markdown of a package's `api.md`. `foreign` maps each entry point to the packages whose types its declarations name. */
 export function renderSnapshot(pkg: string, items: readonly ApiItem[], foreign: ReadonlyMap<string, readonly string[]>): string {
   const entries = new Set<string>(foreign.keys());
+
   for (const item of items) if (item.entry !== '') entries.add(item.entry);
 
   const lines: string[] = [SNAPSHOT_HEADER, '', `# ${pkg}`];
+
   for (const entry of [...entries].sort(byName)) {
     lines.push('', `## \`${entry}\``, '');
     const packages = [...(foreign.get(entry) ?? [])].sort(byName);
-    lines.push(packages.length === 0 ? `${FOREIGN_PREFIX}none` : `${FOREIGN_PREFIX}${packages.map((name) => `\`${name}\``).join(', ')}`);
+
+    lines.push(
+      packages.length === 0 ? `${FOREIGN_PREFIX}none` : `${FOREIGN_PREFIX}${packages.map((name) => `\`${name}\``).join(', ')}`,
+    );
     for (const [section, heading] of ENTRY_SECTIONS) {
       const block = items.filter((item) => item.entry === entry && item.section === section);
+
       if (block.length > 0) lines.push('', `### ${heading}`, '', ...renderBlock(block));
     }
   }
+
   for (const [section, heading] of PACKAGE_SECTIONS) {
     const block = items.filter((item) => item.section === section && item.entry === '');
+
     if (block.length > 0) lines.push('', `## ${heading}`, '', ...renderBlock(block));
   }
+
   return `${lines.join('\n')}\n`;
 }
 
 function renderBlock(block: readonly ApiItem[]): string[] {
   const out = ['```ts'];
+
   for (const item of [...block].sort((a, b) => byName(a.name, b.name))) out.push(`// ${item.name}`, ...item.text.split('\n'));
   out.push('```');
+
   return out;
 }
 
@@ -94,21 +113,26 @@ export function parseSnapshot(markdown: string): ApiItem[] {
       } else {
         block.push(line);
       }
+
       continue;
     }
+
     const entryHeading = /^## `(.+)`$/.exec(line);
     const heading = /^(#{2,3}) (.+)$/.exec(line);
+
     if (entryHeading) {
       entry = entryHeading[1]!;
       section = undefined;
     } else if (heading) {
       const table = heading[1] === '###' ? ENTRY_SECTIONS : PACKAGE_SECTIONS;
+
       section = table.find(([, title]) => title === heading[2])?.[0];
       if (heading[1] === '##') entry = '';
     } else if (line === '```ts') {
       block = [];
     }
   }
+
   return items;
 }
 
@@ -118,8 +142,10 @@ function parseBlock(entry: string, section: ApiSection, lines: readonly string[]
   const finish = () => {
     if (current) items.push({ entry, section, name: current.name, text: current.text.join('\n') });
   };
+
   for (const line of lines) {
     const header = /^\/\/ (.+)$/.exec(line);
+
     if (header && !MARKER_LINES.has(header[1]!)) {
       finish();
       current = { name: header[1]!, text: [] };
@@ -127,7 +153,9 @@ function parseBlock(entry: string, section: ApiSection, lines: readonly string[]
       current?.text.push(line);
     }
   }
+
   finish();
+
   return items;
 }
 
@@ -148,11 +176,15 @@ export function compareSnapshots(before: readonly ApiItem[], after: readonly Api
   );
   const added = after.filter((item) => !was.has(keyOf(item)));
   const changed: ApiChanges['changed'] = [];
+
   for (const item of after) {
     const earlier = was.get(keyOf(item));
+
     if (earlier && earlier.text !== item.text) changed.push({ before: earlier, after: item });
   }
+
   const order = (a: ApiItem, b: ApiItem) => byName(a.entry, b.entry) || byName(a.name, b.name);
+
   return {
     removed: removed.sort(order),
     changed: changed.sort((a, b) => order(a.after, b.after)),

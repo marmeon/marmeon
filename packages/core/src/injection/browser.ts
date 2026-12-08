@@ -12,16 +12,21 @@ import { dirname, join, matchesGlob, relative, sep } from 'node:path';
 export function browserSources(packageDir: string): readonly string[] {
   const json = readPackageJson(join(packageDir, 'package.json'));
   const browser: unknown = json?.marmeon?.browser;
+
   if (browser === undefined) return [];
   if (!Array.isArray(browser) || !browser.every((glob) => typeof glob === 'string')) {
-    throw new TypeError(`${join(packageDir, 'package.json')}: "marmeon.browser" must be a list of globs relative to the package, e.g. ["src/client/**"].`);
+    throw new TypeError(
+      `${join(packageDir, 'package.json')}: "marmeon.browser" must be a list of globs relative to the package, e.g. ["src/client/**"].`,
+    );
   }
+
   return browser;
 }
 
 /** Whether `file` (relative to the package directory) matches one of the package's browser globs. */
 export function matchesBrowserSource(packageRelative: string, globs: readonly string[]): boolean {
   const path = packageRelative.split(sep).join('/');
+
   return globs.some((glob) => matchesGlob(path, glob));
 }
 
@@ -33,20 +38,26 @@ const packageOf = new Map<string, { dir: string; globs: readonly string[] } | nu
  */
 export function isBrowserSource(file: string): boolean {
   const found = owningPackage(dirname(file));
+
   return found !== null && found.globs.length > 0 && matchesBrowserSource(relative(found.dir, file), found.globs);
 }
 
 function owningPackage(dir: string): { dir: string; globs: readonly string[] } | null {
   const cached = packageOf.get(dir);
+
   if (cached !== undefined) return cached;
   let found: { dir: string; globs: readonly string[] } | null;
+
   if (readPackageJson(join(dir, 'package.json')) !== undefined) {
     found = { dir, globs: browserSources(dir) };
   } else {
     const parent = dirname(dir);
+
     found = parent === dir ? null : owningPackage(parent);
   }
+
   packageOf.set(dir, found);
+
   return found;
 }
 

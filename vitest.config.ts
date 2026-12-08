@@ -3,11 +3,19 @@ import { availableParallelism } from 'node:os';
 import { marmeon } from '@marmeon/vite';
 import { defineConfig } from 'vitest/config';
 import { processWorkerLimit, slotSettings } from './scripts/test/slots.ts';
-import { groupByServices,processFiles, serviceFiles, splitTiming, timingEnv, tripwireEnv } from './scripts/test/services.ts';
+import { groupByServices, processFiles, serviceFiles, splitTiming, timingEnv, tripwireEnv } from './scripts/test/services.ts';
 
-const include = ['packages/*/src/**/*.test.{ts,tsx}', 'apps/*/modules/**/*.test.{ts,tsx}', 'apps/*/build/**/*.test.ts', 'scripts/**/*.test.ts'];
+const include = [
+  'packages/*/src/**/*.test.{ts,tsx}',
+  'apps/*/modules/**/*.test.{ts,tsx}',
+  'apps/*/build/**/*.test.ts',
+  'scripts/**/*.test.ts',
+];
 const root = import.meta.dirname;
-const found = globSync(include, { cwd: root, exclude: (name) => name === 'node_modules' || name === 'dist' || name.startsWith('.') }).sort();
+const found = globSync(include, {
+  cwd: root,
+  exclude: (name) => name === 'node_modules' || name === 'dist' || name.startsWith('.'),
+}).sort();
 const { timing: timingFiles, other: candidates } = splitTiming(found);
 
 // One project per set of services the tests need, derived from the source (scripts/test/services.ts). `pnpm test:pgsql`,
@@ -30,17 +38,19 @@ const { timing: timingFiles, other: candidates } = splitTiming(found);
 const { workers: slotWorkers, processWorkers: slotProcessWorkers } = slotSettings(process.env, availableParallelism());
 const processWorkers = processWorkerLimit(process.env.MARMEON_TEST_PROCESS_WORKERS, slotProcessWorkers, availableParallelism());
 const starting = processFiles(root, candidates);
-const projects = [...groupByServices(serviceFiles(root, candidates), starting)].map(([name, { services, process: starts, files }]) => ({
-  extends: true as const,
-  test: {
-    name,
-    include: files,
-    env: tripwireEnv(services),
-    // The root's global setup runs once per run, not once per project.
-    globalSetup: [],
-    ...(starts ? { maxWorkers: processWorkers, sequence: { groupOrder: 1 }, testTimeout: 30_000, hookTimeout: 60_000 } : {}),
-  },
-}));
+const projects = [...groupByServices(serviceFiles(root, candidates), starting)].map(
+  ([name, { services, process: starts, files }]) => ({
+    extends: true as const,
+    test: {
+      name,
+      include: files,
+      env: tripwireEnv(services),
+      // The root's global setup runs once per run, not once per project.
+      globalSetup: [],
+      ...(starts ? { maxWorkers: processWorkers, sequence: { groupOrder: 1 }, testTimeout: 30_000, hookTimeout: 60_000 } : {}),
+    },
+  }),
+);
 
 // The tests that assert something about wall-clock time (`*.timing.test.ts`) run last and alone: a ratio or a bound holds on a
 // machine that does nothing else. They need no service, so they run on SQLite and in memory with the tripwires of every service.
@@ -60,7 +70,12 @@ export default defineConfig({
     ...(slotWorkers !== undefined && process.env.VITEST_MAX_WORKERS === undefined ? { maxWorkers: slotWorkers } : {}),
     // A temporary directory per run (TMPDIR for every worker and process), and a red run when a test leaves a `marmeon-*` entry in it.
     // With Postgres or MySQL: drops the test databases the run left behind (this run's `_<tag>_` ones, then those of dead runs of this host, on the server of MARMEON_TEST_PGSQL_URL or the MySQL URL; a run that still lives on this host keeps its own).
-    globalSetup: ['scripts/test/slots.ts', 'scripts/test/temp-hygiene.ts', 'scripts/test/ship-docs.ts', 'packages/database/src/__fixtures__/test-databases.ts'],
+    globalSetup: [
+      'scripts/test/slots.ts',
+      'scripts/test/temp-hygiene.ts',
+      'scripts/test/ship-docs.ts',
+      'packages/database/src/__fixtures__/test-databases.ts',
+    ],
     projects: [...projects, timing],
   },
 });

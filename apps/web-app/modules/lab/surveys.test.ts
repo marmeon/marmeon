@@ -35,18 +35,26 @@ describe('a form built from rows', () => {
   });
 
   it('validates the answers against the rows of that survey, required or not', async () => {
-    await app.post('/lab/surveys/dinner', { json: { answers: { diet: 'vegan', allergies: '' } }, headers: json }).assertRedirect('/lab/surveys/dinner');
-    const response = await app.post('/lab/surveys/dinner', { json: { answers: { diet: ' ', allergies: 'x'.repeat(501) } }, headers: json }).assertUnprocessable();
+    await app
+      .post('/lab/surveys/dinner', { json: { answers: { diet: 'vegan', allergies: '' } }, headers: json })
+      .assertRedirect('/lab/surveys/dinner');
+    const response = await app
+      .post('/lab/surveys/dinner', { json: { answers: { diet: ' ', allergies: 'x'.repeat(501) } }, headers: json })
+      .assertUnprocessable();
     response.assertInvalid<StoreSurveyLabController>({
       'answers.diet': 'The answers.diet field is required.',
       'answers.allergies': 'The answers.allergies field must not be longer than 500 characters.',
     });
   });
 
-  it('takes another survey\'s question for no field of this one', async () => {
-    const response = await app.post('/lab/surveys/dinner', { json: { answers: { seat: '12A' } }, headers: json }).assertUnprocessable();
+  it("takes another survey's question for no field of this one", async () => {
+    const response = await app
+      .post('/lab/surveys/dinner', { json: { answers: { seat: '12A' } }, headers: json })
+      .assertUnprocessable();
     response.assertInvalid<StoreSurveyLabController>({ 'answers.diet': 'The answers.diet field is required.' });
-    await app.post('/lab/surveys/lunch', { json: { answers: { seat: '12A' } }, headers: json }).assertRedirect('/lab/surveys/lunch');
+    await app
+      .post('/lab/surveys/lunch', { json: { answers: { seat: '12A' } }, headers: json })
+      .assertRedirect('/lab/surveys/lunch');
   });
 
   it('answers 404 for a survey without questions', async () => {
@@ -57,7 +65,11 @@ describe('a form built from rows', () => {
   it('answers 404 unless the lab is on', async () => {
     await app.close();
     app = await createTestApp(application, { database: 'refresh', env: { LAB_PAGES: 'false' } });
-    await app.make(Database).insertInto('lab_survey_questions').values({ survey: 'dinner', name: 'diet', label: 'Diet' }).execute();
+    await app
+      .make(Database)
+      .insertInto('lab_survey_questions')
+      .values({ survey: 'dinner', name: 'diet', label: 'Diet' })
+      .execute();
     await app.post('/lab/surveys/dinner', { json: { answers: {} }, headers: json }).assertNotFound();
   });
 });
@@ -71,9 +83,15 @@ describe('adding the questions a survey misses', () => {
       { survey: 'lunch', name: 'diet', label: 'Diet', required: false, position: 1 },
     ]);
     expect(added.map((question) => `${question.survey}/${question.name}`).sort()).toEqual(['dinner/drink', 'lunch/diet']);
-    expect(await questions.addMissing([{ survey: 'dinner', name: 'drink', label: 'Again', required: false, position: 4 }])).toEqual([]);
+    expect(
+      await questions.addMissing([{ survey: 'dinner', name: 'drink', label: 'Again', required: false, position: 4 }]),
+    ).toEqual([]);
     const dinner = await questions.questionsOf('dinner');
-    expect(dinner.map((question) => [question.name, question.label])).toEqual([['diet', 'Diet'], ['allergies', 'Allergies'], ['drink', 'Drink']]);
+    expect(dinner.map((question) => [question.name, question.label])).toEqual([
+      ['diet', 'Diet'],
+      ['allergies', 'Allergies'],
+      ['drink', 'Drink'],
+    ]);
   });
 });
 
@@ -86,8 +104,11 @@ describe('the kind of a question', () => {
     expect(rows.map((row) => row.kind)).toEqual(['choice']);
     const made = await app.factory(SurveyQuestionFactory).state('choice').create();
     expect(made.kind).toBe('choice');
-    // @ts-expect-error — 'essay' is not one of the kinds
-    const refused = db.insertInto('lab_survey_questions').values({ survey: 'dinner', name: 'story', label: 'Story', kind: 'essay' }).execute();
+    const refused = db
+      .insertInto('lab_survey_questions')
+      // @ts-expect-error — 'essay' is not one of the kinds
+      .values({ survey: 'dinner', name: 'story', label: 'Story', kind: 'essay' })
+      .execute();
     await expect(refused).rejects.toThrow(/lab_survey_questions_kind_check|CHECK constraint/i);
   });
 });
@@ -107,35 +128,59 @@ describe('the options of a choice', () => {
   });
 
   it('are checked by the route’s schema before they are written, since the type checks nothing', async () => {
-    const add = (options: unknown) => app.post('/lab/surveys/dinner/questions', { json: { name: 'drink', label: 'Drink', options }, headers: json });
-    for (const options of [[], 'water', ['water', ''], [1, 2], Array.from({ length: 21 }, (_, i) => `w${i}`), ['x'.repeat(101)]]) {
+    const add = (options: unknown) =>
+      app.post('/lab/surveys/dinner/questions', { json: { name: 'drink', label: 'Drink', options }, headers: json });
+    for (const options of [
+      [],
+      'water',
+      ['water', ''],
+      [1, 2],
+      Array.from({ length: 21 }, (_, i) => `w${i}`),
+      ['x'.repeat(101)],
+    ]) {
       const response = await add(options).assertUnprocessable();
-      expect(Object.keys(((await response.json()) as { errors: object }).errors).some((field) => field.startsWith('options'))).toBe(true);
+      expect(
+        Object.keys(((await response.json()) as { errors: object }).errors).some((field) => field.startsWith('options')),
+      ).toBe(true);
     }
-    expect((await app.make(SurveyRepository).questionsOf('dinner')).map((question) => question.name)).toEqual(['diet', 'allergies']);
+    expect((await app.make(SurveyRepository).questionsOf('dinner')).map((question) => question.name)).toEqual([
+      'diet',
+      'allergies',
+    ]);
     await add([' water ', 'wine']).assertRedirect('/lab/surveys/dinner');
     const drink = (await app.make(SurveyRepository).questionsOf('dinner')).find((question) => question.name === 'drink')!;
     expect(drink.options).toEqual(['water', 'wine']);
   });
 
   it('make the question a choice whose answer is one of them', async () => {
-    await app.make(SurveyRepository).addMissing([{ survey: 'dinner', name: 'drink', label: 'Drink', required: true, position: 3, options: ['water', 'wine'] }]);
+    await app
+      .make(SurveyRepository)
+      .addMissing([{ survey: 'dinner', name: 'drink', label: 'Drink', required: true, position: 3, options: ['water', 'wine'] }]);
     const drink = (await app.make(SurveyRepository).questionsOf('dinner')).find((question) => question.name === 'drink')!;
     expect(drink.kind).toBe('choice');
     const answers = (drink: string) => ({ json: { answers: { diet: 'vegan', allergies: '', drink } }, headers: json });
     await app.post('/lab/surveys/dinner', answers('wine')).assertRedirect('/lab/surveys/dinner');
     const response = await app.post('/lab/surveys/dinner', answers('beer')).assertUnprocessable();
     expect(Object.keys(((await response.json()) as { errors: object }).errors)).toEqual(['answers.drink']);
-    await app.make(SurveyRepository).addMissing([{ survey: 'lunch', name: 'side', label: 'Side', required: false, options: ['rice'] }]);
-    await app.post('/lab/surveys/lunch', { json: { answers: { seat: '1', side: '' } }, headers: json }).assertRedirect('/lab/surveys/lunch');
+    await app
+      .make(SurveyRepository)
+      .addMissing([{ survey: 'lunch', name: 'side', label: 'Side', required: false, options: ['rice'] }]);
+    await app
+      .post('/lab/surveys/lunch', { json: { answers: { seat: '1', side: '' } }, headers: json })
+      .assertRedirect('/lab/surveys/lunch');
   });
 
   it('come with a name that is a plain word, since the name becomes a key of the answers', async () => {
     for (const name of ['a.b', '__proto__', 'Upper', '1st', 'a b', '']) {
-      const response = await app.post('/lab/surveys/dinner/questions', { json: { name, label: 'L', options: ['x'] }, headers: json }).assertUnprocessable();
+      const response = await app
+        .post('/lab/surveys/dinner/questions', { json: { name, label: 'L', options: ['x'] }, headers: json })
+        .assertUnprocessable();
       expect(Object.keys(((await response.json()) as { errors: object }).errors)).toContain('name');
     }
-    expect((await app.make(SurveyRepository).questionsOf('dinner')).map((question) => question.name)).toEqual(['diet', 'allergies']);
+    expect((await app.make(SurveyRepository).questionsOf('dinner')).map((question) => question.name)).toEqual([
+      'diet',
+      'allergies',
+    ]);
   });
 
   it('are checked by the repository too, for a caller that is no request', async () => {
@@ -144,7 +189,11 @@ describe('the options of a choice', () => {
   });
 
   it('are not checked when read: a row written by raw SQL reads as it is', async () => {
-    await app.make(Database).insertInto('lab_survey_questions').values({ survey: 'dinner', name: 'odd', label: 'Odd', options: JSON.stringify({ not: 'a list' }) }).execute();
+    await app
+      .make(Database)
+      .insertInto('lab_survey_questions')
+      .values({ survey: 'dinner', name: 'odd', label: 'Odd', options: JSON.stringify({ not: 'a list' }) })
+      .execute();
     const odd = (await app.make(SurveyRepository).questionsOf('dinner')).find((question) => question.name === 'odd')!;
     expect(odd.options).toEqual({ not: 'a list' });
   });

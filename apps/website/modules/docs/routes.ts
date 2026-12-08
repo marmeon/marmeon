@@ -30,20 +30,30 @@ export default defineRoutes((Route) => {
   // shared once (a line has its own, passed by its pages).
   const line = `:line{${LINE_PATTERN}}`;
   open.middleware(NoIndexLine).group((Route) => {
-    Route.bind('line', LineBinding, { public: true }).get(`/docs/${line}/llms.txt`, ShowLineLlmsController).name('docs.line.llms');
-    Route.bind('line', LineBinding, { public: true }).get(`/docs/${line}/llms-full.txt`, ShowLineLlmsFullController).name('docs.line.llms-full');
+    Route.bind('line', LineBinding, { public: true })
+      .get(`/docs/${line}/llms.txt`, ShowLineLlmsController)
+      .name('docs.line.llms');
+    Route.bind('line', LineBinding, { public: true })
+      .get(`/docs/${line}/llms-full.txt`, ShowLineLlmsFullController)
+      .name('docs.line.llms-full');
     Route.bind('line', LineBinding, { public: true })
       .bind('file', LineSourceBinding, { scopedBy: 'line', public: true })
       .get(`/docs/${line}/:file{[a-z0-9-]+\\.md}`, ShowLineDocSourceController)
       .name('docs.line.markdown');
-    Route.middleware(VaryOnAccept).bind('line', LineBinding, { public: true }).get(`/docs/${line}`, ShowLineHomeController).name('docs.line.home');
+    Route.middleware(VaryOnAccept)
+      .bind('line', LineBinding, { public: true })
+      .get(`/docs/${line}`, ShowLineHomeController)
+      .name('docs.line.home');
     Route.middleware(VaryOnAccept)
       .bind('line', LineBinding, { public: true })
       .bind('page', LinePageBinding, { scopedBy: 'line', public: true })
       .get(`/docs/${line}/:page`, ShowLineDocController)
       .name('docs.line.page');
   });
-  open.bind('file', DocSourceBinding, { public: true }).get('/docs/:file{[a-z0-9-]+\\.md}', ShowDocSourceController).name('docs.markdown');
+  open
+    .bind('file', DocSourceBinding, { public: true })
+    .get('/docs/:file{[a-z0-9-]+\\.md}', ShowDocSourceController)
+    .name('docs.markdown');
   open.get('/llms.txt', ShowLlmsController).name('docs.llms');
   open.get('/llms-full.txt', ShowLlmsFullController).name('docs.llms-full');
   // The navigation (a few dozen entries) goes with the docs' pages only, not with the landing.
@@ -53,6 +63,10 @@ export default defineRoutes((Route) => {
     // Before `/docs/:page`: the search is a reserved slug (the repository refuses a page of that name).
     Route.middleware(throttle('docs.search')).get('/docs/search', SearchController).name('docs.search');
     // An unknown page is a 404: the binder asks the repository.
-    Route.middleware(VaryOnAccept).bind('page', DocBinding, { public: true }).get('/docs/:page', ShowDocController).name('docs.page').sitemap();
+    Route.middleware(VaryOnAccept)
+      .bind('page', DocBinding, { public: true })
+      .get('/docs/:page', ShowDocController)
+      .name('docs.page')
+      .sitemap();
   });
 });

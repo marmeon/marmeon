@@ -21,6 +21,7 @@ export class ShowGreetingController extends Controller {
     super();
     this.#greeting = greeting;
   }
+
   handle() {
     return this.view('greetings/Show', { message: this.#greeting.text('Ada'), meta: { lang: 'en', count: 1 } });
   }
@@ -42,12 +43,15 @@ const definition: ApplicationDefinition = {
         Route.post('/upload', async (ctx) => {
           const { avatar, tags } = await ctx.input();
           const file = avatar as File;
+
           return { name: file.name, size: file.size, text: await file.text(), tags };
         });
         Route.post('/prefs', async (ctx) => {
           const { theme } = await ctx.input();
+
           if (theme) ctx.cookies.set('theme', String(theme));
           else ctx.cookies.delete('theme');
+
           return null;
         });
       }),
@@ -61,6 +65,7 @@ async function failure(check: PromiseLike<unknown>): Promise<string> {
   } catch (error) {
     return (error as Error).message;
   }
+
   throw new Error('expected the assertion to fail');
 }
 
@@ -68,44 +73,68 @@ describe('@marmeon/testing', () => {
   it("moves the app's time: every service reading the Clock sees app.travel() and app.freeze()", async () => {
     const app = await createTestApp(definition, { env });
     const clock = app.container.make(Clock);
+
     expect(clock).toBe(app.clock);
     const frozen = app.freeze(new Date('2026-12-24T18:00:00Z'));
+
     expect(clock.now()).toBe(frozen);
     expect(app.travel({ minutes: 5 })).toBe(frozen + 300_000);
     app.travelTo(Date.UTC(2027, 0, 1));
     expect(new Date(clock.now()).toISOString()).toBe('2027-01-01T00:00:00.000Z');
     // Every test app has its own clock.
     const other = await createTestApp(definition, { env });
+
     expect(Math.abs(other.container.make(Clock).now() - Date.now())).toBeLessThan(1_000);
   });
 
   it('chains assertions on the pending request (page loads and navigations)', async () => {
     const app = await createTestApp(definition, { env });
-    await app.get('/greeting').assertOk().assertSee('Hello Ada').assertPage('greetings/Show', { meta: { lang: 'en' } });
-    await app.navigating().get('/greeting').assertHeader('x-marmeon', PROTOCOL_VERSION).assertPage<ShowGreetingController>('greetings/Show', {
-      message: 'Hello Ada',
-    });
+
+    await app
+      .get('/greeting')
+      .assertOk()
+      .assertSee('Hello Ada')
+      .assertPage('greetings/Show', { meta: { lang: 'en' } });
+    await app
+      .navigating()
+      .get('/greeting')
+      .assertHeader('x-marmeon', PROTOCOL_VERSION)
+      .assertPage<ShowGreetingController>('greetings/Show', {
+        message: 'Hello Ada',
+      });
   });
 
   it('sends the protocol version with every request of a client helper, and the server refuses any other', async () => {
     const app = await createTestApp(definition, { env });
+
     for (const helper of [app.navigating(), app.acting(), app.prefetching()]) {
       await helper.post('/version').assertOk().assertExactJson({ version: PROTOCOL_VERSION });
     }
+
     for (const stale of ['true', '2', '']) {
-      await app.withHeaders({ 'x-marmeon': stale }).post('/version').assertStatus(409).assertHeader('x-marmeon-reload', 'version');
+      await app
+        .withHeaders({ 'x-marmeon': stale })
+        .post('/version')
+        .assertStatus(409)
+        .assertHeader('x-marmeon-reload', 'version');
     }
+
     await app.withHeaders({ 'x-marmeon-action': 'true' }).post('/version').assertStatus(409);
   });
 
   it('sends JSON and returns the awaited response', async () => {
     const app = await createTestApp(definition, { env });
-    const response = await app.post('/echo', { json: { a: 1 } }).assertCreated().assertExactJson({ a: 1 });
+    const response = await app
+      .post('/echo', { json: { a: 1 } })
+      .assertCreated()
+      .assertExactJson({ a: 1 });
+
     expect(response.json()).toEqual({ a: 1 });
   });
 
   it('sends multipart bodies with files and repeated fields', async () => {
     const app = await createTestApp(definition, { env });
+
     await app
       .post('/upload', { multipart: { avatar: new File(['hello'], 'ada.txt'), 'tags[]': ['a', 'b'] } })
       .assertOk()
@@ -114,10 +143,17 @@ describe('@marmeon/testing', () => {
 
   it('asserts cookies that responses set, leave alone or expire', async () => {
     const app = await createTestApp(definition, { env });
-    await app.post('/prefs', { form: { theme: 'dark' } }).assertCookie('theme').assertCookie('theme', 'dark').assertCookieMissing('other');
+
+    await app
+      .post('/prefs', { form: { theme: 'dark' } })
+      .assertCookie('theme')
+      .assertCookie('theme', 'dark')
+      .assertCookieMissing('other');
     await app.withCookie('theme', 'dark').post('/prefs').assertCookieExpired('theme');
 
-    expect(await failure(app.post('/prefs').assertCookie('theme'))).toContain('Expected cookie "theme" to be set, but it is expired');
+    expect(await failure(app.post('/prefs').assertCookie('theme'))).toContain(
+      'Expected cookie "theme" to be set, but it is expired',
+    );
     expect(await failure(app.post('/prefs', { form: { theme: 'x' } }).assertCookie('theme', 'dark'))).toContain(
       'Expected cookie "theme" = "dark", got "x"',
     );
@@ -133,24 +169,32 @@ describe('@marmeon/testing', () => {
       }
     }
     const app = await createTestApp(definition, { env, override: (c) => c.instance(Greeting, new LoudGreeting()) });
+
     await app.navigating().get('/greeting').assertPage('greetings/Show', { message: 'HELLO ADA' });
   });
 
   it('explains failures with the request, status and body', async () => {
     const app = await createTestApp(definition, { env });
+
     expect(await failure(app.get('/nope').assertOk())).toMatch(/^Expected status 200, got 404\n {2}GET \/nope → 404\n/);
     expect(await failure(app.navigating().get('/greeting').assertPage('greetings/Index'))).toContain(
       'Expected page "greetings/Index", got "greetings/Show"',
     );
-    expect(await failure(app.navigating().get('/greeting').assertPage('greetings/Show', { meta: { count: 2 } }))).toContain(
-      'Props of "greetings/Show" do not match',
-    );
+    expect(
+      await failure(
+        app
+          .navigating()
+          .get('/greeting')
+          .assertPage('greetings/Show', { meta: { count: 2 } }),
+      ),
+    ).toContain('Props of "greetings/Show" do not match');
   });
 });
 
 // Never called: only the types matter.
 export async function typeLevelTests(): Promise<void> {
   const app = await createTestApp(definition, { env });
+
   // @ts-expect-error — `mesage` is not a prop of the page ShowGreetingController renders.
   await app.get('/greeting').assertPage<ShowGreetingController>('greetings/Show', { mesage: 'typo' });
   // @ts-expect-error — `count` is a number.
@@ -168,12 +212,15 @@ describe('closing a test app', () => {
       }
     };
     const closing = { ...definition, providers: [...(definition.providers ?? []), Recorder] };
+
     {
       await using app = await createTestApp(closing, { env });
       await app.get('/greeting').assertOk();
     }
+
     expect(calls).toEqual(['shutdown']);
     const app = await createTestApp(closing, { env });
+
     await app.close();
     await app.close(); // shutting down twice is harmless
     expect(calls).toEqual(['shutdown', 'shutdown']);
@@ -183,6 +230,7 @@ describe('closing a test app', () => {
 describe('server rendering assertions', () => {
   it('say how to turn server rendering on in tests', async () => {
     const app = await createTestApp(definition, { env });
+
     expect(await failure(app.get('/greeting', { headers: { accept: 'text/html' } }).assertHydrates())).toContain(
       'assertHydrates() needs server rendering in the test: createTestApp(app, { ssr: true })',
     );
@@ -191,27 +239,42 @@ describe('server rendering assertions', () => {
 
 describe('the devtools in tests', () => {
   it('records into memory with devtools: true — app.devtools — and never without it', async () => {
-    const withDevtools = { ...definition, providers: [...(definition.providers ?? []), ServerServiceProvider, DevtoolsServiceProvider] };
+    const withDevtools = {
+      ...definition,
+      providers: [...(definition.providers ?? []), ServerServiceProvider, DevtoolsServiceProvider],
+    };
     const app = await createTestApp(withDevtools, { env, devtools: true });
+
     await app.get('/greeting').assertOk();
     const request = app.devtools.assertRecorded('request', (content) => content.path === '/greeting');
-    expect(request.content.page).toMatchObject({ component: 'greetings/Show', props: { message: JSON.stringify('Hello Ada').length } });
-    expect(() => app.devtools.assertRecorded('mail')).toThrow(/Expected the devtools to have recorded a mail\. Recorded 0 mail entries\./);
+
+    expect(request.content.page).toMatchObject({
+      component: 'greetings/Show',
+      props: { message: JSON.stringify('Hello Ada').length },
+    });
+    expect(() => app.devtools.assertRecorded('mail')).toThrow(
+      /Expected the devtools to have recorded a mail\. Recorded 0 mail entries\./,
+    );
 
     const without = await createTestApp(withDevtools, { env });
+
     expect(() => without.devtools).toThrow('app.devtools needs createTestApp(…, { devtools: true })');
   });
 
   it('says when the app does not register the devtools', async () => {
-    await expect(createTestApp(definition, { env, devtools: true })).rejects.toThrow(/does not register @marmeon\/devtools — add it to the app so discovery finds its provider: marmeon add devtools/);
+    await expect(createTestApp(definition, { env, devtools: true })).rejects.toThrow(
+      /does not register @marmeon\/devtools — add it to the app so discovery finds its provider: marmeon add devtools/,
+    );
   });
 });
 
 describe('assertInvalid', () => {
-  const invalid = (errors: object) => new TestResponse(new Response(null, { status: 422 }), JSON.stringify({ errors }), new Uint8Array(), 'POST /x');
+  const invalid = (errors: object) =>
+    new TestResponse(new Response(null, { status: 422 }), JSON.stringify({ errors }), new Uint8Array(), 'POST /x');
 
   it('does not take a field named like an Object member for an error it was not given', () => {
     const response = invalid({ name: ['Too short.'] });
+
     expect(() => response.assertInvalid(['toString'])).toThrow(/Expected a validation error for "toString"/);
     expect(() => response.assertInvalid(['constructor'])).toThrow(/Expected a validation error for "constructor"/);
     expect(() => invalid({ toString: ['Bad.'] }).assertInvalid({ toString: 'Bad.' })).not.toThrow();

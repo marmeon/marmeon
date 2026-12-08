@@ -25,7 +25,10 @@ export class WelcomeMail implements Mailable {
   }
 
   envelope() {
-    return { to: recipient(this.#user.email, confirmedName(this.#user)), subject: this.#t.get('auth.mail.welcome.subject', { app: this.#t.get('app.name') }) };
+    return {
+      to: recipient(this.#user.email, confirmedName(this.#user)),
+      subject: this.#t.get('auth.mail.welcome.subject', { app: this.#t.get('app.name') }),
+    };
   }
 
   content() {

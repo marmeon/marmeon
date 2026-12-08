@@ -43,7 +43,9 @@ export interface GuardSlotBase<U extends { readonly id: string | number }> {
    */
   readonly events: SlotEvents<U>;
   /** `confirmedPassword()` of the bound guard: the app's when bound to `'web'`. */
-  confirmedPassword<const N extends RouteNameInput>(options: GuardConfirmedPasswordOptions<N>): MiddlewareClass<{ readonly user: U }, {}>;
+  confirmedPassword<const N extends RouteNameInput>(
+    options: GuardConfirmedPasswordOptions<N>,
+  ): MiddlewareClass<{ readonly user: U }, {}>;
 }
 
 /** A guard slot made by `defineGuardSlot(name)`. See `docs/authentication.md#using-the-apps-users-instead`. */
@@ -60,9 +62,13 @@ export interface TwoFactorGuardSlot<U extends { readonly id: string | number }> 
   /** Binds the slot like {@link GuardSlot.bind} (in `register()` or `boot()`), to `'web'` or to a guard defined with `twoFactor` (anything else is error A8). */
   bind<V extends U>(container: Container, target: 'web' | (GuardDefinition<V> & GuardTwoFactorDefinition<V>)): void;
   /** `twoFactor()` of the bound guard: the app's when bound to `'web'`. */
-  twoFactor<const S extends RouteNameInput, const V extends RouteNameInput>(options: GuardTwoFactorOptions<S, V>): MiddlewareClass<{ readonly user: U }, {}>;
+  twoFactor<const S extends RouteNameInput, const V extends RouteNameInput>(
+    options: GuardTwoFactorOptions<S, V>,
+  ): MiddlewareClass<{ readonly user: U }, {}>;
   /** `confirmedSecondFactor()` of the bound guard: the app's when bound to `'web'`. */
-  confirmedSecondFactor<const V extends RouteNameInput>(options: GuardConfirmedSecondFactorOptions<V>): MiddlewareClass<{ readonly user: U }, {}>;
+  confirmedSecondFactor<const V extends RouteNameInput>(
+    options: GuardConfirmedSecondFactorOptions<V>,
+  ): MiddlewareClass<{ readonly user: U }, {}>;
 }
 
 /** Every object `defineGuardSlot()` made, by identity: nothing that merely looks like a slot is one. */
@@ -80,8 +86,10 @@ const SLOT_SCOPE = token<Resolver>('auth.slotScope');
 export function slotBindings(container: Container): SlotBindings {
   if (container.has(SlotBindings)) return container.make(SlotBindings);
   const bindings = new SlotBindings();
+
   container.instance(SlotBindings, bindings);
   container.scoped(SLOT_SCOPE, (scope) => scope);
+
   return bindings;
 }
 
@@ -94,21 +102,32 @@ export function slotBindings(container: Container): SlotBindings {
 export function slotTarget(slot: object, resolve: ClassResolver): 'web' | Guard {
   const name = SLOTS.get(slot) ?? 'unknown';
   const target = resolve(SlotBindings).target(slot);
-  if (target === undefined) throw new GuardSlotError(`The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register(), with the slot's bind() to the guard of its own or to 'web'.`);
+
+  if (target === undefined)
+    throw new GuardSlotError(
+      `The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register(), with the slot's bind() to the guard of its own or to 'web'.`,
+    );
   if (target !== 'web' && !resolve(GuardRegistry).all().includes(target)) {
-    throw new GuardSlotError(`The guard slot '${name}' is bound to the guard '${target.name}', but no provider registered that guard: call the guard's register() in the package's provider.`);
+    throw new GuardSlotError(
+      `The guard slot '${name}' is bound to the guard '${target.name}', but no provider registered that guard: call the guard's register() in the package's provider.`,
+    );
   }
+
   return target;
 }
 
 /** Marks the bindings final and stops the boot for a slot bound to a guard nobody registered. @internal */
 export function bootGuardSlots(container: Container): void {
   const bindings = slotBindings(container);
+
   bindings.seal();
   const registered = guardRegistry(container).all();
+
   for (const [slot, target] of bindings.entries()) {
     if (target !== 'web' && !registered.includes(target)) {
-      throw new GuardSlotError(`The guard slot '${SLOTS.get(slot) ?? 'unknown'}' is bound to the guard '${target.name}', but no provider registered that guard: call the guard's register() in the package's provider.`);
+      throw new GuardSlotError(
+        `The guard slot '${SLOTS.get(slot) ?? 'unknown'}' is bound to the guard '${target.name}', but no provider registered that guard: call the guard's register() in the package's provider.`,
+      );
     }
   }
 }
@@ -135,9 +154,13 @@ type DelegateClass = new (...args: any[]) => Delegate;
 /** The middleware of `target`: the app's function for `'web'`, the guard's method otherwise. */
 function delegateOf(kind: Kind, options: unknown, target: 'web' | Guard): DelegateClass {
   if (target === 'web') {
-    const app = { authenticate, guest, confirmedPassword, twoFactor, confirmedSecondFactor }[kind] as (options: unknown) => unknown;
+    const app = { authenticate, guest, confirmedPassword, twoFactor, confirmedSecondFactor }[kind] as (
+      options: unknown,
+    ) => unknown;
+
     return app(options) as DelegateClass;
   }
+
   return (target[kind] as (options: unknown) => unknown).call(target, options) as DelegateClass;
 }
 
@@ -152,6 +175,7 @@ const SLOT_CHECKS = new WeakMap<object, (resolve: ClassResolver) => void>();
  */
 export function slotProblem(pipeline: readonly object[], resolve: ClassResolver): string | undefined {
   const checks = pipeline.flatMap((middleware) => SLOT_CHECKS.get(middleware) ?? []);
+
   if (checks.length === 0 || !slotsSealed(resolve)) return undefined;
   for (const check of checks) {
     try {
@@ -161,6 +185,7 @@ export function slotProblem(pipeline: readonly object[], resolve: ClassResolver)
       throw error;
     }
   }
+
   return undefined;
 }
 
@@ -173,22 +198,37 @@ const WINDOWS: Partial<Record<Kind, string>> = { confirmedPassword: 'maxAge', tw
  * target. A `Temporal.Duration` or a plain duration object is kept as it is, the plain one copied.
  */
 function ownOptions(name: string, kind: Kind, given: unknown): Readonly<Record<string, unknown>> {
-  if (typeof given !== 'object' || given === null) throw new TypeError(`Guard slot '${name}'.${kind}() takes its options: ${ROUTES[kind].join(', ')}.`);
+  if (typeof given !== 'object' || given === null)
+    throw new TypeError(`Guard slot '${name}'.${kind}() takes its options: ${ROUTES[kind].join(', ')}.`);
   const options: Record<string, unknown> = {};
+
   for (const key of ROUTES[kind]) {
     const route = (given as Record<string, unknown>)[key];
-    if (typeof route !== 'string' || route === '') throw new TypeError(`Guard slot '${name}'.${kind}() needs \`${key}\`, the named route of the package's own page.`);
+
+    if (typeof route !== 'string' || route === '')
+      throw new TypeError(`Guard slot '${name}'.${kind}() needs \`${key}\`, the named route of the package's own page.`);
     options[key] = route;
   }
+
   // An untyped caller passing `seconds` would silently get the default window.
-  if (kind === 'confirmedPassword' && Object.hasOwn(given, 'seconds')) throw new TypeError(`Guard slot '${name}'.confirmedPassword(): \`seconds\` was renamed \`maxAge\`, a Duration where a number is seconds.`);
+  if (kind === 'confirmedPassword' && Object.hasOwn(given, 'seconds'))
+    throw new TypeError(
+      `Guard slot '${name}'.confirmedPassword(): \`seconds\` was renamed \`maxAge\`, a Duration where a number is seconds.`,
+    );
   const window = WINDOWS[kind];
   const maxAge = window === undefined ? undefined : (given as Record<string, unknown>)[window];
+
   if (maxAge !== undefined) {
     const seconds = durationToSeconds(maxAge as never);
-    if (!(Number.isFinite(seconds) && seconds > 0)) throw new TypeError(`Guard slot '${name}'.${kind}({ maxAge }) takes a Duration above zero.`);
-    options.maxAge = typeof maxAge === 'object' && maxAge !== null && Object.getPrototypeOf(maxAge) === Object.prototype ? Object.freeze({ ...maxAge }) : maxAge;
+
+    if (!(Number.isFinite(seconds) && seconds > 0))
+      throw new TypeError(`Guard slot '${name}'.${kind}({ maxAge }) takes a Duration above zero.`);
+    options.maxAge =
+      typeof maxAge === 'object' && maxAge !== null && Object.getPrototypeOf(maxAge) === Object.prototype
+        ? Object.freeze({ ...maxAge })
+        : maxAge;
   }
+
   return Object.freeze(options);
 }
 
@@ -204,15 +244,20 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
   /** The target's middleware class, made once; whatever its factory refuses is error A8 of the slot. */
   const delegateFor = (target: 'web' | Guard): DelegateClass => {
     let Delegate = delegates.get(target);
+
     if (Delegate === undefined) {
       try {
         Delegate = delegateOf(kind, options, target);
       } catch (error) {
         if (error instanceof GuardSlotError) throw error;
-        throw new GuardSlotError(`The guard slot '${name}' cannot offer ${kind}() on ${target === 'web' ? "'web'" : `the guard '${target.name}'`}: ${withoutCode((error as Error).message)}`);
+        throw new GuardSlotError(
+          `The guard slot '${name}' cannot offer ${kind}() on ${target === 'web' ? "'web'" : `the guard '${target.name}'`}: ${withoutCode((error as Error).message)}`,
+        );
       }
+
       delegates.set(target, Delegate);
     }
+
     return Delegate;
   };
   const SlotMiddleware = class {
@@ -228,21 +273,27 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
       const scope = this.#scope;
       // A8 for a slot nobody bound: nothing here falls back to the app's guard.
       const target = slotTarget(slot, (key) => scope.make(key as Key) as never);
+
       return await scope.make(delegateFor(target)).handle(ctx, next);
     }
   };
+
   Object.defineProperty(SlotMiddleware, 'name', { value: `${kind}:slot:${name}` });
   if (kind === 'authenticate') {
     Object.defineProperty(SlotMiddleware, 'ensures', { value: ['authenticated'] as const });
     Object.defineProperty(SlotMiddleware, 'adds', { value: ['user'] as const });
   }
+
   if (kind === 'authenticate' || kind === 'guest') {
     markNamingMiddleware(SlotMiddleware, (resolve) => {
       const target = slotTarget(slot, resolve);
+
       return target === 'web' ? 'web' : target.name;
     });
   }
+
   SLOT_CHECKS.set(SlotMiddleware, (resolve) => void delegateFor(slotTarget(slot, resolve)));
+
   return SlotMiddleware as unknown as MiddlewareClass;
 }
 
@@ -259,21 +310,40 @@ function slotMiddleware(slot: object, name: string, kind: Kind, given: unknown):
  * ```
  */
 export function defineGuardSlot<U extends { readonly id: string | number }>(name: string): GuardSlot<U>;
-export function defineGuardSlot<U extends { readonly id: string | number }>(name: string, options: { readonly twoFactor: true }): TwoFactorGuardSlot<U>;
-export function defineGuardSlot<U extends { readonly id: string | number }>(name: string, options?: { readonly twoFactor?: true }): GuardSlot<U> | TwoFactorGuardSlot<U> {
+export function defineGuardSlot<U extends { readonly id: string | number }>(
+  name: string,
+  options: { readonly twoFactor: true },
+): TwoFactorGuardSlot<U>;
+export function defineGuardSlot<U extends { readonly id: string | number }>(
+  name: string,
+  options?: { readonly twoFactor?: true },
+): GuardSlot<U> | TwoFactorGuardSlot<U> {
   if (!isGuardName(name)) {
-    throw new GuardSlotError(`defineGuardSlot() takes a name of lower case letters, digits and single hyphens, starting with a letter, at most 32 characters and none of web, api, app, auth, marmeon; got ${JSON.stringify(name)}.`);
+    throw new GuardSlotError(
+      `defineGuardSlot() takes a name of lower case letters, digits and single hyphens, starting with a letter, at most 32 characters and none of web, api, app, auth, marmeon; got ${JSON.stringify(name)}.`,
+    );
   }
-  if (options !== undefined && (typeof options !== 'object' || options === null || Object.keys(options).some((key) => key !== 'twoFactor') || (options.twoFactor !== undefined && options.twoFactor !== true))) {
+
+  if (
+    options !== undefined &&
+    (typeof options !== 'object' ||
+      options === null ||
+      Object.keys(options).some((key) => key !== 'twoFactor') ||
+      (options.twoFactor !== undefined && options.twoFactor !== true))
+  ) {
     throw new GuardSlotError(`defineGuardSlot('${name}') takes no option but \`twoFactor: true\`.`);
   }
+
   const twoFactor = options?.twoFactor === true;
   // A class nobody bound is built by the container on `make`: until the slot is bound, making its `Auth` is error A8, not a missing binding.
   const Unbound = class {
     constructor() {
-      throw new GuardSlotError(`The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register(), with the slot's bind() to the guard of its own or to 'web'.`);
+      throw new GuardSlotError(
+        `The guard slot '${name}' is not bound: the package that defines it binds it in its provider's register(), with the slot's bind() to the guard of its own or to 'web'.`,
+      );
     }
   };
+
   Object.defineProperty(Unbound, 'name', { value: `GuardSlot:${name}.Auth` });
   const eventSet = slotEventSet(name);
   const slot = {
@@ -282,18 +352,29 @@ export function defineGuardSlot<U extends { readonly id: string | number }>(name
     Auth: Unbound as unknown as Token<GuardAuth<U>>,
     bind(container: Container, target: unknown) {
       // The binding is the container's, app-wide, while `Auth` would be bound on the scope only: a request could not bind it.
-      if (container.isScope) throw new GuardSlotError(`The guard slot '${name}' is bound in the app's container, in the provider's register() or boot(), never in a request's scope.`);
+      if (container.isScope)
+        throw new GuardSlotError(
+          `The guard slot '${name}' is bound in the app's container, in the provider's register() or boot(), never in a request's scope.`,
+        );
       if (target !== 'web' && !(target instanceof Guard)) {
-        throw new GuardSlotError(`The guard slot '${name}' is bound to 'web' or to a guard made by defineGuard(); got ${typeof target === 'string' ? JSON.stringify(target) : 'something else'}.`);
+        throw new GuardSlotError(
+          `The guard slot '${name}' is bound to 'web' or to a guard made by defineGuard(); got ${typeof target === 'string' ? JSON.stringify(target) : 'something else'}.`,
+        );
       }
+
       if (twoFactor && target instanceof Guard && target.tables.twoFactor === undefined) {
-        throw new GuardSlotError(`The guard slot '${name}' offers two-factor middleware, but the guard '${target.name}' is defined without \`twoFactor\`: bind it to a guard with \`twoFactor: TwoFactor\` or to 'web'.`);
+        throw new GuardSlotError(
+          `The guard slot '${name}' offers two-factor middleware, but the guard '${target.name}' is defined without \`twoFactor\`: bind it to a guard with \`twoFactor: TwoFactor\` or to 'web'.`,
+        );
       }
+
       const bindings = slotBindings(container);
+
       bindings.bind(slot, name, target);
       // Through `slotTarget()` on every resolution, like the gate and the middleware: a guard nobody registered is error A8 here too.
       container.scoped(slot.Auth as unknown as Token<unknown>, (scope) => {
         const bound = slotTarget(slot, (key) => scope.make(key as Key) as never);
+
         return scope.make(bound === 'web' ? Auth : bound.Auth);
       });
     },
@@ -307,7 +388,9 @@ export function defineGuardSlot<U extends { readonly id: string | number }>(name
         }
       : {}),
   };
+
   SLOTS.set(slot, name);
   registerSlotEvents(slot, name, eventSet);
+
   return slot as never;
 }

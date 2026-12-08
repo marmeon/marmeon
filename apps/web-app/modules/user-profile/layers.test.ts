@@ -28,21 +28,35 @@ describe('editing a profile is a layer', () => {
 
   it('the layer’s own authorization holds — someone else’s edit layer is a 403, wherever it opens', async () => {
     await app.actingAs(alan).layer('user-profile.edit', { user: ada.public_id }).assertForbidden();
-    await app.actingAs(alan).get(`${profile(ada)}/edit`, { headers: { accept: 'text/html' } }).assertForbidden();
+    await app
+      .actingAs(alan)
+      .get(`${profile(ada)}/edit`, { headers: { accept: 'text/html' } })
+      .assertForbidden();
   });
 
   it('a deep link (or a reload) of the layer’s URL: the profile under it, in one document', async () => {
-    const response = await app.actingAs(ada).get(`${profile(ada)}/edit`, { headers: { accept: 'text/html' } }).assertOk();
+    const response = await app
+      .actingAs(ada)
+      .get(`${profile(ada)}/edit`, { headers: { accept: 'text/html' } })
+      .assertOk();
     response.assertPage('user-profile/Show', { profile: { name: 'Ada Lovelace' } });
-    expect(response.layers().map((layer) => [layer.component, layer.url])).toEqual([['user-profile/Edit', `${profile(ada)}/edit`]]);
+    expect(response.layers().map((layer) => [layer.component, layer.url])).toEqual([
+      ['user-profile/Edit', `${profile(ada)}/edit`],
+    ]);
   });
 
   it('a deep link to “remove this link?” stacks three: the profile, the edit layer, the confirmation', async () => {
     const link = await app.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Blog' });
-    const response = await app.actingAs(ada).get(`${profile(ada)}/links/${link.id}/remove`, { headers: { accept: 'text/html' } }).assertOk();
+    const response = await app
+      .actingAs(ada)
+      .get(`${profile(ada)}/links/${link.id}/remove`, { headers: { accept: 'text/html' } })
+      .assertOk();
     response.assertPage('user-profile/Show');
     expect(response.layers().map((layer) => layer.component)).toEqual(['user-profile/Edit', 'user-profile/RemoveLink']);
-    await app.actingAs(ada).layer('user-profile.links.remove', { user: ada.public_id, link: link.id }).assertLayer<ConfirmRemoveLinkController>('user-profile/RemoveLink', { link: { label: 'Blog' } });
+    await app
+      .actingAs(ada)
+      .layer('user-profile.links.remove', { user: ada.public_id, link: link.id })
+      .assertLayer<ConfirmRemoveLinkController>('user-profile/RemoveLink', { link: { label: 'Blog' } });
   });
 
   it('saving closes the layer and reloads the profile and the message beneath — no layer, no JavaScript: to the profile', async () => {
@@ -54,7 +68,10 @@ describe('editing a profile is a layer', () => {
       // The close is shown: it delivers the message itself — nothing waits in the session for the reload.
       .assertFlash('toast', { kind: 'success', message: 'Profile saved.' });
     await app.assertDatabaseHas('users', { id: ada.id, name: 'Ada King' });
-    await app.actingAs(ada).put(profile(ada), { form: { name: 'Ada', bio: '' } }).assertRedirect(profile(ada));
+    await app
+      .actingAs(ada)
+      .put(profile(ada), { form: { name: 'Ada', bio: '' } })
+      .assertRedirect(profile(ada));
   });
 
   it('a failed save stays in the layer: back to the layer’s URL — whose answer, as the layer, carries the errors', async () => {
@@ -73,7 +90,11 @@ describe('editing a profile is a layer', () => {
 
   it('removing a link from its confirmation closes it — what is beneath (the profile, or the edit layer) reloads its `profile`', async () => {
     const link = await app.factory(ProfileLinkFactory).create({ user_id: ada.id });
-    await app.actingAs(ada).layering().delete(`${profile(ada)}/links/${link.id}`).assertLayerClosed({ reload: ['profile'] });
+    await app
+      .actingAs(ada)
+      .layering()
+      .delete(`${profile(ada)}/links/${link.id}`)
+      .assertLayerClosed({ reload: ['profile'] });
     await app.assertDatabaseMissing('profile_links', { id: link.id });
     await app.actingAs(alan).layer('user-profile.links.remove', { user: ada.public_id, link: link.id }).assertNotFound();
   });
@@ -87,10 +108,17 @@ describe('creating an API token is a layer shown once', () => {
     form.assertPage('auth/AccessTokens');
     expect(form.layers().map((layer) => layer.component)).toEqual(['auth/CreateAccessToken']);
 
-    const created = await session.layering().post('/settings/tokens', { json: { current_password: 'password', name: 'CLI', abilities: ['users:read'] } }).assertLayer('auth/NewAccessToken');
+    const created = await session
+      .layering()
+      .post('/settings/tokens', { json: { current_password: 'password', name: 'CLI', abilities: ['users:read'] } })
+      .assertLayer('auth/NewAccessToken');
     const plainText = (created.page()!.props as { plainText: string }).plainText;
     // Its URL asked again (a reload, Forward after it was forgotten) is the list — the plain text is gone for good.
-    const again = await app.withCookie('marmeon_session', created.cookie('marmeon_session')!).navigating().get(created.page()!.url).assertPage('auth/AccessTokens');
+    const again = await app
+      .withCookie('marmeon_session', created.cookie('marmeon_session')!)
+      .navigating()
+      .get(created.page()!.url)
+      .assertPage('auth/AccessTokens');
     expect(again.body).not.toContain(plainText);
   });
 });

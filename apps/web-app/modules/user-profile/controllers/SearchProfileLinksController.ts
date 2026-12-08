@@ -25,7 +25,11 @@ export class SearchProfileLinksController extends Controller {
    * `user` is bound by the route (ProfileDirectory), as on the profile page; the query is parsed by the request. (`ContextOf` has
    * no room for a bound parameter, so the context is spelled out with the parsed query in place of the raw one.)
    */
-  handle(ctx: Omit<HttpContext<Authenticated, { user: Profile }>, 'query'> & { readonly query: ContextOf<typeof SearchProfileLinksRequest>['query'] }) {
+  handle(
+    ctx: Omit<HttpContext<Authenticated, { user: Profile }>, 'query'> & {
+      readonly query: ContextOf<typeof SearchProfileLinksRequest>['query'];
+    },
+  ) {
     const { public_id, name, links } = ctx.params.user;
     const needle = ctx.query.q.toLowerCase();
     return this.view('user-profile/Links', {
@@ -34,7 +38,16 @@ export class SearchProfileLinksController extends Controller {
       abilities: this.#gate.abilities(ctx.params.user, ProfilePolicy, ['update']),
       // A function: computed only when sent (a partial reload of something else leaves it out). Only the label, the URL, whether it is featured and the version (`updated_at`, for a
       // save to say what it saw) leave the server, never the row (`user_id`).
-      links: () => links.filter((link) => link.label.toLowerCase().includes(needle)).map(({ id, label, url, featured, updated_at }) => ({ id, label, url, featured, version: new Date(updated_at).toISOString() })),
+      links: () =>
+        links
+          .filter((link) => link.label.toLowerCase().includes(needle))
+          .map(({ id, label, url, featured, updated_at }) => ({
+            id,
+            label,
+            url,
+            featured,
+            version: new Date(updated_at).toISOString(),
+          })),
     });
   }
 }

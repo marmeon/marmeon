@@ -34,49 +34,86 @@ describe('a German browser', () => {
       .withHeaders(german)
       .post('/login', { form: { email: 'not an address', password: '' }, headers: referer('/login') })
       .assertRedirect('/login')
-      .assertInvalid<LoginController>({ email: 'Bitte gib eine gültige E-Mail-Adresse ein.', password: 'Bitte gib dein Passwort ein.' });
+      .assertInvalid<LoginController>({
+        email: 'Bitte gib eine gültige E-Mail-Adresse ein.',
+        password: 'Bitte gib dein Passwort ein.',
+      });
 
     await app
       .withHeaders(german)
-      .post('/register', { form: { name: 'A', email: 'a@example.com', password: 'short', password_confirmation: 'other' }, headers: referer('/register') })
-      .assertInvalid<RegisterController>({ name: 'Der Name braucht mindestens 2 Zeichen.', password: 'Das Passwort braucht mindestens 8 Zeichen.' });
+      .post('/register', {
+        form: { name: 'A', email: 'a@example.com', password: 'short', password_confirmation: 'other' },
+        headers: referer('/register'),
+      })
+      .assertInvalid<RegisterController>({
+        name: 'Der Name braucht mindestens 2 Zeichen.',
+        password: 'Das Passwort braucht mindestens 8 Zeichen.',
+      });
     // The confirmation is compared once the password itself is valid (confirmed() of the rules).
     await app
       .withHeaders(german)
-      .post('/register', { form: { name: 'Ada', email: 'a@example.com', password: 'correct horse', password_confirmation: 'other' }, headers: referer('/register') })
+      .post('/register', {
+        form: { name: 'Ada', email: 'a@example.com', password: 'correct horse', password_confirmation: 'other' },
+        headers: referer('/register'),
+      })
       .assertInvalid<RegisterController>({ password_confirmation: 'Die Passwörter stimmen nicht überein.' });
 
     // Messages a controller writes itself, with the translator: wrong credentials.
     const ada = await app.factory(UserFactory).create();
-    await app.withHeaders(german).post('/login', { form: { email: ada.email, password: 'wrong' }, headers: referer('/login') }).assertInvalid<LoginController>({
-      email: 'Diese Zugangsdaten passen zu keinem Konto.',
-    });
+    await app
+      .withHeaders(german)
+      .post('/login', { form: { email: ada.email, password: 'wrong' }, headers: referer('/login') })
+      .assertInvalid<LoginController>({
+        email: 'Diese Zugangsdaten passen zu keinem Konto.',
+      });
 
     // And JSON clients (422) alike.
-    const json = await app.withHeaders(german).expectingJson().post('/login', { json: { email: 'x', password: 'y' } }).assertStatus(422);
+    const json = await app
+      .withHeaders(german)
+      .expectingJson()
+      .post('/login', { json: { email: 'x', password: 'y' } })
+      .assertStatus(422);
     expect(json.json()).toMatchObject({ errors: { email: ['Bitte gib eine gültige E-Mail-Adresse ein.'] } });
   });
 
   it('gets the error page in German (404, the framework’s texts by key — this app rewords the 404 in lang/marmeon/de.ts)', async () => {
     const ada = await app.factory(UserFactory).create();
-    await app.actingAs(ada).withHeaders(german).navigating().get('/users/999999').assertNotFound().assertPage('system/errors/Error', { title: 'Seite nicht gefunden', message: 'Seite nicht gefunden' });
+    await app
+      .actingAs(ada)
+      .withHeaders(german)
+      .navigating()
+      .get('/users/999999')
+      .assertNotFound()
+      .assertPage('system/errors/Error', { title: 'Seite nicht gefunden', message: 'Seite nicht gefunden' });
     await app.actingAs(ada).navigating().get('/users/999999').assertPage('system/errors/Error', { title: 'Not Found' });
   });
 
   it('two requests at the same time, one German, one English: each gets its own language', async () => {
-    const [de, en] = await Promise.all([app.withHeaders(german).navigating().get('/register'), app.navigating().get('/register')]);
+    const [de, en] = await Promise.all([
+      app.withHeaders(german).navigating().get('/register'),
+      app.navigating().get('/register'),
+    ]);
     expect([de.page()!.locale, en.page()!.locale]).toEqual(['de', 'en']);
     const [deInvalid, enInvalid] = await Promise.all([
-      app.withHeaders(german).expectingJson().post('/login', { json: { email: 'x', password: 'y' } }),
+      app
+        .withHeaders(german)
+        .expectingJson()
+        .post('/login', { json: { email: 'x', password: 'y' } }),
       app.expectingJson().post('/login', { json: { email: 'x', password: 'y' } }),
     ]);
-    expect([deInvalid.json(), enInvalid.json()]).toMatchObject([{ errors: { email: ['Bitte gib eine gültige E-Mail-Adresse ein.'] } }, { errors: { email: ['Enter a valid e-mail address.'] } }]);
+    expect([deInvalid.json(), enInvalid.json()]).toMatchObject([
+      { errors: { email: ['Bitte gib eine gültige E-Mail-Adresse ein.'] } },
+      { errors: { email: ['Enter a valid e-mail address.'] } },
+    ]);
   });
 });
 
 describe('the language switcher (POST /locale)', () => {
   it('keeps the choice in the session — it wins over the browser’s languages', async () => {
-    const switched = await app.post('/locale', { form: { locale: 'de' }, headers: referer('/login') }).assertRedirect('/login').assertSessionHas('locale', 'de');
+    const switched = await app
+      .post('/locale', { form: { locale: 'de' }, headers: referer('/login') })
+      .assertRedirect('/login')
+      .assertSessionHas('locale', 'de');
     // A full page load from here on, without Clear-Site-Data: the browser's cache is left alone.
     expect(switched.headers.has('clear-site-data')).toBe(false);
     const session = app.withCookie('marmeon_session', switched.cookie('marmeon_session')!);
@@ -86,13 +123,18 @@ describe('the language switcher (POST /locale)', () => {
   });
 
   it('answers a client-side visit with a full page load (409): the pages kept in memory are in the old language', async () => {
-    const visit = await app.navigating().post('/locale', { form: { locale: 'de' }, headers: referer('/register') }).assertStatus(409);
+    const visit = await app
+      .navigating()
+      .post('/locale', { form: { locale: 'de' }, headers: referer('/register') })
+      .assertStatus(409);
     expect(visit.headers.get(LOCATION_HEADER)).toBe('/register');
     expect(visit.headers.has('clear-site-data')).toBe(false);
   });
 
   it('refuses a body over its 2 KB limit with a 413, before the CSRF check when the length is declared, and takes a small one', async () => {
-    const big = await app.post('/locale', { form: { locale: 'de', filler: 'x'.repeat(3000) }, headers: referer('/login') }).assertStatus(413);
+    const big = await app
+      .post('/locale', { form: { locale: 'de', filler: 'x'.repeat(3000) }, headers: referer('/login') })
+      .assertStatus(413);
     expect(big.headers.getSetCookie()).toEqual([]);
     await app.post('/locale', { form: { locale: 'de' }, headers: referer('/login') }).assertSessionHas('locale', 'de');
   });
@@ -100,9 +142,17 @@ describe('the language switcher (POST /locale)', () => {
   it('takes only a supported locale — in its spelling; anything else is a validation error', async () => {
     await app.post('/locale', { form: { locale: 'DE' }, headers: referer('/login') }).assertSessionHas('locale', 'de');
     for (const locale of ['fr', '../../etc/passwd', 'de"><script>']) {
-      await app.withHeaders(german).post('/locale', { form: { locale }, headers: referer('/login') }).assertRedirect('/login').assertSessionMissing('locale');
+      await app
+        .withHeaders(german)
+        .post('/locale', { form: { locale }, headers: referer('/login') })
+        .assertRedirect('/login')
+        .assertSessionMissing('locale');
     }
-    const invalid = await app.withHeaders(german).expectingJson().post('/locale', { json: { locale: 'xx' } }).assertStatus(422);
+    const invalid = await app
+      .withHeaders(german)
+      .expectingJson()
+      .post('/locale', { json: { locale: 'xx' } })
+      .assertStatus(422);
     expect(invalid.json()).toMatchObject({ errors: { locale: ['Diese Sprache gibt es nicht.'] } });
   });
 
@@ -111,11 +161,20 @@ describe('the language switcher (POST /locale)', () => {
     const switched = await app.actingAs(ada).post('/locale', { form: { locale: 'de' }, headers: referer('/users/me') });
     await app.assertDatabaseHas('users', { id: ada.id, locale: 'de' });
     // Another device: no session choice, an English browser — the account's language.
-    expect((await app.actingAs(ada).navigating().get(`/users/${ada.public_id}`, { headers: { 'accept-language': 'en' } })).page()!.locale).toBe('de');
+    expect(
+      (
+        await app
+          .actingAs(ada)
+          .navigating()
+          .get(`/users/${ada.public_id}`, { headers: { 'accept-language': 'en' } })
+      ).page()!.locale,
+    ).toBe('de');
 
     const session = app.withCookie('marmeon_session', switched.cookie('marmeon_session')!);
     const out = await session.post('/logout').assertRedirect('/login').assertGuest().assertSessionHas('locale', 'de');
-    (await app.withCookie('marmeon_session', out.cookie('marmeon_session')!).navigating().get('/login')).assertFlash('toast', { message: 'Du wurdest abgemeldet.' });
+    (await app.withCookie('marmeon_session', out.cookie('marmeon_session')!).navigating().get('/login')).assertFlash('toast', {
+      message: 'Du wurdest abgemeldet.',
+    });
   });
 });
 
@@ -130,7 +189,9 @@ describe('mails in the recipient’s language', () => {
 
   it('a reset link asked for in German, for an account in English, is in English — the account’s language wins', async () => {
     const ada = await app.factory(UserFactory).create({ name: 'Ada', locale: 'en' });
-    await ask(ada.email, german).assertFlashed('toast', { message: 'Falls es zu dieser Adresse ein Konto gibt, haben wir einen Link zum Zurücksetzen des Passworts geschickt.' });
+    await ask(ada.email, german).assertFlashed('toast', {
+      message: 'Falls es zu dieser Adresse ein Konto gibt, haben wir einen Link zum Zurücksetzen des Passworts geschickt.',
+    });
     expect((await lastMail()).subject).toBe('Reset your password');
     expect((await lastMail()).text).toContain('Hello Ada,');
     expect((await lastMail()).html).toContain('<html lang="en"');
@@ -138,7 +199,9 @@ describe('mails in the recipient’s language', () => {
 
   it('…and the other way round; without a stored language, the request’s', async () => {
     const grace = await app.factory(UserFactory).create({ name: 'Grace', locale: 'de' });
-    await ask(grace.email).assertFlashed('toast', { message: 'If an account exists for that address, we sent a link to reset its password.' });
+    await ask(grace.email).assertFlashed('toast', {
+      message: 'If an account exists for that address, we sent a link to reset its password.',
+    });
     expect((await lastMail()).subject).toBe('Passwort zurücksetzen');
     expect((await lastMail()).text).toContain('Hallo Grace,');
     expect((await lastMail()).text).toContain('Der Link funktioniert einmal, 60 Minuten lang.');
@@ -149,8 +212,20 @@ describe('mails in the recipient’s language', () => {
   });
 
   it('registering stores the language the account was made in (its verification mail is in it)', async () => {
-    await app.withHeaders(german).post('/register', { form: { name: 'Katherine', email: 'kj@example.com', password: 'orbital mechanics', password_confirmation: 'orbital mechanics' } });
-    const user = (await app.make(UserRepository).query().selectAll().where('email', '=', 'kj@example.com').executeTakeFirst()) as User;
+    await app.withHeaders(german).post('/register', {
+      form: {
+        name: 'Katherine',
+        email: 'kj@example.com',
+        password: 'orbital mechanics',
+        password_confirmation: 'orbital mechanics',
+      },
+    });
+    const user = (await app
+      .make(UserRepository)
+      .query()
+      .selectAll()
+      .where('email', '=', 'kj@example.com')
+      .executeTakeFirst()) as User;
     expect(user.locale).toBe('de');
   });
 });

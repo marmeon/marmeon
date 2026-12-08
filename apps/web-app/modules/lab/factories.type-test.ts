@@ -16,8 +16,10 @@ factories.for(SurveyQuestionFactory).state('choice').make();
 defineFactory('lab_survey_questions', () => ({ survey: 's', name: 'n', label: 'l', kind: 'essay' }));
 // @ts-expect-error — a kind outside the union in a state
 defineFactory('lab_survey_questions', () => ({ survey: 's', name: 'n', label: 'l' }), { states: { essay: { kind: 'essay' } } });
-// @ts-expect-error — a kind outside the union in a function state
-defineFactory('lab_survey_questions', () => ({ survey: 's', name: 'n', label: 'l' }), { states: { essay: () => ({ kind: 'essay' }) } });
+defineFactory('lab_survey_questions', () => ({ survey: 's', name: 'n', label: 'l' }), {
+  // @ts-expect-error — a kind outside the union in a function state
+  states: { essay: () => ({ kind: 'essay' }) },
+});
 // @ts-expect-error — a required column is missing
 defineFactory('lab_survey_questions', () => ({ survey: 's', name: 'n' }));
 // @ts-expect-error — a kind outside the union in an override
@@ -36,11 +38,17 @@ defineFactory('lab_survey_questions', () => ({ survey: 's', label: 'l', name: (r
 defineFactory('lab_survey_questions', () => ({ survey: 's', label: 'l', name: (row) => String(row.title) }));
 // @ts-expect-error — a derived column returns the column's type
 defineFactory('lab_survey_questions', () => ({ survey: 's', label: 'l', name: () => 1 }));
-factories.for(LabeledQuestionFactory).state({ name: (row) => String(row.label) }).make();
+factories
+  .for(LabeledQuestionFactory)
+  .state({ name: (row) => String(row.label) })
+  .make();
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type StateNames<F> = F extends FactoryDefinition<any, any, infer S> ? S : never;
-export function StateNamesAreLiterals(names: Equal<StateNames<typeof SurveyQuestionFactory>, 'choice' | 'pick'>, none: Equal<StateNames<typeof Plain>, never>) {
+export function StateNamesAreLiterals(
+  names: Equal<StateNames<typeof SurveyQuestionFactory>, 'choice' | 'pick'>,
+  none: Equal<StateNames<typeof Plain>, never>,
+) {
   const ok: [true, true] = [names, none];
   return ok;
 }

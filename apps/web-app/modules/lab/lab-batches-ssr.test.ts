@@ -22,12 +22,20 @@ it('renders the start page and the progress page of a run', async () => {
   const app = await createTestApp(application, { ssr: true, ssrServer: server, database: 'refresh', env: { LAB_PAGES: 'true' } });
   try {
     const ada = await app.factory(UserFactory).create();
-    const started = await app.actingAs(ada).post('/lab/queue/flows', { json: { text: 'one two\nthree' }, headers: { accept: 'application/json' } });
+    const started = await app
+      .actingAs(ada)
+      .post('/lab/queue/flows', { json: { text: 'one two\nthree' }, headers: { accept: 'application/json' } });
     const path = started.headers.get('location')!;
     expect(path).toMatch(/^\/lab\/queue\/[0-9a-f-]{36}$/);
     await app.queue.work();
     const html = { headers: { accept: 'text/html' } };
-    await app.actingAs(ada).get('/lab/queue', html).assertOk().assertServerRendered().assertSee('Count the words of every line').assertSee(path);
+    await app
+      .actingAs(ada)
+      .get('/lab/queue', html)
+      .assertOk()
+      .assertServerRendered()
+      .assertSee('Count the words of every line')
+      .assertSee(path);
     await app.actingAs(ada).get(path, html).assertOk().assertServerRendered().assertSee('words in all.');
   } finally {
     await app.close();

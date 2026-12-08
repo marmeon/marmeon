@@ -54,11 +54,14 @@ const REPORT_EVERY_MS = 30_000;
 
 function integer(env: NodeJS.ProcessEnv, name: string, min: number, max: number): number | undefined {
   const value = env[name];
+
   if (value === undefined) return undefined;
   const number = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+
   if (!Number.isSafeInteger(number) || number < min || number > max) {
     throw new Error(`${name} must be an integer from ${min} to ${max}, got '${value}'`);
   }
+
   return number;
 }
 
@@ -68,9 +71,12 @@ function integer(env: NodeJS.ProcessEnv, name: string, min: number, max: number)
  */
 export function processWorkerLimit(override: string | undefined, slotProcessWorkers: number | undefined, cores: number): number {
   if (override !== undefined) {
-    if (!/^[1-9]\d*$/.test(override)) throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
+    if (!/^[1-9]\d*$/.test(override))
+      throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
+
     return Number(override);
   }
+
   return slotProcessWorkers ?? Math.max(1, Math.floor(cores / 2));
 }
 
@@ -79,24 +85,46 @@ export function processWorkerLimit(override: string | undefined, slotProcessWork
  * takes no slot and gets no worker share: in CI, with `MARMEON_TEST_SLOTS=0`, and in a run started by a run that holds a slot (`MARMEON_TEST_SLOT_HELD`).
  */
 export function slotSettings(env: NodeJS.ProcessEnv, cores: number): SlotSettings {
-  const off = { slots: 0, port: DEFAULT_PORT, waitMs: DEFAULT_WAIT_SECONDS * 1000, files: DEFAULT_FILES, workers: undefined, processWorkers: undefined };
+  const off = {
+    slots: 0,
+    port: DEFAULT_PORT,
+    waitMs: DEFAULT_WAIT_SECONDS * 1000,
+    files: DEFAULT_FILES,
+    workers: undefined,
+    processWorkers: undefined,
+  };
+
   if (env.GITHUB_ACTIONS === 'true' || env.CI === 'true' || env.MARMEON_TEST_SLOT_HELD !== undefined) return off;
   const slots = integer(env, 'MARMEON_TEST_SLOTS', 0, MAX_SLOTS) ?? 2;
+
   if (slots === 0) return off;
   const port = integer(env, 'MARMEON_TEST_SLOT_PORT', 1024, 49151 - slots + 1) ?? DEFAULT_PORT;
   const seconds = integer(env, 'MARMEON_TEST_SLOT_WAIT', 0, Number.MAX_SAFE_INTEGER / 1000) ?? DEFAULT_WAIT_SECONDS;
   const files = integer(env, 'MARMEON_TEST_SLOT_FILES', 0, Number.MAX_SAFE_INTEGER) ?? DEFAULT_FILES;
   const workers = Math.max(1, Math.floor((cores - 1) / slots));
-  return { slots, port, waitMs: seconds === 0 ? Infinity : seconds * 1000, files, workers, processWorkers: Math.max(1, Math.floor(workers / 2)) };
+
+  return {
+    slots,
+    port,
+    waitMs: seconds === 0 ? Infinity : seconds * 1000,
+    files,
+    workers,
+    processWorkers: Math.max(1, Math.floor(workers / 2)),
+  };
 }
 
 /** Takes a slot port for this process: `undefined` when a connection to it is not refused or the bind finds it taken, else a holder. */
-export function slotListener(info: SlotInfo, makeServer: typeof createServer = createServer): (port: number) => Promise<Holder | undefined> {
+export function slotListener(
+  info: SlotInfo,
+  makeServer: typeof createServer = createServer,
+): (port: number) => Promise<Holder | undefined> {
   const line = `${JSON.stringify(info)}\n`;
+
   return async (port) => {
     // A service on every address of the port does not stop the bind to 127.0.0.1 on macOS, and the holder would take its loopback
     // connections. Fail closed: only a refused connection lets the bind go on.
     if (!(await refuses(port))) return undefined;
+
     return bind(port, line, makeServer);
   };
 }
@@ -105,6 +133,7 @@ export function slotListener(info: SlotInfo, makeServer: typeof createServer = c
 function refuses(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ host: '127.0.0.1', port });
+
     socket.setTimeout(1000, () => {
       socket.destroy();
       resolve(false);
@@ -126,6 +155,7 @@ function bind(port: number, line: string, makeServer: typeof createServer): Prom
     const server: Server = makeServer((socket) => {
       sockets.add(socket);
       const timer = setTimeout(() => socket.destroy(), 1000);
+
       timer.unref();
       socket.on('error', () => socket.destroy());
       socket.on('close', () => {
@@ -134,6 +164,7 @@ function bind(port: number, line: string, makeServer: typeof createServer): Prom
       });
       socket.end(line);
     });
+
     server.once('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EADDRINUSE') resolve(undefined);
       else reject(error);
@@ -164,6 +195,7 @@ export function askSlot(port: number): Promise<SlotAnswer> {
       socket.destroy();
       resolve(parseInfo(received));
     };
+
     socket.setTimeout(1000, finish);
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
@@ -184,11 +216,23 @@ function parseInfo(text: string): SlotInfo | 'unknown' {
   if (text.length > 4096) return 'unknown';
   try {
     const value: unknown = JSON.parse(text.split('\n')[0] ?? '');
+
     if (typeof value !== 'object' || value === null) return 'unknown';
     const { marmeon, pid, checkout, command, since } = value as Record<string, unknown>;
-    if (marmeon !== 1 || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 1 || !Number.isFinite(since) || typeof checkout !== 'string' || typeof command !== 'string' || typeof since !== 'number') {
+
+    if (
+      marmeon !== 1 ||
+      typeof pid !== 'number' ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 1 ||
+      !Number.isFinite(since) ||
+      typeof checkout !== 'string' ||
+      typeof command !== 'string' ||
+      typeof since !== 'number'
+    ) {
       return 'unknown';
     }
+
     return { marmeon, pid, checkout, command, since };
   } catch {
     return 'unknown';
@@ -197,6 +241,7 @@ function parseInfo(text: string): SlotInfo | 'unknown' {
 
 function duration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
+
   return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
 }
 
@@ -210,6 +255,7 @@ const SHOWN = 200;
 function printable(text: string): string {
   const clean = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"]/gu, '');
   const chars = Array.from(clean);
+
   return chars.length > SHOWN ? `${chars.slice(0, SHOWN).join('')}…` : clean;
 }
 
@@ -249,25 +295,33 @@ export async function acquireSlot(options: AcquireOptions): Promise<Holder> {
   let lastReport: number | undefined;
   // A port nobody answers on (`'gone'`) is usually a holder that just ended: the next try takes it. One that stays gone cannot be bound.
   const holders = (): Promise<Taken[]> => Promise.all(ports.map(async (port) => ({ port, info: await ask(port) })));
+
   for (;;) {
     for (const port of ports) {
       const holder = await listen(port);
+
       if (holder !== undefined) {
-        if (lastReport !== undefined) log(`Got test slot ${ports.indexOf(port) + 1} of ${ports.length} after ${duration(now() - start)}.`);
+        if (lastReport !== undefined)
+          log(`Got test slot ${ports.indexOf(port) + 1} of ${ports.length} after ${duration(now() - start)}.`);
+
         return holder;
       }
     }
+
     const waited = now() - start;
+
     if (waited >= waitMs) {
       const taken = await holders();
       // Never a `kill <pid>` from an answer: any program can name any pid. The owner of the port is what the system says.
       const owners = taken.map(({ port }) => `lsof -nP -iTCP:${port} -sTCP:LISTEN`).join(' or ');
+
       throw new Error(
         `No test slot came free within ${duration(waited)}: ${describe(taken, now())}. ` +
           `End a run (find the owner with ${owners}), raise MARMEON_TEST_SLOTS, ` +
           'set MARMEON_TEST_SLOTS=0 to run without a slot, or give MARMEON_TEST_SLOT_WAIT more seconds (0 for no limit).',
       );
     }
+
     if (lastReport === undefined || now() - lastReport >= REPORT_EVERY_MS) {
       const taken = await holders();
       const answering = taken.filter(({ info }) => info !== 'gone').length;
@@ -275,9 +329,11 @@ export async function acquireSlot(options: AcquireOptions): Promise<Holder> {
         lastReport === undefined
           ? `Waiting for a test slot${answering > 0 ? ` (${answering} of ${ports.length} taken)` : ''}`
           : `Still waiting for a test slot (${duration(waited)}, ${Number.isFinite(waitMs) ? `at most ${duration(waitMs)}` : 'no limit'})`;
+
       log(`${prefix}: ${describe(taken, now())}.`);
       lastReport = now();
     }
+
     await pause();
   }
 }
@@ -290,22 +346,33 @@ export interface SlotProject {
 /** The command line of this run as a holder shows it: the package script and the arguments after `run`. */
 function commandLine(): string {
   const args = process.argv.slice(2);
+
   if (args[0] === 'run') args.shift();
+
   return [process.env.npm_lifecycle_event, ...args].filter((part) => part !== undefined && part !== '').join(' ');
 }
 
 export async function setup(project: SlotProject): Promise<(() => Promise<void>) | undefined> {
   const settings = slotSettings(process.env, (await import('node:os')).availableParallelism());
+
   if (settings.slots === 0 || project.vitest.config?.watch === true) return undefined;
   let count: unknown;
+
   try {
     count = project.vitest.state?.getPaths?.().length;
   } catch {
     count = undefined;
   }
+
   if (typeof count === 'number' && count < settings.files) return undefined;
   const ports = Array.from({ length: settings.slots }, (_, index) => settings.port + index);
-  const info: SlotInfo = { marmeon: 1, pid: process.pid, checkout: join(import.meta.dirname, '..', '..'), command: commandLine(), since: Date.now() };
+  const info: SlotInfo = {
+    marmeon: 1,
+    pid: process.pid,
+    checkout: join(import.meta.dirname, '..', '..'),
+    command: commandLine(),
+    since: Date.now(),
+  };
   const holder = await acquireSlot({
     ports,
     waitMs: settings.waitMs,
@@ -315,7 +382,9 @@ export async function setup(project: SlotProject): Promise<(() => Promise<void>)
     now: Date.now,
     log: (line) => process.stderr.write(`${line}\n`),
   });
+
   process.env.MARMEON_TEST_SLOT_HELD = String(holder.port);
+
   return async () => {
     delete process.env.MARMEON_TEST_SLOT_HELD;
     await holder.close();

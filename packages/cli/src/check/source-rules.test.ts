@@ -6,10 +6,12 @@ import { parseSource, innerHtmlCheck, innerHtmlProblems, isLiteral, rawSqlCheck,
 
 function app(files: Record<string, string>): string {
   const root = tempDir('marmeon-check-raw-sql-');
+
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), text);
   }
+
   return root;
 }
 
@@ -47,12 +49,18 @@ describe('raw-sql', () => {
     ['apply with a variable', 'sql.raw.apply(null, parts)'],
     ['a template as the member', 'sql[`raw`](name)'],
   ])('reports %s', (_, code) => {
-    const root = app({ 'src/a.ts': `${IMPORT}declare const name: string, input: any, value: string, parts: string[];\n${code};\n` });
-    expect(rawSqlProblems(root)).toMatchObject([{ severity: 'warning', file: 'src/a.ts', rule: 'marmeon(raw-sql)', docs: 'docs/check.md#raw-sql' }]);
+    const root = app({
+      'src/a.ts': `${IMPORT}declare const name: string, input: any, value: string, parts: string[];\n${code};\n`,
+    });
+
+    expect(rawSqlProblems(root)).toMatchObject([
+      { severity: 'warning', file: 'src/a.ts', rule: 'marmeon(raw-sql)', docs: 'docs/check.md#raw-sql' },
+    ]);
   });
 
   it('reports at the argument, with its line and column', () => {
     const root = app({ 'src/a.ts': `${IMPORT}\nexport const q = sql.raw(name);\n` });
+
     expect(rawSqlProblems(root)).toMatchObject([{ file: 'src/a.ts', line: 3, column: 26 }]);
   });
 
@@ -62,6 +70,7 @@ describe('raw-sql', () => {
       'src/builder.ts': `import { sql as k } from '${['kys', 'ely'].join('')}';\nexport const a = k.lit(name);\n`,
       'src/namespace.ts': "import * as db from '@marmeon/database';\nexport const a = db.sql.raw(name);\n",
     });
+
     expect(rawSqlProblems(root).map((problem) => problem.file)).toEqual(['src/alias.ts', 'src/builder.ts', 'src/namespace.ts']);
   });
 
@@ -87,6 +96,7 @@ describe('raw-sql', () => {
     ['a const set to something else', 'const s = other; s.raw(name)'],
   ])('does not report %s', (_, code) => {
     const root = app({ 'src/a.ts': `${IMPORT}declare const name: string, other: any;\n${code};\n` });
+
     expect(rawSqlProblems(root)).toEqual([]);
   });
 
@@ -99,6 +109,7 @@ describe('raw-sql', () => {
       'dist/index.js': 'sql.raw(name);\n',
       'src/broken.ts': 'sql.raw(name\n',
     });
+
     expect(rawSqlProblems(root)).toEqual([]);
   });
 
@@ -108,11 +119,18 @@ describe('raw-sql', () => {
 
   it('is a warning: the status is warning, and no finding is passed', () => {
     expect(rawSqlCheck(app({ 'src/a.ts': 'sql.raw(name);\n' })).report).toMatchObject({ name: 'raw-sql', status: 'warning' });
-    expect(rawSqlCheck(app({ 'src/a.ts': "sql.raw('x');\n" })).report).toMatchObject({ name: 'raw-sql', status: 'passed', problems: [] });
+    expect(rawSqlCheck(app({ 'src/a.ts': "sql.raw('x');\n" })).report).toMatchObject({
+      name: 'raw-sql',
+      status: 'passed',
+      problems: [],
+    });
   });
 
   it('silences a finding with a reason, and keeps it in silenced', () => {
-    const { report } = rawSqlCheck(app({ 'src/a.ts': '// marmeon-check-ignore raw-sql: the column comes from a list in this file\nsql.raw(name);\n' }));
+    const { report } = rawSqlCheck(
+      app({ 'src/a.ts': '// marmeon-check-ignore raw-sql: the column comes from a list in this file\nsql.raw(name);\n' }),
+    );
+
     expect(report).toMatchObject({
       status: 'passed',
       problems: [],
@@ -125,6 +143,7 @@ describe('isLiteral', () => {
   const literal = (code: string) => {
     const parsed = parseSource(`${code};`, 'x.ts')!;
     const statement = (parsed.program.body as { expression: never }[]).at(-1)!;
+
     return isLiteral(statement.expression, parsed.declarations);
   };
 
@@ -132,13 +151,14 @@ describe('isLiteral', () => {
     expect(literal("const A = 'a'; A")).toBe(true);
     expect(literal("var A = 'a'; A")).toBe(false);
     expect(literal("const A = 'a'; function f(A: string) {} A")).toBe(false);
-    expect(literal("const { A } = x; A")).toBe(false);
+    expect(literal('const { A } = x; A')).toBe(false);
     expect(literal('const A = A; A')).toBe(false);
   });
 });
 
 describe('inner-html', () => {
-  const report = (code: string, file = 'src/a.tsx') => innerHtmlProblems(app({ [file]: `declare const html: string, parts: string[], el: any;\n${code}\n` }));
+  const report = (code: string, file = 'src/a.tsx') =>
+    innerHtmlProblems(app({ [file]: `declare const html: string, parts: string[], el: any;\n${code}\n` }));
 
   it.each([
     ['a JSX attribute with a name', '<div dangerouslySetInnerHTML={{ __html: html }} />'],
@@ -150,14 +170,20 @@ describe('inner-html', () => {
     ['a JSX attribute with an object without __html', '<div dangerouslySetInnerHTML={{}} />'],
     ['a JSX attribute with an object in parentheses and a cast', '<div dangerouslySetInnerHTML={({ __html: html } as any)!} />'],
     ['a JSX attribute with a const object of a name', 'const p = { __html: html }; <div dangerouslySetInnerHTML={p} />'],
-    ['a JSX attribute with a const set to a const object of a name', 'const p = { __html: html }; const q = p; <div dangerouslySetInnerHTML={q} />'],
+    [
+      'a JSX attribute with a const set to a const object of a name',
+      'const p = { __html: html }; const q = p; <div dangerouslySetInnerHTML={q} />',
+    ],
     ['a JSX attribute with a let object', "let p = { __html: 'x' }; <div dangerouslySetInnerHTML={p} />"],
     ['a JSX attribute with a key written as a string', "<div dangerouslySetInnerHTML={{ '__html': html }} />"],
     ['a property of createElement', "createElement('div', { dangerouslySetInnerHTML: { __html: html } })"],
     ['a property with a string key', "createElement('div', { 'dangerouslySetInnerHTML': { __html: html } })"],
     ['a property with a computed key', "createElement('div', { ['dangerouslySetInnerHTML']: { __html: html } })"],
     ['a property with a template key', "createElement('div', { [`dangerouslySetInnerHTML`]: { __html: html } })"],
-    ['a shorthand property', "const dangerouslySetInnerHTML = { __html: html }; createElement('div', { dangerouslySetInnerHTML })"],
+    [
+      'a shorthand property',
+      "const dangerouslySetInnerHTML = { __html: html }; createElement('div', { dangerouslySetInnerHTML })",
+    ],
     ['a property in a spread object', '<div {...{ dangerouslySetInnerHTML: { __html: html } }} />'],
     ['innerHTML', 'el.innerHTML = html'],
     ['outerHTML', 'el.outerHTML = html'],
@@ -197,17 +223,20 @@ describe('inner-html', () => {
     ['an optional member in parentheses', "(el?.insertAdjacentHTML)('beforeend', html)"],
     ['an optional member in parentheses with an optional call', "(el?.insertAdjacentHTML)?.call(el, 'beforeend', html)"],
     ['bind', "el.insertAdjacentHTML.bind(el)('beforeend', html)"],
-    ['bind with the position', 'el.insertAdjacentHTML.bind(el, \'beforeend\')(html)'],
+    ['bind with the position', "el.insertAdjacentHTML.bind(el, 'beforeend')(html)"],
     ['bind in a const', "const add = el.insertAdjacentHTML.bind(el); add('beforeend', html)"],
     ['bind with a spread', "el.insertAdjacentHTML.bind(...parts)('<b>')"],
     ['a srcDoc property', "createElement('iframe', { srcDoc: html })"],
     ['call with a spread array', "el.insertAdjacentHTML.call(...[el, 'beforeend', html])"],
   ])('reports %s', (_, code) => {
-    expect(report(code)).toMatchObject([{ severity: 'warning', file: 'src/a.tsx', rule: 'marmeon(inner-html)', docs: 'docs/check.md#html-from-code' }]);
+    expect(report(code)).toMatchObject([
+      { severity: 'warning', file: 'src/a.tsx', rule: 'marmeon(inner-html)', docs: 'docs/check.md#html-from-code' },
+    ]);
   });
 
   it('reports at the value, with its line and column', () => {
     const root = app({ 'src/a.ts': 'declare const el: any, html: string;\n\nel.innerHTML = html;\n' });
+
     expect(innerHtmlProblems(root)).toMatchObject([{ file: 'src/a.ts', line: 3, column: 16 }]);
   });
 
@@ -242,7 +271,11 @@ describe('inner-html', () => {
     ['a literal position for bind', "el.insertAdjacentHTML.bind(el, 'beforeend')('<hr>')"],
     ['a write of another member document', 'frame.contentWindow.write(html)'],
   ])('does not report %s', (_, code) => {
-    expect(report(`declare const stream: any, res: any, range: any, log: any, createElement: any, props: any, other: any, key: string;\n${code}`)).toEqual([]);
+    expect(
+      report(
+        `declare const stream: any, res: any, range: any, log: any, createElement: any, props: any, other: any, key: string;\n${code}`,
+      ),
+    ).toEqual([]);
   });
 
   it('does not read tests, node_modules, dist at the root or a file that does not parse', () => {
@@ -253,19 +286,39 @@ describe('inner-html', () => {
       'dist/index.js': 'el.innerHTML = html;\n',
       'src/broken.ts': 'el.innerHTML = html\n(\n',
     });
+
     expect(innerHtmlProblems(root)).toEqual([]);
   });
 
   it('is a warning: the status is warning, and no finding is passed', () => {
-    expect(innerHtmlCheck(app({ 'src/a.ts': 'el.innerHTML = html;\n' })).report).toMatchObject({ name: 'inner-html', status: 'warning' });
-    expect(innerHtmlCheck(app({ 'src/a.ts': "el.innerHTML = '';\n" })).report).toMatchObject({ name: 'inner-html', status: 'passed', problems: [] });
+    expect(innerHtmlCheck(app({ 'src/a.ts': 'el.innerHTML = html;\n' })).report).toMatchObject({
+      name: 'inner-html',
+      status: 'warning',
+    });
+    expect(innerHtmlCheck(app({ 'src/a.ts': "el.innerHTML = '';\n" })).report).toMatchObject({
+      name: 'inner-html',
+      status: 'passed',
+      problems: [],
+    });
   });
 
   it('is silenced by a comment above or at the end of the line, in JSX too, and keeps the finding in silenced', () => {
     const root = app({
-      'src/a.ts': ['// marmeon-check-ignore inner-html: the markup is built by the server', 'el.innerHTML = html;', 'el.outerHTML = html; // marmeon-check-ignore inner-html: same', ''].join('\n'),
-      'src/b.tsx': ['<div>', '  {/* marmeon-check-ignore inner-html: from Shiki */}', '  <p dangerouslySetInnerHTML={{ __html: html }} />', '</div>;', ''].join('\n'),
+      'src/a.ts': [
+        '// marmeon-check-ignore inner-html: the markup is built by the server',
+        'el.innerHTML = html;',
+        'el.outerHTML = html; // marmeon-check-ignore inner-html: same',
+        '',
+      ].join('\n'),
+      'src/b.tsx': [
+        '<div>',
+        '  {/* marmeon-check-ignore inner-html: from Shiki */}',
+        '  <p dangerouslySetInnerHTML={{ __html: html }} />',
+        '</div>;',
+        '',
+      ].join('\n'),
     });
+
     expect(innerHtmlCheck(root).report).toMatchObject({
       status: 'passed',
       problems: [],
@@ -279,10 +332,22 @@ describe('inner-html', () => {
 
   it('is not silenced by a comment for another check, one two lines up, or one at the end of the line above', () => {
     const root = app({
-      'src/a.ts': ['// marmeon-check-ignore raw-sql: not this check', 'el.innerHTML = a;', '// marmeon-check-ignore inner-html: too far', '', 'el.innerHTML = b;', 'one(); // marmeon-check-ignore inner-html: only its own line', 'el.innerHTML = c;', ''].join('\n'),
+      'src/a.ts': [
+        '// marmeon-check-ignore raw-sql: not this check',
+        'el.innerHTML = a;',
+        '// marmeon-check-ignore inner-html: too far',
+        '',
+        'el.innerHTML = b;',
+        'one(); // marmeon-check-ignore inner-html: only its own line',
+        'el.innerHTML = c;',
+        '',
+      ].join('\n'),
     });
     const { report } = innerHtmlCheck(root);
-    expect(report.problems.filter((problem) => problem.rule === 'marmeon(inner-html)').map((problem) => problem.line)).toEqual([2, 5, 7]);
+
+    expect(report.problems.filter((problem) => problem.rule === 'marmeon(inner-html)').map((problem) => problem.line)).toEqual([
+      2, 5, 7,
+    ]);
     expect(report.silenced ?? []).toEqual([]);
   });
 });

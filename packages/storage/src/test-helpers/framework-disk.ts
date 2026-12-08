@@ -6,7 +6,11 @@ import { StorageManager } from '../storage.ts';
 import type { StorageDependencies } from '../storage.ts';
 
 /** A `Storage` over `disks`, as the app gets it (its disks are the framework's). `drivers` bring custom ones. */
-export function managerOf(disks: Record<string, DiskOptions>, root: string, drivers?: Record<string, DiskDriverFactory>): StorageManager {
+export function managerOf(
+  disks: Record<string, DiskOptions>,
+  root: string,
+  drivers?: Record<string, DiskDriverFactory>,
+): StorageManager {
   const dependencies: StorageDependencies = {
     root,
     clock: new TestClock(),
@@ -14,6 +18,7 @@ export function managerOf(disks: Record<string, DiskOptions>, root: string, driv
     drivers: drivers === undefined ? undefined : new Map(Object.entries(drivers)),
     container: drivers === undefined ? undefined : ({ make: () => undefined } as never),
   };
+
   return new StorageManager({ default: Object.keys(disks)[0]!, disks }, dependencies);
 }
 
@@ -23,6 +28,8 @@ export function managerOf(disks: Record<string, DiskOptions>, root: string, driv
  */
 export function frameworkDisk(open: (...args: unknown[]) => Promise<unknown>): Disk {
   const disk = managerOf({ standin: { driver: 'memory' } }, '/').named('standin');
+
   vi.spyOn(disk, 'open').mockImplementation(open as never);
+
   return disk;
 }

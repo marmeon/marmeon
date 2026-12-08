@@ -17,10 +17,12 @@ beforeEach(async () => {
 });
 
 describe('marmeon auth:end-sessions', () => {
-  const run = (args: string[], options: Record<string, boolean> = { force: true }) => app.command('auth:end-sessions', { args, options });
-  const signIn = (email: string, extra: Record<string, string> = {}) => app.post('/login', { form: { email, password: 'password', ...extra } });
+  const run = (args: string[], options: Record<string, boolean> = { force: true }) =>
+    app.command('auth:end-sessions', { args, options });
+  const signIn = (email: string, extra: Record<string, string> = {}) =>
+    app.post('/login', { form: { email, password: 'password', ...extra } });
 
-  it('ends a session and a remember-me cookie, and no other account\'s', async () => {
+  it("ends a session and a remember-me cookie, and no other account's", async () => {
     const ada = await app.factory(UserFactory).create();
     const bob = await app.factory(UserFactory).create();
     const laptop = await signIn(ada.email, { remember: 'on' });
@@ -53,7 +55,12 @@ describe('marmeon auth:end-sessions', () => {
   });
 
   it('says so for an unknown address or none', async () => {
-    expect(await run(['nobody@example.com'])).toEqual({ code: 1, lines: ['✗ No account has the identifier nobody@example.com: the lookup is exact (only trimmed), so type it as it is stored, e.g. nobody@example.com.'] });
+    expect(await run(['nobody@example.com'])).toEqual({
+      code: 1,
+      lines: [
+        '✗ No account has the identifier nobody@example.com: the lookup is exact (only trimmed), so type it as it is stored, e.g. nobody@example.com.',
+      ],
+    });
     expect((await run([])).code).toBe(2); // no identifier: a wrong call
   });
 });

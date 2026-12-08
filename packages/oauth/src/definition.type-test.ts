@@ -32,6 +32,7 @@ defineOAuthProvider({
   profile: async () => ({ sub: 'abc', verified: true }),
   mapUser: (raw) => {
     expectTypeOf(raw).toEqualTypeOf<{ sub: string; verified: boolean }>();
+
     return { id: raw.sub, email: null, emailVerified: raw.verified, name: null, nickname: null, avatar: null };
   },
 });
@@ -42,33 +43,61 @@ defineOAuthProvider<{ sub: string }>({
   mapUser: (raw) => ({ id: raw.id, email: null, emailVerified: true, name: null, nickname: null, avatar: null }),
 });
 
-expectTypeOf(defineOAuthProvider(() => ({ ...base, profile: async () => ({}), mapUser: () => ({}) as SocialProfile }))).toEqualTypeOf<OAuthProviderFactory>();
+expectTypeOf(
+  defineOAuthProvider(() => ({ ...base, profile: async () => ({}), mapUser: () => ({}) as SocialProfile })),
+).toEqualTypeOf<OAuthProviderFactory>();
 
 // A mapUser that reads more than profile() returns does not compile — a parameter wider than the answer is no escape hatch either.
 defineOAuthProvider({
   ...base,
   // @ts-expect-error profile() returns {}, which is not the annotated parameter of mapUser
   profile: async () => ({}),
-  mapUser: (raw: { sub: string }) => ({ id: raw.sub, email: null, emailVerified: true, name: null, nickname: null, avatar: null }),
+  mapUser: (raw: { sub: string }) => ({
+    id: raw.sub,
+    email: null,
+    emailVerified: true,
+    name: null,
+    nickname: null,
+    avatar: null,
+  }),
 });
 defineOAuthProvider({
   ...base,
   // @ts-expect-error http.json() returns unknown, which is not the annotated parameter of mapUser
   profile: ({ http }) => http.json('https://x.test/me'),
-  mapUser: (raw: { sub: string }) => ({ id: raw.sub, email: null, emailVerified: true, name: null, nickname: null, avatar: null }),
+  mapUser: (raw: { sub: string }) => ({
+    id: raw.sub,
+    email: null,
+    emailVerified: true,
+    name: null,
+    nickname: null,
+    avatar: null,
+  }),
 });
 
 // What a provider class brings is a factory made by defineOAuthProvider, never a bare definition or anything else.
-const fine: ServiceProviderClass[] = [class { static oauthProviders = { x: defineOAuthProvider({ ...base, profile: async () => ({}), mapUser: () => ({}) as SocialProfile }) }; }];
+const fine: ServiceProviderClass[] = [
+  class {
+    static oauthProviders = {
+      x: defineOAuthProvider({ ...base, profile: async () => ({}), mapUser: () => ({}) as SocialProfile }),
+    };
+  },
+];
+
 expectTypeOf(fine).toBeArray();
 const bare: ServiceProviderClass[] = [
   // @ts-expect-error a definition is not a factory: wrap it in defineOAuthProvider()
-  class { static oauthProviders = { x: { ...base, profile: async () => ({}), mapUser: () => ({}) as SocialProfile } }; },
+  class {
+    static oauthProviders = { x: { ...base, profile: async () => ({}), mapUser: () => ({}) as SocialProfile } };
+  },
 ];
 const number: ServiceProviderClass[] = [
   // @ts-expect-error a number is not a factory
-  class { static oauthProviders = { x: 1 }; },
+  class {
+    static oauthProviders = { x: 1 };
+  },
 ];
+
 expectTypeOf(bare).toBeArray();
 expectTypeOf(number).toBeArray();
 

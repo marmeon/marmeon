@@ -21,10 +21,16 @@ export class ConfirmController extends Controller {
 
   async handle(ctx: ContextOf<typeof ConfirmRequest>) {
     const checked = await this.#auth.checkPassword(ctx.body.password);
+
     if (!checked.ok) {
-      const message = checked.error.kind === 'invalid-password' ? this.#translator.get('office.confirm.incorrect') : this.#translator.get('office.confirm.throttled', { seconds: checked.error.retryAfterSeconds });
+      const message =
+        checked.error.kind === 'invalid-password'
+          ? this.#translator.get('office.confirm.incorrect')
+          : this.#translator.get('office.confirm.throttled', { seconds: checked.error.retryAfterSeconds });
+
       throw new ValidationError({ password: [message] });
     }
+
     return this.redirect().intended().route('office.secure');
   }
 }

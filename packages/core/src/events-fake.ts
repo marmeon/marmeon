@@ -32,6 +32,7 @@ export class EventFake implements EventObserver {
 
   observe(event: object): boolean {
     this.#dispatched.push(event);
+
     return !this.isFaked(event);
   }
 
@@ -39,6 +40,7 @@ export class EventFake implements EventObserver {
   isFaked(event: object): boolean {
     if (this.#faked === 'all') return true;
     for (const Class of this.#faked) if (event instanceof Class) return true;
+
     return false;
   }
 
@@ -49,39 +51,60 @@ export class EventFake implements EventObserver {
 
   assertDispatched<E extends object>(Class: EventClass<E>, match?: EventMatch<E>): this {
     if (this.dispatched(Class, match).length === 0) {
-      throw new AssertionError({ message: `Expected ${Class.name} to be dispatched${match ? ' matching the given test' : ''}. Dispatched: ${this.#summary()}.` });
+      throw new AssertionError({
+        message: `Expected ${Class.name} to be dispatched${match ? ' matching the given test' : ''}. Dispatched: ${this.#summary()}.`,
+      });
     }
+
     return this;
   }
 
   assertDispatchedTimes<E extends object>(Class: EventClass<E>, times: number, match?: EventMatch<E>): this {
     const actual = this.dispatched(Class, match).length;
-    if (actual !== times) throw new AssertionError({ message: `Expected ${times} × ${Class.name}, dispatched ${actual}.`, actual, expected: times });
+
+    if (actual !== times)
+      throw new AssertionError({ message: `Expected ${times} × ${Class.name}, dispatched ${actual}.`, actual, expected: times });
+
     return this;
   }
 
   assertNotDispatched<E extends object>(Class: EventClass<E>, match?: EventMatch<E>): this {
     const found = this.dispatched(Class, match).length;
-    if (found > 0) throw new AssertionError({ message: `Expected no ${Class.name}${match ? ' matching the given test' : ''} to be dispatched, found ${found}.` });
+
+    if (found > 0)
+      throw new AssertionError({
+        message: `Expected no ${Class.name}${match ? ' matching the given test' : ''} to be dispatched, found ${found}.`,
+      });
+
     return this;
   }
 
   assertNothingDispatched(): this {
-    if (this.#dispatched.length > 0) throw new AssertionError({ message: `Expected no event to be dispatched. Dispatched: ${this.#summary()}.` });
+    if (this.#dispatched.length > 0)
+      throw new AssertionError({ message: `Expected no event to be dispatched. Dispatched: ${this.#summary()}.` });
+
     return this;
   }
 
   /** `listener` is registered for `Class` (`listen(Class, listener)` in a module) — queued or not. */
   assertListening(Class: EventClass, listener: ListenerBinding['listener']): this {
     const found = this.#registry.all().some((binding) => binding.event === Class && binding.listener === listener);
+
     if (!found) {
       const name = (listener as { name?: string }).name || 'the closure';
       const listeners = this.#registry
         .all()
         .filter((binding) => binding.event === Class)
-        .map((binding) => `${(binding.listener as { name?: string }).name || 'a closure'}${isQueuedListener(binding.listener) ? ' (queued)' : ''}`);
-      throw new AssertionError({ message: `Expected ${name} to listen to ${Class.name}. Its listeners: ${listeners.join(', ') || 'none'}.` });
+        .map(
+          (binding) =>
+            `${(binding.listener as { name?: string }).name || 'a closure'}${isQueuedListener(binding.listener) ? ' (queued)' : ''}`,
+        );
+
+      throw new AssertionError({
+        message: `Expected ${name} to listen to ${Class.name}. Its listeners: ${listeners.join(', ') || 'none'}.`,
+      });
     }
+
     return this;
   }
 
@@ -93,5 +116,6 @@ export class EventFake implements EventObserver {
 function matches<E extends object>(event: E, match: EventMatch<E> | undefined): boolean {
   if (match === undefined) return true;
   if (typeof match === 'function') return match(event);
+
   return Object.entries(match).every(([key, value]) => isDeepStrictEqual((event as Record<string, unknown>)[key], value));
 }
