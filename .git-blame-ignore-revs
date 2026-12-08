@@ -1,0 +1,6 @@
+# Commits that only change the layout of the code. `git blame` on GitHub skips them on its own; locally, once per clone:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# Each entry is the squash commit on main, added after its pull request merged, with its title above it.
+
+# Format the code with oxfmt and set blank lines through oxlint (#1085)
+6ad7f999c794a563065a4c9e5103479cd88c5bc0
