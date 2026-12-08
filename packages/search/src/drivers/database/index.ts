@@ -2,15 +2,41 @@ import { ok, type Application, type Resolver, type Result } from '@marmeon/core'
 import { withCode } from '@marmeon/core/internal';
 import { Connections, SchemaRequirements } from '@marmeon/database';
 import { declareDerivedSchema, type DerivedSchemaEntry } from '@marmeon/database/internal';
-import type { DriverPage, DriverQuery, SearchDriver, SearchDriverFactory, SearchFailure, SearchKey, SearchProblem, StoredDocument } from '../../driver.ts';
+import type {
+  DriverPage,
+  DriverQuery,
+  SearchDriver,
+  SearchDriverFactory,
+  SearchFailure,
+  SearchKey,
+  SearchProblem,
+  StoredDocument,
+} from '../../driver.ts';
 import { DocumentsTooLongError, SearchSetupError } from '../../errors.ts';
 import type { IndexInfo } from '../../registry.ts';
 import { searchOptions } from '../../config.ts';
 import { configFor } from '../../languages.ts';
 import { hasCode, keyId } from '../../search.ts';
-import { checkConfigurations, missingConfigurations, missingConfigurationsMessage, pgsqlSchemaGaps, queryPgsql } from './pgsql.ts';
+import {
+  checkConfigurations,
+  missingConfigurations,
+  missingConfigurationsMessage,
+  pgsqlSchemaGaps,
+  queryPgsql,
+} from './pgsql.ts';
 import { querySqlite, sqliteSchemaGaps } from './sqlite.ts';
-import { deleteDocuments, deleteUnchanged, documentsAfter, DOCUMENTS_COLUMNS, DOCUMENTS_TABLE, flushDocuments, TEXT_COLUMNS, UNIQUE_INDEX, upsertDocuments, type StoredRevision } from './statements.ts';
+import {
+  deleteDocuments,
+  deleteUnchanged,
+  documentsAfter,
+  DOCUMENTS_COLUMNS,
+  DOCUMENTS_TABLE,
+  flushDocuments,
+  TEXT_COLUMNS,
+  UNIQUE_INDEX,
+  upsertDocuments,
+  type StoredRevision,
+} from './statements.ts';
 
 /**
  * What the stub migration makes with raw SQL: the FTS5 table on SQLite (its shadow tables with it) and the `vector` column on
@@ -21,23 +47,39 @@ const DERIVED_SCHEMA: DerivedSchemaEntry = { tables: ['search_documents_fts'], c
 /** The commands that copy the migration of the package into the app and run it. */
 const MIGRATE = 'marmeon publish @marmeon/search && marmeon migrate';
 /** What a schema object that is missing or wrong once the migration ran needs. */
-const RESTORE = 'The migration of @marmeon/search creates it, so it was changed or dropped after that migration ran: create it again in a migration of your app, with the statement of that migration.';
+const RESTORE =
+  'The migration of @marmeon/search creates it, so it was changed or dropped after that migration ran: create it again in a migration of your app, with the statement of that migration.';
 
 /** One gap of the schema as a finding of `marmeon check`. */
-function schemaProblem(gap: { readonly name: string; readonly problem: 'missing' | 'not-fts5' | 'other-type' | 'other-definition' }): SearchProblem {
+function schemaProblem(gap: {
+  readonly name: string;
+  readonly problem: 'missing' | 'not-fts5' | 'other-type' | 'other-definition';
+}): SearchProblem {
   const { name, problem } = gap;
-  if (name === 'search_documents' || name === 'search_rebuilds') return { message: `The default database has no table ${name}, which SEARCH_DRIVER=database needs.`, fix: MIGRATE };
+
+  if (name === 'search_documents' || name === 'search_rebuilds')
+    return { message: `The default database has no table ${name}, which SEARCH_DRIVER=database needs.`, fix: MIGRATE };
   if (name === UNIQUE_INDEX) {
     return problem === 'missing'
       ? { message: `The table search_documents has no unique index ${name}, so every write of a document fails. ${RESTORE}` }
-      : { message: `The index ${name} is not the unique index on (index_name, key) the search migration makes, or a build of it failed and left it invalid. ${RESTORE}` };
+      : {
+          message: `The index ${name} is not the unique index on (index_name, key) the search migration makes, or a build of it failed and left it invalid. ${RESTORE}`,
+        };
   }
+
   if (problem === 'not-fts5') return { message: `The table ${name} is no FTS5 table. ${RESTORE}` };
   if (problem === 'other-type') return { message: `The column ${name} is no tsvector. ${RESTORE}` };
-  if (problem === 'other-definition') return { message: `The index ${name} is not the GIN index the search migration makes, or a build of it failed and left it invalid. ${RESTORE}` };
-  if (name === 'search_documents.vector') return { message: `The table search_documents has no column vector (tsvector). ${RESTORE}` };
-  if (name.endsWith('_index')) return { message: `The table search_documents has no GIN index ${name}, so a search reads every row. ${RESTORE}` };
-  if (name === 'search_documents_fts') return { message: `The default database has no FTS5 table search_documents_fts, which every search reads. ${RESTORE}` };
+  if (problem === 'other-definition')
+    return {
+      message: `The index ${name} is not the GIN index the search migration makes, or a build of it failed and left it invalid. ${RESTORE}`,
+    };
+  if (name === 'search_documents.vector')
+    return { message: `The table search_documents has no column vector (tsvector). ${RESTORE}` };
+  if (name.endsWith('_index'))
+    return { message: `The table search_documents has no GIN index ${name}, so a search reads every row. ${RESTORE}` };
+  if (name === 'search_documents_fts')
+    return { message: `The default database has no FTS5 table search_documents_fts, which every search reads. ${RESTORE}` };
+
   return { message: `The default database has no trigger ${name}, which keeps search_documents_fts current. ${RESTORE}` };
 }
 
@@ -52,7 +94,6 @@ const PGSQL_CHUNK = 100;
 export function overLimit(error: unknown): boolean {
   return hasCode(error, '54000');
 }
-
 
 /**
  * The `database` driver: every index in the table `search_documents` of the default connection, written in the caller's transaction.
@@ -90,6 +131,7 @@ export class DatabaseSearchDriver implements SearchDriver {
       await checkConfigurations(this.#db, this.#languages);
       this.#checked = true;
     }
+
     return this.#languages;
   }
 
@@ -103,11 +145,14 @@ export class DatabaseSearchDriver implements SearchDriver {
     if (!this.#postgres) return upsertDocuments(this.#db, index, documents);
     const map = await this.#map();
     const configuration = (locale: string | null) => configFor(locale, map);
-    const write = (list: readonly StoredDocument[]) => this.#connections.transaction(() => upsertDocuments(this.#db, index, list, configuration));
+    const write = (list: readonly StoredDocument[]) =>
+      this.#connections.transaction(() => upsertDocuments(this.#db, index, list, configuration));
     const tooLong: SearchKey[] = [];
     let cause: unknown;
+
     for (let at = 0; at < documents.length; at += PGSQL_CHUNK) {
       const chunk = documents.slice(at, at + PGSQL_CHUNK);
+
       try {
         await write(chunk);
       } catch (error) {
@@ -124,6 +169,7 @@ export class DatabaseSearchDriver implements SearchDriver {
         }
       }
     }
+
     if (tooLong.length === 0) return;
     // A row whose document cannot be written must not stay searchable with its old one.
     await deleteDocuments(this.#db, index, tooLong);
@@ -137,6 +183,7 @@ export class DatabaseSearchDriver implements SearchDriver {
   /** Never an `err`: an error of the app's own database throws like any other query of the app (`unavailable` is for external services). */
   async query(request: DriverQuery): Promise<Result<DriverPage, SearchFailure>> {
     if (!this.#postgres) return ok(await querySqlite(this.#db, request));
+
     return ok(await queryPgsql(this.#db, request, await this.#map()));
   }
 
@@ -164,13 +211,22 @@ export class DatabaseSearchDriver implements SearchDriver {
     // Without its table nothing that hangs on search_documents can exist, and the migration that makes the table makes the rest.
     const problems: SearchProblem[] =
       tables.length === 2
-        ? [{ message: 'The default database has neither search_documents nor search_rebuilds: the migration of @marmeon/search has not run.', fix: MIGRATE }]
+        ? [
+            {
+              message:
+                'The default database has neither search_documents nor search_rebuilds: the migration of @marmeon/search has not run.',
+              fix: MIGRATE,
+            },
+          ]
         : (tables.some((gap) => gap.name === 'search_documents') ? tables : gaps).map(schemaProblem);
+
     if (this.#postgres) {
       this.#languages ??= searchOptions(this.#container).languages;
       const missing = await missingConfigurations(this.#db, this.#languages);
+
       if (missing.length > 0) problems.push({ message: missingConfigurationsMessage(missing) });
     }
+
     return problems;
   }
 
@@ -180,17 +236,25 @@ export class DatabaseSearchDriver implements SearchDriver {
    */
   async boot(app: Application): Promise<void> {
     const driver = this.#connections.options('default').driver as string;
+
     if (driver === 'mysql') {
       throw setup('SEARCH_DRIVER=database does not run on MySQL, and the default database connection is a MySQL one.');
     }
-    if (driver !== 'sqlite' && driver !== 'pgsql') throw setup(`SEARCH_DRIVER=database has no SQL for the database driver ${JSON.stringify(driver)}. Use SQLite or Postgres, or select another driver.`);
+
+    if (driver !== 'sqlite' && driver !== 'pgsql')
+      throw setup(
+        `SEARCH_DRIVER=database has no SQL for the database driver ${JSON.stringify(driver)}. Use SQLite or Postgres, or select another driver.`,
+      );
     if (driver === 'pgsql') this.#languages = searchOptions(app.container).languages;
-    app.container.make(SchemaRequirements).require({ connection: 'default', table: DOCUMENTS_TABLE, columns: DOCUMENTS_COLUMNS, secrets: TEXT_COLUMNS });
+    app.container
+      .make(SchemaRequirements)
+      .require({ connection: 'default', table: DOCUMENTS_TABLE, columns: DOCUMENTS_COLUMNS, secrets: TEXT_COLUMNS });
   }
 }
 
 /** The `database` driver: the index lives in a table of the app's database. See `docs/full-text-search.md#the-database-driver`. */
-export const databaseDriver: SearchDriverFactory = ({ container }) => new DatabaseSearchDriver(container.make(Connections), container);
+export const databaseDriver: SearchDriverFactory = ({ container }) =>
+  new DatabaseSearchDriver(container.make(Connections), container);
 
 /**
  * Tells the migrator which schema objects the search table derives; called at every start, whatever the driver. It also reads the

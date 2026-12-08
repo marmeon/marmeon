@@ -24,15 +24,17 @@ describe('resolveRange', () => {
     ['a start at the size of a file of 1', { start: 1 }, 1, 'unsatisfiable'],
     ['the last byte of a file of 1', { last: 1 }, 1, { start: 0, end: 0 }],
   ];
+
   it.each(cases)('%s', (_name, range, size, expected) => {
     expect(resolveRange(range, size)).toEqual(expected);
   });
 });
 
 describe('checkRange', () => {
-  it('copies a good range, so a later change to the caller\'s object does not reach the disk', () => {
+  it("copies a good range, so a later change to the caller's object does not reach the disk", () => {
     const range = { start: 1, end: 2 };
     const checked = checkRange(range);
+
     range.end = 99;
     expect(checked).toEqual({ start: 1, end: 2 });
     expect(checkRange({ start: 0 })).toEqual({ start: 0 });
@@ -41,12 +43,36 @@ describe('checkRange', () => {
 
   it('negative: anything but a whole range is a RangeError', () => {
     const bad: unknown[] = [
-      { start: -1 }, { start: 1.5 }, { start: Number.NaN }, { start: Number.POSITIVE_INFINITY }, { start: Number.MAX_SAFE_INTEGER + 1 },
-      { start: '1' }, { start: 1n }, { start: 3, end: 2 }, { start: 0, end: -1 }, { start: 0, end: 1.5 }, { start: 0, end: Number.NaN },
-      { last: -1 }, { last: 1.5 }, { last: Number.NaN }, { last: '2' },
-      { start: 0, last: 1 }, { end: 3, last: 1 }, { last: 1, start: undefined, end: 0 },
-      {}, { end: 3 }, { start: 0, length: 4 }, { start: 0, End: 4 }, { last: 1, extra: true }, null, undefined, 3, 'bytes=0-1', [],
+      { start: -1 },
+      { start: 1.5 },
+      { start: Number.NaN },
+      { start: Number.POSITIVE_INFINITY },
+      { start: Number.MAX_SAFE_INTEGER + 1 },
+      { start: '1' },
+      { start: 1n },
+      { start: 3, end: 2 },
+      { start: 0, end: -1 },
+      { start: 0, end: 1.5 },
+      { start: 0, end: Number.NaN },
+      { last: -1 },
+      { last: 1.5 },
+      { last: Number.NaN },
+      { last: '2' },
+      { start: 0, last: 1 },
+      { end: 3, last: 1 },
+      { last: 1, start: undefined, end: 0 },
+      {},
+      { end: 3 },
+      { start: 0, length: 4 },
+      { start: 0, End: 4 },
+      { last: 1, extra: true },
+      null,
+      undefined,
+      3,
+      'bytes=0-1',
+      [],
     ];
+
     for (const range of bad) expect(() => checkRange(range as ByteRange), inspect(range)).toThrow(RangeError);
   });
 });
@@ -55,12 +81,17 @@ describe('confirmedRange', () => {
   const opened = (extra: Partial<OpenedFile> = {}) => {
     let cancelled = 0;
     const body = new ReadableStream<Uint8Array>({ cancel: () => void cancelled++ });
-    return { file: { body, size: 10, lastModified: new Date(0), contentType: 'text/plain', ...extra } satisfies OpenedFile, cancelled: () => cancelled };
+
+    return {
+      file: { body, size: 10, lastModified: new Date(0), contentType: 'text/plain', ...extra } satisfies OpenedFile,
+      cancelled: () => cancelled,
+    };
   };
 
   it('a file with no range is the whole file: it passes with the body untouched and acceptsRanges set', async () => {
     const { file, cancelled } = opened();
     const kept = await confirmedRange({ start: 2 }, file);
+
     expect([kept.body, kept.size, kept.range, kept.acceptsRanges]).toEqual([file.body, 10, undefined, true]);
     expect(cancelled()).toBe(0);
   });
@@ -68,10 +99,16 @@ describe('confirmedRange', () => {
   it('the range the request resolves to, and unsatisfiable for an unsatisfiable one, pass', async () => {
     const a = opened({ range: { start: 7, end: 9 } });
     const kept = await confirmedRange({ last: 3 }, a.file);
+
     expect([kept.range, kept.size, kept.body]).toEqual([{ start: 7, end: 9 }, 10, a.file.body]);
     const b = opened({ range: 'unsatisfiable' });
     const none = await confirmedRange({ start: 10 }, b.file);
-    expect([none.range, b.cancelled(), (await new Response(none.body).arrayBuffer()).byteLength]).toEqual(['unsatisfiable', 1, 0]);
+
+    expect([none.range, b.cancelled(), (await new Response(none.body).arrayBuffer()).byteLength]).toEqual([
+      'unsatisfiable',
+      1,
+      0,
+    ]);
   });
 
   it('negative: another range, unsatisfiable for a satisfiable one or a range for an unsatisfiable one — body cancelled, StorageError', async () => {
@@ -89,8 +126,10 @@ describe('confirmedRange', () => {
       [{ start: 2 }, { size: 1.5, range: { start: 2, end: 9 } }],
       [{ start: 2 }, { range: 'bytes 2-9/10' as never }],
     ];
+
     for (const [requested, extra] of wrong) {
       const { file, cancelled } = opened(extra);
+
       await expect(confirmedRange(requested, file), JSON.stringify([requested, extra])).rejects.toThrow(StorageError);
       expect(cancelled()).toBe(1);
     }
@@ -114,6 +153,7 @@ describe('parseRange', () => {
     ['a number just beyond the safe range', `bytes=0-${MAX + 2}`, { start: 0, end: MAX }],
     ['the largest safe number as written', `bytes=0-${MAX}`, { start: 0, end: MAX }],
   ];
+
   it.each(asked)('%s', (_name, header, expected) => {
     expect(parseRange(header)).toEqual(expected);
   });
@@ -145,12 +185,14 @@ describe('parseRange', () => {
     ['text after the range', 'bytes=0-1x'],
     ['a line break', 'bytes=0-1\n'],
   ];
+
   it.each(ignored)('ignores %s', (_name, header) => {
     expect(parseRange(header)).toBeUndefined();
   });
 
   it('a header of 16 KB is read at once, and ignored', () => {
     const header = `bytes=${Array.from({ length: 2000 }, (_, index) => `${index}-${index}`).join(',')}`;
+
     expect(header.length).toBeGreaterThan(8000);
     expect(parseRange(header)).toBeUndefined();
     expect(parseRange(`bytes=0-${'0'.repeat(16_384)}1`)).toEqual({ start: 0, end: 1 });
@@ -160,6 +202,7 @@ describe('parseRange', () => {
   it('gives a range checkRange accepts, which no one can change', () => {
     for (const [, header] of asked) {
       const range = parseRange(header)!;
+
       expect(checkRange(range)).toEqual(range);
       expect(Object.isFrozen(range), header).toBe(true);
     }

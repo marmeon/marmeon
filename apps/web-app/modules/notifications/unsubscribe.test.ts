@@ -23,7 +23,12 @@ describe('leaving the digest mails with one click', () => {
     const ada = await app.factory(UserFactory).create({ name: 'Ada', locale: 'en' });
     expect(await app.make(DigestSender).send(ada)).toBe(true);
     const url = link(app, ada.public_id);
-    app.mail.assertSent(DigestMail, (_mail, message) => message.headers['List-Unsubscribe'] === `<${url}>` && message.headers['List-Unsubscribe-Post'] === 'List-Unsubscribe=One-Click');
+    app.mail.assertSent(
+      DigestMail,
+      (_mail, message) =>
+        message.headers['List-Unsubscribe'] === `<${url}>` &&
+        message.headers['List-Unsubscribe-Post'] === 'List-Unsubscribe=One-Click',
+    );
 
     // What the mail client does: a POST with the body RFC 8058 names, to the link, and nothing else.
     await app.post(url, post).assertOk();
@@ -72,7 +77,9 @@ describe('leaving the digest mails with one click', () => {
     await app.post(`/notifications/unsubscribe/${ada.public_id}`, post).assertStatus(419);
     await app.get(`/notifications/unsubscribe/${ada.public_id}`, { headers: { accept: 'text/html' } }).assertStatus(403);
     // Bob's signature on Ada's address.
-    await app.post(`/notifications/unsubscribe/${ada.public_id}?${link(app, bob.public_id).split('?')[1]}`, post).assertStatus(419);
+    await app
+      .post(`/notifications/unsubscribe/${ada.public_id}?${link(app, bob.public_id).split('?')[1]}`, post)
+      .assertStatus(419);
     await app.assertDatabaseCount('notification_opt_outs', 0);
   });
 

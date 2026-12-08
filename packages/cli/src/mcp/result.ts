@@ -40,8 +40,14 @@ export function toResult(outcome: ToolDocument | ToolFailure): ToolResult {
   const { format, ...rest } = outcome;
   const document: ToolDocument = { format, ...rest, warnings: outcome.warnings };
   const text = JSON.stringify(document);
+
   if (text.length > MAX_DOCUMENT_CHARACTERS) {
-    return toResult(failure(`The result is ${text.length} characters, more than the ${MAX_DOCUMENT_CHARACTERS} a tool returns. Ask for less: narrow the filter or lower the limit.`));
+    return toResult(
+      failure(
+        `The result is ${text.length} characters, more than the ${MAX_DOCUMENT_CHARACTERS} a tool returns. Ask for less: narrow the filter or lower the limit.`,
+      ),
+    );
   }
+
   return { content: [{ type: 'text', text }], structuredContent: document };
 }

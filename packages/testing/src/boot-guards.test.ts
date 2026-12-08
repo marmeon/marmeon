@@ -29,33 +29,43 @@ const state = vi.hoisted(() => ({
 // The loaders of the optional peers: every call counted, one of them failing like a broken install.
 vi.mock('./optional-peer.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('./optional-peer.ts')>();
+
   return {
     ...original,
     importOptional: (name: string, ...rest: [never, never?]) => {
       state.loads[name] = (state.loads[name] ?? 0) + 1;
       if (state.broken.has(name)) return Promise.reject(new Error(`${name} is broken`));
-      return original.importOptional(name, ...(rest as Parameters<typeof original.importOptional> extends [string, ...infer R] ? R : never));
+
+      return original.importOptional(
+        name,
+        ...(rest as Parameters<typeof original.importOptional> extends [string, ...infer R] ? R : never),
+      );
     },
   };
 });
 vi.mock('@marmeon/server/internal', async (importOriginal) => {
   const original = await importOriginal<typeof import('@marmeon/server/internal')>();
+
   return {
     ...original,
     importRequestRecorder: async () => {
       if (state.failRecorderImport) throw new Error('recorder does not load');
       const module = await original.importRequestRecorder();
+
       return {
         ...module,
         createRequestRecorder: (app: Parameters<typeof module.createRequestRecorder>[0]) => {
           const recorder = module.createRequestRecorder(app);
+
           state.recordersMade++;
           const close = recorder.close.bind(recorder);
+
           recorder.close = () => {
             state.recordersClosed++;
             close();
             if (state.failRecorderClose) throw new Error('recorder close failed');
           };
+
           return recorder;
         },
       };
@@ -63,6 +73,7 @@ vi.mock('@marmeon/server/internal', async (importOriginal) => {
     createViteDevRenderer: async () => {
       if (state.failViteStart) throw new Error('vite does not start');
       state.vitesStarted++;
+
       return {
         vite: {
           close: async () => {
@@ -77,10 +88,12 @@ vi.mock('@marmeon/server/internal', async (importOriginal) => {
 });
 vi.mock('@marmeon/server', async (importOriginal) => {
   const original = await importOriginal<typeof import('@marmeon/server')>();
+
   return {
     ...original,
     createHttpKernel: (...args: Parameters<typeof original.createHttpKernel>) => {
       if (state.failKernel) throw new Error('kernel refuses the app');
+
       return original.createHttpKernel(...args);
     },
   };
@@ -101,6 +114,7 @@ class Probe implements ServiceProvider {
       });
     }
   }
+
   shutdown(): void {
     probe.shutdowns++;
     if (probe.shutdownFails) throw new Error('probe shutdown failed');
@@ -155,13 +169,17 @@ describe('a broken @marmeon/auth', () => {
 
   it('is loaded once per app, not per request or actingAs', async () => {
     const app = await createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env });
+
     expect(state.loads['@marmeon/auth']).toBe(1);
     await app.get('/hello').assertOk();
     await app.get('/hello').assertOk();
     // The app has no user provider: actingAs() reaches @marmeon/auth and fails there, which is all this needs.
     await expect(app.actingAs({ id: 1, email: 'a@example.test' }).get('/hello')).rejects.toThrow('UserProvider');
     // The token path (guard 'api'): whatever it fails with, it does not load @marmeon/auth again.
-    await app.actingAs({ id: 1, email: 'a@example.test' }, { guard: 'api' }).get('/hello').then(undefined, () => undefined);
+    await app
+      .actingAs({ id: 1, email: 'a@example.test' }, { guard: 'api' })
+      .get('/hello')
+      .then(undefined, () => undefined);
     await app.get('/hello').assertOk();
     expect(state.loads['@marmeon/auth']).toBe(1);
     await app.close();
@@ -169,9 +187,14 @@ describe('a broken @marmeon/auth', () => {
 });
 
 describe('a failure between ServerServing.begin() and the database block', () => {
-  async function expectClosed(definition: ApplicationDefinition, options: Parameters<typeof createTestApp>[1], message: string): Promise<void> {
+  async function expectClosed(
+    definition: ApplicationDefinition,
+    options: Parameters<typeof createTestApp>[1],
+    message: string,
+  ): Promise<void> {
     const closed = state.vitesClosed;
     const started = state.vitesStarted;
+
     await expect(createTestApp(definition, { env, ssr: true, ...options })).rejects.toThrow(message);
     expect(probe.served).toBe(1); // begin() ran: the failure came after it
     expect(probe.shutdowns).toBe(1);
@@ -197,19 +220,24 @@ describe('a failure between ServerServing.begin() and the database block', () =>
   it('keeps the original error when a close fails too', async () => {
     state.failKernel = true;
     const definition = appAt(tempDir('marmeon-boot-guards-'));
+
     class Failing implements ServiceProvider {
       shutdown(): never {
         throw new Error('shutdown failed');
       }
     }
-    await expect(createTestApp({ ...definition, providers: [...(definition.providers ?? []), Failing] }, { env })).rejects.toThrow('kernel refuses the app');
+    await expect(
+      createTestApp({ ...definition, providers: [...(definition.providers ?? []), Failing] }, { env }),
+    ).rejects.toThrow('kernel refuses the app');
   });
 });
 
 describe('the other ways a createTestApp fails after something started', () => {
   it('closes the recorder as well when the kernel refuses the app', async () => {
     state.failKernel = true;
-    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, debug: true })).rejects.toThrow('kernel refuses the app');
+    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, debug: true })).rejects.toThrow(
+      'kernel refuses the app',
+    );
     expect(state.recordersMade).toBe(1);
     expect(state.recordersClosed).toBe(1);
     expect(probe.shutdowns).toBe(1);
@@ -218,7 +246,9 @@ describe('the other ways a createTestApp fails after something started', () => {
   it('shuts the app down and keeps the cause when the serving callback throws and the SSR server does not close', async () => {
     probe.serveFails = true;
     state.failViteClose = true;
-    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true })).rejects.toThrow('serving callback failed');
+    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true })).rejects.toThrow(
+      'serving callback failed',
+    );
     expect(state.vitesClosed).toBe(1);
     expect(probe.shutdowns).toBe(1);
   });
@@ -226,7 +256,9 @@ describe('the other ways a createTestApp fails after something started', () => {
   it('keeps the cause when the SSR server does not start and a provider fails to shut down', async () => {
     state.failViteStart = true;
     probe.shutdownFails = true;
-    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true })).rejects.toThrow('vite does not start');
+    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true })).rejects.toThrow(
+      'vite does not start',
+    );
     expect(probe.shutdowns).toBe(1);
   });
 
@@ -234,7 +266,9 @@ describe('the other ways a createTestApp fails after something started', () => {
     state.failKernel = true;
     state.failViteClose = true;
     state.failRecorderClose = true;
-    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true, debug: true })).rejects.toThrow('kernel refuses the app');
+    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true, debug: true })).rejects.toThrow(
+      'kernel refuses the app',
+    );
     expect(state.recordersClosed).toBe(1);
     expect(state.vitesClosed).toBe(1);
     expect(probe.shutdowns).toBe(1);
@@ -244,6 +278,7 @@ describe('the other ways a createTestApp fails after something started', () => {
 describe('closing an app', () => {
   // Made in a hook, outside the test: an app made inside it closes itself when the test ends, and its failed close would fail the test again.
   let app: Awaited<ReturnType<typeof createTestApp>>;
+
   beforeAll(async () => {
     reset();
     app = await createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, ssr: true, debug: true });
@@ -262,7 +297,9 @@ describe('closing an app', () => {
 
 describe('a refused devtools option', () => {
   it('shuts the app down and says the app does not register the devtools', async () => {
-    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, devtools: true })).rejects.toThrow('does not register @marmeon/devtools');
+    await expect(createTestApp(appAt(tempDir('marmeon-boot-guards-')), { env, devtools: true })).rejects.toThrow(
+      'does not register @marmeon/devtools',
+    );
     expect(probe.shutdowns).toBe(1);
   });
 });

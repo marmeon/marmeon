@@ -14,7 +14,9 @@ export default defineRoutes((Route) => {
     const path: string = ctx.params.path;
     // @ts-expect-error — `page` is no parameter of the path.
     const wrong = ctx.params.page;
+
     void [path, wrong];
+
     return 'x';
   });
 });

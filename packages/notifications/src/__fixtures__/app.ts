@@ -25,7 +25,11 @@ export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
  */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 /** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
-export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = [
+  'sqlite',
+  ...(PGSQL_URL ? (['pgsql'] as const) : []),
+  ...(MYSQL_URL ? (['mysql'] as const) : []),
+];
 export type TestDriver = (typeof drivers)[number];
 
 export const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
@@ -139,12 +143,16 @@ export interface TestApp extends Application {
 /** A fresh database per app: SQLite in memory, or a new Postgres database (dropped by `close()`). */
 async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
   if (driver === 'mysql') return mysqlDatabase();
-  if (driver === 'sqlite') return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
+  if (driver === 'sqlite')
+    return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: silent });
+
   await sql`create database ${sql.id(name)}`.execute(admin.get());
   const url = new URL(PGSQL_URL!);
+
   url.pathname = `/${name}`;
+
   return {
     env: { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: url.href, DB_POOL_MAX: '3' },
     drop: async () => {
@@ -157,6 +165,7 @@ async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, 
 /** An app on `DB_DRIVER=mysql` on a fresh MySQL database: the store, the inbox and the transactions of the app all run on it. */
 async function mysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
   const fresh = await freshMysql();
+
   return {
     // The database of the test has no `jobs` table (the queue's stub migration is not run on it): the tests that need a database queue are for the other drivers.
     env: { DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url, DB_POOL_MAX: '4', QUEUE_DRIVER: 'sync' },
@@ -167,10 +176,21 @@ async function mysqlDatabase(): Promise<{ env: Record<string, string>; drop: () 
 /** The `Migrator` of an app whose only module is the notifications stub migration, on `connections` (a managed MySQL connection). */
 export function notificationsMigrator(connections: Connections): Migrator {
   const directory = workspaceTempDir('marmeon-notifications-mysql-migrations-');
+
   mkdirSync(directory, { recursive: true });
   symlinkSync(fileURLToPath(NOTIFICATIONS_MIGRATION), join(directory, basename(NOTIFICATIONS_MIGRATION.pathname)));
-  const config = { driver: 'database', connection: 'default', failed: { driver: 'database', connection: 'default' }, connections: { database: { connection: 'default' } } };
-  const app = { modules: [{ name: 'stubs', migrations: new URL(`file://${directory}/`) }], root: workspaceTempDir('marmeon-notifications-mysql-app-'), container: { has: () => false, make: () => config } };
+  const config = {
+    driver: 'database',
+    connection: 'default',
+    failed: { driver: 'database', connection: 'default' },
+    connections: { database: { connection: 'default' } },
+  };
+  const app = {
+    modules: [{ name: 'stubs', migrations: new URL(`file://${directory}/`) }],
+    root: workspaceTempDir('marmeon-notifications-mysql-app-'),
+    container: { has: () => false, make: () => config },
+  };
+
   return new Migrator(app as never, connections);
 }
 
@@ -178,35 +198,58 @@ export function notificationsMigrator(connections: Connections): Migrator {
  * A fresh MySQL database with `notifications`, made the way an app makes it: through the `Migrator` (MySQL commits at a schema change, so the
  * migration cannot run in the transaction `runMigration` opens). Without `record` the migrator's own tables go, as the app opens the database unmanaged.
  */
-export async function freshMysql({ collation = 'utf8mb4_0900_bin', record = false }: { collation?: string; record?: boolean } = {}): Promise<{ url: string; drop: () => Promise<void> }> {
+export async function freshMysql({
+  collation = 'utf8mb4_0900_bin',
+  record = false,
+}: { collation?: string; record?: boolean } = {}): Promise<{ url: string; drop: () => Promise<void> }> {
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_notifications_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
-  const admin = new Connections({ connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } }, root: '/', logger: silent });
+  const admin = new Connections({
+    connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } },
+    root: '/',
+    logger: silent,
+  });
+
   try {
     await sql`create database ${sql.id(name)} default character set utf8mb4 collate ${sql.raw(collation)}`.execute(admin.get());
   } catch (error) {
     await admin.destroy();
     throw error;
   }
+
   const url = new URL(MYSQL_URL!);
+
   url.pathname = `/${name}`;
   const drop = async () => {
     await sql`drop database ${sql.id(name)}`.execute(admin.get());
     await admin.destroy();
   };
-  const connections = new Connections({ connections: { default: { driver: 'mysql', url: url.href, poolMax: 2 } }, root: '/', logger: silent });
+  const connections = new Connections({
+    connections: { default: { driver: 'mysql', url: url.href, poolMax: 2 } },
+    root: '/',
+    logger: silent,
+  });
+
   try {
     await notificationsMigrator(connections).migrate();
     if (!record) {
-      for (const { table_name } of (await sql<{ table_name: string }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name <> 'notifications'`.execute(connections.get<any>())).rows) {
+      for (const { table_name } of (
+        await sql<{
+          table_name: string;
+        }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name <> 'notifications'`.execute(
+          connections.get<any>(),
+        )
+      ).rows) {
         await sql`drop table ${sql.id(table_name)}`.execute(connections.get<any>());
       }
     }
+
     await connections.destroy();
   } catch (error) {
     await connections.destroy().catch(() => {});
     await drop();
     throw error;
   }
+
   return { url: url.href, drop };
 }
 
@@ -216,32 +259,57 @@ export async function freshMysql({ collation = 'utf8mb4_0900_bin', record = fals
  */
 export async function notificationApp(
   driver: TestDriver,
-  options: { notifications?: ModuleDefinition['notifications']; recipients?: ModuleDefinition['recipients']; queue?: 'fake' | 'database'; logger?: Logger } = {},
+  options: {
+    notifications?: ModuleDefinition['notifications'];
+    recipients?: ModuleDefinition['recipients'];
+    queue?: 'fake' | 'database';
+    logger?: Logger;
+  } = {},
 ): Promise<TestApp> {
-  if (driver === 'mysql' && options.queue === 'database') throw new Error('notificationApp: MySQL has no jobs table in this fixture, so a database queue cannot run on it.');
+  if (driver === 'mysql' && options.queue === 'database')
+    throw new Error('notificationApp: MySQL has no jobs table in this fixture, so a database queue cannot run on it.');
   const database = await freshDatabase(driver);
   const clock = new TestClock();
   const mail = new MailFake();
   let queue: QueueFake | undefined;
-  const application = await createApplication({
-    root: tempDir('marmeon-notifications-app-'),
-    discover: false,
-    providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, MailServiceProvider, NotificationServiceProvider],
-    modules: [{ name: 'shop', notifications: options.notifications ?? [OrderShipped, Welcome], recipients: options.recipients ?? { member: Members } }],
-  }, {
-    env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test' },
-    override: (container) => {
-      container.instance(Clock, clock);
-      container.instance(Logger, options.logger ?? silent);
-      container.instance(Mailer, mail);
-      if (options.queue !== 'database') {
-        queue = new QueueFake(container);
-        container.instance(Queue, queue);
-      }
+  const application = await createApplication(
+    {
+      root: tempDir('marmeon-notifications-app-'),
+      discover: false,
+      providers: [
+        DatabaseServiceProvider,
+        EncryptionServiceProvider,
+        QueueServiceProvider,
+        MailServiceProvider,
+        NotificationServiceProvider,
+      ],
+      modules: [
+        {
+          name: 'shop',
+          notifications: options.notifications ?? [OrderShipped, Welcome],
+          recipients: options.recipients ?? { member: Members },
+        },
+      ],
     },
-  });
+    {
+      env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test' },
+      override: (container) => {
+        container.instance(Clock, clock);
+        container.instance(Logger, options.logger ?? silent);
+        container.instance(Mailer, mail);
+        if (options.queue !== 'database') {
+          queue = new QueueFake(container);
+          container.instance(Queue, queue);
+        }
+      },
+    },
+  );
   const connections = application.container.make(Connections);
-  if (driver !== 'mysql') for (const file of [NOTIFICATIONS_MIGRATION, QUEUE_MIGRATION]) await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
+
+  if (driver !== 'mysql')
+    for (const file of [NOTIFICATIONS_MIGRATION, QUEUE_MIGRATION])
+      await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
+
   return Object.assign(application, {
     clock,
     mail,

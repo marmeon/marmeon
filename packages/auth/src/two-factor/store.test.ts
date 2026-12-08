@@ -23,8 +23,10 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
   }, 120_000);
   afterAll(() => close(), 60_000);
   beforeEach(async () => {
-    for (const table of [own.twoFactor, own.recoveryCodes, other.twoFactor, other.recoveryCodes]) await connections.get<any>().deleteFrom(table).execute();
+    for (const table of [own.twoFactor, own.recoveryCodes, other.twoFactor, other.recoveryCodes])
+      await connections.get<any>().deleteFrom(table).execute();
     const others = new TwoFactorStore(connections, new SystemClock(), optionsFor(other).twoFactor);
+
     await others.startSetup(1, 'other-secret');
     await others.confirm(1, 7, 'other-secret', ['other-a', 'other-b']);
     before = await snapshot(connections, [other.twoFactor, other.recoveryCodes]);
@@ -57,8 +59,10 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
       await store.startSetup(1, 'enc-1');
       expect(await store.enabledSince(1)).toBeUndefined();
       const before = Date.now();
+
       await store.confirm(1, 5, 'enc-2', null);
       const since = await store.enabledSince(1);
+
       expect(since!.getTime()).toBeGreaterThanOrEqual(before - 1000);
       expect(await store.enabledSince(2)).toBeUndefined();
     });
@@ -75,6 +79,7 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
 
     it('survives parallel starts for one account: one row remains, none fails raw', async () => {
       const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => store.startSetup(1, `enc-${i}`)));
+
       expect(results.map((result) => result.status)).toEqual(Array.from({ length: 6 }, () => 'fulfilled'));
       expect(await rows(own.twoFactor)).toHaveLength(1);
       expect((await store.find(1))?.confirmed).toBe(false);
@@ -91,8 +96,19 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
     it('keeps what it is given: the (already encrypted) secret and the hashes, nothing else', async () => {
       await confirmed(1, ['hash-a']);
       const db = connections.get<{ [TWO_FACTOR_TABLE]: TwoFactorTable; [RECOVERY_CODES_TABLE]: RecoveryCodeTable }>();
-      expect(await db.selectFrom(own.twoFactor as typeof TWO_FACTOR_TABLE).select((eb) => [secret(eb, 'secret')]).execute()).toEqual([{ secret: 'enc-2' }]);
-      expect(await db.selectFrom(own.recoveryCodes as typeof RECOVERY_CODES_TABLE).select((eb) => [secret(eb, 'code_hash'), 'used_at']).execute()).toEqual([{ code_hash: 'hash-a', used_at: null }]);
+
+      expect(
+        await db
+          .selectFrom(own.twoFactor as typeof TWO_FACTOR_TABLE)
+          .select((eb) => [secret(eb, 'secret')])
+          .execute(),
+      ).toEqual([{ secret: 'enc-2' }]);
+      expect(
+        await db
+          .selectFrom(own.recoveryCodes as typeof RECOVERY_CODES_TABLE)
+          .select((eb) => [secret(eb, 'code_hash'), 'used_at'])
+          .execute(),
+      ).toEqual([{ code_hash: 'hash-a', used_at: null }]);
     });
 
     it('confirm rolls back completely when the recovery codes cannot be stored', async () => {
@@ -131,6 +147,7 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
     it('lets exactly one of 20 parallel requests with the same step win', async () => {
       await confirmed();
       const results = await Promise.all(Array.from({ length: 20 }, (_, i) => store.useStep(1, 101, `enc-${i}`)));
+
       expect(results.filter(Boolean)).toHaveLength(1);
       expect((await store.find(1))?.lastUsedStep).toBe(101);
     });
@@ -160,11 +177,12 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
     it('lets exactly one of 20 parallel requests spend the same code', async () => {
       await confirmed(1, hashes(3));
       const results = await Promise.all(Array.from({ length: 20 }, () => store.consumeRecoveryCode(1, 'h2')));
+
       expect(results.filter((left) => left !== undefined)).toHaveLength(1);
       expect(await store.remainingRecoveryCodes(1)).toBe(2);
     });
 
-    it('refuses an unknown code and another account\'s code', async () => {
+    it("refuses an unknown code and another account's code", async () => {
       await confirmed(1, hashes(2));
       expect(await store.consumeRecoveryCode(1, 'nope')).toBeUndefined();
       expect(await store.consumeRecoveryCode(2, 'h0')).toBeUndefined();
@@ -225,11 +243,13 @@ describe.each(drivers)('TwoFactorStore on tables of its own on %s', (driver) => 
   }, 120_000);
   afterAll(() => close(), 60_000);
   beforeEach(async () => {
-    for (const table of [TWO_FACTOR_TABLE, RECOVERY_CODES_TABLE, tables.twoFactor, tables.recoveryCodes]) await connections.get<any>().deleteFrom(table).execute();
+    for (const table of [TWO_FACTOR_TABLE, RECOVERY_CODES_TABLE, tables.twoFactor, tables.recoveryCodes])
+      await connections.get<any>().deleteFrom(table).execute();
   });
 
   it('keeps the factor and the recovery codes in its tables and leaves the app tables empty', async () => {
     const office = new TwoFactorStore(connections, new SystemClock(), { tables });
+
     await office.startSetup(1, 'enc-1');
     expect(await office.factors(1)).toEqual([]);
     expect(await office.confirm(1, 5, 'enc-2', ['a', 'b'])).toBe(true);
@@ -247,6 +267,7 @@ describe.each(drivers)('TwoFactorStore on tables of its own on %s', (driver) => 
   it('does not see the factor of the same account in the app tables', async () => {
     const app = new TwoFactorStore(connections, new SystemClock());
     const office = new TwoFactorStore(connections, new SystemClock(), { tables });
+
     await app.startSetup(1, 'enc-1');
     await app.confirm(1, 5, 'enc-2', ['a']);
     expect(await office.factors(1)).toEqual([]);

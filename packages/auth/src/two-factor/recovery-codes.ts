@@ -13,6 +13,7 @@ export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
     let chars = '';
     let buffer = 0;
     let bits = 0;
+
     for (const byte of randomBytes(CODE_BYTES)) {
       buffer = (buffer << 8) | byte;
       bits += 8;
@@ -20,8 +21,10 @@ export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
         chars += ALPHABET[(buffer >>> (bits - 5)) & 31];
         bits -= 5;
       }
+
       buffer &= (1 << bits) - 1;
     }
+
     return chars.match(/.{4}/g)!.join('-');
   });
 }
@@ -37,5 +40,7 @@ export function normalizeRecoveryCode(code: string): string {
  * hash does not depend on `APP_KEY`, so codes stay valid when the key rotates.
  */
 export function hashRecoveryCode(context: string, code: string): string {
-  return createHash('sha256').update(`${context}:${normalizeRecoveryCode(code)}`).digest('hex');
+  return createHash('sha256')
+    .update(`${context}:${normalizeRecoveryCode(code)}`)
+    .digest('hex');
 }

@@ -71,7 +71,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const press = (key: string) => act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+const press = (key: string) =>
+  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
 const toggled = (id: string) => act(() => void el(id).dispatchEvent(new Event('toggle')));
 const pointer = (target: Element) => act(() => void target.dispatchEvent(new Event('pointerdown', { bubbles: true })));
 

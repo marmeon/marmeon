@@ -2,11 +2,19 @@ import { globSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { marmeon } from '@marmeon/vite';
 import { defineConfig } from 'vitest/config';
-import { groupByServices,processFiles, serviceFiles, splitTiming, timingEnv, tripwireEnv } from './scripts/test/services.ts';
+import { groupByServices, processFiles, serviceFiles, splitTiming, timingEnv, tripwireEnv } from './scripts/test/services.ts';
 
-const include = ['packages/*/src/**/*.test.{ts,tsx}', 'apps/*/modules/**/*.test.{ts,tsx}', 'apps/*/build/**/*.test.ts', 'scripts/**/*.test.ts'];
+const include = [
+  'packages/*/src/**/*.test.{ts,tsx}',
+  'apps/*/modules/**/*.test.{ts,tsx}',
+  'apps/*/build/**/*.test.ts',
+  'scripts/**/*.test.ts',
+];
 const root = import.meta.dirname;
-const found = globSync(include, { cwd: root, exclude: (name) => name === 'node_modules' || name === 'dist' || name.startsWith('.') }).sort();
+const found = globSync(include, {
+  cwd: root,
+  exclude: (name) => name === 'node_modules' || name === 'dist' || name.startsWith('.'),
+}).sort();
 const { timing: timingFiles, other: candidates } = splitTiming(found);
 
 // One project per set of services the tests need, derived from the source (scripts/test/services.ts). `pnpm test:pgsql`,
@@ -21,20 +29,24 @@ const { timing: timingFiles, other: candidates } = splitTiming(found);
 // grows with the load next to it. Half the cores: with a third of them the local run got noticeably slower, because this
 // phase runs alone at the end. `MARMEON_TEST_PROCESS_WORKERS` (a positive integer) overrides the limit.
 const override = process.env.MARMEON_TEST_PROCESS_WORKERS;
-if (override !== undefined && !/^[1-9]\d*$/.test(override)) throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
+
+if (override !== undefined && !/^[1-9]\d*$/.test(override))
+  throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
 const processWorkers = override === undefined ? Math.max(1, Math.floor(availableParallelism() / 2)) : Number(override);
 const starting = processFiles(root, candidates);
-const projects = [...groupByServices(serviceFiles(root, candidates), starting)].map(([name, { services, process: starts, files }]) => ({
-  extends: true as const,
-  test: {
-    name,
-    include: files,
-    env: tripwireEnv(services),
-    // The root's global setup runs once per run, not once per project.
-    globalSetup: [],
-    ...(starts ? { maxWorkers: processWorkers, sequence: { groupOrder: 1 }, testTimeout: 30_000, hookTimeout: 60_000 } : {}),
-  },
-}));
+const projects = [...groupByServices(serviceFiles(root, candidates), starting)].map(
+  ([name, { services, process: starts, files }]) => ({
+    extends: true as const,
+    test: {
+      name,
+      include: files,
+      env: tripwireEnv(services),
+      // The root's global setup runs once per run, not once per project.
+      globalSetup: [],
+      ...(starts ? { maxWorkers: processWorkers, sequence: { groupOrder: 1 }, testTimeout: 30_000, hookTimeout: 60_000 } : {}),
+    },
+  }),
+);
 
 // The tests that assert something about wall-clock time (`*.timing.test.ts`) run last and alone: a ratio or a bound holds on a
 // machine that does nothing else. They need no service, so they run on SQLite and in memory with the tripwires of every service.
@@ -53,7 +65,11 @@ export default defineConfig({
     silent: 'passed-only',
     // A temporary directory per run (TMPDIR for every worker and process), and a red run when a test leaves a `marmeon-*` entry in it.
     // With Postgres or MySQL: drops the test databases the run left behind (only this checkout's `<database>_test_<tag>_*` ones on the server of MARMEON_TEST_PGSQL_URL or the MySQL URL; another checkout's run keeps its own).
-    globalSetup: ['scripts/test/temp-hygiene.ts', 'scripts/test/ship-docs.ts', 'packages/database/src/__fixtures__/test-databases.ts'],
+    globalSetup: [
+      'scripts/test/temp-hygiene.ts',
+      'scripts/test/ship-docs.ts',
+      'packages/database/src/__fixtures__/test-databases.ts',
+    ],
     projects: [...projects, timing],
   },
 });

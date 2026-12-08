@@ -20,13 +20,16 @@ function refuse(message: string): never {
 export function uuidv7(now: number = Date.now()): string {
   const bytes = randomBytes(16);
   let milliseconds = BigInt(now);
+
   for (let at = 5; at >= 0; at--) {
     bytes[at] = Number(milliseconds & 0xffn);
     milliseconds >>= 8n;
   }
+
   bytes[6] = 0x70 | (bytes[6]! & 0x0f);
   bytes[8] = 0x80 | (bytes[8]! & 0x3f);
   const hex = bytes.toString('hex');
+
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
@@ -45,10 +48,15 @@ export interface ReadBackKey {
 /** @internal The key of `table`, refusing (D29) a table without a primary key Marmeon knows. Nothing is sent before this. */
 export function readBackKey(metadata: SchemaMetadata, table: string, method: string): ReadBackKey {
   const columns = metadata.primaryKeys.get(table);
+
   if (columns === undefined || columns.length === 0) {
-    return refuse(`${method}() on MySQL reads the row back by its primary key, and ${table} has none that Marmeon knows: give the table a primary key in its migration, or write with the query builder and read the row yourself.`);
+    return refuse(
+      `${method}() on MySQL reads the row back by its primary key, and ${table} has none that Marmeon knows: give the table a primary key in its migration, or write with the query builder and read the row yourself.`,
+    );
   }
+
   const known = metadata.projection?.tables.get(table)?.columns.filter((column) => columns.includes(column.name)) ?? [];
+
   return {
     table,
     columns: [...columns],
@@ -60,7 +68,12 @@ export function readBackKey(metadata: SchemaMetadata, table: string, method: str
 
 /** @internal Whether `value` is one whose value Marmeon knows: an expression's is not, so it cannot be read back by. */
 function isPlainKeyValue(value: unknown): boolean {
-  return value === null || ['string', 'number', 'bigint', 'boolean'].includes(typeof value) || value instanceof Date || value instanceof Uint8Array;
+  return (
+    value === null ||
+    ['string', 'number', 'bigint', 'boolean'].includes(typeof value) ||
+    value instanceof Date ||
+    value instanceof Uint8Array
+  );
 }
 
 /**
@@ -71,17 +84,28 @@ function isPlainKeyValue(value: unknown): boolean {
 export function checkNames(key: ReadBackKey, names: readonly string[], method: string): void {
   for (const name of names) {
     if (hasNonAscii(name)) {
-      if (!key.known.has(name)) refuse(`${method}() on MySQL reads the row back by its primary key, and ${key.table} has no column named ${JSON.stringify(name)}: MySQL may take it for another spelling of a key column.`);
+      if (!key.known.has(name))
+        refuse(
+          `${method}() on MySQL reads the row back by its primary key, and ${key.table} has no column named ${JSON.stringify(name)}: MySQL may take it for another spelling of a key column.`,
+        );
       continue;
     }
+
     const column = key.columns.find((candidate) => candidate !== name && candidate.toLowerCase() === name.toLowerCase());
-    if (column !== undefined) refuse(`${method}() on MySQL reads the row back by ${key.table}.${column}, and the values name it as ${name}: write the column's name as the table has it.`);
+
+    if (column !== undefined)
+      refuse(
+        `${method}() on MySQL reads the row back by ${key.table}.${column}, and the values name it as ${name}: write the column's name as the table has it.`,
+      );
   }
 }
 
 /** @internal Refuses (D29) a key set to something that is no plain value. */
 export function checkPlainKeyValue(key: Pick<ReadBackKey, 'table'>, column: string, value: unknown, method: string): void {
-  if (!isPlainKeyValue(value)) refuse(`${method}() on MySQL reads the row back by ${key.table}.${column}, which was given an expression or object: ${PLAIN}.`);
+  if (!isPlainKeyValue(value))
+    refuse(
+      `${method}() on MySQL reads the row back by ${key.table}.${column}, which was given an expression or object: ${PLAIN}.`,
+    );
 }
 
 /**
@@ -90,6 +114,7 @@ export function checkPlainKeyValue(key: Pick<ReadBackKey, 'table'>, column: stri
  */
 export function keyedRow(key: ReadBackKey, row: Record<string, unknown>, method: string): Record<string, unknown> {
   const copy = { ...row };
+
   checkNames(key, Object.keys(copy), method);
   for (const column of key.columns) {
     if (column === key.identity) checkIdentityValue(key, copy[column], method);
@@ -99,10 +124,15 @@ export function keyedRow(key: ReadBackKey, row: Record<string, unknown>, method:
         copy[column] = uuidv7();
         continue;
       }
-      refuse(`${method}() on MySQL reads the row back by its primary key, and ${key.table} has no value for its key column ${column}, which nothing generates that Marmeon can read back: give it a value.`);
+
+      refuse(
+        `${method}() on MySQL reads the row back by its primary key, and ${key.table} has no value for its key column ${column}, which nothing generates that Marmeon can read back: give it a value.`,
+      );
     }
+
     checkPlainKeyValue(key, column, copy[column], method);
   }
+
   return copy;
 }
 
@@ -113,13 +143,16 @@ export function keyedRow(key: ReadBackKey, row: Record<string, unknown>, method:
  */
 function checkIdentityValue(key: ReadBackKey, value: unknown, method: string): void {
   if (value === undefined || value === null || value === 0 || value === 0n || positive(value) !== undefined) return;
-  refuse(`${method}() on MySQL reads the row back by ${key.table}.${key.identity}, which was given a value that is neither empty, 0 nor a positive whole number in its plain form: pass the id as a number.`);
+  refuse(
+    `${method}() on MySQL reads the row back by ${key.table}.${key.identity}, which was given a value that is neither empty, 0 nor a positive whole number in its plain form: pass the id as a number.`,
+  );
 }
 
 /** The positive integer `value` stands for, when it is one. */
 function positive(value: unknown): bigint | undefined {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? BigInt(value) : undefined;
   if (typeof value === 'bigint') return value > 0n ? value : undefined;
+
   return typeof value === 'string' && /^[1-9]\d*$/.test(value) ? BigInt(value) : undefined;
 }
 
@@ -128,22 +161,35 @@ function positive(value: unknown): bigint | undefined {
  * answers with the stored value, also for an explicit `0` or `null`), the row's own value for any other. The caller holds a transaction or
  * a savepoint: a failure after this insert has to undo it.
  */
-export async function insertKeyed(db: Connection<any>, key: ReadBackKey, row: Record<string, unknown>, method: string): Promise<Record<string, unknown>> {
+export async function insertKeyed(
+  db: Connection<any>,
+  key: ReadBackKey,
+  row: Record<string, unknown>,
+  method: string,
+): Promise<Record<string, unknown>> {
   const result = await db.insertInto(key.table).values(row).executeTakeFirst();
   const values: Record<string, unknown> = {};
+
   for (const column of key.columns) {
     if (column !== key.identity) {
       values[column] = row[column];
       continue;
     }
-    if (result.insertId === undefined) throw new Error(`${method}() on MySQL got no id from the insert into ${key.table}, so it cannot read the row back.`);
+
+    if (result.insertId === undefined)
+      throw new Error(`${method}() on MySQL got no id from the insert into ${key.table}, so it cannot read the row back.`);
     const given = positive(row[column]);
+
     // An expression elsewhere in the statement called `last_insert_id(…)`: the answer is not this row's key.
     if (given !== undefined && given !== result.insertId) {
-      throw new Error(`${method}() on MySQL got an id from the insert into ${key.table} that is not the one it was given, so it cannot read the row back.`);
+      throw new Error(
+        `${method}() on MySQL got an id from the insert into ${key.table} that is not the one it was given, so it cannot read the row back.`,
+      );
     }
+
     values[column] = result.insertId;
   }
+
   return values;
 }
 
@@ -164,19 +210,24 @@ export async function insertAndRead(
  */
 export function uniqueIndexNames(metadata: SchemaMetadata, table: string, columns: readonly string[]): ReadonlySet<string> {
   const wanted = new Set(columns);
-  const same = (candidate: readonly string[]) => new Set(candidate).size === wanted.size && candidate.every((column) => wanted.has(column));
+  const same = (candidate: readonly string[]) =>
+    new Set(candidate).size === wanted.size && candidate.every((column) => wanted.has(column));
   const names = new Set<string>();
   const primary = metadata.primaryKeys.get(table);
+
   if (primary !== undefined && primary.length > 0 && same(primary)) names.add('PRIMARY');
   for (const index of metadata.projection?.tables.get(table)?.indexes ?? []) {
     if (index.unique && index.where === undefined && same(index.columns)) names.add(index.name);
   }
+
   return names;
 }
 
 /** @internal Refuses (D29) an `on` no known unique index backs, on a connection that reads no migrations and so knows only the primary key's index. */
 export function refuseUnmanagedOn(table: string, method: string): never {
-  return refuse(`${method}() on MySQL matches on columns that are no unique index Marmeon knows: on a connection with managed: false it knows only the primary key's index of ${table}, so it cannot tell a row that is there from another duplicate. Match on the primary key.`);
+  return refuse(
+    `${method}() on MySQL matches on columns that are no unique index Marmeon knows: on a connection with managed: false it knows only the primary key's index of ${table}, so it cannot tell a row that is there from another duplicate. Match on the primary key.`,
+  );
 }
 
 /**
@@ -185,6 +236,7 @@ export function refuseUnmanagedOn(table: string, method: string): never {
  */
 export function isDuplicateOn(error: unknown, table: string, names: ReadonlySet<string>): boolean {
   const key = mysqlDuplicateKey(error);
+
   return key !== undefined && key.table === table && names.has(key.index);
 }
 
@@ -198,6 +250,7 @@ function exactText(value: unknown): string | undefined {
   if (typeof value === 'bigint') return String(value);
   if (typeof value === 'number') return Number.isSafeInteger(value) ? String(value) : undefined;
   if (typeof value === 'boolean') return value ? '1' : '0';
+
   return undefined;
 }
 
@@ -220,14 +273,18 @@ export async function skipsDuplicate(
   if (isDuplicateOn(error, table, names)) return true;
   if (mysqlDuplicateKey(error)?.table !== table) return false;
   const wanted = on.map((column) => exactText(row[column]));
+
   if (wanted.includes(undefined)) return false;
   try {
     let query = db.selectFrom(table).select(on as string[]);
+
     on.forEach((column, at) => (query = query.where(column, '=', wanted[at])));
     const found = (await query.forShare().execute()) as Record<string, unknown>[];
+
     return found.some((candidate) => on.every((column, at) => exactText(candidate[column]) === wanted[at]));
   } catch (readError) {
-    if (typeof readError === 'object' && readError !== null && !('cause' in readError)) (readError as { cause?: unknown }).cause = error;
+    if (typeof readError === 'object' && readError !== null && !('cause' in readError))
+      (readError as { cause?: unknown }).cause = error;
     throw readError;
   }
 }
@@ -237,10 +294,20 @@ export async function skipsDuplicate(
  * `'0'`, `0.4`, `false` or non-numeric text in an auto-increment column. On a connection with `managed: false` every primary key column counts, as Marmeon cannot tell a key
  * column from an auto-increment one there (a column's kind does not: MySQL's text and float columns read as `other`).
  */
-export function checkOnIdentity(metadata: SchemaMetadata, table: string, on: readonly string[], rows: readonly Record<string, unknown>[], method: string): void {
+export function checkOnIdentity(
+  metadata: SchemaMetadata,
+  table: string,
+  on: readonly string[],
+  rows: readonly Record<string, unknown>[],
+  method: string,
+): void {
   const generated = metadata.managed
-    ? (metadata.projection?.tables.get(table)?.columns.filter((column) => column.identity).map((column) => column.name) ?? [])
+    ? (metadata.projection?.tables
+        .get(table)
+        ?.columns.filter((column) => column.identity)
+        .map((column) => column.name) ?? [])
     : (metadata.primaryKeys.get(table) ?? []);
+
   for (const column of on.filter((candidate) => generated.includes(candidate))) {
     rows.forEach((row, index) => {
       if (positive(row[column]) !== undefined) return;
@@ -265,16 +332,22 @@ export async function readByKey(
   method: string,
 ): Promise<Record<string, unknown>> {
   let query = select === 'all' ? db.selectFrom(key.table).selectAll() : db.selectFrom(key.table).select(select as string[]);
+
   for (const column of key.columns) query = query.where(column, '=', values[column]);
   const rows = (await query.execute()) as Record<string, unknown>[];
+
   if (rows.length === 0) {
-    throw new Error(`${method}() on MySQL found no row of ${key.table} by the key it wrote, so the write was rolled back: the row's key is no longer the one it was written with (a trigger changed it, or MySQL stored the value in another form, such as a rounded datetime or decimal).`);
+    throw new Error(
+      `${method}() on MySQL found no row of ${key.table} by the key it wrote, so the write was rolled back: the row's key is no longer the one it was written with (a trigger changed it, or MySQL stored the value in another form, such as a rounded datetime or decimal).`,
+    );
   }
+
   if (rows.length !== 1) {
     throw new Error(
       `${method}() on MySQL found ${rows.length} rows of ${key.table} by its primary key, so the write was rolled back: a key compared with a value of another type matches more than one row on MySQL (a number against text); pass the key in the column's type.`,
     );
   }
+
   return rows[0]!;
 }
 
@@ -287,10 +360,13 @@ let savepoints = 0;
 export async function atomically<R>(db: Connection<any>, work: (db: Connection<any>) => Promise<R>): Promise<R> {
   if (!db.isTransaction) return db.transaction().execute(work as never) as Promise<R>;
   const name = sql.raw(`mysql_write_savepoint_${++savepoints}`);
+
   await sql`savepoint ${name}`.execute(db);
   try {
     const result = await work(db);
+
     await sql`release savepoint ${name}`.execute(db);
+
     return result;
   } catch (error) {
     await sql`rollback to savepoint ${name}`.execute(db);

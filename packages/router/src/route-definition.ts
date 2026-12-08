@@ -69,14 +69,26 @@ export class RouteDefinition<TContext extends object = any> {
     this.group = options.group;
     // Frozen like the checks: a binding cannot be unscoped or made public once the route is registered.
     Object.defineProperty(this, 'bindings', {
-      value: Object.freeze((options.bindings ?? []).map((binding) => Object.freeze({ ...binding, ...(binding.with ? { with: Object.freeze([...binding.with]) } : {}) }))),
+      value: Object.freeze(
+        (options.bindings ?? []).map((binding) =>
+          Object.freeze({ ...binding, ...(binding.with ? { with: Object.freeze([...binding.with]) } : {}) }),
+        ),
+      ),
       writable: false,
       enumerable: true,
     });
     // Not writable and frozen: a check cannot be removed once the route is registered.
-    Object.defineProperty(this, 'checks', { value: Object.freeze([...(options.checks ?? [])]), writable: false, enumerable: true });
+    Object.defineProperty(this, 'checks', {
+      value: Object.freeze([...(options.checks ?? [])]),
+      writable: false,
+      enumerable: true,
+    });
     // Frozen the same way: a hook cannot be taken out, nor one added, once the route is registered.
-    Object.defineProperty(this, 'afterAuthorize', { value: Object.freeze([...(options.afterAuthorize ?? [])]), writable: false, enumerable: true });
+    Object.defineProperty(this, 'afterAuthorize', {
+      value: Object.freeze([...(options.afterAuthorize ?? [])]),
+      writable: false,
+      enumerable: true,
+    });
     this.site = options.site;
     this.localized = options.localized ?? false;
     this.generatedFrom = options.generatedFrom;
@@ -90,6 +102,7 @@ export class RouteDefinition<TContext extends object = any> {
   name(name: string): this {
     this.#assertOpen('name');
     this.#name = this.#namePrefix + name;
+
     return this;
   }
 
@@ -111,6 +124,7 @@ export class RouteDefinition<TContext extends object = any> {
   internal(): this {
     this.#assertOpen('internal');
     this.#internal = true;
+
     return this;
   }
 
@@ -126,7 +140,9 @@ export class RouteDefinition<TContext extends object = any> {
   maxBodyBytes(bytes: number): this {
     this.#assertOpen('maxBodyBytes');
     const limit = checkedBodyLimit(bytes, this.path);
+
     this.#maxBodyBytes = Math.min(limit, this.#maxBodyBytes ?? limit);
+
     return this;
   }
 
@@ -146,6 +162,7 @@ export class RouteDefinition<TContext extends object = any> {
   sitemap(): this {
     this.#assertOpen('sitemap');
     this.#sitemap = true;
+
     return this;
   }
 
@@ -174,16 +191,27 @@ export class RouteDefinition<TContext extends object = any> {
     this.#assertOpen('block');
     // Not a type error to an untyped caller: `block(5, 2)` would otherwise read as the defaults.
     const keys = typeof options === 'object' && options !== null && !Array.isArray(options) ? Object.keys(options) : undefined;
+
     if (arguments.length > 1 || keys === undefined || keys.some((key) => key !== 'lock' && key !== 'wait')) {
-      throw new TypeError(`block() takes { lock, wait } — e.g. block({ lock: 5, wait: 2 }) (got ${JSON.stringify(options)}) — ${this.path}.`);
+      throw new TypeError(
+        `block() takes { lock, wait } — e.g. block({ lock: 5, wait: 2 }) (got ${JSON.stringify(options)}) — ${this.path}.`,
+      );
     }
+
     const { lock = 10, wait = lock } = options;
     const [lockSeconds, waitSeconds] = [lock, wait].map((value, i) => {
       const seconds = durationToSeconds(value);
-      if (seconds <= 0) throw new TypeError(`block(): ${i === 0 ? 'lock' : 'wait'} must be a positive span of time (got ${JSON.stringify(value)}) — ${this.path}.`);
+
+      if (seconds <= 0)
+        throw new TypeError(
+          `block(): ${i === 0 ? 'lock' : 'wait'} must be a positive span of time (got ${JSON.stringify(value)}) — ${this.path}.`,
+        );
+
       return seconds;
     }) as [number, number];
+
     this.#blocking = { lockSeconds, waitSeconds };
+
     return this;
   }
 
@@ -198,26 +226,45 @@ export class RouteDefinition<TContext extends object = any> {
   attach<A extends RouteAttachment<any>>(attachment: A & CheckAttachment<A, Omit<TContext, 'query'>>): this {
     this.#assertOpen('attach');
     const attachTo = (attachment as Partial<RouteAttachment> | null | undefined)?.attachTo;
+
     if (typeof attachTo !== 'function') {
-      throw new TypeError(`attach() takes what a package makes for a page, such as a route attachment — got ${describeValue(attachment)} — ${this.path}.`);
+      throw new TypeError(
+        `attach() takes what a package makes for a page, such as a route attachment — got ${describeValue(attachment)} — ${this.path}.`,
+      );
     }
+
     if (this.methods.length !== 1 || this.methods[0] !== 'GET') {
       throw new TypeError(`attach() hangs routes on a page, a GET route — ${this.methods.join('|')} ${this.path} is none.`);
     }
+
     if (tokenizePattern(this.path).some((token) => 'optional' in token && token.optional)) {
-      throw new TypeError(`attach(): ${this.path} has an optional parameter — the routes under the page would have none to fill. Give the page a path without one.`);
+      throw new TypeError(
+        `attach(): ${this.path} has an optional parameter — the routes under the page would have none to fill. Give the page a path without one.`,
+      );
     }
+
     if (tokenizePattern(this.path).some((token) => 'rest' in token && token.rest)) {
-      throw new TypeError(`attach(): ${this.path} takes the rest of the path — the routes under the page would sit inside it. Give the page a path without one.`);
+      throw new TypeError(
+        `attach(): ${this.path} takes the rest of the path — the routes under the page would sit inside it. Give the page a path without one.`,
+      );
     }
+
     const attacher = this.#attacher;
-    if (!attacher) throw new TypeError(`attach() needs a route registered through Route — ${this.methods.join('|')} ${this.path} was built by hand.`);
+
+    if (!attacher)
+      throw new TypeError(
+        `attach() needs a route registered through Route — ${this.methods.join('|')} ${this.path} was built by hand.`,
+      );
     // The caller's frame: the routes name the app's route file in a message, not the package that registered them.
     const site = registrationSite(RouteDefinition.prototype.attach);
     const returned: unknown = attachTo.call(attachment, attacher(this, site), this);
+
     if (typeof (returned as { then?: unknown } | undefined)?.then === 'function') {
-      throw new Error('attach() takes a synchronous attachTo: routes registered after its first await would escape the checks made at load.');
+      throw new Error(
+        'attach() takes a synchronous attachTo: routes registered after its first await would escape the checks made at load.',
+      );
     }
+
     return this;
   }
 

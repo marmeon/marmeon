@@ -19,9 +19,7 @@ export function AppLayout({ children }: LayoutProps) {
   return (
     <>
       <header className="app-header">
-        <strong>
-          {user ? <Link route="user-profile.me">{t('name')}</Link> : <Link route="auth.login">{t('name')}</Link>}
-        </strong>
+        <strong>{user ? <Link route="user-profile.me">{t('name')}</Link> : <Link route="auth.login">{t('name')}</Link>}</strong>
         {/* The link to the page on screen gets aria-current="page" and data-current by itself. */}
         {!user && locale && (
           <nav aria-label={t('main')} className="row">
@@ -77,7 +75,17 @@ export function AppLayout({ children }: LayoutProps) {
                 </li>
                 <li>
                   {/* Current on every settings page — security, the second factor, passkeys and the tokens (sections, `activeMatch`). */}
-                  <Link route="auth.security" activeMatch={['auth.security', 'auth.two-factor', 'auth.two-factor.*', 'auth.passkeys', 'auth.tokens', 'auth.tokens.create']}>
+                  <Link
+                    route="auth.security"
+                    activeMatch={[
+                      'auth.security',
+                      'auth.two-factor',
+                      'auth.two-factor.*',
+                      'auth.passkeys',
+                      'auth.tokens',
+                      'auth.tokens.create',
+                    ]}
+                  >
                     {t('settings')}
                   </Link>
                 </li>

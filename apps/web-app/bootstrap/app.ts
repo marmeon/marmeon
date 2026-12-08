@@ -32,7 +32,24 @@ export default defineApplication({
   config: [AppConfig, SystemDatabase, AppStorage],
   // The names and the value format of the example app's partner: the core's lists do not know them.
   redact: { keys: ['iban', 'national_id'], patterns: [/\bwa_live_[a-z0-9]{24}\b/] },
-  modules: [about, auth, userProfile, dashboard, members, notifications, locale, lab, system, bookmarks, webhooks, help, support, backOffice, oauth, handbook],
+  modules: [
+    about,
+    auth,
+    userProfile,
+    dashboard,
+    members,
+    notifications,
+    locale,
+    lab,
+    system,
+    bookmarks,
+    webhooks,
+    help,
+    support,
+    backOffice,
+    oauth,
+    handbook,
+  ],
   // Added after the framework's own middleware. Module routes run in the `web` group
   // (cookies, session, CSRF), `apiRoutes` in the stateless `api` group under /api.
   middleware: {

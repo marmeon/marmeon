@@ -41,14 +41,25 @@ export async function createProductionRenderer({
   const entries = await readEntries(join(root, clientDir, ENTRIES_FILE), `${clientDir}/${ENTRIES_FILE}`, manifest);
   const packages = new Map<string, EntryDocumentOptions>();
   const appEntry = entries === undefined ? undefined : 'index.html';
+
   if (entries !== undefined) {
-    if (!Object.hasOwn(manifest!, 'index.html')) throw entryError(`${clientDir}/.vite/manifest.json has no chunk for index.html.`);
+    if (!Object.hasOwn(manifest!, 'index.html'))
+      throw entryError(`${clientDir}/.vite/manifest.json has no chunk for index.html.`);
     for (const [namespace, client] of Object.entries(entries.entries)) {
       const file = join(root, dirname(ssrBundle), `ssr-${namespace}.js`);
-      const found = await stat(file).then((info) => info.isFile(), () => false);
-      if (!found) throw entryError(`${join(dirname(ssrBundle), `ssr-${namespace}.js`)} is missing for the package entry "${namespace}" — run \`marmeon build\` again.`);
+      const found = await stat(file).then(
+        (info) => info.isFile(),
+        () => false,
+      );
+
+      if (!found)
+        throw entryError(
+          `${join(dirname(ssrBundle), `ssr-${namespace}.js`)} is missing for the package entry "${namespace}" — run \`marmeon build\` again.`,
+        );
       const { render: packageRender } = (await import(pathToFileURL(file).href)) as { render?: unknown };
-      if (typeof packageRender !== 'function') throw entryError(`${join(dirname(ssrBundle), `ssr-${namespace}.js`)} does not export \`render\`.`);
+
+      if (typeof packageRender !== 'function')
+        throw entryError(`${join(dirname(ssrBundle), `ssr-${namespace}.js`)} does not export \`render\`.`);
       const pages = Object.fromEntries(Object.entries(entries.pages).filter(([view]) => view.startsWith(`${namespace}::`)));
       const preloads = assetPreloads(manifest!, { base, entry: client, pages });
       const document = packageTemplate({
@@ -56,6 +67,7 @@ export async function createProductionRenderer({
         preloads: preloads.initial.slice(1).map((preload) => preload.href),
         stylesheets: preloads.entryStylesheets,
       });
+
       packages.set(namespace, {
         template: () => document,
         ssr: () => packageRender as SsrRender,
@@ -96,28 +108,44 @@ async function readEntries(path: string, where: string, manifest: ViteManifest |
     if (error.code === 'ENOENT') return undefined;
     throw error;
   });
+
   if (text === undefined) return undefined;
-  const invalid = () => entryError(`${where} is not a list of package entries this server reads — run \`marmeon build\` again with the same version of Marmeon.`);
+  const invalid = () =>
+    entryError(
+      `${where} is not a list of package entries this server reads — run \`marmeon build\` again with the same version of Marmeon.`,
+    );
   const json = parseJson(text);
+
   if (typeof json !== 'object' || json === null || Array.isArray(json)) throw invalid();
   const { format, entries, pages } = json as Record<string, unknown>;
+
   if (format !== 1) throw invalid();
   if (!isRecord(entries) || !isRecord(pages)) throw invalid();
   if (!manifest) throw entryError(`${where} needs the build's .vite/manifest.json, which is missing.`);
   const clients: Record<string, string> = {};
+
   for (const [namespace, entry] of Object.entries(entries)) {
     const client = isRecord(entry) ? entry.client : undefined;
+
     if (!isNamespace(namespace) || typeof client !== 'string') throw invalid();
-    if (!Object.hasOwn(manifest, client)) throw entryError(`${where} names a client entry for "${namespace}" that .vite/manifest.json does not have — run \`marmeon build\` again.`);
+    if (!Object.hasOwn(manifest, client))
+      throw entryError(
+        `${where} names a client entry for "${namespace}" that .vite/manifest.json does not have — run \`marmeon build\` again.`,
+      );
     clients[namespace] = client;
   }
+
   const keys: Record<string, string> = {};
+
   for (const [view, key] of Object.entries(pages)) {
     const at = view.indexOf('::');
+
     if (at === -1 || typeof key !== 'string' || !Object.hasOwn(clients, view.slice(0, at))) throw invalid();
-    if (!Object.hasOwn(manifest, key)) throw entryError(`${where} lists a page that .vite/manifest.json does not have — run \`marmeon build\` again.`);
+    if (!Object.hasOwn(manifest, key))
+      throw entryError(`${where} lists a page that .vite/manifest.json does not have — run \`marmeon build\` again.`);
     keys[view] = key;
   }
+
   return { entries: clients, pages: keys };
 }
 

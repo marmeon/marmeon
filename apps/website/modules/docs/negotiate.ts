@@ -30,7 +30,14 @@ function qualityOf(ranges: readonly Range[], type: string, subtype: string): num
   let best = -1;
   let q = 0;
   for (const range of ranges) {
-    const specificity = range.type === type && range.subtype === subtype ? 3 : range.type === type && range.subtype === '*' ? 2 : range.type === '*' && range.subtype === '*' ? 1 : 0;
+    const specificity =
+      range.type === type && range.subtype === subtype
+        ? 3
+        : range.type === type && range.subtype === '*'
+          ? 2
+          : range.type === '*' && range.subtype === '*'
+            ? 1
+            : 0;
     if (specificity === 0) continue;
     if (specificity > best || (specificity === best && range.q > q)) {
       best = specificity;

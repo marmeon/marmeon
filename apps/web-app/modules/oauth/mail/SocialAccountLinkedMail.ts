@@ -29,6 +29,12 @@ export class SocialAccountLinkedMail implements Mailable {
   }
 
   content() {
-    return toMjml(SocialAccountLinkedView, { t: this.#t, provider: this.#provider, account: this.#account, at: this.#at, appName: this.#appName });
+    return toMjml(SocialAccountLinkedView, {
+      t: this.#t,
+      provider: this.#provider,
+      account: this.#account,
+      at: this.#at,
+      appName: this.#appName,
+    });
   }
 }

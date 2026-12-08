@@ -39,26 +39,34 @@ export interface QueryStateOptions {
 }
 
 /** A change of the query: some fields (`undefined` takes one back to its default), or a function of the current state. */
-export type QueryUpdate<Q> = { readonly [K in keyof Q]?: Q[K] | undefined } | ((current: Q) => { readonly [K in keyof Q]?: Q[K] | undefined });
+export type QueryUpdate<Q> =
+  | { readonly [K in keyof Q]?: Q[K] | undefined }
+  | ((current: Q) => { readonly [K in keyof Q]?: Q[K] | undefined });
 
 /**
  * Whether the page on screen is one of route `name` (a route pattern, or its entry) with a query schema — query state belongs to its
  * route's page. Throws a message saying which of the two it is not. `route` is the route's pattern, or its entry (`routeEntry()`):
  * a localized one also has its page at the address without a prefix, when the page has `urlLocales`.
  */
-export function assertQueryPage(name: string, route: string | { readonly path: string; readonly localized?: boolean | undefined }, page: Pick<PageObject, 'url' | 'queryDefaults' | 'urlLocales'>): void {
+export function assertQueryPage(
+  name: string,
+  route: string | { readonly path: string; readonly localized?: boolean | undefined },
+  page: Pick<PageObject, 'url' | 'queryDefaults' | 'urlLocales'>,
+): void {
   const path = typeof route === 'string' ? route : route.path;
   const pathname = new URL(page.url, 'http://marmeon.invalid').pathname;
+
   if (!matchesRoute(typeof route === 'string' ? { path } : route, pathname, page.urlLocales)) {
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:C3] Query state of [${name}] (${path}) is used on ${pathname}, a page of another route — it belongs to the page of its route.`
         : `[marmeon:C3] ${name}`,
     );
   }
+
   if (!page.queryDefaults) {
     throw new Error(
-      (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
         ? `[marmeon:C4] Route [${name}] has no query schema to keep state in — give its controller \`static request = defineRequest({ query })\`.`
         : `[marmeon:C4] ${name}`,
     );
@@ -68,7 +76,9 @@ export function assertQueryPage(name: string, route: string | { readonly path: s
 /** A query as a stable key: its URL form, sorted (the order of fields changes nothing). */
 function keyOf(values: Readonly<Record<string, unknown>>, defaults: PageObject['queryDefaults']): string {
   const search = toSearchParams(withoutDefaults(values, defaults));
+
   search.sort();
+
   return search.toString();
 }
 
@@ -115,19 +125,23 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
     const current = this.value();
     const patch = typeof update === 'function' ? update(current) : update;
     const next = { ...current } as Record<string, unknown>;
+
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined) {
         const defaults = this.#navigator.page.queryDefaults ?? {};
+
         if (Object.hasOwn(defaults, key)) next[key] = defaults[key];
         else delete next[key];
       } else {
         next[key] = value;
       }
     }
+
     this.#draft = next as Q;
     this.#notify();
     clearTimeout(this.#timer);
     const debounceMs = this.options.debounceMs ?? 0;
+
     if (debounceMs > 0) {
       this.#timer = setTimeout(() => {
         this.#timer = undefined;
@@ -150,6 +164,7 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
   /** Listens to changes of the draft (for an adapter's re-render). Returns the function that stops it. */
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   };
 
@@ -163,6 +178,7 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
 
   async #send(): Promise<void> {
     const draft = this.#draft;
+
     if (draft === undefined) return;
     const page = this.#navigator.page;
     const { only, except, reset, history = 'push', preserveScroll = true } = this.options;
@@ -172,15 +188,18 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
       preserveScroll,
       ...(only ? { only } : {}),
       ...(except ? { except } : {}),
-      ...(reset ?? only ? { reset: reset ?? only } : {}),
+      ...((reset ?? only) ? { reset: reset ?? only } : {}),
     };
+
     this.#pending++;
     let landed: PageObject | undefined;
+
     try {
       landed = await this.#navigator.visit(queryUrl(page, draft), options);
     } finally {
       this.#pending--;
     }
+
     if (landed) this.#answered = keyOf(pageQueryOf(landed), landed.queryDefaults);
     // Cancelled by Back/Forward, say: the page moved on without this state.
     this.#onPage();
@@ -189,6 +208,7 @@ export class QueryState<Q extends Record<string, unknown> = Record<string, unkno
   #onPage(): void {
     if (this.#draft === undefined || this.#timer !== undefined || this.#pending > 0) return;
     const page = this.#navigator.page;
+
     if (keyOf(pageQueryOf(page), page.queryDefaults) === this.#answered) return;
     this.#draft = undefined;
     this.#notify();

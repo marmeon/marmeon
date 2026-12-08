@@ -5,7 +5,9 @@ export function resetFromCookie(value: string | undefined): { email: string; tok
   if (!value) return undefined;
   try {
     const parsed = JSON.parse(value) as { email?: unknown; token?: unknown };
-    return typeof parsed.email === 'string' && typeof parsed.token === 'string' ? { email: parsed.email, token: parsed.token } : undefined;
+    return typeof parsed.email === 'string' && typeof parsed.token === 'string'
+      ? { email: parsed.email, token: parsed.token }
+      : undefined;
   } catch {
     return undefined;
   }

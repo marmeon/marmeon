@@ -63,7 +63,9 @@ export type EventPayload<E extends QueueableEvent> = InferOutput<E['schema']>;
  * queued job carries (never the class name, which a rename or a minifier changes) — and `handle(payload)`, built through the
  * container where it runs (a worker).
  */
-export type QueuedListenerClass<P = any> = { readonly queue: QueuedListenerOptions; readonly listener: string } & (new (...args: any[]) => { readonly handle: (payload: P) => void | Promise<void> });
+export type QueuedListenerClass<P = any> = { readonly queue: QueuedListenerOptions; readonly listener: string } & (new (
+  ...args: any[]
+) => { readonly handle: (payload: P) => void | Promise<void> });
 
 /** The input type of a Standard Schema. */
 type SchemaInput<S> = S extends StandardSchemaV1 ? NonNullable<S['~standard']['types']>['input'] : never;
@@ -86,19 +88,31 @@ type JsonMember<T> = T extends string | number | boolean | null
 type HandleParameter<L> = L extends new (...args: any[]) => { readonly handle: (payload: infer P) => unknown } ? P : never;
 
 /** What `listen(event, listener)` checks — a failed check is a type whose name says what is wrong (message-as-type). */
-type ListenerFor<E extends EventClass, L> = L extends { readonly queue: unknown } ? QueuedListenerFor<E, L> : ListenerLike<InstanceType<E>>;
+type ListenerFor<E extends EventClass, L> = L extends { readonly queue: unknown }
+  ? QueuedListenerFor<E, L>
+  : ListenerLike<InstanceType<E>>;
 
 type QueuedListenerFor<E extends EventClass, L> = L extends { readonly queue: { readonly afterCommit: unknown } }
   ? { readonly queue: { readonly afterCommit: 'afterCommit is always on: queued listeners join the transaction — remove it' } }
   : E extends QueueableEvent
-  ? IsJson<EventPayload<E>> extends false
-    ? { readonly 'The static schema of a queued event describes JSON (strings, numbers, booleans, null, arrays, plain objects) — queue IDs, not records, Dates or Maps': EventPayload<E> }
-    : InstanceType<E> extends SchemaInput<E['schema']>
-      ? EventPayload<E> extends HandleParameter<L>
-        ? { readonly queue: QueuedListenerOptions; readonly listener: string }
-        : { readonly 'handle() of a queued listener gets the event payload (its static schema), not the event: type it as EventPayload<typeof YourEvent>': EventPayload<E> }
-      : { readonly 'The static schema of a queued event reads the event object itself — the event class lacks a field the schema wants': SchemaInput<E['schema']> }
-  : { readonly queue: 'A queued listener (static queue) needs an event that can be queued — give the event class static event = "module.what-happened" and static schema. Job events (JobQueued …) never can: listen to them without static queue.' };
+    ? IsJson<EventPayload<E>> extends false
+      ? {
+          readonly 'The static schema of a queued event describes JSON (strings, numbers, booleans, null, arrays, plain objects) — queue IDs, not records, Dates or Maps': EventPayload<E>;
+        }
+      : InstanceType<E> extends SchemaInput<E['schema']>
+        ? EventPayload<E> extends HandleParameter<L>
+          ? { readonly queue: QueuedListenerOptions; readonly listener: string }
+          : {
+              readonly 'handle() of a queued listener gets the event payload (its static schema), not the event: type it as EventPayload<typeof YourEvent>': EventPayload<E>;
+            }
+        : {
+            readonly 'The static schema of a queued event reads the event object itself — the event class lacks a field the schema wants': SchemaInput<
+              E['schema']
+            >;
+          }
+    : {
+        readonly queue: 'A queued listener (static queue) needs an event that can be queued — give the event class static event = "module.what-happened" and static schema. Job events (JobQueued …) never can: listen to them without static queue.';
+      };
 
 export interface ListenerBinding {
   readonly event: EventClass;
@@ -126,13 +140,16 @@ export class EventRegistry {
 
   listen<E extends EventClass, L>(event: E, listener: L & ListenerFor<E, NoInfer<L>>): this {
     const list = this.#listeners.get(event) ?? [];
+
     list.push(listener as ListenerBinding['listener']);
     this.#listeners.set(event, list);
+
     return this;
   }
 
   add(bindings: readonly ListenerBinding[]): this {
     for (const { event, listener } of bindings) this.listen(event, listener as never);
+
     return this;
   }
 
@@ -144,9 +161,11 @@ export class EventRegistry {
   /** @internal Like {@link listenersFor}, with the class each listener was registered for. */
   bindingsFor(event: object): ListenerBinding[] {
     const found: ListenerBinding[] = [];
+
     for (let proto = Object.getPrototypeOf(event); proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
       for (const listener of this.#listeners.get(proto.constructor) ?? []) found.push({ event: proto.constructor, listener });
     }
+
     return found;
   }
 
@@ -168,7 +187,11 @@ export const ListenerQueue = token<ListenerQueue>('ListenerQueue');
 
 /** Whether a listener is queued: a class with `static queue`. */
 export function isQueuedListener(listener: unknown): listener is QueuedListenerClass {
-  return typeof listener === 'function' && typeof (listener as { queue?: unknown }).queue === 'object' && (listener as { queue?: unknown }).queue !== null;
+  return (
+    typeof listener === 'function' &&
+    typeof (listener as { queue?: unknown }).queue === 'object' &&
+    (listener as { queue?: unknown }).queue !== null
+  );
 }
 
 /** The message when a queued listener exists but nothing can queue it. */
@@ -195,6 +218,7 @@ const dispatches = channels.event('event');
 /** An event's name for the channel: its `static event`, else its class name. */
 function eventName(event: object): string {
   const name = (event.constructor as { event?: unknown } | undefined)?.event;
+
   return typeof name === 'string' ? name : (event.constructor?.name ?? 'Object');
 }
 
@@ -224,11 +248,19 @@ export class EventDispatcher {
     // Seen before a test's fake decides (it may hold the listeners back): what was dispatched is what happened. Built only
     // while something listens — the observer slot stays the test's (EventFake), the channel is for everyone else.
     const { app } = this.#options;
-    if (app && dispatches.hasSubscribers) dispatches.publish({ ...messageBase(app), event, name: eventName(event), listeners: bindings.map(({ listener }) => listenerName(listener)) });
+
+    if (app && dispatches.hasSubscribers)
+      dispatches.publish({
+        ...messageBase(app),
+        event,
+        name: eventName(event),
+        listeners: bindings.map(({ listener }) => listenerName(listener)),
+      });
     if (this.#options.observer && !this.#options.observer.observe(event)) return;
     for (const { event: registeredFor, listener } of bindings) {
       if (isQueuedListener(listener)) {
         const queue = this.#options.queue?.();
+
         if (!queue) throw new Error(missingListenerQueue(listener));
         await queue.queue(event, registeredFor, listener);
       } else if (isListenerClass(listener)) await this.#resolver.make(listener).handle(event);

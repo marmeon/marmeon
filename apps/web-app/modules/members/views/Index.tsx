@@ -37,8 +37,9 @@ export default function Index({ members }: Props) {
       column: label,
       row: (row) => row.name,
       status: ({ total, shown, sort, page }) =>
-        (sort && (total ?? shown) > 0 ? t('sorted', { total: total ?? shown, column: sort.label, direction: sort.direction }) : t('count', { total: total ?? shown })) +
-        (page ? t('page_of', page) : ''),
+        (sort && (total ?? shown) > 0
+          ? t('sorted', { total: total ?? shown, column: sort.label, direction: sort.direction })
+          : t('count', { total: total ?? shown })) + (page ? t('page_of', page) : ''),
       select: (name) => t('select', { name }),
       selectPage: () => t('select_page'),
       action: (_action, name) => t('remove_links_of', { name }),
@@ -75,17 +76,29 @@ export default function Index({ members }: Props) {
     if (size !== table.page.perPage) table.perPage(size);
     const from = String(form.get('joined_from') ?? '');
     const to = String(form.get('joined_to') ?? '');
-    table.filterBy({ locale: String(form.get(locale?.key ?? '') ?? '') || null, link: String(form.get(link?.key ?? '') ?? '') || null, joined: from || to ? `${from}..${to}` : null });
+    table.filterBy({
+      locale: String(form.get(locale?.key ?? '') ?? '') || null,
+      link: String(form.get(link?.key ?? '') ?? '') || null,
+      joined: from || to ? `${from}..${to}` : null,
+    });
   };
 
   // The outcome is typed by the handlers: `data.data` is what they returned, as JSON.
   const report = (outcome: TableRunOutcome<{ removed: number }>) => {
     if (outcome.kind === 'cancelled') return;
-    setNotice(outcome.kind === 'data' ? t('removed', { done: outcome.data.done, skipped: outcome.data.skipped + outcome.data.missing }) : t('remove_failed'));
+    setNotice(
+      outcome.kind === 'data'
+        ? t('removed', { done: outcome.data.done, skipped: outcome.data.skipped + outcome.data.missing })
+        : t('remove_failed'),
+    );
   };
   const reportLocale = (outcome: TableRunOutcome<{ updated: number }>) => {
     if (outcome.kind === 'cancelled') return;
-    setNotice(outcome.kind === 'data' ? t('locale_set', { done: outcome.data.done, skipped: outcome.data.skipped + outcome.data.missing }) : t('locale_set_failed'));
+    setNotice(
+      outcome.kind === 'data'
+        ? t('locale_set', { done: outcome.data.done, skipped: outcome.data.skipped + outcome.data.missing })
+        : t('locale_set_failed'),
+    );
   };
   /** A control that cannot be used right now stays focusable (aria-disabled) — a click does nothing. */
   const unless = (blocked: boolean, run: () => void) => (event: MouseEvent<HTMLButtonElement>) => {
@@ -102,9 +115,15 @@ export default function Index({ members }: Props) {
       <form method="get" role="search" onSubmit={applyFilters} className="filters">
         {table.search && (
           <label>
-            {t('search')}{' '}
-            {/* Searches as you type (after a pause; one history entry for it). */}
-            <input ref={searchField} type="search" name={members.query.search} defaultValue={table.search.value} maxLength={100} onChange={(event) => table.setSearch(event.target.value.trim())} />
+            {t('search')} {/* Searches as you type (after a pause; one history entry for it). */}
+            <input
+              ref={searchField}
+              type="search"
+              name={members.query.search}
+              defaultValue={table.search.value}
+              maxLength={100}
+              onChange={(event) => table.setSearch(event.target.value.trim())}
+            />
           </label>
         )}
         {locale && (
@@ -205,7 +224,13 @@ export default function Index({ members }: Props) {
                       {row.name}
                     </th>
                   ) : (
-                    <td key={column.name}>{column.name === 'joined' ? date(row.joined) : column.name === 'links' ? row.links : String(row.email ?? '')}</td>
+                    <td key={column.name}>
+                      {column.name === 'joined'
+                        ? date(row.joined)
+                        : column.name === 'links'
+                          ? row.links
+                          : String(row.email ?? '')}
+                    </td>
                   ),
                 )}
                 {remove && (
@@ -217,7 +242,13 @@ export default function Index({ members }: Props) {
                           type="submit"
                           aria-label={table.actionLabel('removeLinks', row)}
                           aria-disabled={table.pending || undefined}
-                          onClick={unless(table.pending, () => void table.run('removeLinks', row, { confirm: t('confirm_remove', { name: row.name }) }).then(report))}
+                          onClick={unless(
+                            table.pending,
+                            () =>
+                              void table
+                                .run('removeLinks', row, { confirm: t('confirm_remove', { name: row.name }) })
+                                .then(report),
+                          )}
                         >
                           {t('remove_links')}
                         </button>
@@ -257,7 +288,11 @@ export default function Index({ members }: Props) {
               {t('bulk_all', { total })}
             </button>
           )}{' '}
-          <button type="button" aria-disabled={table.selectedCount === 0 || undefined} onClick={unless(table.selectedCount === 0, () => table.clearSelection())}>
+          <button
+            type="button"
+            aria-disabled={table.selectedCount === 0 || undefined}
+            onClick={unless(table.selectedCount === 0, () => table.clearSelection())}
+          >
             {t('select_none')}
           </button>
           {/* Only the clicked button's name and value are posted, so the form's other buttons never send an `input`. */}
@@ -270,7 +305,10 @@ export default function Index({ members }: Props) {
                 name="input[locale]"
                 value={option}
                 aria-disabled={table.selectedCount === 0 || table.pending || undefined}
-                onClick={unless(table.selectedCount === 0 || table.pending, () => void table.runBulk('setLocale', { input: { locale: option } }).then(reportLocale))}
+                onClick={unless(
+                  table.selectedCount === 0 || table.pending,
+                  () => void table.runBulk('setLocale', { input: { locale: option } }).then(reportLocale),
+                )}
               >
                 {t('set_locale_button', { count: table.selectedCount, locale: option })}
               </button>
@@ -292,7 +330,13 @@ export default function Index({ members }: Props) {
         >
           <p>
             <label htmlFor="members-import">{t('import_file')}</label>{' '}
-            <FileInput id="members-import" field={importForm.field('file')} accept=".csv,.txt,text/csv,text/plain" aria-invalid={!!(importForm.errors.file ?? file?.error)} aria-describedby="members-import-status" />{' '}
+            <FileInput
+              id="members-import"
+              field={importForm.field('file')}
+              accept=".csv,.txt,text/csv,text/plain"
+              aria-invalid={!!(importForm.errors.file ?? file?.error)}
+              aria-describedby="members-import-status"
+            />{' '}
             <button type="submit" disabled={file?.status !== 'uploaded' || importForm.processing}>
               {t('import_save')}
             </button>{' '}

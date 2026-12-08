@@ -23,10 +23,13 @@ export async function serve({ root, write }: { readonly root: string; readonly w
   });
   const ending = new AbortController();
   const queue = new SerialQueue();
-  const handle = serveStdio(() => buildServer(root, queue, ending.signal), { transport: new StdioServerTransport(process.stdin, stdout) });
+  const handle = serveStdio(() => buildServer(root, queue, ending.signal), {
+    transport: new StdioServerTransport(process.stdin, stdout),
+  });
 
   await new Promise<void>((resolve) => {
     const finish = () => resolve();
+
     process.stdin.once('end', finish);
     process.stdin.once('close', finish);
     process.once('SIGINT', finish);
@@ -35,31 +38,54 @@ export async function serve({ root, write }: { readonly root: string; readonly w
   // A child that still runs is told to end; the server does not wait for it.
   ending.abort();
   await handle.close();
+
   return 0;
 }
 
 function buildServer(root: string, queue: SerialQueue, ending: AbortSignal): McpServer {
-  const server = new McpServer({ name: 'marmeon', version: packageVersion() }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+  const server = new McpServer(
+    { name: 'marmeon', version: packageVersion() },
+    { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
+  );
+
   for (const tool of TOOLS) {
     server.registerTool(
       tool.name,
-      { description: tool.description, inputSchema: fromJsonSchema<Record<string, unknown>>(tool.inputSchema), annotations: { readOnlyHint: tool.writes !== true, openWorldHint: false } },
+      {
+        description: tool.description,
+        inputSchema: fromJsonSchema<Record<string, unknown>>(tool.inputSchema),
+        annotations: { readOnlyHint: tool.writes !== true, openWorldHint: false },
+      },
       async (input, context) => {
         const signal = AbortSignal.any([ending, context.mcpReq.signal]);
+
         return toResult(await call(tool, queue, { input, root, signal }));
       },
     );
   }
+
   return server;
 }
 
-async function call(tool: McpTool, queue: SerialQueue, { input, root, signal }: { readonly input: Readonly<Record<string, unknown>>; readonly root: string; readonly signal: AbortSignal }) {
+async function call(
+  tool: McpTool,
+  queue: SerialQueue,
+  {
+    input,
+    root,
+    signal,
+  }: { readonly input: Readonly<Record<string, unknown>>; readonly root: string; readonly signal: AbortSignal },
+) {
   const refused = tool.admit?.();
+
   if (refused) return refused;
   const run = () => tool.run(input, { root, signal });
+
   try {
     return await (tool.spawns ? queue.run(run) : run());
   } catch (error) {
-    return failure(`The tool ${tool.name} failed: ${new Redactor().text(error instanceof Error ? error.message : String(error))}`);
+    return failure(
+      `The tool ${tool.name} failed: ${new Redactor().text(error instanceof Error ? error.message : String(error))}`,
+    );
   }
 }

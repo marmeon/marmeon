@@ -3,7 +3,14 @@ import { defineModule, type ServiceProviderClass } from '@marmeon/core';
 import type { Connection, Database } from '@marmeon/database';
 import { describe, it } from 'vitest';
 import './provider.ts';
-import { SearchIndex, type AnyDocument, type FiltersOf, type KeyOf, type SearchDocument, type SearchWeight } from './search-index.ts';
+import {
+  SearchIndex,
+  type AnyDocument,
+  type FiltersOf,
+  type KeyOf,
+  type SearchDocument,
+  type SearchWeight,
+} from './search-index.ts';
 
 interface PageRow {
   id: number;
@@ -100,6 +107,7 @@ describe('SearchIndex', () => {
     const tenant: FiltersOf<typeof Plain> = { tenant: 1 };
     // @ts-expect-error — PageIndex and Plain share no filter.
     const disjoint: FiltersOf<typeof PageIndex | typeof Plain> = { audience: 'staff' };
+
     void [document, none, tenant, disjoint];
   });
 
@@ -122,6 +130,7 @@ describe('SearchIndex', () => {
     const document: SearchDocument<typeof Loose> = { fields: {}, filters: { tenant: 1 } };
     // @ts-expect-error — without `as const` no filter name is known.
     const filters: FiltersOf<typeof Loose> = { tenant: 1 };
+
     class Optional extends SearchIndex<PageRow> {
       static readonly index = 'optional';
       static readonly key = 'id';
@@ -138,6 +147,7 @@ describe('SearchIndex', () => {
     }
     // @ts-expect-error — a list typed `string[] | undefined` names no filter either.
     const optional: FiltersOf<typeof Optional> = { tenant: 1 };
+
     class OptionalStatic extends SearchIndex<PageRow> {
       static readonly index = 'optional_static';
       static readonly key = 'id';
@@ -154,6 +164,7 @@ describe('SearchIndex', () => {
     }
     // @ts-expect-error — an optional static list names no filter either.
     const optionalStatic: FiltersOf<typeof OptionalStatic> = { tenant: 1 };
+
     void [document, filters, optional, optionalStatic];
   });
 
@@ -171,6 +182,7 @@ describe('SearchIndex', () => {
       // @ts-expect-error — a filter value is one string, number or boolean.
       filters: { kind: ['a', 'b'] },
     };
+
     void document;
   });
 
@@ -180,6 +192,7 @@ describe('SearchIndex', () => {
     const letter: SearchWeight = 'A';
     // @ts-expect-error — a weight is a name, not a number.
     const number: SearchWeight = 1;
+
     void [weights, letter, number];
   });
 
@@ -224,6 +237,7 @@ describe('SearchIndex', () => {
       static searchIndexes = [Lettered];
       boot(): void {}
     };
+
     void [fine, lettered];
   });
 
@@ -246,6 +260,7 @@ describe('SearchIndex', () => {
     const onlyOne: FiltersOf<typeof PageIndex | typeof NewsIndex> = { audience: 'staff' };
     // @ts-expect-error — "any of" takes a non-empty list.
     const empty: FiltersOf<typeof PageIndex> = { kind: [] };
+
     void [key, text, both, onlyOne, empty];
   });
 });

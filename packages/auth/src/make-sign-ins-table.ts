@@ -21,7 +21,11 @@ export class MakeSignInsTableCommand {
   }
 
   async handle(input: CommandInput): Promise<number> {
-    const [{ publishOwnMigrations }, { AuthServiceProvider }] = await Promise.all([import('@marmeon/database/internal'), import('./index.ts')]);
+    const [{ publishOwnMigrations }, { AuthServiceProvider }] = await Promise.all([
+      import('@marmeon/database/internal'),
+      import('./index.ts'),
+    ]);
+
     return publishOwnMigrations(input, new URL('../', import.meta.url), AuthServiceProvider, this.#app.providers);
   }
 }

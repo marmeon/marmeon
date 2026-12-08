@@ -21,7 +21,13 @@ import routes from './routes.ts';
 import { schedule } from './schedule.ts';
 
 // Public API of the auth module. Other modules import from here, never from internals.
-export { AccountDeleted, AccountDeleting, AccountDeletion, type DeletionOutcome, type RefusedDeletion } from './AccountDeletion.ts';
+export {
+  AccountDeleted,
+  AccountDeleting,
+  AccountDeletion,
+  type DeletionOutcome,
+  type RefusedDeletion,
+} from './AccountDeletion.ts';
 export { UserFactory } from './factories/UserFactory.ts';
 export { NewSignInNotification } from './notifications/NewSignInNotification.ts';
 export { UserRepository } from './UserRepository.ts';
@@ -36,7 +42,14 @@ export default defineModule({
   // queues the note to the old address once an address changed.
   // SendEmailVerification is a queued listener (static queue): a worker runs it after the registration committed.
   // NotifyAboutNewSignIn is queued too: a sign-in with a password becomes a notification (bell + mail) in a worker.
-  listeners: [listen(Registered, SendEmailVerification), listen(Registered, QueueWelcomeMail), listen(SignedIn, NotifyAboutNewSignIn), listen(RememberTokenReused, NotifyAboutRememberTokenReused), listen(SignInLockedOut, QueueLockoutMail), listen(EmailChanged, NotifyAboutEmailChange)],
+  listeners: [
+    listen(Registered, SendEmailVerification),
+    listen(Registered, QueueWelcomeMail),
+    listen(SignedIn, NotifyAboutNewSignIn),
+    listen(RememberTokenReused, NotifyAboutRememberTokenReused),
+    listen(SignInLockedOut, QueueLockoutMail),
+    listen(EmailChanged, NotifyAboutEmailChange),
+  ],
   // The module's notifications (a worker finds them by name) — and how a notification finds a user again.
   notifications: [NewSignInNotification],
   recipients: { user: UserRecipients },

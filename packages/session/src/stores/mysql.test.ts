@@ -17,6 +17,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
     // Made here, not when the suite is collected: a run without MySQL skips the suite and must leave nothing behind.
     root = workspaceTempDir('marmeon-sessions-mysql-app-');
     const fresh = await freshMysql({ root });
+
     dropDatabase = fresh.close;
     connections = databaseConnections({ driver: 'mysql', url: fresh.url, poolMax: 5 });
     store = new DatabaseSessionStore({ db: connections.get<any>(), driver: 'mysql' }, LIFETIME, new TestClock());
@@ -26,10 +27,16 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
     await dropDatabase();
   });
 
-  const row = async (id: string) => (await sql<{ payload: string; version: number | string }>`select payload, version from sessions where id = ${id}`.execute(connections.get<any>())).rows[0];
+  const row = async (id: string) =>
+    (
+      await sql<{ payload: string; version: number | string }>`select payload, version from sessions where id = ${id}`.execute(
+        connections.get<any>(),
+      )
+    ).rows[0];
 
   it('answers a new session under an id that exists with a conflict, and leaves the row as it is', async () => {
     const options = { expectedVersion: undefined, lifetimeSeconds: LIFETIME };
+
     expect(await store.write('existing', 'first', options)).toBe('written');
     expect(await store.write('existing', 'second', options)).toBe('conflict');
     expect(await store.write('existing', 'first', options)).toBe('conflict');
@@ -46,13 +53,19 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
 
   it('keeps a session written inside a transaction that rolls back, on the infrastructure connection', async () => {
     const infrastructure = new DatabaseSessionStore(
-      { db: connections.infrastructure('default', { system: 'The sessions test', remedy: 'Use a pool of its own.' }), driver: 'mysql' },
+      {
+        db: connections.infrastructure('default', { system: 'The sessions test', remedy: 'Use a pool of its own.' }),
+        driver: 'mysql',
+      },
       LIFETIME,
       new TestClock(),
     );
+
     await expect(
       connections.transaction(async () => {
-        expect(await infrastructure.write('survivor', 'data', { expectedVersion: undefined, lifetimeSeconds: LIFETIME })).toBe('written');
+        expect(await infrastructure.write('survivor', 'data', { expectedVersion: undefined, lifetimeSeconds: LIFETIME })).toBe(
+          'written',
+        );
         throw new Error('roll back');
       }),
     ).rejects.toThrow('roll back');
@@ -62,11 +75,20 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
   it('runs the stub migration up and down through the Migrator', async () => {
     const { url, close } = await freshMysql({ root, record: true });
     const own = mysqlConnections(url);
+
     try {
       const exists = async () =>
-        (await sql<{ name: string }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'sessions'`.execute(own.get<any>())).rows.length === 1;
+        (
+          await sql<{
+            name: string;
+          }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'sessions'`.execute(
+            own.get<any>(),
+          )
+        ).rows.length === 1;
+
       expect(await exists()).toBe(true);
       const migrations = await migrator(own, root);
+
       await migrations.rollback();
       expect(await exists()).toBe(false);
       await migrations.migrate();

@@ -1,4 +1,11 @@
-import { checkSinkAddress, checkWebhook, describeDestination, hostPatternProblem, NAME, pathPrefixProblem } from './destination.ts';
+import {
+  checkSinkAddress,
+  checkWebhook,
+  describeDestination,
+  hostPatternProblem,
+  NAME,
+  pathPrefixProblem,
+} from './destination.ts';
 import type { ChatDriver, ChatDriverContext, ChatDriverFactory, ChatJson } from './driver.ts';
 import { BUILT_IN_DRIVERS } from './drivers/index.ts';
 import { ChatDriverError, ChatError } from './errors.ts';
@@ -36,11 +43,14 @@ export interface PreparedChat {
 function strings(list: unknown): string[] | undefined {
   if (!Array.isArray(list) || list.length === 0) return undefined;
   const copy: string[] = [];
+
   for (let index = 0; index < list.length; index += 1) {
     const item: unknown = list[index];
+
     if (typeof item !== 'string') return undefined;
     copy.push(item);
   }
+
   return copy;
 }
 
@@ -54,19 +64,27 @@ function strings(list: unknown): string[] | undefined {
 export function readDriver(built: unknown): { readonly driver: ChatDriver } | { readonly problem: string } {
   if (typeof built !== 'object' || built === null) return { problem: 'it returned no object.' };
   const { render, hosts: declaredHosts, paths: declaredPaths } = built as { render?: unknown; hosts?: unknown; paths?: unknown };
+
   if (typeof render !== 'function') return { problem: 'it has no render(content, raw) function.' };
   const hosts = strings(declaredHosts);
-  if (hosts === undefined) return { problem: '`hosts` must be a non-empty list of host names such as "chat.example.com" or "*.example.com".' };
+
+  if (hosts === undefined)
+    return { problem: '`hosts` must be a non-empty list of host names such as "chat.example.com" or "*.example.com".' };
   for (const [index, host] of hosts.entries()) {
     const problem = hostPatternProblem(host);
+
     if (problem !== undefined) return { problem: `\`hosts[${index}]\` is refused: ${problem}` };
   }
+
   const paths = strings(declaredPaths);
+
   if (paths === undefined) return { problem: '`paths` must be a non-empty list of path prefixes such as "/hooks/".' };
   for (const [index, prefix] of paths.entries()) {
     const problem = pathPrefixProblem(prefix);
+
     if (problem !== undefined) return { problem: `\`paths[${index}]\` is refused: ${problem}` };
   }
+
   return {
     driver: Object.freeze({
       hosts: Object.freeze(hosts),
@@ -84,26 +102,34 @@ export function readDriver(built: unknown): { readonly driver: ChatDriver } | { 
  */
 export function renderFor(driver: ChatDriver, name: string, content: ChatContent): Rendered {
   let request: unknown;
+
   try {
     // an own key only: `constructor` is a driver name too
     const raw = content.raw !== undefined && Object.hasOwn(content.raw, name) ? content.raw[name] : undefined;
+
     request = driver.render(content, raw);
   } catch (error) {
     if (error instanceof ChatError) throw error;
     throw new ChatDriverError(`The chat driver "${name}" failed to render the message.`, { cause: error });
   }
+
   try {
-    if (typeof request !== 'object' || request === null) throw new ChatError(`The chat driver "${name}" returned no request: render() returns { json, search? }.`);
+    if (typeof request !== 'object' || request === null)
+      throw new ChatError(`The chat driver "${name}" returned no request: render() returns { json, search? }.`);
     const { json, search } = request as { json?: unknown; search?: unknown };
     const body = checkedJson(json, name);
     const entries: (readonly [string, string])[] = [];
+
     if (search !== undefined) {
-      if (typeof search !== 'object' || search === null || Array.isArray(search)) throw new ChatError(`The chat driver "${name}" returned a request whose search is not an object of strings.`);
+      if (typeof search !== 'object' || search === null || Array.isArray(search))
+        throw new ChatError(`The chat driver "${name}" returned a request whose search is not an object of strings.`);
       for (const [key, value] of Object.entries(search)) {
-        if (typeof value !== 'string') throw new ChatError(`The chat driver "${name}" returned a request whose search is not an object of strings.`);
+        if (typeof value !== 'string')
+          throw new ChatError(`The chat driver "${name}" returned a request whose search is not an object of strings.`);
         entries.push([key, value]);
       }
     }
+
     return Object.freeze({ json: body, search: Object.freeze(entries.map((entry) => Object.freeze(entry))) });
   } catch (error) {
     // a getter or a proxy of the request that throws; its error stays out (it may hold data)
@@ -119,9 +145,12 @@ export function renderFor(driver: ChatDriver, name: string, content: ChatContent
 export function addressProblem(target: Target): string | undefined {
   if (target.driver === undefined) {
     const result = checkSinkAddress(target.url);
+
     return result.ok ? undefined : result.problem;
   }
+
   const result = checkWebhook(target.url, target.driver, target.driverName);
+
   return result.ok ? undefined : result.problem;
 }
 
@@ -156,27 +185,38 @@ export class ChatTargets {
   /** The driver registered under `name`, built once and checked when it comes from a provider (a build that failed is tried again by the next call); a name nobody brought is a `ChatError`. */
   driver(name: string): ChatDriver {
     const known = this.#drivers.get(name);
+
     if (known !== undefined) return known;
     const factory = NAME.test(name) ? this.#options.custom().get(name) : undefined;
+
     if (factory === undefined) {
-      throw new ChatError(`The chat driver ${NAME.test(name) ? `"${name}" ` : ''}is not known. Known: ${this.names().join(', ')}.`);
+      throw new ChatError(
+        `The chat driver ${NAME.test(name) ? `"${name}" ` : ''}is not known. Known: ${this.names().join(', ')}.`,
+      );
     }
+
     let built: unknown;
+
     try {
       built = factory(this.#options.context(name));
     } catch (error) {
       throw new ChatDriverError(`The chat driver "${name}" could not be built.`, { cause: error });
     }
+
     // a getter or a proxy that throws is a driver that breaks its contract, like a factory that throws; its error stays out (it may hold data)
     let read: ReturnType<typeof readDriver>;
+
     try {
       read = readDriver(built);
     } catch {
       read = { problem: 'reading it failed.' };
     }
+
     if ('problem' in read) throw new ChatError(`The chat driver "${name}" must return a ChatDriver: ${read.problem}`);
     const { driver } = read;
+
     this.#drivers.set(name, driver);
+
     return driver;
   }
 
@@ -187,10 +227,12 @@ export class ChatTargets {
     let url: string | undefined;
     let driverName = this.#options.driver;
     let explicit = false;
+
     if (typeof to === 'string') {
       url = this.#options.webhooks.get(to);
       if (url === undefined) {
         const names = [...this.#options.webhooks.keys()];
+
         throw new ChatError(`No ${label} — CHAT_WEBHOOKS names ${names.length === 0 ? 'none' : names.join(', ')}.`);
       }
     } else {
@@ -200,20 +242,24 @@ export class ChatTargets {
         explicit = true;
       }
     }
+
     // `log` is a sink, not a driver: it is only a name here when nothing else was named
     if (sink && !explicit) return { label, url, driverName, driver: undefined, sink };
+
     return { label, url, driverName, driver: this.driver(driverName), sink };
   }
 
   /** Why `to` is refused, or `undefined`: an unknown destination or driver, or an address its driver's rule does not accept. */
   problem(to: ChatDestination): string | undefined {
     let target: Target;
+
     try {
       target = this.resolve(to);
     } catch (error) {
       if (error instanceof ChatError) return error.message;
       throw error;
     }
+
     return addressProblem(target);
   }
 
@@ -225,17 +271,24 @@ export class ChatTargets {
    */
   prepare(to: ChatDestination, content: ChatContent): PreparedChat {
     const target = this.resolve(to);
+
     if (content.raw !== undefined) {
       const names = new Set(this.names());
+
       for (const key of Object.keys(content.raw)) {
         if (!names.has(key)) {
-          throw new ChatError(`Chat message: ${NAME.test(key) ? `"raw.${key}"` : 'a key of "raw"'} names no chat driver. Known: ${[...names].join(', ')}.`);
+          throw new ChatError(
+            `Chat message: ${NAME.test(key) ? `"raw.${key}"` : 'a key of "raw"'} names no chat driver. Known: ${[...names].join(', ')}.`,
+          );
         }
       }
     }
+
     const rendered = target.driver === undefined ? undefined : renderFor(target.driver, target.driverName, content);
     const prepared: PreparedChat = Object.freeze({ target: Object.freeze({ ...target }), content, rendered });
+
     this.#prepared.add(prepared);
+
     return prepared;
   }
 

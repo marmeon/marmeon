@@ -6,7 +6,19 @@ import { keyId } from '../../search.ts';
 /** The table of every index, made by the stub migration of the package. */
 export const DOCUMENTS_TABLE = 'search_documents';
 /** Every column of the table that the driver reads or writes. */
-export const DOCUMENTS_COLUMNS = ['id', 'index_name', 'key', 'locale', 'config', 'filters', 'a', 'b', 'c', 'd', 'revision'] as const;
+export const DOCUMENTS_COLUMNS = [
+  'id',
+  'index_name',
+  'key',
+  'locale',
+  'config',
+  'filters',
+  'a',
+  'b',
+  'c',
+  'd',
+  'revision',
+] as const;
 /** The unique index on (index_name, key) that every upsert's `on conflict` needs; the migration makes it with raw SQL. */
 export const UNIQUE_INDEX = 'search_documents_index_name_key_unique';
 /** The columns that hold the text of the fields, by weight. */
@@ -19,7 +31,9 @@ const DELETE_CHUNK = 500;
 
 function chunks<T>(list: readonly T[], size: number): T[][] {
   const out: T[][] = [];
+
   for (let at = 0; at < list.length; at += size) out.push(list.slice(at, at + size));
+
   return out;
 }
 
@@ -34,13 +48,16 @@ export function weightedTexts(index: IndexInfo, document: StoredDocument): reado
       .map((field) => document.fields[field.name]!)
       .join('\n'),
   );
+
   return [texts[0]!, texts[1]!, texts[2]!, texts[3]!];
 }
 
 /** The last document of each key, in the order the keys first came: one statement must not touch a row twice. */
 function lastOfEachKey(documents: readonly StoredDocument[]): StoredDocument[] {
   const byKey = new Map<string, StoredDocument>();
+
   for (const document of documents) byKey.set(keyId(document.key), document);
+
   return [...byKey.values()];
 }
 
@@ -50,15 +67,22 @@ function lastOfEachKey(documents: readonly StoredDocument[]): StoredDocument[] {
  * FTS5 table in step. On Postgres, `configuration` gives each document's text search configuration (by its locale), stored in
  * `config`, and the statement writes `vector`: the text of each weight read with that configuration and weighted A to D.
  */
-export async function upsertDocuments(db: Connection<any>, index: IndexInfo, documents: readonly StoredDocument[], configuration?: (locale: string | null) => string): Promise<void> {
+export async function upsertDocuments(
+  db: Connection<any>,
+  index: IndexInfo,
+  documents: readonly StoredDocument[],
+  configuration?: (locale: string | null) => string,
+): Promise<void> {
   for (const chunk of chunks(lastOfEachKey(documents), UPSERT_CHUNK)) {
     const rows = chunk.map((document) => {
       const [a, b, c, d] = weightedTexts(index, document);
       const config = configuration ? configuration(document.locale) : null;
+
       return sql`(${index.name}, ${keyId(document.key)}, ${document.locale}, ${config}, ${JSON.stringify(document.filters)}, ${a}, ${b}, ${c}, ${d})`;
     });
     const update = sql`on conflict (index_name, key) do update set locale = excluded.locale, config = excluded.config, filters = excluded.filters,
       a = excluded.a, b = excluded.b, c = excluded.c, d = excluded.d`;
+
     if (configuration === undefined) {
       await sql`insert into search_documents (index_name, key, locale, config, filters, a, b, c, d) values ${sql.join(rows)}
         ${update}, revision = search_documents.revision + 1`.execute(db);
@@ -77,7 +101,9 @@ export async function upsertDocuments(db: Connection<any>, index: IndexInfo, doc
 /** Removes the documents of these keys from an index; a key the index does not hold removes nothing. */
 export async function deleteDocuments(db: Connection<any>, index: IndexInfo, keys: readonly SearchKey[]): Promise<void> {
   for (const chunk of chunks(keys, DELETE_CHUNK)) {
-    await sql`delete from search_documents where index_name = ${index.name} and key in (${sql.join(chunk.map(keyId))})`.execute(db);
+    await sql`delete from search_documents where index_name = ${index.name} and key in (${sql.join(chunk.map(keyId))})`.execute(
+      db,
+    );
   }
 }
 
@@ -94,10 +120,20 @@ export interface StoredRevision {
 }
 
 /** The next documents of an index after the row id `after`, in the order of their ids, at most `limit`: one batch of the sweep. */
-export async function documentsAfter(db: Connection<any>, index: IndexInfo, after: number, limit: number): Promise<StoredRevision[]> {
+export async function documentsAfter(
+  db: Connection<any>,
+  index: IndexInfo,
+  after: number,
+  limit: number,
+): Promise<StoredRevision[]> {
   // The revision as text: a bigint column reads as a string on Postgres, and the comparison below binds it back unchanged.
-  const { rows } = await sql<{ id: number | string; key: string; revision: string | number }>`select id, key, cast(revision as text) as revision from search_documents
+  const { rows } = await sql<{
+    id: number | string;
+    key: string;
+    revision: string | number;
+  }>`select id, key, cast(revision as text) as revision from search_documents
     where index_name = ${index.name} and id > ${after} order by id limit ${limit}`.execute(db);
+
   return rows.map((row) => ({ id: Number(row.id), key: JSON.parse(row.key) as SearchKey, revision: String(row.revision) }));
 }
 
@@ -105,11 +141,21 @@ export async function documentsAfter(db: Connection<any>, index: IndexInfo, afte
  * Removes these documents, each only while it still has the revision it was read with: a document the app wrote again since then
  * has a new revision and stays. Returns how many it removed.
  */
-export async function deleteUnchanged(db: Connection<any>, index: IndexInfo, documents: readonly StoredRevision[]): Promise<number> {
+export async function deleteUnchanged(
+  db: Connection<any>,
+  index: IndexInfo,
+  documents: readonly StoredRevision[],
+): Promise<number> {
   let removed = 0;
+
   for (const document of documents) {
-    const result = await sql`delete from search_documents where index_name = ${index.name} and id = ${document.id} and cast(revision as text) = ${document.revision}`.execute(db);
+    const result =
+      await sql`delete from search_documents where index_name = ${index.name} and id = ${document.id} and cast(revision as text) = ${document.revision}`.execute(
+        db,
+      );
+
     removed += Number(result.numAffectedRows ?? 0n);
   }
+
   return removed;
 }

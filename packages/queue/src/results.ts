@@ -28,7 +28,8 @@ export class JobResultError extends QueueError {
 }
 
 /** What an encrypted result is bound to: the job's name, its id and the envelope's version — a ciphertext cannot be moved to another job or to another run of the same class, nor read under another meaning. */
-export const resultContext = (name: string, id: string, version: number = RESULT_VERSION) => `queue-result:v${version}:${name}:${id}`;
+export const resultContext = (name: string, id: string, version: number = RESULT_VERSION) =>
+  `queue-result:v${version}:${name}:${id}`;
 
 /** What a reader needs besides the stored envelope. */
 interface ReadDeps {
@@ -44,11 +45,15 @@ type Read = { readonly value: unknown } | undefined;
  * One reader per envelope version, each given an object whose `v` is its key. A version without a reader (a later release's) is never read.
  * @internal
  */
-export const RESULT_READERS: Record<number, (envelope: Record<string, unknown>, job: JobClass, id: string, deps: ReadDeps) => Promise<Read>> = {
+export const RESULT_READERS: Record<
+  number,
+  (envelope: Record<string, unknown>, job: JobClass, id: string, deps: ReadDeps) => Promise<Read>
+> = {
   1: readV1,
 };
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
  * The check a result passes before it is written and after it is read: the job's `static result`. `encrypted` is whether the value was
@@ -56,27 +61,37 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
  */
 export async function validateResult(job: JobClass, json: unknown, encrypted: boolean = isEncryptedJob(job)): Promise<unknown> {
   const outcome = await job.result!['~standard'].validate(json);
+
   if (outcome.issues) {
     // The issues quote the values: for a result that is encrypted — as stored, or as the class declares it — the message names the fields only.
     // A class may have dropped `static encrypted` since the result was written.
     throw new JobResultError(
-      encrypted ? schemaMismatch(job.job, outcome.issues, 'result').message : `The result of ${job.job} does not match its static result: ${describeIssues(outcome.issues)}`,
+      encrypted
+        ? schemaMismatch(job.job, outcome.issues, 'result').message
+        : `The result of ${job.job} does not match its static result: ${describeIssues(outcome.issues)}`,
       outcome.issues,
     );
   }
+
   return outcome.value;
 }
 
 /** The JSON a result is stored as: a {@link JobResultError} for a value that has none (a cycle, a BigInt, `undefined`). `quiet` keeps the engine's message, which quotes property paths, out of the error. @internal */
 export function resultToJson(job: JobClass, returned: unknown, quiet: boolean): string {
   let json: string | undefined;
+
   try {
     json = JSON.stringify(returned);
   } catch (error) {
     // The engine's message quotes property paths, which are data; an encrypted job keeps them out of errors and logs.
-    throw new JobResultError(`The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`);
+    throw new JobResultError(
+      `The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`,
+    );
   }
-  if (json === undefined) throw new JobResultError(`The result of ${job.job} cannot be stored as JSON (handle() returned ${typeof returned}).`);
+
+  if (json === undefined)
+    throw new JobResultError(`The result of ${job.job} cannot be stored as JSON (handle() returned ${typeof returned}).`);
+
   return json;
 }
 
@@ -88,7 +103,11 @@ export function plainEnvelope(json: string): string {
 
 export function checkResultSize(job: JobClass, text: string): void {
   const bytes = Buffer.byteLength(text, 'utf8');
-  if (bytes > MAX_RESULT_BYTES) throw new JobResultError(`The result of ${job.job} takes ${bytes} bytes; a result may take at most ${MAX_RESULT_BYTES}. Keep an id or a link and store the rest elsewhere.`);
+
+  if (bytes > MAX_RESULT_BYTES)
+    throw new JobResultError(
+      `The result of ${job.job} takes ${bytes} bytes; a result may take at most ${MAX_RESULT_BYTES}. Keep an id or a link and store the rest elsewhere.`,
+    );
 }
 
 /**
@@ -96,47 +115,65 @@ export function checkResultSize(job: JobClass, text: string): void {
  * versioned envelope (encrypted with `static encrypted`). Throws a {@link JobResultError} for what a retry would not change. The class must have a `static result`.
  * @internal
  */
-export async function writeResult(prepared: Pick<Extract<Prepared, { kind: 'ready' }>, 'record' | 'job'>, returned: unknown, cipher: () => Promise<PayloadCipher>, now: number): Promise<ResultWrite> {
+export async function writeResult(
+  prepared: Pick<Extract<Prepared, { kind: 'ready' }>, 'record' | 'job'>,
+  returned: unknown,
+  cipher: () => Promise<PayloadCipher>,
+  now: number,
+): Promise<ResultWrite> {
   const { record, job } = prepared;
   // Errors name no values when the job was queued encrypted or its class is: a deploy may have dropped `static encrypted` while it waited.
   // Whether the result is stored encrypted follows the class alone.
   const quiet = isEncryptedJob(job) || record.encrypted === true;
   const json = resultToJson(job, returned, quiet);
+
   // A value that is too big is refused before it is checked or encrypted.
   checkResultSize(job, json);
   // What a reader will see: the JSON, not the value as it was returned.
   await validateResult(job, JSON.parse(json), quiet);
   let value: string;
+
   if (isEncryptedJob(job)) {
     let ciphertext: string;
+
     try {
       ciphertext = await (await cipher()).encrypt(json, resultContext(job.job, record.uuid));
     } catch (error) {
       throw new JobResultError(`The result of ${job.job} could not be encrypted: ${(error as Error).message}`);
     }
+
     value = JSON.stringify({ v: RESULT_VERSION, encrypted: true, data: ciphertext });
   } else {
     value = plainEnvelope(json);
   }
+
   checkResultSize(job, value);
   const seconds = job.resultFor === undefined ? DEFAULT_RESULT_SECONDS : (spanSeconds(job.resultFor) ?? DEFAULT_RESULT_SECONDS);
+
   return { id: record.uuid, job: job.job, value, expiresAt: now + Math.round(seconds * 1000) };
 }
 
 async function readV1(envelope: Record<string, unknown>, job: JobClass, id: string, { cipher, warn }: ReadDeps): Promise<Read> {
   if (!Object.hasOwn(envelope, 'data')) return undefined;
   let data = envelope.data;
+
   if (envelope.encrypted === true) {
     if (typeof data !== 'string') return undefined;
     let plain: string;
+
     try {
       plain = await (await cipher()).decrypt(data, resultContext(job.job, id, 1));
     } catch (error) {
       // Only a ciphertext that does not belong here is no result; any other error (no key, no Encrypter) is the app's to see.
-      const DecryptError = await import('@marmeon/encryption').then((module) => module.DecryptError, () => undefined);
+      const DecryptError = await import('@marmeon/encryption').then(
+        (module) => module.DecryptError,
+        () => undefined,
+      );
+
       if (DecryptError !== undefined && error instanceof DecryptError) return undefined;
       throw error;
     }
+
     try {
       data = JSON.parse(plain);
     } catch {
@@ -144,8 +181,10 @@ async function readV1(envelope: Record<string, unknown>, job: JobClass, id: stri
     }
   } else if (isEncryptedJob(job)) {
     warn(`The stored result of ${job.job} is not encrypted, but the class is (static encrypted): it is not returned.`);
+
     return undefined;
   }
+
   return { value: await validateResult(job, data, envelope.encrypted === true || isEncryptedJob(job)) };
 }
 
@@ -156,14 +195,24 @@ async function readV1(envelope: Record<string, unknown>, job: JobClass, id: stri
  */
 export async function readResult(job: JobClass, id: string, stored: StoredResult, deps: ReadDeps): Promise<Read> {
   // The id is checked first: an envelope of another run is never decrypted under this id.
-  if (stored.id !== id || stored.job !== job.job || typeof stored.value !== 'string' || Buffer.byteLength(stored.value, 'utf8') > MAX_RESULT_BYTES) return undefined;
+  if (
+    stored.id !== id ||
+    stored.job !== job.job ||
+    typeof stored.value !== 'string' ||
+    Buffer.byteLength(stored.value, 'utf8') > MAX_RESULT_BYTES
+  )
+    return undefined;
   let envelope: unknown;
+
   try {
     envelope = JSON.parse(stored.value);
   } catch {
     return undefined;
   }
-  if (!isObject(envelope) || !Number.isInteger(envelope.v) || !Object.hasOwn(RESULT_READERS, envelope.v as number)) return undefined;
+
+  if (!isObject(envelope) || !Number.isInteger(envelope.v) || !Object.hasOwn(RESULT_READERS, envelope.v as number))
+    return undefined;
+
   return RESULT_READERS[envelope.v as number]!(envelope, job, id, deps);
 }
 
@@ -171,6 +220,7 @@ export async function readResult(job: JobClass, id: string, stored: StoredResult
 export async function fetchResult(store: QueueComposition, job: JobClass, id: string, deps: ReadDeps): Promise<Read> {
   if (!isCompositionId(id)) return undefined;
   const stored = await store.result(id);
+
   return stored === undefined ? undefined : readResult(job, id, stored, deps);
 }
 
@@ -188,9 +238,13 @@ export interface JobResultOptions {
 export function waitSeconds(wait: Duration | undefined): number | undefined {
   if (wait === undefined) return undefined;
   const seconds = spanSeconds(wait);
+
   if (seconds === undefined || seconds <= 0 || seconds > MAX_DELAY_SECONDS) {
-    throw new QueueError(`wait must be seconds above 0 and at most ${MAX_DELAY_SECONDS} (or a duration like { seconds: 5 }), not ${typeof wait === 'number' ? String(wait) : 'another value'}.`);
+    throw new QueueError(
+      `wait must be seconds above 0 and at most ${MAX_DELAY_SECONDS} (or a duration like { seconds: 5 }), not ${typeof wait === 'number' ? String(wait) : 'another value'}.`,
+    );
   }
+
   return seconds;
 }
 
@@ -203,8 +257,10 @@ function within<T>(promise: Promise<T>, ms: number, signal: AbortSignal | undefi
     if (signal?.aborted) {
       // The look runs on: what it brings is dropped, a rejection too (unhandled, it would end the process).
       promise.catch(() => {});
+
       return resolve(undefined);
     }
+
     let settled = false;
     const finish = (end: () => void): void => {
       if (settled) return;
@@ -215,6 +271,7 @@ function within<T>(promise: Promise<T>, ms: number, signal: AbortSignal | undefi
     };
     const stop = (): void => finish(() => resolve(undefined));
     const timer = longTimeout(stop, ms);
+
     signal?.addEventListener('abort', stop, { once: true });
     promise.then(
       (value) => finish(() => resolve({ value })),
@@ -231,16 +288,23 @@ const LOOK_MS = 50;
  * that has not answered by then (or within {@link LOOK_MS}, when less is left) ends the call too: a store or a schema that is slow or never
  * settles cannot hold it past its wait. @internal
  */
-export async function pollResult(look: () => Promise<Read>, seconds: number | undefined, signal: AbortSignal | undefined): Promise<Read> {
+export async function pollResult(
+  look: () => Promise<Read>,
+  seconds: number | undefined,
+  signal: AbortSignal | undefined,
+): Promise<Read> {
   if (seconds === undefined) return look();
   const end = performance.now() + seconds * 1000;
   let pause = 50;
+
   for (;;) {
     if (signal?.aborted) return undefined;
     const looked = await within(look(), Math.max(LOOK_MS, end - performance.now()), signal);
+
     if (looked === undefined) return undefined;
     if (looked.value !== undefined) return looked.value;
     const left = end - performance.now();
+
     if (left <= 0) return undefined;
     await sleep(Math.min(pause, left), signal);
     pause = Math.min(pause * 2, 1000);

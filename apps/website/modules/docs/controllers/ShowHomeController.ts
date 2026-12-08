@@ -30,9 +30,14 @@ export class ShowHomeController extends Controller {
     if (prefersMarkdown(ctx.request)) {
       const url = (path: string) => publicUrl(this.#app, path);
       const header = llmsHeader({ version: this.#site.version, docsUrl: url('/docs'), fullUrl: url('/llms-full.txt') });
-      return markdownResponse(llmsIndex(header, [...llmsSections(this.#docs, url), ...releaseLinesSection(this.#lines.all(), url)]), url('/docs'));
+      return markdownResponse(
+        llmsIndex(header, [...llmsSections(this.#docs, url), ...releaseLinesSection(this.#lines.all(), url)]),
+        url('/docs'),
+      );
     }
-    const sections = this.#docs.sections().map(({ title, pages }) => ({ title, pages: pages.map(({ label, path }) => ({ label, path })) }));
+    const sections = this.#docs
+      .sections()
+      .map(({ title, pages }) => ({ title, pages: pages.map(({ label, path }) => ({ label, path })) }));
     const lines = this.#lines.all().map(({ name, version }) => ({ name, version, path: `/docs/${name}` }));
     return this.view('docs/Home', { sections, lines });
   }

@@ -23,7 +23,8 @@ export class SlotBindings {
   #sealed = false;
 
   bind(slot: object, name: string, target: 'web' | Guard): void {
-    if (this.#targets.has(slot)) throw new GuardSlotError(`The guard slot '${name}' is bound twice: a package binds its slot once, in its provider.`);
+    if (this.#targets.has(slot))
+      throw new GuardSlotError(`The guard slot '${name}' is bound twice: a package binds its slot once, in its provider.`);
     this.#targets.set(slot, target);
   }
 

@@ -16,7 +16,12 @@ beforeEach(async () => {
 
 describe('what a route shares once every check has passed', () => {
   it("names whose profile a page works on for its owner, and leaves it out of the 403 of somebody else's", async () => {
-    await app.actingAs(ada).navigating().get(`/users/${ada.public_id}/edit`).assertOk().assertSee('"profileOwner":{"name":"Ada Lovelace"}');
+    await app
+      .actingAs(ada)
+      .navigating()
+      .get(`/users/${ada.public_id}/edit`)
+      .assertOk()
+      .assertSee('"profileOwner":{"name":"Ada Lovelace"}');
     const refused = app.actingAs(alan).navigating().get(`/users/${ada.public_id}/edit`).assertForbidden();
     await refused.assertDontSee('profileOwner').assertDontSee('Ada Lovelace');
   });

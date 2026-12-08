@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ConsoleLogger, defineModule, nextMigrationStamp, type ApplicationDefinition, type ModuleDefinition } from '@marmeon/core';
+import {
+  ConsoleLogger,
+  defineModule,
+  nextMigrationStamp,
+  type ApplicationDefinition,
+  type ModuleDefinition,
+} from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { CliServiceProvider } from 'marmeon';
@@ -60,13 +66,16 @@ export default defineMigration({
 function generated(root: string, name: string, source: string): ModuleDefinition {
   // The file imports `@marmeon/database` as it does in an app, where the app's `node_modules` holds it.
   const modules = join(root, 'node_modules');
+
   if (!existsSync(modules)) symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), modules);
   const directory = join(root, 'storage', 'framework', 'testing', name, 'migrations');
+
   // A test that asks again gets one file, not two.
   rmSync(directory, { recursive: true, force: true });
   mkdirSync(directory, { recursive: true });
   // The stamp sorts behind the migrations in `modules/*/migrations` of the app; this one has none there, so it is the stamp of now.
   writeFileSync(join(directory, `${nextMigrationStamp(root)}_add_slug_to_notes_table.ts`), source);
+
   return defineModule({ name, migrations: pathToFileURL(`${directory}/`) });
 }
 
@@ -86,13 +95,23 @@ describe.each(drivers)('a generated migration on %s', (driver) => {
   const own = async (name: string): Promise<Record<string, string | undefined>> => {
     if (driver === 'sqlite') {
       mkdirSync(join(root, 'storage', 'framework', 'testing'), { recursive: true });
-      return { APP_KEY: generateKey(), DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: join(root, 'storage', 'framework', 'testing', `${name}.sqlite`) };
+
+      return {
+        APP_KEY: generateKey(),
+        DB_DRIVER: 'sqlite',
+        DB_URL: undefined,
+        DB_DATABASE: join(root, 'storage', 'framework', 'testing', `${name}.sqlite`),
+      };
     }
+
     const database = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+
     made.push(database);
     await sql`create database ${sql.id(database)}`.execute(admin!.get());
     const url = new URL(PGSQL_URL!);
+
     url.pathname = `/${database}`;
+
     return { APP_KEY: generateKey(), DB_DRIVER: 'pgsql', DB_URL: url.href };
   };
 
@@ -112,7 +131,10 @@ describe.each(drivers)('a generated migration on %s', (driver) => {
   it('migrates the rows the app already has through its data step, and rolls the step back', async () => {
     const env = await own('slug');
     const slugs = async (app: Awaited<ReturnType<typeof createTestApp>>) =>
-      (await app.make(Connections).get<any>().selectFrom('notes').select(['title', 'slug']).orderBy('id').execute()).map((row: { slug: string }) => row.slug);
+      (await app.make(Connections).get<any>().selectFrom('notes').select(['title', 'slug']).orderBy('id').execute()).map(
+        (row: { slug: string }) => row.slug,
+      );
+
     {
       // The app as it is: migrated and holding data the generated migration will meet.
       await using app = await createTestApp(definition([notes]), { env });
@@ -124,12 +146,16 @@ describe.each(drivers)('a generated migration on %s', (driver) => {
         .values([{ title: 'First' }, { title: 'Second' }])
         .execute();
     }
+
     const module = generated(root, 'add-slug', addSlug);
+
     await using app = await createTestApp(definition([notes, module]), { env });
     const up = await app.command('migrate');
+
     expect(up.code, up.lines.join('\n')).toBe(0);
     expect(await slugs(app)).toEqual(['note-1', 'note-2']);
     const down = await app.command('migrate:rollback', { options: { step: 1 } });
+
     expect(down.code, down.lines.join('\n')).toBe(0);
     await expect(app.make(Connections).get<any>().selectFrom('notes').select('slug').execute()).rejects.toThrow(/slug/);
     expect(await app.make(Connections).get<any>().selectFrom('notes').select('title').execute()).toHaveLength(2);
@@ -137,18 +163,23 @@ describe.each(drivers)('a generated migration on %s', (driver) => {
 
   it('answers a failing down with code 1 and the error in lines, without throwing', async () => {
     const module = generated(root, 'failing-down', failingDown);
+
     await using app = await createTestApp(definition([notes, module]), { env: await own('failing-down') });
     const up = await app.command('migrate');
+
     expect(up.code, up.lines.join('\n')).toBe(0);
     const down = await app.command('migrate:rollback', { options: { step: 1 } });
+
     expect(down.code).toBe(1);
     expect(down.lines.join('\n')).toContain('down refused');
   });
 
   it('answers a failing up with code 1 and the error in lines, without throwing', async () => {
     const module = generated(root, 'failing-up', failingUp);
+
     await using app = await createTestApp(definition([notes, module]), { env: await own('failing-up') });
     const up = await app.command('migrate');
+
     expect(up.code).toBe(1);
     expect(up.lines.join('\n')).toContain('up refused');
   });
@@ -158,7 +189,9 @@ describe.each(drivers)("the worker's database of database: 'refresh' on %s", (dr
   const root = workspaceTempDir('marmeon-testing-generated-refresh-');
   const env = {
     APP_KEY: generateKey(),
-    ...(driver === 'pgsql' ? { DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL } : { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' }),
+    ...(driver === 'pgsql'
+      ? { DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL }
+      : { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' }),
   };
   const definition = (modules: ModuleDefinition[]): ApplicationDefinition => ({
     root,
@@ -166,7 +199,8 @@ describe.each(drivers)("the worker's database of database: 'refresh' on %s", (dr
     providers: [EncryptionServiceProvider, DatabaseServiceProvider, CliServiceProvider],
     modules,
   });
-  const slugs = (app: Awaited<ReturnType<typeof createTestApp>>) => app.make(Connections).get<any>().selectFrom('notes').select('slug').execute();
+  const slugs = (app: Awaited<ReturnType<typeof createTestApp>>) =>
+    app.make(Connections).get<any>().selectFrom('notes').select('slug').execute();
 
   /** The first app of the worker: it prepares the worker's database with the app's own modules only. */
   const prepare = async () => {
@@ -177,6 +211,7 @@ describe.each(drivers)("the worker's database of database: 'refresh' on %s", (dr
   it('fails with D2 for a generated module that arrives after the worker database was prepared, until migrate ran', async () => {
     await prepare();
     const module = generated(root, 'add-slug', addSlug);
+
     await using app = await createTestApp(definition([notes, module]), { env, database: 'refresh' });
     await expect(slugs(app)).rejects.toThrow(/marmeon:D2/);
     expect((await app.command('migrate')).code).toBe(0);
@@ -186,15 +221,18 @@ describe.each(drivers)("the worker's database of database: 'refresh' on %s", (dr
   it('takes back a migrate of an earlier app: the next app, with or without the generated module, is as before', async () => {
     await prepare();
     const module = generated(root, 'add-slug', addSlug);
+
     {
       await using app = await createTestApp(definition([notes, module]), { env, database: 'refresh' });
       expect((await app.command('migrate')).code).toBe(0);
       expect(await slugs(app)).toEqual([]);
     }
+
     {
       await using app = await createTestApp(definition([notes, module]), { env, database: 'refresh' });
       await expect(slugs(app)).rejects.toThrow(/marmeon:D2/);
     }
+
     {
       // Without the generated module the app has no D2, and the column the migrate added is not there.
       await using app = await createTestApp(definition([notes]), { env, database: 'refresh' });
@@ -205,11 +243,13 @@ describe.each(drivers)("the worker's database of database: 'refresh' on %s", (dr
   it('takes back a rollback of an earlier app too', async () => {
     await prepare();
     const module = generated(root, 'add-slug', addSlug);
+
     {
       await using app = await createTestApp(definition([notes, module]), { env, database: 'refresh' });
       expect((await app.command('migrate')).code).toBe(0);
       expect((await app.command('migrate:rollback', { options: { step: 1 } })).code).toBe(0);
     }
+
     await using app = await createTestApp(definition([notes, module]), { env, database: 'refresh' });
     await expect(slugs(app)).rejects.toThrow(/marmeon:D2/);
   });

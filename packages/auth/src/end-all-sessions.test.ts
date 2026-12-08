@@ -21,6 +21,7 @@ class Users extends MemoryUsers<AuthUser> {
     super();
     this.add(ada);
   }
+
   /** The session key of the one account. */
   get key(): string | null {
     return this.rows.get(ada.id)!.key;
@@ -31,6 +32,7 @@ class Users extends MemoryUsers<AuthUser> {
 describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
+
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver));
   }, 120_000);
@@ -38,21 +40,40 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
   async function setup(info = vi.fn()) {
     const db = connections.get<any>();
+
     for (const table of [SIGN_INS_TABLE, PASSWORD_RESET_TABLE, ACCESS_TOKEN_TABLE]) await db.deleteFrom(table).execute();
     const clock = new TestClock();
     const users = new Users();
     const signIns = new DatabaseSignIns(connections, clock);
     const resets = new DatabasePasswordResetTokens(connections, clock);
     const access = new DatabaseAccessTokens(connections, { tokenPrefix: 'marmeon_' } as never, clock);
-    await signIns.issueToken(1, await signIns.create({ userId: 1, userAgent: undefined }), { until: new Date(clock.now() + 3_600_000), fingerprint: 'fingerprint' });
+
+    await signIns.issueToken(1, await signIns.create({ userId: 1, userAgent: undefined }), {
+      until: new Date(clock.now() + 3_600_000),
+      fingerprint: 'fingerprint',
+    });
     await resets.create('ada@example.com', 0);
     const token = await access.create(1, 'ci', { abilities: ['*'], expiresIn: null });
     const accounts = new AccountSessions(guardContext({ users, signIns, passwordResets: resets, accessTokens: access, clock }));
     const lines: string[] = [];
-    const output = { line: (line: string) => lines.push(line), success: (line: string) => lines.push(line), error: (line: string) => lines.push(`✗ ${line}`) };
-    const run = (options: Record<string, boolean>, target: Pick<AccountSessions, 'endEveryone'> = accounts, args: string[] = []) =>
-      new EndAllSessionsCommand(target as AccountSessions, { info } as unknown as Logger, new Redactor().addKeys('marmeon_session'), commandGuards(guardContext())).handle({ args, options, output, root: '/', spawn: async () => 0 } as never);
+    const output = {
+      line: (line: string) => lines.push(line),
+      success: (line: string) => lines.push(line),
+      error: (line: string) => lines.push(`✗ ${line}`),
+    };
+    const run = (
+      options: Record<string, boolean>,
+      target: Pick<AccountSessions, 'endEveryone'> = accounts,
+      args: string[] = [],
+    ) =>
+      new EndAllSessionsCommand(
+        target as AccountSessions,
+        { info } as unknown as Logger,
+        new Redactor().addKeys('marmeon_session'),
+        commandGuards(guardContext()),
+      ).handle({ args, options, output, root: '/', spawn: async () => 0 } as never);
     const rows = async (table: string) => (await db.selectFrom(table).selectAll().execute()).length as number;
+
     return { users, run, lines, rows, access, token, info };
   }
 
@@ -61,6 +82,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
       throw new Error('log sink down');
     });
     const { run, lines, rows } = await setup(down);
+
     expect(await run({ force: true })).toBe(0);
     expect(down).toHaveBeenCalled();
     expect(await rows(SIGN_INS_TABLE)).toBe(0);
@@ -69,6 +91,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
   it('changes nothing without --force, and says what it would end', async () => {
     const { users, run, lines, rows } = await setup();
+
     expect(await run({})).toBe(1);
     expect(lines[0]).toBe(`Environment: ${environment.describe()}`);
     expect(lines[1]).toContain('pass --force');
@@ -79,6 +102,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
   it('ends every session with --force, revokes the API and reset tokens, and says what it did not touch', async () => {
     const { users, run, lines, rows, access, token, info } = await setup();
+
     expect(await run({ force: true })).toBe(0);
     expect(users.key).toMatch(/^[\w-]{43}$/);
     expect(await rows(SIGN_INS_TABLE)).toBe(0);
@@ -87,13 +111,19 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
     expect(lines).toEqual([
       `Environment: ${environment.describe()}`,
       `Ended every session of 1 account: 1 sign-in deleted (remember-me tokens with them), 1 password-reset token deleted, 1 API token revoked. Sessions of every driver end at their next request (environment: ${environment.describe()}).`,
-      expect.stringMatching(/^Not touched: passkeys, second factors .*PasskeyRegistered, TwoFactorEnabled, RecoveryCodesGenerated.*auth:reset-two-factor/),
+      expect.stringMatching(
+        /^Not touched: passkeys, second factors .*PasskeyRegistered, TwoFactorEnabled, RecoveryCodesGenerated.*auth:reset-two-factor/,
+      ),
     ]);
-    expect(info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ operator: userInfo().username, host: hostname(), accounts: 1, signIns: 1 }));
+    expect(info).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ operator: userInfo().username, host: hostname(), accounts: 1, signIns: 1 }),
+    );
   });
 
   it('keeps the tokens it is told to keep, and names them', async () => {
     const { run, lines, rows, access, token } = await setup();
+
     expect(await run({ force: true, 'keep-api-tokens': true })).toBe(0);
     expect(await access.find(token.plainText), 'kept').toBeDefined();
     expect(await rows(PASSWORD_RESET_TABLE)).toBe(0);
@@ -107,10 +137,18 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
   it('refuses --api-tokens and --reset-tokens, which are the default now, and ends nothing', async () => {
     const { users, run, rows, access, token } = await setup();
-    for (const [flag, kept] of [['api-tokens', 'keep-api-tokens'], ['reset-tokens', 'keep-reset-tokens']] as const) {
-      await expect(run({ force: true, [flag]: true })).rejects.toMatchObject({ name: 'CommandArgumentsError', message: expect.stringContaining(`--${flag} no longer exists`) });
+
+    for (const [flag, kept] of [
+      ['api-tokens', 'keep-api-tokens'],
+      ['reset-tokens', 'keep-reset-tokens'],
+    ] as const) {
+      await expect(run({ force: true, [flag]: true })).rejects.toMatchObject({
+        name: 'CommandArgumentsError',
+        message: expect.stringContaining(`--${flag} no longer exists`),
+      });
       await expect(run({ force: true, [flag]: true })).rejects.toThrow(`--${kept}`);
     }
+
     expect(users.key).toBeNull();
     expect(await rows(SIGN_INS_TABLE)).toBe(1);
     expect(await rows(PASSWORD_RESET_TABLE)).toBe(1);
@@ -119,9 +157,11 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
   it('takes no arguments: a mistyped per-account call changes nothing', async () => {
     const { users, run, lines, rows } = await setup();
+
     await expect(run({ force: true }, undefined, ['alice@example.com'])).rejects.toMatchObject({
       name: 'CommandArgumentsError',
-      message: 'auth:end-all-sessions takes no arguments (got "alice@example.com"). To sign out one account, use auth:end-sessions <identifier> --force.',
+      message:
+        'auth:end-all-sessions takes no arguments (got "alice@example.com"). To sign out one account, use auth:end-sessions <identifier> --force.',
     });
     expect(lines).toEqual([]);
     expect(users.key).toBeNull();
@@ -131,12 +171,24 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
   it('is built by the container with the redactor, through its static inject list', async () => {
     const { lines } = await setup();
     const container = new Container();
+
     container.instance(OperatorGuards, commandGuards(guardContext()));
-    container.instance(AccountSessions, { endEveryone: async () => Promise.reject(new Error('refused: Cookie: a=1; marmeon_session=s3ss10nvalue')) } as unknown as AccountSessions);
+    container.instance(AccountSessions, {
+      endEveryone: async () => Promise.reject(new Error('refused: Cookie: a=1; marmeon_session=s3ss10nvalue')),
+    } as unknown as AccountSessions);
     container.instance(LoggerToken, { info() {} } as unknown as Logger);
     container.instance(Redactor, new Redactor().addKeys('marmeon_session'));
     const output = { line: () => {}, success: () => {}, error: (line: string) => lines.push(line) };
-    expect(await (container.make(EndAllSessionsCommand as never) as EndAllSessionsCommand).handle({ args: [], options: { force: true }, output, root: '/', spawn: async () => 0 } as never)).toBe(1);
+
+    expect(
+      await (container.make(EndAllSessionsCommand as never) as EndAllSessionsCommand).handle({
+        args: [],
+        options: { force: true },
+        output,
+        root: '/',
+        spawn: async () => 0,
+      } as never),
+    ).toBe(1);
     expect(lines.join('\n')).not.toContain('s3ss10nvalue');
     expect(lines.join('\n')).toContain('[redacted]');
   });
@@ -148,6 +200,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
   it('passes the --keep options through', async () => {
     const endEveryone = vi.fn(async () => ({ accounts: 0, resetTokens: 0, accessTokens: 0, signIns: 0 }));
     const { run } = await setup();
+
     await run({ force: true }, { endEveryone });
     await run({ force: true, 'keep-api-tokens': true }, { endEveryone });
     await run({ force: true, 'keep-reset-tokens': true }, { endEveryone });
@@ -161,7 +214,15 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
   it('refuses before changing anything when an API-token store cannot revoke every token', async () => {
     const { users, run, lines, rows } = await setup();
     const signIns = new DatabaseSignIns(connections, new TestClock());
-    const stubborn = new AccountSessions(guardContext({ users: new Users(), signIns, passwordResets: { forgetEveryone: async () => 0 } as never, accessTokens: {} as never }));
+    const stubborn = new AccountSessions(
+      guardContext({
+        users: new Users(),
+        signIns,
+        passwordResets: { forgetEveryone: async () => 0 } as never,
+        accessTokens: {} as never,
+      }),
+    );
+
     expect(await run({ force: true }, stubborn)).toBe(1);
     expect(lines[1]).toContain('[marmeon:A6]');
     expect(lines[1]).toContain('AccessTokenStore.revokeEveryone()');
@@ -174,6 +235,7 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
     const { users, run, lines, rows } = await setup();
     // A JavaScript store (or a cast) that left a method out: TypeScript refuses to compile it.
     const incomplete = new AccountSessions(guardContext({ users: new Users(), signIns: { endAll: async () => 0 } as never }));
+
     expect(await run({ force: true, 'keep-api-tokens': true, 'keep-reset-tokens': true }, incomplete)).toBe(1);
     expect(lines[1]).toContain('[marmeon:A6]');
     expect(lines[1]).toContain('SignInStore.endEveryone()');
@@ -183,10 +245,12 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
 
   it('prints the thrown state message and exits non-zero when it fails', async () => {
     const { run, lines } = await setup();
-    const message = 'AccountSessions.endEveryone() failed at "session keys" (nothing was changed yet; the keys are NOT rotated) — run it again.';
+    const message =
+      'AccountSessions.endEveryone() failed at "session keys" (nothing was changed yet; the keys are NOT rotated) — run it again.';
     const endEveryone = vi.fn(async () => {
       throw new Error(message);
     });
+
     expect(await run({ force: true }, { endEveryone })).toBe(1);
     expect(lines.at(-1)).toBe(`✗ ${message}`);
   });
@@ -196,8 +260,10 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
     const endEveryone = async () => {
       throw new Error('failed: Cookie: a=1; marmeon_session=s3ss10nvalue\nFORGED\u001b]52;c;eA==\u0007');
     };
+
     expect(await run({ force: true }, { endEveryone })).toBe(1);
     const printed = lines.at(-1)!;
+
     expect(printed).not.toContain('s3ss10nvalue');
     expect(printed).toContain('[redacted]');
     expect([...printed].some((char) => char.charCodeAt(0) < 32)).toBe(false);
@@ -208,7 +274,10 @@ describe.each(drivers)('auth:end-all-sessions on %s', (driver) => {
   it('refuses before changing anything when the provider cannot write every key', async () => {
     const { run, lines, rows } = await setup();
     const signIns = new DatabaseSignIns(connections, new TestClock());
-    const keyless = new AccountSessions(guardContext({ users: { ...new Users(), findById: async () => undefined } as never, signIns }));
+    const keyless = new AccountSessions(
+      guardContext({ users: { ...new Users(), findById: async () => undefined } as never, signIns }),
+    );
+
     // An object spread drops the prototype method, so the provider has no updateEverySessionKey().
     expect(await run({ force: true }, keyless)).toBe(1);
     expect(lines[1]).toContain('updateEverySessionKey');

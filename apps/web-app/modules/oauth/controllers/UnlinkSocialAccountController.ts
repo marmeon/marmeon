@@ -26,7 +26,9 @@ export class UnlinkSocialAccountController extends Controller {
     if (removed.ok) return this.#back('success', 'unlinked');
     switch (removed.error.kind) {
       case 'signed-out':
-        return this.redirect().route(TARGETS.login).flash('toast', { kind: 'error', message: this.#translator.get('oauth.messages.session_ended') });
+        return this.redirect()
+          .route(TARGETS.login)
+          .flash('toast', { kind: 'error', message: this.#translator.get('oauth.messages.session_ended') });
       case 'confirmation-required':
         return this.#back('error', 'unlink_confirm_first');
       case 'not-found':
@@ -37,6 +39,9 @@ export class UnlinkSocialAccountController extends Controller {
   }
 
   #back(kind: 'success' | 'error', notice: 'unlinked' | 'unlink_confirm_first' | 'unlink_not_found' | 'last_method') {
-    return this.back(this.#router.url(TARGETS.home)).flash('toast', { kind, message: this.#translator.get(`oauth.messages.${notice}`) });
+    return this.back(this.#router.url(TARGETS.home)).flash('toast', {
+      kind,
+      message: this.#translator.get(`oauth.messages.${notice}`),
+    });
   }
 }

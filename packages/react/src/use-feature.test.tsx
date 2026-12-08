@@ -24,13 +24,17 @@ describe('useFeature', () => {
     const seen: unknown[] = [];
     let navigator: Navigator | null = null;
     let rerender!: () => void;
+
     function Uses() {
       const [, set] = useState(0);
+
       rerender = () => set((count) => count + 1);
       navigator = useRouterContext().navigator();
       seen.push(useFeature(counter), useFeature(counter));
+
       return null;
     }
+
     const Show = () => (
       <>
         <Uses />
@@ -39,7 +43,10 @@ describe('useFeature', () => {
     );
     const container = document.createElement('div');
     const root = createRoot(container);
-    await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={page} initialComponent={Show} resolve={async () => Show} />));
+
+    await act(async () =>
+      root.render(<MarmeonApp features={HISTORY} initialPage={page} initialComponent={Show} resolve={async () => Show} />),
+    );
     await act(async () => rerender());
     expect(seen.length).toBeGreaterThanOrEqual(6);
     expect(new Set(seen).size).toBe(1);
@@ -51,16 +58,21 @@ describe('useFeature', () => {
 
   it('says where it runs while rendering on the server — there is no navigator', () => {
     const router = { navigator: () => null } as unknown as RouterValue;
+
     function Uses() {
       useFeature(defineFeature('islands', () => 'api'));
+
       return null;
     }
+
     expect(() =>
       renderToString(
         <RouterContext.Provider value={router}>
           <Uses />
         </RouterContext.Provider>,
       ),
-    ).toThrow('useFeature(islands): the islands feature runs in the browser — there is no navigator while rendering on the server. Use it in a component that renders in the browser only.');
+    ).toThrow(
+      'useFeature(islands): the islands feature runs in the browser — there is no navigator while rendering on the server. Use it in a component that renders in the browser only.',
+    );
   });
 });

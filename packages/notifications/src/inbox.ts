@@ -30,7 +30,10 @@ export class Inbox {
    * (`meta.nextCursor` of the page before). The cursor is encrypted with the app key — inject `Encrypter` and pass it; one that is
    * not this list's answers 400.
    */
-  page(recipient: RecipientRef, options: { cursor?: string | null | undefined; perPage?: number; encrypter: CursorEncrypter }): Promise<CursorPaginated<StoredNotification>> {
+  page(
+    recipient: RecipientRef,
+    options: { cursor?: string | null | undefined; perPage?: number; encrypter: CursorEncrypter },
+  ): Promise<CursorPaginated<StoredNotification>> {
     return this.#store.page(recipient, options);
   }
 
@@ -74,12 +77,16 @@ export class Inbox {
  * const signIn = notificationData(row, NewSignInNotification);   // DatabaseData<typeof NewSignInNotification> | undefined
  * ```
  */
-export function notificationData<N extends NotificationStatics & { readonly database: NonNullable<NotificationStatics['database']> }>(
-  row: StoredNotification,
-  notification: N,
-): DatabaseData<N> | undefined {
+export function notificationData<
+  N extends NotificationStatics & { readonly database: NonNullable<NotificationStatics['database']> },
+>(row: StoredNotification, notification: N): DatabaseData<N> | undefined {
   if (row.type !== notification.notification) return undefined;
   const result = notification.database['~standard'].validate(row.data);
-  if (result instanceof Promise) throw new TypeError(`static database of ${notification.notification} validates asynchronously — notificationData() needs a synchronous schema.`);
+
+  if (result instanceof Promise)
+    throw new TypeError(
+      `static database of ${notification.notification} validates asynchronously — notificationData() needs a synchronous schema.`,
+    );
+
   return result.issues ? undefined : (result.value as DatabaseData<N>);
 }

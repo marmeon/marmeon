@@ -48,13 +48,23 @@ export class CachePublicly {
   async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
     const response = await next();
     const method = ctx.request.method;
-    if ((method !== 'GET' && method !== 'HEAD') || response.status !== 200 || response.headers.has('cache-control') || response.headers.has('set-cookie')) {
+    if (
+      (method !== 'GET' && method !== 'HEAD') ||
+      response.status !== 200 ||
+      response.headers.has('cache-control') ||
+      response.headers.has('set-cookie')
+    ) {
       return response;
     }
     const body = await response.arrayBuffer();
     const etag = `"${createHash('sha256').update(new Uint8Array(body)).digest('base64url').slice(0, 27)}"`;
     const headers = new Headers(response.headers);
-    headers.set('cache-control', this.#config.development ? 'no-cache' : `public, max-age=${response.headers.get(REGION_HEADER) === 'island' ? this.#config.islandCacheMaxAge : this.#config.cacheMaxAge}`);
+    headers.set(
+      'cache-control',
+      this.#config.development
+        ? 'no-cache'
+        : `public, max-age=${response.headers.get(REGION_HEADER) === 'island' ? this.#config.islandCacheMaxAge : this.#config.cacheMaxAge}`,
+    );
     headers.set('etag', etag);
     headers.set('vary', vary(headers.get('vary')));
     if (matches(ctx.request.headers.get('if-none-match'), etag)) {
@@ -67,7 +77,10 @@ export class CachePublicly {
 }
 
 function vary(current: string | null): string {
-  const names = (current ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+  const names = (current ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
   const lower = new Set(names.map((name) => name.toLowerCase()));
   return [...names, ...PAGE_VARY.filter((name) => !lower.has(name.toLowerCase()))].join(', ');
 }

@@ -1,6 +1,15 @@
 import { AssertionError } from 'node:assert';
 import type { Clock } from '@marmeon/core';
-import type { Disk, FileContents, ListOptions, OpenedFile, OpenOptions, PutOptions, TemporaryUrlOptions, Visibility } from '../disk.ts';
+import type {
+  Disk,
+  FileContents,
+  ListOptions,
+  OpenedFile,
+  OpenOptions,
+  PutOptions,
+  TemporaryUrlOptions,
+  Visibility,
+} from '../disk.ts';
 import { bytesStream, forDriver, toBytes } from '../contents.ts';
 import { FileNotFoundError, StorageError } from '../errors.ts';
 import { encodeKey, normalizeDirectory, normalizeKey } from '../keys.ts';
@@ -49,6 +58,7 @@ export class MemoryDisk implements Disk {
   async put(key: string, contents: FileContents, options: PutOptions = {}): Promise<void> {
     normalizeKey(key);
     const bytes = await toBytes(contents);
+
     this.#files.set(key, { bytes, contentType: options.contentType ?? mimeTypeOf(key), lastModified: this.#clock.now() });
   }
 
@@ -70,8 +80,10 @@ export class MemoryDisk implements Disk {
     const size = file.bytes.byteLength;
     const found = { size, lastModified: new Date(file.lastModified), contentType: file.contentType, acceptsRanges: true };
     const resolved = range === undefined ? undefined : resolveRange(range, size);
+
     if (resolved === 'unsatisfiable') return { ...found, body: bytesStream(new Uint8Array(0)), range: resolved };
     if (resolved === undefined) return { ...found, body: bytesStream(new Uint8Array(file.bytes)) };
+
     return { ...found, body: bytesStream(file.bytes.slice(resolved.start, resolved.end + 1)), range: resolved };
   }
 
@@ -85,6 +97,7 @@ export class MemoryDisk implements Disk {
 
   async move(from: string, to: string): Promise<void> {
     const file = this.#file(from);
+
     normalizeKey(to);
     this.#files.delete(from);
     this.#files.set(to, file);
@@ -92,6 +105,7 @@ export class MemoryDisk implements Disk {
 
   async copy(from: string, to: string): Promise<void> {
     const file = this.#file(from);
+
     normalizeKey(to);
     this.#files.set(to, { ...file, bytes: new Uint8Array(file.bytes), lastModified: this.#clock.now() });
   }
@@ -115,9 +129,13 @@ export class MemoryDisk implements Disk {
   url(key: string): string {
     normalizeKey(key);
     if (this.visibility !== 'public') {
-      throw new StorageError(`The disk "${this.name}" is private: its files have no public URL — use temporaryUrl(key, { expiresIn }).`);
+      throw new StorageError(
+        `The disk "${this.name}" is private: its files have no public URL — use temporaryUrl(key, { expiresIn }).`,
+      );
     }
+
     if (this.#url === undefined) throw new StorageError(`The disk "${this.name}" has no url in its configuration.`);
+
     return `${this.#url}/${encodeKey(key)}`;
   }
 
@@ -133,44 +151,61 @@ export class MemoryDisk implements Disk {
   /** Fails unless `key` exists — and, if given, has these contents (text, bytes or a check). */
   assertExists(key: string, contents?: ExpectedContents): this {
     const file = this.#files.get(normalizeKey(key));
-    if (!file) throw new AssertionError({ message: `Expected "${key}" on the disk "${this.name}". It has: ${this.files().join(', ') || 'nothing'}.` });
+
+    if (!file)
+      throw new AssertionError({
+        message: `Expected "${key}" on the disk "${this.name}". It has: ${this.files().join(', ') || 'nothing'}.`,
+      });
     if (contents === undefined) return this;
     const matches =
       typeof contents === 'function'
         ? contents(new Uint8Array(file.bytes), { contentType: file.contentType })
         : Buffer.from(file.bytes).equals(typeof contents === 'string' ? Buffer.from(contents, 'utf8') : Buffer.from(contents));
+
     if (!matches) {
       throw new AssertionError({
         message: `"${key}" on the disk "${this.name}" has other contents than expected.`,
         ...(typeof contents === 'string' ? { actual: new TextDecoder().decode(file.bytes), expected: contents } : {}),
       });
     }
+
     return this;
   }
 
   /** Fails if `key` exists. */
   assertMissing(key: string): this {
-    if (this.#files.has(normalizeKey(key))) throw new AssertionError({ message: `Expected no "${key}" on the disk "${this.name}".` });
+    if (this.#files.has(normalizeKey(key)))
+      throw new AssertionError({ message: `Expected no "${key}" on the disk "${this.name}".` });
+
     return this;
   }
 
   /** Fails unless the directory (default: the whole disk, recursively) holds exactly `count` files. */
   assertCount(count: number, directory?: string): this {
     const keys = directory === undefined ? this.files() : this.#list(normalizeDirectory(directory), true);
+
     if (keys.length !== count) {
-      throw new AssertionError({ message: `Expected ${count} file(s) on the disk "${this.name}"${directory === undefined ? '' : ` in "${directory}"`}, found ${keys.length}: ${keys.join(', ') || 'none'}.`, actual: keys.length, expected: count });
+      throw new AssertionError({
+        message: `Expected ${count} file(s) on the disk "${this.name}"${directory === undefined ? '' : ` in "${directory}"`}, found ${keys.length}: ${keys.join(', ') || 'none'}.`,
+        actual: keys.length,
+        expected: count,
+      });
     }
+
     return this;
   }
 
   #list(prefix: string, recursive: boolean): string[] {
     const start = prefix === '' ? '' : `${prefix}/`;
+
     return this.files().filter((key) => key.startsWith(start) && (recursive || !key.slice(start.length).includes('/')));
   }
 
   #file(key: string): StoredFile {
     const file = this.#files.get(normalizeKey(key));
+
     if (!file) throw new FileNotFoundError(this.name, key);
+
     return file;
   }
 }

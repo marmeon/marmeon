@@ -53,7 +53,11 @@ export abstract class SessionStore {
 
   /** Refuses to be built itself: the container builds an unbound abstract key as an empty object, which would fail much later. */
   constructor() {
-    if (new.target === SessionStore) throw new ContainerError(withCode('K1', `SessionStore is abstract: bind a store with container.singleton(SessionStore, YourStore).`), { reason: 'unbound', key: 'SessionStore', path: [] });
+    if (new.target === SessionStore)
+      throw new ContainerError(
+        withCode('K1', `SessionStore is abstract: bind a store with container.singleton(SessionStore, YourStore).`),
+        { reason: 'unbound', key: 'SessionStore', path: [] },
+      );
   }
 
   abstract read(key: string): Promise<StoredSession | undefined>;

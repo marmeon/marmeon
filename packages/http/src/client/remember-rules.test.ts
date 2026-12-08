@@ -8,6 +8,7 @@ describe('the rules that tell sensitive fields load on first use', () => {
     expect(rememberable({ name: 'Ada' })).toBeUndefined();
 
     const store = new Remembered();
+
     store.set('draft', { name: 'Ada', password: 'hunter2' });
     expect(store.has('draft')).toBe(false);
 
@@ -21,6 +22,7 @@ describe('the rules that tell sensitive fields load on first use', () => {
     store.set('secret-tab', 'a', [], 'secret-tab');
     // Forgotten while it waited.
     const forgotten = new Remembered();
+
     forgotten.set('draft', { name: 'Ada' });
     forgotten.clear();
 

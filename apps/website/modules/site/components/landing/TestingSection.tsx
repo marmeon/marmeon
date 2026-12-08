@@ -12,8 +12,8 @@ export function TestingSection({ snippet }: { snippet: HighlightedSnippet }) {
         A test goes through <span className="serif-accent">the whole kernel.</span>
       </h2>
       <p>
-        Sign in, visit the page, check what it renders and with which props. The session is included, and the database is migrated and empty for each test.{' '}
-        <Link href="/docs/testing-pages">Testing pages</Link>
+        Sign in, visit the page, check what it renders and with which props. The session is included, and the database is migrated
+        and empty for each test. <Link href="/docs/testing-pages">Testing pages</Link>
       </p>
       <CodeBlock copy={false} html={snippet.html} caption={snippet.file} />
       <div className="fakes">

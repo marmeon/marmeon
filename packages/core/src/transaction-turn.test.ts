@@ -12,6 +12,7 @@ function turnLike() {
       state.held = false;
     }
   };
+
   return { state, turn };
 }
 
@@ -49,6 +50,7 @@ describe('runTransaction with a turn', () => {
   it('still throws the error of after-commit work, after the turn is given up', async () => {
     const { state, turn } = turnLike();
     const rejection = runTransaction(owner, 'main', () => afterCommit(() => Promise.reject(new Error('hook failed'))), turn);
+
     await expect(rejection).rejects.toThrow('hook failed');
     expect(state.held).toBe(false);
   });

@@ -34,7 +34,10 @@ const SKILL_USES: readonly (readonly [name: string, use: string])[] = [
 ];
 
 const HEADS = {
-  both: ["## Skills and MCP tools", "This app has the framework's skills and the MCP server `marmeon`. Start a task with them; the commands below cover the\nrest."],
+  both: [
+    '## Skills and MCP tools',
+    "This app has the framework's skills and the MCP server `marmeon`. Start a task with them; the commands below cover the\nrest.",
+  ],
   skills: ['## Skills', "This app has the framework's skills. Start a task with them; the commands below cover the rest."],
   mcp: ['## MCP tools', 'This app has the MCP server `marmeon`. Start a task with its tools; the commands below cover the rest.'],
 } as const;
@@ -94,15 +97,19 @@ const CHECK_POINT = '- `marmeon agents:install --check` says whether they are cu
 export function agentsBlock(tools: AgentTools): string {
   const known = tools.skillFolder === undefined ? [] : SKILL_USES.filter(([name]) => tools.skills.has(name));
   const skills = known.length > 0;
+
   if (!skills && !tools.mcp) return `${BLOCK_HEAD}${BLOCK_DOCS}\n${INSTALL_POINT}\n\n${BLOCK_REST}\n${AGENTS_END}`;
   const [title, intro] = HEADS[skills && tools.mcp ? 'both' : skills ? 'skills' : 'mcp'];
   const points: string[] = [];
+
   if (skills) {
     points.push(`- Load the skill for the task before you start (\`${tools.skillFolder}/<name>/SKILL.md\`):`);
     for (const [name, use] of known) points.push(`  - \`${name}\`: ${use}`);
   }
+
   if (tools.mcp) points.push(MCP_POINT);
   points.push(CHECK_POINT);
+
   return `${BLOCK_HEAD}${title}\n\n${intro}\n\n${points.join('\n')}\n\n${BLOCK_DOCS}\n\n${BLOCK_REST}\n${AGENTS_END}`;
 }
 

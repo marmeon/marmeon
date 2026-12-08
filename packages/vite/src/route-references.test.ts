@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { collectRouteReferences } from './route-references.ts';
 
-const NAMES = ['auth.login', 'auth.logout', 'user-profile.edit', 'user-profile.links.destroy', 'user-profile.me', 'user-profile.show', 'user-profile.update'];
+const NAMES = [
+  'auth.login',
+  'auth.logout',
+  'user-profile.edit',
+  'user-profile.links.destroy',
+  'user-profile.me',
+  'user-profile.show',
+  'user-profile.update',
+];
 
 function collect(code: string, filename = 'modules/demo/views/Page.tsx') {
   const { references, problems } = collectRouteReferences(code, filename, { names: NAMES });
-  return { names: [...new Set(references.map((reference) => reference.name))].sort(), problems: problems.map((problem) => problem.message) };
+
+  return {
+    names: [...new Set(references.map((reference) => reference.name))].sort(),
+    problems: problems.map((problem) => problem.message),
+  };
 }
 
 describe('collectRouteReferences', () => {
@@ -24,6 +36,7 @@ describe('collectRouteReferences', () => {
         );
       }
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual(['auth.login', 'user-profile.edit', 'user-profile.me', 'user-profile.show', 'user-profile.update']);
   });
@@ -36,11 +49,12 @@ describe('collectRouteReferences', () => {
         return null;
       }
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual(['user-profile.show']);
-    expect(collect(`import { useQueryState } from '@marmeon/react'; export const X = ({ name }) => useQueryState(name);`).problems[0]).toContain(
-      'useQueryState()',
-    );
+    expect(
+      collect(`import { useQueryState } from '@marmeon/react'; export const X = ({ name }) => useQueryState(name);`).problems[0],
+    ).toContain('useQueryState()');
   });
 
   it('collects a layer link’s route — `layer` is a flag, never a name', () => {
@@ -55,6 +69,7 @@ describe('collectRouteReferences', () => {
         );
       }
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual(['user-profile.edit', 'user-profile.show']);
   });
@@ -72,6 +87,7 @@ describe('collectRouteReferences', () => {
         return <><L route={TABS[tab]} /><B.Link route={TABS.edit} /><a href={url(login)} />{B.useRoute()('user-profile.me')}</>;
       }
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual(['auth.login', 'auth.logout', 'user-profile.edit', 'user-profile.me', 'user-profile.show']);
   });
@@ -91,6 +107,7 @@ describe('collectRouteReferences', () => {
         return inner;
       }
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual([]);
   });
@@ -110,8 +127,16 @@ describe('collectRouteReferences', () => {
       export const f = React.createElement(L, { route: 'user-profile.update' });
       export const g = _jsx(L, { href: '/elsewhere' });
     `);
+
     expect(problems).toEqual([]);
-    expect(names).toEqual(['auth.login', 'auth.logout', 'user-profile.edit', 'user-profile.me', 'user-profile.show', 'user-profile.update']);
+    expect(names).toEqual([
+      'auth.login',
+      'auth.logout',
+      'user-profile.edit',
+      'user-profile.me',
+      'user-profile.show',
+      'user-profile.update',
+    ]);
   });
 
   it('ignores compiled look-alikes: a jsx from elsewhere, a component that is no sink, a computed key, a props variable', () => {
@@ -129,6 +154,7 @@ describe('collectRouteReferences', () => {
       export const e = real(Link, props);
       export const f = real('a', { route: 'auth.login' });
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual([]);
   });
@@ -141,6 +167,7 @@ describe('collectRouteReferences', () => {
       export const b = (rest) => jsx(Link, { ...rest, children: 'x' });
       export const c = (rest) => jsx(Link, { ...rest, route: 'user-profile.show' });
     `);
+
     expect(problems).toHaveLength(2);
     expect(problems[0]).toContain('built at runtime');
     expect(problems[1]).toContain('may carry a route name the build cannot see');
@@ -154,6 +181,7 @@ describe('collectRouteReferences', () => {
         return route(\`user-profile.\${tab}\`, { user });
       }
     `);
+
     expect(problems).toEqual([
       'route names sent to the browser must be written out: `user-profile.${tab}` (route()) is built at runtime, so the build cannot tell which ' +
         'routes this page needs. Did you mean one of user-profile.edit, user-profile.me, user-profile.show, user-profile.update? ' +
@@ -171,9 +199,12 @@ describe('collectRouteReferences', () => {
         return <><Link route={toast.action.route}>Undo</Link><Link {...rest} /><Link {...rest} href="/ok" /></>;
       }
     `);
+
     expect(problems).toHaveLength(4);
     expect(problems[0]).toContain("'user-profile.' + toast.kind (useForm()) is built at runtime");
-    expect(problems[0]).toContain('Did you mean one of user-profile.edit, user-profile.me, user-profile.show, user-profile.update?');
+    expect(problems[0]).toContain(
+      'Did you mean one of user-profile.edit, user-profile.me, user-profile.show, user-profile.update?',
+    );
     expect(problems[1]).toContain('...args (route()) is not known at build time');
     expect(problems[2]).toContain('toast.action.route (<Link route>) is not known at build time');
     expect(problems[2]).toContain('send its URL instead (router.url() on the server) as href, not its name');
@@ -190,6 +221,7 @@ describe('collectRouteReferences', () => {
         return <>{panels.map((panel) => <Island key={panel.url} href={panel.url} fallback={null} />)}<Island {...rest} href="/dashboard/islands/members" /></>;
       }
     `);
+
     expect(problems).toEqual([]);
     expect(names).toEqual([]);
   });
@@ -201,6 +233,7 @@ describe('collectRouteReferences', () => {
         return <Island route={panel.route} />;
       }
     `);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain('panel.route (<Island route>) is not known at build time');
     expect(problems[0]).toContain('send its URL instead (router.url() on the server) as href, not its name');
@@ -214,9 +247,11 @@ describe('collectRouteReferences', () => {
         return <><Island route={panel.route} /><Link route={panel.route} /><Form route={panel.route} /></>;
       }
     `);
+
     expect(problems).toHaveLength(4);
     const withHref = 'send its URL instead (router.url() on the server) as href, not its name';
     const withoutHref = 'send its URL instead (router.url() on the server), not its name';
+
     expect(problems[0]).toContain('(useAction())');
     expect(problems[0]).toContain(withoutHref);
     expect(problems[1]).toContain('<Island route>');
@@ -230,10 +265,14 @@ describe('collectRouteReferences', () => {
   it('reports where: each reference and problem has its offset', () => {
     const code = "import { Link } from '@marmeon/react';\nexport const A = () => <Link route={name} />;\n";
     const { problems } = collectRouteReferences(code, 'A.tsx');
+
     expect(code.slice(problems[0]!.start, problems[0]!.start + 4)).toBe('name');
   });
 
   it('leaves modules alone that never import a sink package', () => {
-    expect(collectRouteReferences('export const route = (name) => name;\nroute(`x.${y}`);\n', 'x.ts')).toEqual({ references: [], problems: [] });
+    expect(collectRouteReferences('export const route = (name) => name;\nroute(`x.${y}`);\n', 'x.ts')).toEqual({
+      references: [],
+      problems: [],
+    });
   });
 });

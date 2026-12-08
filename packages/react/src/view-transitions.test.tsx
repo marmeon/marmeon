@@ -27,8 +27,10 @@ const HISTORY = [await loadHistoryFallback()];
 
 /** The navigator of the app on screen — for the tests' own listeners. */
 let navigator: Navigator;
+
 function Layout({ children }: { children: ReactNode }) {
   navigator = useRouterContext().navigator()!;
+
   return <div data-layout="">{children}</div>;
 }
 
@@ -46,6 +48,7 @@ function People() {
     </ul>
   );
 }
+
 People.layout = Layout;
 
 function Person({ id }: { id: number }) {
@@ -57,6 +60,7 @@ function Person({ id }: { id: number }) {
     </main>
   );
 }
+
 Person.layout = Layout;
 Person.placeholder = () => <main data-page="person-placeholder" />;
 
@@ -65,39 +69,63 @@ function Activity({ items }: { items?: string[] }) {
   return (
     <div data-page="activity">
       <Deferred data="items" fallback={<p data-testid="loading" />}>
-        {() => <ul data-testid="items">{items!.map((item) => <li key={item}>{item}</li>)}</ul>}
+        {() => (
+          <ul data-testid="items">
+            {items!.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        )}
       </Deferred>
     </div>
   );
 }
+
 Activity.layout = Layout;
 
 /** Unsaved changes: the guard asks before the page is left. */
 function Dirty() {
   useBlocker({ when: true, message: 'Unsaved changes.' });
+
   return <p data-page="dirty" />;
 }
+
 Dirty.layout = Layout;
 
 /** A layout whose Suspense boundary is on screen already — a page that suspends shows its fallback, unless in a transition. */
 function Waiting({ children }: { children: ReactNode }) {
   navigator = useRouterContext().navigator()!;
+
   return <Suspense fallback={<p data-page="fallback" />}>{children}</Suspense>;
 }
+
 let gate: Promise<void> | undefined;
+
 function Calm() {
   return <p data-page="calm" />;
 }
+
 Calm.layout = Waiting;
 function Slow() {
   if (gate) use(gate);
+
   return <p data-page="slow" />;
 }
+
 Slow.layout = Waiting;
 
 const pages: Record<string, PageComponent> = { People, Person, Activity, Dirty, Calm, Slow };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })])));
-const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null });
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
+  ),
+);
+const page = (name: string, url: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+});
 const respond = (body: PageObject) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
 
 let server: (url: string, init?: RequestInit) => Response | Promise<Response>;
@@ -118,19 +146,23 @@ beforeEach(() => {
       const updateCallbackDone = new Promise((resolve) => setTimeout(resolve)).then(update).then(() => undefined);
       // Animated a task after the update — no animations here (happy-dom draws nothing).
       const finished = updateCallbackDone.then(() => new Promise<void>((resolve) => setTimeout(resolve)));
+
       return { updateCallbackDone, ready: updateCallbackDone, finished, skipTransition: () => {}, types: new Set(types) };
     },
   });
-  if (!(document as { fonts?: unknown }).fonts) Object.assign(document, { fonts: { status: 'loaded', ready: Promise.resolve() } });
+  if (!(document as { fonts?: unknown }).fonts)
+    Object.assign(document, { fonts: { status: 'loaded', ready: Promise.resolve() } });
   if (!document.documentElement.getAnimations) Object.assign(document.documentElement, { getAnimations: () => [] });
   // happy-dom lays nothing out: every element in the viewport, as React measures them for its transitions.
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 40, 40));
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => server(String(input), init));
   server = (url) => {
     const { pathname } = new URL(url, location.href);
+
     if (pathname.startsWith('/people/')) return respond(page('Person', pathname, { id: Number(pathname.split('/')[2]) }));
     if (pathname === '/activity') return respond(page('Activity', pathname));
     if (pathname === '/slow') return respond(page('Slow', pathname));
+
     return respond(page('People', pathname));
   };
 });
@@ -143,6 +175,7 @@ afterEach(async () => {
 
 async function mount(initial: PageObject, props: Partial<MarmeonAppProps> = {}) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
   root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} {...props} />);
   await until(() => expect($('[data-page]')).not.toBeNull());
@@ -150,7 +183,10 @@ async function mount(initial: PageObject, props: Partial<MarmeonAppProps> = {}) 
 
 const $ = (selector: string) => container.querySelector(selector);
 /** What is on screen: the page's marker (not one Suspense hid while its fallback shows). */
-const onScreen = () => [...container.querySelectorAll<HTMLElement>('[data-page]')].find((element) => element.style.display !== 'none')?.getAttribute('data-page');
+const onScreen = () =>
+  [...container.querySelectorAll<HTMLElement>('[data-page]')]
+    .find((element) => element.style.display !== 'none')
+    ?.getAttribute('data-page');
 const until = untilOutsideAct;
 /** A deliberate wait: proves that a page which suspends keeps the old one on screen for a while. */
 const quiet = () => new Promise((resolve) => setTimeout(resolve, 30));
@@ -170,8 +206,10 @@ describe('view transitions in the React adapter', () => {
   it("'react': the render's promise resolves once the page is committed — the history entry, the page event and the scroll after it", async () => {
     await mount(page('People', '/people'), { viewTransition: 'react' });
     const seen: (string | null | undefined)[] = [];
+
     navigator.subscribe(() => seen.push(onScreen()));
     const scrolled: (string | null | undefined)[] = [];
+
     vi.spyOn(window, 'scrollTo').mockImplementation(() => void scrolled.push(onScreen()));
     await visit('/people/2');
     await until(() => expect(scrolled).toHaveLength(1));
@@ -196,11 +234,16 @@ describe('view transitions in the React adapter', () => {
 
   it('without the option, a page that suspends shows the layout’s fallback at once (no transition keeps the old page)', async () => {
     let open!: () => void;
+
     gate = new Promise<void>((resolve) => (open = resolve));
     history.replaceState(null, '', '/calm');
     await mount(page('Calm', '/calm'));
     void navigator.visit('/slow');
-    await until(() => expect(onScreen(), 'the old page stayed while the new one suspended — the page change ran in a transition').toBe('fallback'));
+    await until(() =>
+      expect(onScreen(), 'the old page stayed while the new one suspended — the page change ran in a transition').toBe(
+        'fallback',
+      ),
+    );
     open();
     gate = undefined;
     await until(() => expect(onScreen()).toBe('slow'));
@@ -208,10 +251,12 @@ describe('view transitions in the React adapter', () => {
 
   it("'react': a page that suspends keeps the old page until it is ready — React's transition (the documented difference)", async () => {
     let open!: () => void;
+
     gate = new Promise<void>((resolve) => (open = resolve));
     history.replaceState(null, '', '/calm');
     await mount(page('Calm', '/calm'), { viewTransition: 'react' });
     const landed = navigator.visit('/slow');
+
     await until(() => expect(vi.mocked(window.fetch)).toHaveBeenCalledWith(expect.stringContaining('/slow'), expect.anything()));
     await quiet();
     expect(onScreen()).toBe('calm');
@@ -227,8 +272,13 @@ describe('view transitions in the React adapter', () => {
     await mount(page('People', '/people'), { viewTransition: 'react' });
     await navigator.load(loadInstant);
     let answer!: () => void;
-    server = (url) => new Promise((resolve) => (answer = () => resolve(respond(page('Person', new URL(url, location.href).pathname, { id: 1 })))));
+
+    server = (url) =>
+      new Promise(
+        (resolve) => (answer = () => resolve(respond(page('Person', new URL(url, location.href).pathname, { id: 1 })))),
+      );
     const landed = navigator.visit('/people/1', { instant: { component: 'app/Person' } });
+
     await until(() => expect(onScreen()).toBe('person-placeholder'));
     answer();
     await landed;
@@ -237,12 +287,15 @@ describe('view transitions in the React adapter', () => {
 
   it("'react' keeps Suspense and deferred props: the fallback first, then the prop the browser loads after the page is in", async () => {
     let items: (() => void) | undefined;
+
     server = (url, init) => {
       const { pathname } = new URL(url, location.href);
+
       return pathname === '/activity' && !(init?.headers as Record<string, string> | undefined)?.[PARTIAL_DATA_HEADER]
         ? respond({ ...page('Activity', pathname), deferredProps: { default: ['items'] } })
         : new Promise((resolve) => (items = () => resolve(respond(page('Activity', '/activity', { items: ['a', 'b'] })))));
     };
+
     await mount(page('People', '/people'), { viewTransition: 'react' });
     await visit('/activity');
     await until(() => expect(onScreen()).toBe('activity'));

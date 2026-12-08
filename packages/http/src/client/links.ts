@@ -18,12 +18,19 @@ export interface LinkClick {
  * browser handles the click itself: not a plain left click (a new tab, a download), another `target`, another site,
  * or a handler prevented it.
  */
-export function visitUrlOf(click: LinkClick, href: string, target: string | null | undefined, location: Pick<Location, 'href' | 'origin'> = window.location): string | undefined {
+export function visitUrlOf(
+  click: LinkClick,
+  href: string,
+  target: string | null | undefined,
+  location: Pick<Location, 'href' | 'origin'> = window.location,
+): string | undefined {
   if (click.defaultPrevented || click.button !== 0) return undefined;
   if (click.metaKey || click.ctrlKey || click.shiftKey || click.altKey) return undefined;
   if (target && target !== '_self') return undefined;
   const url = new URL(href, location.href);
+
   if (url.origin !== location.origin) return undefined;
+
   // Absolute: the URL as the browser resolved it (`/.//host/x` stays on this site), never a bare path that starts with two slashes.
   return url.href;
 }
@@ -49,12 +56,14 @@ const NONE: ReadonlySet<PrefetchTrigger> = new Set();
 export function prefetchTriggers(prefetch: PrefetchSetting): ReadonlySet<PrefetchTrigger> {
   if (prefetch === undefined || prefetch === false) return NONE;
   if (prefetch === true) return new Set(['hover']);
+
   return new Set(typeof prefetch === 'string' ? [prefetch] : prefetch);
 }
 
 /** The same-origin path a link prefetches (`/users/2?tab=links`) — undefined for another site, which is never prefetched. */
 export function prefetchUrlOf(href: string, location: Pick<Location, 'href' | 'origin'> = window.location): string | undefined {
   const url = new URL(href, location.href);
+
   return url.origin === location.origin ? url.pathname + url.search : undefined;
 }
 
@@ -64,22 +73,35 @@ export function prefetchUrlOf(href: string, location: Pick<Location, 'href' | 'o
  * route that answered the page (`PageObject.route`) matches one of the patterns: a name (`user-profile.people` — the list,
  * whatever it is filtered by), or a prefix of names (`user-profile.*` — every route whose name starts with `user-profile.`).
  */
-export function isCurrentLink(page: { readonly url: string; readonly route?: string | undefined }, href: string, activeMatch?: string | readonly string[]): boolean {
+export function isCurrentLink(
+  page: { readonly url: string; readonly route?: string | undefined },
+  href: string,
+  activeMatch?: string | readonly string[],
+): boolean {
   if (activeMatch !== undefined && page.route !== undefined) {
     const patterns = typeof activeMatch === 'string' ? [activeMatch] : activeMatch;
+
     if (patterns.some((pattern) => matchesRouteName(pattern, page.route!))) return true;
   }
+
   const base = 'http://marmeon.invalid';
   let link: URL;
   let current: URL;
+
   try {
     link = new URL(href, new URL(page.url, base));
     current = new URL(page.url, base);
   } catch {
     return false;
   }
+
   if (link.origin !== current.origin || link.pathname !== current.pathname) return false;
-  const query = (url: URL) => [...url.searchParams].map(([key, value]) => `${key}=${value}`).sort().join('&');
+  const query = (url: URL) =>
+    [...url.searchParams]
+      .map(([key, value]) => `${key}=${value}`)
+      .sort()
+      .join('&');
+
   return query(link) === query(current);
 }
 
@@ -87,5 +109,6 @@ export function isCurrentLink(page: { readonly url: string; readonly route?: str
 export function matchesRouteName(pattern: string, name: string): boolean {
   if (pattern === '*') return true;
   if (pattern.endsWith('.*')) return name.startsWith(pattern.slice(0, -1));
+
   return pattern === name;
 }

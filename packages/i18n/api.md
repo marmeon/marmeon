@@ -98,7 +98,7 @@ export interface MessageLoader {
 // MessageOf
 export type MessageOf<K extends string> = K extends `${infer N}.${infer P}` ? N extends keyof Translations ? MessageAt<Translations[N], P> : string : string;
 // MessageParamsOf
-export type MessageParamsOf<M> = M extends string ? (string extends M ? Record<string, unknown> : Simplify<Text<M, [], {}>>) : Record<string, unknown>;
+export type MessageParamsOf<M> = M extends string ? string extends M ? Record<string, unknown> : Simplify<Text<M, [], {}>> : Record<string, unknown>;
 // MessageSyntaxError
 export declare class MessageSyntaxError extends SyntaxError {
     name: string;
@@ -177,7 +177,7 @@ type FirstPart<S extends string> = S extends `${infer First},${string}` ? First 
 // Placeholder
 type Placeholder<S extends string, Depth extends 0[], Out> = S extends `${infer Head}}${infer Rest}` ? Head extends `${infer Start}{${string}` ? Start extends `${infer Name},${infer Type},${string}` ? Branches<S extends `${Name},${Type},${infer Body}` ? Body : never, Depth, Add<Out, Name, Type>> : Out : Head extends `${infer Name},${infer Type}` ? Text<Rest, Depth, Add<Out, Name, FirstPart<Type>>> : Text<Rest, Depth, Add<Out, Head, ''>> : Out;
 // Prop
-type Prop<T, K extends string> = K extends keyof T ? T[K] : K extends `${infer N extends number}` ? (N extends keyof T ? T[N] : never) : never;
+type Prop<T, K extends string> = K extends keyof T ? T[K] : K extends `${infer N extends number}` ? N extends keyof T ? T[N] : never : never;
 // Segment
 type Segment = string | number;
 // Simplify
@@ -257,10 +257,10 @@ export interface MessageLoader {
 }
 // MessageOverrides
 export type MessageOverrides<T> = {
-    readonly [K in keyof T]?: T[K] extends string ? (string extends T[K] ? string : Keeps<keyof MessageParamsOf<T[K]> & string>) : MessageOverrides<T[K]>;
+    readonly [K in keyof T]?: T[K] extends string ? string extends T[K] ? string : Keeps<keyof MessageParamsOf<T[K]> & string> : MessageOverrides<T[K]>;
 };
 // MessageParamsOf
-export type MessageParamsOf<M> = M extends string ? (string extends M ? Record<string, unknown> : Simplify<Text<M, [], {}>>) : Record<string, unknown>;
+export type MessageParamsOf<M> = M extends string ? string extends M ? Record<string, unknown> : Simplify<Text<M, [], {}>> : Record<string, unknown>;
 // MessageSyntaxError
 export declare class MessageSyntaxError extends SyntaxError {
     name: string;
@@ -271,7 +271,7 @@ export type MessageTree = {
 };
 // Messages
 export type Messages<T> = {
-    readonly [K in keyof T]: T[K] extends string ? (string extends T[K] ? string : Keeps<keyof MessageParamsOf<T[K]> & string>) : Messages<T[K]>;
+    readonly [K in keyof T]: T[K] extends string ? string extends T[K] ? string : Keeps<keyof MessageParamsOf<T[K]> & string> : Messages<T[K]>;
 };
 // MessagesOf
 export type MessagesOf<N extends string> = N extends keyof Translations ? Translations[N] : MessageTree;
@@ -314,7 +314,7 @@ type Keeps<Names extends string> = [Names] extends [never] ? string : UnionToInt
 // Placeholder
 type Placeholder<S extends string, Depth extends 0[], Out> = S extends `${infer Head}}${infer Rest}` ? Head extends `${infer Start}{${string}` ? Start extends `${infer Name},${infer Type},${string}` ? Branches<S extends `${Name},${Type},${infer Body}` ? Body : never, Depth, Add<Out, Name, Type>> : Out : Head extends `${infer Name},${infer Type}` ? Text<Rest, Depth, Add<Out, Name, FirstPart<Type>>> : Text<Rest, Depth, Add<Out, Head, ''>> : Out;
 // Prop
-type Prop<T, K extends string> = K extends keyof T ? T[K] : K extends `${infer N extends number}` ? (N extends keyof T ? T[N] : never) : never;
+type Prop<T, K extends string> = K extends keyof T ? T[K] : K extends `${infer N extends number}` ? N extends keyof T ? T[N] : never : never;
 // Segment
 type Segment = string | number;
 // Simplify

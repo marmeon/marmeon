@@ -19,7 +19,11 @@ if (typeof document !== 'undefined') {
   const requestId = document.querySelector('meta[name="marmeon-devtools"]')?.getAttribute('content') || undefined;
   // Errors of the page go to the dev server over Vite's HMR channel; a page without it (no dev server behind) reports nothing.
   const hot = (import.meta as { hot?: { send(event: string, data: unknown): void } }).hot;
-  installBrowserLog(globalThis, hot && ((report) => hot.send(BROWSER_LOG_EVENT, report)), { requestId, page: () => location.pathname + location.search });
+
+  installBrowserLog(globalThis, hot && ((report) => hot.send(BROWSER_LOG_EVENT, report)), {
+    requestId,
+    page: () => location.pathname + location.search,
+  });
   installDevtoolsHook(globalThis as DevtoolsGlobal, ({ navigator, api }) => {
     api.record.document(navigator.page.url, requestId);
     // Drawn once the body is there, outside the app's root (never in what React hydrates) — after the render that made the navigator.
@@ -27,6 +31,7 @@ if (typeof document !== 'undefined') {
       bar?.destroy();
       bar = new DevtoolsBar({ navigator, api });
     };
+
     if (document.body) queueMicrotask(mount);
     else document.addEventListener('DOMContentLoaded', mount, { once: true });
   });

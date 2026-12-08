@@ -40,12 +40,24 @@ const entries = channels.event('log');
  * @internal
  */
 export const FRAMEWORK_LOG_FIELDS: ReadonlySet<string> = new Set([
-  'level', 'time', 'msg', 'appEnv', 'requestId', 'job', 'jobId', 'attempt', 'task', 'trace_id', 'span_id', 'trace_flags',
+  'level',
+  'time',
+  'msg',
+  'appEnv',
+  'requestId',
+  'job',
+  'jobId',
+  'attempt',
+  'task',
+  'trace_id',
+  'span_id',
+  'trace_flags',
 ]);
 
 /** `context` with its keys that name a {@link FRAMEWORK_LOG_FIELDS} entry written as `context.<key>`; `context` itself when none does. @internal */
 export function withoutFrameworkFields(context: LogContext): LogContext {
   let renamed: Record<string, unknown> | undefined;
+
   for (const key of Object.keys(context)) {
     if (!FRAMEWORK_LOG_FIELDS.has(key)) continue;
     renamed ??= { ...context };
@@ -53,6 +65,7 @@ export function withoutFrameworkFields(context: LogContext): LogContext {
     // A `context.<key>` the caller wrote itself stays: the value under the framework's name is dropped, never written as the field.
     if (!(`context.${key}` in context)) renamed[`context.${key}`] = context[key];
   }
+
   return renamed ?? context;
 }
 
@@ -67,6 +80,7 @@ export class LogContextSources {
   /** Adds a source; returns a function that removes it (a provider's `shutdown()`). */
   add(source: () => LogContext | undefined): () => void {
     this.#sources.add(source);
+
     return () => {
       this.#sources.delete(source);
     };
@@ -75,14 +89,17 @@ export class LogContextSources {
   /** The fields each source adds now, one entry per source that adds any — for a reader that judges every part on its own. @internal */
   parts(): LogContext[] {
     const parts: LogContext[] = [];
+
     for (const source of this.#sources) {
       try {
         const fields = source();
+
         if (fields) parts.push(fields);
       } catch {
         // A source must never cost a log entry.
       }
     }
+
     return parts;
   }
 
@@ -90,8 +107,10 @@ export class LogContextSources {
   current(): LogContext | undefined {
     if (this.#sources.size === 0) return undefined;
     let merged: Record<string, unknown> | undefined;
+
     for (const source of this.#sources) {
       let fields: LogContext | undefined;
+
       try {
         fields = source();
         if (fields) merged = { ...merged, ...fields };
@@ -99,6 +118,7 @@ export class LogContextSources {
         // A source must never cost a log entry (nor may a getter of what it returns).
       }
     }
+
     return merged;
   }
 }
@@ -114,6 +134,7 @@ export function logContextSourcesOf(app: Application | undefined): LogContextSou
  */
 function codePointOf(char: string): string {
   const code = char.codePointAt(0)!;
+
   return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
 }
 
@@ -159,7 +180,9 @@ export const UNREADABLE_PART: Readonly<Record<string, unknown>> = Object.freeze(
 export function redactedLogPart(redactor: Redactor, part: LogContext, probe = false): Record<string, unknown> | undefined {
   try {
     const redacted = redactor.log(part);
+
     if (probe) serialize(redacted);
+
     return redacted;
   } catch {
     return undefined;
@@ -167,10 +190,16 @@ export function redactedLogPart(redactor: Redactor, part: LogContext, probe = fa
 }
 
 /** The request's or job's context and the fields of each log context source of `app`, each part redacted on its own ({@link redactedLogPart}). @internal */
-export function redactedFrameworkFields(redactor: Redactor, app: Application | undefined, probe = false): Record<string, unknown> {
+export function redactedFrameworkFields(
+  redactor: Redactor,
+  app: Application | undefined,
+  probe = false,
+): Record<string, unknown> {
   const out: Record<string, unknown> = { ...(redactedLogPart(redactor, currentLogContext(), probe) ?? UNREADABLE_PART) };
   const sources = logContextSourcesOf(app);
+
   if (sources) for (const part of sources.parts()) Object.assign(out, redactedLogPart(redactor, part, probe) ?? UNREADABLE_PART);
+
   return out;
 }
 
@@ -194,24 +223,32 @@ export class ConsoleLogger implements Logger {
   debug(message: string, context?: LogContext): void {
     this.#write('debug', message, context);
   }
+
   info(message: string, context?: LogContext): void {
     this.#write('info', message, context);
   }
+
   warn(message: string, context?: LogContext): void {
     this.#write('warn', message, context);
   }
+
   error(message: string, context?: LogContext): void {
     this.#write('error', message, context);
   }
+
   child(bindings: LogContext): Logger {
     // Read once, here: a getter or `toJSON` of the app's own that throws must not fail every later log call of the child.
     let merged: LogContext | undefined;
+
     try {
       merged = { ...this.#bindings, ...bindings };
     } catch {
       merged = undefined;
     }
-    if (merged === undefined || redactedLogPart(this.#redactor, merged, true) === undefined) merged = { ...this.#bindings, ...UNREADABLE_PART };
+
+    if (merged === undefined || redactedLogPart(this.#redactor, merged, true) === undefined)
+      merged = { ...this.#bindings, ...UNREADABLE_PART };
+
     return new ConsoleLogger(merged, this.#app);
   }
 
@@ -224,6 +261,7 @@ export class ConsoleLogger implements Logger {
         // The entry is still written below.
       }
     }
+
     // Each part is judged on its own, so a failing one costs only itself and the framework's (the request's id, the task) stay on
     // the line. The call's context is redacted before its framework-named keys are renamed: a name the app redacts (`msg`) is
     // judged as written. Written once; only when that fails are the parts probed one by one.
@@ -233,6 +271,7 @@ export class ConsoleLogger implements Logger {
       ...(redactedLogPart(this.#redactor, this.#bindings, probe) ?? UNREADABLE_PART),
     });
     let json: string;
+
     try {
       json = serialize(parts(false));
     } catch {
@@ -242,7 +281,9 @@ export class ConsoleLogger implements Logger {
         json = serialize({ ...UNREADABLE_PART });
       }
     }
+
     const line = escapeControls(`[${level}] ${message}${json === '{}' ? '' : ` ${json}`}`);
+
     (everythingToStderr || level === 'error' || level === 'warn' ? console.error : console.log)(line);
   }
 }

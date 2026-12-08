@@ -73,13 +73,21 @@ export interface MergeProp<T, S extends MergeStrategy = MergeStrategy> extends P
  * (`'user.id'`) —, of a paginator's items (`'data.id'` of `{ data: User[], meta }`, which `merge` appends by its `data`), or, for
  * `deepMerge`, the path to a key of the items of an array inside it.
  */
-export type MatchKey<T, S extends MergeStrategy> = S extends 'deepMerge' ? DeepItemKey<T, []> : T extends { readonly data: readonly unknown[] } ? `data.${ItemKey<T['data']>}` : ItemKey<T>;
+export type MatchKey<T, S extends MergeStrategy> = S extends 'deepMerge'
+  ? DeepItemKey<T, []>
+  : T extends { readonly data: readonly unknown[] }
+    ? `data.${ItemKey<T['data']>}`
+    : ItemKey<T>;
 
 /** A key of the items of array `T`, or a path into them one object deep (`user.id`). */
 type ItemKey<T> = T extends readonly (infer E)[] ? (E extends object ? ItemPath<E> : never) : never;
 
 type ItemPath<E> = {
-  [K in keyof E & string]: E[K] extends readonly unknown[] | Date | ((...args: never) => unknown) ? K : E[K] extends object ? K | `${K}.${keyof E[K] & string}` : K;
+  [K in keyof E & string]: E[K] extends readonly unknown[] | Date | ((...args: never) => unknown)
+    ? K
+    : E[K] extends object
+      ? K | `${K}.${keyof E[K] & string}`
+      : K;
 }[keyof E & string];
 
 type DeepItemKey<T, Depth extends unknown[]> = Depth['length'] extends 4
@@ -134,7 +142,15 @@ export interface MergingDeferredProp<T, S extends MergeStrategy = MergeStrategy>
  */
 export function defer<R>(resolve: () => R, group = 'default'): DeferredProp<Awaited<R>> {
   const merging = (strategy: MergeStrategy, match: readonly string[]): MergingDeferredProp<Awaited<R>> =>
-    ({ [PROP]: 'defer', group, resolve, strategy, match, matchOn: (...keys: string[]) => merging(strategy, [...match, ...keys]) }) as MergingDeferredProp<Awaited<R>>;
+    ({
+      [PROP]: 'defer',
+      group,
+      resolve,
+      strategy,
+      match,
+      matchOn: (...keys: string[]) => merging(strategy, [...match, ...keys]),
+    }) as MergingDeferredProp<Awaited<R>>;
+
   return {
     [PROP]: 'defer',
     group,
@@ -156,7 +172,16 @@ export interface OnceOptions {
 }
 
 /** Values JSON keeps as they are — what a once prop may hold (the browser keeps it as it arrived, and uses it for every page). */
-type Unstorable = undefined | symbol | bigint | ((...args: never[]) => unknown) | ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> | WeakMap<object, unknown> | WeakSet<object> | Promise<unknown>;
+type Unstorable =
+  | undefined
+  | symbol
+  | bigint
+  | ((...args: never[]) => unknown)
+  | ReadonlyMap<unknown, unknown>
+  | ReadonlySet<unknown>
+  | WeakMap<object, unknown>
+  | WeakSet<object>
+  | Promise<unknown>;
 
 /** The first part of `T` that JSON cannot carry, or `never` when it all can. */
 type UnstorablePart<T, Depth extends unknown[] = []> = Depth['length'] extends 6
@@ -188,9 +213,17 @@ export type CheckOnceValue<T> = [UnstorablePart<T>] extends [never]
  */
 export function once<R>(resolve: () => R & CheckOnceValue<Awaited<R>>, options: OnceOptions = {}): OnceProp<Awaited<R>> {
   if (Object.hasOwn(options, 'ttl')) {
-    throw new TypeError('once(): `ttl` (milliseconds) was renamed `for`, a Duration where a number is seconds — `{ ttl: 60_000 }` is `{ for: { minutes: 1 } }` (see docs/responses.md#once-props).');
+    throw new TypeError(
+      'once(): `ttl` (milliseconds) was renamed `for`, a Duration where a number is seconds — `{ ttl: 60_000 }` is `{ for: { minutes: 1 } }` (see docs/responses.md#once-props).',
+    );
   }
-  return { [PROP]: 'once', resolve, key: options.key, expiresInMs: options.for === undefined ? undefined : durationToMilliseconds(options.for) } as unknown as OnceProp<Awaited<R>>;
+
+  return {
+    [PROP]: 'once',
+    resolve,
+    key: options.key,
+    expiresInMs: options.for === undefined ? undefined : durationToMilliseconds(options.for),
+  } as unknown as OnceProp<Awaited<R>>;
 }
 
 /** A prop sent with every response, partial reloads included (the shared `errors` are one). */
@@ -199,7 +232,12 @@ export function always<V>(value: V): AlwaysProp<Unlazy<V>> {
 }
 
 function mergeProp(kind: MergeStrategy, value: unknown, match: readonly string[]): MergeProp<unknown> {
-  return { [PROP]: kind, value, match, matchOn: (...keys: string[]) => mergeProp(kind, value, [...match, ...keys]) } as unknown as MergeProp<unknown>;
+  return {
+    [PROP]: kind,
+    value,
+    match,
+    matchOn: (...keys: string[]) => mergeProp(kind, value, [...match, ...keys]),
+  } as unknown as MergeProp<unknown>;
 }
 
 /**
@@ -219,11 +257,14 @@ export function deepMerge<V>(value: V): MergeProp<Unlazy<V>, 'deepMerge'> {
 /** How a sent prop is merged by the browser (and on which keys), or undefined when it replaces. */
 export function mergeOf(value: unknown): { strategy: MergeStrategy; match: readonly string[] } | undefined {
   const kind = propKind(value);
+
   if (kind === 'merge' || kind === 'deepMerge') return { strategy: kind, match: (value as MergeProp<unknown>).match };
   if (kind === 'defer' && 'strategy' in (value as object)) {
     const { strategy, match } = value as MergingDeferredProp<unknown>;
+
     return { strategy, match };
   }
+
   return undefined;
 }
 
@@ -254,7 +295,13 @@ function unlazy(value: unknown): unknown {
 
 /** A prop as the view receives it (before serialization): wrappers unwrapped, `optional`/`defer` possibly missing. */
 export type ResolvedProp<V> =
-  V extends PageProp<infer K, infer T> ? (K extends 'optional' | 'defer' ? T | undefined : T) : V extends () => infer R ? Awaited<R> : V;
+  V extends PageProp<infer K, infer T>
+    ? K extends 'optional' | 'defer'
+      ? T | undefined
+      : T
+    : V extends () => infer R
+      ? Awaited<R>
+      : V;
 
 /** All props of a view, as the view receives them (before serialization). */
 export type ResolvedProps<P> = { [K in keyof P]: ResolvedProp<P[K]> };

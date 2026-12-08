@@ -3,8 +3,10 @@ import { defineRoutes, everyone, Router, type RouteDefinitions } from './index.t
 import { RouteDefinition } from './route-definition.ts';
 
 const web = (...files: RouteDefinitions[]) => new Router().load({ group: 'web' }, ...files);
-const loadedTwice = (first: RouteDefinitions, second: RouteDefinitions) => () => new Router().load({ group: 'web' }, first).load({ group: 'web' }, second);
-const open = (register: (Route: Parameters<RouteDefinitions['register']>[0]) => void): RouteDefinitions => defineRoutes((Route) => register(Route.authorize(everyone)));
+const loadedTwice = (first: RouteDefinitions, second: RouteDefinitions) => () =>
+  new Router().load({ group: 'web' }, first).load({ group: 'web' }, second);
+const open = (register: (Route: Parameters<RouteDefinitions['register']>[0]) => void): RouteDefinitions =>
+  defineRoutes((Route) => register(Route.authorize(everyone)));
 const paths = (routes: readonly RouteDefinition[]) => routes.map((route) => route.path);
 
 const fallbackAt = (prefix: string) => open((Route) => void Route.prefix(prefix).fallback(() => `fallback ${prefix}`));
@@ -12,14 +14,29 @@ const rest = (path: string) => open((Route) => void Route.get(path, () => 'rest'
 
 describe('Route.fallback()', () => {
   it('is a GET route at /:path* under the prefix, and a named one like any other', () => {
-    const router = web(open((Route) => void Route.prefix('/help').name('help.').fallback(() => 'x').name('page')));
+    const router = web(
+      open(
+        (Route) =>
+          void Route.prefix('/help')
+            .name('help.')
+            .fallback(() => 'x')
+            .name('page'),
+      ),
+    );
     const [route] = router.routes;
+
     expect([route!.methods, route!.path, route!.routeName]).toEqual([['GET'], '/help/:path*', 'help.page']);
     expect(router.isFallback(route!)).toBe(true);
   });
 
   it('keeps fallbacks out of registrationOrder and lists them with the longest prefix first', () => {
-    const router = web(fallbackAt('/'), open((Route) => void Route.get('/notes', () => 'n')), fallbackAt('/help'), fallbackAt('/help/api'));
+    const router = web(
+      fallbackAt('/'),
+      open((Route) => void Route.get('/notes', () => 'n')),
+      fallbackAt('/help'),
+      fallbackAt('/help/api'),
+    );
+
     expect(paths(router.registrationOrder)).toEqual(['/notes']);
     expect(paths(router.fallbacks)).toEqual(['/help/api/:path*', '/help/:path*', '/:path*']);
     expect(paths(router.routes)).toHaveLength(4);
@@ -29,6 +46,7 @@ describe('Route.fallback()', () => {
     const router = web(open((Route) => void Route.prefix('/help').fallback((ctx) => `path=${ctx.params.path}`)));
     const [route] = router.fallbacks;
     const run = (url: string) => router.dispatch(route!, { request: new Request(`http://localhost${url}`), params: {} });
+
     expect(await (await run('/help')).text()).toBe('path=');
     expect(await (await run('/help/a/b')).text()).toBe('path=a/b');
     await expect(run('/help//x')).rejects.toMatchObject({ status: 404 });
@@ -36,14 +54,17 @@ describe('Route.fallback()', () => {
 
   it('is not made by a route that merely looks like one, nor by a definition built by hand', () => {
     const router = web(open((Route) => void Route.get('/:path*', () => 'x')));
+
     expect(router.isFallback(router.routes[0]!)).toBe(false);
     const byHand = new RouteDefinition({ methods: ['GET'], path: '/:path*', action: () => 'x', middleware: [], namePrefix: '' });
+
     expect(router.isFallback(byHand)).toBe(false);
     expect(Object.keys(router.routes[0]!)).not.toContain('fallback');
   });
 
   it('is an undecided route without authorize, like any other', () => {
     const router = web(defineRoutes((Route) => void Route.fallback(() => 'x')));
+
     expect(router.accessProblems().map((problem) => problem.kind)).toEqual(['undecided']);
   });
 
@@ -54,12 +75,20 @@ describe('Route.fallback()', () => {
 
 describe('what a fallback refuses', () => {
   it('a second fallback for a prefix, naming both places', () => {
-    expect(() => web(fallbackAt('/'), fallbackAt('/'))).toThrow(/H15.*Two fallbacks answer the root: .*fallback\.test\.ts.* and .*fallback\.test\.ts/s);
-    expect(() => web(fallbackAt('/help'), open((Route) => void Route.prefix('/help').fallback(() => 'y')))).toThrow(/Two fallbacks answer \/help/);
+    expect(() => web(fallbackAt('/'), fallbackAt('/'))).toThrow(
+      /H15.*Two fallbacks answer the root: .*fallback\.test\.ts.* and .*fallback\.test\.ts/s,
+    );
+    expect(() =>
+      web(
+        fallbackAt('/help'),
+        open((Route) => void Route.prefix('/help').fallback(() => 'y')),
+      ),
+    ).toThrow(/Two fallbacks answer \/help/);
   });
 
   it('a second fallback loaded by another load() call', () => {
     const router = new Router().load({ group: 'web' }, fallbackAt('/'));
+
     expect(() => router.load({ group: 'web' }, fallbackAt('/'))).toThrow(/H15.*Two fallbacks/s);
   });
 
@@ -67,20 +96,29 @@ describe('what a fallback refuses', () => {
     expect(() => web(open((Route) => void Route.prefix('/:tenant').fallback(() => 'x')))).toThrow(/H15.*no parameter/s);
   });
 
-  it.each(['/assets', '/assets/app'])('a prefix under the build\'s files (%s)', (prefix) => {
+  it.each(['/assets', '/assets/app'])("a prefix under the build's files (%s)", (prefix) => {
     expect(() => web(fallbackAt(prefix))).toThrow(/H15.*build's files/s);
     // Hono matches the case: `/Assets` is no path of the build.
     expect(() => web(fallbackAt('/Assets'))).not.toThrow();
     expect(() => web(fallbackAt('/assetsx'))).not.toThrow();
   });
 
-  it('a prefix under the framework\'s paths', () => {
+  it("a prefix under the framework's paths", () => {
     expect(() => web(fallbackAt('/_marmeon'))).toThrow(/H15|belong to the framework/);
     expect(() => web(fallbackAt('/_marmeon/x'))).toThrow(/belong to the framework/);
   });
 
   it('a prefix with a parameter other than the locale, also under localized()', () => {
-    expect(() => web(open((Route) => void Route.localized().prefix('/:tenant').fallback(() => 'x')))).toThrow(/H15.*no parameter besides the locale/s);
+    expect(() =>
+      web(
+        open(
+          (Route) =>
+            void Route.localized()
+              .prefix('/:tenant')
+              .fallback(() => 'x'),
+        ),
+      ),
+    ).toThrow(/H15.*no parameter besides the locale/s);
   });
 
   it('a group other than web', () => {
@@ -100,10 +138,14 @@ describe('what a fallback refuses', () => {
     // Two separate loads, as two modules or a package's boot() make them: each order is checked when the later one arrives.
     expect(loadedTwice(rest(plain), fallbackAt(prefix))).toThrow(/H15.*never answer/s);
     expect(loadedTwice(fallbackAt(prefix), rest(plain))).toThrow(/H15.*never answer/s);
-    expect(() => web(open((Route) => {
-      Route.prefix(prefix).fallback(() => 'f');
-      Route.get(plain, () => 'r');
-    }))).toThrow(/H15/);
+    expect(() =>
+      web(
+        open((Route) => {
+          Route.prefix(prefix).fallback(() => 'f');
+          Route.get(plain, () => 'r');
+        }),
+      ),
+    ).toThrow(/H15/);
   });
 
   const greedy: [string, string, string][] = [
@@ -152,10 +194,16 @@ describe('what a fallback refuses', () => {
       expect(() => web(rest(`/help/:x{${constraint}}`), fallbackAt('/help')), constraint).not.toThrow();
       expect(() => web(rest(`/:x{${constraint}}`), fallbackAt('/help')), constraint).not.toThrow();
     }
+
     expect(() => web(rest('/:page{.+}'))).not.toThrow();
   });
 
-  const localizedRest = open((Route) => void Route.localized().prefix('/docs').get('/:page*', () => 'docs'));
+  const localizedRest = open(
+    (Route) =>
+      void Route.localized()
+        .prefix('/docs')
+        .get('/:page*', () => 'docs'),
+  );
 
   it('counts the address without a locale of a localized rest route: it redirects everything below its prefix — in both orders', () => {
     expect(loadedTwice(localizedRest, fallbackAt('/docs'))).toThrow(/H15.*the address without a locale of/s);
@@ -186,36 +234,64 @@ describe('what a fallback refuses', () => {
   });
 });
 
-const localizedAt = (prefix: string) => open((Route) => void Route.localized().prefix(prefix).fallback(() => `localized ${prefix}`));
+const localizedAt = (prefix: string) =>
+  open(
+    (Route) =>
+      void Route.localized()
+        .prefix(prefix)
+        .fallback(() => `localized ${prefix}`),
+  );
 
 describe('Route.localized().fallback()', () => {
   it('is one route at /:locale/:path*, and under a prefix after it', () => {
     const router = web(localizedAt('/'), localizedAt('/blog'));
+
     expect(paths(router.routes).sort()).toEqual(['/:locale/:path*', '/:locale/blog/:path*']);
     expect(router.routes.every((route) => route.localized && router.isFallback(route))).toBe(true);
   });
 
   it('gives the controller the locale and the path below the prefix', async () => {
-    const router = web(open((Route) => void Route.localized().prefix('/blog').fallback((ctx) => `${ctx.params.locale}|${ctx.params.path}`)));
+    const router = web(
+      open(
+        (Route) =>
+          void Route.localized()
+            .prefix('/blog')
+            .fallback((ctx) => `${ctx.params.locale}|${ctx.params.path}`),
+      ),
+    );
     const [route] = router.routes;
-    const run = (url: string, locale = 'de') => router.dispatch(route!, { request: new Request(`http://localhost${url}`), params: { locale } });
+    const run = (url: string, locale = 'de') =>
+      router.dispatch(route!, { request: new Request(`http://localhost${url}`), params: { locale } });
+
     expect(await (await run('/de/blog')).text()).toBe('de|');
     expect(await (await run('/en/blog/a/b', 'en')).text()).toBe('en|a/b');
   });
 
   it('adds its address without a locale to the fallbacks, and keeps it out of registrationOrder', () => {
-    const router = web(localizedAt('/'), open((Route) => void Route.localized().get('/about', () => 'a')), localizedAt('/blog'));
+    const router = web(
+      localizedAt('/'),
+      open((Route) => void Route.localized().get('/about', () => 'a')),
+      localizedAt('/blog'),
+    );
+
     expect(paths(router.registrationOrder)).toEqual(['/:locale/about', '/about']);
     expect(paths(router.fallbacks)).toEqual(['/:locale/blog/:path*', '/blog/:path*', '/:locale/:path*', '/:path*']);
-    expect(router.fallbacks.filter((route) => route.generatedFrom).map((route) => route.generatedFrom!.path)).toEqual(['/:locale/blog/:path*', '/:locale/:path*']);
+    expect(router.fallbacks.filter((route) => route.generatedFrom).map((route) => route.generatedFrom!.path)).toEqual([
+      '/:locale/blog/:path*',
+      '/:locale/:path*',
+    ]);
   });
 });
 
 describe('a localized fallback next to one without a locale', () => {
   it('refuses the same prefix, naming both places — in both orders of loading', () => {
     for (const prefix of ['/', '/blog']) {
-      expect(() => web(localizedAt(prefix), fallbackAt(prefix))).toThrow(/H15.*Two fallbacks answer.*fallback\.test\.ts.* and .*fallback\.test\.ts.*under a locale also takes the address without one/s);
-      expect(() => web(fallbackAt(prefix), localizedAt(prefix))).toThrow(/H15.*Two fallbacks answer.*under a locale also takes the address without one/s);
+      expect(() => web(localizedAt(prefix), fallbackAt(prefix))).toThrow(
+        /H15.*Two fallbacks answer.*fallback\.test\.ts.* and .*fallback\.test\.ts.*under a locale also takes the address without one/s,
+      );
+      expect(() => web(fallbackAt(prefix), localizedAt(prefix))).toThrow(
+        /H15.*Two fallbacks answer.*under a locale also takes the address without one/s,
+      );
       // Two separate loads, as two modules or a package's boot() make them.
       expect(loadedTwice(localizedAt(prefix), fallbackAt(prefix))).toThrow(/H15.*Two fallbacks answer/s);
       expect(loadedTwice(fallbackAt(prefix), localizedAt(prefix))).toThrow(/H15.*Two fallbacks answer/s);
@@ -235,17 +311,22 @@ describe('a localized fallback next to one without a locale', () => {
 
   it('sorts a localized root between the literal prefix and its own address without a locale', () => {
     const router = web(localizedAt('/'), fallbackAt('/legacy'));
+
     expect(paths(router.fallbacks)).toEqual(['/legacy/:path*', '/:locale/:path*', '/:path*']);
-    expect(paths(web(fallbackAt('/legacy'), localizedAt('/')).fallbacks)).toEqual(['/legacy/:path*', '/:locale/:path*', '/:path*']);
+    expect(paths(web(fallbackAt('/legacy'), localizedAt('/')).fallbacks)).toEqual([
+      '/legacy/:path*',
+      '/:locale/:path*',
+      '/:path*',
+    ]);
   });
 
-  it('refuses a localized prefix under the framework\'s paths: the address without a locale could never answer', () => {
+  it("refuses a localized prefix under the framework's paths: the address without a locale could never answer", () => {
     expect(() => web(localizedAt('/_marmeon'))).toThrow(/H15.*belongs to the framework/s);
     expect(() => web(localizedAt('/_MARMEON/x'))).toThrow(/H15.*belongs to the framework/s);
     expect(() => web(localizedAt('/_marmeonx'))).not.toThrow();
   });
 
-  it('refuses a localized prefix under the build\'s files: the address without a locale would never answer', () => {
+  it("refuses a localized prefix under the build's files: the address without a locale would never answer", () => {
     expect(() => web(localizedAt('/assets'))).toThrow(/H15.*build's files/s);
   });
 });
@@ -276,7 +357,9 @@ describe('what covers a localized fallback', () => {
           Route.get('/kontakt', () => 'k');
           Route.localized().get('/about', () => 'a');
           Route.localized().get('/blog/:slug', () => 'b');
-          Route.localized().prefix('/docs').get('/:x*', () => 'd');
+          Route.localized()
+            .prefix('/docs')
+            .get('/:x*', () => 'd');
         }),
         localizedAt('/'),
         localizedAt('/blog'),

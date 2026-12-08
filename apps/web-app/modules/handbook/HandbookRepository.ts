@@ -42,7 +42,12 @@ export class HandbookRepository {
       const saved =
         id === undefined
           ? await this.#db.insertInto('handbook_articles').values(values).returning('id').executeTakeFirstOrThrow()
-          : await this.#db.updateTable('handbook_articles').set({ ...values, updated_at: this.#now() }).where('id', '=', id).returning('id').executeTakeFirst();
+          : await this.#db
+              .updateTable('handbook_articles')
+              .set({ ...values, updated_at: this.#now() })
+              .where('id', '=', id)
+              .returning('id')
+              .executeTakeFirst();
       // `index()` reads the row again through ArticleIndex.source() and removes it from the index when includes() refuses it.
       if (saved) await this.#search.index(ArticleIndex, saved.id);
       return saved?.id;
@@ -58,7 +63,12 @@ export class HandbookRepository {
       const saved =
         id === undefined
           ? await this.#db.insertInto('handbook_faqs').values(values).returning('id').executeTakeFirstOrThrow()
-          : await this.#db.updateTable('handbook_faqs').set({ ...values, updated_at: this.#now() }).where('id', '=', id).returning('id').executeTakeFirst();
+          : await this.#db
+              .updateTable('handbook_faqs')
+              .set({ ...values, updated_at: this.#now() })
+              .where('id', '=', id)
+              .returning('id')
+              .executeTakeFirst();
       if (saved) await this.#search.index(FaqIndex, saved.id);
       return saved?.id;
     });
@@ -69,14 +79,29 @@ export class HandbookRepository {
    * the publication of the indexes and the audience of the search's filter, so a row unpublished or moved to another audience
    * since it was indexed is left out (on a driver that writes through the queue, until its sync job runs).
    */
-  async entriesFor(hits: readonly SearchHit<typeof ArticleIndex | typeof FaqIndex>[], audiences: readonly Audience[]): Promise<HandbookEntry[]> {
+  async entriesFor(
+    hits: readonly SearchHit<typeof ArticleIndex | typeof FaqIndex>[],
+    audiences: readonly Audience[],
+  ): Promise<HandbookEntry[]> {
     const articleIds = hits.flatMap((hit) => (hit.index === ArticleIndex.index ? [hit.key] : []));
     const faqIds = hits.flatMap((hit) => (hit.index === FaqIndex.index ? [hit.key] : []));
     const articles = articleIds.length
-      ? await this.#db.selectFrom('handbook_articles').select(['id', 'title']).where('id', 'in', articleIds).where('published_at', 'is not', null).where('audience', 'in', audiences).execute()
+      ? await this.#db
+          .selectFrom('handbook_articles')
+          .select(['id', 'title'])
+          .where('id', 'in', articleIds)
+          .where('published_at', 'is not', null)
+          .where('audience', 'in', audiences)
+          .execute()
       : [];
     const faqs = faqIds.length
-      ? await this.#db.selectFrom('handbook_faqs').select(['id', 'question']).where('id', 'in', faqIds).where('published_at', 'is not', null).where('audience', 'in', audiences).execute()
+      ? await this.#db
+          .selectFrom('handbook_faqs')
+          .select(['id', 'question'])
+          .where('id', 'in', faqIds)
+          .where('published_at', 'is not', null)
+          .where('audience', 'in', audiences)
+          .execute()
       : [];
     const articleTitles = new Map(articles.map((row) => [row.id, row.title]));
     const faqTitles = new Map(faqs.map((row) => [row.id, row.question]));

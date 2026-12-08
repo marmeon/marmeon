@@ -7,7 +7,9 @@ import { passwordMessage } from './password-message.ts';
 
 export const RegisterPasskeyRequest = defineRequest({
   schema: r.object({
-    response: r.value<RegistrationResponseJSON>((value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.passkeys.registerFailed')),
+    response: r.value<RegistrationResponseJSON>((value) =>
+      typeof value === 'object' && value !== null && !Array.isArray(value) ? undefined : 'office.passkeys.registerFailed',
+    ),
     name: r.string().trim().max(100).default(''),
     // Every passkey asks for the password: a passkey outlives a password change, so a stolen session must not be able to add one.
     password: r.string().required().max(4096),
@@ -30,6 +32,7 @@ export class RegisterOfficePasskeyController extends Controller {
 
   async handle(ctx: ContextOf<typeof RegisterPasskeyRequest>) {
     const done = await this.#passkeys.register(ctx.body.response, ctx.body.name, ctx.body.password);
+
     if (done.ok) return this.json({ recoveryCodes: done.value.recoveryCodes });
     switch (done.error.kind) {
       case 'invalid-password':

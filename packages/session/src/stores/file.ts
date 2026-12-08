@@ -46,12 +46,15 @@ export class FileSessionStore extends SessionStore {
   async read(key: string): Promise<StoredSession | undefined> {
     const file = this.#path(key);
     let text: string;
+
     try {
       text = await readFile(file, 'utf8');
     } catch {
       return undefined; // missing: a new session starts
     }
+
     let stored = parse(text);
+
     if (!stored) {
       // Torn by a write in progress — or broken for good, then a new session starts. Never guess: wait for the writer.
       try {
@@ -61,27 +64,35 @@ export class FileSessionStore extends SessionStore {
         throw error;
       }
     }
+
     return stored && stored.expires > this.#clock.now() ? { data: stored.data, version: stored.version } : undefined;
   }
 
   async write(key: string, data: string, { expectedVersion, lifetimeSeconds }: SessionWrite): Promise<SessionWriteResult> {
     const file = this.#path(key);
+
     if (expectedVersion === undefined) return this.#create(file, data, lifetimeSeconds);
+
     return this.#guarded(file, async () => {
       let handle;
+
       try {
         handle = await open(file, 'r+');
       } catch (error) {
         if ((error as { code?: unknown }).code === 'ENOENT') return 'gone'; // destroyed meanwhile
         throw error;
       }
+
       try {
         const current = parse(await handle.readFile('utf8'));
+
         if (!current || current.expires <= this.#clock.now()) return 'gone'; // expired (or broken): not brought back
         if (current.version !== expectedVersion) return 'conflict';
         await handle.write(this.#record(data, current.version + 1, lifetimeSeconds), 0, 'utf8');
         const now = new Date(this.#clock.now());
+
         await handle.utimes(now, now); // the last activity, on the store's clock — what `gc` goes by
+
         return 'written';
       } finally {
         await handle.close();
@@ -96,10 +107,12 @@ export class FileSessionStore extends SessionStore {
   /** By modification time (the last write, on the store's clock): no file is read. */
   async gc(lifetimeSeconds: number): Promise<number> {
     let removed = 0;
+
     for (const name of await readdir(this.#directory)) {
       // Only what this store writes: a session file or a `#create` leftover. The folder may be shared, and the kit tracks a .gitignore in it.
       if (!SESSION_KEY.test(name) && !OWN_TEMPORARY.test(name)) continue;
       const file = join(this.#directory, name);
+
       try {
         if ((await stat(file)).mtimeMs + lifetimeSeconds * 1000 < this.#clock.now()) {
           await rm(file, { force: true });
@@ -109,17 +122,21 @@ export class FileSessionStore extends SessionStore {
         // Removed concurrently.
       }
     }
+
     return removed;
   }
 
   /** A new key: written whole to a temporary file, then linked into place — never over an existing session. */
   async #create(file: string, data: string, lifetimeSeconds: number): Promise<SessionWriteResult> {
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+
     await writeFile(temporary, this.#record(data, 1, lifetimeSeconds), { mode: 0o600 });
     try {
       const now = new Date(this.#clock.now());
+
       await utimes(temporary, now, now);
       await link(temporary, file);
+
       return 'written';
     } catch (error) {
       if ((error as { code?: unknown }).code === 'EEXIST') return 'conflict';
@@ -131,18 +148,23 @@ export class FileSessionStore extends SessionStore {
 
   /** Runs `work` while holding the guard of `file` — one writer (process or call) at a time per session. */
   async #guarded<T>(file: string, work: () => Promise<T>): Promise<T> {
-    return withFileGuard(file, work, { staleMs: STALE_GUARD_MS, timeoutMs: GUARD_TIMEOUT_MS, busy: (seconds) => `The session file ${file} stayed busy for ${seconds} s.` });
+    return withFileGuard(file, work, {
+      staleMs: STALE_GUARD_MS,
+      timeoutMs: GUARD_TIMEOUT_MS,
+      busy: (seconds) => `The session file ${file} stayed busy for ${seconds} s.`,
+    });
   }
-
 
   #record(data: string, version: number, lifetimeSeconds: number): string {
     // JSON.stringify never writes a raw line break: the record is exactly the first line.
     const expires = this.#clock.now() + lifetimeSeconds * 1000;
+
     return `${JSON.stringify({ check: digest(expires, version, data), expires, version, data } satisfies Stored)}\n`;
   }
 
   #path(key: string): string {
     if (!SESSION_KEY.test(key)) throw new Error(`Invalid session key "${key}".`);
+
     return join(this.#directory, key);
   }
 }
@@ -154,9 +176,16 @@ function digest(expires: number, version: number, data: string): string {
 /** The record in the first line — undefined when it is torn, mixed from two writes (the `check` fails) or broken. */
 function parse(text: string): Stored | undefined {
   const end = text.indexOf('\n');
+
   try {
     const stored = JSON.parse(end === -1 ? text : text.slice(0, end)) as Stored;
-    return typeof stored?.expires === 'number' && typeof stored.version === 'number' && typeof stored.data === 'string' && (stored.check === undefined || stored.check === digest(stored.expires, stored.version, stored.data)) ? stored : undefined;
+
+    return typeof stored?.expires === 'number' &&
+      typeof stored.version === 'number' &&
+      typeof stored.data === 'string' &&
+      (stored.check === undefined || stored.check === digest(stored.expires, stored.version, stored.data))
+      ? stored
+      : undefined;
   } catch {
     return undefined;
   }

@@ -13,7 +13,14 @@ export interface PatternCase {
 }
 
 export const ROUTE_PATTERNS: readonly PatternCase[] = [
-  { pattern: '/users/:id', names: ['id'], params: { id: 7 }, filled: '/users/7', matches: [{ path: '/users/7', params: { id: '7' } }], misses: ['/users', '/users/7/x'] },
+  {
+    pattern: '/users/:id',
+    names: ['id'],
+    params: { id: 7 },
+    filled: '/users/7',
+    matches: [{ path: '/users/7', params: { id: '7' } }],
+    misses: ['/users', '/users/7/x'],
+  },
   {
     pattern: '/archive/:year{[0-9]{4}}',
     names: ['year'],

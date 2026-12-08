@@ -59,7 +59,10 @@ interface ClientModule {
 async function loadClient(): Promise<ClientModule> {
   const module = (await import('redis')) as unknown as Partial<ClientModule> & { default?: Partial<ClientModule> };
   const createClient = module.createClient ?? module.default?.createClient;
-  if (typeof createClient !== 'function') throw new TypeError('The "redis" package this one depends on has no createClient() — a broken install? (pnpm install)');
+
+  if (typeof createClient !== 'function')
+    throw new TypeError('The "redis" package this one depends on has no createClient() — a broken install? (pnpm install)');
+
   return { createClient };
 }
 
@@ -82,14 +85,23 @@ export class RedisConnection {
   #client: Promise<Client> | undefined;
   #closed = false;
   /** The subscriptions to tell when the socket drops and comes back: one entry per `subscribe` call, with its own bound callbacks. */
-  readonly #watchers = new Set<{ readonly onInterrupt: (() => unknown) | undefined; readonly onResume: (() => unknown) | undefined }>();
+  readonly #watchers = new Set<{
+    readonly onInterrupt: (() => unknown) | undefined;
+    readonly onResume: (() => unknown) | undefined;
+  }>();
+
   #down = false;
 
   /** @internal Built by `RedisConnections`. */
   constructor(
     name: string,
     options: RedisConnectionOptions,
-    internals: { load: () => Promise<ClientModule>; logger: Logger; redactor: Redactor; track: (connection: RedisConnection) => () => void },
+    internals: {
+      load: () => Promise<ClientModule>;
+      logger: Logger;
+      redactor: Redactor;
+      track: (connection: RedisConnection) => () => void;
+    },
   ) {
     this.name = name;
     this.prefix = options.prefix;
@@ -113,10 +125,12 @@ export class RedisConnection {
   /** Runs a named script ({@link defineRedisScript}) atomically: by hash, loading it first when Redis does not know it. */
   async run<T = unknown>(script: RedisScript, keys: readonly string[], args: readonly (string | number)[] = []): Promise<T> {
     const rest = [String(keys.length), ...keys, ...args.map(String)];
+
     try {
       return await this.command<T>(['EVALSHA', script.sha, ...rest]);
     } catch (error) {
       if (!(error instanceof Error) || !error.message.startsWith('NOSCRIPT')) throw error;
+
       return this.command<T>(['EVAL', script.lua, ...rest]);
     }
   }
@@ -127,8 +141,15 @@ export class RedisConnection {
    */
   duplicate(): RedisConnection {
     if (this.#closed) throw new Error(`The Redis connection "${this.name}" is closed; it cannot be duplicated.`);
-    const copy = new RedisConnection(this.name, this.#options, { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: this.#track });
+    const copy = new RedisConnection(this.name, this.#options, {
+      load: this.#load,
+      logger: this.#logger,
+      redactor: this.#redactor,
+      track: this.#track,
+    });
+
     copy.#untrack = this.#track(copy);
+
     return copy;
   }
 
@@ -147,10 +168,20 @@ export class RedisConnection {
    * begins and ends, and the stop function ends them once it has resolved. A callback that is not a function throws a
    * `TypeError` before anything connects. A `subscribe` that fails leaves the connection open: close your {@link duplicate}.
    */
-  async subscribe(channel: string, listener: (message: string) => void, options: RedisSubscribeOptions = {}): Promise<() => Promise<void>> {
-    if (options === null || typeof options !== 'object' || (options.onInterrupt !== undefined && typeof options.onInterrupt !== 'function') || (options.onResume !== undefined && typeof options.onResume !== 'function')) {
+  async subscribe(
+    channel: string,
+    listener: (message: string) => void,
+    options: RedisSubscribeOptions = {},
+  ): Promise<() => Promise<void>> {
+    if (
+      options === null ||
+      typeof options !== 'object' ||
+      (options.onInterrupt !== undefined && typeof options.onInterrupt !== 'function') ||
+      (options.onResume !== undefined && typeof options.onResume !== 'function')
+    ) {
       throw new TypeError('The options of subscribe() must be an object with function callbacks.');
     }
+
     // Bound copies: the callbacks of a class instance keep their `this`, and a later change of `options` does not reach this call.
     const watcher = { onInterrupt: options.onInterrupt?.bind(options), onResume: options.onResume?.bind(options) };
     const client = await this.#connect();
@@ -158,11 +189,13 @@ export class RedisConnection {
     const failed = (error: unknown) => {
       try {
         let text: string;
+
         try {
           text = error instanceof Error ? String(error.message) : String(error);
         } catch {
           text = Object.prototype.toString.call(error);
         }
+
         this.#logger.error('A Redis subscription listener failed', { connection: this.name, error: this.#redactor.text(text) });
       } catch {
         // Nothing left to report to.
@@ -176,8 +209,10 @@ export class RedisConnection {
         this.#down = false;
         this.#tell('onResume');
       }
+
       try {
         const result: unknown = listener(message);
+
         if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
           (result as PromiseLike<unknown>).then(undefined, failed);
         }
@@ -185,9 +220,11 @@ export class RedisConnection {
         failed(error);
       }
     };
+
     await client.subscribe(channel, registration);
     this.#watchers.add(watcher);
     let stopping: Promise<void> | undefined;
+
     return () =>
       (stopping ??= (async () => {
         if (!this.#closed) await client.unsubscribe(channel, registration);
@@ -213,6 +250,7 @@ export class RedisConnection {
     // A closed duplicate leaves the shutdown's list: a caller that opens and closes duplicates does not grow it.
     this.#untrack?.();
     const client = await this.#client?.catch(() => undefined);
+
     this.#client = undefined;
     if (!client) return;
     const destroy = () => {
@@ -222,9 +260,13 @@ export class RedisConnection {
         // Already gone.
       }
     };
+
     if (milliseconds <= 0) return destroy();
     let timer: NodeJS.Timeout | undefined;
-    const patience = Number.isFinite(milliseconds) ? new Promise<void>((resolve) => (timer = setTimeout(resolve, milliseconds))) : undefined;
+    const patience = Number.isFinite(milliseconds)
+      ? new Promise<void>((resolve) => (timer = setTimeout(resolve, milliseconds)))
+      : undefined;
+
     try {
       await Promise.race([client.close(), ...(patience ? [patience] : [])]);
     } catch {
@@ -248,21 +290,28 @@ export class RedisConnection {
     const report = (error: unknown) => {
       try {
         let text: string;
+
         try {
           text = error instanceof Error ? String(error.message) : String(error);
         } catch {
           text = Object.prototype.toString.call(error);
         }
-        this.#logger.warn(`A Redis subscription's ${event} callback failed`, { connection: this.name, error: this.#redactor.text(text) });
+
+        this.#logger.warn(`A Redis subscription's ${event} callback failed`, {
+          connection: this.name,
+          error: this.#redactor.text(text),
+        });
       } catch {
         // Nothing left to report to.
       }
     };
+
     for (const watcher of [...this.#watchers]) {
       // Stopped by an earlier callback of this round.
       if (!this.#watchers.has(watcher)) continue;
       try {
         const result: unknown = watcher[event]?.();
+
         if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
           (result as PromiseLike<unknown>).then(undefined, report);
         }
@@ -273,17 +322,20 @@ export class RedisConnection {
   }
 
   #connect(): Promise<Client> {
-    if (this.#closed) return Promise.reject(new Error(`The Redis connection "${this.name}" is closed (the application shut down).`));
+    if (this.#closed)
+      return Promise.reject(new Error(`The Redis connection "${this.name}" is closed (the application shut down).`));
     this.#client ??= this.#open().catch((error: unknown) => {
       this.#client = undefined; // the next command tries again
       throw error;
     });
+
     return this.#client;
   }
 
   async #open(): Promise<Client> {
     const { createClient } = await this.#load();
     let connected = false;
+
     this.#down = false;
     const client = createClient({
       url: this.#options.url,
@@ -298,10 +350,15 @@ export class RedisConnection {
         reconnectStrategy: (retries: number, cause: Error) => (connected ? Math.min(50 * 2 ** retries, 2_000) : cause),
       },
     });
+
     // Without a listener, a connection error would crash the process.
     client.on('error', (error) => {
       // The driver's text is masked by the app's Redactor, like every error line of the framework.
-      if (connected) this.#logger.warn('The Redis connection failed; reconnecting', { connection: this.name, error: this.#redactor.text(error.message) });
+      if (connected)
+        this.#logger.warn('The Redis connection failed; reconnecting', {
+          connection: this.name,
+          error: this.#redactor.text(error.message),
+        });
     });
     client.on('reconnecting', () => {
       if (this.#down) return;
@@ -321,10 +378,16 @@ export class RedisConnection {
       } catch {
         // Already closed by the failed connect.
       }
+
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`Could not connect to Redis "${this.name}" (${describeRedisUrl(this.#options.url)}): ${reason}`, { cause: error });
+
+      throw new Error(`Could not connect to Redis "${this.name}" (${describeRedisUrl(this.#options.url)}): ${reason}`, {
+        cause: error,
+      });
     }
+
     connected = true;
+
     return client;
   }
 }
@@ -336,7 +399,9 @@ const DUPLICATE_DRAIN = 250;
 export function describeRedisUrl(url: string): string {
   try {
     const parsed = new URL(url);
+
     if (parsed.password) parsed.password = '***';
+
     // A password with a raw `/` or `@` ends the userinfo early: what the parser took for the path still holds a rest of it.
     return maskUrlPasswords(parsed.href);
   } catch {
@@ -377,24 +442,33 @@ export class RedisConnections {
   get(name = 'default'): RedisConnection {
     if (this.#closed) throw new Error(`The Redis connections are closed (the application shut down); cannot use "${name}".`);
     let connection = this.#instances.get(name);
+
     if (!connection) {
-      connection = new RedisConnection(name, this.options(name), { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: (copy) => {
+      connection = new RedisConnection(name, this.options(name), {
+        load: this.#load,
+        logger: this.#logger,
+        redactor: this.#redactor,
+        track: (copy) => {
           this.#duplicates.add(copy);
+
           return () => void this.#duplicates.delete(copy);
         },
       });
       this.#instances.set(name, connection);
     }
+
     return connection;
   }
 
   options(name = 'default'): RedisConnectionOptions {
     const options = this.#options.get(name);
+
     if (!options) {
       throw new Error(
         `Redis connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineRedisConnection('${name}', …) in the app's config.`,
       );
     }
+
     return options;
   }
 
@@ -425,8 +499,12 @@ export class RedisConnections {
     this.#closed = true;
     const connections = [...this.#instances.values()];
     const duplicates = [...this.#duplicates];
+
     this.#instances.clear();
     this.#duplicates.clear();
-    await Promise.all([...connections.map((connection) => connection.close()), ...duplicates.map((connection) => connection.closeWithin(DUPLICATE_DRAIN))]);
+    await Promise.all([
+      ...connections.map((connection) => connection.close()),
+      ...duplicates.map((connection) => connection.closeWithin(DUPLICATE_DRAIN)),
+    ]);
   }
 }

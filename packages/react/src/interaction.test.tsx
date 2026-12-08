@@ -28,6 +28,7 @@ const toasts: string[] = [];
 function Layout({ children }: { children: React.ReactNode }) {
   useFlash('toast', (data) => toasts.push((data as { message: string }).message));
   const saving = usePending('profile.update');
+
   return (
     <>
       <nav>
@@ -51,6 +52,7 @@ function Edit({ name }: { name: string }) {
   const form = useForm('profile.update', { name }, { guard: 'Unsaved changes.' });
   const remove = useAction('project.destroy');
   const [typed, setTyped] = useState('');
+
   return (
     <form
       data-testid="form"
@@ -60,36 +62,67 @@ function Edit({ name }: { name: string }) {
         void form.submit();
       }}
     >
-      <input data-testid="name" data-dirty={form.isDirty('name') || undefined} value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
+      <input
+        data-testid="name"
+        data-dirty={form.isDirty('name') || undefined}
+        value={String(form.data.name)}
+        onChange={(event) => form.set('name', event.target.value)}
+      />
       <button data-testid="save">Save</button>
-      <button type="button" data-testid="delete" onClick={() => void remove.submit({ confirm: { message: 'Delete the project?', prompt: 'DELETE' } }).then((result) => setTyped(result.kind))}>
+      <button
+        type="button"
+        data-testid="delete"
+        onClick={() =>
+          void remove
+            .submit({ confirm: { message: 'Delete the project?', prompt: 'DELETE' } })
+            .then((result) => setTyped(result.kind))
+        }
+      >
         Delete
       </button>
       <p data-testid="outcome">{typed}</p>
     </form>
   );
 }
+
 Edit.layout = Layout;
 
 // Create, then clear: a field `initial` lacks, set, and gone again after the submit.
 function Clearing() {
   const form = useForm('profile.update', { name: 'Ada' } as Record<string, unknown>, { guard: 'Unsaved changes.' });
+
   return (
     <form data-testid="form" data-dirty={form.isDirty() || undefined} onSubmit={(event) => event.preventDefault()}>
-      <button type="button" data-testid="bio-reset" onClick={() => { form.set('bio', 'x'); void form.submit({ onSuccess: () => form.reset() }); }}>
+      <button
+        type="button"
+        data-testid="bio-reset"
+        onClick={() => {
+          form.set('bio', 'x');
+          void form.submit({ onSuccess: () => form.reset() });
+        }}
+      >
         Bio reset
       </button>
-      <button type="button" data-testid="bio-setdata" onClick={() => { form.set('bio', 'x'); void form.submit({ onSuccess: () => form.setData({ name: '' }) }); }}>
+      <button
+        type="button"
+        data-testid="bio-setdata"
+        onClick={() => {
+          form.set('bio', 'x');
+          void form.submit({ onSuccess: () => form.setData({ name: '' }) });
+        }}
+      >
         Bio setData
       </button>
     </form>
   );
 }
+
 Clearing.layout = Layout;
 
 // A form whose callbacks reset fields after the submit — the password back to empty, the rest as sent.
 function Secret({ name }: { name: string }) {
   const form = useForm('profile.update', { name, password: '' }, { guard: 'Unsaved changes.' });
+
   return (
     <form
       data-testid="form"
@@ -100,7 +133,11 @@ function Secret({ name }: { name: string }) {
       }}
     >
       <input data-testid="name" value={String(form.data.name)} onChange={(event) => form.set('name', event.target.value)} />
-      <input data-testid="password" value={String(form.data.password)} onChange={(event) => form.set('password', event.target.value)} />
+      <input
+        data-testid="password"
+        value={String(form.data.password)}
+        onChange={(event) => form.set('password', event.target.value)}
+      />
       <button data-testid="save">Save</button>
       <button type="button" data-testid="undo" onClick={() => form.reset()}>
         Undo
@@ -108,21 +145,37 @@ function Secret({ name }: { name: string }) {
     </form>
   );
 }
+
 Secret.layout = Layout;
 
 // Buttons that set and submit in one handler: the request has to carry what the handler set, not the last render's data.
 const sent: Record<string, unknown>[] = [];
 // A transition that renders `status` waits here until the test lets it through.
 let slowRender: Promise<void> | undefined;
+
 function SlowStatus({ status }: { status: string }) {
   if (status === 'queued' && slowRender) use(slowRender);
+
   return <p data-testid="status">{status}</p>;
 }
+
 function Publish() {
-  const form = useForm('profile.update', { title: 'Draft', status: 'draft', tags: [] as string[], meta: { pinned: false } }, { guard: false });
+  const form = useForm(
+    'profile.update',
+    { title: 'Draft', status: 'draft', tags: [] as string[], meta: { pinned: false } },
+    { guard: false },
+  );
+
   return (
     <section>
-      <button type="button" data-testid="publish" onClick={() => { form.set('status', 'published'); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="publish"
+        onClick={() => {
+          form.set('status', 'published');
+          void form.submit();
+        }}
+      >
         Publish
       </button>
       <button
@@ -137,25 +190,79 @@ function Publish() {
       >
         Several
       </button>
-      <button type="button" data-testid="nested" onClick={() => { form.set('meta', { pinned: true }); form.set('tags', ['x']); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="nested"
+        onClick={() => {
+          form.set('meta', { pinned: true });
+          form.set('tags', ['x']);
+          void form.submit();
+        }}
+      >
         Nested
       </button>
-      <button type="button" data-testid="set-data" onClick={() => { form.setData({ ...form.data, title: 'Whole' }); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="set-data"
+        onClick={() => {
+          form.setData({ ...form.data, title: 'Whole' });
+          void form.submit();
+        }}
+      >
         Set data
       </button>
-      <button type="button" data-testid="set-twice" onClick={() => { form.set('title', 'Once'); void form.submit(); form.set('title', 'Twice'); }}>
+      <button
+        type="button"
+        data-testid="set-twice"
+        onClick={() => {
+          form.set('title', 'Once');
+          void form.submit();
+          form.set('title', 'Twice');
+        }}
+      >
         Twice
       </button>
-      <button type="button" data-testid="reset-one" onClick={() => { form.set('title', 'Changed'); form.set('status', 'published'); form.reset('title'); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="reset-one"
+        onClick={() => {
+          form.set('title', 'Changed');
+          form.set('status', 'published');
+          form.reset('title');
+          void form.submit();
+        }}
+      >
         Reset one
       </button>
-      <button type="button" data-testid="reset-all" onClick={() => { form.set('title', 'Changed'); form.reset(); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="reset-all"
+        onClick={() => {
+          form.set('title', 'Changed');
+          form.reset();
+          void form.submit();
+        }}
+      >
         Reset all
       </button>
-      <button type="button" data-testid="lane-a" onClick={() => { form.set('title', 'A'); startTransition(() => form.set('status', 'B')); }}>
+      <button
+        type="button"
+        data-testid="lane-a"
+        onClick={() => {
+          form.set('title', 'A');
+          startTransition(() => form.set('status', 'B'));
+        }}
+      >
         Lane A
       </button>
-      <button type="button" data-testid="lane-b" onClick={() => { form.set('tags', ['c']); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="lane-b"
+        onClick={() => {
+          form.set('tags', ['c']);
+          void form.submit();
+        }}
+      >
         Lane B
       </button>
       <button type="button" data-testid="set-only" onClick={() => form.set('title', 'Typed')}>
@@ -171,7 +278,14 @@ function Publish() {
       >
         Transition
       </button>
-      <button type="button" data-testid="send-transition" onClick={() => { startTransition(() => form.set('status', 'queued')); void form.submit(); }}>
+      <button
+        type="button"
+        data-testid="send-transition"
+        onClick={() => {
+          startTransition(() => form.set('status', 'queued'));
+          void form.submit();
+        }}
+      >
         Send transition
       </button>
       <p data-testid="dirty">{String(form.isDirty())}</p>
@@ -182,24 +296,40 @@ function Publish() {
     </section>
   );
 }
+
 Publish.layout = Layout;
 
 function People() {
   return <p data-testid="people">People</p>;
 }
+
 People.layout = Layout;
 
 const pages: Record<string, PageComponent> = { Edit, Secret, Clearing, Publish, People };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const routes: RouteManifest = {
   'profile.edit': { method: 'get', path: '/users/1/edit' },
   'profile.update': { method: 'put', path: '/users/1' },
   people: { method: 'get', path: '/people' },
   'project.destroy': { method: 'delete', path: '/projects/1' },
 };
-const page = (name: string, url: string, props: Record<string, unknown> = {}, extra: Partial<PageObject> = {}): PageObject => ({ component: `app/${name}`, props, url, version: null, ...extra });
-const json = (body: object, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION, ...headers } });
-const toast = (id: string, message: string) => ({ id, key: 'toast', data: { kind: 'success', message } }) as unknown as FlashMessage;
+const page = (name: string, url: string, props: Record<string, unknown> = {}, extra: Partial<PageObject> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url,
+  version: null,
+  ...extra,
+});
+const json = (body: object, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION, ...headers },
+  });
+const toast = (id: string, message: string) =>
+  ({ id, key: 'toast', data: { kind: 'success', message } }) as unknown as FlashMessage;
 
 let server: (url: string, init: RequestInit) => Response | Promise<Response>;
 let requests: string[];
@@ -214,6 +344,7 @@ beforeEach(() => {
   toasts.length = 0;
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
     requests.push(`${init.method ?? 'GET'} ${String(input).replace(window.location.origin, '')}`);
+
     return server(String(input).replace(window.location.origin, ''), init);
   });
 });
@@ -225,12 +356,26 @@ afterEach(async () => {
 
 async function mount(initial: PageObject, strict = false) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  const app = <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} confirm={ConfirmDialog} />;
+  const app = (
+    <MarmeonApp
+      features={HISTORY}
+      initialPage={initial}
+      initialComponent={Component}
+      resolve={resolve}
+      routes={routes}
+      confirm={ConfirmDialog}
+    />
+  );
+
   await act(async () => root.render(strict ? <StrictMode>{app}</StrictMode> : app));
 }
 
-const $ = (selector: string) => container.querySelector(selector.startsWith('[') || selector.includes(' ') ? selector : `[data-testid="${selector}"]`)! as HTMLElement;
+const $ = (selector: string) =>
+  container.querySelector(
+    selector.startsWith('[') || selector.includes(' ') ? selector : `[data-testid="${selector}"]`,
+  )! as HTMLElement;
 const click = (testId: string) => act(async () => $(testId).click());
 const type = (element: HTMLInputElement, value: string) =>
   act(async () => {
@@ -238,7 +383,10 @@ const type = (element: HTMLInputElement, value: string) =>
     element.dispatchEvent(new Event('input', { bubbles: true }));
   });
 const dialog = () => document.querySelector('[data-marmeon-confirm]') as HTMLDialogElement | null;
-const answer = (label: 'confirm' | 'cancel') => act(async () => (dialog()!.querySelector(label === 'confirm' ? '[data-confirm]' : 'button[type="button"]') as HTMLElement).click());
+const answer = (label: 'confirm' | 'cancel') =>
+  act(async () =>
+    (dialog()!.querySelector(label === 'confirm' ? '[data-confirm]' : 'button[type="button"]') as HTMLElement).click(),
+  );
 
 describe('toasts: useFlash', () => {
   it('fires the first page’s message once — and a visit’s after its page is on screen', async () => {
@@ -255,6 +403,7 @@ describe('toasts: useFlash', () => {
 describe('state attributes', () => {
   it('marks the link to the page on screen — exactly, or by `activeMatch` — and `data-pending` while its visit runs', async () => {
     let open!: (response: Response) => void;
+
     server = () => new Promise((resolve) => (open = resolve));
     await mount(page('Edit', '/users/1/edit', { name: 'Ada' }, { route: 'profile.edit' }));
     expect($('nav-edit').getAttribute('aria-current')).toBe('page');
@@ -276,6 +425,7 @@ describe('state attributes', () => {
 
   it('dirty paths per field, `data-dirty` — and `usePending(name)` while the form is sent', async () => {
     let open!: (response: Response) => void;
+
     server = () => new Promise((resolve) => (open = resolve));
     await mount(page('Edit', '/users/1/edit', { name: 'Ada' }));
     expect($('form').hasAttribute('data-dirty')).toBe(false);
@@ -293,7 +443,8 @@ describe('state attributes', () => {
 
 describe('reset() in a submit callback', () => {
   it('resets to the defaults before the submit, and the saved form is not dirty — no question on leaving', async () => {
-    server = (url) => json(url.startsWith('/people') ? page('People', '/people') : page('Secret', '/users/1/edit', { name: 'Ada King' }));
+    server = (url) =>
+      json(url.startsWith('/people') ? page('People', '/people') : page('Secret', '/users/1/edit', { name: 'Ada King' }));
     await mount(page('Secret', '/users/1/edit', { name: 'Ada' }));
     await type($('name') as HTMLInputElement, 'Ada King');
     await type($('password') as HTMLInputElement, 'secret password');
@@ -305,6 +456,7 @@ describe('reset() in a submit callback', () => {
     expect(($('name') as HTMLInputElement).value).toBe('Ada King');
     expect($('form').hasAttribute('data-dirty')).toBe(false);
     const unload = new Event('beforeunload', { cancelable: true });
+
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(false);
     // A later reset() goes back to the saved state, not to the first one.
@@ -332,10 +484,12 @@ describe('reset() in a submit callback', () => {
 
 describe('set() and submit() in one handler', () => {
   const lastBody = () => JSON.parse(String(sent.at(-1)));
+
   beforeEach(() => {
     sent.length = 0;
     server = (url, init) => {
       if (init.body !== undefined) sent.push(init.body as never);
+
       return json(page('Publish', '/users/1/edit'));
     };
   });
@@ -407,10 +561,13 @@ describe('set() and submit() in one handler', () => {
 
   it('a set() while a submit is under way is sent by the next submit', async () => {
     const releases: (() => void)[] = [];
+
     server = (url, init) => {
       sent.push(init.body as never);
+
       return new Promise<Response>((resolve) => releases.push(() => resolve(json(page('Publish', '/users/1/edit')))));
     };
+
     await open();
     await click('publish');
     expect($('processing').textContent).toBe('true');
@@ -427,6 +584,7 @@ describe('set() and submit() in one handler', () => {
     await open();
     // Outside act(), the urgent render of the first click commits while the transition is still waiting for its turn.
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
     env.IS_REACT_ACT_ENVIRONMENT = false;
     try {
       $('lane-a').click();
@@ -435,6 +593,7 @@ describe('set() and submit() in one handler', () => {
     } finally {
       env.IS_REACT_ACT_ENVIRONMENT = true;
     }
+
     await until(() => expect(requests.length).toBe(1));
     expect(lastBody()).toMatchObject({ title: 'A', status: 'B', tags: ['c'] });
   });
@@ -443,6 +602,7 @@ describe('set() and submit() in one handler', () => {
     await open();
     const before = $('status').textContent;
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
     env.IS_REACT_ACT_ENVIRONMENT = false;
     try {
       $('lane-a').click();
@@ -455,6 +615,7 @@ describe('set() and submit() in one handler', () => {
     } finally {
       env.IS_REACT_ACT_ENVIRONMENT = true;
     }
+
     await until(() => expect($('status').textContent).toBe('B'));
   });
 });
@@ -462,12 +623,16 @@ describe('set() and submit() in one handler', () => {
 describe('what a successful submit saves', () => {
   const lastBody = () => JSON.parse(String(sent.at(-1)));
   const releases: (() => void)[] = [];
+
   beforeEach(() => {
     sent.length = 0;
     releases.length = 0;
     server = (url, init) => {
       if (init.body !== undefined) sent.push(init.body as never);
-      return new Promise<Response>((resolve) => releases.push(() => resolve(json(page('Edit', '/users/1/edit', { name: 'Ada King' })))));
+
+      return new Promise<Response>((resolve) =>
+        releases.push(() => resolve(json(page('Edit', '/users/1/edit', { name: 'Ada King' })))),
+      );
     };
   });
 
@@ -483,6 +648,7 @@ describe('what a successful submit saves', () => {
     expect($('form').hasAttribute('data-dirty')).toBe(true);
     expect($('name').hasAttribute('data-dirty')).toBe(true);
     const unload = new Event('beforeunload', { cancelable: true });
+
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
     await click('nav-people-exact');
@@ -501,6 +667,7 @@ describe('what a successful submit saves', () => {
     await until(() => expect($('saving').textContent).toBe('false'));
     expect($('form').hasAttribute('data-dirty')).toBe(false);
     const unload = new Event('beforeunload', { cancelable: true });
+
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(false);
   });
@@ -508,10 +675,13 @@ describe('what a successful submit saves', () => {
   it('a set() in a transition that was sent is saved with it, although the transition has not rendered at success', async () => {
     server = (url, init) => {
       sent.push(init.body as never);
+
       return json(page('Publish', '/users/1/edit'));
     };
+
     await mount(page('Publish', '/users/1/edit'));
     let release!: () => void;
+
     slowRender = new Promise<void>((resolve) => (release = resolve));
     try {
       // The transition suspends, so the success renders first, with the old status.
@@ -532,9 +702,11 @@ describe('what the success callbacks change', () => {
   const clean = () => {
     expect($('form').hasAttribute('data-dirty')).toBe(false);
     const unload = new Event('beforeunload', { cancelable: true });
+
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(false);
   };
+
   beforeEach(() => {
     server = () => json(page('Clearing', '/users/1/edit'));
   });
@@ -556,7 +728,8 @@ describe('what the success callbacks change', () => {
 
 describe('the navigation guard', () => {
   it('a dirty form asks before a link leaves — Stay sends nothing, Leave goes; after saving it asks no more', async () => {
-    server = (url) => json(url.startsWith('/people') ? page('People', '/people') : page('Edit', '/users/1/edit', { name: 'Ada King' }));
+    server = (url) =>
+      json(url.startsWith('/people') ? page('People', '/people') : page('Edit', '/users/1/edit', { name: 'Ada King' }));
     await mount(page('Edit', '/users/1/edit', { name: 'Ada' }));
     await type($('name') as HTMLInputElement, 'Ada King');
     await click('nav-people-exact');
@@ -581,6 +754,7 @@ describe('the navigation guard', () => {
     await mount(page('Edit', '/users/1/edit', { name: 'Ada' }));
     await type($('name') as HTMLInputElement, 'Ada King');
     const unload = new Event('beforeunload', { cancelable: true });
+
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
     await click('nav-people-exact');
@@ -595,6 +769,7 @@ describe('confirm', () => {
     await mount(page('Edit', '/users/1/edit', { name: 'Ada' }));
     await click('delete');
     const field = dialog()!.querySelector('input')!;
+
     expect(document.activeElement).toBe(field);
     expect(dialog()!.getAttribute('role')).toBe('alertdialog');
     await type(field, 'DELET');

@@ -29,30 +29,53 @@ export class FetchServiceProvider implements ServiceProvider {
 
   register(container: Container): void {
     const config = container.make(FetchConfig);
+
     container.singleton(FetchTransport, (c) => {
       this.#transport = config.driver === 'direct' ? new DirectTransport() : this.#custom(config, c);
+
       return this.#transport;
     });
-    container.singleton(HttpClient, (c) => new HttpClient({ transport: c.make(FetchTransport), allow: allowedRanges(config.allowedAddresses) }));
+    container.singleton(
+      HttpClient,
+      (c) => new HttpClient({ transport: c.make(FetchTransport), allow: allowedRanges(config.allowedAddresses) }),
+    );
   }
 
   #factories(container: Resolver): ReadonlyMap<string, FetchDriverFactory> {
-    return collectDrivers<FetchDriverFactory>(container.make(Application).providers, 'fetchDrivers', BUILT_IN_FETCH_DRIVERS, 'fetch driver');
+    return collectDrivers<FetchDriverFactory>(
+      container.make(Application).providers,
+      'fetchDrivers',
+      BUILT_IN_FETCH_DRIVERS,
+      'fetch driver',
+    );
   }
 
   /** The transport a provider's factory returns for `FETCH_DRIVER`; a name nobody brought is refused (a typo never lands on another transport). */
   #custom(config: FetchConfig, container: Resolver): FetchTransport {
     const factory = this.#factories(container).get(config.driver);
+
     if (!factory) throw this.#unknown(config.driver, container);
     const transport = factory({ name: config.driver, container, logger: container.make(Logger).child({ channel: 'fetch' }) });
+
     if (typeof (transport as Partial<FetchTransport> | undefined)?.send !== 'function') {
-      throw new FetchSetupError(withCode('S9', `The fetch driver "${config.driver}" must return a FetchTransport: an object with send(request, context) that resolves with { status, headers, body }.`));
+      throw new FetchSetupError(
+        withCode(
+          'S9',
+          `The fetch driver "${config.driver}" must return a FetchTransport: an object with send(request, context) that resolves with { status, headers, body }.`,
+        ),
+      );
     }
+
     return transport;
   }
 
   #unknown(driver: string, container: Resolver): FetchSetupError {
-    return new FetchSetupError(withCode('S9', `FETCH_DRIVER=${driver} is not a fetch driver. Known: ${[...BUILT_IN_FETCH_DRIVERS, ...this.#factories(container).keys()].join(', ')}.`));
+    return new FetchSetupError(
+      withCode(
+        'S9',
+        `FETCH_DRIVER=${driver} is not a fetch driver. Known: ${[...BUILT_IN_FETCH_DRIVERS, ...this.#factories(container).keys()].join(', ')}.`,
+      ),
+    );
   }
 
   boot(app: Application): void {

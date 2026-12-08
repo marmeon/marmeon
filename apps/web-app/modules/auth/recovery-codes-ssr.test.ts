@@ -19,7 +19,8 @@ const document = { headers: { accept: 'text/html' } };
 /** The markup of a document: its data blocks (the page object, the islands) cut out, as in docs/testing-pages.md#server-rendering. */
 const markupOf = (body: string) => body.replace(/<script type="application\/json"[^>]*>[\s\S]*?<\/script>/g, '');
 /** The layer's content: from its dialog to the frame's own close button, which comes after it. */
-const layerOf = (markup: string) => markup.slice(markup.indexOf('<dialog'), markup.lastIndexOf('<button', markup.indexOf('data-marmeon-layer-close')));
+const layerOf = (markup: string) =>
+  markup.slice(markup.indexOf('<dialog'), markup.lastIndexOf('<button', markup.indexOf('data-marmeon-layer-close')));
 
 /** The first control in the layer's content: what `showModal()` focuses (the frame's close button comes after it). */
 const firstControlOf = (layer: string) => layer.match(/<(?:a|button|input|select|textarea)[\s>]/)?.[0];
@@ -36,7 +37,9 @@ describe('the recovery codes, answered to a browser without JavaScript', { timeo
   it('turning the factor on: "Done" is a link to the settings page, the first control of the layer', async () => {
     const { session, cookie } = await signedIn();
     await app.withCookie(session, cookie).post('/settings/two-factor/setup').assertRedirect('/settings/two-factor');
-    const setup = (await app.withCookie(session, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as { secret: string };
+    const setup = (await app.withCookie(session, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as {
+      secret: string;
+    };
     const response = await app
       .withCookie(session, cookie)
       .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' }, ...document })
@@ -51,8 +54,13 @@ describe('the recovery codes, answered to a browser without JavaScript', { timeo
   it('new codes: the same link', async () => {
     const { session, cookie } = await signedIn();
     await app.withCookie(session, cookie).post('/settings/two-factor/setup').assertRedirect('/settings/two-factor');
-    const setup = (await app.withCookie(session, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as { secret: string };
-    const confirmed = await app.withCookie(session, cookie).layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } });
+    const setup = (await app.withCookie(session, cookie).navigating().get('/settings/two-factor')).page()!.props.setup as {
+      secret: string;
+    };
+    const confirmed = await app
+      .withCookie(session, cookie)
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(setup.secret), password: 'password' } });
     const response = await app
       .withCookie(session, confirmed.cookie(session) ?? cookie)
       .post('/settings/two-factor/recovery-codes', { form: { password: 'password' }, ...document })

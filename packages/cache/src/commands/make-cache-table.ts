@@ -21,7 +21,11 @@ export class MakeCacheTableCommand {
   }
 
   async handle(input: CommandInput): Promise<number> {
-    const [{ publishOwnMigrations }, { CacheServiceProvider }] = await Promise.all([import('@marmeon/database/internal'), import('../index.ts')]);
+    const [{ publishOwnMigrations }, { CacheServiceProvider }] = await Promise.all([
+      import('@marmeon/database/internal'),
+      import('../index.ts'),
+    ]);
+
     return publishOwnMigrations(input, new URL('../../', import.meta.url), CacheServiceProvider, this.#app.providers);
   }
 }

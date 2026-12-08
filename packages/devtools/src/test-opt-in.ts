@@ -11,6 +11,8 @@ export const DevtoolsTestOptIn = token<DevtoolsTestOptIn>('DevtoolsTestOptIn');
 /** Opts a test app in (before it boots — `createTestApp` calls it in `override`): a memory store, and the tester over it. */
 export function enableDevtoolsForTests(container: Container): DevtoolsTester {
   const store = new MemoryDevtoolsStore();
+
   container.instance(DevtoolsTestOptIn, { store });
+
   return new DevtoolsTester(container, store);
 }

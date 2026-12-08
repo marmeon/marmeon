@@ -15,7 +15,16 @@ interface OfficeUsersTable {
 }
 
 /** The columns readiness waits for on `office_users`. */
-export const OFFICE_USERS_COLUMNS = ['id', 'name', 'email', 'role', 'password', 'session_key', 'created_at', 'updated_at'] as const satisfies readonly (keyof OfficeUsersTable)[];
+export const OFFICE_USERS_COLUMNS = [
+  'id',
+  'name',
+  'email',
+  'role',
+  'password',
+  'session_key',
+  'created_at',
+  'updated_at',
+] as const satisfies readonly (keyof OfficeUsersTable)[];
 
 /**
  * Where the back office's guard finds its editors: the table `office_users`, never the app's `users`. It is the only place that reads the
@@ -44,7 +53,11 @@ export class OfficeUserRepository implements UserProvider<OfficeUser> {
     return officeRole((await this.#db().selectFrom('office_users').select('role').where('id', '=', id).executeTakeFirst())?.role);
   }
 
-  updatePasswordHash(id: number, hash: PasswordHash, options?: { expected?: PasswordHash; sessionKey?: string; expectedSessionKey?: string | null }): Promise<boolean> {
+  updatePasswordHash(
+    id: number,
+    hash: PasswordHash,
+    options?: { expected?: PasswordHash; sessionKey?: string; expectedSessionKey?: string | null },
+  ): Promise<boolean> {
     return this.#writer().updatePasswordHash(id, hash, options);
   }
 
@@ -74,8 +87,11 @@ export class OfficeUserRepository implements UserProvider<OfficeUser> {
   }
 }
 
-function credentialsOf(row: (OfficeUser & { password: string; session_key: string | null }) | undefined): Credentials<OfficeUser> | undefined {
+function credentialsOf(
+  row: (OfficeUser & { password: string; session_key: string | null }) | undefined,
+): Credentials<OfficeUser> | undefined {
   if (row === undefined) return undefined;
   const { password, session_key: sessionKey, ...user } = row;
+
   return { user, passwordHash: password as PasswordHash, sessionKey };
 }

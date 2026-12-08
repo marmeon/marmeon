@@ -17,9 +17,16 @@ import { createSsrRenderer } from './server.tsx';
 /** Writes each value as an address in a JSON-LD block and in the markup. */
 function Addresses({ values }: { values: string[] }) {
   const absolute = useAbsoluteUrl();
+
   return (
     <>
-      <Head jsonLd={{ '@context': 'https://schema.org', '@type': 'ItemList', itemListElement: values.map((value) => absolute(value)) }} />
+      <Head
+        jsonLd={{
+          '@context': 'https://schema.org',
+          '@type': 'ItemList',
+          itemListElement: values.map((value) => absolute(value)),
+        }}
+      />
       <ul>
         {values.map((value) => (
           <li key={value}>{String(absolute(value))}</li>
@@ -40,18 +47,21 @@ const META = '<meta name="marmeon-app-origin" content="https://shop.example">';
 /** The block of the head, as the list of its entries. */
 const blockOf = (head: string): unknown[] => {
   const text = /<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/s.exec(head)?.[1];
+
   return (JSON.parse(text!) as { itemListElement: unknown[] }).itemListElement;
 };
 const items = (html: string) => [...html.matchAll(/<li>(.*?)<\/li>/g)].map((match) => match[1]);
 
 async function serverSide(values: string[], options: Record<string, unknown> = { appUrl: APP_URL }, url = '/') {
   const result = await render(page(values, url), { complete: true, ...options });
+
   return { html: await new Response(result.html).text(), head: result.head ?? '' };
 }
 
 describe('useAbsoluteUrl() on the server', () => {
   it('resolves against the origin of APP_URL — neither its path nor the page URL', async () => {
     const { html, head } = await serverSide(['/about'], { appUrl: APP_URL }, 'https://evil.example/a');
+
     expect(blockOf(head)).toEqual(['https://shop.example/about']);
     expect(items(html)).toEqual(['https://shop.example/about']);
   });
@@ -60,22 +70,27 @@ describe('useAbsoluteUrl() on the server', () => {
     const onWarning = vi.fn();
     const values = ['//evil.example/x', '/\\evil.example/x', 'javascript:alert(1)'];
     const { html, head } = await serverSide(values, { appUrl: APP_URL, onWarning });
+
     expect(blockOf(head)).toEqual([null, null, null]);
     expect(items(html)).toEqual(['null', 'null', 'null']);
     // Each value is asked twice (block and markup), and heard once.
     const messages = onWarning.mock.calls.map(([message]) => String(message));
+
     expect(messages).toHaveLength(3);
-    for (const value of values) expect(messages.filter((message) => message.includes('useAbsoluteUrl()') && message.includes(value))).toHaveLength(1);
+    for (const value of values)
+      expect(messages.filter((message) => message.includes('useAbsoluteUrl()') && message.includes(value))).toHaveLength(1);
   });
 
   it('keeps a full URL and resolves a fragment against the origin', async () => {
     const { head } = await serverSide(['https://cdn.example/a.png', '#org']);
+
     expect(blockOf(head)).toEqual(['https://cdn.example/a.png', 'https://shop.example/#org']);
   });
 
   it('without APP_URL: relative values are null and one warning names APP_URL', async () => {
     const onWarning = vi.fn();
     const { head } = await serverSide(['/a', '/b'], { onWarning });
+
     expect(blockOf(head)).toEqual([null, null]);
     expect(onWarning).toHaveBeenCalledTimes(1);
     expect(onWarning.mock.calls[0]![0]).toBe(
@@ -86,21 +101,25 @@ describe('useAbsoluteUrl() on the server', () => {
   it('treats an APP_URL that is no http(s) URL as none, with one warning', async () => {
     const onWarning = vi.fn();
     const { html, head } = await serverSide(['https://cdn.example/a', '/about'], { appUrl: 'shop.example', onWarning });
+
     expect(blockOf(head)).toEqual(['https://cdn.example/a', null]);
     expect(items(html)).toEqual(['https://cdn.example/a', 'null']);
     const messages = onWarning.mock.calls.map(([message]) => String(message));
+
     expect(messages.filter((message) => message.includes('"shop.example" is not an http(s) URL'))).toHaveLength(1);
   });
 
   it('keeps no state between renders: each render warns again', async () => {
     const onWarning = vi.fn();
+
     await serverSide(['//evil.example/x'], { appUrl: APP_URL, onWarning });
     await serverSide(['//evil.example/x'], { appUrl: APP_URL, onWarning });
     expect(onWarning).toHaveBeenCalledTimes(2);
   });
 });
 
-const reported = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'));
+const reported = (spy: { mock: { calls: unknown[][] } }) =>
+  spy.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'));
 
 /** The document as the server sends it, the browser being at https://app.test. */
 function serve(sent: PageObject, html: string, head: string, extraHead = '') {
@@ -117,7 +136,9 @@ async function start() {
 
 const block = () => {
   const scripts = [...document.head.querySelectorAll('script[type="application/ld+json"]')];
+
   expect(scripts).toHaveLength(1);
+
   return (JSON.parse(scripts[0]!.textContent!) as { itemListElement: unknown[] }).itemListElement;
 };
 const shown = () => [...document.querySelectorAll('li')].map((li) => li.textContent);
@@ -133,6 +154,7 @@ describe('useAbsoluteUrl() after hydration', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sent = page(['/about']);
     const { html, head } = await serverSide(['/about']);
+
     serve(sent, html, head, META);
     await start();
     expect(shown()).toEqual(['https://shop.example/about']);
@@ -145,6 +167,7 @@ describe('useAbsoluteUrl() after hydration', () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sent = page(['/a', '/b']);
     const { html, head } = await serverSide(['/a', '/b'], {});
+
     serve(sent, html, head);
     await start();
     expect(shown()).toEqual(['null', 'null']);
@@ -157,15 +180,21 @@ describe('useAbsoluteUrl() after hydration', () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const values = ['//evil.example/x', '//evil.example/x'];
     const { html, head } = await serverSide(values);
+
     serve(page(values), html, head, META);
     await start();
-    expect(warnings.mock.calls.filter(([message]) => String(message).includes('useAbsoluteUrl()') && String(message).includes('//evil.example/x'))).toHaveLength(1);
+    expect(
+      warnings.mock.calls.filter(
+        ([message]) => String(message).includes('useAbsoluteUrl()') && String(message).includes('//evil.example/x'),
+      ),
+    ).toHaveLength(1);
   });
 
   it('ignores a base a <Head> wrote', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const sent = page(['/about']);
     const { html, head } = await serverSide(['/about']);
+
     serve(sent, html, head, '<meta name="marmeon-app-origin" content="https://evil.example" data-marmeon-head="ssr-tag">' + META);
     await start();
     expect(shown()).toEqual(['https://shop.example/about']);
@@ -175,9 +204,14 @@ describe('useAbsoluteUrl() after hydration', () => {
   it('keeps the base on a client-side visit', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { html, head } = await serverSide(['/a']);
+
     serve(page(['/a']), html, head, META);
     const next: PageObject = { component: 'seo/Addresses', props: { values: ['/b'] }, url: '/next', version: null };
-    vi.spyOn(window, 'fetch').mockImplementation(async () => new Response(JSON.stringify(next), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } }));
+
+    vi.spyOn(window, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify(next), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } }),
+    );
     await start();
     await act(async () => {
       document.querySelector('a')!.click();
@@ -191,9 +225,11 @@ describe('useAbsoluteUrl() after hydration', () => {
 describe('useAbsoluteUrl() without APP_URL being an http(s) URL', () => {
   it('hydrates to the server values', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const values = ['https://cdn.example/a', '/about'];
     const { html, head } = await serverSide(values, { appUrl: 'shop.example' });
+
     serve(page(values), html, head);
     await start();
     expect(shown()).toEqual(['https://cdn.example/a', 'null']);
@@ -205,10 +241,13 @@ describe('useAbsoluteUrl() without APP_URL being an http(s) URL', () => {
 describe('useAbsoluteUrl() outside the app', () => {
   it('keeps a full URL, gives null for a relative one and never warns', () => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
     function Plain() {
       const absolute = useAbsoluteUrl();
+
       return <p>{`${absolute('https://x.example/a')} ${String(absolute('/a'))}`}</p>;
     }
+
     expect(renderToString(<Plain />)).toContain('https://x.example/a null');
     expect(warnings).not.toHaveBeenCalled();
   });
@@ -218,12 +257,14 @@ describe('absoluteResolver()', () => {
   it('warns once for the same value', () => {
     const warn = vi.fn();
     const absolute = absoluteResolver('https://shop.example', warn);
+
     expect([absolute('//x.example/a'), absolute('//x.example/a')]).toEqual([null, null]);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a full URL without a base, silently', () => {
     const warn = vi.fn();
+
     expect(absoluteResolver(undefined, warn)('https://x.example/a')).toBe('https://x.example/a');
     expect(warn).not.toHaveBeenCalled();
   });

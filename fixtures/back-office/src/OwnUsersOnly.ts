@@ -17,6 +17,7 @@ export class OwnUsersOnly {
 
   handle(_ctx: HttpContext, next: Next<{}>) {
     if (this.#config.users !== 'own') abort(404);
+
     return next();
   }
 }

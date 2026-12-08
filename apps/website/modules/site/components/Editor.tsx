@@ -49,7 +49,11 @@ export function Editor({ label, files, headingLevel = 4, className }: EditorProp
           label={label}
           idPrefix={`editor-${id.replaceAll(':', '')}`}
           headingLevel={headingLevel}
-          items={files.map((file) => ({ id: file.name.replace(/[^A-Za-z0-9]+/g, '-'), label: file.name, content: <Code html={file.html} /> }))}
+          items={files.map((file) => ({
+            id: file.name.replace(/[^A-Za-z0-9]+/g, '-'),
+            label: file.name,
+            content: <Code html={file.html} />,
+          }))}
           itemClassName="editor-file"
           className="editor-tabs"
         />

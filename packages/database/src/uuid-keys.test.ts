@@ -48,6 +48,7 @@ describe.each(drivers)('Repositories with UUID keys on %s', (driver) => {
   // MySQL's `char(36)` is no uuid kind to Marmeon yet: an upper-case id is not folded to the case it was stored in.
   it.runIf(driver !== 'mysql')('binds a UUID primary key, in either case, and finds nothing for what is no UUID', async () => {
     const team = await teams.insert({ name: 'Core' });
+
     expect(team.id).toMatch(V7);
     expect(await teams.resolveRouteBinding(team.id, { ctx })).toMatchObject({ name: 'Core' });
     expect(await teams.resolveRouteBinding(team.id.toUpperCase(), { ctx })).toMatchObject({ name: 'Core' });
@@ -60,6 +61,7 @@ describe.each(drivers)('Repositories with UUID keys on %s', (driver) => {
 
   it.runIf(driver !== 'mysql')('binds the public key of a table whose primary key is an integer', async () => {
     const ada = await profiles.insert({ name: 'Ada' });
+
     expect(await profiles.resolveRouteBinding(ada.public_id, { ctx })).toMatchObject({ id: ada.id });
     expect(await profiles.resolveRouteBinding(ada.public_id.toUpperCase(), { ctx })).toMatchObject({ id: ada.id });
     expect(await profiles.findByRouteKey(ada.public_id)).toMatchObject({ id: ada.id });
@@ -71,32 +73,47 @@ describe.each(drivers)('Repositories with UUID keys on %s', (driver) => {
     const core = await teams.insert({ name: 'Scope A' });
     const other = await teams.insert({ name: 'Scope B' });
     const member = await members.insert({ team_id: core.id, name: 'Ada' });
-    expect(await members.resolveRouteBinding(member.id, { ctx, scope: { param: 'team', parent: core, column: 'team_id' } })).toMatchObject({ name: 'Ada' });
-    expect(await members.resolveRouteBinding(member.id, { ctx, scope: { param: 'team', parent: other, column: 'team_id' } })).toBeUndefined();
+
+    expect(
+      await members.resolveRouteBinding(member.id, { ctx, scope: { param: 'team', parent: core, column: 'team_id' } }),
+    ).toMatchObject({ name: 'Ada' });
+    expect(
+      await members.resolveRouteBinding(member.id, { ctx, scope: { param: 'team', parent: other, column: 'team_id' } }),
+    ).toBeUndefined();
   });
 
-  it.runIf(driver !== 'mysql')('answers find(), exists(), update(), delete() and friends with "not found" for an id that is no UUID — without a query', async () => {
-    const team = await teams.insert({ name: 'Find' });
-    expect(await teams.find(team.id)).toMatchObject({ name: 'Find' });
-    expect(await teams.find(team.id.toUpperCase())).toMatchObject({ name: 'Find' });
-    expect(await teams.exists(team.id)).toBe(true);
+  it.runIf(driver !== 'mysql')(
+    'answers find(), exists(), update(), delete() and friends with "not found" for an id that is no UUID — without a query',
+    async () => {
+      const team = await teams.insert({ name: 'Find' });
 
-    const queries: string[] = [];
-    connections.onQuery((query) => queries.push(query.sql));
-    expect(await teams.find('x')).toBeUndefined();
-    expect(await teams.exists('x')).toBe(false);
-    expect(await teams.update('x', { name: 'No' })).toBeUndefined();
-    expect(await teams.tryUpdate('x', { name: 'No' })).toMatchObject({ ok: false, error: { kind: 'missing' } });
-    expect(await teams.delete('x')).toBe(false);
-    expect(await teams.forceDelete('x')).toBe(false);
-    expect(await teams.restore('x')).toBe(false);
-    await expect(teams.findOrFail('x')).rejects.toBeInstanceOf(RecordNotFoundError);
-    await expect((teams as unknown as { relation(id: string, name: string): { create(values: object): Promise<unknown> } }).relation('x', 'members').create({ name: 'm' })).rejects.toBeInstanceOf(RecordNotFoundError);
-    expect(queries.filter((sql) => !/^(begin|commit|savepoint|release|rollback)/i.test(sql))).toEqual([]);
-  });
+      expect(await teams.find(team.id)).toMatchObject({ name: 'Find' });
+      expect(await teams.find(team.id.toUpperCase())).toMatchObject({ name: 'Find' });
+      expect(await teams.exists(team.id)).toBe(true);
+
+      const queries: string[] = [];
+
+      connections.onQuery((query) => queries.push(query.sql));
+      expect(await teams.find('x')).toBeUndefined();
+      expect(await teams.exists('x')).toBe(false);
+      expect(await teams.update('x', { name: 'No' })).toBeUndefined();
+      expect(await teams.tryUpdate('x', { name: 'No' })).toMatchObject({ ok: false, error: { kind: 'missing' } });
+      expect(await teams.delete('x')).toBe(false);
+      expect(await teams.forceDelete('x')).toBe(false);
+      expect(await teams.restore('x')).toBe(false);
+      await expect(teams.findOrFail('x')).rejects.toBeInstanceOf(RecordNotFoundError);
+      await expect(
+        (teams as unknown as { relation(id: string, name: string): { create(values: object): Promise<unknown> } })
+          .relation('x', 'members')
+          .create({ name: 'm' }),
+      ).rejects.toBeInstanceOf(RecordNotFoundError);
+      expect(queries.filter((sql) => !/^(begin|commit|savepoint|release|rollback)/i.test(sql))).toEqual([]);
+    },
+  );
 
   it.runIf(driver !== 'mysql')('updates and deletes by UUID', async () => {
     const team = await teams.insert({ name: 'Old' });
+
     expect(await teams.update(team.id.toUpperCase(), { name: 'New' })).toMatchObject({ name: 'New' });
     expect(await teams.delete(team.id)).toBe(true);
     expect(await teams.find(team.id)).toBeUndefined();
@@ -121,11 +138,13 @@ describe.each(drivers)('Adding a UUIDv7 column to an existing table on %s', (dri
   });
   afterAll(() => close());
 
-  const columnsOf = async () => (await connections.get<any>().introspection.getTables()).find((table) => table.name === 'notes')!.columns.map((c) => c.name);
+  const columnsOf = async () =>
+    (await connections.get<any>().introspection.getTables()).find((table) => table.name === 'notes')!.columns.map((c) => c.name);
 
   if (driver === 'sqlite') {
     it('is refused before anything changes', async () => {
       const before = await columnsOf();
+
       await expect(
         runMigration(connections, {
           up: (schema) => {
@@ -137,13 +156,16 @@ describe.each(drivers)('Adding a UUIDv7 column to an existing table on %s', (dri
             });
           },
         }),
-      ).rejects.toThrow(/schema\.alter\('notes'\) cannot add the UUIDv7 column "public_id" on SQLite.*docs\/migrations\.md#uuid-keys/);
+      ).rejects.toThrow(
+        /schema\.alter\('notes'\) cannot add the UUIDv7 column "public_id" on SQLite.*docs\/migrations\.md#uuid-keys/,
+      );
       expect(await columnsOf()).toEqual(before);
     });
   } else {
     // MySQL refuses to add a column with a default computed from the time and random bytes (D18).
     it.skipIf(driver === 'mysql')('gives every existing row its own UUIDv7, and new rows too', async () => {
       const db = connections.get<any>();
+
       await runMigration(connections, {
         up: (schema) =>
           schema.alter('notes', (table) => {
@@ -151,11 +173,14 @@ describe.each(drivers)('Adding a UUIDv7 column to an existing table on %s', (dri
           }),
       });
       const ids = (await db.selectFrom('notes').select('public_id').execute()).map((row: { public_id: string }) => row.public_id);
+
       expect(ids).toHaveLength(3);
       expect(new Set(ids).size).toBe(3);
       for (const id of ids) expect(id).toMatch(V7);
       await db.insertInto('notes').values({ title: 'd' }).execute();
-      expect((await db.selectFrom('notes').select('public_id').where('title', '=', 'd').executeTakeFirstOrThrow()).public_id).toMatch(V7);
+      expect(
+        (await db.selectFrom('notes').select('public_id').where('title', '=', 'd').executeTakeFirstOrThrow()).public_id,
+      ).toMatch(V7);
     });
   }
 });
@@ -173,17 +198,36 @@ describe.runIf(MYSQL_URL !== undefined)('UUID keys on MySQL', () => {
 
   it('makes a table whose primary key is a UUIDv7 and a char(36) in the binary collation, which finds an id only in the case it was written in', async () => {
     const db = connections.get<any>();
+
     await db.insertInto('teams').values({ name: 'Core' }).execute();
     const { id } = (await sql<{ id: string }>`select id from teams where name = 'Core'`.execute(db)).rows[0]!;
+
     expect(id).toMatch(V7);
-    expect((await sql<{ type: string; collation: string }>`select column_type as type, collation_name as collation from information_schema.columns where table_schema = database() and table_name = 'teams' and column_name = 'id'`.execute(db)).rows).toEqual([{ type: 'char(36)', collation: 'utf8mb4_0900_bin' }]);
+    expect(
+      (
+        await sql<{
+          type: string;
+          collation: string;
+        }>`select column_type as type, collation_name as collation from information_schema.columns where table_schema = database() and table_name = 'teams' and column_name = 'id'`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ type: 'char(36)', collation: 'utf8mb4_0900_bin' }]);
     expect((await sql`select id from teams where id = ${id}`.execute(db)).rows).toHaveLength(1);
     expect((await sql`select id from teams where id = ${id.toUpperCase()}`.execute(db)).rows).toHaveLength(0);
   });
 
   it('refuses to add a UUIDv7 column to an existing table before anything changes: MySQL cannot', async () => {
-    const columnsOf = async () => (await sql<{ name: string }>`select column_name as name from information_schema.columns where table_schema = database() and table_name = 'teams' order by ordinal_position`.execute(connections.get<any>())).rows.map((row) => row.name);
+    const columnsOf = async () =>
+      (
+        await sql<{
+          name: string;
+        }>`select column_name as name from information_schema.columns where table_schema = database() and table_name = 'teams' order by ordinal_position`.execute(
+          connections.get<any>(),
+        )
+      ).rows.map((row) => row.name);
     const before = await columnsOf();
+
     await expect(
       runMigration(connections, {
         up: (schema) => {
@@ -191,7 +235,9 @@ describe.runIf(MYSQL_URL !== undefined)('UUID keys on MySQL', () => {
           schema.alter('teams', (table) => table.uuid('public_id').unique().useUuidv7());
         },
       }),
-    ).rejects.toThrow(/schema\.alter\('teams'\) cannot add the UUIDv7 column "public_id" on MySQL.*docs\/migrations\.md#uuid-keys/);
+    ).rejects.toThrow(
+      /schema\.alter\('teams'\) cannot add the UUIDv7 column "public_id" on MySQL.*docs\/migrations\.md#uuid-keys/,
+    );
     expect(await columnsOf()).toEqual(before);
   });
 });

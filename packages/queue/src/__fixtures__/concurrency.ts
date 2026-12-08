@@ -29,13 +29,16 @@ export const gate = {
   reaching: [] as { count: number; open: () => void }[],
   latch(label: string) {
     let latch = this.latches.get(label);
+
     if (!latch) {
       let open!: () => void;
       const promise = new Promise<void>((resolve) => (open = resolve));
+
       latch = { promise, open };
       this.latches.set(label, latch);
       if (this.everything) open();
     }
+
     return latch;
   },
   release(label: string) {
@@ -48,13 +51,16 @@ export const gate = {
   /** Resolves when the job of `label` sees its `job.signal` abort (its timeout). */
   abortOf(label: string): Promise<void> {
     let seen = this.aborted.get(label);
+
     if (!seen) this.aborted.set(label, (seen = new Promise<void>((open) => this.aborting.set(label, open))));
+
     return seen;
   },
   aborting: new Map<string, () => void>(),
   /** Resolves once `count` jobs have started. */
   reached(count: number): Promise<void> {
     if (this.entered.length >= count) return Promise.resolve();
+
     return new Promise((open) => this.reaching.push({ count, open }));
   },
   enter(label: string, attempt = 0) {
@@ -102,7 +108,12 @@ export class PoliteJob {
   async handle({ label }: JobPayload<typeof PoliteJob>, job: JobContext): Promise<void> {
     gate.enter(label);
     try {
-      await Promise.race([gate.latch(label).promise, new Promise<never>((_, reject) => job.signal.addEventListener('abort', () => reject(job.signal.reason as Error), { once: true }))]);
+      await Promise.race([
+        gate.latch(label).promise,
+        new Promise<never>((_, reject) =>
+          job.signal.addEventListener('abort', () => reject(job.signal.reason as Error), { once: true }),
+        ),
+      ]);
     } finally {
       gate.running--;
     }
@@ -142,8 +153,13 @@ export class ShortJob {
 
 /** A driver whose `ack` of one job fails, as a lost database connection does. */
 export class AckFailingDriver extends MemoryQueueDriver {
-  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1], settlement?: Parameters<MemoryQueueDriver['ack']>[2]): Promise<boolean> {
+  override async ack(
+    job: ReservedJob,
+    next?: Parameters<MemoryQueueDriver['ack']>[1],
+    settlement?: Parameters<MemoryQueueDriver['ack']>[2],
+  ): Promise<boolean> {
     if (job.payload.includes('"label":"bad"')) throw new Error('ack down');
+
     return super.ack(job, next, settlement);
   }
 }
@@ -174,23 +190,33 @@ export class ProbeDriver extends AckFailingDriver {
   /** Resolves once `count` claims were asked for. */
   claimed(count: number): Promise<void> {
     if (this.calls >= count) return Promise.resolve();
+
     return new Promise((open) => this.#reaching.push({ count, open }));
   }
 
   override async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
     const n = ++this.calls;
+
     for (const waiting of this.#reaching.filter((one) => one.count <= n)) waiting.open();
     if (n === this.failOn) throw new Error('claim down');
     const job = await super.reserve(queues);
+
     if (n === this.holdOn) await this.hold.promise;
     if (job && n <= this.agedClaims) vi.advanceTimersByTime(this.ageMs);
+
     return job;
   }
 
-  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1], settlement?: Parameters<MemoryQueueDriver['ack']>[2]): Promise<boolean> {
+  override async ack(
+    job: ReservedJob,
+    next?: Parameters<MemoryQueueDriver['ack']>[1],
+    settlement?: Parameters<MemoryQueueDriver['ack']>[2],
+  ): Promise<boolean> {
     try {
       const acked = await super.ack(job, next, settlement);
+
       this.acked.resolve();
+
       return acked;
     } catch (error) {
       this.failedAck.resolve();
@@ -201,23 +227,32 @@ export class ProbeDriver extends AckFailingDriver {
   override async release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
     this.releases.push({ payload: job.payload, refund: options.refund, delaySeconds });
     // A job given back and claimed again at once would loop for ever: fail the run with a message instead of running out of memory.
-    if (this.releases.length > 5) throw new Error('released more than 5 times: a job given back is claimed again at once (a livelock)');
+    if (this.releases.length > 5)
+      throw new Error('released more than 5 times: a job given back is claimed again at once (a livelock)');
     if (this.hangingRelease && job.payload.includes(`"label":"${this.hangingRelease}"`)) await new Promise(() => {});
     const released = await super.release(job, delaySeconds, options);
+
     this.onRelease?.(delaySeconds);
+
     return released;
   }
 
   override async queues(): Promise<string[]> {
     if (this.hangingQueues) await new Promise(() => {});
     await this.queuesGate?.promise;
+
     return super.queues();
   }
 }
 
 export async function app(jobs: readonly (new (...args: never[]) => unknown)[] = []): Promise<Application> {
   const application = await createApplication(
-    { root: tempDir('marmeon-queue-concurrency-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HoldJob, PoliteJob, StuckJob, ShortJob, ...jobs] as never }] },
+    {
+      root: tempDir('marmeon-queue-concurrency-'),
+      discover: false,
+      providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider],
+      modules: [{ name: 'test', jobs: [HoldJob, PoliteJob, StuckJob, ShortJob, ...jobs] as never }],
+    },
     {
       env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test' },
       override: (container) => {
@@ -226,20 +261,61 @@ export async function app(jobs: readonly (new (...args: never[]) => unknown)[] =
       },
     },
   );
+
   await migrate(application.container.make(Connections));
+
   return application;
 }
 
-export function setup(application: Application, driver: MemoryQueueDriver = new MemoryQueueDriver({ clock: application.container.make(Clock) }), extra: { clock?: Clock; logger?: Logger; retryAfterSeconds?: number; heartbeat?: boolean; events?: JobEvents; cache?: CacheSource; limits?: WorkerDependencies['limits'] } = {}) {
+export function setup(
+  application: Application,
+  driver: MemoryQueueDriver = new MemoryQueueDriver({ clock: application.container.make(Clock) }),
+  extra: {
+    clock?: Clock;
+    logger?: Logger;
+    retryAfterSeconds?: number;
+    heartbeat?: boolean;
+    events?: JobEvents;
+    cache?: CacheSource;
+    limits?: WorkerDependencies['limits'];
+  } = {},
+) {
   const { container } = application;
-  const runner = new JobRunner(container, container.make(JobRegistry), async () => container.make((await import('@marmeon/encryption')).Encrypter), extra.cache);
+  const runner = new JobRunner(
+    container,
+    container.make(JobRegistry),
+    async () => container.make((await import('@marmeon/encryption')).Encrypter),
+    extra.cache,
+  );
   const failed = new MemoryFailedJobStore();
-  const worker = new Worker({ driver, connection: 'memory', runner, failed, clock: extra.clock ?? container.make(Clock), logger: extra.logger ?? silent, ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }), ...(extra.heartbeat === undefined ? {} : { heartbeat: extra.heartbeat }), ...(extra.events ? { events: extra.events } : {}), ...(extra.limits ? { limits: extra.limits } : {}) });
+  const worker = new Worker({
+    driver,
+    connection: 'memory',
+    runner,
+    failed,
+    clock: extra.clock ?? container.make(Clock),
+    logger: extra.logger ?? silent,
+    ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }),
+    ...(extra.heartbeat === undefined ? {} : { heartbeat: extra.heartbeat }),
+    ...(extra.events ? { events: extra.events } : {}),
+    ...(extra.limits ? { limits: extra.limits } : {}),
+  });
   const push = async (job: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}, queue = 'default') => {
-    const record = { v: 1, uuid: crypto.randomUUID(), job, data, tries: 1, backoff: [], dispatchedAt: container.make(Clock).now(), ...extra };
+    const record = {
+      v: 1,
+      uuid: crypto.randomUUID(),
+      job,
+      data,
+      tries: 1,
+      backoff: [],
+      dispatchedAt: container.make(Clock).now(),
+      ...extra,
+    };
+
     await driver.push(queue, JSON.stringify(record), 0);
+
     return record;
   };
+
   return { driver, worker, push, failed };
 }
-

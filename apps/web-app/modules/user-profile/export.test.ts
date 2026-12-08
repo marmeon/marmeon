@@ -24,13 +24,23 @@ describe('"Download my data" (a private disk and a signed, expiring URL)', () =>
 
     const response = await session.post('/users/me/export').assertRedirect();
     const location = response.headers.get('location')!;
-    expect(location).toMatch(new RegExp(`^/_marmeon/storage/local/exports/user-${ada.id}\\.json\\?filename=my-data-${ada.id}\\.json&expires=\\d+&signature=[0-9a-f]{64}$`));
+    expect(location).toMatch(
+      new RegExp(
+        `^/_marmeon/storage/local/exports/user-${ada.id}\\.json\\?filename=my-data-${ada.id}\\.json&expires=\\d+&signature=[0-9a-f]{64}$`,
+      ),
+    );
     app.storage.disk('local').assertExists(`exports/user-${ada.id}.json`).assertCount(1);
     app.storage.disk('public').assertCount(0);
 
     const download = await app.get(location).assertOk(); // no session needed: the signature is the permission
-    download.assertHeader('content-disposition', `attachment; filename="my-data-${ada.id}.json"; filename*=UTF-8''my-data-${ada.id}.json`);
-    download.assertHeader('content-type', 'application/json').assertHeader('x-content-type-options', 'nosniff').assertHeader('content-security-policy', 'sandbox');
+    download.assertHeader(
+      'content-disposition',
+      `attachment; filename="my-data-${ada.id}.json"; filename*=UTF-8''my-data-${ada.id}.json`,
+    );
+    download
+      .assertHeader('content-type', 'application/json')
+      .assertHeader('x-content-type-options', 'nosniff')
+      .assertHeader('content-security-policy', 'sandbox');
     download.assertHeader('cache-control', 'private, no-store');
     const data = JSON.parse(download.body) as { account: Record<string, unknown>; profile: { links: { label: string }[] } };
     expect(data.account).toMatchObject({ id: ada.id, name: 'Ada', email: 'ada@example.com', pending_email: null });
@@ -59,7 +69,10 @@ describe('"Download my data" (a private disk and a signed, expiring URL)', () =>
   it('asks for the password first, like the security page — nothing is written before', async () => {
     const app = await createTestApp(application, { database: 'refresh' });
     const ada = await app.factory(UserFactory).create();
-    await app.actingAs(ada).post('/users/me/export', { headers: { accept: 'text/html' } }).assertRedirect('/confirm-password');
+    await app
+      .actingAs(ada)
+      .post('/users/me/export', { headers: { accept: 'text/html' } })
+      .assertRedirect('/confirm-password');
     app.storage.disk('local').assertCount(0);
     await app.post('/users/me/export').assertRedirect('/login');
   });

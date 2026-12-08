@@ -9,9 +9,13 @@ export function LanguageSwitch({ label }: { label: string }) {
     <nav aria-label={label} className="row row-tight">
       {alternates.map(({ locale, url, current }) =>
         current ? (
-          <span key={locale} lang={locale} aria-current="true">{nameOf(locale)}</span>
+          <span key={locale} lang={locale} aria-current="true">
+            {nameOf(locale)}
+          </span>
         ) : (
-          <Link key={locale} href={url} hrefLang={locale} lang={locale}>{nameOf(locale)}</Link>
+          <Link key={locale} href={url} hrefLang={locale} lang={locale}>
+            {nameOf(locale)}
+          </Link>
         ),
       )}
     </nav>

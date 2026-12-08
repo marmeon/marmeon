@@ -41,7 +41,13 @@ export interface VisitProgress {
  */
 export type VisitError =
   | { readonly type: 'network'; readonly visit: Visit; readonly cause: unknown }
-  | { readonly type: 'server'; readonly visit: Visit; readonly status: number; readonly page: PageInfo | undefined; readonly html: string | undefined };
+  | {
+      readonly type: 'server';
+      readonly visit: Visit;
+      readonly status: number;
+      readonly page: PageInfo | undefined;
+      readonly html: string | undefined;
+    };
 
 /**
  * The events of a visit, in order: `start`, `progress` (uploads), then one of `success`, `error`, `exception` or
@@ -124,7 +130,9 @@ export class VisitEmitter {
   /** Listens to `event` of every request. Returns the function that stops listening. */
   on<E extends EmittedEvent>(event: E, listener: VisitEvents[E]): () => void {
     const listeners = this.#listeners[event] as Set<VisitEvents[E]>;
+
     listeners.add(listener);
+
     return () => void listeners.delete(listener);
   }
 

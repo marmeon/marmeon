@@ -38,6 +38,7 @@ describe('timerSpan', () => {
 describe('sleep', () => {
   it('arms pieces of at most the longest timer, stays pending past it and resolves at its time', async () => {
     let done = false;
+
     void sleep(MAX_TIMER_MS + 5000).then(() => (done = true));
     expect(Math.max(...delays()), 'no delay above what a Node timer holds').toBeLessThanOrEqual(MAX_TIMER_MS);
     vi.advanceTimersByTime(MAX_TIMER_MS);
@@ -53,6 +54,7 @@ describe('sleep', () => {
   it('ends at once on abort and leaves no timer behind; an aborted signal never arms one', async () => {
     const stop = new AbortController();
     const slept = sleep(MAX_TIMER_MS * 2, stop.signal);
+
     expect(vi.getTimerCount()).toBe(1);
     stop.abort();
     await slept;
@@ -65,6 +67,7 @@ describe('sleep', () => {
 describe('bounded', () => {
   it('waits for a span beyond the longest timer in pieces instead of giving up after a millisecond, and ends early with the promise', async () => {
     let done = false;
+
     void bounded(new Promise<void>(() => {}), MAX_TIMER_MS * 2).then(() => (done = true));
     expect(Math.max(...delays()), 'no delay above what a Node timer holds').toBeLessThanOrEqual(MAX_TIMER_MS);
     vi.advanceTimersByTime(1);
@@ -81,6 +84,7 @@ describe('bounded', () => {
 
     const early = Promise.withResolvers<void>();
     const ended = bounded(early.promise, MAX_TIMER_MS * 2);
+
     early.resolve();
     await ended;
     expect(vi.getTimerCount()).toBe(0);
@@ -90,6 +94,7 @@ describe('bounded', () => {
 describe('longTimeout', () => {
   it('never runs its function inside the call that arms it', () => {
     const fn = vi.fn();
+
     longTimeout(fn, 0);
     expect(fn).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
@@ -98,6 +103,7 @@ describe('longTimeout', () => {
 
   it('throws on NaN before it arms anything, in pause, sleep and bounded too — on the call, never as a rejected promise', () => {
     const fn = vi.fn();
+
     expect(() => longTimeout(fn, Number.NaN)).toThrow(TypeError);
     expect(() => pause(Number.NaN, new AbortController().signal)).toThrow(TypeError);
     expect(() => sleep(Number.NaN)).toThrow(TypeError);
@@ -109,7 +115,11 @@ describe('longTimeout', () => {
   it('never fires for Infinity, and arms one piece at a time', () => {
     const fn = vi.fn();
     const timer = longTimeout(fn, Number.POSITIVE_INFINITY);
-    expect(Math.max(...delays()), 'checked before time moves: a full-span timer would fire at once under fake time').toBeLessThanOrEqual(MAX_TIMER_MS);
+
+    expect(
+      Math.max(...delays()),
+      'checked before time moves: a full-span timer would fire at once under fake time',
+    ).toBeLessThanOrEqual(MAX_TIMER_MS);
     for (let piece = 0; piece < 3; piece++) vi.advanceTimersByTime(MAX_TIMER_MS);
     expect(fn).not.toHaveBeenCalled();
     expect(Math.max(...delays())).toBeLessThanOrEqual(MAX_TIMER_MS);
@@ -127,6 +137,7 @@ describe('a worker with a span beyond the longest timer', () => {
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], sleep: 3_000_000, signal: stop.signal });
+
     await driver.claimed(1);
     await vi.waitFor(() => expect(delays(), 'the nap is armed as one piece of the longest timer').toContain(MAX_TIMER_MS));
     for (let step = 0; step < 10; step++) await vi.advanceTimersByTimeAsync(1000);
@@ -139,14 +150,17 @@ describe('a worker with a span beyond the longest timer', () => {
   it('waits for a claim in flight at a stop for a stopTimeout of 30 days instead of giving up after a millisecond', async () => {
     await using application = await app();
     const driver = new ProbeDriver({ clock: application.container.make(Clock) });
+
     driver.holdOn = 1;
     const { worker } = setup(application, driver);
     const stop = new AbortController();
     let ended = false;
     const run = worker.run({ queues: ['default'], stopTimeout: { days: 30 }, signal: stop.signal }).then((result) => {
       ended = true;
+
       return result;
     });
+
     await driver.claimed(1);
     stop.abort();
     await vi.waitFor(() => expect(delays()).toContain(MAX_TIMER_MS));
@@ -162,10 +176,19 @@ describe('the timers of the package', () => {
   it('are armed only in timers.ts: a raw setTimeout, setInterval or node:timers anywhere else can overflow', () => {
     const root = import.meta.dirname;
     const files = (readdirSync(root, { recursive: true, encoding: 'utf8' }) as string[])
-      .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts') && !file.endsWith('.type-test.ts') && !file.split('/').includes('__fixtures__') && file !== 'timers.ts')
+      .filter(
+        (file) =>
+          file.endsWith('.ts') &&
+          !file.endsWith('.test.ts') &&
+          !file.endsWith('.type-test.ts') &&
+          !file.split('/').includes('__fixtures__') &&
+          file !== 'timers.ts',
+      )
       .sort();
+
     expect(files.length, 'the scan finds the sources').toBeGreaterThan(10);
-    const raw = /\b(?:setTimeout|setInterval)\s*\(|AbortSignal\.timeout\s*\(|node:timers|timers\/promises|from\s+['"]timers['"]|(?:require|import)\(\s*['"]timers['"]/;
+    const raw =
+      /\b(?:setTimeout|setInterval)\s*\(|AbortSignal\.timeout\s*\(|node:timers|timers\/promises|from\s+['"]timers['"]|(?:require|import)\(\s*['"]timers['"]/;
     const forms = [
       'setTimeout(done, ms);',
       'globalThis.setInterval (tick, 1000);',
@@ -175,17 +198,27 @@ describe('the timers of the package', () => {
       "const { setTimeout: wait } = require('timers');",
       "const { setTimeout: wait } = await import('timers');",
     ];
-    expect(forms.filter((form) => !raw.test(form)), 'the scan recognises every raw form').toEqual([]);
+
+    expect(
+      forms.filter((form) => !raw.test(form)),
+      'the scan recognises every raw form',
+    ).toEqual([]);
     const hits: string[] = [];
+
     for (const file of files) {
       readFileSync(join(root, file), 'utf8')
         .split('\n')
         .forEach((line, index) => {
           const code = line.trimStart();
+
           if (code.startsWith('//') || code.startsWith('*') || code.startsWith('/*')) return;
           if (raw.test(line)) hits.push(`${relative(root, join(root, file))}:${index + 1}: ${code.trim()}`);
         });
     }
-    expect(hits, 'use longTimeout, pause, sleep or bounded from timers.ts: setTimeout, setInterval, AbortSignal.timeout and the timers module (node:timers, timers/promises, timers) overflow past 2^31-1 ms and fire after 1 ms').toEqual([]);
+
+    expect(
+      hits,
+      'use longTimeout, pause, sleep or bounded from timers.ts: setTimeout, setInterval, AbortSignal.timeout and the timers module (node:timers, timers/promises, timers) overflow past 2^31-1 ms and fire after 1 ms',
+    ).toEqual([]);
   });
 });

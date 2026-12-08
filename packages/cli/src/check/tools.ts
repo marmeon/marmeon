@@ -19,6 +19,7 @@ export interface CheckRun {
 /** An error's message without the app's absolute path, so a report holds none. */
 export function plainReason(error: unknown, root: string): string {
   const message = error instanceof Error ? error.message : String(error);
+
   return message.split(resolve(root)).join('.');
 }
 
@@ -29,10 +30,13 @@ export const TOOL_CHECKS = ['types', 'lint', 'internal-imports', 'raw-sql', 'inn
 export async function typesCheck(root: string): Promise<CheckRun> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
+
   try {
     const result = await typecheckApp(root, { pretty: false });
+
     if (result.status === 'skipped') return { report: unrunReport('types', 'skipped', result.reason, ms()) };
-    if (result.status === 'missing') return { report: unrunReport('types', 'error', 'TypeScript is not installed in this app — pnpm add -D typescript', ms()) };
+    if (result.status === 'missing')
+      return { report: unrunReport('types', 'error', 'TypeScript is not installed in this app — pnpm add -D typescript', ms()) };
     if (result.status === 'passed') return { report: reportOf('types', [], ms()) };
     const problems: CheckProblem[] = result.diagnostics.map((diagnostic) => ({
       severity: 'error',
@@ -42,8 +46,11 @@ export async function typesCheck(root: string): Promise<CheckRun> {
       ...(diagnostic.column === undefined ? {} : { column: diagnostic.column }),
       rule: diagnostic.code,
     }));
+
     // tsc failed but said nothing we could read: the first line of its output is the finding.
-    if (problems.length === 0) problems.push({ severity: 'error', message: result.output.trim().split('\n')[0] ?? 'tsc failed', rule: 'tsc' });
+    if (problems.length === 0)
+      problems.push({ severity: 'error', message: result.output.trim().split('\n')[0] ?? 'tsc failed', rule: 'tsc' });
+
     return { report: reportOf('types', problems, ms()), raw: result.output };
   } catch (error) {
     return { report: unrunReport('types', 'error', `tsc could not run: ${plainReason(error, root)}`, ms()) };
@@ -65,15 +72,21 @@ interface OxlintOutput {
 /** Turns oxlint's JSON document (`diagnostics` with `labels[].span.line/column`) into findings; undefined when it is not that. */
 export function parseOxlint(stdout: string, root: string): CheckProblem[] | undefined {
   let document: OxlintOutput;
+
   try {
     document = JSON.parse(stdout) as OxlintOutput;
   } catch {
     return undefined;
   }
+
   if (!Array.isArray(document?.diagnostics)) return undefined;
+
   return document.diagnostics.map((diagnostic) => {
     const span = diagnostic.labels?.[0]?.span;
-    const file = diagnostic.filename ? relative(resolve(root), resolve(root, diagnostic.filename)).split('\\').join('/') : undefined;
+    const file = diagnostic.filename
+      ? relative(resolve(root), resolve(root, diagnostic.filename)).split('\\').join('/')
+      : undefined;
+
     return {
       severity: diagnostic.severity === 'error' ? 'error' : 'warning',
       message: diagnostic.help ? `${diagnostic.message} — ${diagnostic.help}` : diagnostic.message,
@@ -90,14 +103,24 @@ export async function lintCheck(root: string): Promise<CheckRun> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
   const oxlint = findBin(root, 'oxlint', 'oxlint');
+
   if (!oxlint) return { report: unrunReport('lint', 'skipped', 'oxlint is not installed — pnpm add -D oxlint', ms()) };
   try {
     const { code, stdout, output } = await runNode([oxlint, '--format=json', '--ignore-pattern=**/node_modules/**'], root);
     const problems = parseOxlint(stdout, root);
+
     // 0: clean, 1: findings. Anything else, or output that is not oxlint's document, is oxlint failing.
     if (!problems || code > 1) {
-      return { report: unrunReport('lint', 'error', `oxlint failed (exit ${code}): ${plainReason(output.trim().split('\n')[0] ?? 'no output', root)}`, ms()) };
+      return {
+        report: unrunReport(
+          'lint',
+          'error',
+          `oxlint failed (exit ${code}): ${plainReason(output.trim().split('\n')[0] ?? 'no output', root)}`,
+          ms(),
+        ),
+      };
     }
+
     return { report: reportOf('lint', [...problems, ...lintPresetDrift(root)], ms()) };
   } catch (error) {
     return { report: unrunReport('lint', 'error', `oxlint could not run: ${plainReason(error, root)}`, ms()) };
@@ -107,10 +130,18 @@ export async function lintCheck(root: string): Promise<CheckRun> {
 /** The scan for framework internals (`internalImports`) as a check. */
 export function internalImportsCheck(root: string): CheckRun {
   const started = performance.now();
+
   try {
     return { report: reportOf('internal-imports', internalImports(root), Math.round(performance.now() - started)) };
   } catch (error) {
-    return { report: unrunReport('internal-imports', 'error', `the scan failed: ${plainReason(error, root)}`, Math.round(performance.now() - started)) };
+    return {
+      report: unrunReport(
+        'internal-imports',
+        'error',
+        `the scan failed: ${plainReason(error, root)}`,
+        Math.round(performance.now() - started),
+      ),
+    };
   }
 }
 
@@ -125,7 +156,10 @@ export function agentsCheck(root: string): CheckRun {
   const ms = () => Math.round(performance.now() - started);
   const install = installProblems(root);
   const problems = [...blockProblems(root), ...install.problems];
-  if (problems.length === 0 && !install.installed && !exists(join(root, 'AGENTS.md'))) return { report: unrunReport('agents', 'skipped', 'no AGENTS.md', ms()) };
+
+  if (problems.length === 0 && !install.installed && !exists(join(root, 'AGENTS.md')))
+    return { report: unrunReport('agents', 'skipped', 'no AGENTS.md', ms()) };
+
   return { report: reportOf('agents', problems, ms()) };
 }
 
@@ -133,20 +167,30 @@ export function agentsCheck(root: string): CheckRun {
 function blockProblems(root: string): CheckProblem[] {
   const file = join(root, 'AGENTS.md');
   const docs = 'docs/agents.md#keeping-the-block-current';
-  const warn = (message: string, fix?: string): CheckProblem[] => [{ severity: 'warning', message, file: 'AGENTS.md', ...(fix === undefined ? {} : { fix }), docs }];
+  const warn = (message: string, fix?: string): CheckProblem[] => [
+    { severity: 'warning', message, file: 'AGENTS.md', ...(fix === undefined ? {} : { fix }), docs },
+  ];
+
   try {
     if (!exists(file)) return [];
     const problem = unsafe(root, file);
+
     if (problem !== undefined) return warn(problem.replace(/ Nothing was written\.$/, ' It was not read.'));
     // What cannot be read is reported once, by `installProblems`; no block is judged against a guess.
     const tools = installedTools(root);
+
     if (!tools.ok) return [];
     const result = syncAgents(readFileSync(realpathSync.native(file), 'utf8'), agentsBlock(tools.value));
+
     if (!result.ok) return warn(`${result.error.message}`);
     const { change } = result.value;
+
     if (change === 'unchanged') return [];
+
     return warn(
-      change === 'appended' ? 'AGENTS.md has no marmeon block — marmeon agents:sync' : "AGENTS.md's marmeon block is out of date — marmeon agents:sync",
+      change === 'appended'
+        ? 'AGENTS.md has no marmeon block — marmeon agents:sync'
+        : "AGENTS.md's marmeon block is out of date — marmeon agents:sync",
       'marmeon agents:sync',
     );
   } catch (error) {
@@ -161,17 +205,34 @@ function blockProblems(root: string): CheckProblem[] {
 function installProblems(root: string): { problems: CheckProblem[]; installed: boolean } {
   const docs = 'docs/agents.md#skills-and-the-mcp-server';
   const none = { problems: [], installed: false };
+
   try {
     // An unreadable file is a warning, not a guess; an app that installed nothing gets no message.
     const found = installedTools(root);
-    if (!found.ok) return { installed: true, problems: [{ severity: 'warning', message: found.error.message.replace(/ Nothing was written\.$/, ' It was not read.'), docs }] };
+
+    if (!found.ok)
+      return {
+        installed: true,
+        problems: [
+          { severity: 'warning', message: found.error.message.replace(/ Nothing was written\.$/, ' It was not read.'), docs },
+        ],
+      };
     const skillsInstalled = found.value.skillFolder !== undefined;
+
     if (!skillsInstalled && !found.value.mcp) return none;
     const planned = planInstall(root, skillsInstalled ? shippedSkills() : [], { shared: false, mcp: true });
+
     if (!planned.ok) {
       const message = planned.error.message.replace(/ Nothing was written\.$/, ' It was not changed.');
-      return { installed: true, problems: [{ severity: 'warning', message, ...(planned.error.path === undefined ? {} : { file: planned.error.path }), docs }] };
+
+      return {
+        installed: true,
+        problems: [
+          { severity: 'warning', message, ...(planned.error.path === undefined ? {} : { file: planned.error.path }), docs },
+        ],
+      };
     }
+
     return {
       installed: true,
       problems: planned.value.steps
@@ -185,6 +246,9 @@ function installProblems(root: string): { problems: CheckProblem[]; installed: b
         })),
     };
   } catch (error) {
-    return { installed: true, problems: [{ severity: 'warning', message: `The installed skills could not be read: ${plainReason(error, root)}`, docs }] };
+    return {
+      installed: true,
+      problems: [{ severity: 'warning', message: `The installed skills could not be read: ${plainReason(error, root)}`, docs }],
+    };
   }
 }

@@ -26,7 +26,8 @@ export const READY_CACHE_MS = 1000;
 export const readyPathOf = (path: string): string => `${path === '/' ? '' : path}/ready`;
 
 /** The paths the health check answers under `health` (the setting): liveness and readiness; none when it is off. What `claimedBy()` is told. */
-export const healthPathsOf = (health: string | false): readonly string[] => (health === false ? [] : [health, readyPathOf(health)]);
+export const healthPathsOf = (health: string | false): readonly string[] =>
+  health === false ? [] : [health, readyPathOf(health)];
 
 /**
  * The endpoints for `application`, under `path`. `debug`: the details of each check in the answer — to a request for one of
@@ -53,11 +54,13 @@ export function createHealthEndpoints(
       .run(container)
       .then((result) => {
         last = { report: result, at: clock.now() };
+
         return result;
       })
       .finally(() => {
         running = undefined;
       });
+
     return running;
   };
 
@@ -66,14 +69,20 @@ export function createHealthEndpoints(
     readyPath: readyPathOf(path),
     live: () =>
       closed()
-        ? new Response('Service Unavailable', { status: 503, headers: { ...NO_STORE, 'content-type': 'text/plain; charset=utf-8' } })
+        ? new Response('Service Unavailable', {
+            status: 503,
+            headers: { ...NO_STORE, 'content-type': 'text/plain; charset=utf-8' },
+          })
         : new Response('OK', { status: 200, headers: { ...NO_STORE, 'content-type': 'text/plain; charset=utf-8' } }),
     ready: async (request) => {
       if (draining()) return Response.json({ status: 'draining' }, { status: 503, headers: NO_STORE });
       const result = await report();
       const status = result.ok ? 'ok' : 'failing';
-      if (!debug || !hostAllowed(request, hosts)) return Response.json({ status }, { status: result.ok ? 200 : 503, headers: NO_STORE });
+
+      if (!debug || !hostAllowed(request, hosts))
+        return Response.json({ status }, { status: result.ok ? 200 : 503, headers: NO_STORE });
       const redactor = application.container.has(Redactor) ? application.container.make(Redactor) : new Redactor();
+
       return Response.json(
         {
           status,
@@ -82,7 +91,9 @@ export function createHealthEndpoints(
             status: check.status,
             ms: check.ms,
             ...(check.note === undefined ? {} : { note: redactor.text(check.note) }),
-            ...(check.error === undefined ? {} : { error: redactor.text(check.error instanceof Error ? check.error.message : String(check.error)) }),
+            ...(check.error === undefined
+              ? {}
+              : { error: redactor.text(check.error instanceof Error ? check.error.message : String(check.error)) }),
           })),
         },
         { status: result.ok ? 200 : 503, headers: NO_STORE },
@@ -99,6 +110,7 @@ export function checkHealthPaths(health: HealthEndpoints, routes: readonly Route
   for (const route of routes) {
     if (route.path !== health.path && route.path !== health.readyPath) continue;
     const name = route.routeName === undefined ? '' : ` "${route.routeName}"`;
+
     throw new Error(
       `The route${name} (${route.methods.join('|')} ${route.path}) is where the health check answers — it would never be reached. ` +
         `Give the route another path, or move the health check: SERVER_HEALTH_PATH=/healthz (or SERVER_HEALTH_PATH=off).`,

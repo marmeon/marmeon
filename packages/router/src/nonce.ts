@@ -39,7 +39,10 @@ export function createNonce(): string {
     crypto.getRandomValues(pool);
     used = 0;
   }
+
   const bytes = pool.subarray(used, used + 16);
+
   used += 16;
+
   return (bytes as Uint8Array & { toBase64(): string }).toBase64();
 }

@@ -9,7 +9,9 @@ import { cursorPaginate, pageQuery, paginate, type CursorEncrypter, type Paginat
 declare const db: Kysely<FixtureTables>;
 declare const encrypter: CursorEncrypter;
 
-const ListUsersRequest = defineRequest({ query: r.query({ ...pageQuery({ perPage: [25, 50, 100] }), q: r.string().default('') }) });
+const ListUsersRequest = defineRequest({
+  query: r.query({ ...pageQuery({ perPage: [25, 50, 100] }), q: r.string().default('') }),
+});
 const SearchRequest = defineRequest({ query: r.query({ q: r.string().default('') }) });
 
 export async function paginationTypes(listed: ContextOf<typeof ListUsersRequest>, searched: ContextOf<typeof SearchRequest>) {
@@ -18,6 +20,7 @@ export async function paginationTypes(listed: ContextOf<typeof ListUsersRequest>
   const page: number = listed.query.page;
   const size: 25 | 50 | 100 = listed.query.per_page;
   const result: Paginated<{ id: number; name: string; born_on: string | null }> = await paginate(db, users, listed.query);
+
   await paginate(db, users, { page: 2, perPage: 10 });
   await paginate(db, users);
 

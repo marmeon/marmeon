@@ -12,9 +12,16 @@ describe('the table readiness waits for', () => {
   const required = async (env: Record<string, string>) => {
     await using application = await createApplication(
       { root: tempDir('marmeon-session-tables-'), discover: false, providers: [DatabaseServiceProvider, SessionServiceProvider] },
-      { env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
+      {
+        env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', ...env },
+        override: (container) => container.instance(Logger, silent),
+      },
     );
-    return application.container.make(SchemaRequirements).all().map((requirement) => requirement.table);
+
+    return application.container
+      .make(SchemaRequirements)
+      .all()
+      .map((requirement) => requirement.table);
   };
 
   it('is sessions for the database driver', async () => {
@@ -33,8 +40,13 @@ describe('the migrations in the apps', () => {
     const filesOf = (dir: string) => readdirSync(new URL(dir, repo)).filter((file) => /sessions_table/.test(file));
     const web = 'apps/web-app/modules/system/migrations/';
     const files = filesOf(web);
+
     expect(files).toEqual(['2026_10_02_203103_create_sessions_table.ts']);
     expect(readFileSync(new URL(web + files[0], repo), 'utf8')).toBe(readFileSync(SESSIONS_MIGRATION, 'utf8'));
-    for (const dir of ['apps/blank-app/modules/system/migrations/', 'packages/create-marmeon/template/base/modules/system/migrations/']) expect(filesOf(dir), dir).toEqual([]);
+    for (const dir of [
+      'apps/blank-app/modules/system/migrations/',
+      'packages/create-marmeon/template/base/modules/system/migrations/',
+    ])
+      expect(filesOf(dir), dir).toEqual([]);
   });
 });

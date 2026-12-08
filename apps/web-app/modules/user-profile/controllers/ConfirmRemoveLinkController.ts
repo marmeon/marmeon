@@ -17,7 +17,10 @@ export class ConfirmRemoveLinkController extends Controller {
 
   handle(ctx: ContextOf<typeof ConfirmRemoveLinkRequest, { user: Row<'users'>; link: Row<'profile_links'> }>) {
     const { link, user } = ctx.params;
-    return this.view('user-profile/RemoveLink', { link: { id: link.id, label: link.label, url: link.url }, userId: user.public_id }).layer({
+    return this.view('user-profile/RemoveLink', {
+      link: { id: link.id, label: link.label, url: link.url },
+      userId: user.public_id,
+    }).layer({
       base: 'user-profile.edit',
       params: { user: user.public_id },
     });

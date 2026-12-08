@@ -30,33 +30,44 @@ export function tokenizePattern(pattern: string): readonly PatternToken[] {
   const tokens: PatternToken[] = [];
   let text = '';
   let i = 0;
+
   while (i < pattern.length) {
     if (pattern[i] !== '/' || pattern[i + 1] !== ':') {
       text += pattern[i++];
       continue;
     }
+
     let cursor = i + 2;
+
     while (cursor < pattern.length && !'/{?*'.includes(pattern[cursor]!)) cursor++;
     const name = pattern.slice(i + 2, cursor);
     const rest = pattern[cursor] === '*';
+
     if (rest) cursor++;
     let constraint: string | undefined;
+
     if (pattern[cursor] === '{') {
       const end = closingBrace(pattern, cursor + 1);
+
       if (end === -1) {
         text += pattern.slice(i);
         break;
       }
+
       constraint = pattern.slice(cursor + 1, end);
       cursor = end + 1;
     }
+
     const optional = pattern[cursor] === '?';
+
     if (text) tokens.push({ text });
     text = '';
     tokens.push({ name, constraint, optional, rest });
     i = cursor + (optional ? 1 : 0);
   }
+
   if (text) tokens.push({ text });
+
   return tokens;
 }
 
@@ -64,14 +75,17 @@ export function tokenizePattern(pattern: string): readonly PatternToken[] {
 function closingBrace(pattern: string, from: number): number {
   let inClass = false;
   let depth = 1;
+
   for (let i = from; i < pattern.length; i++) {
     const char = pattern[i];
+
     if (char === '\\') i++;
     else if (inClass) inClass = char !== ']';
     else if (char === '[') inClass = true;
     else if (char === '{') depth++;
     else if (char === '}' && --depth === 0) return i;
   }
+
   return -1;
 }
 
@@ -90,32 +104,44 @@ export function isParameterName(name: string): boolean {
 export function patternProblem(pattern: string): string | undefined {
   const tokens = tokenizePattern(pattern);
   const seen = new Set<string>();
+
   for (const [index, token] of tokens.entries()) {
     if ('text' in token) {
-      if (/\/:[^/{?]*\{/.test(token.text)) return `Route pattern ${pattern} has a constraint that is never closed: every { needs its }.`;
+      if (/\/:[^/{?]*\{/.test(token.text))
+        return `Route pattern ${pattern} has a constraint that is never closed: every { needs its }.`;
       continue;
     }
+
     if (!isParameterName(token.name)) {
       return `Route parameter [${token.name}] in ${pattern} is no name: use letters, digits and _, starting with a letter or _ (:user_id).`;
     }
-    if (seen.has(token.name)) return `Route parameter [${token.name}] appears twice in ${pattern}: give each parameter its own name.`;
+
+    if (seen.has(token.name))
+      return `Route parameter [${token.name}] appears twice in ${pattern}: give each parameter its own name.`;
     seen.add(token.name);
     if (token.constraint !== undefined && /\(\?<[^=!]/.test(token.constraint)) {
       return `The constraint of parameter [${token.name}] in ${pattern} names a group: use (…) or (?:…) without a name.`;
     }
+
     if (token.constraint !== undefined && !isRegExp(token.constraint)) {
       return `The constraint of parameter [${token.name}] in ${pattern} is no regular expression on its own, for example because of an unbalanced group or bracket, a repeat with nothing before it, a range out of order or a \`\\k\` escape.`;
     }
+
     const next = tokens[index + 1];
+
     if (token.rest) {
-      if (token.constraint !== undefined || token.optional) return `Parameter [${token.name}*] in ${pattern} takes the rest of the path: it has no constraint and no ?.`;
+      if (token.constraint !== undefined || token.optional)
+        return `Parameter [${token.name}*] in ${pattern} takes the rest of the path: it has no constraint and no ?.`;
       if (next !== undefined) return `Parameter [${token.name}*] in ${pattern} takes the rest of the path: it has to be last.`;
     }
-    if (token.optional && next !== undefined) return `Optional parameter [${token.name}] in ${pattern} is not last: only the last parameter of a path may end in ?.`;
+
+    if (token.optional && next !== undefined)
+      return `Optional parameter [${token.name}] in ${pattern} is not last: only the last parameter of a path may end in ?.`;
     if (next !== undefined && 'text' in next && !next.text.startsWith('/')) {
       return `Parameter [${token.name}] in ${pattern} is followed by text in its segment: a parameter fills a whole segment (put the text into its constraint, or after a /).`;
     }
   }
+
   return undefined;
 }
 
@@ -127,6 +153,7 @@ function isRegExp(source: string): boolean {
   for (let i = 0; i < source.length; i++) if (source[i] === '\\' && source[++i] === 'k') return false;
   try {
     new RegExp(source);
+
     return true;
   } catch {
     return false;
@@ -139,30 +166,39 @@ function isRegExp(source: string): boolean {
  */
 export function matchParams(pattern: string, pathname: string): Record<string, string> | undefined {
   let source = '';
+
   for (const token of tokenizePattern(pattern)) {
     if ('text' in token) {
       source += escapeRegExp(token.text);
       continue;
     }
+
     const group = isParameterName(token.name) ? `?<${token.name}>` : '';
+
     // The rest of the path is nothing at all or a slash and the remainder, read raw like every other parameter.
     if (token.rest) {
       source += `(?:/(${group}.*))?`;
       continue;
     }
+
     const segment = `/(${group}${token.constraint ?? '[^/]+'})`;
+
     source += token.optional ? `(?:${segment})?` : segment;
   }
+
   // The lookbehind starts a match only at the first slash of a run: linear on a long run that does not reach the end.
   const trimmed = pathname.length > 1 ? pathname.replace(/(?<!\/)\/+$/, '') : pathname;
   const matcher = new RegExp(`^${source || '/'}$`);
   // A pattern that can be empty (`/:page?`, `/:path*`) answers `/`, as the server's router does.
   const found = matcher.exec(trimmed || '/') ?? (trimmed === '/' ? matcher.exec('') : null);
+
   if (!found) return undefined;
   const params: Record<string, string> = {};
+
   for (const [name, value] of Object.entries(found.groups ?? {})) if (value !== undefined) params[name] = value;
   // The rest of the path left out is `''`, as the server gives it.
   for (const token of tokenizePattern(pattern)) if ('rest' in token && token.rest) params[token.name] ??= '';
+
   return params;
 }
 
@@ -182,5 +218,6 @@ export function restSegmentProblem(decoded: string): string | undefined {
   if (decoded.includes('\\')) return 'contains a \\';
   // oxlint-disable-next-line no-control-regex -- control characters are exactly what it refuses
   if (/[\u0000-\u001f\u007f]/.test(decoded)) return 'contains a control character';
+
   return undefined;
 }

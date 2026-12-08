@@ -11,15 +11,19 @@ export function leavesProject(input: Pick<CommandInput, 'root' | 'output'>, file
   for (const file of files) {
     const link = escapesRoot(input.root, file);
     const name = link === undefined ? relative(input.root, file) : link;
-    const message = link !== undefined
-      ? `${name.split(/[\\/]/).join('/')} leads out of the project, and the command would write through it. Replace the link with a real file or directory. Nothing was written.`
-      : isLinkToNothing(file)
-        ? `${name.split(/[\\/]/).join('/')} is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.`
-        : undefined;
+    const message =
+      link !== undefined
+        ? `${name.split(/[\\/]/).join('/')} leads out of the project, and the command would write through it. Replace the link with a real file or directory. Nothing was written.`
+        : isLinkToNothing(file)
+          ? `${name.split(/[\\/]/).join('/')} is a link to nothing, and the command would create what it points at. Remove the link. Nothing was written.`
+          : undefined;
+
     if (message === undefined) continue;
     input.output.error(message);
+
     return true;
   }
+
   return false;
 }
 
@@ -31,16 +35,22 @@ export function leavesProject(input: Pick<CommandInput, 'root' | 'output'>, file
 export function refusesOverwrite(input: Pick<CommandInput, 'root' | 'output'>, files: readonly string[]): boolean {
   for (const file of files) {
     let entry: Stats | undefined;
+
     try {
       entry = lstatSync(file, { throwIfNoEntry: false });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') continue;
       throw error;
     }
+
     if (entry === undefined || (entry.isFile() && entry.nlink <= 1)) continue;
-    input.output.error(`${relative(input.root, file).split(/[\\/]/).join('/')} is a link, a hard link or no regular file, and --force would write through it. Remove it, then run the command again. Nothing was written.`);
+    input.output.error(
+      `${relative(input.root, file).split(/[\\/]/).join('/')} is a link, a hard link or no regular file, and --force would write through it. Remove it, then run the command again. Nothing was written.`,
+    );
+
     return true;
   }
+
   return false;
 }
 

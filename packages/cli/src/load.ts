@@ -9,12 +9,15 @@ import { isLoaderCompileError, noteCompileFailure } from './load-failure.ts';
 /** Imports `bootstrap/app.ts` — whose default export describes the app — and boots it (in the build phase: registers it). */
 export async function loadApplication(root: string, phase: ApplicationPhase): Promise<Application | Error> {
   const entry = join(root, 'bootstrap', 'app.ts');
+
   if (!existsSync(entry)) return new Error(`No Marmeon app in ${root} (bootstrap/app.ts not found)`);
   try {
     const module = (await importObserved(pathToFileURL(entry).href)) as { default?: ApplicationDefinition };
+
     if (!module.default || typeof module.default.root !== 'string') {
       return new Error('bootstrap/app.ts must `export default defineApplication({ … })`.');
     }
+
     return await createApplication(module.default, phase === 'build' ? { phase } : {});
   } catch (error) {
     return error instanceof Error ? error : new Error(String(error));
@@ -36,20 +39,25 @@ async function importObserved(href: string): Promise<unknown> {
   const recorder = registerHooks({
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
+
       last = url;
       lastLoaded = loaded;
       count++;
+
       return loaded;
     },
   });
+
   try {
     const pending = import(href);
     // Taken now, before anything else runs: the static graph is done by the time `import()` returns its promise.
     const linked = { url: last, loaded: lastLoaded, count };
+
     try {
       return await pending;
     } catch (error) {
-      if (linked.url !== undefined && count === linked.count && isLoaderCompileError(error)) noteCompileFailure(error, linked.url, linked.loaded);
+      if (linked.url !== undefined && count === linked.count && isLoaderCompileError(error))
+        noteCompileFailure(error, linked.url, linked.loaded);
       throw error;
     }
   } finally {
@@ -65,6 +73,7 @@ async function importObserved(href: string): Promise<unknown> {
 export async function appRedactor(root: string): Promise<Redactor> {
   try {
     const module = (await import(pathToFileURL(join(root, 'bootstrap', 'app.ts')).href)) as { default?: ApplicationDefinition };
+
     return module.default ? redactorFor(module.default) : new Redactor();
   } catch {
     return new Redactor();
@@ -96,5 +105,6 @@ export async function redactorAfter(app: Application | undefined, root: string, 
   } catch {
     // Falls through to the definition.
   }
+
   return loaded ? await appRedactor(root) : new Redactor();
 }

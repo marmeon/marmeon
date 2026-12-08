@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { SearchIndex, type IndexedSection } from './search.ts';
 
-const section = (heading: string, text: string, code = ''): IndexedSection => ({ path: '/docs/cache', page: 'Cache', section: 'The Basics', heading, anchor: heading.toLowerCase().replaceAll(' ', '-'), text, code });
+const section = (heading: string, text: string, code = ''): IndexedSection => ({
+  path: '/docs/cache',
+  page: 'Cache',
+  section: 'The Basics',
+  heading,
+  anchor: heading.toLowerCase().replaceAll(' ', '-'),
+  text,
+  code,
+});
 
 describe('the search index', () => {
   it('puts a sentence that names a word before code that uses it, however often the code does', () => {
     const index = new SearchIndex([
-      section('Examples', 'Clearing the cache.', 'cache.flush();\ncache.flush();\ncache.flush();\ncache.flush();\ncache.flush();'),
+      section(
+        'Examples',
+        'Clearing the cache.',
+        'cache.flush();\ncache.flush();\ncache.flush();\ncache.flush();\ncache.flush();',
+      ),
       section('Clearing', 'flush() empties the store.'),
     ]);
     expect(index.search('flush').map((hit) => hit.heading)).toEqual(['Clearing', 'Examples']);
@@ -31,7 +43,16 @@ describe('the search index', () => {
 });
 
 describe('the search over the pages’ titles', () => {
-  const page = (path: string, title: string, section = 'The Basics', late = false): IndexedSection => ({ path, page: title, section, heading: title, anchor: '', text: `About ${title}.`, code: '', late });
+  const page = (path: string, title: string, section = 'The Basics', late = false): IndexedSection => ({
+    path,
+    page: title,
+    section,
+    heading: title,
+    anchor: '',
+    text: `About ${title}.`,
+    code: '',
+    late,
+  });
   const index = new SearchIndex([
     page('/docs/upgrading', 'Upgrade Guide', 'Prologue', true),
     page('/docs/routing', 'Routing'),
@@ -55,7 +76,17 @@ describe('the search over the pages’ titles', () => {
   });
 
   it('looks in the title only: a word of the first heading or of the text finds nothing', () => {
-    const odd = new SearchIndex([{ path: '/docs/mcp', page: 'MCP Server', section: 'Tools', heading: 'Introduction', anchor: 'introduction', text: 'Talks about tokens.', code: '' }]);
+    const odd = new SearchIndex([
+      {
+        path: '/docs/mcp',
+        page: 'MCP Server',
+        section: 'Tools',
+        heading: 'Introduction',
+        anchor: 'introduction',
+        text: 'Talks about tokens.',
+        code: '',
+      },
+    ]);
     expect(odd.pages('mcp')).toHaveLength(1);
     expect(odd.pages('introduction')).toEqual([]);
     expect(odd.pages('tokens')).toEqual([]);

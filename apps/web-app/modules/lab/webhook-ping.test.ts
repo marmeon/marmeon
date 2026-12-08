@@ -25,7 +25,13 @@ describe('the webhook ping', () => {
 
   it('pings a public address with a JSON body and flashes the status', async () => {
     app.http.respond('https://hooks.example.com/in', new Response('ok', { status: 202 }));
-    const sent = await app.post('/lab/webhook-ping', { form: { url: 'https://hooks.example.com/in' }, headers: { referer: 'http://localhost/lab/webhook-ping' } }).assertValid().assertRedirect('/lab/webhook-ping');
+    const sent = await app
+      .post('/lab/webhook-ping', {
+        form: { url: 'https://hooks.example.com/in' },
+        headers: { referer: 'http://localhost/lab/webhook-ping' },
+      })
+      .assertValid()
+      .assertRedirect('/lab/webhook-ping');
     await app
       .withCookie('marmeon_session', sent.cookie('marmeon_session')!)
       .navigating()
@@ -37,18 +43,23 @@ describe('the webhook ping', () => {
     expect([request!.method, await request!.clone().json()]).toEqual(['POST', { ping: true }]);
   });
 
-  it.each(['http://169.254.169.254/latest/meta-data', 'http://localhost/', 'http://user:pass@hooks.example.com/'])('refuses %s at send time: the form is valid, the reply is never called', async (url) => {
-    const reply = vi.fn(() => new Response('secret'));
-    app.http.respond(/.*/, reply);
-    const response = await app.post('/lab/webhook-ping', { json: { url }, headers: json }).assertUnprocessable();
-    response.assertInvalid<PingWebhookLabController>({ url: FAILED });
-    expect(reply).not.toHaveBeenCalled();
-    app.http.assertNothingSent();
-  });
+  it.each(['http://169.254.169.254/latest/meta-data', 'http://localhost/', 'http://user:pass@hooks.example.com/'])(
+    'refuses %s at send time: the form is valid, the reply is never called',
+    async (url) => {
+      const reply = vi.fn(() => new Response('secret'));
+      app.http.respond(/.*/, reply);
+      const response = await app.post('/lab/webhook-ping', { json: { url }, headers: json }).assertUnprocessable();
+      response.assertInvalid<PingWebhookLabController>({ url: FAILED });
+      expect(reply).not.toHaveBeenCalled();
+      app.http.assertNothingSent();
+    },
+  );
 
   it('answers a refusal and a failed request the same, so the form tells a stranger nothing about the network', async () => {
     app.http.failNext('network');
-    const failed = await app.post('/lab/webhook-ping', { json: { url: 'https://hooks.example.com/in' }, headers: json }).assertUnprocessable();
+    const failed = await app
+      .post('/lab/webhook-ping', { json: { url: 'https://hooks.example.com/in' }, headers: json })
+      .assertUnprocessable();
     failed.assertInvalid<PingWebhookLabController>({ url: FAILED });
     app.http.assertSentCount(1);
     await app.post('/lab/webhook-ping', { json: { url: 'not an address' }, headers: json }).assertUnprocessable();
@@ -65,7 +76,8 @@ describe('the webhook ping', () => {
     await using off = await createTestApp(application, { env: { LAB_PAGES: 'false' } });
     await off.navigating().get('/lab/webhook-ping').assertNotFound();
     const limit = await limitOf(off, 'lab.webhook-ping');
-    for (let i = 0; i < limit + 3; i++) await off.post('/lab/webhook-ping', { json: { url: 'https://hooks.example.com/in' }, headers: json }).assertNotFound();
+    for (let i = 0; i < limit + 3; i++)
+      await off.post('/lab/webhook-ping', { json: { url: 'https://hooks.example.com/in' }, headers: json }).assertNotFound();
     off.http.assertNothingSent();
   });
 });

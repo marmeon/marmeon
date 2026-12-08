@@ -23,12 +23,19 @@ const declared = new WeakMap<Application, Map<string, { connection: string; tabl
 function identifier(owner: string, what: string, name: unknown): string {
   if (typeof name === 'string' && IDENTIFIER.test(name)) return name;
   const shown = typeof name === 'string' ? `"${printable(name)}"` : `of type ${typeof name}`;
-  throw new TypeError(`declareDerivedSchema: ${printable(owner)} declares a ${what} ${shown}, which is not a plain identifier (a letter or _, then letters, digits and _, at most 63 in all).`);
+
+  throw new TypeError(
+    `declareDerivedSchema: ${printable(owner)} declares a ${what} ${shown}, which is not a plain identifier (a letter or _, then letters, digits and _, at most 63 in all).`,
+  );
 }
 
 /** The names of `list`, each a plain identifier; refuses anything but an array. */
 function identifiers(owner: string, what: string, list: unknown): string[] {
-  if (!Array.isArray(list)) throw new TypeError(`declareDerivedSchema: ${printable(owner)} declares its ${what}s as ${typeof list}, not as an array of names.`);
+  if (!Array.isArray(list))
+    throw new TypeError(
+      `declareDerivedSchema: ${printable(owner)} declares its ${what}s as ${typeof list}, not as an array of names.`,
+    );
+
   return list.map((name) => identifier(owner, what, name));
 }
 
@@ -41,12 +48,24 @@ function identifiers(owner: string, what: string, list: unknown): string[] {
  */
 export function declareDerivedSchema(app: Application, owner: string, entry: DerivedSchemaEntry): void {
   const unknown = Object.keys(entry).find((key) => key !== 'connection' && key !== 'tables' && key !== 'columns');
-  if (unknown !== undefined) throw new TypeError(`declareDerivedSchema: ${printable(owner)} declares "${printable(unknown)}", which is none of connection, tables and columns.`);
+
+  if (unknown !== undefined)
+    throw new TypeError(
+      `declareDerivedSchema: ${printable(owner)} declares "${printable(unknown)}", which is none of connection, tables and columns.`,
+    );
   const connection = entry.connection ?? 'default';
-  if (typeof connection !== 'string' || connection === '') throw new TypeError(`declareDerivedSchema: ${printable(owner)} names its connection as ${typeof connection === 'string' ? 'an empty string' : typeof connection}, not by name.`);
+
+  if (typeof connection !== 'string' || connection === '')
+    throw new TypeError(
+      `declareDerivedSchema: ${printable(owner)} names its connection as ${typeof connection === 'string' ? 'an empty string' : typeof connection}, not by name.`,
+    );
   const tables = identifiers(owner, 'table', entry.tables ?? []);
-  const columns = Object.entries(entry.columns ?? {}).map(([table, names]): [string, string[]] => [identifier(owner, 'table', table), identifiers(owner, 'column', names)]);
+  const columns = Object.entries(entry.columns ?? {}).map(([table, names]): [string, string[]] => [
+    identifier(owner, 'table', table),
+    identifiers(owner, 'column', names),
+  ]);
   const entries = declared.get(app) ?? new Map();
+
   entries.set(owner, { connection, tables, columns });
   declared.set(app, entries);
 }
@@ -55,14 +74,17 @@ export function declareDerivedSchema(app: Application, owner: string, entry: Der
 export function derivedSchemaOf(app: Application, connection: string): DerivedSchema {
   const tables = new Set<string>();
   const columns = new Map<string, Set<string>>();
+
   for (const entry of declared.get(app)?.values() ?? []) {
     if (entry.connection !== connection) continue;
     for (const table of entry.tables) tables.add(table);
     for (const [table, names] of entry.columns) {
       const known = columns.get(table) ?? new Set();
+
       for (const name of names) known.add(name);
       columns.set(table, known);
     }
   }
+
   return { tables, columns };
 }

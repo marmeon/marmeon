@@ -18,6 +18,7 @@ export class EndSessionController extends Controller {
 
   async handle(ctx: HttpContext<{ readonly user: OfficeUser }, { signIn: string }>) {
     await this.#auth.endSignIn(ctx.params.signIn);
+
     return this.redirect().route('office.sessions');
   }
 }

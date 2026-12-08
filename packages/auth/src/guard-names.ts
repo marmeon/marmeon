@@ -78,10 +78,15 @@ export function isGuardName(name: unknown): name is string {
  */
 export function guardNames(name: string): GuardNames {
   if (!isGuardName(name)) {
-    throw new TypeError(`A guard's name is lower case letters, digits and single hyphens, starts with a letter, has at most 32 characters and is none of ${[...RESERVED].join(', ')}.`);
+    throw new TypeError(
+      `A guard's name is lower case letters, digits and single hyphens, starts with a letter, has at most 32 characters and is none of ${[...RESERVED].join(', ')}.`,
+    );
   }
+
   const session: Record<string, string> = { id: guardUserKey(name) };
+
   for (const [key, field] of Object.entries(SESSION_FIELDS)) session[key] = `_auth:${name}:${field}`;
+
   return {
     name,
     session: session as GuardNames['session'],

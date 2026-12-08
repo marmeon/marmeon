@@ -22,7 +22,9 @@ export class DisableOfficeTwoFactorController extends Controller {
 
   async handle(ctx: ContextOf<typeof DisableTwoFactorRequest>) {
     const disabled = await this.#twoFactor.disable(ctx.body.password);
+
     if (!disabled.ok) throw new ValidationError({ password: [passwordMessage(this.#translator, disabled.error)] });
+
     return this.redirect().route('office.security');
   }
 }

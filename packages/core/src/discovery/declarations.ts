@@ -66,14 +66,27 @@ export class DeclarationReader {
 
   #read(file: string, owner: Owner, depth: number): DeclarationFile {
     const cached = this.#cache.get(file);
+
     if (cached) return cached;
     const failed = this.#failed.get(file);
+
     if (failed) throw failed;
     if (depth > MAX_REEXPORT_DEPTH) {
-      throw new DiscoveryError(`${owner.name} has re-exports nested deeper than ${MAX_REEXPORT_DEPTH} levels, so its types cannot be read.`);
+      throw new DiscoveryError(
+        `${owner.name} has re-exports nested deeper than ${MAX_REEXPORT_DEPTH} levels, so its types cannot be read.`,
+      );
     }
 
-    const info: DeclarationFile = { file, values: new Set(), classes: new Map(), imports: new Map(), exports: new Map(), names: new Set(), opaque: false };
+    const info: DeclarationFile = {
+      file,
+      values: new Set(),
+      classes: new Map(),
+      imports: new Map(),
+      exports: new Map(),
+      names: new Set(),
+      opaque: false,
+    };
+
     this.#cache.set(file, info); // before following re-exports, so cycles terminate
     this.#parsing.add(file);
     try {
@@ -85,6 +98,7 @@ export class DeclarationReader {
     } finally {
       this.#parsing.delete(file);
     }
+
     return info;
   }
 
@@ -124,6 +138,7 @@ export class DeclarationReader {
       // A file still being parsed (a cycle) may yet export the name again, or shadow it: it has no location to take.
       if (this.#parsing.has(target.file)) return exportName(exported);
       const location = target.exports.get(name);
+
       if (location) exportName(exported, location);
       else if (target.names.has(name) || target.opaque) exportName(exported);
     };
@@ -133,25 +148,32 @@ export class DeclarationReader {
         case 'ExportAllDeclaration': {
           if (node.exportKind === 'type') break; // `export type * from …` makes no value
           const specifier: string = node.source.value;
+
           if (node.exported) {
             exportName(node.exported.name ?? node.exported.value); // a namespace: not read, not followed
             break;
           }
+
           const target = specifier.startsWith('.') ? this.#relative(file, specifier, owner) : undefined;
+
           if (!target) {
             info.opaque = true; // another package, or a file the reader cannot follow: any name may come from it
             break;
           }
+
           const read = this.#read(target, owner, depth + 1);
           const partial = this.#parsing.has(read.file); // a file still being parsed may yet export any name, and shadow the ones it has
+
           if (read.opaque || partial) info.opaque = true;
           for (const name of read.names) {
             if (name === 'default' || explicit.has(name)) continue;
             info.names.add(name);
             const location = partial ? undefined : read.exports.get(name);
+
             if (location) info.exports.set(name, location);
             else info.exports.delete(name);
           }
+
           break;
         }
 
@@ -162,24 +184,37 @@ export class DeclarationReader {
             const specifier: string = node.source.value;
             const target = specifier.startsWith('.') ? this.#relative(file, specifier, owner) : undefined;
             const read = target && this.#read(target, owner, depth + 1);
+
             for (const item of node.specifiers) {
               if (item.exportKind === 'type') continue;
               const exported = item.exported.name ?? item.exported.value;
+
               if (read) exportFrom(exported, read, item.local.name ?? item.local.value);
               else exportName(exported); // another package, or a file the reader cannot follow: not followed
             }
           } else if (!node.declaration) {
             for (const item of node.specifiers) {
               if (node.exportKind === 'type' || item.exportKind === 'type') continue;
-              this.#exportLocal(file, owner, depth, info, item.exported.name ?? item.exported.value, item.local.name, exportName, exportFrom);
+              this.#exportLocal(
+                file,
+                owner,
+                depth,
+                info,
+                item.exported.name ?? item.exported.value,
+                item.local.name,
+                exportName,
+                exportFrom,
+              );
             }
           } else {
             this.#declare(node.declaration, info, source, (name) => exportName(name, { file, name }));
           }
+
           break;
 
         case 'ExportDefaultDeclaration': {
           const declaration = node.declaration;
+
           if (declaration.type === 'ClassDeclaration') {
             if (declaration.id) {
               this.#declare(declaration, info, source);
@@ -190,6 +225,7 @@ export class DeclarationReader {
           } else if (declaration.type === 'Identifier') {
             this.#exportLocal(file, owner, depth, info, 'default', declaration.name, exportName, exportFrom);
           }
+
           break;
         }
 
@@ -214,10 +250,12 @@ export class DeclarationReader {
     exportFrom: (exported: string, target: DeclarationFile, name: string) => void,
   ): void {
     const imported = info.imports.get(local);
+
     if (!imported) return exportName(exported, { file, name: local });
     if (imported.typeOnly) return; // an `import type` exported again makes no value, like `export type`
     if (imported.imported === '*' || !imported.from.startsWith('.')) return exportName(exported); // a namespace or another package: not followed
     const target = this.#relative(file, imported.from, owner);
+
     if (target) exportFrom(exported, this.#read(target, owner, depth + 1), imported.imported);
     else exportName(exported); // a file the reader cannot follow (no declaration file): not followed
   }
@@ -233,10 +271,15 @@ export class DeclarationReader {
       onExport?.(declaration.id.name);
     } else if (declaration.type === 'ClassDeclaration' && declaration.id) {
       const name: string = declaration.id.name;
+
       info.values.add(name);
       onExport?.(name);
       const ctor = declaration.body.body.find((member: Node) => member.kind === 'constructor');
-      info.classes.set(name, (ctor?.value.params ?? []).map((param: Node) => paramInfo(param, source)));
+
+      info.classes.set(
+        name,
+        (ctor?.value.params ?? []).map((param: Node) => paramInfo(param, source)),
+      );
     }
   }
 
@@ -250,14 +293,18 @@ export class DeclarationReader {
         ? [`${base}/index.d.ts`] // `..` or `./` names the package's own root: only its `index.d.ts` is meant, `${base}.d.ts` lies above it
         : [`${base}.d.ts`, `${base}/index.d.ts`];
     let outside = false;
+
     for (const candidate of candidates) {
       if (!entryInside(owner.dir, candidate)) {
         outside = true;
         continue;
       }
+
       if (existsSync(candidate)) return candidate;
     }
+
     if (outside) throw new DiscoveryError(`${owner.name} imports "${specifier}" in its types, which lies outside the package.`);
+
     return undefined;
   }
 
@@ -269,6 +316,7 @@ export class DeclarationReader {
 
 function paramInfo(param: Node, source: string): ParamInfo {
   const type: Node | undefined = param.typeAnnotation?.typeAnnotation;
+
   return {
     type:
       param.type !== 'RestElement' && type?.type === 'TSTypeReference'

@@ -85,8 +85,10 @@ export class MemoryLiveBackend implements LiveBackend {
 
   async refresh(channel: string, only: readonly string[] | null, except: string | undefined): Promise<number> {
     const now = this.#now();
+
     this.#expire(now);
     const seq = (this.#seqs.get(channel)?.seq ?? this.#floor) + 1;
+
     // Last hinted now: to the end of the map.
     this.#seqs.delete(channel);
     this.#seqs.set(channel, { seq, at: now });
@@ -94,7 +96,9 @@ export class MemoryLiveBackend implements LiveBackend {
       if (this.#seqs.size <= this.#max) break;
       this.#forget(oldest);
     }
+
     this.#send({ kind: 'refresh', channel, only, seq, ...(except === undefined ? {} : { except }) });
+
     return seq;
   }
 
@@ -104,11 +108,13 @@ export class MemoryLiveBackend implements LiveBackend {
 
   async seqs(channels: readonly string[]): Promise<number[]> {
     this.#expire(this.#now());
+
     return channels.map((channel) => this.#seqs.get(channel)?.seq ?? 0);
   }
 
   async listen(listener: (message: LiveMessage) => void): Promise<() => Promise<void>> {
     this.#listeners.add(listener);
+
     return async () => void this.#listeners.delete(listener);
   }
 
@@ -147,13 +153,29 @@ export type LiveMessageBody = Omit<Extract<LiveMessage, { kind: 'refresh' }>, 's
 /** The JSON of a message between nodes, without `seq` — the one text every backend writes (a refresh's `seq` follows it or is the row id). */
 export function messageText(message: LiveMessageBody): string {
   if (message.kind === 'end') return JSON.stringify({ v: LIVE_MESSAGE_VERSION, kind: 'end', scope: message.scope });
-  return JSON.stringify({ v: LIVE_MESSAGE_VERSION, kind: 'refresh', channel: message.channel, only: message.only, ...(message.except === undefined ? {} : { except: message.except }) });
+
+  return JSON.stringify({
+    v: LIVE_MESSAGE_VERSION,
+    kind: 'refresh',
+    channel: message.channel,
+    only: message.only,
+    ...(message.except === undefined ? {} : { except: message.except }),
+  });
 }
 
 /** A message as JSON — refused (undefined) when it is not one this package sends. */
 export function parseMessage(text: string): LiveMessage | undefined {
   try {
-    const message = JSON.parse(text) as Partial<{ v: unknown; kind: string; channel: unknown; only: unknown; seq: unknown; except: unknown; scope: unknown }>;
+    const message = JSON.parse(text) as Partial<{
+      v: unknown;
+      kind: string;
+      channel: unknown;
+      only: unknown;
+      seq: unknown;
+      except: unknown;
+      scope: unknown;
+    }>;
+
     if (message.v !== LIVE_MESSAGE_VERSION) return undefined;
     if (message.kind === 'end' && typeof message.scope === 'string') return { kind: 'end', scope: message.scope };
     if (
@@ -163,10 +185,17 @@ export function parseMessage(text: string): LiveMessage | undefined {
       (message.only === null || (Array.isArray(message.only) && message.only.every((name) => typeof name === 'string'))) &&
       (message.except === undefined || typeof message.except === 'string')
     ) {
-      return { kind: 'refresh', channel: message.channel, only: message.only as readonly string[] | null, seq: message.seq, ...(message.except === undefined ? {} : { except: message.except as string }) };
+      return {
+        kind: 'refresh',
+        channel: message.channel,
+        only: message.only as readonly string[] | null,
+        seq: message.seq,
+        ...(message.except === undefined ? {} : { except: message.except as string }),
+      };
     }
   } catch {
     // Not JSON: not ours.
   }
+
   return undefined;
 }

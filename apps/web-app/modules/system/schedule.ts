@@ -10,7 +10,12 @@ export const schedule = defineSchedule((s) => {
   // Finished batches after a day (those with a failed job after a week, like the failed jobs above) and expired job results.
   s.command('queue:prune-batches', ['--hours=24']).daily().at('03:20').timeZone('Europe/Berlin').onOneServer();
   // Notifications read more than 30 days ago (unread ones stay).
-  s.command('notifications:prune', ['--days=30']).daily().at('03:30').timeZone('Europe/Berlin').withoutOverlapping().onOneServer();
+  s.command('notifications:prune', ['--days=30'])
+    .daily()
+    .at('03:30')
+    .timeZone('Europe/Berlin')
+    .withoutOverlapping()
+    .onOneServer();
   // Uploads older than a day — used, expired or never sent: their rows first, then their files on the `uploads` disk. One
   // server here: the uploads disk is local to this machine (with several, run it on each — without onOneServer).
   s.command('uploads:prune').hourly().withoutOverlapping().onOneServer();

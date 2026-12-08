@@ -1,5 +1,14 @@
 import { createCipheriv, createDecipheriv, createSecretKey, randomBytes, type KeyObject } from 'node:crypto';
-import { defineConfig, defineSolutions, env, environment, token, type ConfigOf, type Container, type ServiceProvider } from '@marmeon/core';
+import {
+  defineConfig,
+  defineSolutions,
+  env,
+  environment,
+  token,
+  type ConfigOf,
+  type Container,
+  type ServiceProvider,
+} from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 
 export { hashLinkToken, linkToken, type LinkToken } from './link-token.ts';
@@ -30,7 +39,12 @@ export class DecryptError extends Error {
 }
 
 /** `base64:` + 32 random bytes, as written by `marmeon key:generate`. */
-const KEY = env.string().check((value) => decodeKey(value) !== undefined, 'Expected "base64:" followed by 32 base64-encoded bytes — run "marmeon key:generate"');
+const KEY = env
+  .string()
+  .check(
+    (value) => decodeKey(value) !== undefined,
+    'Expected "base64:" followed by 32 base64-encoded bytes — run "marmeon key:generate"',
+  );
 
 /** Listed because it is public: the key of `.env.test` and the tests of this repository. Outside development and tests it is refused. */
 const PUBLIC_TEST_KEY = decodeKey('base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=')!;
@@ -44,16 +58,18 @@ export const EncryptionConfig = defineConfig('encryption', {
     /** Former keys, comma-separated: payloads encrypted with them still decrypt (key rotation). */
     APP_PREVIOUS_KEYS: env.list(KEY).default([]),
     NODE_ENV: env.string().optional(),
-  }).check(
-    // Fail closed: a missing or unknown NODE_ENV is protected, like production.
-    (e) => !isPublicTestKey(e.APP_KEY) || !environment.isProtected(e),
-    'APP_KEY is the public test key of the Marmeon repository — generate one with "marmeon key:generate"',
-    'APP_KEY',
-  ).check(
-    (e) => !e.APP_PREVIOUS_KEYS.some(isPublicTestKey) || !environment.isProtected(e),
-    'APP_PREVIOUS_KEYS lists the public test key of the Marmeon repository — remove it',
-    'APP_PREVIOUS_KEYS',
-  ),
+  })
+    .check(
+      // Fail closed: a missing or unknown NODE_ENV is protected, like production.
+      (e) => !isPublicTestKey(e.APP_KEY) || !environment.isProtected(e),
+      'APP_KEY is the public test key of the Marmeon repository — generate one with "marmeon key:generate"',
+      'APP_KEY',
+    )
+    .check(
+      (e) => !e.APP_PREVIOUS_KEYS.some(isPublicTestKey) || !environment.isProtected(e),
+      'APP_PREVIOUS_KEYS lists the public test key of the Marmeon repository — remove it',
+      'APP_PREVIOUS_KEYS',
+    ),
   resolve: (e) => ({ key: decodeKey(e.APP_KEY)!, previousKeys: e.APP_PREVIOUS_KEYS.map((key) => decodeKey(key)!) }),
 });
 export type EncryptionConfig = ConfigOf<typeof EncryptionConfig>;
@@ -74,6 +90,7 @@ export class AesGcmEncrypter implements Encrypter {
     for (const candidate of [key, ...previousKeys]) {
       if (candidate.byteLength !== 32) throw new TypeError('AES-256-GCM needs a key of exactly 32 bytes.');
     }
+
     this.#keys = [key, ...previousKeys].map((raw) => createSecretKey(raw));
   }
 
@@ -85,55 +102,66 @@ export class AesGcmEncrypter implements Encrypter {
     requireContext(context, 'encrypt');
     const iv = randomBytes(IV_BYTES);
     const cipher = createCipheriv(ALGORITHM, this.#keys[0]!, iv, { authTagLength: TAG_BYTES });
+
     cipher.setAAD(Buffer.from(context, 'utf8'));
     // Like TextEncoder: a missing value is the empty text, anything else its string.
     const ciphertext = cipher.update(plaintext === undefined ? '' : String(plaintext), 'utf8');
     const rest = cipher.final(); // empty for GCM, a stream cipher — kept for correctness
     const payload = Buffer.allocUnsafe(1 + IV_BYTES + ciphertext.length + rest.length + TAG_BYTES);
+
     payload[0] = VERSION;
     iv.copy(payload, 1);
     ciphertext.copy(payload, 1 + IV_BYTES);
     rest.copy(payload, 1 + IV_BYTES + ciphertext.length);
     cipher.getAuthTag().copy(payload, payload.length - TAG_BYTES);
+
     return payload.toString('base64url');
   }
 
   async decrypt(payload: string, context: string): Promise<string> {
     requireContext(context, 'decrypt');
+
     return (await this.#open(payload, context)).value;
   }
 
   /** @internal */
   async decryptWithAge(payload: string, context: string): Promise<{ value: string; stale: boolean }> {
     requireContext(context, 'decrypt');
+
     return this.#open(payload, context);
   }
 
   async #open(payload: string, context: string): Promise<{ value: string; stale: boolean }> {
     let bytes: Uint8Array<ArrayBuffer>;
+
     try {
       bytes = Uint8Array.fromBase64(payload, { alphabet: 'base64url' });
     } catch {
       throw new DecryptError();
     }
+
     if (bytes[0] !== VERSION || bytes.byteLength < 1 + IV_BYTES + TAG_BYTES) throw new DecryptError();
 
     const iv = bytes.subarray(1, 1 + IV_BYTES);
     const ciphertext = bytes.subarray(1 + IV_BYTES, bytes.byteLength - TAG_BYTES);
     const tag = bytes.subarray(bytes.byteLength - TAG_BYTES);
     const aad = Buffer.from(context, 'utf8');
+
     for (const [index, key] of this.#keys.entries()) {
       try {
         const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: TAG_BYTES });
+
         decipher.setAAD(aad);
         decipher.setAuthTag(tag);
         const head = decipher.update(ciphertext);
         const tail = decipher.final(); // throws when the tag does not match: tampered, another key or another context
+
         return { value: (tail.length === 0 ? head : Buffer.concat([head, tail])).toString('utf8'), stale: index > 0 };
       } catch {
         // Wrong key or tampered: try the next key.
       }
     }
+
     throw new DecryptError();
   }
 }
@@ -195,6 +223,7 @@ function decodeKey(value: string): Uint8Array<ArrayBuffer> | undefined {
   if (!value.startsWith('base64:')) return undefined;
   try {
     const bytes = Uint8Array.fromBase64(value.slice('base64:'.length));
+
     return bytes.byteLength === 32 ? bytes : undefined;
   } catch {
     return undefined;

@@ -11,7 +11,8 @@ const REFUSED = 'Only a text file is accepted, such as a CSV.';
 
 /** A text as bytes in Windows-1252: every character below U+0100 is one byte. */
 const windows1252 = (text: string) => Uint8Array.from([...text].map((char) => char.charCodeAt(0)));
-const utf16le = (text: string) => Uint8Array.from([0xff, 0xfe, ...[...text].flatMap((char) => [char.charCodeAt(0) & 0xff, char.charCodeAt(0) >> 8])]);
+const utf16le = (text: string) =>
+  Uint8Array.from([0xff, 0xfe, ...[...text].flatMap((char) => [char.charCodeAt(0) & 0xff, char.charCodeAt(0) >> 8])]);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
 
 let app: TestApp;
@@ -33,17 +34,30 @@ describe('the member import (/members/import) — upload({ text: true }) in the 
     const file = 'name;email\nÄnne;anne@example.com\nBen;not-an-address\n;empty@example.com\n';
     for (const bytes of [windows1252(file), utf16le(file)]) {
       const token = await as.upload(ROUTE, 'file', new File([bytes], 'members.csv', { type: 'text/csv' }));
-      await send(as, token).assertRedirect('/members').assertFlashed('toast', { kind: 'info', message: '3 rows read, 2 to correct. The first is in line 3.' });
+      await send(as, token)
+        .assertRedirect('/members')
+        .assertFlashed('toast', { kind: 'info', message: '3 rows read, 2 to correct. The first is in line 3.' });
     }
-    expect(app.storage.disk('uploads').files().filter((key) => key.startsWith('imports/'))).toEqual([]);
+    expect(
+      app.storage
+        .disk('uploads')
+        .files()
+        .filter((key) => key.startsWith('imports/')),
+    ).toEqual([]);
   });
 
   it('names the line of the first row to correct as the file has it: blank lines and a cell with a line break count', async () => {
     const as = app.actingAs(ada);
     const file = 'name;email\n\nAnne;anne@example.com\n;\n"Ben\nB";not-an-address\n';
     const token = await as.upload(ROUTE, 'file', new File([windows1252(file)], 'members.csv', { type: 'text/csv' }));
-    await send(as, token).assertRedirect('/members').assertFlashed('toast', { kind: 'info', message: '2 rows read, 1 to correct. The first is in line 5.' });
-    const clean = await as.upload(ROUTE, 'file', new File([windows1252('name;email\n\nAnne;anne@example.com\n')], 'members.csv', { type: 'text/csv' }));
+    await send(as, token)
+      .assertRedirect('/members')
+      .assertFlashed('toast', { kind: 'info', message: '2 rows read, 1 to correct. The first is in line 5.' });
+    const clean = await as.upload(
+      ROUTE,
+      'file',
+      new File([windows1252('name;email\n\nAnne;anne@example.com\n')], 'members.csv', { type: 'text/csv' }),
+    );
     await send(as, clean).assertFlashed('toast', { kind: 'success', message: '1 row read, 0 to correct.' });
   });
 
@@ -59,13 +73,24 @@ describe('the member import (/members/import) — upload({ text: true }) in the 
   it('refuses UTF-16LE HTML with a byte order mark, an SVG and a PNG — 422, nothing stored', async () => {
     const as = app.actingAs(ada);
     const html = utf16le('<!DOCTYPE html><html><script>fetch("/members/_tables/members/export/csv")</script></html>');
-    const svg = new TextEncoder().encode('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg onload="alert(1)"/>');
-    for (const [name, bytes] of [['members.csv', html], ['logo.csv', svg], ['photo.csv', PNG]] as const) {
+    const svg = new TextEncoder().encode(
+      '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg onload="alert(1)"/>',
+    );
+    for (const [name, bytes] of [
+      ['members.csv', html],
+      ['logo.csv', svg],
+      ['photo.csv', PNG],
+    ] as const) {
       const token = await as.upload(ROUTE, 'file', new File([bytes], name, { type: 'text/csv' }));
       (await send(as, token).assertStatus(422)).assertInvalid({ file: REFUSED });
     }
     // The files wait where they were sent (the private disk, unused); none was stored.
-    expect(app.storage.disk('uploads').files().filter((key) => key.startsWith('imports/'))).toEqual([]);
+    expect(
+      app.storage
+        .disk('uploads')
+        .files()
+        .filter((key) => key.startsWith('imports/')),
+    ).toEqual([]);
   });
 
   describe('the template (/members/import-template) — a file made in memory, named with contentDisposition()', () => {
@@ -90,7 +115,9 @@ describe('the member import (/members/import) — upload({ text: true }) in the 
       const as = app.actingAs(ada);
       const template = (await as.get('/members/import-template').assertOk()).bytes();
       const token = await as.upload(ROUTE, 'file', new File([template], 'members.csv', { type: 'text/csv' }));
-      await send(as, token).assertRedirect('/members').assertFlashed('toast', { kind: 'success', message: '1 row read, 0 to correct.' });
+      await send(as, token)
+        .assertRedirect('/members')
+        .assertFlashed('toast', { kind: 'success', message: '1 row read, 0 to correct.' });
     });
 
     it('is for the people who may import: another member gets a 403', async () => {
@@ -110,11 +137,17 @@ describe('the member import (/members/import) — upload({ text: true }) in the 
     it('shows the count, keeps the file for the session, and the confirmation takes it over once and drops the file', async () => {
       const as = app.actingAs(ada);
       const { response, id } = await preview(as);
-      response.assertRedirect('/members').assertFlashed('toast', { message: '2 rows read, 1 to correct. The first is in line 3.' });
+      response
+        .assertRedirect('/members')
+        .assertFlashed('toast', { message: '2 rows read, 1 to correct. The first is in line 3.' });
       expect(id).toMatch(/^[0-9a-f-]{36}$/);
       response.assertFlashed('memberImport', { id, rows: 2 });
-      expect(response.flashed().find((message) => message.key === 'toast')!.data, 'the toast carries only what it shows').toEqual({ kind: 'info', message: '2 rows read, 1 to correct. The first is in line 3.' });
-      (await confirm(as, id)).assertRedirect('/members').assertFlashed('toast', { kind: 'success', message: '1 row taken over.' });
+      expect(response.flashed().find((message) => message.key === 'toast')!.data, 'the toast carries only what it shows').toEqual(
+        { kind: 'info', message: '2 rows read, 1 to correct. The first is in line 3.' },
+      );
+      (await confirm(as, id))
+        .assertRedirect('/members')
+        .assertFlashed('toast', { kind: 'success', message: '1 row taken over.' });
       expect(app.storage.disk('uploads').files()).toEqual([]);
       (await confirm(as, id)).assertNotFound();
     });
@@ -141,13 +174,16 @@ describe('the member import (/members/import) — upload({ text: true }) in the 
 
   it('is for administrators: another member gets no upload target and no import', async () => {
     const as = app.actingAs(alan);
-    await expect(as.upload(ROUTE, 'file', new File([windows1252('name;email\n')], 'members.csv'))).rejects.toThrow('answered 403');
+    await expect(as.upload(ROUTE, 'file', new File([windows1252('name;email\n')], 'members.csv'))).rejects.toThrow(
+      'answered 403',
+    );
     await send(as, 'tu_forged.token').assertForbidden();
   });
 
   it('is throttled like the table’s endpoints (60 a minute per user): the 61st request is a 429', async () => {
     const as = app.actingAs(ada);
-    for (let request = 1; request <= 60; request++) expect((await send(as, 'tu_forged.token')).status, `request ${request}`).not.toBe(429);
+    for (let request = 1; request <= 60; request++)
+      expect((await send(as, 'tu_forged.token')).status, `request ${request}`).not.toBe(429);
     expect((await send(as, 'tu_forged.token')).status, 'the 61st request of a minute was served').toBe(429);
   });
 });

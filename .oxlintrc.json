@@ -5,9 +5,24 @@
   "ignorePatterns": [".tmp/", "node_modules/"],
   // `regexp/no-super-linear-*` need eslint-plugin-regexp, which oxlint loads as a JS plugin (alpha). `scripts/lint.test.ts` proves
   // the rules fire, so a plugin that loads but stops reporting turns the test red instead of the lint silently green.
-  "jsPlugins": ["eslint-plugin-regexp", "./scripts/lint-rules.ts"],
+  "jsPlugins": ["eslint-plugin-regexp", "@stylistic/eslint-plugin", "./scripts/lint-rules.ts"],
   "categories": { "correctness": "error" },
   "rules": {
+    // Blank lines, which the formatter (oxfmt) never adds (it only drops one after an opening brace and folds several into
+    // one): `pnpm format` runs `oxlint --fix` after it. Before a `return`;
+    // after a block (`if`, `for`, a function, a class …), after a run of `const`/`let`/`var` and after a directive. A blank line
+    // may stay or go between two declarations and between statements that are not named here.
+    "@stylistic/padding-line-between-statements": [
+      "error",
+      { "blankLine": "always", "prev": "*", "next": "return" },
+      { "blankLine": "always", "prev": "block-like", "next": "*" },
+      { "blankLine": "always", "prev": ["const", "let", "var"], "next": "*" },
+      { "blankLine": "any", "prev": ["const", "let", "var"], "next": ["const", "let", "var"] },
+      { "blankLine": "always", "prev": "directive", "next": "*" },
+      { "blankLine": "any", "prev": "directive", "next": "directive" }
+    ],
+    // A blank line between class members, except after a single-line one (a run of fields).
+    "@stylistic/lines-between-class-members": ["error", "always", { "exceptAfterSingleLine": true }],
     // With verbatimModuleSyntax, `import { type X }` stays as `import {} from …` and loads the module.
     "typescript/no-import-type-side-effects": "error",
     "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
@@ -38,6 +53,21 @@
       // Type tests provoke errors on purpose: `// @ts-expect-error` above `user.password;`.
       "files": ["**/*.test.*", "**/*.type-test.*"],
       "rules": { "no-unused-expressions": "off", "marmeon/identity-by-name": "off", "regexp/no-super-linear-backtracking": "off", "regexp/no-super-linear-move": "off" }
+    },
+    {
+      // The files `.oxfmtrc.json` leaves alone stay byte for byte, so `oxlint --fix` leaves them alone too (reasons there).
+      "files": [
+        "**/bootstrap/routes.ts",
+        "**/bootstrap/database.d.ts",
+        "**/stubs/**",
+        "examples/**",
+        "scripts/docs-ship.js",
+        "scripts/docs-ship.d.ts",
+        "apps/**/migrations/**",
+        "packages/create-marmeon/template/**/migrations/**",
+        "**/__fixtures__/**/*migrations/**"
+      ],
+      "rules": { "@stylistic/padding-line-between-statements": "off", "@stylistic/lines-between-class-members": "off" }
     },
     {
       "files": ["**/__fixtures__/**"],

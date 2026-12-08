@@ -18,7 +18,14 @@ export class ShowLineLlmsController extends Controller {
   handle(ctx: HttpContext<{}, { line: DocsLine }>) {
     const { name, version, repository } = ctx.params.line;
     const url = (path: string) => publicUrl(this.#app, path);
-    const header = llmsHeader({ version, docsUrl: url(`/docs/${name}`), fullUrl: url(`/docs/${name}/llms-full.txt`), line: { name, newestUrl: url('/llms.txt') } });
-    return textResponse(llmsIndex(header, llmsSections(repository, url)), 'text/plain; charset=utf-8', { link: `<${url('/llms.txt')}>; rel="canonical"` });
+    const header = llmsHeader({
+      version,
+      docsUrl: url(`/docs/${name}`),
+      fullUrl: url(`/docs/${name}/llms-full.txt`),
+      line: { name, newestUrl: url('/llms.txt') },
+    });
+    return textResponse(llmsIndex(header, llmsSections(repository, url)), 'text/plain; charset=utf-8', {
+      link: `<${url('/llms.txt')}>; rel="canonical"`,
+    });
   }
 }

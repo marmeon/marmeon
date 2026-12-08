@@ -23,14 +23,18 @@ beforeAll(async () => {
   app = await createTestApp(application, { env: lines, ssr: true, ssrServer: server });
   withLines = await createTestApp(application, { env: lines });
   // Whatever the repository pins: a missing directory and file are "no lines".
-  withoutLines = await createTestApp(application, { env: { DOCS_LINES: '/nonexistent/lines', DOCS_LINE_PINS: '/nonexistent/docs-lines.json' } });
+  withoutLines = await createTestApp(application, {
+    env: { DOCS_LINES: '/nonexistent/lines', DOCS_LINE_PINS: '/nonexistent/docs-lines.json' },
+  });
 });
 afterAll(async () => {
   await Promise.all([app?.close(), withLines?.close(), withoutLines?.close()]);
 });
 
 const tag = (body: string, kind: 'meta' | 'link', key: string, value: string) =>
-  [...body.matchAll(new RegExp(`<${kind} [^>]*>`, 'g'))].map((match) => match[0]).filter((found) => found.includes(` ${key}="${value}"`));
+  [...body.matchAll(new RegExp(`<${kind} [^>]*>`, 'g'))]
+    .map((match) => match[0])
+    .filter((found) => found.includes(` ${key}="${value}"`));
 const hrefOf = (found: string | undefined) => /href="([^"]*)"/.exec(found ?? '')?.[1];
 
 describe('a page of a release line', () => {
@@ -93,7 +97,9 @@ describe('a page of a release line', () => {
       ['/docs/0.9.x/retired-feature', 'II · Legacy'],
     ] as const) {
       const text = (await app.get(path, html).assertOk().assertServerRendered()).body.replace(/<!-- -->/g, '');
-      expect(text, path).toMatch(/<nav aria-label="Breadcrumb"><ol><li><a [^>]*href="\/docs\/0\.9\.x"[^>]*>Docs<\/a><\/li><li>[^<]+<\/li><li [^>]*aria-current="page"[^>]*>[^<]+<\/li><\/ol><\/nav>/);
+      expect(text, path).toMatch(
+        /<nav aria-label="Breadcrumb"><ol><li><a [^>]*href="\/docs\/0\.9\.x"[^>]*>Docs<\/a><\/li><li>[^<]+<\/li><li [^>]*aria-current="page"[^>]*>[^<]+<\/li><\/ol><\/nav>/,
+      );
       expect(text, path).toContain(`<p class="doc-eyebrow">${eyebrow}</p>`);
       expect(text, path).not.toContain('docs_read');
       expect(text, path).not.toContain('doc-packages');
@@ -101,7 +107,9 @@ describe('a page of a release line', () => {
   });
 
   it('serves a root file of the line as a page', async () => {
-    expect((await withLines.get('/docs/0.9.x/upgrade.md').assertOk()).body).toBe('> Marmeon 0.9.0, the 0.9.x line. The newest documentation: http://localhost/docs\n\n# Upgrading\n\nChanges of the line.\n');
+    expect((await withLines.get('/docs/0.9.x/upgrade.md').assertOk()).body).toBe(
+      '> Marmeon 0.9.0, the 0.9.x line. The newest documentation: http://localhost/docs\n\n# Upgrading\n\nChanges of the line.\n',
+    );
   });
 
   it('lists the line on the start of the docs', async () => {
@@ -117,7 +125,11 @@ describe('the Markdown of a release line', () => {
     expect(response.headers.get('x-robots-tag')).toBe('noindex');
     expect(response.headers.get('link')).toBe('<http://localhost/docs/routing>; rel="canonical"');
     expect(response.headers.get('set-cookie')).toBeNull();
-    expect(response.body.startsWith('> Marmeon 0.9.0, the 0.9.x line. The newest version of this page: http://localhost/docs/routing\n\n# Routing of the line\n')).toBe(true);
+    expect(
+      response.body.startsWith(
+        '> Marmeon 0.9.0, the 0.9.x line. The newest version of this page: http://localhost/docs/routing\n\n# Routing of the line\n',
+      ),
+    ).toBe(true);
     expect(response.body).toContain('](middleware.md#order)');
     expect(response.body).toContain(`](https://github.com/marmeon/marmeon/blob/${COMMIT}/README.md#principles)`);
     expect(response.body).not.toContain('/blob/main/');
@@ -126,7 +138,11 @@ describe('the Markdown of a release line', () => {
   it('names /docs as canonical for a page the newest docs no longer have', async () => {
     const response = await withLines.get('/docs/0.9.x/retired-feature.md').assertOk();
     expect(response.headers.get('link')).toBe('<http://localhost/docs>; rel="canonical"');
-    expect(response.body.startsWith('> Marmeon 0.9.0, the 0.9.x line. The newest documentation: http://localhost/docs\n\n# A retired feature\n')).toBe(true);
+    expect(
+      response.body.startsWith(
+        '> Marmeon 0.9.0, the 0.9.x line. The newest documentation: http://localhost/docs\n\n# A retired feature\n',
+      ),
+    ).toBe(true);
   });
 
   it('is what a client that asks for Markdown gets on the HTML URLs, with Vary: Accept', async () => {
@@ -217,14 +233,30 @@ describe('what is not a page of a release line is a 404', () => {
   });
 
   it('is the same for a query, a header or a forged host: the content is the snapshot or the newest docs, nothing else', async () => {
-    const odd = await withLines.get('/docs/0.9.x/routing.md?file=../../../../package.json&line=0.3.x', {
-      headers: { host: 'evil.invalid', 'x-forwarded-host': 'evil.invalid', 'x-original-url': '/docs/routing.md', 'x-rewrite-url': '/package.json', accept: 'text/markdown' },
-    }).assertOk();
-    expect(odd.body.endsWith('\n\n# Routing of the line\n\nThe routes of the line, as they were written then.\n\n## Named routes\n\nSee [middleware](middleware.md#order) and the [readme](https://github.com/marmeon/marmeon/blob/' + COMMIT + '/README.md#principles).\n')).toBe(true);
+    const odd = await withLines
+      .get('/docs/0.9.x/routing.md?file=../../../../package.json&line=0.3.x', {
+        headers: {
+          host: 'evil.invalid',
+          'x-forwarded-host': 'evil.invalid',
+          'x-original-url': '/docs/routing.md',
+          'x-rewrite-url': '/package.json',
+          accept: 'text/markdown',
+        },
+      })
+      .assertOk();
+    expect(
+      odd.body.endsWith(
+        '\n\n# Routing of the line\n\nThe routes of the line, as they were written then.\n\n## Named routes\n\nSee [middleware](middleware.md#order) and the [readme](https://github.com/marmeon/marmeon/blob/' +
+          COMMIT +
+          '/README.md#principles).\n',
+      ),
+    ).toBe(true);
     expect(odd.headers.get('link')).toBe('<http://localhost/docs/routing>; rel="canonical"');
     expect(JSON.stringify([...odd.headers])).not.toContain('evil.invalid');
     expect(odd.body).not.toContain('evil.invalid');
-    const newest = (await withLines.get('/docs/routing.md?line=0.9.x', { headers: { 'x-original-url': '/docs/0.9.x/routing.md' } }).assertOk()).body;
+    const newest = (
+      await withLines.get('/docs/routing.md?line=0.9.x', { headers: { 'x-original-url': '/docs/0.9.x/routing.md' } }).assertOk()
+    ).body;
     expect(newest.startsWith('# Routing\n')).toBe(true);
   });
 });

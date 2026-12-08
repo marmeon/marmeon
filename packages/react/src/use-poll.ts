@@ -27,22 +27,35 @@ export function usePoll<T = unknown>(pollOptions: UsePollOptions, options: Reloa
   if (typeof pollOptions !== 'object' || pollOptions === null || typeof options !== 'object' || options === null) {
     throw new TypeError('usePoll({ intervalMs }, reloadOptions) takes its interval in the first argument, not as a number.');
   }
+
   const { intervalMs, keepAlive = false, autoStart = true } = pollOptions;
+
   // The same rule as `createPoll`, here too so that a bad value fails on the server as well as at hydration.
   if (!(Number.isFinite(intervalMs) && intervalMs > 0 && intervalMs <= 2_147_483_647)) {
-    throw new RangeError(process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test' ? `[marmeon:C5] A poll needs an interval above 0 and up to 2147483647 ms, got ${intervalMs}.` : `[marmeon:C5] ${intervalMs}`);
+    throw new RangeError(
+      process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
+        ? `[marmeon:C5] A poll needs an interval above 0 and up to 2147483647 ms, got ${intervalMs}.`
+        : `[marmeon:C5] ${intervalMs}`,
+    );
   }
+
   const router = useRouterContext();
   // The latest options and router, read on every turn: an inline object does not restart the poll.
   const latest = useRef({ router, options });
+
   latest.current = { router, options };
 
   const poll = useMemo(
-    () => (typeof window === 'undefined' ? undefined : createPoll(() => latest.current.router.reload({ ...latest.current.options, async: true }), { intervalMs, keepAlive })),
+    () =>
+      typeof window === 'undefined'
+        ? undefined
+        : createPoll(() => latest.current.router.reload({ ...latest.current.options, async: true }), { intervalMs, keepAlive }),
     [intervalMs, keepAlive],
   );
+
   useEffect(() => {
     if (autoStart) poll?.start();
+
     return () => poll?.stop();
   }, [poll, autoStart]);
 

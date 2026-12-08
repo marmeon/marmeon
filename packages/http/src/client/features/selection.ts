@@ -51,10 +51,12 @@ export class Selection {
       this.#matching = false;
       this.#keys = new Set(among);
     }
+
     for (const key of keys) {
       if (selected) this.#keys.add(key);
       else this.#keys.delete(key);
     }
+
     this.#changed();
   }
 
@@ -69,6 +71,7 @@ export class Selection {
   retain(keys: Iterable<SelectionKey>): void {
     const kept = new Set(keys);
     const before = this.#keys.size;
+
     for (const key of this.#keys) if (!kept.has(key)) this.#keys.delete(key);
     if (this.#keys.size !== before) this.#changed();
   }
@@ -83,6 +86,7 @@ export class Selection {
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   };
 
@@ -109,15 +113,14 @@ export interface SelectionFeature {
 }
 
 /** Row selection: `navigator.use(selection).of('members', owner.entry)`. */
-export const selection = /* @__PURE__ */ defineFeature(
-  'selection',
-  (host): SelectionFeature => ({
-    of: (table, entry) => {
-      if (entry !== undefined && !isHeld(host, entry)) return new Selection();
-      const tables = host.entry(SELECTIONS, entry);
-      let found = tables.get(table);
-      if (!found) tables.set(table, (found = new Selection()));
-      return found;
-    },
-  }),
-);
+export const selection = /* @__PURE__ */ defineFeature('selection', (host): SelectionFeature => ({
+  of: (table, entry) => {
+    if (entry !== undefined && !isHeld(host, entry)) return new Selection();
+    const tables = host.entry(SELECTIONS, entry);
+    let found = tables.get(table);
+
+    if (!found) tables.set(table, (found = new Selection()));
+
+    return found;
+  },
+}));

@@ -28,7 +28,11 @@ describe('sourceLinks', () => {
 
   it('finds links in lists and quotes, and tells an image from a link', () => {
     const found = links('- [a](one.md)\n\n> [b](two.md)\n\n![alt](pic.png)\n');
-    expect(found.map((link) => [link.href, link.kind])).toEqual([['one.md', 'link'], ['two.md', 'link'], ['pic.png', 'image']]);
+    expect(found.map((link) => [link.href, link.kind])).toEqual([
+      ['one.md', 'link'],
+      ['two.md', 'link'],
+      ['pic.png', 'image'],
+    ]);
   });
 
   it('does not list an autolink or an escaped bracket', () => {
@@ -59,7 +63,9 @@ describe('sourceLinks in tables', () => {
 describe('replaceLinks', () => {
   it('rewrites a destination in place and leaves a code example byte-equal', () => {
     const source = '[a](x.md#h) and\n\n```md\n[b](x.md)\n```\n';
-    expect(replaceLinks(source, links(source), (link) => link.href.replace('x.md', 'y.md'))).toBe('[a](y.md#h) and\n\n```md\n[b](x.md)\n```\n');
+    expect(replaceLinks(source, links(source), (link) => link.href.replace('x.md', 'y.md'))).toBe(
+      '[a](y.md#h) and\n\n```md\n[b](x.md)\n```\n',
+    );
     expect(replaceLinks(source, links(source), (link) => link.href)).toBe(source);
   });
 });
@@ -72,7 +78,10 @@ describe('servedHref', () => {
     ['SECURITY.md', '/docs/security-policy'],
   ]);
   const href = (value: string, file: string, style: LinkStyle = { kind: 'sibling' }) =>
-    servedHref({ start: 0, end: value.length, href: value, kind: 'link' }, { file, self: pages.get(file)!, pageOf: (path) => pages.get(path), style });
+    servedHref(
+      { start: 0, end: value.length, href: value, kind: 'link' },
+      { file, self: pages.get(file)!, pageOf: (path) => pages.get(path), style },
+    );
   const absolute: LinkStyle = { kind: 'absolute', url: (path) => `https://site.test${path}` };
 
   it('keeps a link between docs pages as it is, and turns a root file into its page', () => {
@@ -88,13 +97,20 @@ describe('servedHref', () => {
   });
 
   it('sends a file that is no page to GitHub', () => {
-    expect(href('README.md#principles', 'UPGRADING.md')).toBe('https://github.com/marmeon/marmeon/blob/main/README.md#principles');
+    expect(href('README.md#principles', 'UPGRADING.md')).toBe(
+      'https://github.com/marmeon/marmeon/blob/main/README.md#principles',
+    );
   });
 
   it('keeps an anchor, an external link and an image', () => {
     expect(href('#anchor', 'docs/routing.md')).toBe('#anchor');
     expect(href('https://example.com/a', 'docs/routing.md')).toBe('https://example.com/a');
-    expect(servedHref({ start: 0, end: 5, href: 'a.png', kind: 'image' }, { file: 'docs/routing.md', self: '/docs/routing', pageOf: () => undefined, style: absolute })).toBe('a.png');
+    expect(
+      servedHref(
+        { start: 0, end: 5, href: 'a.png', kind: 'image' },
+        { file: 'docs/routing.md', self: '/docs/routing', pageOf: () => undefined, style: absolute },
+      ),
+    ).toBe('a.png');
   });
 
   it('writes absolute URLs when asked, an anchor of the page included', () => {

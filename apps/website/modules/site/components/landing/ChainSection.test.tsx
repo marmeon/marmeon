@@ -7,7 +7,9 @@ import { CHAIN } from '../../chain.ts';
 import { ChainSection } from './ChainSection.tsx';
 
 // The links need the running app; the section's markup is what is under test.
-vi.mock('@marmeon/react', () => ({ Link: ({ href, children }: { href: string; children: unknown }) => <a href={href}>{children as never}</a> }));
+vi.mock('@marmeon/react', () => ({
+  Link: ({ href, children }: { href: string; children: unknown }) => <a href={href}>{children as never}</a>,
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,7 +18,14 @@ const snippets = {
   routes: { file: 'modules/notes/routes.ts', html: html('routes code') },
   ...Object.fromEntries(CHAIN.map((step) => [step.snippet, { html: html(`${step.id} code`) }])),
 } as never;
-const chain = CHAIN.map((step) => ({ id: step.id, title: step.title, snippet: step.snippet, file: `${step.id}.ts`, mistake: html(`${step.id} typo`), error: step.error })) as never;
+const chain = CHAIN.map((step) => ({
+  id: step.id,
+  title: step.title,
+  snippet: step.snippet,
+  file: `${step.id}.ts`,
+  mistake: html(`${step.id} typo`),
+  error: step.error,
+})) as never;
 
 let root: Root;
 let container: HTMLElement;
@@ -39,11 +48,27 @@ describe('ChainSection', () => {
     for (const step of CHAIN) expect(markup).toContain(step.id + ' typo');
     // Each step carries its own error, its sentence, its docs link and the box that says it does not compile.
     const steps = markup.split('<li class="chain-step"').slice(1);
-    const docs = ['/docs/migrations', '/docs/queries#table-types', '/docs/queries', '/docs/routing#route-model-binding', '/docs/routing', '/docs/pages', '/docs/forms'];
+    const docs = [
+      '/docs/migrations',
+      '/docs/queries#table-types',
+      '/docs/queries',
+      '/docs/routing#route-model-binding',
+      '/docs/routing',
+      '/docs/pages',
+      '/docs/forms',
+    ];
     expect(steps).toHaveLength(CHAIN.length);
     CHAIN.forEach((step, index) => {
       const part = steps[index]!;
-      expect(part.replaceAll('&#x27;', "'").replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&'), step.id).toContain(`error ${step.error.code}: ${step.error.message}`);
+      expect(
+        part
+          .replaceAll('&#x27;', "'")
+          .replaceAll('&quot;', '"')
+          .replaceAll('&gt;', '>')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&amp;', '&'),
+        step.id,
+      ).toContain(`error ${step.error.code}: ${step.error.message}`);
       expect(part, step.id).toMatch(/<p class="chain-text">[^<]{20,}/);
       expect(part, step.id).toContain(`<a href="${docs[index]}">`);
       expect(part, step.id).toContain('This does not compile');

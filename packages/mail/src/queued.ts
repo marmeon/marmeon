@@ -18,7 +18,14 @@ const message = v.object({
   subject: v.string(),
   html: v.string(),
   text: v.string(),
-  attachments: v.array(v.object({ filename: v.string(), content: v.string(), encoding: v.picklist(['utf8', 'base64']), contentType: v.optional(v.string()) })),
+  attachments: v.array(
+    v.object({
+      filename: v.string(),
+      content: v.string(),
+      encoding: v.picklist(['utf8', 'base64']),
+      contentType: v.optional(v.string()),
+    }),
+  ),
   headers: v.record(v.string(), v.string()),
 });
 
@@ -79,11 +86,13 @@ export class SendQueuedMail {
 
   async handle(payload: QueuedMailPayload, job: JobContext): Promise<void> {
     let sent: SentMail;
+
     try {
       sent = await traceMail(this.#app, payload.mailable, 'worker', async () => {
         const message = fromQueued(payload.message);
         // The job id stays over retries, so every attempt of one mail carries the same key.
         const receipt = await this.#transport.send(message, { signal: job.signal, idempotencyKey: `marmeon-mail-${job.id}` });
+
         return { ...message, messageId: messageIdOf(receipt) };
       });
     } catch (error) {
@@ -93,14 +102,25 @@ export class SendQueuedMail {
         // The wait is never shorter than the job's own backoff for this attempt: a provider that says "1 second" must not turn five tries
         // into four seconds, which a burst of throttled mails would drain into the failed jobs.
         const seconds = error.retryAfterSeconds;
-        if ((error.reason === 'throttled' || error.reason === 'unavailable') && seconds !== undefined && Number.isFinite(seconds) && seconds >= 0 && job.attempt < job.tries) {
+
+        if (
+          (error.reason === 'throttled' || error.reason === 'unavailable') &&
+          seconds !== undefined &&
+          Number.isFinite(seconds) &&
+          seconds >= 0 &&
+          job.attempt < job.tries
+        ) {
           const backoff = SendQueuedMail.backoff[Math.min(Math.max(job.attempt, 1), SendQueuedMail.backoff.length) - 1] ?? 0;
+
           return job.release(Math.min(MAX_RELEASE_SECONDS, Math.max(1, Math.ceil(seconds), backoff)));
         }
+
         if (error.permanent) return job.fail(error);
       }
+
       throw error;
     }
+
     // The mail is out and the job is done: it does not wait for the listeners. A job that waited would hold its claim while a
     // stopping worker releases it, and the retry would send the mail twice. The reporter never rejects, and its listeners come
     // from the root container, so no job scope ends under them.
@@ -141,13 +161,11 @@ export function fromQueued(queued: QueuedMailMessage): MailMessage {
     subject: queued.subject,
     html: queued.html,
     text: queued.text,
-    attachments: queued.attachments.map(
-      (attachment): Attachment => ({
-        filename: attachment.filename,
-        content: attachment.encoding === 'base64' ? new Uint8Array(Buffer.from(attachment.content, 'base64')) : attachment.content,
-        ...(attachment.contentType === undefined ? {} : { contentType: attachment.contentType }),
-      }),
-    ),
+    attachments: queued.attachments.map((attachment): Attachment => ({
+      filename: attachment.filename,
+      content: attachment.encoding === 'base64' ? new Uint8Array(Buffer.from(attachment.content, 'base64')) : attachment.content,
+      ...(attachment.contentType === undefined ? {} : { contentType: attachment.contentType }),
+    })),
     headers: { ...queued.headers },
   };
 }

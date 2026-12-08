@@ -12,13 +12,17 @@ const partOptions = { ...moduleOption, table: { type: 'string' } } as const;
 /** The table of a record called `name` (`InvoiceLine` → `invoice_lines`), or the one `--table` names. */
 function tableOf(input: CommandInput, name: string, suffix: string): string {
   const requested = input.options.table;
+
   if (requested !== undefined) {
     if (typeof requested !== 'string' || !SNAKE.test(requested)) {
       throw new CommandArgumentsError('Pass the table as --table=<snake_case_name>, e.g. --table=invoice_lines');
     }
+
     return requested;
   }
+
   const record = name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+
   // A name that is already a plural (Members) stays; Status, Address and Bus end in s but are singular.
   return wordsOf(/[^siu]s$/.test(record) ? record : pluralOf(record)).join('_');
 }
@@ -26,24 +30,35 @@ function tableOf(input: CommandInput, name: string, suffix: string): string {
 /** Refuses, naming the package to add, when the app lacks one the generated file imports. */
 /** The class name, refused when it is only the suffix: `Table` would shadow the `defineTable` it is made with. */
 function partName(input: CommandInput, suffix: string): string | undefined {
-  if (input.args[0] === suffix) throw new CommandArgumentsError(`Pass the name of the record before ${suffix}, e.g. Invoice${suffix}.`);
+  if (input.args[0] === suffix)
+    throw new CommandArgumentsError(`Pass the name of the record before ${suffix}, e.g. Invoice${suffix}.`);
+
   return className(input, suffix);
 }
 
 function needs(input: CommandInput, packages: readonly (readonly [name: string, why: string])[]): boolean {
   for (const [name, why] of packages) {
     if (!dependsOn(input.root, name)) {
-      input.output.error(`${why} ${name}: marmeon add ${name.replace('@marmeon/', '')} (if the app does not boot yet: pnpm add -E ${name}@<version of your app>)`);
+      input.output.error(
+        `${why} ${name}: marmeon add ${name.replace('@marmeon/', '')} (if the app does not boot yet: pnpm add -E ${name}@<version of your app>)`,
+      );
+
       return false;
     }
   }
+
   return true;
 }
 
 /** Says, when the app's generated table types lack the table, what makes the generated file compile. */
 function tableHint(input: CommandInput, table: string): void {
   if (tableDeclared(input.root, table)) return;
-  input.output.line(style('dim', `bootstrap/database.d.ts does not declare "${table}" yet: create its migration (marmeon make:migration), then marmeon migrate. Another table: --table=<name>.`));
+  input.output.line(
+    style(
+      'dim',
+      `bootstrap/database.d.ts does not declare "${table}" yet: create its migration (marmeon make:migration), then marmeon migrate. Another table: --table=<name>.`,
+    ),
+  );
 }
 
 export class MakeRepositoryCommand {
@@ -56,13 +71,16 @@ export class MakeRepositoryCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = partName(input, 'Repository');
+
     if (!dir || !name) return 1;
     if (!needs(input, [['@marmeon/database', 'A repository reads and writes through']])) return 1;
     const table = tableOf(input, name, 'Repository');
+
     if (!write(input, join(dir, `${name}.ts`), REPOSITORY(name, table))) return 1;
     tableHint(input, table);
     input.output.line(style('dim', `Register it once in the module's provider: container.singleton(${name});`));
     input.output.line(style('dim', 'See docs/queries.md#defining-a-repository'));
+
     return 0;
   }
 }
@@ -77,20 +95,25 @@ export class MakeFactoryCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = partName(input, 'Factory');
+
     if (!dir || !name) return 1;
     if (!needs(input, [['@marmeon/database', 'A factory is defined with']])) return 1;
     const table = tableOf(input, name, 'Factory');
+
     if (!write(input, join(dir, 'factories', `${name}.ts`), FACTORY(name, table))) return 1;
     tableHint(input, table);
     input.output.line(style('dim', `Use it: factory(${name}).create() in a test or seeder.`));
     input.output.line(style('dim', 'See docs/seeding.md#defining-factories'));
+
     return 0;
   }
 }
 
 export class MakeTableCommand {
   static command = 'make:table';
-  static description = 'Create a data table of one table (the plural of the name, or --table) that nobody may see until you decide';
+  static description =
+    'Create a data table of one table (the plural of the name, or --table) that nobody may see until you decide';
+
   static usage = '<Name> --module=<module> [--table=<table>]';
   static options = partOptions;
   static boots = false;
@@ -98,8 +121,10 @@ export class MakeTableCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = partName(input, 'Table');
+
     if (!dir || !name) return 1;
     const module = input.options.module as string;
+
     if (
       !needs(input, [
         ['@marmeon/table', 'A data table is defined with'],
@@ -109,12 +134,25 @@ export class MakeTableCommand {
     ) {
       return 1;
     }
+
     const table = tableOf(input, name, 'Table');
+
     if (!write(input, join(dir, 'tables', `${name}.ts`), TABLE(name, table, module))) return 1;
     tableHint(input, table);
-    input.output.line(style('dim', `Decide who may see it: replace \`authorize: () => false\` with can(Policy, 'viewAny'). The columns of ${table} go in \`columns\`.`));
-    input.output.line(style('dim', `Show it: attach(${name}.endpoints()) to the page that shows it, in the module's routes.ts, with a controller that resolves it (DataTables).`));
+    input.output.line(
+      style(
+        'dim',
+        `Decide who may see it: replace \`authorize: () => false\` with can(Policy, 'viewAny'). The columns of ${table} go in \`columns\`.`,
+      ),
+    );
+    input.output.line(
+      style(
+        'dim',
+        `Show it: attach(${name}.endpoints()) to the page that shows it, in the module's routes.ts, with a controller that resolves it (DataTables).`,
+      ),
+    );
     input.output.line(style('dim', 'See docs/tables.md#the-controller-and-the-routes'));
+
     return 0;
   }
 }

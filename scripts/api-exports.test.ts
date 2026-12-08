@@ -8,38 +8,55 @@ import { tempDir } from './test/temp-dir.js';
 
 const ENTRY = '@marmeon/demo';
 const NONE: ExportLists = { exceptions: {} };
-const item = (name: string, text: string, section: ApiItem['section'] = 'stable'): ApiItem => ({ entry: ENTRY, section, name, text });
+const item = (name: string, text: string, section: ApiItem['section'] = 'stable'): ApiItem => ({
+  entry: ENTRY,
+  section,
+  name,
+  text,
+});
 const fn = (name: string) => item(name, `export declare function ${name}(): void;`);
 const constant = (name: string) => item(name, `export declare const ${name}: 1;`);
 
 /** `@marmeon/demo` with the given items, next to `@marmeon/other`, a second framework package. */
 function repository(items: ApiItem[]) {
   const root = tempDir('marmeon-api-exports-');
-  for (const [directory, list] of [['demo', items], ['other', []]] as const) {
+
+  for (const [directory, list] of [
+    ['demo', items],
+    ['other', []],
+  ] as const) {
     mkdirSync(join(root, 'packages', directory), { recursive: true });
     writeFileSync(join(root, 'packages', directory, 'package.json'), JSON.stringify({ name: `@marmeon/${directory}` }));
     writeFileSync(join(root, 'packages', directory, 'api.md'), renderSnapshot(`@marmeon/${directory}`, list, new Map()));
   }
+
   return root;
 }
+
 const file = (path: string, text: string): SourceFile => ({ path, text });
-const problems = (items: ApiItem[], files: SourceFile[] = [], lists: ExportLists = NONE) => exportProblems(repository(items), files, lists);
-const nowhere = (name: string) => `${ENTRY} ${name} is used nowhere outside the framework (docs, apps, the kit) — mark it @internal, stop exporting it, or list it in EXPORT_EXCEPTIONS with the reason an app needs it; see \`pnpm api:usage ${ENTRY} --files\``;
-const frameworkOnly = (name: string) => `${ENTRY} ${name} is used only by other framework packages — mark it @internal (they may still call it), or list it in EXPORT_EXCEPTIONS with the reason an app needs it; see \`pnpm api:usage ${ENTRY} --files\``;
+const problems = (items: ApiItem[], files: SourceFile[] = [], lists: ExportLists = NONE) =>
+  exportProblems(repository(items), files, lists);
+const nowhere = (name: string) =>
+  `${ENTRY} ${name} is used nowhere outside the framework (docs, apps, the kit) — mark it @internal, stop exporting it, or list it in EXPORT_EXCEPTIONS with the reason an app needs it; see \`pnpm api:usage ${ENTRY} --files\``;
+const frameworkOnly = (name: string) =>
+  `${ENTRY} ${name} is used only by other framework packages — mark it @internal (they may still call it), or list it in EXPORT_EXCEPTIONS with the reason an app needs it; see \`pnpm api:usage ${ENTRY} --files\``;
 
 describe('exports only the framework uses', () => {
   it('reports a function that only its own package uses', () => {
     const own = file('packages/demo/src/a.ts', `import { helper } from '${ENTRY}';`);
+
     expect(problems([fn('helper')], [own])).toEqual([nowhere('helper')]);
   });
 
   it('reports a constant that only the launcher of another package imports', () => {
     const launcher = file('packages/other/bin/run.ts', `import { LIMIT } from '${ENTRY}';`);
+
     expect(problems([constant('LIMIT')], [launcher])).toEqual([frameworkOnly('LIMIT')]);
   });
 
   it('reports a function that only the code of another package imports', () => {
     const sibling = file('packages/other/src/a.ts', `import { helper } from '${ENTRY}';`);
+
     expect(problems([fn('helper')], [sibling])).toEqual([frameworkOnly('helper')]);
   });
 
@@ -51,16 +68,32 @@ describe('exports only the framework uses', () => {
       file('docs/a.md', `\`\`\`ts\nimport { byImport } from '${ENTRY}';\n\`\`\``),
       file('docs/b.md', 'Call `inProse()` before the response.'),
     ];
+
     expect(problems(items, files)).toEqual([]);
   });
 
   it('counts a use through an entry that re-exports the name', () => {
     const root = repository([fn('f')]);
+
     mkdirSync(join(root, 'packages/other'), { recursive: true });
-    writeFileSync(join(root, 'packages/other/api.md'), renderSnapshot('@marmeon/other', [{ entry: '@marmeon/other', section: 'stable', name: 'f', text: `export { f } from '${ENTRY}';` }, { entry: '@marmeon/other', section: 'stable', name: 'g', text: 'export declare function g(): void;' }], new Map()));
+    writeFileSync(
+      join(root, 'packages/other/api.md'),
+      renderSnapshot(
+        '@marmeon/other',
+        [
+          { entry: '@marmeon/other', section: 'stable', name: 'f', text: `export { f } from '${ENTRY}';` },
+          { entry: '@marmeon/other', section: 'stable', name: 'g', text: 'export declare function g(): void;' },
+        ],
+        new Map(),
+      ),
+    );
     const page = file('docs/a.md', "```ts\nimport { f } from '@marmeon/other';\n```");
+
     expect(exportProblems(root, [page], { exceptions: { '@marmeon/other g': 'reason' } })).toEqual([]);
-    expect(exportProblems(root, [], NONE)).toEqual([nowhere('f'), '@marmeon/other g is used nowhere outside the framework (docs, apps, the kit) — mark it @internal, stop exporting it, or list it in EXPORT_EXCEPTIONS with the reason an app needs it; see `pnpm api:usage @marmeon/other --files`']);
+    expect(exportProblems(root, [], NONE)).toEqual([
+      nowhere('f'),
+      '@marmeon/other g is used nowhere outside the framework (docs, apps, the kit) — mark it @internal, stop exporting it, or list it in EXPORT_EXCEPTIONS with the reason an app needs it; see `pnpm api:usage @marmeon/other --files`',
+    ]);
   });
 
   it('counts the tests of an app and of the starter, not the tests of a package', () => {
@@ -70,11 +103,14 @@ describe('exports only the framework uses', () => {
       file('packages/other/stubs/a.test.ts', `import { byTemplate } from '${ENTRY}';`),
       file('packages/other/src/a.test.ts', `import { byPackage } from '${ENTRY}';`),
     ];
+
     expect(problems(items, files)).toEqual([nowhere('byPackage')]);
   });
 
   it('checks an enum like a constant', () => {
-    expect(problems([item('Mode', 'export declare enum Mode {\n}'), item('Kind', '// type-only\nexport declare const Kind: 1;')])).toEqual([nowhere('Kind'), nowhere('Mode')]);
+    expect(
+      problems([item('Mode', 'export declare enum Mode {\n}'), item('Kind', '// type-only\nexport declare const Kind: 1;')]),
+    ).toEqual([nowhere('Kind'), nowhere('Mode')]);
   });
 
   it('reports an orphan type and leaves one alone that a public declaration names', () => {
@@ -84,6 +120,7 @@ describe('exports only the framework uses', () => {
       item('make', 'export declare function make(): Named;'),
     ];
     const files = [file('docs/a.md', '`make()`')];
+
     expect(problems(items, files)).toEqual([nowhere('Orphan')]);
   });
 
@@ -96,11 +133,13 @@ describe('exports only the framework uses', () => {
       item('moved', "export { moved } from '@marmeon/other';"),
       item('trial', 'export declare function trial(): void;', 'experimental'),
     ];
+
     expect(problems(items)).toEqual([]);
   });
 
   it('suppresses a listed export, and `<entry> *` every export of an entry', () => {
     const items = [fn('a'), fn('b')];
+
     expect(problems(items, [], { exceptions: { [`${ENTRY} a`]: 'reason' } })).toEqual([nowhere('b')]);
     expect(problems(items, [], { exceptions: { [`${ENTRY} *`]: 'reason' } })).toEqual([]);
   });
@@ -108,6 +147,7 @@ describe('exports only the framework uses', () => {
   it('reports a line of the list that follows the rule', () => {
     const files = [file('apps/web-app/src/a.ts', `import { used } from '${ENTRY}';`)];
     const lists = { exceptions: { [`${ENTRY} used`]: 'reason', [`${ENTRY} gone`]: 'reason', '@marmeon/none *': 'reason' } };
+
     expect(problems([fn('used')], files, lists)).toEqual([
       `${ENTRY} used is listed in EXPORT_EXCEPTIONS but follows the rule — delete the line`,
       `${ENTRY} gone is listed in EXPORT_EXCEPTIONS but follows the rule — delete the line`,

@@ -25,7 +25,11 @@ export class LabLinks {
       await db.selectFrom('users').select('id').where('id', '=', userId).forUpdate().executeTakeFirstOrThrow();
       const held = await db.selectFrom('profile_links').select('id').where('user_id', '=', userId).execute();
       if (held.length >= LAB_LINK_LIMIT) return false;
-      await this.#links.insert({ user_id: userId, label: `Link ${held.length + 1}`, url: `https://example.com/${held.length + 1}` });
+      await this.#links.insert({
+        user_id: userId,
+        label: `Link ${held.length + 1}`,
+        url: `https://example.com/${held.length + 1}`,
+      });
       return true;
     });
   }

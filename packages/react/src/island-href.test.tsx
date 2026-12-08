@@ -45,7 +45,12 @@ function Panels({ urls }: { urls: unknown[] }) {
   return (
     <main>
       {urls.map((url, index) => (
-        <Island key={index} href={url as string} fallback={<p data-testid="loading">Loading…</p>} error={<p data-testid="refused">Refused.</p>} />
+        <Island
+          key={index}
+          href={url as string}
+          fallback={<p data-testid="loading">Loading…</p>}
+          error={<p data-testid="refused">Refused.</p>}
+        />
       ))}
     </main>
   );
@@ -53,6 +58,7 @@ function Panels({ urls }: { urls: unknown[] }) {
 
 function Members({ count }: { count: number }) {
   const island = useIsland();
+
   return (
     <p data-testid="members" data-query={JSON.stringify(island.query)}>
       {count}
@@ -64,16 +70,33 @@ function Home() {
   return <p>home</p>;
 }
 
-const resolve = resolveModulePages(Object.fromEntries(Object.entries({ Panels, Members, Home }).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries({ Panels, Members, Home }).map(([name, view]) => [
+      `/modules/app/views/${name}.tsx`,
+      async () => ({ default: view }),
+    ]),
+  ),
+);
 const routes: RouteManifest = {};
 const page = (urls: unknown[]): PageObject => ({ component: 'app/Panels', props: { urls }, url: '/dashboard', version: null });
 
 /** What the server resolves for the island URLs it knows — in-process, no HTTP. */
 const resolved: Record<string, RegionResult> = {
-  '/dashboard/islands/members': { status: 'ready', region: { component: 'app/Members', props: { count: 3 }, url: '/dashboard/islands/members', version: null } },
+  '/dashboard/islands/members': {
+    status: 'ready',
+    region: { component: 'app/Members', props: { count: 3 }, url: '/dashboard/islands/members', version: null },
+  },
   '/dashboard/islands/members?limit=3': {
     status: 'ready',
-    region: { component: 'app/Members', props: { count: 3 }, url: '/dashboard/islands/members', version: null, query: { limit: 3 }, queryDefaults: { limit: 5 } },
+    region: {
+      component: 'app/Members',
+      props: { count: 3 },
+      url: '/dashboard/islands/members',
+      version: null,
+      query: { limit: 3 },
+      queryDefaults: { limit: 5 },
+    },
   },
   '/dashboard': { status: 'exception', failure: { status: 404 } },
 };
@@ -81,22 +104,29 @@ const resolved: Record<string, RegionResult> = {
 let asked: string[];
 const resolveIsland = async (url: string): Promise<RegionResult> => {
   asked.push(url);
+
   return resolved[url] ?? { status: 'exception', failure: { status: 404 } };
 };
 
 let requests: string[];
+
 beforeEach(() => {
   asked = [];
   requests = [];
   history.replaceState(null, '', '/dashboard');
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input).replace(window.location.origin, '');
+
     // Island requests only: a page that failed to render may be fetched again, which is not what is counted here.
     if ((init.headers as Record<string, string> | undefined)?.[REGION_HEADER] === 'island') requests.push(url);
     if (url === '/dashboard') return new Response('not found', { status: 404 });
-    return new Response(JSON.stringify({ component: 'app/Members', props: { count: 3 }, url: '/dashboard/islands/members', version: null }), {
-      headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island' },
-    });
+
+    return new Response(
+      JSON.stringify({ component: 'app/Members', props: { count: 3 }, url: '/dashboard/islands/members', version: null }),
+      {
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island' },
+      },
+    );
   });
 });
 afterEach(() => {
@@ -110,8 +140,10 @@ const $ = (selector: string) => document.querySelector(selector);
 async function serve(object: PageObject) {
   const result = await createSsrRenderer(resolve, { routes })(object, { complete: true, resolveIsland });
   const html = await new Response(result.html).text();
+
   document.head.innerHTML = `<script type="application/json" id="${PAGE_SCRIPT_ID}">${scriptJson(object)}</script>`;
   document.body.innerHTML = `<div id="app">${html}</div>`;
+
   return html;
 }
 
@@ -141,6 +173,7 @@ describe('sitePath', () => {
 describe('<Island href> on the server', () => {
   it('renders the island of an href with its data, and asks the server for exactly that path', async () => {
     const html = await serve(page(['/dashboard/islands/members?limit=3']));
+
     expect(asked).toEqual(['/dashboard/islands/members?limit=3']);
     expect($('[data-island="/dashboard/islands/members"]')!.getAttribute('data-status')).toBe('ready');
     expect($('[data-testid="members"]')!.textContent).toBe('3');
@@ -150,13 +183,19 @@ describe('<Island href> on the server', () => {
 
   it.each(REFUSED)('throws for %j before it asks the server for anything', async (href) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(createSsrRenderer(resolve, { routes })(page([href]), { complete: true, resolveIsland }).then((result) => new Response(result.html).text())).rejects.toThrow(/\[marmeon:R21\]/);
+    await expect(
+      createSsrRenderer(resolve, { routes })(page([href]), { complete: true, resolveIsland }).then((result) =>
+        new Response(result.html).text(),
+      ),
+    ).rejects.toThrow(/\[marmeon:R21\]/);
     expect(asked).toEqual([]);
   });
 
   it('in production shows the island’s error and asks for nothing', async () => {
     vi.stubEnv('NODE_ENV', 'production');
-    await serve(page(['https://evil.example/x', '//evil.example/x', '/\\evil.example', 'javascript:alert(1)', '/a/..//evil.example']));
+    await serve(
+      page(['https://evil.example/x', '//evil.example/x', '/\\evil.example', 'javascript:alert(1)', '/a/..//evil.example']),
+    );
     expect(asked).toEqual([]);
     expect(document.querySelectorAll('[data-testid="refused"]')).toHaveLength(5);
     expect(document.querySelectorAll('[data-island="refused"]')).toHaveLength(5);
@@ -174,8 +213,10 @@ describe('<Island href> on the server', () => {
 describe('<Island href> in the browser', () => {
   it('hydrates what the server rendered, without a mismatch and without a request', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     await serve(page(['/dashboard/islands/members?limit=3']));
     const markup = $('#app')!.innerHTML;
+
     await start();
     await until(() => expect($('[data-testid="members"]')).not.toBeNull());
     expect(errors.mock.calls.filter(([message]) => !String(message).includes('multiple renderers'))).toEqual([]);
@@ -206,7 +247,10 @@ describe('<Island href> in the browser', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.mocked(window.fetch).mockImplementation(async (input) => {
       requests.push(String(input).replace(window.location.origin, ''));
-      return new Response(JSON.stringify({ message: 'internal status text', users: 12 }), { headers: { 'content-type': 'application/json' } });
+
+      return new Response(JSON.stringify({ message: 'internal status text', users: 12 }), {
+        headers: { 'content-type': 'application/json' },
+      });
     });
     await serve(page(['/api/status']));
     for (const script of [...document.querySelectorAll('script[id^="marmeon-island-"]')]) script.remove();

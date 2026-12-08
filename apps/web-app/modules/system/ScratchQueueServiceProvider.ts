@@ -30,7 +30,11 @@ class ScratchQueueDriver implements QueueDriver {
   async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
     const now = this.#now();
     for (const queue of queues) {
-      const entry = [...this.#entries.values()].find((e) => e.queue === queue && (e.reservedAt === undefined ? e.availableAt <= now : e.reservedAt <= now - this.#retryAfterSeconds * 1000));
+      const entry = [...this.#entries.values()].find(
+        (e) =>
+          e.queue === queue &&
+          (e.reservedAt === undefined ? e.availableAt <= now : e.reservedAt <= now - this.#retryAfterSeconds * 1000),
+      );
       if (!entry) continue;
       entry.attempts++;
       entry.reservedAt = now;
@@ -74,7 +78,11 @@ class ScratchQueueDriver implements QueueDriver {
   }
 }
 
-const scratch: QueueDriverFactory = ({ clock }) => ({ driver: new ScratchQueueDriver(() => clock.now(), 90), queue: 'default', retryAfterSeconds: 90 });
+const scratch: QueueDriverFactory = ({ clock }) => ({
+  driver: new ScratchQueueDriver(() => clock.now(), 90),
+  queue: 'default',
+  retryAfterSeconds: 90,
+});
 
 /** A queue driver of the app's own, `QUEUE_DRIVER=scratch` — a package brings its drivers the same way (docs/drivers.md#bringing-a-driver). */
 export class ScratchQueueServiceProvider {

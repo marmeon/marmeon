@@ -40,7 +40,8 @@ export interface RuleDefinition {
 type MaybePromise<T> = T | Promise<T>;
 
 /** By `Symbol.toStringTag`, which an async function of another realm (`node:vm`) carries too; its constructor differs there. */
-const isAsyncFunction = (fn: unknown): boolean => typeof fn === 'function' && Object.prototype.toString.call(fn) === '[object AsyncFunction]';
+const isAsyncFunction = (fn: unknown): boolean =>
+  typeof fn === 'function' && Object.prototype.toString.call(fn) === '[object AsyncFunction]';
 
 /**
  * A rule — a Standard Schema object: `defineRequest`, `defineConfig`, jobs and query schemas take it like any other.
@@ -60,7 +61,8 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
     this['~standard'] = {
       version: 1,
       vendor: 'marmeon',
-      validate: (value, options) => engine.validate((context) => this['~engine'](context), definition.async, value, options) as never,
+      validate: (value, options) =>
+        engine.validate((context) => this['~engine'](context), definition.async, value, options) as never,
     };
   }
 
@@ -68,10 +70,13 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
   '~engine'(context: BuildContext): Engine {
     const definition = this['~rule'];
     const own = definition.live && !context.liveOptIn ? { ...context, liveOptIn: true } : context;
+
     if (!definition.contextual) {
       const slot = context.live ? 1 : 0;
+
       return (this.#built[slot] ??= build(definition, own));
     }
+
     return build(definition, own);
   }
 
@@ -79,6 +84,7 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
   protected with(step: RuleStep, change: Partial<RuleDefinition> = {}): this {
     const definition = this['~rule'];
     const Class = this.constructor as new (definition: RuleDefinition) => this;
+
     return new Class({
       ...definition,
       ...change,
@@ -114,6 +120,7 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
   transform<To>(convert: (value: Output) => MaybePromise<To>): Rule<Awaited<To>, Input> {
     const async = isAsyncFunction(convert);
     const definition = this['~rule'];
+
     return new Rule({
       ...definition,
       steps: [...definition.steps, { build: () => engine.transform(convert, async), async, contextual: false }],
@@ -142,12 +149,20 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
    * validation never asks the database, so free and taken values get the same answer there — `.live()` turns that on. See
    * `docs/validation.md#database-rules-and-why-they-never-run-live`.
    */
-  unique<R extends RepositoryLike, Ctx = any>(Repository: new (...args: any[]) => R, column: RepositoryColumnOf<R>, options: UniqueOptions<Ctx, QueryOfRepository<R>> = {}): this {
+  unique<R extends RepositoryLike, Ctx = any>(
+    Repository: new (...args: any[]) => R,
+    column: RepositoryColumnOf<R>,
+    options: UniqueOptions<Ctx, QueryOfRepository<R>> = {},
+  ): this {
     return this.with(databaseStep('unique', Repository, column, options));
   }
 
   /** The value is in a row of `Repository`'s table (not soft-deleted). Not live, like {@link unique}. */
-  exists<R extends RepositoryLike, Ctx = any>(Repository: new (...args: any[]) => R, column: RepositoryColumnOf<R>, options: ExistsOptions<Ctx, QueryOfRepository<R>> = {}): this {
+  exists<R extends RepositoryLike, Ctx = any>(
+    Repository: new (...args: any[]) => R,
+    column: RepositoryColumnOf<R>,
+    options: ExistsOptions<Ctx, QueryOfRepository<R>> = {},
+  ): this {
     return this.with(databaseStep('exists', Repository, column, options));
   }
 
@@ -159,13 +174,17 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
   live(): this {
     if (this['~rule'].container) throw new TypeError(LIVE_ON_CONTAINER);
     const Class = this.constructor as new (definition: RuleDefinition) => this;
+
     return new Class({ ...this['~rule'], live: true });
   }
 
   #modified(modifier: Omit<engine.Modifier, 'keepsEmpty'>): Rule<any, any> {
     const definition = this['~rule'];
-    const base = (context: BuildContext) => engine.modifiedEngine(this['~engine'](context), { ...modifier, keepsEmpty: definition.keepsEmpty }, definition.async);
+    const base = (context: BuildContext) =>
+      engine.modifiedEngine(this['~engine'](context), { ...modifier, keepsEmpty: definition.keepsEmpty }, definition.async);
+
     CONTENTS.set(base, { kind: 'modified', rule: this });
+
     return new Rule({
       base,
       steps: [],
@@ -182,22 +201,37 @@ export class Rule<Output = unknown, Input = Output> implements StandardSchemaV1<
 
 /** What `.live()` on an object, a list or a union says — at run time, and as the type `ObjectRule#live`'s `this` must have. */
 export const LIVE_ON_CONTAINER =
-  '.live() goes on the field whose being taken is no secret — r.object({ slug: r.string().unique(Teams, \'slug\').live() }) — never on an object, a list or a union: it would open every rule inside.';
-
+  ".live() goes on the field whose being taken is no secret — r.object({ slug: r.string().unique(Teams, 'slug').live() }) — never on an object, a list or a union: it would open every rule inside.";
 
 function build(definition: RuleDefinition, context: BuildContext): Engine {
   const items = definition.steps.map((step) => step.build(context)).filter((item): item is Engine => item !== undefined);
+
   return engine.pipeEngine(definition.base(context, definition.sizes), items, definition.async);
 }
 
 /** A rule's base on its own. */
-export function definition(base: (context: BuildContext, sizes: readonly engine.SizeGate[]) => Engine, parts: Partial<RuleDefinition> = {}): RuleDefinition {
-  return { base, steps: [], sizes: [], async: false, contextual: false, live: false, container: false, keepsEmpty: false, meta: {}, ...parts };
+export function definition(
+  base: (context: BuildContext, sizes: readonly engine.SizeGate[]) => Engine,
+  parts: Partial<RuleDefinition> = {},
+): RuleDefinition {
+  return {
+    base,
+    steps: [],
+    sizes: [],
+    async: false,
+    contextual: false,
+    live: false,
+    container: false,
+    keepsEmpty: false,
+    meta: {},
+    ...parts,
+  };
 }
 
 /** A step that never depends on the request. */
 export function step(item: () => Engine): RuleStep {
   let built: Engine | undefined;
+
   return { build: () => (built ??= item()), async: false, contextual: false };
 }
 
@@ -229,7 +263,8 @@ type PathOf<T, Seen extends 0[]> = readonly [] | PathBelow<T, Seen>;
  * The paths into a value of type `T` that a check may report at: `[]` is the value itself, `['content', 1]` the second item of its
  * `content` (eight levels deep; below that, any path). A value of type `unknown` or `any` takes any path.
  */
-export type CheckPath<T> = Unmeasured<T> extends infer _ ? (unknown extends T ? readonly (string | number)[] : PathOf<NonNullable<T>, []>) : never;
+export type CheckPath<T> =
+  Unmeasured<T> extends infer _ ? (unknown extends T ? readonly (string | number)[] : PathOf<NonNullable<T>, []>) : never;
 
 // Why: a mapped type of `T` tells the compiler that how `Rule<Output>` relates to `Rule<Wider>` cannot be read off `CheckPath<Output>`;
 // without it a rule of a narrower output would stop being assignable to one of a wider output (`Rule<number>` to `Rule<string | number>`).
@@ -255,7 +290,9 @@ interface ExactComparison {
 }
 
 /** The columns of a repository's rows (from its `find()`), or any name for another class. */
-export type RepositoryColumnOf<R> = R extends { find(id: never): Promise<infer Row> } ? Extract<keyof NonNullable<Row>, string> : string;
+export type RepositoryColumnOf<R> = R extends { find(id: never): Promise<infer Row> }
+  ? Extract<keyof NonNullable<Row>, string>
+  : string;
 
 /** The query a repository's `query()` returns — what `where` of `unique` and `exists` receives and returns. */
 export type QueryOfRepository<R> = R extends { query(): infer Q } ? Q : never;
@@ -279,50 +316,75 @@ export interface UniqueOptions<Ctx = any, Q = any> extends ExistsOptions<Ctx, Q>
 }
 
 /** The step of `custom()`; `field` reports an object's check at one of its fields (undefined: at the rule itself). */
-function customStep(check: CustomCheck<any> | { readonly validate: CustomCheck<any> }, message: RuleMessage | undefined, field?: string): RuleStep {
+function customStep(
+  check: CustomCheck<any> | { readonly validate: CustomCheck<any> },
+  message: RuleMessage | undefined,
+  field?: string,
+): RuleStep {
   const test = typeof check === 'function' ? check : check.validate.bind(check);
   const async = isAsyncFunction(test);
   const describe = message === undefined ? engine.message('custom') : engine.ownMessage(message);
+
   return {
     async,
     contextual: true,
     build: (context) => {
       if (async && context.live && !context.liveOptIn) return undefined;
       const answer = (value: unknown) => test(value, { request: context.request });
+
       return engine.customCheck(answer, describe, async, async && !context.liveOptIn, field);
     },
   };
 }
 
-function databaseStep(kind: 'unique' | 'exists', Repository: new (...args: any[]) => RepositoryLike, column: string, options: UniqueOptions): RuleStep {
+function databaseStep(
+  kind: 'unique' | 'exists',
+  Repository: new (...args: any[]) => RepositoryLike,
+  column: string,
+  options: UniqueOptions,
+): RuleStep {
   const describe = options.message === undefined ? engine.message(kind) : engine.ownMessage(options.message);
+
   return {
     async: true,
     contextual: true,
     build: (context) => {
       // Never in a live validation unless the rule says .live() — free and taken values get the same answer.
       if (context.live && !context.liveOptIn) return undefined;
-      return engine.checkAsync(async (value) => {
-        const request = context.request;
-        if (!request) {
-          throw new Error(`r.…${kind}() asks the database — it validates in a request (defineRequest), where it gets the app's resolve, or with validate(schema, value, { resolve }); this validation has none.`);
-        }
-        const repository = request.resolve(Repository) as RepositoryLike;
-        let query = repository.query() as any;
-        // Soft-deleted rows hold the unique index too: they count for unique (not for exists).
-        if (kind === 'unique' && typeof query.withTrashed === 'function') query = query.withTrashed();
-        // Where the server compares loosely (MySQL), the value goes in the column's form and what it finds is checked here.
-        const exact = await repository.exactComparison?.(column, value);
-        if (exact !== undefined) return exactStep(kind, repository, query, column, value, exact, options, request.ctx);
-        query = query.select(column).where(column, '=', value);
-        if (options.where) query = options.where(query, request.ctx);
-        if (kind === 'unique' && options.ignore) {
-          const ignored = await options.ignore(request.ctx);
-          if (ignored !== undefined && ignored !== null) query = query.where(options.ignoreColumn ?? 'id', '<>', ignored);
-        }
-        const row = await query.limit(1).executeTakeFirst();
-        return kind === 'unique' ? row === undefined : row !== undefined;
-      }, context.liveOptIn ? describe : engine.notLive(describe));
+
+      return engine.checkAsync(
+        async (value) => {
+          const request = context.request;
+
+          if (!request) {
+            throw new Error(
+              `r.…${kind}() asks the database — it validates in a request (defineRequest), where it gets the app's resolve, or with validate(schema, value, { resolve }); this validation has none.`,
+            );
+          }
+
+          const repository = request.resolve(Repository) as RepositoryLike;
+          let query = repository.query() as any;
+
+          // Soft-deleted rows hold the unique index too: they count for unique (not for exists).
+          if (kind === 'unique' && typeof query.withTrashed === 'function') query = query.withTrashed();
+          // Where the server compares loosely (MySQL), the value goes in the column's form and what it finds is checked here.
+          const exact = await repository.exactComparison?.(column, value);
+
+          if (exact !== undefined) return exactStep(kind, repository, query, column, value, exact, options, request.ctx);
+          query = query.select(column).where(column, '=', value);
+          if (options.where) query = options.where(query, request.ctx);
+          if (kind === 'unique' && options.ignore) {
+            const ignored = await options.ignore(request.ctx);
+
+            if (ignored !== undefined && ignored !== null) query = query.where(options.ignoreColumn ?? 'id', '<>', ignored);
+          }
+
+          const row = await query.limit(1).executeTakeFirst();
+
+          return kind === 'unique' ? row === undefined : row !== undefined;
+        },
+        context.liveOptIn ? describe : engine.notLive(describe),
+      );
     },
   };
 }
@@ -338,34 +400,55 @@ const UNIQUE_ROWS = 50;
  * (what the unique index would refuse), the row being edited (`ignore`) left out by its exact stored value, not by a `<>` the server
  * would compare loosely too. `exists` checks each row it finds here, and fails closed for a value no stored value can be.
  */
-async function exactStep(kind: 'unique' | 'exists', repository: RepositoryLike, base: any, column: string, value: unknown, exact: ExactComparison, options: UniqueOptions, ctx: unknown): Promise<boolean> {
+async function exactStep(
+  kind: 'unique' | 'exists',
+  repository: RepositoryLike,
+  base: any,
+  column: string,
+  value: unknown,
+  exact: ExactComparison,
+  options: UniqueOptions,
+  ctx: unknown,
+): Promise<boolean> {
   if (kind === 'exists') {
     if (exact.unsupported !== undefined) {
-      throw new Error(`r.…exists() cannot compare the ${exact.unsupported || 'type of'} column "${column}" exactly on MySQL — check it with r.custom() and a query of your own.`);
+      throw new Error(
+        `r.…exists() cannot compare the ${exact.unsupported || 'type of'} column "${column}" exactly on MySQL — check it with r.custom() and a query of your own.`,
+      );
     }
+
     if (exact.matches === undefined) return false;
     let query = base.select(column).where(column, '=', exact.value);
+
     if (options.where) query = options.where(query, ctx);
     const rows = (await query.limit(EXISTS_ROWS).execute()) as Record<string, unknown>[];
+
     return rows.some((row) => exact.matches!(row[exact.column]));
   }
+
   const ignoreColumn = options.ignoreColumn ?? 'id';
   let skip: { readonly matches: (stored: unknown) => boolean; readonly column: string } | undefined;
+
   if (options.ignore) {
     const ignored = await options.ignore(ctx);
+
     // No exact form (or none can be stored): no row is left out.
     if (ignored !== undefined && ignored !== null) {
       const left = await repository.exactComparison?.(ignoreColumn, ignored);
+
       if (left?.matches !== undefined) skip = { matches: left.matches, column: left.column };
     }
   }
+
   // A form of the value that differs from the given one (a UUID in lower case) is asked for next to it: a row may store either.
   let query = base.select(column);
+
   query = exact.value === value ? query.where(column, '=', value) : query.where(column, 'in', [value, exact.value]);
   if (skip && skip.column !== exact.column) query = query.select(ignoreColumn);
   if (options.where) query = options.where(query, ctx);
   if (!skip) return ((await query.limit(1).execute()) as unknown[]).length === 0;
   const rows = (await query.limit(UNIQUE_ROWS).execute()) as Record<string, unknown>[];
+
   // A full read of rows that are all left out may hide a row that counts: taken.
   return rows.length < UNIQUE_ROWS && !rows.some((row) => !skip.matches(row[skip.column]));
 }
@@ -374,24 +457,41 @@ async function exactStep(kind: 'unique' | 'exists', repository: RepositoryLike, 
 
 type Sized = 'string' | 'number' | 'array';
 
-const sizeOf = (kind: Sized, value: any): number => (kind === 'string' ? [...(value as string)].length : kind === 'array' ? (value as unknown[]).length : (value as number));
+const sizeOf = (kind: Sized, value: any): number =>
+  kind === 'string' ? [...(value as string)].length : kind === 'array' ? (value as unknown[]).length : (value as number);
 
-function sizeMessage(kind: Sized, rule: 'min' | 'max' | 'between', min: number | undefined, max: number | undefined): engine.Message {
+function sizeMessage(
+  kind: Sized,
+  rule: 'min' | 'max' | 'between',
+  min: number | undefined,
+  max: number | undefined,
+): engine.Message {
   for (const bound of [min, max]) {
     if (bound !== undefined && !Number.isFinite(bound)) throw new RangeError(`${rule}() takes finite numbers, got ${bound}.`);
   }
+
   const params = rule === 'min' ? { min } : rule === 'max' ? { max } : { min, max };
+
   return engine.message(`${rule}.${kind}` as TextKey, params);
 }
 
 function sizeStep(kind: Sized, rule: 'min' | 'max' | 'between', min: number | undefined, max: number | undefined): RuleStep {
   const message = sizeMessage(kind, rule, min, max);
-  return step(() => engine.check((value) => (min === undefined || sizeOf(kind, value) >= min) && (max === undefined || sizeOf(kind, value) <= max), message));
+
+  return step(() =>
+    engine.check(
+      (value) => (min === undefined || sizeOf(kind, value) >= min) && (max === undefined || sizeOf(kind, value) <= max),
+      message,
+    ),
+  );
 }
 
 /** A list's size rule: its items count, and it runs before the first of them. */
 function sizeGate(rule: 'min' | 'max' | 'between', min: number | undefined, max: number | undefined): engine.SizeGate {
-  return { test: (size) => (min === undefined || size >= min) && (max === undefined || size <= max), message: sizeMessage('array', rule, min, max) };
+  return {
+    test: (size) => (min === undefined || size >= min) && (max === undefined || size <= max),
+    message: sizeMessage('array', rule, min, max),
+  };
 }
 
 /**
@@ -416,12 +516,19 @@ export class StringRule extends Rule<string, string> {
    */
   normalize(clean: (value: string) => string): this {
     if (typeof clean !== 'function') {
-      throw new TypeError(`normalize() takes a function (value: string) => string, got ${typeof clean === 'string' ? `the string '${clean}'` : typeof clean}. For a Unicode form: normalize((value) => value.normalize('NFC')).`);
+      throw new TypeError(
+        `normalize() takes a function (value: string) => string, got ${typeof clean === 'string' ? `the string '${clean}'` : typeof clean}. For a Unicode form: normalize((value) => value.normalize('NFC')).`,
+      );
     }
-    if (isAsyncFunction(clean)) throw new TypeError('normalize() takes a synchronous function; an async one belongs in transform().');
+
+    if (isAsyncFunction(clean))
+      throw new TypeError('normalize() takes a synchronous function; an async one belongs in transform().');
     if (this['~rule'].steps.some((item) => item.cleans !== true)) {
-      throw new TypeError('normalize() goes before the checks, since they must see the cleaned text: r.string().normalize(fn).email(), not r.email().normalize(fn). Only trim(), lowercase() and another normalize() may come before it.');
+      throw new TypeError(
+        'normalize() goes before the checks, since they must see the cleaned text: r.string().normalize(fn).email(), not r.email().normalize(fn). Only trim(), lowercase() and another normalize() may come before it.',
+      );
     }
+
     return this.with(cleaning(step(() => engine.normalize(clean)))).with(cleaning(step(engine.withoutNul)));
   }
 
@@ -461,7 +568,11 @@ export class StringRule extends Rule<string, string> {
    */
   url({ protocols = ['http', 'https'] }: { readonly protocols?: readonly string[] } = {}): this {
     const allowed = new Set(protocols.map((protocol) => `${protocol.replace(/:$/, '').toLowerCase()}:`));
-    return this.with(step(() => engine.check((value: string) => isUrl(value, allowed), engine.message('url'))), FORMAT);
+
+    return this.with(
+      step(() => engine.check((value: string) => isUrl(value, allowed), engine.message('url'))),
+      FORMAT,
+    );
   }
 
   /**
@@ -470,7 +581,14 @@ export class StringRule extends Rule<string, string> {
    * `message`: a translation key or a text — default "The … field must be a string." See `docs/validation.md#lone-surrogates`.
    */
   wellFormed(message?: RuleMessage): this {
-    return this.with(step(() => engine.check((value: string) => value.isWellFormed(), message === undefined ? engine.message('string') : engine.ownMessage(message))));
+    return this.with(
+      step(() =>
+        engine.check(
+          (value: string) => value.isWellFormed(),
+          message === undefined ? engine.message('string') : engine.ownMessage(message),
+        ),
+      ),
+    );
   }
 
   /** A UUID (any version). */
@@ -480,18 +598,25 @@ export class StringRule extends Rule<string, string> {
 
   /** Matches `pattern` (its `g`/`y` flags are dropped). `message`: a translation key or a text — default "The … field format is invalid." */
   regex(pattern: RegExp, message?: RuleMessage): this {
-    return this.with(step(() => engine.regex(pattern, message === undefined ? engine.message('regex') : engine.ownMessage(message))));
+    return this.with(
+      step(() => engine.regex(pattern, message === undefined ? engine.message('regex') : engine.ownMessage(message))),
+    );
   }
 
   /** A calendar date as `<input type="date">` sends it: `2026-10-07` (a day that exists). Stays a string. */
   date(): this {
-    return this.with(step(() => engine.check(isDate, engine.message('date'))), FORMAT);
+    return this.with(
+      step(() => engine.check(isDate, engine.message('date'))),
+      FORMAT,
+    );
   }
 
   /** A named time zone (`Europe/Berlin`, `UTC`), never an offset (`+02:00`); the letter case is IANA's (`europe/berlin` → `Europe/Berlin`). Stays a string. */
   timeZone(): this {
-    return this.with(step(() => engine.check((value: string) => engine.namedTimeZone(value) !== undefined, engine.message('time_zone'))), FORMAT)
-      .with(step(() => engine.transform((value: string) => engine.namedTimeZone(value), false)));
+    return this.with(
+      step(() => engine.check((value: string) => engine.namedTimeZone(value) !== undefined, engine.message('time_zone'))),
+      FORMAT,
+    ).with(step(() => engine.transform((value: string) => engine.namedTimeZone(value), false)));
   }
 
   /** A date and time in ISO 8601 (`2026-10-07T14:30:00Z`, with an offset or `Z`). Stays a string. */
@@ -506,15 +631,19 @@ const FORMAT = { keepsEmpty: false } as const;
 function isUrl(value: string, protocols: ReadonlySet<string>): boolean {
   if (/\s/.test(value) || !URL.canParse(value)) return false;
   const url = new URL(value);
+
   if (!protocols.has(url.protocol)) return false;
+
   return url.protocol === 'http:' || url.protocol === 'https:' ? url.hostname !== '' : true;
 }
 
 function isDate(value: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+
   if (!match) return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const date = new Date(Date.UTC(year, month - 1, day));
+
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
@@ -571,6 +700,7 @@ export class ArrayRule<Item, ItemInput, In = ItemInput[]> extends Rule<Item[], I
   #sized(gate: engine.SizeGate): this {
     const definition = this['~rule'];
     const Class = this.constructor as new (definition: RuleDefinition) => this;
+
     return new Class({ ...definition, sizes: [...definition.sizes, gate] });
   }
 }
@@ -586,17 +716,29 @@ type MissingKeys<T> = { [K in keyof T]-?: undefined extends T[K] ? K : never }[k
 type Fields<T> = Simplify<{ [K in Exclude<keyof T, MissingKeys<T>>]: T[K] } & { [K in MissingKeys<T>]?: T[K] }>;
 
 /** What an object of `S` becomes once valid. */
-export type ShapeOutput<S extends Shape> = Fields<{ [K in keyof S]: InferOutput<NonNullable<S[K]>> | (undefined extends S[K] ? undefined : never) }>;
+export type ShapeOutput<S extends Shape> = Fields<{
+  [K in keyof S]: InferOutput<NonNullable<S[K]>> | (undefined extends S[K] ? undefined : never);
+}>;
 /** What an object of `S` takes. */
-export type ShapeInput<S extends Shape> = Fields<{ [K in keyof S]: InferInput<NonNullable<S[K]>> | (undefined extends S[K] ? undefined : never) }>;
+export type ShapeInput<S extends Shape> = Fields<{
+  [K in keyof S]: InferInput<NonNullable<S[K]>> | (undefined extends S[K] ? undefined : never);
+}>;
 
 /** An object's output with the fields of its `.when()`s, optional. A block that repeats a field may replace its value, so the field is either type. */
-type WithWhens<Own, Conditional> = Simplify<{ [K in keyof Own]: K extends keyof Conditional ? Own[K] | Conditional[K] : Own[K] } & Partial<Omit<Conditional, keyof Own>>>;
+type WithWhens<Own, Conditional> = Simplify<
+  { [K in keyof Own]: K extends keyof Conditional ? Own[K] | Conditional[K] : Own[K] } & Partial<Omit<Conditional, keyof Own>>
+>;
 /** The same for the input: the object's own rule always runs on the raw value, so a repeated field keeps its type. */
 type WithWhensInput<Own, Conditional> = Simplify<Own & Partial<Omit<Conditional, keyof Own>>>;
 /** The fields of two `.when()` blocks; a field in both is either rule's, since either block may be skipped. */
 type MergeWhens<A extends Shape, B extends Shape> = Simplify<
-  Omit<A, keyof B> & Omit<B, keyof A> & { [K in keyof A & keyof B]: Rule<InferOutput<NonNullable<A[K]>> | InferOutput<NonNullable<B[K]>>, InferInput<NonNullable<A[K]>> | InferInput<NonNullable<B[K]>>> }
+  Omit<A, keyof B> &
+    Omit<B, keyof A> & {
+      [K in keyof A & keyof B]: Rule<
+        InferOutput<NonNullable<A[K]>> | InferOutput<NonNullable<B[K]>>,
+        InferInput<NonNullable<A[K]>> | InferInput<NonNullable<B[K]>>
+      >;
+    }
 >;
 
 interface ObjectParts {
@@ -609,7 +751,10 @@ interface ObjectParts {
  * An object of fields — a form's body, a query. Fields the shape does not name are left out. `When` holds the fields of
  * `.when()`: there only when their condition holds.
  */
-export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<WithWhens<ShapeOutput<S>, ShapeOutput<When>>, WithWhensInput<ShapeInput<S>, ShapeInput<When>>> {
+export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<
+  WithWhens<ShapeOutput<S>, ShapeOutput<When>>,
+  WithWhensInput<ShapeInput<S>, ShapeInput<When>>
+> {
   /**
    * The object's fields, a rule each (not those of `.when()`) — spread them into another object:
    * `r.query({ ...MembersTable.query.entries, tab: r.in(['all', 'mine']).default('all') })`.
@@ -627,10 +772,13 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<W
    * ```
    */
   override custom(
-    check: CustomCheck<WithWhens<ShapeOutput<S>, ShapeOutput<When>>> | { readonly validate: CustomCheck<WithWhens<ShapeOutput<S>, ShapeOutput<When>>> },
+    check:
+      | CustomCheck<WithWhens<ShapeOutput<S>, ShapeOutput<When>>>
+      | { readonly validate: CustomCheck<WithWhens<ShapeOutput<S>, ShapeOutput<When>>> },
     options?: RuleMessage | { readonly message?: RuleMessage; readonly field?: (keyof S | keyof When) & string },
   ): this {
     const { message, field } = typeof options === 'object' ? options : { message: options, field: undefined };
+
     return this.with(customStep(check, message, field));
   }
 
@@ -647,9 +795,15 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<W
    * r.object({ kind: r.in(['person', 'company']) }).when((data) => data.kind === 'company', { vat: r.string().trim().required() })
    * ```
    */
-  when<const W extends Shape>(condition: (data: WithWhens<ShapeOutput<S>, ShapeOutput<When>>) => boolean, fields: W): ObjectRule<S, MergeWhens<When, W>> {
+  when<const W extends Shape>(
+    condition: (data: WithWhens<ShapeOutput<S>, ShapeOutput<When>>) => boolean,
+    fields: W,
+  ): ObjectRule<S, MergeWhens<When, W>> {
     const parts = objectParts(this);
-    return new ObjectRule(objectDefinition({ ...parts, whens: [...parts.whens, { condition, shape: fields }] }, this['~rule'])) as never;
+
+    return new ObjectRule(
+      objectDefinition({ ...parts, whens: [...parts.whens, { condition, shape: fields }] }, this['~rule']),
+    ) as never;
   }
 
   /**
@@ -658,7 +812,10 @@ export class ObjectRule<S extends Shape, When extends Shape = {}> extends Rule<W
    */
   confirmed(field: keyof S & string, confirmation: string = `${field}_confirmation`): this {
     const parts = objectParts(this);
-    return new ObjectRule(objectDefinition({ ...parts, confirmations: [...parts.confirmations, { field, confirmation }] }, this['~rule'])) as this;
+
+    return new ObjectRule(
+      objectDefinition({ ...parts, confirmations: [...parts.confirmations, { field, confirmation }] }, this['~rule']),
+    ) as this;
   }
 }
 
@@ -673,6 +830,7 @@ const PARTS = new WeakMap<RuleDefinition, ObjectParts>();
  */
 export function metaOf(rule: unknown, key: symbol): unknown {
   const definition = (rule as { readonly '~rule'?: RuleDefinition } | null | undefined)?.['~rule'];
+
   return definition?.meta?.[key];
 }
 
@@ -690,6 +848,7 @@ const CONTENTS = new WeakMap<object, RuleContents>();
 /** Records what the rule of `base` holds — {@link contentsOf} reads it back. */
 export function holding<T extends RuleDefinition>(definition: T, contents: RuleContents): T {
   CONTENTS.set(definition.base, contents);
+
   return definition;
 }
 
@@ -699,13 +858,16 @@ export function holding<T extends RuleDefinition>(definition: T, contents: RuleC
  */
 export function contentsOf(rule: unknown): RuleContents | undefined {
   const base = (rule as { readonly '~rule'?: RuleDefinition } | null | undefined)?.['~rule']?.base;
+
   return base === undefined ? undefined : CONTENTS.get(base);
 }
 
 function objectParts(rule: Rule<any, any>): ObjectParts {
   // The object's parts belong to its base; steps added later (`.custom()`) keep the base.
   const parts = PARTS.get(rule['~rule'].base as never);
+
   if (!parts) throw new TypeError('An object rule without its fields.');
+
   return parts;
 }
 
@@ -713,26 +875,44 @@ function objectParts(rule: Rule<any, any>): ObjectParts {
 export function objectDefinition(parts: ObjectParts, previous?: RuleDefinition): RuleDefinition {
   const rules = [...Object.values(parts.shape), ...parts.whens.flatMap((when) => Object.values(when.shape))];
   const async = rules.some((rule) => rule['~rule'].async);
+
   for (const when of parts.whens) {
     for (const rule of Object.values(when.shape)) {
-      if (metaOf(rule, ZONE_FIELD) !== undefined) throw new TypeError("r.localDateTime({ field }) reads the zone of another field — put it directly in an r.object({ … }) next to that field, not in .when(…).");
+      if (metaOf(rule, ZONE_FIELD) !== undefined)
+        throw new TypeError(
+          'r.localDateTime({ field }) reads the zone of another field — put it directly in an r.object({ … }) next to that field, not in .when(…).',
+        );
     }
   }
+
   const zoned: engine.ZonedField[] = Object.entries(parts.shape).flatMap(([field, rule]) => {
     const zone = (metaOf(rule, ZONE_FIELD) as { readonly zone: string } | undefined)?.zone;
+
     if (zone === undefined) return [];
-    if (!Object.hasOwn(parts.shape, zone)) throw new TypeError(`r.localDateTime({ field: '${zone}' }) at '${field}': the object has no field '${zone}' — the zone is read from a field of the same object.`);
+    if (!Object.hasOwn(parts.shape, zone))
+      throw new TypeError(
+        `r.localDateTime({ field: '${zone}' }) at '${field}': the object has no field '${zone}' — the zone is read from a field of the same object.`,
+      );
+
     return [{ field, zone }];
   });
   const base = (context: BuildContext): Engine => {
     const entries = (shape: Shape, direct = false) =>
-      Object.fromEntries(Object.entries(shape).map(([key, rule]) => [key, rule['~engine'](direct && zoned.some((item) => item.field === key) ? { ...context, zoneSibling: true } : context)]));
+      Object.fromEntries(
+        Object.entries(shape).map(([key, rule]) => [
+          key,
+          rule['~engine'](direct && zoned.some((item) => item.field === key) ? { ...context, zoneSibling: true } : context),
+        ]),
+      );
     const whens: ConditionalFields[] = parts.whens.map((when) => ({ condition: when.condition, entries: entries(when.shape) }));
+
     return engine.objectEngine(entries(parts.shape, true), whens, parts.confirmations, async, zoned);
   };
+
   PARTS.set(base as never, parts);
   CONTENTS.set(base, { kind: 'object', fields: parts.shape, conditional: parts.whens.map((when) => when.shape) });
   const steps = previous?.steps ?? [];
+
   return {
     base,
     steps,
@@ -748,7 +928,11 @@ export function objectDefinition(parts: ObjectParts, previous?: RuleDefinition):
 
 export function objectRule<S extends Shape>(shape: S): ObjectRule<S> {
   for (const [key, rule] of Object.entries(shape)) {
-    if (!(rule instanceof Rule)) throw new TypeError(`Field '${key}' is no rule of @marmeon/validation — r.object() takes rules (r.string(), r.integer() …).`);
+    if (!(rule instanceof Rule))
+      throw new TypeError(
+        `Field '${key}' is no rule of @marmeon/validation — r.object() takes rules (r.string(), r.integer() …).`,
+      );
   }
+
   return new ObjectRule(objectDefinition({ shape, whens: [], confirmations: [] }));
 }

@@ -9,19 +9,25 @@ import type { OptimisticUpdate, PatchTarget } from './optimistic.ts';
 /** One or several (`optimistic`, `reload` of a visit or an action) as a list. */
 export function listOf<T>(value: T | readonly T[] | undefined): readonly T[] {
   if (value === undefined) return [];
+
   return Array.isArray(value) ? (value as readonly T[]) : [value as T];
 }
 
 /** Applies the patches of an action (or a form's visit) — their ids by target. */
 export function applyPatches(updates: readonly OptimisticUpdate[]): Map<PatchTarget, number[]> {
   const applied = new Map<PatchTarget, number[]>();
+
   for (const { target, patch } of updates) {
     const ids = applied.get(target) ?? [];
+
     ids.push(target.add(patch));
     applied.set(target, ids);
   }
+
   // Development only: the devtools' bar shows them with the request they go with — gone from a production build.
-  if ((process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && applied.size > 0) (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.patches?.([...applied.values()].flat());
+  if ((process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') && applied.size > 0)
+    (globalThis as DevtoolsGlobal).__MARMEON_DEVTOOLS_HOOK__?.patches?.([...applied.values()].flat());
+
   return applied;
 }
 

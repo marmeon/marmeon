@@ -35,14 +35,50 @@ const DECIMAL = 'Decimal';
 export function columnType(dataType: string, driver: Driver, jsonKey?: string): string | undefined {
   // oxlint-disable-next-line regexp/no-super-linear-move -- the type name comes from the database's catalog
   const t = dataType.toLowerCase().replace(/\s*\(.*\)$/, '');
+
   if (t === 'boolean' || t === 'bool') return 'boolean';
   if (t === 'json' || t === 'jsonb') return jsonKey === undefined ? 'JsonColumn' : `JsonColumn<${literalType(jsonKey)}>`;
   if (t === 'datetime' || t === 'timestamp' || t === 'timestamptz') return DATETIME;
   if (t === 'date') return 'string';
   if (t === 'numeric' || t === 'decimal') return DECIMAL;
   if (['blob', 'bytea', 'longblob', 'mediumblob', 'tinyblob', 'varbinary', 'binary'].includes(t)) return 'Uint8Array';
-  if (['integer', 'int', 'bigint', 'smallint', 'tinyint', 'int2', 'int4', 'int8', 'real', 'float4', 'float8', 'double precision', 'double', 'float'].includes(t)) return 'number';
-  if (['text', 'varchar', 'character varying', 'char', 'character', 'bpchar', 'uuid', 'citext', 'clob', 'longtext', 'mediumtext', 'tinytext'].includes(t)) return 'string';
+  if (
+    [
+      'integer',
+      'int',
+      'bigint',
+      'smallint',
+      'tinyint',
+      'int2',
+      'int4',
+      'int8',
+      'real',
+      'float4',
+      'float8',
+      'double precision',
+      'double',
+      'float',
+    ].includes(t)
+  )
+    return 'number';
+  if (
+    [
+      'text',
+      'varchar',
+      'character varying',
+      'char',
+      'character',
+      'bpchar',
+      'uuid',
+      'citext',
+      'clob',
+      'longtext',
+      'mediumtext',
+      'tinytext',
+    ].includes(t)
+  )
+    return 'string';
+
   return driver === 'sqlite' && /char|clob|text/.test(t) ? 'string' : undefined;
 }
 
@@ -60,41 +96,56 @@ export function renderTypes(snapshot: SchemaSnapshot): Rendered {
   const warnings: string[] = [];
   const tables = [...snapshot.projection.tables.values()].sort((a, b) => byCodePoint(a.name, b.name));
   const exposedBy = new Map<string, string>();
+
   for (const [module, exposed] of snapshot.exposes) for (const table of exposed) exposedBy.set(table, module);
 
   const tableLines: string[] = [];
+
   for (const table of tables) {
     tableLines.push(...describe(table, exposedBy.get(table.name)), `    ${key(table.name)}: {`);
-    for (const column of knownColumns(table)) tableLines.push(`      ${key(column.name)}: ${render(table.name, column, snapshot.driver, warnings)};`);
+    for (const column of knownColumns(table))
+      tableLines.push(`      ${key(column.name)}: ${render(table.name, column, snapshot.driver, warnings)};`);
     tableLines.push('    };');
   }
 
   const relationLines: string[] = [];
+
   for (const [table, relations] of [...(snapshot.relations ?? [])].sort(([a], [b]) => byCodePoint(a, b))) {
     relationLines.push(`    ${key(table)}: {`);
-    for (const [name, relation] of [...relations].sort(([a], [b]) => byCodePoint(a, b))) relationLines.push(`      ${key(name)}: ${renderRelation(relation)};`);
+    for (const [name, relation] of [...relations].sort(([a], [b]) => byCodePoint(a, b)))
+      relationLines.push(`      ${key(name)}: ${renderRelation(relation)};`);
     relationLines.push('    };');
   }
 
   const keyLines: string[] = [];
+
   for (const table of tables) {
     const primary = table.columns.filter((c) => c.primary).map((c) => c.name);
+
     if (primary.length === 1) keyLines.push(`    ${key(table.name)}: '${primary[0]}';`);
-    else if (primary.length > 1) keyLines.push(`    ${key(table.name)}: readonly [${primary.map((name) => `'${name}'`).join(', ')}];`);
+    else if (primary.length > 1)
+      keyLines.push(`    ${key(table.name)}: readonly [${primary.map((name) => `'${name}'`).join(', ')}];`);
   }
 
   const ownerLines = tables.map((t) => `    ${key(t.name)}: '${t.module}';`);
   const exposedLines: string[] = [];
+
   for (const [module, exposed] of [...snapshot.exposes].sort(([a], [b]) => byCodePoint(a, b))) {
     for (const table of [...exposed].sort(byCodePoint)) {
       const owner = snapshot.projection.tables.get(table)?.module;
-      if (owner !== module) throw new Error(`Module "${module}" exposes "${table}", but ${owner ? `module "${owner}" owns it` : 'no migration created it'}.`);
+
+      if (owner !== module)
+        throw new Error(
+          `Module "${module}" exposes "${table}", but ${owner ? `module "${owner}" owns it` : 'no migration created it'}.`,
+        );
       exposedLines.push(`    ${key(table)}: true;`);
     }
   }
+
   const moduleLines = [...snapshot.modules].sort(byCodePoint).map((module) => `    ${key(module)}: true;`);
 
-  const block = (name: string, lines: readonly string[]) => (lines.length ? [`  interface ${name} {`, ...lines, '  }'] : [`  interface ${name} {}`]);
+  const block = (name: string, lines: readonly string[]) =>
+    lines.length ? [`  interface ${name} {`, ...lines, '  }'] : [`  interface ${name} {}`];
   const source = [
     HEADER,
     "import type { Decimal, Generated, JsonColumn, Secret, Timestamp } from '@marmeon/database';",
@@ -109,6 +160,7 @@ export function renderTypes(snapshot: SchemaSnapshot): Rendered {
     '}',
     '',
   ].join('\n');
+
   // Only what is used is imported — an unused import would fail `noUnusedLocals`.
   return { source: pruneImports(source), warnings };
 }
@@ -119,31 +171,46 @@ export function renderTypes(snapshot: SchemaSnapshot): Rendered {
  */
 function describe(table: ProjectedTable, exposedBy: string | undefined): string[] {
   const lines = [`Owned by \`${table.module}\`${exposedBy ? ', exposed to the other modules' : ''}.`];
-  const marks = [...(table.markers.includes('soft_deletes') ? ['soft deletes'] : []), ...(table.markers.includes('timestamps') ? ['timestamps'] : [])].join(', ');
+  const marks = [
+    ...(table.markers.includes('soft_deletes') ? ['soft deletes'] : []),
+    ...(table.markers.includes('timestamps') ? ['timestamps'] : []),
+  ].join(', ');
+
   if (marks) lines.push(`${marks[0]!.toUpperCase()}${marks.slice(1)}.`);
   // `uniques` lists the primary key first, when the table has one.
   const primary = table.columns.filter((c) => c.primary).map((c) => c.name);
+
   if (primary.length) lines.push(`Primary key: ${primary.join(', ')}.`);
-  const unique = table.uniques.filter((set) => set.join('\0') !== primary.join('\0')).map((set) => (set.length > 1 ? `(${set.join(', ')})` : set[0]!));
+  const unique = table.uniques
+    .filter((set) => set.join('\0') !== primary.join('\0'))
+    .map((set) => (set.length > 1 ? `(${set.join(', ')})` : set[0]!));
+
   if (unique.length) lines.push(`Unique: ${unique.sort(byCodePoint).join('; ')}.`);
   for (const fk of [...table.foreignKeys].sort((a, b) => byCodePoint(a.column, b.column))) {
     const rules = [fk.onDelete ? `on delete ${fk.onDelete}` : '', fk.inverse ? `inverse \`${fk.inverse}\`` : ''].filter(Boolean);
+
     lines.push(`Foreign key: ${fk.column} -> ${fk.references}.${fk.referenced}${rules.length ? ` (${rules.join(', ')})` : ''}.`);
   }
+
   return ['    /**', ...lines.map((line) => `     * ${line}`), '     */'];
 }
 
 function render(table: string, column: ProjectedColumn, driver: Driver, warnings: string[]): string {
   const dataType = column.type[driver];
   let type = columnType(dataType, driver, `${table}.${column.name}`);
+
   // A column held to a list is that list's union, whatever string type it has.
   if (column.values && type === 'string') type = column.values.map(literalType).join(' | ');
   else if (!type) {
-    warnings.push(`Column "${table}.${column.name}" has type "${dataType}", which has no TypeScript mapping yet — typed as unknown.`);
+    warnings.push(
+      `Column "${table}.${column.name}" has type "${dataType}", which has no TypeScript mapping yet — typed as unknown.`,
+    );
     type = 'unknown';
   }
+
   if (column.nullable) type = `${type} | null`;
   if (column.secret) type = `Secret<${type}>`;
+
   return column.default !== null || column.identity ? `Generated<${type}>` : type;
 }
 
@@ -163,7 +230,10 @@ function renderRelation(relation: Relation): string {
     ['targetKey', relation.targetKey],
     ['nullable', relation.nullable],
   ];
-  const parts = fields.filter(([, value]) => value !== undefined).map(([field, value]) => `${field}: ${typeof value === 'string' ? `'${value}'` : value}`);
+  const parts = fields
+    .filter(([, value]) => value !== undefined)
+    .map(([field, value]) => `${field}: ${typeof value === 'string' ? `'${value}'` : value}`);
+
   return `{ ${parts.join('; ')} }`;
 }
 
@@ -173,7 +243,10 @@ function key(name: string): string {
 
 function pruneImports(source: string): string {
   const body = source.slice(source.indexOf('declare module'));
-  const used = ['Decimal', 'Generated', 'JsonColumn', 'Secret', 'Timestamp'].filter((name) => new RegExp(`\\b${name}\\b`).test(body));
+  const used = ['Decimal', 'Generated', 'JsonColumn', 'Secret', 'Timestamp'].filter((name) =>
+    new RegExp(`\\b${name}\\b`).test(body),
+  );
+
   return source.replace(
     "import type { Decimal, Generated, JsonColumn, Secret, Timestamp } from '@marmeon/database';\n",
     used.length ? `import type { ${used.join(', ')} } from '@marmeon/database';\n` : '',

@@ -19,6 +19,7 @@ function script(reads: ReadResult[], extra: Partial<ReconcileSteps> = {}) {
     },
     read: async () => {
       events.push('read');
+
       return reads[next++]!;
     },
     afterWrite: () => {
@@ -30,6 +31,7 @@ function script(reads: ReadResult[], extra: Partial<ReconcileSteps> = {}) {
     exhausted: () => exhausted,
     ...extra,
   };
+
   return { steps, events, written, exhausted };
 }
 
@@ -37,6 +39,7 @@ describe('reconcile()', () => {
   it('writes once and reads once when the read again matches, and returns the read it wrote', async () => {
     const first = result('A');
     const { steps, events, written } = script([result('A')]);
+
     expect(await reconcile(first, steps)).toBe(first);
     expect(events).toEqual(['write', 'afterWrite', 'read']);
     expect(written).toEqual([first]);
@@ -45,6 +48,7 @@ describe('reconcile()', () => {
   it('writes the read again when the rows changed once, and returns that read', async () => {
     const second = result('B');
     const { steps, events, written } = script([second, result('B')]);
+
     expect(await reconcile(result('A'), steps)).toBe(second);
     expect(events).toEqual(['write', 'afterWrite', 'read', 'beforeRewrite', 'write', 'afterWrite', 'read']);
     expect(written[1]).toBe(second);
@@ -54,6 +58,7 @@ describe('reconcile()', () => {
     const reads = [result('1'), result('2'), result('3')];
     const { steps, events, written, exhausted } = script(reads);
     const first = result('0');
+
     await expect(reconcile(first, steps)).rejects.toBe(exhausted);
     expect(written).toEqual([first, reads[0], reads[1]]);
     expect(events.filter((event) => event === 'write')).toHaveLength(MAX_WRITES);
@@ -69,6 +74,7 @@ describe('reconcile()', () => {
         throw stop;
       },
     });
+
     await expect(reconcile(result('A'), steps)).rejects.toBe(stop);
     expect(events).toEqual(['write']);
   });
@@ -82,6 +88,7 @@ describe('reconcile()', () => {
         throw broken;
       },
     });
+
     await expect(reconcile(result('A'), steps)).rejects.toBe(broken);
     expect(writes).toBe(1);
     expect(events).toEqual([]);
@@ -94,13 +101,18 @@ describe('reconcile()', () => {
         throw late;
       },
     });
+
     await expect(reconcile(result('A'), steps)).rejects.toBe(late);
     expect(events).toEqual(['write', 'afterWrite', 'read']);
   });
 });
 
 describe('sameRead()', () => {
-  const doc = (filters: Record<string, string>, key: number | string = 1): ReadResult => ({ documents: [{ key, locale: null, fields: { title: 'T' }, filters }], removed: [], failed: [] });
+  const doc = (filters: Record<string, string>, key: number | string = 1): ReadResult => ({
+    documents: [{ key, locale: null, fields: { title: 'T' }, filters }],
+    removed: [],
+    failed: [],
+  });
 
   it('takes filters in another key order as the same', () => {
     expect(sameRead(doc({ a: 'x', b: 'y' }), doc({ b: 'y', a: 'x' }))).toBe(true);
@@ -109,7 +121,10 @@ describe('sameRead()', () => {
   it('takes documents in another order as the same', () => {
     const one = result('A').documents[0]!;
     const two = { ...one, key: 2 };
-    expect(sameRead({ documents: [one, two], removed: [], failed: [] }, { documents: [two, one], removed: [], failed: [] })).toBe(true);
+
+    expect(sameRead({ documents: [one, two], removed: [], failed: [] }, { documents: [two, one], removed: [], failed: [] })).toBe(
+      true,
+    );
   });
 
   it('tells another set of removals apart', () => {
@@ -120,6 +135,7 @@ describe('sameRead()', () => {
   it('tells another locale apart', () => {
     const one = result('A');
     const other: ReadResult = { ...one, documents: [{ ...one.documents[0]!, locale: 'de' }] };
+
     expect(sameRead(one, other)).toBe(false);
   });
 

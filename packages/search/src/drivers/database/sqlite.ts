@@ -16,6 +16,7 @@ const json = (value: FilterScalar): string => JSON.stringify(value);
 /** The JSON path of a filter, bound as a value; the name is checked again, since it becomes part of a path. */
 function filterPath(name: string): string {
   if (!FILTER_NAME.test(name)) throw new TypeError(`The search filter ${JSON.stringify(name)} is no declared filter name.`);
+
   return `$."${name}"`;
 }
 
@@ -24,20 +25,31 @@ function conditions(request: DriverQuery) {
   const filters: unknown = request.filters;
   // Only own enumerable string keys are read: a filter held anywhere else would drop out of the search, so anything else is refused.
   const prototype: unknown = typeof filters === 'object' && filters !== null ? Object.getPrototypeOf(filters) : undefined;
-  if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(filters as object).length !== Object.keys(filters as object).length) {
+
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    Reflect.ownKeys(filters as object).length !== Object.keys(filters as object).length
+  ) {
     throw new TypeError('The search filters must be a plain object with enumerable string keys.');
   }
+
   const parts = [
     sql`search_documents_fts match ${fts5Match(request.tokens, request.prefix)}`,
     sql`d.index_name in (${sql.join(request.indexes.map((index) => index.name))})`,
   ];
+
   if (request.locale !== undefined) parts.push(sql`(d.locale = ${request.locale} or d.locale is null)`);
   for (const [name, value] of Object.entries(request.filters)) {
     const path = filterPath(name);
+
     // A document that lacks the filter gives NULL here, which matches no value.
-    if (Array.isArray(value)) parts.push(sql`(d.filters -> ${path}) in (${sql.join((value as readonly FilterScalar[]).map((one) => sql`json(${json(one)})`))})`);
+    if (Array.isArray(value))
+      parts.push(
+        sql`(d.filters -> ${path}) in (${sql.join((value as readonly FilterScalar[]).map((one) => sql`json(${json(one)})`))})`,
+      );
     else parts.push(sql`(d.filters -> ${path}) = json(${json(value as FilterScalar)})`);
   }
+
   return sql.join(parts, sql` and `);
 }
 
@@ -64,6 +76,7 @@ function score(request: DriverQuery) {
         sql`${sql.lit(weight)} * (d.id in (select rowid from search_documents_fts where search_documents_fts match ${`{${column}} : ${fts5Match([token], request.prefix && i === last)}`}))`,
     ),
   );
+
   return sql.join(terms, sql` + `);
 }
 
@@ -81,9 +94,13 @@ interface Row {
  */
 async function excerpts(db: Connection<any>, request: DriverQuery, ids: readonly number[]): Promise<Map<number, string>> {
   if (ids.length === 0) return new Map();
-  const { rows } = await sql<{ id: number; excerpt: string | null }>`select d.id as id, snippet(search_documents_fts, -1, char(57344), char(57345), '…', ${sql.lit(EXCERPT_TOKENS)}) as excerpt
+  const { rows } = await sql<{
+    id: number;
+    excerpt: string | null;
+  }>`select d.id as id, snippet(search_documents_fts, -1, char(57344), char(57345), '…', ${sql.lit(EXCERPT_TOKENS)}) as excerpt
     from search_documents_fts join search_documents d on d.id = search_documents_fts.rowid
     where ${conditions(request)} and d.id in (${sql.join(ids)})`.execute(db);
+
   return new Map(rows.map((row) => [Number(row.id), row.excerpt ?? '']));
 }
 
@@ -99,45 +116,75 @@ export async function querySqlite(db: Connection<any>, request: DriverQuery): Pr
     where ${where}
     order by score desc, d.id desc
     limit ${request.limit} offset ${request.offset}`.execute(db);
-  const texts = request.excerpts ? await excerpts(db, request, rows.map((row) => Number(row.id))) : undefined;
+  const texts = request.excerpts
+    ? await excerpts(
+        db,
+        request,
+        rows.map((row) => Number(row.id)),
+      )
+    : undefined;
   const hits = rows.map((row): DriverHit => ({
     index: row.index_name,
     key: JSON.parse(row.key) as SearchKey,
     score: Number(row.score),
     ...(texts ? { excerpt: excerptSegments(texts.get(Number(row.id)) ?? '') } : {}),
   }));
+
   // A first page that is not full holds every match: no count needed.
   if (request.offset === 0 && hits.length < request.limit) return { hits, total: hits.length };
   const counted = await sql<{ total: number }>`select count(*) as total from (select 1
     from search_documents_fts join search_documents d on d.id = search_documents_fts.rowid
     where ${where}
     limit ${COUNT_LIMIT})`.execute(db);
+
   return { hits, total: Number(counted.rows[0]?.total ?? 0) };
 }
 
 /** Which of the schema objects of the search migration a SQLite database lacks or has in another form, by name and what is wrong. */
-export async function sqliteSchemaGaps(db: Connection<any>): Promise<{ readonly name: string; readonly problem: 'missing' | 'not-fts5' | 'other-definition' }[]> {
-  const { rows } = await sql<{ type: string; name: string; tbl_name: string; sql: string | null }>`select type, name, tbl_name, sql from sqlite_master
-    where name in ('search_documents', 'search_rebuilds', 'search_documents_fts', 'search_documents_ai', 'search_documents_ad', 'search_documents_au')`.execute(db);
+export async function sqliteSchemaGaps(
+  db: Connection<any>,
+): Promise<{ readonly name: string; readonly problem: 'missing' | 'not-fts5' | 'other-definition' }[]> {
+  const { rows } = await sql<{
+    type: string;
+    name: string;
+    tbl_name: string;
+    sql: string | null;
+  }>`select type, name, tbl_name, sql from sqlite_master
+    where name in ('search_documents', 'search_rebuilds', 'search_documents_fts', 'search_documents_ai', 'search_documents_ad', 'search_documents_au')`.execute(
+    db,
+  );
   const found = new Map(rows.map((row) => [row.name, row]));
   const gaps: { name: string; problem: 'missing' | 'not-fts5' | 'other-definition' }[] = [];
-  for (const name of ['search_documents', 'search_rebuilds']) if (found.get(name)?.type !== 'table') gaps.push({ name, problem: 'missing' });
+
+  for (const name of ['search_documents', 'search_rebuilds'])
+    if (found.get(name)?.type !== 'table') gaps.push({ name, problem: 'missing' });
   if (found.get('search_documents')?.type === 'table') {
     // The unique index of the upserts: unique, whole (no where clause) and over exactly (index_name, key), in this order, each
     // compared as written (a nocase collation would let "Slug" and "slug" share one document).
-    const { rows: unique } = await sql<{ unique: number; partial: number; columns: string | null }>`select l."unique" as "unique", l.partial as partial,
+    const { rows: unique } = await sql<{
+      unique: number;
+      partial: number;
+      columns: string | null;
+    }>`select l."unique" as "unique", l.partial as partial,
         (select group_concat(name || ' ' || coll, ',') from (select name, coll from pragma_index_xinfo(l.name) where key = 1 order by seqno)) as columns
       from pragma_index_list('search_documents') l where l.name = ${UNIQUE_INDEX}`.execute(db);
     const [index] = unique;
+
     if (index === undefined) gaps.push({ name: UNIQUE_INDEX, problem: 'missing' });
-    else if (Number(index.unique) !== 1 || Number(index.partial) !== 0 || index.columns !== 'index_name BINARY,key BINARY') gaps.push({ name: UNIQUE_INDEX, problem: 'other-definition' });
+    else if (Number(index.unique) !== 1 || Number(index.partial) !== 0 || index.columns !== 'index_name BINARY,key BINARY')
+      gaps.push({ name: UNIQUE_INDEX, problem: 'other-definition' });
   }
+
   const fts = found.get('search_documents_fts');
+
   if (fts?.type !== 'table') gaps.push({ name: 'search_documents_fts', problem: 'missing' });
-  else if (!/^create\s+virtual\s+table\s.*?\busing\s+fts5\s*\(/is.test(fts.sql ?? '')) gaps.push({ name: 'search_documents_fts', problem: 'not-fts5' });
+  else if (!/^create\s+virtual\s+table\s.*?\busing\s+fts5\s*\(/is.test(fts.sql ?? ''))
+    gaps.push({ name: 'search_documents_fts', problem: 'not-fts5' });
   for (const name of ['search_documents_ai', 'search_documents_ad', 'search_documents_au']) {
     const trigger = found.get(name);
+
     if (trigger?.type !== 'trigger' || trigger.tbl_name !== 'search_documents') gaps.push({ name, problem: 'missing' });
   }
+
   return gaps;
 }

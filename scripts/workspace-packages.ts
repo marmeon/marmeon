@@ -13,7 +13,18 @@
  *
  * A function, no command of its own.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { freePort, SmokeError, type Launched } from './pack-smoke.ts';
 
@@ -39,6 +50,7 @@ function sourcePackage(name: string, extra: { manifest?: object; index?: string 
     marmeon: { providers: [`${Name}ServiceProvider`] },
     ...extra.manifest,
   };
+
   return {
     'package.json': `${JSON.stringify(manifest, null, 2)}\n`,
     'src/index.ts': extra.index ?? `export * from './${name}.ts';\nexport * from './${Name}ServiceProvider.ts';\n`,
@@ -102,7 +114,14 @@ export default defineMigration({
   };
 }
 
-const KIT = sourcePackage('kit', { manifest: { exports: { '.': { types: './src/index.ts', default: './src/index.ts' }, './greeting': { types: './src/greeting.ts', default: './src/greeting.ts' } } } });
+const KIT = sourcePackage('kit', {
+  manifest: {
+    exports: {
+      '.': { types: './src/index.ts', default: './src/index.ts' },
+      './greeting': { types: './src/greeting.ts', default: './src/greeting.ts' },
+    },
+  },
+});
 
 const BUILT_JSON = {
   name: '@smoke/built',
@@ -170,8 +189,19 @@ export declare class BuiltServiceProvider implements ServiceProvider {
 
 /** Behind `@marmeon/source`: a build (no such condition) gets the built files, the same classes as the sources (the tests never load them). */
 const SOURCED = {
-  ...sourcePackage('sourced', { manifest: { exports: { '.': { '@marmeon/source': './src/index.ts', types: './dist/index.d.ts', default: './dist/index.js' } } } }),
-  ...Object.fromEntries(Object.entries(BUILT).filter(([path]) => path.startsWith('dist/')).map(([path, text]) => [path, text.replaceAll('Built', 'Sourced').replaceAll('BUILT', 'SOURCED').replaceAll('built', 'sourced')])),
+  ...sourcePackage('sourced', {
+    manifest: {
+      exports: { '.': { '@marmeon/source': './src/index.ts', types: './dist/index.d.ts', default: './dist/index.js' } },
+    },
+  }),
+  ...Object.fromEntries(
+    Object.entries(BUILT)
+      .filter(([path]) => path.startsWith('dist/'))
+      .map(([path, text]) => [
+        path,
+        text.replaceAll('Built', 'Sourced').replaceAll('BUILT', 'SOURCED').replaceAll('built', 'sourced'),
+      ]),
+  ),
 };
 
 /** A guard (no provider) and a package that imports it. */
@@ -203,7 +233,8 @@ const ODD: Record<string, string> = {
   'odd/app/package.json': `${JSON.stringify({ name: 'odd-app', type: 'module', dependencies: { '@smoke/odd': '1.0.0' } })}\n`,
   'odd/pkg#odd/package.json': `${JSON.stringify({ name: '@smoke/odd', version: '1.0.0', type: 'module', exports: { '.': { types: './src/index.ts', default: './src/index.ts' } }, marmeon: { providers: ['OddServiceProvider'] } })}\n`,
   'odd/pkg#odd/src/index.ts': 'export class OddServiceProvider {\n  register(): void {}\n}\n',
-  'odd/pkg.ts': "(globalThis as { smokeSibling?: boolean }).smokeSibling = true;\nexport class OddServiceProvider {\n  register(): void {}\n}\n",
+  'odd/pkg.ts':
+    '(globalThis as { smokeSibling?: boolean }).smokeSibling = true;\nexport class OddServiceProvider {\n  register(): void {}\n}\n',
 };
 
 const DEP_DECLARATIONS = `import type { Container } from '@marmeon/core';
@@ -356,7 +387,8 @@ export default defineConfig({
 `;
 
 /** The app's own setup file. Runs 2 and 3 import the virtual module in it; it boots nothing at its top level. */
-const setup = (shared: boolean) => `${shared ? "import 'virtual:marmeon/test-packages';\n" : ''}(globalThis as { smokeSetup?: boolean }).smokeSetup = true;\n`;
+const setup = (shared: boolean) =>
+  `${shared ? "import 'virtual:marmeon/test-packages';\n" : ''}(globalThis as { smokeSetup?: boolean }).smokeSetup = true;\n`;
 
 const HEADER = `import { defineApplication, defineModule } from '@marmeon/core';
 import { createTestApp } from '@marmeon/testing';
@@ -679,12 +711,20 @@ function write(root: string, files: Record<string, string>): void {
 
 /** The environments of Vite that transformed a module of the namespace package, from the recorder's file. */
 function recorded(file: string): Set<string> {
-  return new Set(existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => line.split(' ')[0]!) : []);
+  return new Set(
+    existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.split(' ')[0]!)
+      : [],
+  );
 }
 
 /** Every file below `dir`, as text, for what a build wrote. */
 function textsBelow(dir: string): string[] {
   if (!existsSync(dir)) return [];
+
   return readdirSync(dir, { withFileTypes: true, recursive: true })
     .filter((entry) => entry.isFile() && /\.(js|css)$/.test(entry.name))
     .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
@@ -700,18 +740,29 @@ async function checkNamespacePackage(smoke: WorkspaceApp): Promise<void> {
   const config = join(app, 'vite.config.ts');
   const client = join(app, 'bootstrap/client.tsx');
   const [savedConfig, savedClient] = [readFileSync(config, 'utf8'), readFileSync(client, 'utf8')];
-  if (!savedConfig.includes('    react(),\n')) throw new SmokeError('vite.config.ts of the kit has no "    react()," line to put the recorder after.');
+
+  if (!savedConfig.includes('    react(),\n'))
+    throw new SmokeError('vite.config.ts of the kit has no "    react()," line to put the recorder after.');
   rmSync(record, { force: true });
   try {
-    writeFileSync(config, `import { appendFileSync } from 'node:fs';\n${savedConfig.replace('    react(),\n', `    react(),\n${RECORDER}`)}`);
+    writeFileSync(
+      config,
+      `import { appendFileSync } from 'node:fs';\n${savedConfig.replace('    react(),\n', `    react(),\n${RECORDER}`)}`,
+    );
     writeFileSync(client, `${savedClient}\nimport { MARK } from '@smoke/ui/components';\nconsole.info(MARK);\n`);
     const env = { SMOKE_RECORD: record, NODE_OPTIONS: '' };
 
     // development: the dev server transforms the client entry and, when asked, the package's module
     const port = await freePort();
-    const vite = smoke.launch(join(app, 'node_modules/.bin/vite'), ['--host', '127.0.0.1', '--port', String(port), '--strictPort'], env);
+    const vite = smoke.launch(
+      join(app, 'node_modules/.bin/vite'),
+      ['--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+      env,
+    );
+
     try {
       const deadline = Date.now() + 30_000;
+
       for (;;) {
         if (vite.hasExited()) throw new SmokeError(`vite ended with ${vite.exitCode() ?? 'a signal'}:\n${vite.output()}`);
         if (Date.now() > deadline) throw new SmokeError(`the dev server did not answer within 30 s:\n${vite.output()}`);
@@ -720,20 +771,30 @@ async function checkNamespacePackage(smoke: WorkspaceApp): Promise<void> {
         } catch {
           // not up yet
         }
+
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
+
       const served = await fetch(`http://127.0.0.1:${port}/packages/ui/src/components.ts`);
-      if (!(await served.text()).includes('smoke-ui-component')) throw new SmokeError(`the dev server did not serve the module of the namespace package (${served.status}):\n${vite.output()}`);
+
+      if (!(await served.text()).includes('smoke-ui-component'))
+        throw new SmokeError(
+          `the dev server did not serve the module of the namespace package (${served.status}):\n${vite.output()}`,
+        );
     } finally {
       await vite.stop();
     }
-    if (!recorded(record).has('client')) throw new SmokeError('the plugins of the app did not see the namespace package in the dev server.');
+
+    if (!recorded(record).has('client'))
+      throw new SmokeError('the plugins of the app did not see the namespace package in the dev server.');
 
     // build and start
     rmSync(record, { force: true });
     smoke.run(join(app, 'node_modules/.bin/marmeon'), ['build'], env);
-    if (!recorded(record).has('client')) throw new SmokeError('the plugins of the app did not see the namespace package in marmeon build.');
-    if (!textsBelow(join(app, 'dist/client')).some((text) => text.includes('smoke-ui-component'))) throw new SmokeError('marmeon build wrote no module of the namespace package into dist/client.');
+    if (!recorded(record).has('client'))
+      throw new SmokeError('the plugins of the app did not see the namespace package in marmeon build.');
+    if (!textsBelow(join(app, 'dist/client')).some((text) => text.includes('smoke-ui-component')))
+      throw new SmokeError('marmeon build wrote no module of the namespace package into dist/client.');
     await smoke.serve('/login');
   } finally {
     writeFileSync(config, savedConfig);
@@ -750,29 +811,53 @@ function vitePackageOutside(app: string): string {
   const real = realpathSync(join(app, 'node_modules/@marmeon/vite'));
   const siblings = dirname(dirname(real)); // the `node_modules` the package's own dependencies are in
   const target = join(dirname(app), 'outside-vite/node_modules');
+
   rmSync(dirname(target), { recursive: true, force: true });
   mkdirSync(join(target, '@marmeon'), { recursive: true });
   cpSync(real, join(target, '@marmeon/vite'), { recursive: true });
   for (const entry of readdirSync(siblings, { withFileTypes: true })) {
-    const names = entry.name.startsWith('@') ? readdirSync(join(siblings, entry.name)).map((name) => `${entry.name}/${name}`) : [entry.name];
+    const names = entry.name.startsWith('@')
+      ? readdirSync(join(siblings, entry.name)).map((name) => `${entry.name}/${name}`)
+      : [entry.name];
+
     for (const name of names.filter((name) => name !== '@marmeon/vite')) {
       mkdirSync(dirname(join(target, name)), { recursive: true });
       symlinkSync(realpathSync(join(siblings, name)), join(target, name));
     }
   }
+
   return join(target, '@marmeon/vite');
 }
 
 /** The runs of `checkWorkspacePackages`; a driver may ask for some of them. */
-export type WorkspaceRun = 'plain' | 'plain-deps-external' | 'native' | 'shared' | 'shared-deps-external' | 'shared-package-external' | 'shared-linked';
+export type WorkspaceRun =
+  | 'plain'
+  | 'plain-deps-external'
+  | 'native'
+  | 'shared'
+  | 'shared-deps-external'
+  | 'shared-package-external'
+  | 'shared-linked';
 
-const ALL_RUNS: readonly WorkspaceRun[] = ['plain', 'plain-deps-external', 'native', 'shared', 'shared-deps-external', 'shared-package-external', 'shared-linked'];
+const ALL_RUNS: readonly WorkspaceRun[] = [
+  'plain',
+  'plain-deps-external',
+  'native',
+  'shared',
+  'shared-deps-external',
+  'shared-package-external',
+  'shared-linked',
+];
 
 /**
  * Lays the packages and the tests on the smoke app, runs them through `marmeon({ test: true })` as described at the top, and takes everything
  * away again (`package.json`, the lockfile and `node_modules` as they were). A red test is a `SmokeError` with Vitest's output.
  */
-export async function checkWorkspacePackages(smoke: WorkspaceApp, installFlags: readonly string[], options: { runs?: readonly WorkspaceRun[]; namespace?: boolean } = {}): Promise<void> {
+export async function checkWorkspacePackages(
+  smoke: WorkspaceApp,
+  installFlags: readonly string[],
+  options: { runs?: readonly WorkspaceRun[]; namespace?: boolean } = {},
+): Promise<void> {
   const { app } = smoke;
   const runs = options.runs ?? ALL_RUNS;
   const saved = ['package.json', 'pnpm-lock.yaml'].map((file) => [file, readFileSync(join(app, file), 'utf8')] as const);
@@ -780,14 +865,36 @@ export async function checkWorkspacePackages(smoke: WorkspaceApp, installFlags: 
   /** One run of Vitest over exactly `files`: every file passed, and Vitest says so with the number of them. */
   const vitest = (shared: boolean, files: readonly string[], env: NodeJS.ProcessEnv = {}) => {
     write(app, { 'modules/smoke/setup.ts': setup(shared) });
-    const output = smoke.run(join(app, 'node_modules/.bin/vitest'), ['run', '--config', 'vitest.workspace.config.ts', '--reporter=verbose', '--maxWorkers=2'], { SMOKE_SHARED: shared ? '1' : '0', SMOKE_FILES: files.join(','), ...env });
-    const passed = new RegExp(`Test Files\\s+${files.length} passed \\(${files.length}\\)`).test(output) && /Tests\s+\d+ passed/.test(output) && !/Tests\s+.*\d+ failed/.test(output);
+    const output = smoke.run(
+      join(app, 'node_modules/.bin/vitest'),
+      ['run', '--config', 'vitest.workspace.config.ts', '--reporter=verbose', '--maxWorkers=2'],
+      { SMOKE_SHARED: shared ? '1' : '0', SMOKE_FILES: files.join(','), ...env },
+    );
+    const passed =
+      new RegExp(`Test Files\\s+${files.length} passed \\(${files.length}\\)`).test(output) &&
+      /Tests\s+\d+ passed/.test(output) &&
+      !/Tests\s+.*\d+ failed/.test(output);
     const missing = files.filter((file) => !output.includes(`modules/smoke/${file}.test.ts`));
-    if (!passed || missing.length > 0) throw new SmokeError(`vitest did not pass the ${files.length} files of the workspace packages${missing.length > 0 ? ` (no ${missing.join(', ')})` : ''}:\n${output}`);
+
+    if (!passed || missing.length > 0)
+      throw new SmokeError(
+        `vitest did not pass the ${files.length} files of the workspace packages${missing.length > 0 ? ` (no ${missing.join(', ')})` : ''}:\n${output}`,
+      );
+
     return output;
   };
   const every = ['dom', ...PLAIN_TESTS];
-  const shared = [...every, 'deep-mock', 'entry-mock', 'guard-mock', 'reentrant', 'reentrant-original', 'undefined-export', 'limit', 'limit-mock-first'];
+  const shared = [
+    ...every,
+    'deep-mock',
+    'entry-mock',
+    'guard-mock',
+    'reentrant',
+    'reentrant-original',
+    'undefined-export',
+    'limit',
+    'limit-mock-first',
+  ];
   /** The setup file of the shared runs type checks, and a named import of the virtual module is exactly one error, TS2305 (it has no exports). */
   const typeCheck = () => {
     write(app, {
@@ -796,25 +903,48 @@ export async function checkWorkspacePackages(smoke: WorkspaceApp, installFlags: 
       'modules/smoke/tsconfig.named.json': `${JSON.stringify({ extends: '../../tsconfig.json', compilerOptions: { noEmit: true }, include: ['named.ts'] })}\n`,
     });
     const tsc = join(app, 'node_modules/.bin/tsc');
+
     smoke.run(tsc, ['-p', 'modules/smoke/tsconfig.probe.json']);
     let named = '';
+
     try {
       smoke.run(tsc, ['-p', 'modules/smoke/tsconfig.named.json']);
     } catch (error) {
       named = (error as Error).message;
     }
+
     // the named import is wrong on purpose: gone before `marmeon build` type checks the app
-    for (const file of ['named.ts', 'tsconfig.probe.json', 'tsconfig.named.json']) rmSync(join(app, 'modules/smoke', file), { force: true });
+    for (const file of ['named.ts', 'tsconfig.probe.json', 'tsconfig.named.json'])
+      rmSync(join(app, 'modules/smoke', file), { force: true });
     const codes = [...named.matchAll(/error (TS\d+)/g)].map((match) => match[1]);
-    if (codes.join() !== 'TS2305') throw new SmokeError(`a named import of virtual:marmeon/test-packages should be exactly one TS2305, tsc said:\n${named}`);
+
+    if (codes.join() !== 'TS2305')
+      throw new SmokeError(`a named import of virtual:marmeon/test-packages should be exactly one TS2305, tsc said:\n${named}`);
   };
+
   try {
-    write(app, Object.fromEntries([['kit', KIT], ['sourced', SOURCED], ['built', BUILT], ['guard', GUARD], ['audit', AUDIT], ['dep', DEP], ['ui', UI]].flatMap(([name, files]) => Object.entries(files as Record<string, string>).map(([p, t]) => [`packages/${name as string}/${p}`, t]))));
+    write(
+      app,
+      Object.fromEntries(
+        [
+          ['kit', KIT],
+          ['sourced', SOURCED],
+          ['built', BUILT],
+          ['guard', GUARD],
+          ['audit', AUDIT],
+          ['dep', DEP],
+          ['ui', UI],
+        ].flatMap(([name, files]) =>
+          Object.entries(files as Record<string, string>).map(([p, t]) => [`packages/${name as string}/${p}`, t]),
+        ),
+      ),
+    );
     install('add', ...['kit', 'sourced', 'built', 'guard', 'audit', 'dep', 'ui'].map((name) => `link:./packages/${name}`));
     install('add', '-D', 'happy-dom@^21.0.4', 'vitest@^5.1.1');
     // The installed package: its files below node_modules, listed in package.json (restored below), no link and no install.
     write(app, Object.fromEntries(Object.entries(INST).map(([path, text]) => [`node_modules/@smoke/inst/${path}`, text])));
     const manifest = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+
     manifest.dependencies['@smoke/inst'] = '1.0.0';
     writeFileSync(join(app, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     write(app, {
@@ -843,6 +973,7 @@ export async function checkWorkspacePackages(smoke: WorkspaceApp, installFlags: 
         vitest(true, shared);
         typeCheck();
       }
+
       if (run === 'shared-deps-external') vitest(true, shared, { SMOKE_EXTERNAL: 'deps' });
       if (run === 'shared-package-external') vitest(true, ['external-package'], { SMOKE_EXTERNAL: 'package' });
       if (run === 'shared-linked') {
@@ -851,12 +982,15 @@ export async function checkWorkspacePackages(smoke: WorkspaceApp, installFlags: 
         const link = join(app, 'node_modules/@marmeon/vite');
         const original = readlinkSync(link);
         const used = join(dirname(app), 'vite-used');
+
         rmSync(link);
         symlinkSync(outside, link, 'dir');
         try {
           vitest(true, shared, { SMOKE_VITE_USED: used });
           const seen = readFileSync(used, 'utf8').trim();
-          if (seen !== realpathSync(join(outside, 'dist/index.js'))) throw new SmokeError(`the run with @marmeon/vite linked from outside used ${seen}, not ${outside}.`);
+
+          if (seen !== realpathSync(join(outside, 'dist/index.js')))
+            throw new SmokeError(`the run with @marmeon/vite linked from outside used ${seen}, not ${outside}.`);
         } finally {
           rmSync(link);
           symlinkSync(original, link, 'dir');
@@ -864,13 +998,16 @@ export async function checkWorkspacePackages(smoke: WorkspaceApp, installFlags: 
         }
       }
     }
+
     if (options.namespace !== false) await checkNamespacePackage(smoke);
   } catch (error) {
     if (error instanceof SmokeError) throw error;
     throw new SmokeError(`the app's tests with the packages of its workspace: ${(error as Error).message}`);
   } finally {
     for (const [file, text] of saved) writeFileSync(join(app, file), text);
-    for (const path of ['packages', 'modules/smoke', 'odd', 'node_modules/@smoke/inst', 'vitest.workspace.config.ts']) rmSync(join(app, path), { recursive: true, force: true });
+    for (const path of ['packages', 'modules/smoke', 'odd', 'node_modules/@smoke/inst', 'vitest.workspace.config.ts'])
+      rmSync(join(app, path), { recursive: true, force: true });
   }
+
   install('install', '--frozen-lockfile');
 }

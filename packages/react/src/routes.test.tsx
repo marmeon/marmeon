@@ -17,6 +17,7 @@ const routes = {
 function Page({ id }: { id: number }) {
   const route = useRoute();
   const form = useForm('people.update', { name: 'Ada' }, { params: { person: id } });
+
   return (
     <>
       <Link route="people.show" params={{ person: id }} query={{ tab: 'links' }}>
@@ -88,6 +89,7 @@ describe('routes in the browser', () => {
   it('renders links, buttons, URLs and forms from the route manifest — the same on the server', async () => {
     const render = createSsrRenderer(resolve, { routes });
     const html = await new Response((await render({ component: 'people/Page', props: { id: 7 }, url: '/' })).html).text();
+
     expect(html).toContain('<a href="/people/7?tab=links">Ada</a>');
     // Not GET: a button (actions are not links), its method from the route.
     expect(html).toContain('<button type="submit">Sign out</button>');
@@ -98,17 +100,44 @@ describe('routes in the browser', () => {
   });
 
   const untyped = useForm as (...args: unknown[]) => unknown;
+
   it.each([
-    ['four arguments', 'people.update', (name: string) => untyped(name, { person: 7 }, { guard: true }, { guard: true }), `useForm('people.update', …) takes (name, initial, options) — `],
-    ['parameters and initial data', 'people.update', (name: string) => untyped(name, { person: 7 }, { name: 'Ada' }), `'name' is no option of useForm (params, guard, remember, validate) — `],
-    ['empty parameters and initial data', 'profile.update', (name: string) => untyped(name, {}, { name: 'Ada' }), `'name' is no option of useForm (params, guard, remember, validate) — `],
-    ['options of a variable with an extra key', 'people.update', (name: string) => untyped(name, { name: 'Ada' }, { guard: true, onSuccess: () => {} }), `'onSuccess' is no option of useForm (params, guard, remember, validate) — `],
+    [
+      'four arguments',
+      'people.update',
+      (name: string) => untyped(name, { person: 7 }, { guard: true }, { guard: true }),
+      `useForm('people.update', …) takes (name, initial, options) — `,
+    ],
+    [
+      'parameters and initial data',
+      'people.update',
+      (name: string) => untyped(name, { person: 7 }, { name: 'Ada' }),
+      `'name' is no option of useForm (params, guard, remember, validate) — `,
+    ],
+    [
+      'empty parameters and initial data',
+      'profile.update',
+      (name: string) => untyped(name, {}, { name: 'Ada' }),
+      `'name' is no option of useForm (params, guard, remember, validate) — `,
+    ],
+    [
+      'options of a variable with an extra key',
+      'people.update',
+      (name: string) => untyped(name, { name: 'Ada' }, { guard: true, onSuccess: () => {} }),
+      `'onSuccess' is no option of useForm (params, guard, remember, validate) — `,
+    ],
   ])('refuses the route parameters before the initial data of useForm: %s', async (_case, name, call, start) => {
     function Refused() {
       call(name);
+
       return null;
     }
-    const render = createSsrRenderer(resolveModulePages({ '/modules/people/views/Page.tsx': async () => ({ default: Refused }) }), { routes });
+
+    const render = createSsrRenderer(
+      resolveModulePages({ '/modules/people/views/Page.tsx': async () => ({ default: Refused }) }),
+      { routes },
+    );
+
     await expect(render({ component: 'people/Page', props: {}, url: '/' })).rejects.toThrow(
       `${start}the route parameters go in options.params: useForm('${name}', initial, { params })`,
     );
@@ -116,17 +145,29 @@ describe('routes in the browser', () => {
 
   it('renders a link that sends as a real form, which works without JavaScript: POST, _method first, the token, flat data', async () => {
     const render = createSsrRenderer(resolve, { routes });
-    const html = await new Response((await render({ component: 'people/Page', props: { id: 7 }, url: '/', version: null, csrf: 't0ken' })).html).text();
-    const form = (action: string, fields: string, button: string) => `<form class="marmeon-link" action="${action}" method="post">${fields}${button}</form>`;
+    const html = await new Response(
+      (await render({ component: 'people/Page', props: { id: 7 }, url: '/', version: null, csrf: 't0ken' })).html,
+    ).text();
+    const form = (action: string, fields: string, button: string) =>
+      `<form class="marmeon-link" action="${action}" method="post">${fields}${button}</form>`;
     const token = '<input type="hidden" name="_token" value="t0ken"/>';
     const forms = html.match(/<form class="marmeon-link"[\s\S]*?<\/form>|<button[^>]*>[^<]*<\/button>/g) ?? [];
+
     // The forms in full in the message: what a missing field or another button type looks like.
     expect(forms, JSON.stringify(forms)).toEqual([
       form('/logout', token, '<button type="submit">Sign out</button>'),
       // `_method` first: the server reads it at the start of the body only.
-      form('/people/7/links/3', `<input type="hidden" name="_method" value="DELETE"/>${token}`, '<button type="submit">Remove</button>'),
+      form(
+        '/people/7/links/3',
+        `<input type="hidden" name="_method" value="DELETE"/>${token}`,
+        '<button type="submit">Remove</button>',
+      ),
       // Strings and numbers of `data` go along; an object needs JavaScript.
-      form('/people/7/notes', `${token}<input type="hidden" name="title" value="Hi"/><input type="hidden" name="stars" value="5"/>`, '<button type="submit">Note</button>'),
+      form(
+        '/people/7/notes',
+        `${token}<input type="hidden" name="title" value="Hi"/><input type="hidden" name="stars" value="5"/>`,
+        '<button type="submit">Note</button>',
+      ),
       // A link that asks first never sends without asking: without JavaScript its button does nothing.
       form('/logout', token, '<button type="button">Sign out everywhere</button>'),
       // Another origin never gets the page's CSRF token, not even without JavaScript.
@@ -166,11 +207,26 @@ describe('routes in the browser', () => {
         </>
       );
     }
-    const render = createSsrRenderer(resolveModulePages({ '/modules/people/views/Page.tsx': async () => ({ default: Scripts }) }), { routes });
+
+    const render = createSsrRenderer(
+      resolveModulePages({ '/modules/people/views/Page.tsx': async () => ({ default: Scripts }) }),
+      { routes },
+    );
     const html = await new Response((await render({ component: 'people/Page', props: {}, url: '/' })).html).text();
     const forms = html.match(/<form[^>]*>/g) ?? [];
-    expect(forms).toEqual(['<form class="marmeon-link" method="post">', '<form class="marmeon-link" method="post">', '<form class="marmeon-link" method="post">', '<form class="marmeon-link" action="https://elsewhere.example/hook" method="post">']);
-    expect(html.match(/<button[^>]*>/g)).toEqual(['<button type="button">', '<button type="button">', '<button type="button">', '<button type="submit">']);
+
+    expect(forms).toEqual([
+      '<form class="marmeon-link" method="post">',
+      '<form class="marmeon-link" method="post">',
+      '<form class="marmeon-link" method="post">',
+      '<form class="marmeon-link" action="https://elsewhere.example/hook" method="post">',
+    ]);
+    expect(html.match(/<button[^>]*>/g)).toEqual([
+      '<button type="button">',
+      '<button type="button">',
+      '<button type="button">',
+      '<button type="submit">',
+    ]);
   });
 
   it('says what is missing: the manifest, or a route it does not carry', async () => {
@@ -187,6 +243,7 @@ describe('routes in the browser', () => {
   it('says the same with its code in production — only the code and the name', async () => {
     expect(() => resolveRoute(routes, 'admin.users')).toThrow(/^\[marmeon:C2\] Route \[admin\.users\] is not defined/);
     const environment = process.env.NODE_ENV;
+
     process.env.NODE_ENV = 'production';
     try {
       expect(() => resolveRoute(routes, 'admin.users')).toThrow(new Error('[marmeon:C2] admin.users'));

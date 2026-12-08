@@ -24,10 +24,18 @@ export type MessageKeyOf<T> = T extends string
   ? never
   : { [K in keyof T & Segment]: T[K] extends string ? `${K}` : `${K}.${MessageKeyOf<T[K]>}` }[keyof T & Segment];
 
-type Prop<T, K extends string> = K extends keyof T ? T[K] : K extends `${infer N extends number}` ? (N extends keyof T ? T[N] : never) : never;
+type Prop<T, K extends string> = K extends keyof T
+  ? T[K]
+  : K extends `${infer N extends number}`
+    ? N extends keyof T
+      ? T[N]
+      : never
+    : never;
 
 /** The text at key `P` of tree `T`. */
-export type MessageAt<T, P extends string> = P extends `${infer Head}.${infer Rest}` ? MessageAt<Prop<T, Head>, Rest> : Prop<T, P>;
+export type MessageAt<T, P extends string> = P extends `${infer Head}.${infer Rest}`
+  ? MessageAt<Prop<T, Head>, Rest>
+  : Prop<T, P>;
 
 /** Every key of the app — `namespace.path`: `'auth.login.title'`. Any string until a module declares its messages. */
 export type TranslationKey = [keyof Translations] extends [never]
@@ -68,7 +76,9 @@ type Text<S extends string, Depth extends 0[], Out> = S extends `${infer Before}
     ? Close<Rest, Depth, Out>
     : Out;
 
-type Close<S extends string, Depth extends 0[], Out> = Depth extends [0, ...infer Outer extends 0[]] ? Branches<S, Outer, Out> : Text<S, Depth, Out>;
+type Close<S extends string, Depth extends 0[], Out> = Depth extends [0, ...infer Outer extends 0[]]
+  ? Branches<S, Outer, Out>
+  : Text<S, Depth, Out>;
 
 /** After `{`: `name}`, `name, type}`, `name, type, style}` — or `name, plural, <branches>}`. */
 type Placeholder<S extends string, Depth extends 0[], Out> = S extends `${infer Head}}${infer Rest}`
@@ -93,13 +103,21 @@ type Branches<S extends string, Depth extends 0[], Out> = S extends `${infer Bef
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
 /** The placeholders of a text and what they take: `'{count, plural, …} left'` → `{ count: number }`. */
-export type MessageParamsOf<M> = M extends string ? (string extends M ? Record<string, unknown> : Simplify<Text<M, [], {}>>) : Record<string, unknown>;
+export type MessageParamsOf<M> = M extends string
+  ? string extends M
+    ? Record<string, unknown>
+    : Simplify<Text<M, [], {}>>
+  : Record<string, unknown>;
 
 /**
  * The arguments after the key: the placeholders' values — required when the text has any. For a key that is no key
  * (`never`), optional: the error is the key's, not a count of arguments.
  */
-export type TranslateArgs<M> = [M] extends [never] ? [params?: Record<string, unknown>] : {} extends MessageParamsOf<M> ? [params?: MessageParamsOf<M>] : [params: MessageParamsOf<M>];
+export type TranslateArgs<M> = [M] extends [never]
+  ? [params?: Record<string, unknown>]
+  : {} extends MessageParamsOf<M>
+    ? [params?: MessageParamsOf<M>]
+    : [params: MessageParamsOf<M>];
 
 // ---------------------------------------------------------------------------------------------------------------
 // Translations of a source file.
@@ -107,7 +125,9 @@ export type TranslateArgs<M> = [M] extends [never] ? [params?: Record<string, un
 type UnionToIntersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never;
 
 /** A text containing `{name` for every placeholder name — what a translation of a text with placeholders must keep. */
-type Keeps<Names extends string> = [Names] extends [never] ? string : UnionToIntersection<Names extends string ? `${string}{${Names}${string}` : never>;
+type Keeps<Names extends string> = [Names] extends [never]
+  ? string
+  : UnionToIntersection<Names extends string ? `${string}{${Names}${string}` : never>;
 
 /**
  * What a translation of a source file must be — every key of it, nothing more, and each text keeping the source's
@@ -119,7 +139,11 @@ type Keeps<Names extends string> = [Names] extends [never] ? string : UnionToInt
  * ```
  */
 export type Messages<T> = {
-  readonly [K in keyof T]: T[K] extends string ? (string extends T[K] ? string : Keeps<keyof MessageParamsOf<T[K]> & string>) : Messages<T[K]>;
+  readonly [K in keyof T]: T[K] extends string
+    ? string extends T[K]
+      ? string
+      : Keeps<keyof MessageParamsOf<T[K]> & string>
+    : Messages<T[K]>;
 };
 
 /**
@@ -132,13 +156,16 @@ export type Messages<T> = {
  * ```
  */
 export type MessageOverrides<T> = {
-  readonly [K in keyof T]?: T[K] extends string ? (string extends T[K] ? string : Keeps<keyof MessageParamsOf<T[K]> & string>) : MessageOverrides<T[K]>;
+  readonly [K in keyof T]?: T[K] extends string
+    ? string extends T[K]
+      ? string
+      : Keeps<keyof MessageParamsOf<T[K]> & string>
+    : MessageOverrides<T[K]>;
 };
 
 /** `K` when it is a key of tree `T`; otherwise a message naming the namespace, with the keys next to it. */
-export type CheckMessageKey<K extends string, T, N extends string> = K extends MessageKeyOf<T>
-  ? K
-  : `'${K}' is not a key of the ${N} messages${Suggest<K, MessageKeyOf<T> & string>}`;
+export type CheckMessageKey<K extends string, T, N extends string> =
+  K extends MessageKeyOf<T> ? K : `'${K}' is not a key of the ${N} messages${Suggest<K, MessageKeyOf<T> & string>}`;
 
 /** `K` when it is an app-wide key; otherwise a message saying why. */
 export type CheckTranslationKey<K extends string> = string extends TranslationKey

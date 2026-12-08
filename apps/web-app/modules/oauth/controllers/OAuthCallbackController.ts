@@ -9,10 +9,30 @@ import { SendSocialAccountExistsMailJob } from '../jobs/SendSocialAccountExistsM
 import { TARGETS } from '../targets.ts';
 
 /** The texts of the sign-in page's notices (`oauth.messages.*`), by what went wrong. */
-type Notice = 'failed' | 'cancelled' | 'account_exists' | 'registration_closed' | 'email_required' | 'email_unverified' | 'session_ended';
+type Notice =
+  | 'failed'
+  | 'cancelled'
+  | 'account_exists'
+  | 'registration_closed'
+  | 'email_required'
+  | 'email_unverified'
+  | 'session_ended';
 
 /** The notices of the panel's flows: linking an account and confirming with one. */
-type PanelNotice = 'signed_in' | 'flow_failed' | 'flow_cancelled' | 'linked' | 'link_confirm_first' | 'link_taken' | 'link_provider_linked' | 'link_email_unconfirmed' | 'link_invalid' | 'confirmed' | 'confirm_not_fresh' | 'confirm_not_linked' | 'confirm_expired';
+type PanelNotice =
+  | 'signed_in'
+  | 'flow_failed'
+  | 'flow_cancelled'
+  | 'linked'
+  | 'link_confirm_first'
+  | 'link_taken'
+  | 'link_provider_linked'
+  | 'link_email_unconfirmed'
+  | 'link_invalid'
+  | 'confirmed'
+  | 'confirm_not_fresh'
+  | 'confirm_not_linked'
+  | 'confirm_expired';
 
 /**
  * Where the provider sends the browser back. It completes the flow, and branches on the intent the flow was started with: a sign-in signs
@@ -41,7 +61,11 @@ export class OAuthCallbackController extends Controller {
   async handle(ctx: HttpContext<{}, { provider: string }>) {
     // The flow is bound to the user it was started for: a signed-in person passes their id, a guest passes none.
     const userId = await this.#auth.id();
-    const done = await this.#oauth.callback(ctx.params.provider, new URL(ctx.request.url).searchParams, userId === undefined ? {} : { userId });
+    const done = await this.#oauth.callback(
+      ctx.params.provider,
+      new URL(ctx.request.url).searchParams,
+      userId === undefined ? {} : { userId },
+    );
     if (!done.ok) {
       if (done.error.kind === 'unknown-provider') abort(404);
       // Nothing is known of the intent here (the flow did not complete). A signed-in person goes back with the message: the sign-in page would turn them
@@ -79,7 +103,12 @@ export class OAuthCallbackController extends Controller {
         // Private registration: an address the provider did not verify gets this one answer, whether or not an account has it. The owner of an
         // account that has it hears about the attempt by mail, from a job that decides on its own (the request tells nothing, and costs the same).
         const label = this.#oauth.providers().find((provider) => provider.name === user.provider)?.label ?? user.provider;
-        if (user.email !== null) await this.#queue.dispatch(SendSocialAccountExistsMailJob, { email: user.email.trim().toLowerCase(), provider: label, locale: this.#translator.locale }, { queue: 'mail' });
+        if (user.email !== null)
+          await this.#queue.dispatch(
+            SendSocialAccountExistsMailJob,
+            { email: user.email.trim().toLowerCase(), provider: label, locale: this.#translator.locale },
+            { queue: 'mail' },
+          );
         return this.#login('email_unverified');
       }
       case 'invalid-account':
@@ -112,7 +141,11 @@ export class OAuthCallbackController extends Controller {
   async #confirm(user: SocialUser) {
     const confirmed = await this.#accounts.confirm(user);
     // Back to the page the guard sent the person away from (`confirmedPassword()` stored it), else home.
-    if (confirmed.ok) return this.redirect().intended().route(TARGETS.home).flash('toast', { kind: 'success', message: this.#translator.get('oauth.messages.confirmed') });
+    if (confirmed.ok)
+      return this.redirect()
+        .intended()
+        .route(TARGETS.home)
+        .flash('toast', { kind: 'success', message: this.#translator.get('oauth.messages.confirmed') });
     switch (confirmed.error.kind) {
       case 'signed-out':
         return this.#login('session_ended');
@@ -126,10 +159,15 @@ export class OAuthCallbackController extends Controller {
   }
 
   #back(kind: 'success' | 'error', notice: PanelNotice) {
-    return this.back(this.#router.url(TARGETS.home)).flash('toast', { kind, message: this.#translator.get(`oauth.messages.${notice}`) });
+    return this.back(this.#router.url(TARGETS.home)).flash('toast', {
+      kind,
+      message: this.#translator.get(`oauth.messages.${notice}`),
+    });
   }
 
   #login(notice: Notice) {
-    return this.redirect().route(TARGETS.login).flash('toast', { kind: 'error', message: this.#translator.get(`oauth.messages.${notice}`) });
+    return this.redirect()
+      .route(TARGETS.login)
+      .flash('toast', { kind: 'error', message: this.#translator.get(`oauth.messages.${notice}`) });
   }
 }

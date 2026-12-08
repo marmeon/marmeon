@@ -29,6 +29,7 @@ describe('result options', () => {
   it('gives a page a status and headers', () => {
     expect(view('things/Edit', { saved: true }).status).toBe(200);
     const result = view('things/Edit', { saved: true }, { status: 422, headers: { 'retry-after': '5' } });
+
     expect(result.status).toBe(422);
     expect(result.headers).toEqual({ 'retry-after': '5' });
     expect(new Probe().page(410).status).toBe(410);
@@ -38,12 +39,15 @@ describe('result options', () => {
   it('gives JSON a status and headers', () => {
     expect(json({ a: 1 }).status).toBe(200);
     const result = new Probe().data();
+
     expect(result.status).toBe(201);
     expect(result.headers).toEqual({ location: '/things/1' });
   });
 
   it('refuses a number where the options belong', () => {
-    expect(() => view('things/Edit', { saved: true }, 422 as never)).toThrow(new TypeError('view(): pass the status as { status: 422 }'));
+    expect(() => view('things/Edit', { saved: true }, 422 as never)).toThrow(
+      new TypeError('view(): pass the status as { status: 422 }'),
+    );
     expect(() => json({ a: 1 }, 201 as never)).toThrow(new TypeError('json(): pass the status as { status: 422 }'));
     expect(() => json({ a: 1 }, null as never)).toThrow(TypeError);
   });
@@ -53,7 +57,10 @@ describe('result options', () => {
       expect(() => json({}, { status }), `json ${status}`).toThrow(TypeError);
       expect(() => view('things/Edit', {}, { status }), `view ${status}`).toThrow(TypeError);
     }
-    expect(() => json({}, { status: 1000 })).toThrow(new TypeError('json(): status is a whole number from 200 to 599, not 1000.'));
+
+    expect(() => json({}, { status: 1000 })).toThrow(
+      new TypeError('json(): status is a whole number from 200 to 599, not 1000.'),
+    );
     expect(json({}, { status: 599 }).status).toBe(599);
   });
 
@@ -66,19 +73,32 @@ describe('result options', () => {
   });
 
   it('names the way out of a status that has no body', () => {
-    expect(() => json({}, { status: 204 })).toThrow(new TypeError('json(): status 204 has no body — pass undefined as the data.'));
+    expect(() => json({}, { status: 204 })).toThrow(
+      new TypeError('json(): status 204 has no body — pass undefined as the data.'),
+    );
     expect(() => json(null, { status: 204 })).toThrow(TypeError);
-    expect(() => view('things/Edit', {}, { status: 304 })).toThrow(new TypeError('view(): status 304 has no body, and a page always has one.'));
+    expect(() => view('things/Edit', {}, { status: 304 })).toThrow(
+      new TypeError('view(): status 304 has no body, and a page always has one.'),
+    );
   });
 
   it('quotes a status that is no number', () => {
-    expect(() => json({}, { status: '201' as unknown as number })).toThrow(new TypeError('json(): status is a whole number from 200 to 599, not "201".'));
-    expect(() => json({}, { status: Number.NaN })).toThrow(new TypeError('json(): status is a whole number from 200 to 599, not NaN.'));
+    expect(() => json({}, { status: '201' as unknown as number })).toThrow(
+      new TypeError('json(): status is a whole number from 200 to 599, not "201".'),
+    );
+    expect(() => json({}, { status: Number.NaN })).toThrow(
+      new TypeError('json(): status is a whole number from 200 to 599, not NaN.'),
+    );
   });
 
   it('reads the status once: an option that changes after the check never reaches the result', () => {
     let reads = 0;
-    const options = { get status() { return reads++ === 0 ? 200 : 999; } };
+    const options = {
+      get status() {
+        return reads++ === 0 ? 200 : 999;
+      },
+    };
+
     for (const make of [() => json({}, options), () => view('things/Edit', {}, options)]) {
       reads = 0;
       expect(make().status).toBe(200);

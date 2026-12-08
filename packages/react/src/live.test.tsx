@@ -25,10 +25,12 @@ class FakeSource extends EventTarget {
     this.url = url;
     FakeSource.opened.push(this);
   }
+
   emit(event: string, data: unknown) {
     this.readyState = 1;
     this.dispatchEvent(Object.assign(new Event(event), { data: JSON.stringify(data) }));
   }
+
   close() {
     this.readyState = 2;
   }
@@ -38,8 +40,10 @@ class FakeSource extends EventTarget {
 function Board() {
   const { cards } = usePage<{ cards: string[] }>().props;
   const [draft, setDraft] = useState('');
+
   useBlocker({ when: draft !== '' });
   const updates = useLiveUpdates();
+
   return (
     <>
       <span data-testid="cards">{cards.join(',')}</span>
@@ -53,8 +57,18 @@ function Board() {
 }
 
 const pages: Record<string, PageComponent> = { Board };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
-const board = (cards: string[]): PageObject => ({ component: 'app/Board', props: { cards }, url: '/board', version: null, live: [{ channel: 'board.1', only: ['cards'], token: 'token' }] });
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
+const board = (cards: string[]): PageObject => ({
+  component: 'app/Board',
+  props: { cards },
+  url: '/board',
+  version: null,
+  live: [{ channel: 'board.1', only: ['cards'], token: 'token' }],
+});
 
 let root: Root;
 let container: HTMLElement;
@@ -69,7 +83,10 @@ beforeEach(() => {
   vi.stubGlobal('EventSource', FakeSource);
   vi.spyOn(window, 'fetch').mockImplementation(async (_input, init = {}) => {
     reloads.push(new Headers(init.headers as Record<string, string>).get('x-marmeon-partial-data') ?? 'all');
-    return new Response(JSON.stringify(board(['a', 'b'])), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
+
+    return new Response(JSON.stringify(board(['a', 'b'])), {
+      headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION },
+    });
   });
 });
 
@@ -84,8 +101,18 @@ const wait = (ms = 20) => act(async () => void (await new Promise((resolve) => s
 
 async function mount() {
   const initial = board(['a']);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={await resolve(initial.component)} resolve={resolve} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp
+        features={HISTORY}
+        initialPage={initial}
+        initialComponent={await resolve(initial.component)}
+        resolve={resolve}
+      />,
+    ),
+  );
   for (let i = 0; i < 50 && FakeSource.opened.length === 0; i++) await wait(5);
 }
 
@@ -105,6 +132,7 @@ describe('useLiveUpdates() — live props that wait for unsaved changes', () => 
     await mount();
     await act(async () => {
       const input = $('draft');
+
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'half-typed');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });

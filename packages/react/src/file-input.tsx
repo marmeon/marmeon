@@ -12,19 +12,27 @@ import type { FormField } from './use-form.ts';
 export function useUpload(field: FormField): (file: File) => Promise<void> {
   const navigator = useRouterContext().navigator();
   const { form, name } = field;
+
   return useCallback(
     async (file: File) => {
       if (!navigator) return; // no uploads while rendering on the server
       const feature = await navigator.load(loadUploads);
+
       (form.data[name] as Upload | null | undefined)?.cancel?.();
-      form.set(name, feature.start({ method: form.method, url: form.url, field: name, file, onChange: (upload) => form.set(name, upload) }));
+      form.set(
+        name,
+        feature.start({ method: form.method, url: form.url, field: name, file, onChange: (upload) => form.set(name, upload) }),
+      );
     },
     [navigator, form, name],
   );
 }
 
 /** The props of {@link FileInput}: the upload `field` of a route form, plus the attributes of an `<input>`. */
-export interface FileInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'defaultValue' | 'onChange' | 'multiple' | 'name'> {
+export interface FileInputProps extends Omit<
+  InputHTMLAttributes<HTMLInputElement>,
+  'type' | 'value' | 'defaultValue' | 'onChange' | 'multiple' | 'name'
+> {
   /** The upload field of a route form: `form.field('avatar')` (its rule is `upload()`). */
   readonly field: FormField;
   /** After a file was chosen (its upload has started). */
@@ -42,6 +50,7 @@ export function FileInput({ field, onChange, ...attributes }: FileInputProps) {
   const element = useRef<HTMLInputElement>(null);
   const value = field.form.data[field.name] as Upload | null | undefined;
   const current = useRef(value);
+
   current.current = value;
 
   // Fetch the code while the input is on screen — before anyone chooses a file.
@@ -60,6 +69,7 @@ export function FileInput({ field, onChange, ...attributes }: FileInputProps) {
       type="file"
       onChange={(event) => {
         const file = event.target.files?.[0];
+
         if (!file) return;
         void send(file);
         onChange?.(file);

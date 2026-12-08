@@ -27,10 +27,12 @@ let offset: number | undefined;
 function awaitGate(path: string): number {
   const sleeping = new Int32Array(new SharedArrayBuffer(4));
   const giveUp = Date.now() + 30_000;
+
   while (!existsSync(path)) {
     if (Date.now() > giveUp) throw new Error(`The clock gate ${path} was not opened within 30 s`);
     Atomics.wait(sleeping, 0, 0, 5);
   }
+
   return Number(readFileSync(path, 'utf8'));
 }
 
@@ -41,6 +43,7 @@ class FixtureClock implements ServiceProvider {
       now: () => {
         // The first read — the loop of schedule:work right after its "Running…" line, or the tick of schedule:run — is `at` (with FIXTURE_CLOCK_GATE: at the instant the gate file holds).
         if (offset === undefined) offset = at === undefined ? 0 : at - (gate === undefined ? Date.now() : awaitGate(gate));
+
         return Date.now() + offset;
       },
     });
@@ -50,16 +53,26 @@ class FixtureClock implements ServiceProvider {
 export default defineApplication({
   root: join(import.meta.dirname, '..'),
   discover: false,
-  providers: [CliServiceProvider, DatabaseServiceProvider, RedisServiceProvider, CacheServiceProvider, SchedulerServiceProvider, FixtureClock],
+  providers: [
+    CliServiceProvider,
+    DatabaseServiceProvider,
+    RedisServiceProvider,
+    CacheServiceProvider,
+    SchedulerServiceProvider,
+    FixtureClock,
+  ],
   modules: [
     defineModule({
       name: 'fixture',
       schedule: defineSchedule((s) => {
         const record = s.call(RecordRun).everyMinute().name('record');
+
         if (process.env.FIXTURE_ONE_SERVER === '1') record.onOneServer();
         if (process.env.FIXTURE_HANG === '1') s.call(HangRun).everyMinute().name('hang');
-        if (process.env.FIXTURE_COMMAND_TOKEN !== undefined) s.command('schedule:list', [`--token=${process.env.FIXTURE_COMMAND_TOKEN}`]).cron('0 0 1 1 *');
-        if (process.env.FIXTURE_MISSED !== undefined) s.call(RecordRun).cron(`${process.env.FIXTURE_MISSED} * * * *`).name('missed');
+        if (process.env.FIXTURE_COMMAND_TOKEN !== undefined)
+          s.command('schedule:list', [`--token=${process.env.FIXTURE_COMMAND_TOKEN}`]).cron('0 0 1 1 *');
+        if (process.env.FIXTURE_MISSED !== undefined)
+          s.call(RecordRun).cron(`${process.env.FIXTURE_MISSED} * * * *`).name('missed');
       }),
     }),
   ],

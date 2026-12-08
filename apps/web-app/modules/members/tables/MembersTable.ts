@@ -18,16 +18,32 @@ export const MembersTable = defineTable({
   name: 'members',
   // `resolve` is the request's, as in the checks: the app's clock says now, so a test that travels in time moves the table.
   query: (db, _ctx: TableContext<Authenticated>, resolve) =>
-    db.selectFrom('users').withCount('profile_links', { as: 'links' }).where('users.email_verified_at', '<=', new Date(resolve(Clock).now()).toISOString()),
+    db
+      .selectFrom('users')
+      .withCount('profile_links', { as: 'links' })
+      .where('users.email_verified_at', '<=', new Date(resolve(Clock).now()).toISOString()),
   key: 'users.id',
   columns: {
     // Headings in the request's language, in the props and in the export.
-    name: column('users.name').label((t) => t('members.column.name')).sortable().searchable(),
-    email: column('users.email').label((t) => t('members.column.email')).visible(MemberPolicy, 'viewEmails').sortable().searchable(),
-    joined: column('users.created_at').label((t) => t('members.column.joined')).sortable(),
-    links: column('links').label((t) => t('members.column.links')).sortable(),
+    name: column('users.name')
+      .label((t) => t('members.column.name'))
+      .sortable()
+      .searchable(),
+    email: column('users.email')
+      .label((t) => t('members.column.email'))
+      .visible(MemberPolicy, 'viewEmails')
+      .sortable()
+      .searchable(),
+    joined: column('users.created_at')
+      .label((t) => t('members.column.joined'))
+      .sortable(),
+    links: column('links')
+      .label((t) => t('members.column.links'))
+      .sortable(),
     // Only for the files: the page has no language column (it filters by it), the spreadsheet wants one.
-    locale: column('users.locale').label((t) => t('members.column.locale')).exportOnly(),
+    locale: column('users.locale')
+      .label((t) => t('members.column.locale'))
+      .exportOnly(),
   },
   filters: {
     joined: filter.dateRange('users.created_at'),
@@ -37,7 +53,14 @@ export const MembersTable = defineTable({
     link: filter.has(
       'profile_links',
       async (resolve, ctx: TableContext<Authenticated>) => {
-        const mine = await resolve(Connections).get().selectFrom('profile_links').select('label').distinct().where('user_id', '=', ctx.user.id).orderBy('label').execute();
+        const mine = await resolve(Connections)
+          .get()
+          .selectFrom('profile_links')
+          .select('label')
+          .distinct()
+          .where('user_id', '=', ctx.user.id)
+          .orderBy('label')
+          .execute();
         return mine.map((row) => ({ value: row.label, label: row.label }));
       },
       { column: 'label' },
@@ -45,16 +68,36 @@ export const MembersTable = defineTable({
   },
   defaultSort: 'name',
   pagination: { perPage: [10, 25, 50] },
-  actions: { removeLinks: action(RemoveMemberLinks).visible(MemberPolicy, 'moderate').authorize(MemberPolicy, 'removeLinks').confirm() },
+  actions: {
+    removeLinks: action(RemoveMemberLinks).visible(MemberPolicy, 'moderate').authorize(MemberPolicy, 'removeLinks').confirm(),
+  },
   bulk: {
-    removeLinks: bulk(RemoveMembersLinks).visible(MemberPolicy, 'moderate').authorize(MemberPolicy, 'removeLinks').confirm().max(100),
+    removeLinks: bulk(RemoveMembersLinks)
+      .visible(MemberPolicy, 'moderate')
+      .authorize(MemberPolicy, 'removeLinks')
+      .confirm()
+      .max(100),
     // One action for every value: the language comes with the request and is checked before any member is read.
-    setLocale: bulk(SetMembersLocale).visible(MemberPolicy, 'moderate').authorize(MemberPolicy, 'setLocale').input(r.object({ locale: r.in(['en', 'de']) })).max(100),
+    setLocale: bulk(SetMembersLocale)
+      .visible(MemberPolicy, 'moderate')
+      .authorize(MemberPolicy, 'setLocale')
+      .input(r.object({ locale: r.in(['en', 'de']) }))
+      .max(100),
   },
   // A German spreadsheet reads a semicolon as the column break (its decimal sign is the comma). The file is named after the app's
   // day and the request's language (Mitglieder-2026-11-18.csv): the framework cleans the name and adds .csv. The file chooses its
   // columns: the links count is for the page, the language for the file.
-  export: { csv: exportCsv().authorize(MemberPolicy, 'export').columns(['name', 'email', 'joined', 'locale']).filename((_ctx, resolve, translator) => `${translator?.text('members.export_file') ?? 'members'}-${new Date(resolve(Clock).now()).toISOString().slice(0, 10)}`).delimiter((_ctx, _resolve, translator) => (translator?.locale === 'de' ? ';' : ',')).onExport(RecordMembersExport) },
+  export: {
+    csv: exportCsv()
+      .authorize(MemberPolicy, 'export')
+      .columns(['name', 'email', 'joined', 'locale'])
+      .filename(
+        (_ctx, resolve, translator) =>
+          `${translator?.text('members.export_file') ?? 'members'}-${new Date(resolve(Clock).now()).toISOString().slice(0, 10)}`,
+      )
+      .delimiter((_ctx, _resolve, translator) => (translator?.locale === 'de' ? ';' : ','))
+      .onExport(RecordMembersExport),
+  },
 });
 
 /** A row of the table as actions and policies get it: the key and the visible columns. */

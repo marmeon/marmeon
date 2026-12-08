@@ -44,6 +44,7 @@ const VALUE_END = String.raw`<\/|${CLOSING_PAREN}|${CLOSING_ANGLE}`;
 const queryValue = (stops: string): string => {
   const bracket = String.raw`(?!${VALUE_END})[<>)]`;
   const plain = String.raw`[^\s${stops}<>)]`;
+
   return String.raw`[^\s${stops}]${plain}*(?:${bracket}${plain}*)*`;
 };
 const VALUE_STOPS = String.raw`"'&,;}`;
@@ -60,7 +61,10 @@ const keyValuePattern = (name: string, before: string): RegExp => new RegExp(`${
 // again gives `[redacted]`, so no lookahead for it. A `Bearer `/`Basic ` scheme and a placeholder are left to `keyValuePattern`
 // (it keeps them readable).
 const queryPattern = (name: string): RegExp =>
-  new RegExp(String.raw`(?<=[?&#]|&amp;)(${name})=(?!(?:Bearer|Basic)\s|(?:\?|\$\d+)${PLACEHOLDER_END})${queryValue(VALUE_STOPS)}`, 'gi');
+  new RegExp(
+    String.raw`(?<=[?&#]|&amp;)(${name})=(?!(?:Bearer|Basic)\s|(?:\?|\$\d+)${PLACEHOLDER_END})${queryValue(VALUE_STOPS)}`,
+    'gi',
+  );
 // `password=…`, `token: …`, `"api_key":"…"`, `?signature=…&` — a sensitive key followed by its value. Matches start at a word's
 // beginning only (the lookbehind): otherwise a long word costs quadratic time (a 64 KB string took seconds).
 const KEY_NAMES = String.raw`(?:(?:x-)?auth(?![\w-])|[\w-]{0,64}(?:pass(?:word)?|secret|token|authorization|cookie|remember|api[-_]?key|signature|credential|private[-_]?key|app[-_]?(?:previous[-_]?)?keys?|encryption[-_]?key|session[-_]?id|jwt|dsn|recovery|cvv|cvc|card[-_]?number|(?:mfa|2fa|two[-_]?factor|verification|sms|auth)[-_]?code)[\w-]{0,64}|[\w-]{0,64}[-_]t?otp[\w-]{0,64}|[\w-]{0,64}(?-i:[a-z](?:Otp|Totp))[\w-]{0,64}|t?otp[\w-]{0,64})`;
@@ -70,11 +74,14 @@ const KEY_QUERY = queryPattern(KEY_NAMES);
 /** Replaces the value `KEY_VALUE` or an added name found, keeping the key, the separator, the quotes and a `Bearer ` scheme. */
 function maskValue(_match: string, key: string, ...groups: (string | undefined)[]): string {
   const [separator, double, doubleClose, single, singleClose, open, scheme, nested, nestedText, nestedClose] = groups;
+
   if (nestedText !== undefined) return `${key}${nested}\\"${REDACTED}${nestedClose}`;
   const inner = double ?? single;
+
   if (inner === undefined) return `${key}${separator}${open ?? ''}${scheme ?? ''}${REDACTED}`;
   const quote = double !== undefined ? '"' : "'";
   const close = (double !== undefined ? doubleClose : singleClose) ?? '';
+
   return `${key}${separator}${quote}${/^(?:Bearer|Basic)\s+/i.exec(inner)?.[0] ?? ''}${REDACTED}${close}`;
 }
 
@@ -102,7 +109,8 @@ const JWT = /(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g;
 // Keys of well-known services by their prefix, too short or too regular for `looksLikeBareToken`: GitHub (`ghp_`, `gho_`, `ghu_`,
 // `ghs_`, `ghr_`, `github_pat_`), GitLab (`glpat-`), Stripe (`sk_live_`, `sk_test_`, `rk_…`, `whsec_`; a publishable `pk_…` is public), Slack (`xoxb-`, …),
 // npm (`npm_`), Google (`AIza`), AWS access key ids (`AKIA…`) and an `APP_KEY` / `APP_PREVIOUS_KEYS` value (`base64:` and 32 bytes).
-const PREFIXED_KEY = /(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{24,}|npm_[A-Za-z0-9]{36}|AIza[\w-]{35}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|base64:[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9_])/g;
+const PREFIXED_KEY =
+  /(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{24,}|npm_[A-Za-z0-9]{36}|AIza[\w-]{35}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|base64:[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9_])/g;
 // A free word of 32 or more URL-safe characters that is no path segment (those have `PATH_SEGMENT`) — what a foreign message quotes
 // (`Headers.append: "<value>" is an invalid header value`, `invalid input syntax for type uuid: "<value>"`). Kept unless it reads
 // like a random base64 string (`looksLikeBareToken`).
@@ -144,8 +152,10 @@ function looksLikeToken(segment: string): boolean {
   if (UUID.test(segment)) return false;
   if (/^[0-9a-f]+$/i.test(segment)) return true;
   const mixedCase = /[a-z]/.test(segment) && /[A-Z]/.test(segment);
+
   if (segment.length >= LONG_SEGMENT) return mixedCase;
   const separators = segment.length - segment.replaceAll(/[-_]/g, '').length;
+
   return mixedCase && /\d/.test(segment) && separators * 8 <= segment.length;
 }
 
@@ -157,6 +167,7 @@ function looksLikeToken(segment: string): boolean {
 function looksLikeBareToken(word: string): boolean {
   if (!/[a-z]/.test(word) || !/[A-Z]/.test(word) || !/\d/.test(word) || /^[0-9a-f]+$/i.test(word)) return false;
   const separators = word.length - word.replaceAll(/[-_]/g, '').length;
+
   return separators * 8 <= word.length;
 }
 
@@ -185,23 +196,25 @@ export function redactText(text: string): string {
 }
 
 function maskText(text: string): string {
-  return text
-    .replace(PEM_KEY, '[redacted]')
-    .replace(CODE_PARAM, '$1[redacted]')
-    .replace(STATE_PARAM, '$1[redacted]')
-    .replace(CODE_JSON, '$1"[redacted]"')
-    .replace(URL_PASSWORD, '$1***@')
-    // After the password of a URL: one with a `&secret=` in it (`app:pa&secret=x@db`) must reach `URL_PASSWORD` whole.
-    .replace(KEY_QUERY, '$1=[redacted]')
-    .replace(PHC_HASH, '[redacted]')
-    .replace(API_TOKEN_WITH_BAR, '$1|[redacted]')
-    .replace(API_TOKEN, '$1[redacted]')
-    .replace(JWT, '[redacted]')
-    .replace(PREFIXED_KEY, '[redacted]')
-    .replace(PATH_SEGMENT, (segment) => (looksLikeToken(segment) ? '[redacted]' : segment))
-    .replace(BARE_WORD, (word) => (looksLikeBareToken(word) ? '[redacted]' : word))
-    .replace(KEY_VALUE, maskValue)
-    .replace(BEARER, '$1 [redacted]');
+  return (
+    text
+      .replace(PEM_KEY, '[redacted]')
+      .replace(CODE_PARAM, '$1[redacted]')
+      .replace(STATE_PARAM, '$1[redacted]')
+      .replace(CODE_JSON, '$1"[redacted]"')
+      .replace(URL_PASSWORD, '$1***@')
+      // After the password of a URL: one with a `&secret=` in it (`app:pa&secret=x@db`) must reach `URL_PASSWORD` whole.
+      .replace(KEY_QUERY, '$1=[redacted]')
+      .replace(PHC_HASH, '[redacted]')
+      .replace(API_TOKEN_WITH_BAR, '$1|[redacted]')
+      .replace(API_TOKEN, '$1[redacted]')
+      .replace(JWT, '[redacted]')
+      .replace(PREFIXED_KEY, '[redacted]')
+      .replace(PATH_SEGMENT, (segment) => (looksLikeToken(segment) ? '[redacted]' : segment))
+      .replace(BARE_WORD, (word) => (looksLikeBareToken(word) ? '[redacted]' : word))
+      .replace(KEY_VALUE, maskValue)
+      .replace(BEARER, '$1 [redacted]')
+  );
 }
 
 /** What replaces a redacted value. */
@@ -240,6 +253,7 @@ function checkPattern(pattern: unknown): string | undefined {
   if (!(pattern instanceof RegExp)) return 'it is not a RegExp';
   if (pattern.flags.includes('y')) return 'it is sticky (`y`), so it only matches at one position';
   if (new RegExp(pattern.source, pattern.flags.replaceAll(/[gy]/g, '')).test('')) return 'it matches the empty string';
+
   return shapeProblem(pattern.source);
 }
 
@@ -249,15 +263,19 @@ const BRACES = /\{(\d+)(?:(,)(\d*))?\}/y;
 /** The reading of a quantifier at `index` in `source`: how long it is, whether it repeats without limit, whether it repeats more than once. */
 function quantifierAt(source: string, index: number): { length: number; unbounded: boolean; many: boolean } | undefined {
   const char = source[index];
+
   if (char === '*' || char === '+') return { length: 1, unbounded: true, many: true };
   if (char === '?') return { length: 1, unbounded: false, many: false };
   if (char !== '{') return undefined;
   BRACES.lastIndex = index;
   const braces = BRACES.exec(source);
+
   if (!braces) return undefined;
   const [text, min, comma, max] = braces;
+
   if (comma === undefined) return { length: text.length, unbounded: false, many: Number(min) > 1 };
   if (max === '') return { length: text.length, unbounded: true, many: true };
+
   return { length: text.length, unbounded: false, many: Number(max) > 1 };
 }
 
@@ -271,11 +289,15 @@ function shapeProblem(source: string): string | undefined {
   // The atom just read is a group that holds such a repeat.
   let previous = false;
   let nested = false;
+
   for (let index = 0; index < source.length; index++) {
     const char = source[index]!;
+
     if (char === '\\') {
       const next = source[index + 1];
-      if ((next !== undefined && next >= '1' && next <= '9') || (next === 'k' && source[index + 2] === '<')) return 'it holds a back-reference';
+
+      if ((next !== undefined && next >= '1' && next <= '9') || (next === 'k' && source[index + 2] === '<'))
+        return 'it holds a back-reference';
       index++;
       previous = false;
     } else if (char === '[') {
@@ -287,25 +309,31 @@ function shapeProblem(source: string): string | undefined {
       // `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!` and `(?<name>`: the `?` after the bracket is no quantifier.
       if (source[index + 1] === '?') {
         const kind = source[index + 2];
-        if (kind === '<' && source[index + 3] !== '=' && source[index + 3] !== '!') index = Math.max(index + 2, source.indexOf('>', index));
+
+        if (kind === '<' && source[index + 3] !== '=' && source[index + 3] !== '!')
+          index = Math.max(index + 2, source.indexOf('>', index));
         else index += kind === '<' ? 3 : 2;
       }
+
       previous = false;
     } else if (char === ')') {
       previous = open.length > 1 ? open.pop()! : false;
       if (previous) open[open.length - 1] = true;
     } else {
       const quantifier = quantifierAt(source, index);
+
       if (quantifier === undefined) {
         previous = false;
         continue;
       }
+
       if (quantifier.many && previous) nested = true;
       if (quantifier.unbounded) open[open.length - 1] = true;
       index += quantifier.length - 1;
       previous = false;
     }
   }
+
   return nested ? 'it repeats a group that repeats without limit, which can take exponential time' : undefined;
 }
 
@@ -333,8 +361,10 @@ export class Redactor {
   addKeys(...keys: string[]): this {
     for (const key of keys) if (key !== '') this.#keys.add(key.toLowerCase());
     const names = [...this.#keys].map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
     this.#text = names.length > 0 ? keyValuePattern(`(?:${names.join('|')})`, String.raw`(?<!\w)`) : undefined;
     this.#query = names.length > 0 ? queryPattern(`(?:${names.join('|')})`) : undefined;
+
     return this;
   }
 
@@ -349,12 +379,19 @@ export class Redactor {
   addPatterns(...patterns: RegExp[]): this {
     for (const pattern of patterns) {
       const problem = checkPattern(pattern);
+
       if (problem === undefined) continue;
-      const shown = pattern instanceof RegExp ? String(pattern) : typeof pattern === 'string' ? JSON.stringify(pattern) : typeof pattern;
+      const shown =
+        pattern instanceof RegExp ? String(pattern) : typeof pattern === 'string' ? JSON.stringify(pattern) : typeof pattern;
       const cut = shown.length > SHOWN_PATTERN ? `${shown.slice(0, SHOWN_PATTERN)}…` : shown;
-      throw new TypeError(withCode('K15', `The redaction pattern ${cut} is refused: ${problem}. See docs/logging.md#patterns-of-your-own.`));
+
+      throw new TypeError(
+        withCode('K15', `The redaction pattern ${cut} is refused: ${problem}. See docs/logging.md#patterns-of-your-own.`),
+      );
     }
+
     for (const pattern of patterns) this.#patterns.push(new RegExp(pattern.source, `${pattern.flags.replaceAll('g', '')}g`));
+
     return this;
   }
 
@@ -404,7 +441,10 @@ export class Redactor {
 
   #logObject(context: Readonly<Record<string, unknown>>, depth: number): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(context)) out[key] = this.isSensitive(key) ? REDACTED : this.#logValue(value, depth);
+
+    for (const [key, value] of Object.entries(context))
+      out[key] = this.isSensitive(key) ? REDACTED : this.#logValue(value, depth);
+
     return out;
   }
 
@@ -417,6 +457,7 @@ export class Redactor {
   queryText(query: string): string {
     try {
       const masked = this.#queried(redactText(`?${query}`));
+
       return this.#finish(masked.startsWith('?') ? masked.slice(1) : masked, false);
     } catch (error) {
       if (error instanceof RangeError) return REDACTED;
@@ -428,17 +469,21 @@ export class Redactor {
   #logValue(value: unknown, depth: number): unknown {
     // A URL-shaped string under a harmless key (`{ target: 'postgres://u:p@h/db?password=x' }`) is masked like text.
     // The patterns of the app reach every string; the core's own only a URL.
-    if (typeof value === 'string') return value.includes('://') && URL_LIKE.test(value) ? this.text(value) : this.#appPatterns(value);
+    if (typeof value === 'string')
+      return value.includes('://') && URL_LIKE.test(value) ? this.text(value) : this.#appPatterns(value);
     if (value === null || typeof value !== 'object') return value;
     if (depth >= MAX_DEPTH) return '[…]';
     if (value instanceof Error) return this.#logError(value, depth + 1, new Set());
-    if (Array.isArray(value) || value instanceof Set) return [...(value as Iterable<unknown>)].map((item) => this.#logValue(item, depth + 1));
+    if (Array.isArray(value) || value instanceof Set)
+      return [...(value as Iterable<unknown>)].map((item) => this.#logValue(item, depth + 1));
     if (value instanceof Map) return this.#logObject(Object.fromEntries(value), depth + 1);
     // A URL is text with a query (`?token=…`) and a path (`/reset-password/<token>`): masked like text, never written as it is.
     if (value instanceof URL) return this.text(String(value));
     if (value instanceof URLSearchParams) return this.queryText(String(value));
     // Dates, buffers and typed arrays: written as they are (their `toJSON`, or bytes).
-    if (typeof (value as { toJSON?: unknown }).toJSON === 'function' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+      return value;
+
     return this.#logObject(value as Record<string, unknown>, depth + 1);
   }
 
@@ -446,7 +491,13 @@ export class Redactor {
   #logError(error: Error, depth: number, seen: Set<Error>): Record<string, unknown> {
     seen.add(error);
     const causes: Error[] = [];
-    for (let cause = error.cause; cause instanceof Error && !causes.includes(cause) && cause !== error && causes.length < MAX_CAUSES; cause = cause.cause) causes.push(cause);
+
+    for (
+      let cause = error.cause;
+      cause instanceof Error && !causes.includes(cause) && cause !== error && causes.length < MAX_CAUSES;
+      cause = cause.cause
+    )
+      causes.push(cause);
     const constructor = (error as { constructor?: unknown }).constructor;
     const out: Record<string, unknown> = {
       type: typeof constructor === 'function' && constructor.name !== '' ? constructor.name : error.name,
@@ -455,25 +506,34 @@ export class Redactor {
       stack: [error, ...causes].map((item) => this.text(item.stack ?? `${item.name}: ${item.message}`)).join('\ncaused by: '),
     };
     const nested = (value: unknown): unknown =>
-      value instanceof Error ? (seen.has(value) || depth >= MAX_DEPTH ? '[…]' : this.#logError(value, depth + 1, seen)) : this.#logValue(value, depth);
+      value instanceof Error
+        ? seen.has(value) || depth >= MAX_DEPTH
+          ? '[…]'
+          : this.#logError(value, depth + 1, seen)
+        : this.#logValue(value, depth);
     // Where an error's message sits (a cause, an aggregate's item), a string is a message too: masked as text, not only when it is a URL.
     const asMessage = (value: unknown): unknown => (typeof value === 'string' ? this.text(value) : nested(value));
     const errors = (error as { errors?: unknown }).errors;
+
     if (Array.isArray(errors)) out.aggregateErrors = errors.map(asMessage);
     // A cause that is no error is not in the message: written as a field.
-    if (error.cause !== undefined && !(error.cause instanceof Error)) out.cause = this.isSensitive('cause') ? REDACTED : asMessage(error.cause);
+    if (error.cause !== undefined && !(error.cause instanceof Error))
+      out.cause = this.isSensitive('cause') ? REDACTED : asMessage(error.cause);
     for (const [key, value] of Object.entries(error)) {
       if (key in out || key === 'cause' || (key === 'errors' && Array.isArray(errors))) continue;
       out[key] = this.#isSensitiveField(key, value) ? REDACTED : nested(value);
     }
+
     return out;
   }
 
   /** `text` with the matches of the added patterns replaced. */
   #appPatterns(text: string): string {
     let masked = text;
+
     // A match of length 0 (a lookaround) has nothing to hide.
     for (const pattern of this.#patterns) masked = masked.replace(pattern, (match) => (match === '' ? match : REDACTED));
+
     return masked;
   }
 
@@ -485,6 +545,7 @@ export class Redactor {
   /** What the app adds to a text the core has masked: the added names' values and patterns' matches, cut at {@link MAX_ENTRY_BYTES}. */
   #finish(masked: string, query = true): string {
     const queried = query ? this.#queried(masked) : masked;
+
     return truncate(this.#appPatterns(this.#text ? queried.replace(this.#text, maskValue) : queried));
   }
 
@@ -509,21 +570,28 @@ export class Redactor {
    */
   value(value: unknown, depth = 0): unknown {
     if (typeof value === 'string') return this.text(value);
-    if (value === null || typeof value !== 'object') return typeof value === 'bigint' || typeof value === 'symbol' || typeof value === 'function' ? String(value) : value;
+    if (value === null || typeof value !== 'object')
+      return typeof value === 'bigint' || typeof value === 'symbol' || typeof value === 'function' ? String(value) : value;
     if (depth >= 8) return '[…]';
     if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
     if (value instanceof URL) return this.url(value.href);
     if (value instanceof URLSearchParams) return this.queryText(String(value));
     if (typeof Blob !== 'undefined' && value instanceof Blob) {
       const name = (value as { name?: unknown }).name;
+
       return `[${typeof name === 'string' ? `file ${this.text(name)}, ` : ''}${value.size} bytes${value.type ? `, ${value.type}` : ''}]`;
     }
+
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return `[${value.byteLength} bytes]`;
-    if (value instanceof Error) return { name: value.name, message: this.text(value.message), ...(value.stack ? { stack: this.text(value.stack) } : {}) };
+    if (value instanceof Error)
+      return { name: value.name, message: this.text(value.message), ...(value.stack ? { stack: this.text(value.stack) } : {}) };
     if (value instanceof Map) return this.value(Object.fromEntries(value), depth);
-    if (value instanceof Set || Array.isArray(value)) return [...(value as Iterable<unknown>)].slice(0, 1000).map((item) => this.value(item, depth + 1));
+    if (value instanceof Set || Array.isArray(value))
+      return [...(value as Iterable<unknown>)].slice(0, 1000).map((item) => this.value(item, depth + 1));
     const out: Record<string, unknown> = {};
+
     for (const [key, entry] of Object.entries(value)) out[key] = this.isSensitive(key) ? REDACTED : this.value(entry, depth + 1);
+
     return out;
   }
 
@@ -537,18 +605,25 @@ export class Redactor {
     headers: Headers | Iterable<readonly [string, string]> | Readonly<Record<string, string | readonly string[] | undefined>>,
     urlPatterns?: Readonly<Record<string, string | undefined>>,
   ): Record<string, string> {
-    const entries = headers instanceof Headers || Symbol.iterator in headers ? [...(headers as Iterable<readonly [string, string]>)] : Object.entries(headers);
+    const entries =
+      headers instanceof Headers || Symbol.iterator in headers
+        ? [...(headers as Iterable<readonly [string, string]>)]
+        : Object.entries(headers);
     const out: Record<string, string> = {};
+
     for (const [name, value] of entries) {
       if (value === undefined) continue;
       if (this.isSensitive(name)) {
         out[name] = REDACTED;
         continue;
       }
+
       const joined = typeof value === 'string' ? value : value.join(', ');
       const pattern = urlPatterns?.[name.toLowerCase()];
+
       out[name] = pattern === undefined ? this.text(joined) : this.url(joined, pattern);
     }
+
     return out;
   }
 
@@ -556,7 +631,9 @@ export class Redactor {
   query(query: RedactableQuery): { sql: string; parameters: unknown[] } {
     return {
       sql: this.text(query.sql),
-      parameters: query.secret ? query.parameters.map(() => REDACTED) : query.parameters.map((parameter) => this.value(parameter)),
+      parameters: query.secret
+        ? query.parameters.map(() => REDACTED)
+        : query.parameters.map((parameter) => this.value(parameter)),
     };
   }
 
@@ -579,11 +656,14 @@ export class Redactor {
       const names = pattern.split('/');
       const parts = path.split('/');
       const sensitive = (segment: string) => segment.startsWith(':') && this.isSensitive(parameterName(segment));
+
       if (names.some(sensitive)) {
         if (names.length !== parts.length || names.some((segment) => segment.includes('*'))) return pattern;
+
         return this.text(names.map((segment, index) => (sensitive(segment) ? REDACTED : parts[index]!)).join('/'));
       }
     }
+
     return this.text(path);
   }
 
@@ -596,23 +676,28 @@ export class Redactor {
   url(url: string, pattern?: string): string {
     // What the URL parser ignores: leading C0 controls and spaces, tabs and line breaks anywhere.
     let start = 0;
+
     while (start < url.length && url.charCodeAt(start) <= 0x20) start++;
     const cleaned = url.slice(start).replace(/[\t\n\r]/g, '');
     const scheme = /^[a-z][a-z\d+.-]*:/i.test(cleaned);
     let parsed: URL;
+
     try {
       // Without a base, `http:evil.example/x` is the other site's, as a browser reads it — not a path on this one.
       parsed = scheme && pattern === undefined ? new URL(cleaned) : new URL(cleaned, 'http://localhost');
     } catch {
       return this.text(url);
     }
+
     let origin = '';
+
     if (scheme) {
       if (parsed.host === '') return `${parsed.protocol}${this.text(parsed.pathname + parsed.search)}`;
       origin = `${parsed.protocol}//${parsed.host}`;
     } else if (/^[\\/]{2}/.test(cleaned)) {
       origin = `//${parsed.host}`;
     }
+
     return `${origin}${this.path(parsed.pathname, pattern)}${parsed.search.length > 1 ? this.text(parsed.search) : ''}`;
   }
 
@@ -624,11 +709,14 @@ export class Redactor {
   fit(value: unknown, maxBytes = MAX_ENTRY_BYTES): unknown {
     const json = JSON.stringify(value) ?? 'null';
     const bytes = Buffer.byteLength(json);
+
     if (bytes <= maxBytes) return value;
     for (const limit of [8192, 1024, 128]) {
       const shortened = shorten(value, limit);
+
       if (Buffer.byteLength(JSON.stringify(shortened) ?? 'null') <= maxBytes) return shortened;
     }
+
     return { cut: `${bytes} bytes`, preview: json.slice(0, Math.max(0, Math.floor(maxBytes / 2) - 64)) };
   }
 }
@@ -640,18 +728,23 @@ function parameterName(segment: string): string {
 
 /** Plain data with every string longer than `limit` cut and every list longer than 100 items shortened. */
 function shorten(value: unknown, limit: number, depth = 0): unknown {
-  if (typeof value === 'string') return value.length <= limit ? value : `${value.slice(0, limit)}… [cut: ${value.length - limit} more characters]`;
+  if (typeof value === 'string')
+    return value.length <= limit ? value : `${value.slice(0, limit)}… [cut: ${value.length - limit} more characters]`;
   if (value === null || typeof value !== 'object' || depth > 16) return value;
   if (Array.isArray(value)) {
     const items = value.slice(0, 100).map((item) => shorten(item, limit, depth + 1));
+
     return value.length > 100 ? [...items, `… [cut: ${value.length - 100} more items]`] : items;
   }
+
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, shorten(entry, limit, depth + 1)]));
 }
 
 /** `text` cut at {@link MAX_ENTRY_BYTES} (UTF-16 units — close enough to bytes for a limit), saying how much was left out. */
 function truncate(text: string): string {
-  return text.length <= MAX_ENTRY_BYTES ? text : `${text.slice(0, MAX_ENTRY_BYTES)}… [cut: ${text.length - MAX_ENTRY_BYTES} more characters]`;
+  return text.length <= MAX_ENTRY_BYTES
+    ? text
+    : `${text.slice(0, MAX_ENTRY_BYTES)}… [cut: ${text.length - MAX_ENTRY_BYTES} more characters]`;
 }
 
 /**
@@ -661,28 +754,37 @@ function truncate(text: string): string {
  * cookie — and the patterns the app added are masked too.
  */
 export function describeError(error: unknown, redactor: Redactor): string {
-  if (!(error instanceof Error)) return redactor.text(typeof error === 'string' ? error : safeJson(redactor.log({ value: error }).value));
+  if (!(error instanceof Error))
+    return redactor.text(typeof error === 'string' ? error : safeJson(redactor.log({ value: error }).value));
   const parts: string[] = [];
   const codes = new Map<string, string>();
   const nonce = crypto.randomUUID();
   let current: unknown = error;
+
   for (let depth = 0; current instanceof Error && depth < 5; depth++) {
     const own = Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'cause'));
     // The error's own `code` (`EAUTH`, `23505`) says what failed and stays, unlike a `code` in a log context or in text: it
     // passes the masking of the whole text as a placeholder.
     const shown = redactor.log(own);
+
     if (typeof own.code === 'string' || typeof own.code === 'number') {
       delete shown.code;
       shown[`@@code-${nonce}-${depth}@@`] = '@@';
       codes.set(`"@@code-${nonce}-${depth}@@":"@@"`, `"code":${JSON.stringify(own.code)}`);
     }
+
     const properties = Object.keys(own).length > 0 ? `\n${safeJson(shown)}` : '';
+
     parts.push(`${depth > 0 ? 'Caused by: ' : ''}${current.stack ?? `${current.name}: ${current.message}`}${properties}`);
     current = current.cause;
   }
-  if (current !== undefined && !(current instanceof Error)) parts.push(`Caused by: ${typeof current === 'string' ? current : safeJson(redactor.log({ value: current }).value)}`);
+
+  if (current !== undefined && !(current instanceof Error))
+    parts.push(`Caused by: ${typeof current === 'string' ? current : safeJson(redactor.log({ value: current }).value)}`);
   let masked = redactor.text(parts.join('\n'));
+
   for (const [placeholder, code] of codes) masked = masked.replace(placeholder, () => code);
+
   return masked;
 }
 

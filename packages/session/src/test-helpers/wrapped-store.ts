@@ -6,9 +6,13 @@ type Operations = Pick<SessionStore, 'read' | 'write' | 'destroy' | 'gc'>;
 export function wrapped(inner: SessionStore, overrides: Partial<Operations>): SessionStore {
   class Wrapped extends SessionStore {
     read = overrides.read ?? ((key: string) => inner.read(key));
-    write = overrides.write ?? ((key: string, data: string, options: Parameters<SessionStore['write']>[2]) => inner.write(key, data, options));
+    write =
+      overrides.write ??
+      ((key: string, data: string, options: Parameters<SessionStore['write']>[2]) => inner.write(key, data, options));
+
     destroy = overrides.destroy ?? ((key: string) => inner.destroy(key));
     gc = overrides.gc ?? ((lifetime: number) => inner.gc(lifetime));
   }
+
   return new Wrapped();
 }

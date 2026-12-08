@@ -7,7 +7,7 @@ import { marmeon, repo } from '../__fixtures__/cli.js';
 
 import { maxAgeOf } from './hsts.ts';
 
-const blank =join(repo, 'apps/blank-app');
+const blank = join(repo, 'apps/blank-app');
 
 /** A catch-all route that writes what it was asked into `hits.log`, to prove who the probe reached. */
 const CATCH_ALL = `
@@ -50,19 +50,32 @@ interface Options {
 /** A copy of the blank app (SQLite) whose `bootstrap/app.ts` lists `securityHeaders(<headers>)`. */
 function app({ headers = '', catchAll = false, spy = false }: Options = {}): string {
   const root = realpathSync(tempDir('marmeon-check-hsts-'));
-  cpSync(blank, root, { recursive: true, filter: (source) => !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source) });
+
+  cpSync(blank, root, {
+    recursive: true,
+    filter: (source) =>
+      !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source),
+  });
   symlinkSync(join(blank, 'node_modules'), join(root, 'node_modules'), 'dir');
   mkdirSync(join(root, 'storage'));
   let entry = readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace('securityHeaders()', `securityHeaders(${headers})`);
+
   if (catchAll) {
     writeFileSync(join(root, 'catchall.ts'), CATCH_ALL);
-    entry = entry.replace("import { AppConfig }", "import catchall from '../catchall.ts';\nimport { AppConfig }").replace('modules: [system],', 'modules: [system, catchall],');
+    entry = entry
+      .replace('import { AppConfig }', "import catchall from '../catchall.ts';\nimport { AppConfig }")
+      .replace('modules: [system],', 'modules: [system, catchall],');
   }
+
   if (spy) {
     writeFileSync(join(root, 'spy.ts'), SPY);
-    entry = entry.replace("import { AppConfig }", "import { Spy } from '../spy.ts';\nimport { AppConfig }").replace('global: [', 'global: [Spy, ');
+    entry = entry
+      .replace('import { AppConfig }', "import { Spy } from '../spy.ts';\nimport { AppConfig }")
+      .replace('global: [', 'global: [Spy, ');
   }
+
   writeFileSync(join(root, 'bootstrap/app.ts'), entry);
+
   return root;
 }
 
@@ -70,14 +83,29 @@ const check = (root: string, args: string[], extra: Record<string, string> = {})
   marmeon(
     root,
     ['check', '--json', ...args],
-    { DB_DATABASE: join(root, 'storage/app.sqlite'), APP_KEY: generateKey(), APP_NAME: 'Mark', NODE_ENV: 'production', APP_URL: 'https://example.com', HITS_LOG: join(root, 'hits.log'), SEEN_LOG: join(root, 'seen.log'), ...extra },
+    {
+      DB_DATABASE: join(root, 'storage/app.sqlite'),
+      APP_KEY: generateKey(),
+      APP_NAME: 'Mark',
+      NODE_ENV: 'production',
+      APP_URL: 'https://example.com',
+      HITS_LOG: join(root, 'hits.log'),
+      SEEN_LOG: join(root, 'seen.log'),
+      ...extra,
+    },
     90_000,
   );
-const hsts = (stdout: string) => (JSON.parse(stdout).checks as { name: string }[]).find((report) => report.name === 'hsts') as
-  | { status: string; reason?: string; problems: { severity: string; message: string; rule: string; docs: string; file?: string }[] }
-  | undefined;
+const hsts = (stdout: string) =>
+  (JSON.parse(stdout).checks as { name: string }[]).find((report) => report.name === 'hsts') as
+    | {
+        status: string;
+        reason?: string;
+        problems: { severity: string; message: string; rule: string; docs: string; file?: string }[];
+      }
+    | undefined;
 const probe = (root: string, extra?: Record<string, string>) => {
   const { code, stdout } = check(root, ['--only=boot,hsts'], extra);
+
   return { code, report: hsts(stdout)! };
 };
 
@@ -104,6 +132,7 @@ describe('maxAgeOf', () => {
 describe('hsts check', { timeout: 120_000 }, () => {
   it('warns when production on an https APP_URL sends no Strict-Transport-Security, and the exit code stays 0', () => {
     const { code, report } = probe(app());
+
     expect(code).toBe(0);
     expect(report.status).toBe('warning');
     expect(report.problems).toHaveLength(1);
@@ -119,11 +148,13 @@ describe('hsts check', { timeout: 120_000 }, () => {
 
   it('passes when hsts is on', () => {
     const { report } = probe(app({ headers: '{ hsts: { maxAge: 31_536_000, includeSubDomains: true } }' }));
+
     expect(report).toMatchObject({ status: 'passed', problems: [] });
   });
 
   it('warns that max-age=0 turns HSTS off', () => {
     const { code, report } = probe(app({ headers: '{ hsts: { maxAge: 0 } }' }));
+
     expect(code).toBe(0);
     expect(report.status).toBe('warning');
     expect(report.problems[0]!.message).toContain('max-age=0, which turns HSTS off');
@@ -132,6 +163,7 @@ describe('hsts check', { timeout: 120_000 }, () => {
   it('is skipped in development and test, naming how to run it', () => {
     for (const NODE_ENV of ['development', 'test']) {
       const { code, report } = probe(app(), { NODE_ENV });
+
       expect(code).toBe(0);
       expect(report.status).toBe('skipped');
       expect(report.reason).toContain('NODE_ENV=production');
@@ -141,26 +173,36 @@ describe('hsts check', { timeout: 120_000 }, () => {
 
   it('is skipped when APP_URL is not https', () => {
     const { report } = probe(app(), { APP_URL: 'http://example.com' });
+
     expect(report.status).toBe('skipped');
     expect(report.reason).toContain('https');
   });
 
   it('is not in the report with --skip=hsts', () => {
     const { code, stdout } = check(app(), ['--only=boot,hsts', '--skip=hsts']);
+
     expect(code).toBe(0);
     expect(hsts(stdout)).toBeUndefined();
   });
 
   it('is not answered by a catch-all route of the app, yet passes through the global middleware', () => {
     const root = app({ catchAll: true, headers: '{ hsts: { maxAge: 31_536_000 } }' });
+
     expect(probe(root).report).toMatchObject({ status: 'passed', problems: [] });
     expect(existsSync(join(root, 'hits.log'))).toBe(false);
   });
 
   it('asks once: a GET of the reserved path with accept application/json, no cookie and no body', () => {
     const root = app({ spy: true });
+
     expect(probe(root).report.status).toBe('warning');
-    const seen = readFileSync(join(root, 'seen.log'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(seen).toEqual([{ method: 'GET', path: '/_marmeon/hsts-probe', accept: 'application/json', cookie: false, body: false }]);
+    const seen = readFileSync(join(root, 'seen.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+    expect(seen).toEqual([
+      { method: 'GET', path: '/_marmeon/hsts-probe', accept: 'application/json', cookie: false, body: false },
+    ]);
   });
 });

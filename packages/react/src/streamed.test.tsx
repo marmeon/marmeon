@@ -29,6 +29,7 @@ describe('streamedText', () => {
     document.body.innerHTML = `<script type="application/json" id="${ID}">${SERVER}</script>`;
     // What `<form name="scripts">` does in a browser: the property reads as the attacker's collection.
     const decoy = document.createElement('script');
+
     decoy.type = 'application/json';
     decoy.id = ID;
     decoy.textContent = DECOY;
@@ -41,16 +42,19 @@ describe('streamedText', () => {
     // Built as elements: the namespace is what a sanitiser-passed `<svg><script>` ends up with in a browser.
     for (const namespace of ['http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML']) {
       const decoy = document.createElementNS(namespace, 'script');
+
       decoy.setAttribute('type', 'application/json');
       decoy.setAttribute('id', ID);
       decoy.textContent = DECOY;
       document.body.prepend(decoy);
     }
+
     expect(streamedText(ID)).toBe(SERVER);
   });
 
   it('takes nothing when only a foreign script carries the id', () => {
     const decoy = document.createElementNS('http://www.w3.org/2000/svg', 'script');
+
     decoy.setAttribute('type', 'application/json');
     decoy.setAttribute('id', ID);
     decoy.textContent = DECOY;

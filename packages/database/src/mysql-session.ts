@@ -7,7 +7,8 @@ import { LeasedConnection, type LeaseContext, type SetUp } from './mysql-lease.t
 export const CONNECT_TIMEOUT_MS = 10_000;
 
 /** What a caller is told when no connection came within the connect timeout: the pool was full, or opening and setting one up took too long. */
-export const NO_FREE_CONNECTION = 'no free connection within the connect timeout (the pool is full, or opening a connection took too long); raise poolMax or shorten transactions';
+export const NO_FREE_CONNECTION =
+  'no free connection within the connect timeout (the pool is full, or opening a connection took too long); raise poolMax or shorten transactions';
 
 export interface GuardedPoolOptions {
   /** The connection's name, for the message of a refusal (default `default`). */
@@ -59,6 +60,7 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
       let settled = false;
       let current: MysqlPoolConnection | undefined;
       let queued: { grant: () => void; fail: (error: Error) => void } | undefined;
+
       if (closed) return callback(closedError(), undefined as never);
       let held = false;
       /** Gives this caller's slot to the first one that waits; once. */
@@ -88,30 +90,40 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
           if (settled) {
             // Too late: nobody waits for it any more, and its slot was given back when the caller timed out.
             if (!error) raw.release();
+
             return;
           }
+
           if (error) {
             clearTimeout(timer);
             settled = true;
             giveSlot();
+
             return callback(error, undefined as never);
           }
+
           current = raw;
           const known = connections.get(raw);
-          void (known ? Promise.resolve<SetUp>({ ok: true, connection: known }) : LeasedConnection.open(raw, context)).then((set) => {
-            if (set.ok) connections.set(raw, set.connection);
-            if (settled) return;
-            clearTimeout(timer);
-            settled = true;
-            if (!set.ok) {
-              giveSlot();
-              return callback(set.error, undefined as never);
-            }
-            set.connection.lend(giveSlot);
-            callback(null, raw);
-          });
+
+          void (known ? Promise.resolve<SetUp>({ ok: true, connection: known }) : LeasedConnection.open(raw, context)).then(
+            (set) => {
+              if (set.ok) connections.set(raw, set.connection);
+              if (settled) return;
+              clearTimeout(timer);
+              settled = true;
+              if (!set.ok) {
+                giveSlot();
+
+                return callback(set.error, undefined as never);
+              }
+
+              set.connection.lend(giveSlot);
+              callback(null, raw);
+            },
+          );
         });
       };
+
       if (leases < options.poolMax) connect();
       else {
         waiters.push(
@@ -131,6 +143,7 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
       closed = true;
       // The callers that wait here are not in the pool beneath: nobody else would answer them.
       const error = closedError();
+
       for (const waiter of waiters.splice(0)) waiter.fail(error);
       pool.end(callback);
     },

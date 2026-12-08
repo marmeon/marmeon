@@ -6,6 +6,7 @@ import { StatusBoard } from '../StatusBoard.tsx';
 /** The area's page: the board, and a link back to the app. */
 export default function Index({ services }: PageProps<ShowStatusController>) {
   const t = useTranslation('status');
+
   return (
     <main data-area="status">
       <Head title={t('title')} />

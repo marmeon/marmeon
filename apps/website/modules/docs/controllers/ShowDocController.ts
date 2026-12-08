@@ -22,18 +22,35 @@ export class ShowDocController extends Controller {
 
   /** The pages of the docs that are written: drafts stay out of the sitemap. */
   sitemap(): SitemapEntries<{ page: string }> {
-    return this.#docs.pages().filter((page) => !page.pending).map((page) => ({ params: { page: page.name } }));
+    return this.#docs
+      .pages()
+      .filter((page) => !page.pending)
+      .map((page) => ({ params: { page: page.name } }));
   }
 
   /** `page` is bound by the route (DocBinding): an unknown page never gets here — it is a 404. */
   handle(ctx: HttpContext<{}, { page: DocPage }>) {
     const { name, title, section, body, toc, path, markdown, description } = ctx.params.page;
-    if (prefersMarkdown(ctx.request)) return markdownResponse(markdown, publicUrl(this.#app, path), { 'content-location': `${path}.md` });
+    if (prefersMarkdown(ctx.request))
+      return markdownResponse(markdown, publicUrl(this.#app, path), { 'content-location': `${path}.md` });
     const { previous, next } = this.#docs.neighbours(ctx.params.page);
     const link = (other: DocPage | null) => (other ? { path: other.path, title: other.title, section: other.section } : null);
     // Server side, so the browser's bundle never imports the package list.
     const sectionNumber = this.#docs.sections().findIndex((group) => group.title === section) + 1;
     const packages = PACKAGES.filter((entry) => entry.docs === name).map((entry) => entry.name);
-    return this.view('docs/Page', { slug: name, title, section, sectionNumber, packages, body, toc, description, path, markdown: `${path}.md`, previous: link(previous), next: link(next) });
+    return this.view('docs/Page', {
+      slug: name,
+      title,
+      section,
+      sectionNumber,
+      packages,
+      body,
+      toc,
+      description,
+      path,
+      markdown: `${path}.md`,
+      previous: link(previous),
+      next: link(next),
+    });
   }
 }

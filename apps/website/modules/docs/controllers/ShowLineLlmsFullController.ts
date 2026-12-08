@@ -18,11 +18,18 @@ export class ShowLineLlmsFullController extends Controller {
   handle(ctx: HttpContext<{}, { line: DocsLine }>) {
     const { name, version, repository } = ctx.params.line;
     const url = (path: string) => publicUrl(this.#app, path);
-    const header = llmsHeader({ version, docsUrl: url(`/docs/${name}`), fullUrl: url(`/docs/${name}/llms-full.txt`), line: { name, newestUrl: url('/llms-full.txt') } });
+    const header = llmsHeader({
+      version,
+      docsUrl: url(`/docs/${name}`),
+      fullUrl: url(`/docs/${name}/llms-full.txt`),
+      line: { name, newestUrl: url('/llms-full.txt') },
+    });
     const pages = repository
       .markdownPages(url, this.#app.url)
       .filter(({ page }) => !page.pending)
       .map(({ page, markdown }) => ({ url: url(`${page.path}.md`), markdown }));
-    return textResponse(llmsFull(header, pages), 'text/plain; charset=utf-8', { link: `<${url('/llms-full.txt')}>; rel="canonical"` });
+    return textResponse(llmsFull(header, pages), 'text/plain; charset=utf-8', {
+      link: `<${url('/llms-full.txt')}>; rel="canonical"`,
+    });
   }
 }

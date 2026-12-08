@@ -33,7 +33,10 @@ export class RequestGuard {
   // The container builds a class nobody bound, on its own and for every caller: a gate and a middleware would each get an empty stamp and
   // every check would open. So only `bindRequestGuard()` can make one, and an unbound `RequestGuard` fails where it is asked for.
   constructor() {
-    if (!making) throw new TypeError('RequestGuard is made by the container binding of the auth package only: register AuthServiceProvider (or a package guard) to bind it.');
+    if (!making)
+      throw new TypeError(
+        'RequestGuard is made by the container binding of the auth package only: register AuthServiceProvider (or a package guard) to bind it.',
+      );
   }
 
   /** The guard of the route, or `undefined` while no middleware has named one. */
@@ -48,12 +51,20 @@ export class RequestGuard {
    */
   claim(guard: string, by: string): void {
     const current = this.#name;
+
     if (current !== undefined && !compatible(current, guard)) {
-      refuse(`${by} acts for the guard '${guard}', but an earlier middleware of this route acts for '${current}': a route belongs to one guard.`);
+      refuse(
+        `${by} acts for the guard '${guard}', but an earlier middleware of this route acts for '${current}': a route belongs to one guard.`,
+      );
     }
+
     for (const judged of this.#judged) {
-      if (!compatible(judged, guard)) refuse(`${by} acts for the guard '${guard}', but a policy of '${judged}' decided on this request before it: a route belongs to one guard.`);
+      if (!compatible(judged, guard))
+        refuse(
+          `${by} acts for the guard '${guard}', but a policy of '${judged}' decided on this request before it: a route belongs to one guard.`,
+        );
     }
+
     this.#name = guard;
   }
 
@@ -65,12 +76,20 @@ export class RequestGuard {
   /** The app's middleware: A9 on a route that belongs to a package guard; on a route with no guard yet it takes the app's, so a later package middleware cannot mix in. */
   requireApp(by: string): void {
     const current = this.#name;
+
     if (current !== undefined && !isApp(current)) {
-      refuse(`${by} asks the app's guard, but this route belongs to the guard '${current}': use the middleware of '${current}' (its sign-in, password confirmation and second factor are not the app's).`);
+      refuse(
+        `${by} asks the app's guard, but this route belongs to the guard '${current}': use the middleware of '${current}' (its sign-in, password confirmation and second factor are not the app's).`,
+      );
     }
+
     for (const judged of this.#judged) {
-      if (!isApp(judged)) refuse(`${by} asks the app's guard, but a policy of '${judged}' decided on this request before it: a route belongs to one guard.`);
+      if (!isApp(judged))
+        refuse(
+          `${by} asks the app's guard, but a policy of '${judged}' decided on this request before it: a route belongs to one guard.`,
+        );
     }
+
     this.#name ??= 'web';
   }
 
@@ -80,6 +99,7 @@ export class RequestGuard {
    */
   servesGuard(guard: string): boolean {
     const current = this.#name;
+
     return isApp(guard) ? current === undefined || isApp(current) : current === guard;
   }
 
@@ -90,8 +110,10 @@ export class RequestGuard {
    */
   admit(policyGuard: string): boolean {
     const current = this.#name;
+
     if (current !== undefined) return compatible(current, policyGuard);
     this.#judged.add(policyGuard);
+
     return true;
   }
 
@@ -103,9 +125,12 @@ export class RequestGuard {
   /** A package guard's middleware that needs a user already checked: A9 unless that guard's own `authenticate()` has run before it: the stamp alone is set ahead of every middleware. */
   requireGuard(guard: string, by: string): void {
     const current = this.#name;
+
     if (current === guard && this.#authenticated === guard) return;
-    if (current === guard) refuse(`${by} of the guard '${guard}' needs the guard's authenticate() before it: it has not run on this request yet.`);
-    if (current === undefined) refuse(`${by} of the guard '${guard}' needs the guard's authenticate() before it: this route belongs to no guard yet.`);
+    if (current === guard)
+      refuse(`${by} of the guard '${guard}' needs the guard's authenticate() before it: it has not run on this request yet.`);
+    if (current === undefined)
+      refuse(`${by} of the guard '${guard}' needs the guard's authenticate() before it: this route belongs to no guard yet.`);
     refuse(`${by} acts for the guard '${guard}', but this route belongs to '${current}': a route belongs to one guard.`);
   }
 }
@@ -118,4 +143,3 @@ export function makeRequestGuard(): RequestGuard {
     making = false;
   }
 }
-

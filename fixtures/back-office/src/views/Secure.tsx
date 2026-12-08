@@ -5,6 +5,7 @@ import type { ShowSecureController } from '../ShowSecureController.ts';
 /** A page behind the editor's sudo window. */
 export default function Secure(_: PageProps<ShowSecureController>) {
   const t = useTranslation('office');
+
   return (
     <main data-area="office">
       <Head title={t('secure.title')} />

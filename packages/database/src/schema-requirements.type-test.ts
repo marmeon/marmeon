@@ -4,10 +4,12 @@ import type { SchemaRequirements, TableRequirement } from './index.ts';
 declare const requirements: SchemaRequirements;
 
 const requirement: TableRequirement = { connection: 'default', table: 'audit_entries', columns: ['id'], secrets: ['payload'] };
+
 requirements.require(requirement);
 requirements.require({ ...requirement, whenPresent: true });
 
 const all: readonly TableRequirement[] = requirements.all();
+
 void all;
 
 // @ts-expect-error — the list is read-only

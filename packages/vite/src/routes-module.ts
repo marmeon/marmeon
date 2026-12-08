@@ -54,20 +54,25 @@ export function routesModule(options: RoutesModuleOptions = {}): Plugin {
   const file = () => join(root, BROWSER_ROUTES_FILE);
   const read = (): BrowserRoutes | undefined => {
     const refused = unreadableGeneratedPath(root, file());
+
     if (refused !== undefined) throw new ConfigError(refused);
     let text: string;
+
     try {
       text = readFileSync(file(), 'utf8');
     } catch {
       return undefined;
     }
+
     if (cache?.text !== text) cache = { text, routes: JSON.parse(text) as BrowserRoutes };
+
     return cache.routes;
   };
   const missing = () =>
     `${ID}: ${BROWSER_ROUTES_FILE} is missing — run \`marmeon route:types\` (marmeon dev and marmeon build run it themselves).`;
   const isServer = (context: unknown, ssr: boolean | undefined) => {
     const environment = (context as { environment?: { config: { consumer: string } } }).environment;
+
     return environment ? environment.config.consumer === 'server' : ssr === true;
   };
 
@@ -78,11 +83,13 @@ export function routesModule(options: RoutesModuleOptions = {}): Plugin {
       root = config.root;
       command = config.command;
       let real = root;
+
       try {
         real = realpathSync.native(root);
       } catch {
         // a root that does not exist yet: nothing to collect from
       }
+
       roots = [...new Set([root, real])].map((dir) => `${dir}/`);
     },
     buildStart() {
@@ -92,42 +99,63 @@ export function routesModule(options: RoutesModuleOptions = {}): Plugin {
     load(id, loadOptions) {
       if (id !== RESOLVED) return undefined;
       const routes = read();
+
       this.addWatchFile(file());
       if (!routes) this.error(missing());
-      if (command === 'build' && !isServer(this, loadOptions?.ssr)) return `export const routes = /* filled at renderChunk */ ${JSON.stringify(PLACEHOLDER)};\n`;
+      if (command === 'build' && !isServer(this, loadOptions?.ssr))
+        return `export const routes = /* filled at renderChunk */ ${JSON.stringify(PLACEHOLDER)};\n`;
       if (command === 'build' || options.test) return `export const routes = ${JSON.stringify(routes.routes)};\n`;
+
       return devModule(routes.routes);
     },
     transform(code, id) {
       if (options.test) return undefined;
       const path = id.split('?')[0]!;
+
       if (id.startsWith('\0') || !/\.[cm]?[jt]sx?$/.test(path)) return undefined;
       const ownPackage = packageOf(path);
-      if (ownPackage === undefined && (path.includes('/node_modules/') || !roots.some((dir) => path.startsWith(dir)))) return undefined;
+
+      if (ownPackage === undefined && (path.includes('/node_modules/') || !roots.some((dir) => path.startsWith(dir))))
+        return undefined;
       if (command === 'build' && isServer(this, undefined)) return undefined;
 
       const routes = read();
       const allowed = routes ? Object.keys(routes.routes) : [];
       const { references, problems } = collectRouteReferences(code, path, { sinks, names: allowed });
+
       if (references.length === 0 && problems.length === 0) return undefined;
       if (!routes) this.error(missing());
 
       const all: RouteReferenceProblem[] = [...problems];
+
       for (const { name, start } of references) {
         if (Object.hasOwn(routes.routes, name)) continue;
         const reason = Object.hasOwn(routes.hidden, name) ? routes.hidden[name] : undefined;
+
         all.push({ message: reason ? hiddenMessage(name, reason) : unknownMessage(name, allowed), start });
       }
+
       if (all.length > 0) {
-        const where = relative(ownPackage ?? roots.find((dir) => path.startsWith(dir)) ?? root, path).split(sep).join('/');
-        this.error(all.sort((a, b) => a.start - b.start).map(({ message, start }) => `[marmeon] ${where}:${position(code, start)} — ${message}`).join('\n'));
+        const where = relative(ownPackage ?? roots.find((dir) => path.startsWith(dir)) ?? root, path)
+          .split(sep)
+          .join('/');
+
+        this.error(
+          all
+            .sort((a, b) => a.start - b.start)
+            .map(({ message, start }) => `[marmeon] ${where}:${position(code, start)} — ${message}`)
+            .join('\n'),
+        );
       }
 
       const names = [...new Set(references.map((reference) => reference.name))].sort();
+
       if (command === 'build') {
         collected.set(path, names);
+
         return undefined;
       }
+
       // Dev: the module tells the manifest which names it uses — before any of its components runs.
       return {
         code: `${code}\nimport { __referenceRoutes as __marmeonReferenceRoutes } from '${ID}';\n__marmeonReferenceRoutes(${JSON.stringify(names)});\n`,
@@ -137,9 +165,12 @@ export function routesModule(options: RoutesModuleOptions = {}): Plugin {
     renderChunk(code) {
       if (!code.includes(PLACEHOLDER)) return undefined;
       const routes = read();
+
       if (!routes) this.error(missing());
       const manifest: Manifest = {};
+
       for (const name of [...new Set([...collected.values()].flat())].sort()) manifest[name] = routes.routes[name]!;
+
       return { code: code.replace(PLACEHOLDER_PATTERN, () => JSON.stringify(manifest)), map: null };
     },
   };
@@ -170,14 +201,22 @@ export const routes = new Proxy(all, {
 }
 
 function hiddenMessage(name: string, reason: 'internal' | 'api' | 'except'): string {
-  const why = { internal: 'it is .internal()', api: 'API routes stay on the server unless clientRoutes.include lists them', except: 'it is in clientRoutes.except' }[reason];
+  const why = {
+    internal: 'it is .internal()',
+    api: 'API routes stay on the server unless clientRoutes.include lists them',
+    except: 'it is in clientRoutes.except',
+  }[reason];
+
   return `'${name}' is never sent to the browser — ${why}. Link to it from the server (redirect().route(), router.url()), not from client code.`;
 }
 
 function unknownMessage(name: string, allowed: readonly string[]): string {
   const parent = name.includes('.') ? name.slice(0, name.lastIndexOf('.') + 1) : '';
-  const near = parent ? allowed.filter((candidate) => candidate.startsWith(parent) && !candidate.slice(parent.length).includes('.')).sort() : [];
+  const near = parent
+    ? allowed.filter((candidate) => candidate.startsWith(parent) && !candidate.slice(parent.length).includes('.')).sort()
+    : [];
   const listed = near.length > 5 ? `${near.slice(0, 5).join(', ')}, …` : near.join(', ');
+
   return `'${name}' is not a route name${near.length > 0 ? ` — did you mean ${listed}?` : ''} (run marmeon route:types after adding a route).`;
 }
 
@@ -185,5 +224,6 @@ function unknownMessage(name: string, allowed: readonly string[]): string {
 function position(code: string, offset: number): string {
   const before = code.slice(0, offset);
   const line = before.split('\n').length;
+
   return `${line}:${offset - before.lastIndexOf('\n')}`;
 }

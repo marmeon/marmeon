@@ -14,7 +14,12 @@ export function DocsLayout({ children }: LayoutProps) {
   const { props, url, component } = usePage();
   // The start page and the search are wide and centred, without the section navigation.
   const onLine = component === 'docs/LinePage' || component === 'docs/LineHome';
-  const nav = component === 'docs/Home' || component === 'docs/Search' || component === 'docs/LineHome' ? undefined : onLine ? props.lineNav : props.nav;
+  const nav =
+    component === 'docs/Home' || component === 'docs/Search' || component === 'docs/LineHome'
+      ? undefined
+      : onLine
+        ? props.lineNav
+        : props.nav;
   const route = useRoute();
   const searchUrl = route('docs.search');
   const onSearchPage = url.split(/[?#]/)[0] === searchUrl;
@@ -34,7 +39,13 @@ export function DocsLayout({ children }: LayoutProps) {
             <span className="wordmark-suffix">docs</span>
           </Link>
           {!onSearchPage && !onLine && (
-            <Link route="docs.search" layer className="docs-search-box" data-search-trigger aria-keyshortcuts={SEARCH_KEYSHORTCUTS}>
+            <Link
+              route="docs.search"
+              layer
+              className="docs-search-box"
+              data-search-trigger
+              aria-keyshortcuts={SEARCH_KEYSHORTCUTS}
+            >
               <SearchIcon size={16} />
               <span className="docs-search-placeholder">Search the docs</span>
               {hint && <kbd aria-hidden="true">{hint}</kbd>}
@@ -50,7 +61,14 @@ export function DocsLayout({ children }: LayoutProps) {
           </nav>
           {onLine && props.line ? <span className="badge">{props.line.version}</span> : <VersionBadge />}
           {!onSearchPage && !onLine && (
-            <Link route="docs.search" layer className="docs-search-link" data-search-trigger aria-keyshortcuts={SEARCH_KEYSHORTCUTS} aria-label="Search the docs">
+            <Link
+              route="docs.search"
+              layer
+              className="docs-search-link"
+              data-search-trigger
+              aria-keyshortcuts={SEARCH_KEYSHORTCUTS}
+              aria-label="Search the docs"
+            >
               <SearchIcon size={18} />
             </Link>
           )}
@@ -68,7 +86,16 @@ export function DocsLayout({ children }: LayoutProps) {
 
 function SearchIcon({ size }: { size: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    >
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.5 10.5L14 14" />
     </svg>

@@ -40,9 +40,11 @@ type PageSizes<P extends number> = P | readonly [P, ...P[]];
  */
 export function pageQuery<const P extends number = 15>({ perPage }: { perPage?: PageSizes<P> } = {}) {
   const sizes = (Array.isArray(perPage) ? perPage : [perPage ?? 15]) as unknown as readonly [P, ...P[]];
+
   if (sizes.length === 0 || !sizes.every((size) => Number.isSafeInteger(size) && size >= 1)) {
     throw new RangeError(`pageQuery({ perPage }) takes whole numbers ≥ 1, got ${JSON.stringify(perPage)}.`);
   }
+
   return {
     page: r.integer().min(1).default(1),
     per_page: r.in(sizes).default(sizes[0]),
@@ -61,7 +63,7 @@ export interface PageRequest {
 
 /** `Q` when it says which page to load; otherwise the message the compiler shows as the expected type. */
 export type CheckPageRequest<Q> = [keyof Q & keyof PageRequest] extends [never]
-  ? 'this query has no page — spread pageQuery() into the route\'s query schema: r.query({ ...pageQuery({ perPage: [25, 50] }), … }), or pass { page, perPage }'
+  ? "this query has no page — spread pageQuery() into the route's query schema: r.query({ ...pageQuery({ perPage: [25, 50] }), … }), or pass { page, perPage }"
   : Q extends PageRequest
     ? Q
     : PageRequest;
@@ -83,29 +85,45 @@ export async function paginate<DB, TB extends keyof DB, O, const Q = PageRequest
   request?: CheckPageRequest<Q>,
 ): Promise<Paginated<O>> {
   const { page = 1, perPage = 15 } = pageOf(request as PageRequest | undefined);
+
   if (!Number.isSafeInteger(page) || page < 1) throw new RangeError(`page must be a whole number ≥ 1, got ${page}.`);
   if (!Number.isSafeInteger(perPage) || perPage < 1) throw new RangeError(`perPage must be a whole number ≥ 1, got ${perPage}.`);
   // A `distinct()` query counts its distinct rows, so it keeps its selections; any other counts rows only.
   const node = query.toOperationNode();
   const distinct = node.frontModifiers?.some((modifier) => modifier.modifier === 'Distinct') === true;
-  const counted: SelectQuery<DB, TB, unknown> = distinct ? query.clearOrderBy() : query.clearSelect().clearOrderBy().select(sql<number>`1`.as('row'));
-  const counting = db
-    .selectFrom(counted.as('paginated'))
-    .select(sql<number | string>`count(*)`.as('count'));
+  const counted: SelectQuery<DB, TB, unknown> = distinct
+    ? query.clearOrderBy()
+    : query
+        .clearSelect()
+        .clearOrderBy()
+        .select(sql<number>`1`.as('row'));
+  const counting = db.selectFrom(counted.as('paginated')).select(sql<number | string>`count(*)`.as('count'));
   // One after the other: on SQLite (one connection) and in a test's transaction they would queue anyway.
   const { count } = (await counting.executeTakeFirstOrThrow()) as { count: number | string };
-  const data = await query.limit(perPage).offset((page - 1) * perPage).execute();
+  const data = await query
+    .limit(perPage)
+    .offset((page - 1) * perPage)
+    .execute();
   const total = Number(count);
   const from = data.length ? (page - 1) * perPage + 1 : null;
+
   return {
     data,
-    meta: { page, perPage, total, lastPage: Math.max(1, Math.ceil(total / perPage)), from, to: from === null ? null : from + data.length - 1 },
+    meta: {
+      page,
+      perPage,
+      total,
+      lastPage: Math.max(1, Math.ceil(total / perPage)),
+      from,
+      to: from === null ? null : from + data.length - 1,
+    },
   };
 }
 
 /** `page` and the page size of a {@link PageRequest} — `per_page` (a parsed query's) before `perPage`. */
 function pageOf(request: PageRequest | undefined): { page?: number | undefined; perPage?: number | undefined } {
   if (!request) return {};
+
   return { page: request.page, perPage: request.per_page ?? request.perPage };
 }
 
@@ -159,6 +177,7 @@ const CURSOR_CONTEXT = 'marmeon:cursor';
 /** The cursor context of a list: its name (escaped — no name reads as another's) and its order. */
 function cursorContext(name: string | undefined, direction: 'asc' | 'desc', columns: readonly string[]): string {
   const order = `${direction}:${columns.join(',')}`;
+
   return name === undefined ? `${CURSOR_CONTEXT}:${order}` : `${CURSOR_CONTEXT}@${encodeURIComponent(name)}:${order}`;
 }
 
@@ -170,25 +189,40 @@ function cursorContext(name: string | undefined, direction: 'asc' | 'desc', colu
  */
 export async function cursorPaginate<DB, TB extends keyof DB, O extends Record<string, unknown>>(
   query: SelectQuery<DB, TB, O>,
-  { column, key = 'id' as keyof O & string, cursor, perPage = 15, direction = 'asc', encrypter, name }: CursorOptions<keyof O & string>,
+  {
+    column,
+    key = 'id' as keyof O & string,
+    cursor,
+    perPage = 15,
+    direction = 'asc',
+    encrypter,
+    name,
+  }: CursorOptions<keyof O & string>,
 ): Promise<CursorPaginated<O>> {
   if (!Number.isSafeInteger(perPage) || perPage < 1) throw new RangeError(`perPage must be a whole number ≥ 1, got ${perPage}.`);
   const sorted: readonly string[] = typeof column === 'string' ? [column] : column;
   const columns = sorted.at(-1) === key ? sorted : [...sorted.filter((name) => name !== key), key];
   const context = cursorContext(name, direction, columns);
   let after: unknown[] | undefined;
+
   if (cursor) {
     after = await decodeCursor(encrypter, cursor, context, columns.length);
     // Not one of this list's (changed, made up, another list's or key's): a 400 — never page 1 again.
     if (!after) throw new InvalidCursorError();
   }
+
   const rows = await keyset(query, columns, after, direction, perPage + 1).execute();
   const data = rows.slice(0, perPage);
   const last = data.at(-1);
+
   if (last && !Object.hasOwn(last, key)) {
-    throw new TypeError(`cursorPaginate() orders by the unique key "${key}" last, but the query does not select it — select it, or name another: { key: 'uuid' }.`);
+    throw new TypeError(
+      `cursorPaginate() orders by the unique key "${key}" last, but the query does not select it — select it, or name another: { key: 'uuid' }.`,
+    );
   }
+
   const next = rows.length > perPage && last ? columns.map((name) => cursorValue(last[name])) : undefined;
+
   return { data, meta: { perPage, nextCursor: next ? await encrypter.encrypt(JSON.stringify(next), context) : null } };
 }
 
@@ -204,12 +238,18 @@ export function keyset<DB, TB extends keyof DB, O>(
   limit: number,
 ): SelectQuery<DB, TB, O> {
   let page = (query as SelectQuery<any, any, O>).clearOrderBy();
+
   for (const [index, name] of columns.entries()) {
     // The key is unique and never NULL; the columns before it may be NULL — last, in either direction.
-    page = index === columns.length - 1 ? page.orderBy(name, direction) : page.orderBy(name, (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast());
+    page =
+      index === columns.length - 1
+        ? page.orderBy(name, direction)
+        : page.orderBy(name, (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast());
   }
+
   page = page.limit(limit);
   if (after) page = page.where((eb) => rowsAfter(eb, columns, after, direction));
+
   return page as SelectQuery<DB, TB, O>;
 }
 
@@ -218,20 +258,32 @@ export function keyset<DB, TB extends keyof DB, O>(
  * a row value `(c1, c2) > (v1, v2)`, which never matches a NULL. After a NULL come only the rows with the same NULL and a later
  * value in the next column; after a value come the greater ones and the NULLs.
  */
-function rowsAfter(eb: ExpressionBuilder<any, any>, columns: readonly string[], values: readonly unknown[], direction: 'asc' | 'desc'): Expression<SqlBool> {
+function rowsAfter(
+  eb: ExpressionBuilder<any, any>,
+  columns: readonly string[],
+  values: readonly unknown[],
+  direction: 'asc' | 'desc',
+): Expression<SqlBool> {
   const operator = direction === 'asc' ? '>' : '<';
   const terms: Expression<SqlBool>[] = [];
+
   for (const [index, name] of columns.entries()) {
     const value = values[index];
-    const same = columns.slice(0, index).map((before, at) => (values[at] === null ? eb(before, 'is', null) : eb(before, '=', values[at])));
+    const same = columns
+      .slice(0, index)
+      .map((before, at) => (values[at] === null ? eb(before, 'is', null) : eb(before, '=', values[at])));
     const isKey = index === columns.length - 1;
+
     if (value === null) {
       if (isKey) break;
       continue; // nothing is after a NULL in this column (NULLs come last): only the next columns go on
     }
+
     const later = isKey ? eb(name, operator, value) : eb.or([eb(name, operator, value), eb(name, 'is', null)]);
+
     terms.push(same.length === 0 ? later : eb.and([...same, later]));
   }
+
   // Nothing after it (a NULL in the only column before the key cannot be): no row.
   return terms.length === 0 ? sql<SqlBool>`1 = 0` : eb.or(terms);
 }
@@ -242,17 +294,30 @@ function rowsAfter(eb: ExpressionBuilder<any, any>, columns: readonly string[], 
  */
 function cursorValue(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
+
   return typeof value === 'bigint' ? String(value) : value;
 }
 
 /** The values of a cursor of this list, one per column — undefined for anything else. */
-async function decodeCursor(encrypter: CursorEncrypter, cursor: string, context: string, columns: number): Promise<unknown[] | undefined> {
+async function decodeCursor(
+  encrypter: CursorEncrypter,
+  cursor: string,
+  context: string,
+  columns: number,
+): Promise<unknown[] | undefined> {
   let values: unknown;
+
   try {
     values = JSON.parse(await encrypter.decrypt(cursor, context));
   } catch {
     return undefined;
   }
+
   if (!Array.isArray(values) || values.length !== columns) return undefined;
-  return values.every((item) => item === null || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') ? values : undefined;
+
+  return values.every(
+    (item) => item === null || typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean',
+  )
+    ? values
+    : undefined;
 }

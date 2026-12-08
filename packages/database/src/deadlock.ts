@@ -5,6 +5,7 @@ export const DEADLOCK_ATTEMPTS = 3;
 export function isDeadlock(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
+
   return errno === 1213 && sqlState === '40001';
 }
 
@@ -16,6 +17,7 @@ export function isDeadlock(error: unknown): boolean {
 export function isLockUnavailable(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
+
   return (errno === 3572 || errno === 1205) && sqlState === 'HY000';
 }
 

@@ -23,13 +23,23 @@ export function StartSection() {
               Three commands <span className="serif-accent">to a running app.</span>
             </h2>
             <p>
-              The starter kit brings sign-in and registration, a home page, devtools, oxlint and Vitest. SQLite runs in a file, so no database server is needed. <code>--minimal</code> creates a blank app;{' '}
-              <code>--docker</code> adds container files. The app answers on http://localhost:3000.
+              The starter kit brings sign-in and registration, a home page, devtools, oxlint and Vitest. SQLite runs in a file, so
+              no database server is needed. <code>--minimal</code> creates a blank app; <code>--docker</code> adds container
+              files. The app answers on http://localhost:3000.
             </p>
             <div className="start-actions">
               <Link href="/docs/installation" className="button button--sand" prefetch>
                 Read the installation guide
-                <svg className="button-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                <svg
+                  className="button-arrow"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  aria-hidden="true"
+                >
                   <path d="M5 12h14M13 6l6 6-6 6" />
                 </svg>
               </Link>

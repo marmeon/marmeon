@@ -17,7 +17,9 @@ describe('the copy button is progressive enhancement', () => {
 
   it('CodeBlock with a caption is a figure.code with a figcaption around a div.code-block', () => {
     const markup = renderToString(createElement(CodeBlock, { html, caption: 'x.ts' }));
-    expect(markup).toMatch(/^<figure class="code"><figcaption><span class="code-caption">x\.ts<\/span><\/figcaption><div class="code-block"><div class="code-source">/);
+    expect(markup).toMatch(
+      /^<figure class="code"><figcaption><span class="code-caption">x\.ts<\/span><\/figcaption><div class="code-block"><div class="code-source">/,
+    );
     expect(markup).toContain(html);
     expect(markup).not.toContain('copy-button');
     expect(markup).not.toContain('aria-live');

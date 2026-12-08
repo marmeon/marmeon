@@ -9,12 +9,17 @@ import { boot, FakeWindow, ORIGIN, page, pageResponse, settle } from '../test-wi
 
 function tab(url = '/a') {
   const win = new FakeWindow(`${ORIGIN}${url}`);
+
   win.handler = (to, init) => {
     const { pathname } = new URL(to);
+
     // A form sent back with its errors (the server redirected back): the same page, its `errors` prop filled.
-    if (pathname === '/register' && init.method === 'POST') return pageResponse(page('/register', { errors: { email: ['The email is taken.'] } }, 'auth/Register'));
+    if (pathname === '/register' && init.method === 'POST')
+      return pageResponse(page('/register', { errors: { email: ['The email is taken.'] } }, 'auth/Register'));
+
     return pageResponse(page(pathname, { errors: {} }, 'pages/Other'));
   };
+
   return { win, ...boot(win, page(url, {}, 'pages/A')) };
 }
 
@@ -22,7 +27,18 @@ describe('the hook API — a feature: navigator.use(hooks)', () => {
   it('before: every visit of the navigator, with what it asked for — before its request', async () => {
     const { win, navigator } = tab();
     const seen: { url: string; method: string; only: readonly string[] | undefined; layer: boolean; requests: number }[] = [];
-    navigator.use(hooks).on('before', (event) => void seen.push({ url: event.url, method: event.method, only: event.options.only, layer: event.layer, requests: win.requests.length }));
+
+    navigator.use(hooks).on(
+      'before',
+      (event) =>
+        void seen.push({
+          url: event.url,
+          method: event.method,
+          only: event.options.only,
+          layer: event.layer,
+          requests: win.requests.length,
+        }),
+    );
     await navigator.visit('/users/2');
     await navigator.reload({ only: ['stats'] });
     await navigator.visit('/users/2/edit', { layer: true });
@@ -36,10 +52,12 @@ describe('the hook API — a feature: navigator.use(hooks)', () => {
   it('before: cancel() stops the visit — no request goes out, no visit event fires, the visit ends undefined', async () => {
     const { win, navigator } = tab();
     const events = vi.fn();
+
     for (const name of ['start', 'finish', 'cancel'] as const) navigator.on(name, events);
     const stop = navigator.use(hooks).on('before', (event) => {
       if (event.url.endsWith('/admin')) event.cancel();
     });
+
     expect(await navigator.visit('/admin')).toBeUndefined();
     expect(win.requests).toEqual([]); // the network counter: nothing was sent
     expect(events).not.toHaveBeenCalled();
@@ -56,6 +74,7 @@ describe('the hook API — a feature: navigator.use(hooks)', () => {
     const { navigator } = tab();
     const api = navigator.use(hooks);
     const later = vi.fn((event: BeforeVisit) => event.cancelled);
+
     api.on('before', (event) => event.cancel());
     api.on('before', later);
     await navigator.visit('/users/2');
@@ -64,6 +83,7 @@ describe('the hook API — a feature: navigator.use(hooks)', () => {
 
   it('before runs ahead of the guard: a visit the app stops asks nothing about unsaved changes', async () => {
     const { win, navigator } = tab();
+
     navigator.use(guard).add({ message: 'Unsaved changes' });
     navigator.use(hooks).on('before', (event) => event.cancel());
     await navigator.visit('/users/2');
@@ -74,9 +94,11 @@ describe('the hook API — a feature: navigator.use(hooks)', () => {
   it('before is for visits only — not for Back/Forward to a page memory let go of, deferred props or prefetches', async () => {
     const { win, navigator } = tab();
     const before = vi.fn();
+
     navigator.use(hooks).on('before', before);
     await navigator.use(prefetch).prefetch('/users/3');
-    win.handler = (to) => pageResponse({ ...page(new URL(to).pathname, {}, 'pages/Other'), deferredProps: { default: ['later'] } });
+    win.handler = (to) =>
+      pageResponse({ ...page(new URL(to).pathname, {}, 'pages/Other'), deferredProps: { default: ['later'] } });
     await navigator.reload({ async: true, only: ['x'] });
     await settle();
     expect(before).toHaveBeenCalledOnce(); // the reload — not the prefetch, not its deferred props
@@ -86,13 +108,18 @@ describe('the hook API — a feature: navigator.use(hooks)', () => {
   it('invalid: a visit that came back with validation errors — typed errors, where it went, the route name', async () => {
     const { navigator } = tab('/register');
     const invalid = vi.fn<(event: InvalidAnswer) => void>();
+
     navigator.use(hooks).on('invalid', invalid);
     await navigator.visit('/register', { method: 'post', data: { email: 'ada@example.com' }, name: 'register.store' });
     await navigator.visit('/users/2');
     expect(invalid).toHaveBeenCalledOnce();
-    expect(invalid.mock.calls[0]![0]).toEqual({ errors: { email: ['The email is taken.'] }, url: '/register', method: 'post', name: 'register.store' });
+    expect(invalid.mock.calls[0]![0]).toEqual({
+      errors: { email: ['The email is taken.'] },
+      url: '/register',
+      method: 'post',
+      name: 'register.store',
+    });
   });
-
 });
 
 // Type guarantees: the events and their payloads are typed — read the real messages by removing a directive.
@@ -110,6 +137,7 @@ function typed(api: ClientHooks, navigator: ReturnType<typeof tab>['navigator'])
   });
   api.on('invalid', (event) => {
     const errors: ValidationErrors = event.errors;
+
     void errors;
     // @ts-expect-error — an answer that came back cannot be cancelled
     event.cancel();
@@ -117,6 +145,8 @@ function typed(api: ClientHooks, navigator: ReturnType<typeof tab>['navigator'])
   // @ts-expect-error — a `before` listener gets a BeforeVisit, not an InvalidAnswer
   api.on('before', (event: InvalidAnswer) => void event);
   const off: () => void = api.on('invalid', () => {});
+
   off();
 }
+
 void typed;

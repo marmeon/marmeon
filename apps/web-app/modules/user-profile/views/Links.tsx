@@ -42,7 +42,10 @@ export default function Links({ owner, abilities, links }: Props) {
               </a>{' '}
               {link.featured && <strong>{t('links_page.featured')} </strong>}
               {abilities.update && (
-                <Link route={link.featured ? 'user-profile.links.unfeature' : 'user-profile.links.feature'} params={{ user: owner.public_id, link: link.id }}>
+                <Link
+                  route={link.featured ? 'user-profile.links.unfeature' : 'user-profile.links.feature'}
+                  params={{ user: owner.public_id, link: link.id }}
+                >
                   {link.featured ? t('links_page.unfeature') : t('links_page.feature')}
                 </Link>
               )}{' '}
@@ -82,7 +85,11 @@ export default function Links({ owner, abilities, links }: Props) {
 function RenameForm({ userId, link, onDone }: { userId: string; link: EditedLink; onDone: () => void }) {
   const t = useTranslation('user-profile');
   // The initial data is read once: `seen` stays what it was when the editor opened.
-  const form = useForm('user-profile.links.update', { label: link.label, seen: link.version }, { params: { user: userId, link: link.id } });
+  const form = useForm(
+    'user-profile.links.update',
+    { label: link.label, seen: link.version },
+    { params: { user: userId, link: link.id } },
+  );
   return (
     <form
       noValidate
@@ -91,13 +98,20 @@ function RenameForm({ userId, link, onDone }: { userId: string; link: EditedLink
         void form.submit({ onSuccess: onDone });
       }}
     >
-      <input aria-label={t('links_page.rename_label', { label: link.label })} value={form.data.label} onChange={(e) => (form.set('label', e.target.value), form.clearErrors('label'))} aria-invalid={!!form.errors.label} />{' '}
+      <input
+        aria-label={t('links_page.rename_label', { label: link.label })}
+        value={form.data.label}
+        onChange={(e) => (form.set('label', e.target.value), form.clearErrors('label'))}
+        aria-invalid={!!form.errors.label}
+      />{' '}
       <button>{t('links_page.rename_save')}</button>
       {form.errors.label && <small role="alert"> {form.errors.label}</small>}
       {form.conflict && (
         <small role="alert">
           {' '}
-          {form.conflict.current ? t('links_page.rename_theirs', { label: form.conflict.current.label }) : t('links_page.rename_gone')}{' '}
+          {form.conflict.current
+            ? t('links_page.rename_theirs', { label: form.conflict.current.label })
+            : t('links_page.rename_gone')}{' '}
           {/* Resolved by the user: keep the typed label on top of the link as it is now (its version), or give up. */}
           {form.conflict.current && (
             <button

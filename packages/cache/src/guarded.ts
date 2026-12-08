@@ -12,11 +12,13 @@ class DriverContractError extends TypeError {}
 
 function keyOf(what: string, value: unknown): string {
   if (typeof value !== 'string') throw new TypeError(`A ${what} is a string (got ${typeof value}).`);
+
   return value;
 }
 
 function ownerOf(value: unknown): string {
   if (typeof value !== 'string' || value === '') throw new TypeError('A lock owner is a non-empty string.');
+
   return value;
 }
 
@@ -36,10 +38,18 @@ export class GuardedStore implements CacheStore {
 
   constructor(driver: string, made: unknown, clock: Clock) {
     const missing = missingMembers(made, STORE_MEMBERS);
+
     if (typeof made !== 'object' || made === null || missing.length > 0) {
-      throw new CacheSetupError(withCode('S1', `The cache driver "${driver}" must return a store with ${STORE_MEMBERS.join(', ')}${missing.length > 0 ? ` — missing: ${missing.join(', ')}` : ''}.`));
+      throw new CacheSetupError(
+        withCode(
+          'S1',
+          `The cache driver "${driver}" must return a store with ${STORE_MEMBERS.join(', ')}${missing.length > 0 ? ` — missing: ${missing.join(', ')}` : ''}.`,
+        ),
+      );
     }
+
     const store = made as CacheStore;
+
     this.#store = store;
     this.#clock = clock;
     if (typeof store.prune === 'function') this.prune = () => store.prune!();
@@ -47,6 +57,7 @@ export class GuardedStore implements CacheStore {
 
   async read(key: string): Promise<CacheEntry | undefined> {
     const entry = await this.#store.read(keyOf('cache key', key));
+
     if (typeof entry !== 'object' || entry === null) return undefined;
     // An entry without a value has none to serve: it counts as absent.
     if (entry.value === undefined) return undefined;
@@ -54,12 +65,17 @@ export class GuardedStore implements CacheStore {
     if (entry.expires !== null && (typeof entry.expires !== 'number' || entry.expires <= this.#clock.now())) return undefined;
     // The caller gets a copy: changing what `get()` returned never changes what the driver holds.
     let value: unknown;
+
     try {
       value = decodeValue(encodeValue(entry.value, key));
     } catch (error) {
       // The cause is JSON.stringify()'s own error, not the S11 refusal: a contract breach carries no code.
-      throw new DriverContractError(`The cache driver's read() returned a value for "${key}" that has no JSON form — it must return what JSON.parse(JSON.stringify(value)) gives.`, { cause: error instanceof Error ? error.cause : undefined });
+      throw new DriverContractError(
+        `The cache driver's read() returned a value for "${key}" that has no JSON form — it must return what JSON.parse(JSON.stringify(value)) gives.`,
+        { cause: error instanceof Error ? error.cause : undefined },
+      );
     }
+
     return { value, expires: entry.expires };
   }
 
@@ -67,21 +83,27 @@ export class GuardedStore implements CacheStore {
     const name = keyOf('cache key', key);
     // The driver gets the value's JSON form, not the caller's object: no later mutation, no stateful toJSON() reaches it.
     const text = encodeValue(entry.value, name);
+
     return this.#store.write(name, { value: decodeValue(text), expires: entry.expires });
   }
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
     const name = keyOf('cache key', key);
     const text = encodeValue(entry.value, name);
+
     return (await this.#store.add(name, { value: decodeValue(text), expires: entry.expires })) === true;
   }
 
   async increment(key: string, by: number, expires: number | null): Promise<number> {
     const value = await this.#store.increment(keyOf('cache key', key), by, expires);
+
     // An integer outside the safe range (or ±Infinity) is a refusal at the bound: it goes on to the cache, which answers S11.
     if (typeof value !== 'number' || Number.isNaN(value) || (Number.isFinite(value) && !Number.isInteger(value))) {
-      throw new TypeError(`The cache driver's increment() returned ${String(value)} for "${key}" — it must return the new integer — or, when it refused a count past ±${COUNT_LIMIT}, a number outside that range.`);
+      throw new TypeError(
+        `The cache driver's increment() returned ${String(value)} for "${key}" — it must return the new integer — or, when it refused a count past ±${COUNT_LIMIT}, a number outside that range.`,
+      );
     }
+
     return value;
   }
 
@@ -107,10 +129,18 @@ export class GuardedLocks implements LockStore {
   /** `pruned`: whether this lock store is pruned on its own — false when the same object also is the store, which is pruned once. */
   constructor(driver: string, made: unknown, pruned: boolean) {
     const missing = missingMembers(made, LOCK_MEMBERS);
+
     if (typeof made !== 'object' || made === null || missing.length > 0) {
-      throw new CacheSetupError(withCode('S1', `The cache driver "${driver}" must return locks with ${LOCK_MEMBERS.join(', ')}${missing.length > 0 ? ` — missing: ${missing.join(', ')}` : ''}.`));
+      throw new CacheSetupError(
+        withCode(
+          'S1',
+          `The cache driver "${driver}" must return locks with ${LOCK_MEMBERS.join(', ')}${missing.length > 0 ? ` — missing: ${missing.join(', ')}` : ''}.`,
+        ),
+      );
     }
+
     const locks = made as LockStore;
+
     this.#locks = locks;
     if (pruned && typeof locks.prune === 'function') this.prune = () => locks.prune!();
   }
@@ -119,12 +149,14 @@ export class GuardedLocks implements LockStore {
     keyOf('lock name', name);
     ownerOf(owner);
     if (!Number.isFinite(expires)) throw new TypeError('A lock expires at a finite time.');
+
     return (await this.#locks.lock(name, owner, expires)) === true;
   }
 
   async unlock(name: string, owner: string): Promise<boolean> {
     keyOf('lock name', name);
     ownerOf(owner);
+
     return (await this.#locks.unlock(name, owner)) === true;
   }
 
@@ -134,6 +166,7 @@ export class GuardedLocks implements LockStore {
 
   async lockOwner(name: string): Promise<string | undefined> {
     const owner = await this.#locks.lockOwner(keyOf('lock name', name));
+
     return typeof owner === 'string' && owner !== '' ? owner : undefined;
   }
 }
@@ -141,10 +174,27 @@ export class GuardedLocks implements LockStore {
 /** What a cache driver's factory returned, as the cache gets it: both halves checked and wrapped. */
 export function guardDriver(driver: string, made: unknown, clock: Clock): CacheDriver {
   const pair = made as Partial<Record<'store' | 'locks', unknown>> | null | undefined;
-  if (typeof pair !== 'object' || pair === null || typeof pair.store !== 'object' || pair.store === null || typeof pair.locks !== 'object' || pair.locks === null) {
-    throw new CacheSetupError(withCode('S1', `The cache driver "${driver}" must return { store, locks }: the entries and the atomic locks. One object may be both.`));
+
+  if (
+    typeof pair !== 'object' ||
+    pair === null ||
+    typeof pair.store !== 'object' ||
+    pair.store === null ||
+    typeof pair.locks !== 'object' ||
+    pair.locks === null
+  ) {
+    throw new CacheSetupError(
+      withCode(
+        'S1',
+        `The cache driver "${driver}" must return { store, locks }: the entries and the atomic locks. One object may be both.`,
+      ),
+    );
   }
-  return { store: new GuardedStore(driver, pair.store, clock), locks: new GuardedLocks(driver, pair.locks, pair.locks !== pair.store) };
+
+  return {
+    store: new GuardedStore(driver, pair.store, clock),
+    locks: new GuardedLocks(driver, pair.locks, pair.locks !== pair.store),
+  };
 }
 
 /**
@@ -155,11 +205,15 @@ export function guardDriver(driver: string, made: unknown, clock: Clock): CacheD
  */
 export async function verifyDriver(driver: string, { store, locks }: CacheDriver, clock: Clock, prefix: string): Promise<void> {
   const fail = (what: string, cause?: unknown): never => {
-    throw new CacheSetupError(withCode('S1', `The cache driver "${driver}" breaks its contract: ${what}. See docs/drivers.md#cache-drivers.`), cause === undefined ? undefined : { cause });
+    throw new CacheSetupError(
+      withCode('S1', `The cache driver "${driver}" breaks its contract: ${what}. See docs/drivers.md#cache-drivers.`),
+      cause === undefined ? undefined : { cause },
+    );
   };
   const probe = `${prefix}marmeon-probe:${crypto.randomUUID()}`;
   const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
   const until = clock.now() + 60_000;
+
   try {
     if (!(await locks.lock(probe, first, until))) fail('lock() did not take a free lock');
     if (await locks.lock(probe, second, until)) fail('lock() gave a held lock to a second owner');
@@ -177,8 +231,10 @@ export async function verifyDriver(driver: string, { store, locks }: CacheDriver
     const counted = await store.read(probe).catch((error: unknown) => {
       if (!(error instanceof DriverContractError)) throw error;
       refused = error; // kept as the cause, so a driver's own TypeError is not lost behind the contract message
+
       return undefined;
     });
+
     if (counted?.value !== 1) fail('read() does not give back the count increment() wrote', refused);
   } finally {
     // Both run, and neither replaces the contract error above.

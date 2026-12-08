@@ -14,6 +14,7 @@ class Growing {
   static retryDelay(attempt: number, error: Error) {
     return error.message === '' ? undefined : { seconds: attempt };
   }
+
   handle(_payload: JobPayload<typeof Growing>): void {}
 }
 
@@ -41,6 +42,7 @@ class WrongAttempt {
   static retryDelay(_attempt: string, _error: Error) {
     return 5;
   }
+
   handle(): void {}
 }
 
@@ -54,6 +56,7 @@ class NarrowError {
   static retryDelay(_attempt: number, error: RateLimited) {
     return error.retryAfterSeconds;
   }
+
   handle(): void {}
 }
 

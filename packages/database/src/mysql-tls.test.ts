@@ -19,7 +19,29 @@ const directory = tempDir('marmeon-mysql-tls-');
 const certificate = (name: string) => {
   const key = join(directory, `${name}.key`);
   const crt = join(directory, `${name}.crt`);
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', crt, '-subj', '/CN=other.example', '-days', '1', '-addext', 'subjectAltName=DNS:other.example'], { stdio: 'ignore' });
+
+  execFileSync(
+    'openssl',
+    [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-keyout',
+      key,
+      '-out',
+      crt,
+      '-subj',
+      '/CN=other.example',
+      '-days',
+      '1',
+      '-addext',
+      'subjectAltName=DNS:other.example',
+    ],
+    { stdio: 'ignore' },
+  );
+
   return { key, crt };
 };
 
@@ -43,6 +65,7 @@ function handshake(): Buffer {
     Buffer.alloc(13, 'b'),
     Buffer.from('mysql_native_password\0'),
   ]);
+
   return Buffer.concat([Buffer.from([body.length & 0xff, (body.length >> 8) & 0xff, (body.length >> 16) & 0xff, 0]), body]);
 }
 
@@ -63,10 +86,12 @@ beforeAll(async () => {
         read() {},
         write: (chunk, _encoding, done) => void socket.write(chunk, done),
       });
+
       if (first.length > 36) wrapper.push(first.subarray(36));
       socket.on('data', (chunk) => wrapper.push(chunk));
       socket.on('end', () => wrapper.push(null));
       const secure = new TLSSocket(wrapper, { isServer: true, key: readFileSync(trusted.key), cert: readFileSync(trusted.crt) });
+
       secure.on('error', () => {});
       secure.on('secure', () => {
         secured += 1;
@@ -89,8 +114,13 @@ async function connect(parameters: string) {
   const before = secured;
   const url = `mysql://app:hunter2x@localhost:${port}/app?connect_timeout=5&${parameters}`;
   const connections = new Connections({ connections: { default: { driver: 'mysql', url } }, root: '/', logger: silent });
+
   try {
-    const error = await sql`select 1`.execute(connections.get()).then(() => undefined, (caught: unknown) => caught as Error);
+    const error = await sql`select 1`.execute(connections.get()).then(
+      () => undefined,
+      (caught: unknown) => caught as Error,
+    );
+
     return { error, secured: secured - before };
   } finally {
     await connections.destroy();
@@ -100,25 +130,35 @@ async function connect(parameters: string) {
 const ca = (path: string) => `ssl-ca=${encodeURIComponent(path)}`;
 
 describe('the TLS of a MySQL connection', () => {
-  it('VERIFY_IDENTITY refuses a certificate made for another name than the host, though the CA is trusted', { timeout: 30_000 }, async () => {
-    const { error } = await connect(`ssl-mode=VERIFY_IDENTITY&${ca(trusted.crt)}`);
-    expect(error).toBeInstanceOf(DatabaseConnectionError);
-    expect(error!.message).toMatch(/^\[marmeon:D11\] Could not connect to the database connection "default" \(mysql mysql:\/\/app:\*\*\*@localhost:\d+\/app\?ssl-mode=VERIFY_IDENTITY\): .*altnames/);
-    expect(error!.message).not.toContain('hunter2x');
-  });
+  it(
+    'VERIFY_IDENTITY refuses a certificate made for another name than the host, though the CA is trusted',
+    { timeout: 30_000 },
+    async () => {
+      const { error } = await connect(`ssl-mode=VERIFY_IDENTITY&${ca(trusted.crt)}`);
+
+      expect(error).toBeInstanceOf(DatabaseConnectionError);
+      expect(error!.message).toMatch(
+        /^\[marmeon:D11\] Could not connect to the database connection "default" \(mysql mysql:\/\/app:\*\*\*@localhost:\d+\/app\?ssl-mode=VERIFY_IDENTITY\): .*altnames/,
+      );
+      expect(error!.message).not.toContain('hunter2x');
+    },
+  );
 
   it('VERIFY_CA takes the same certificate: the CA is trusted, the name is not looked at', { timeout: 30_000 }, async () => {
     const { secured } = await connect(`ssl-mode=VERIFY_CA&${ca(trusted.crt)}`);
+
     expect(secured).toBe(1);
   });
 
   it('REQUIRED encrypts without verifying anything', { timeout: 30_000 }, async () => {
     const { secured } = await connect('ssl-mode=REQUIRED');
+
     expect(secured).toBe(1);
   });
 
   it('VERIFY_CA refuses a certificate of a CA it was not given', { timeout: 30_000 }, async () => {
     const { error, secured } = await connect(`ssl-mode=VERIFY_CA&${ca(stranger.crt)}`);
+
     expect(secured).toBe(0);
     expect(error).toBeInstanceOf(DatabaseConnectionError);
     expect(error!.message).toMatch(/self[- ]signed|unable to verify|certificate/i);

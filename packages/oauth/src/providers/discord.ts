@@ -17,19 +17,22 @@ export const discord: OAuthProviderFactory = defineOAuthProvider<Readonly<Record
   pkce: true,
   profile: async ({ http, tokens }) => {
     const answer = await http.json('https://discord.com/api/users/@me', { bearer: tokens.accessToken });
+
     return typeof answer === 'object' && answer !== null && !Array.isArray(answer) ? (answer as Record<string, unknown>) : {};
   },
   mapUser: (user) => {
     const id = textOf(user.id) ?? '';
     const email = textOf(user.email);
     const hash = textOf(user.avatar);
+
     return {
       id,
       email,
       emailVerified: email !== null && user.verified === true,
       name: textOf(user.global_name),
       nickname: textOf(user.username),
-      avatar: hash !== null && HASH.test(hash) && SNOWFLAKE.test(id) ? `https://cdn.discordapp.com/avatars/${id}/${hash}.png` : null,
+      avatar:
+        hash !== null && HASH.test(hash) && SNOWFLAKE.test(id) ? `https://cdn.discordapp.com/avatars/${id}/${hash}.png` : null,
     };
   },
 });

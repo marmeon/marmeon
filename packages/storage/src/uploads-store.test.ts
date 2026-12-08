@@ -30,7 +30,8 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
   let uploadsDisk: MemoryDisk;
   let uploads: TemporaryUploads;
 
-  const memory = (name: string, Disk: typeof MemoryDisk = MemoryDisk) => new Disk({ name, visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock });
+  const memory = (name: string, Disk: typeof MemoryDisk = MemoryDisk) =>
+    new Disk({ name, visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock });
 
   beforeEach(async () => {
     directory = tempDir('marmeon-uploads-store-');
@@ -58,21 +59,35 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
   });
 
   const stream = () => new ReadableStream<Uint8Array>({ start: (controller) => (controller.enqueue(PNG), controller.close()) });
+
   /** A token of an upload that arrived and was checked. */
   async function sent() {
-    const { token } = await uploads.target({ route: SCOPE.route, field: SCOPE.field, rule: { maxBytes: 1000, mime: undefined }, session: 's', name: 'a.png', size: PNG.byteLength });
+    const { token } = await uploads.target({
+      route: SCOPE.route,
+      field: SCOPE.field,
+      rule: { maxBytes: 1000, mime: undefined },
+      session: 's',
+      name: 'a.png',
+      size: PNG.byteLength,
+    });
+
     await uploads.receive(token.slice(3, 39), 's', stream(), undefined);
+
     return token;
   }
+
   async function found(token: string): Promise<TemporaryUpload> {
     const upload = await uploads.resolve(token, SCOPE);
+
     expect(upload).toBeInstanceOf(TemporaryUpload);
+
     return upload as TemporaryUpload;
   }
 
   it('a directory that is no valid key throws before the upload is used up: the same upload stores afterwards', async () => {
     const target = memory('public');
     const upload = await found(await sent());
+
     await expect(upload.store(target, '../x')).rejects.toThrow(InvalidKeyError);
     await expect(upload.store(target, 'x'.repeat(1000))).rejects.toThrow(InvalidKeyError);
     expect(await upload.bytes()).toEqual(PNG);
@@ -80,13 +95,17 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
     target.assertCount(1);
   });
 
-  it.each([undefined, null, {}, 'public'])('a call with %j instead of a disk throws a TypeError before the upload is used up', async (notADisk) => {
-    const target = memory('public');
-    const upload = await found(await sent());
-    await expect(upload.store(notADisk as never)).rejects.toThrow(TypeError);
-    expect(await upload.store(target)).toMatch(/^[a-z2-7]{26}\./);
-    target.assertCount(1);
-  });
+  it.each([undefined, null, {}, 'public'])(
+    'a call with %j instead of a disk throws a TypeError before the upload is used up',
+    async (notADisk) => {
+      const target = memory('public');
+      const upload = await found(await sent());
+
+      await expect(upload.store(notADisk as never)).rejects.toThrow(TypeError);
+      expect(await upload.store(target)).toMatch(/^[a-z2-7]{26}\./);
+      target.assertCount(1);
+    },
+  );
 
   it('of two submits racing, one with a wrong directory, the valid one stores the file', async () => {
     const target = memory('public');
@@ -94,6 +113,7 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
     const bad = await found(token);
     const good = await found(token);
     const [first, second] = await Promise.allSettled([bad.store(target, '../x'), good.store(target, 'ok')]);
+
     expect(first.status).toBe('rejected');
     expect((first as PromiseRejectedResult).reason).toBeInstanceOf(InvalidKeyError);
     expect(second.status).toBe('fulfilled');
@@ -106,8 +126,10 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
     const a = await found(token);
     const b = await found(token);
     const results = await Promise.allSettled([a.store(target, 'ok'), b.store(target, 'ok')]);
+
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+
     expect(refused.reason).toBeInstanceOf(ValidationError);
     target.assertCount(1);
   });
@@ -116,8 +138,10 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
     const target = memory('public', BrokenDisk);
     const token = await sent();
     const upload = await found(token);
+
     await expect(upload.store(target, 'ok')).rejects.toThrow('the disk is full');
     const again = await uploads.resolve(token, SCOPE);
+
     expect(again).toBeInstanceOf(RejectedUpload);
     expect((again as RejectedUpload).problem).toBe('used');
     uploadsDisk.assertCount(1);
@@ -130,12 +154,15 @@ describe.each(uploadDrivers)('store() checks its target before it uses the uploa
     const token = await sent();
     const upload = await found(token);
     const move = uploadsDisk.move.bind(uploadsDisk);
+
     uploadsDisk.move = async () => {
       throw new Error('the move failed');
     };
+
     await expect(upload.store(uploadsDisk, 'ok')).rejects.toThrow('the move failed');
     uploadsDisk.move = move;
     const again = await uploads.resolve(token, SCOPE);
+
     expect(again).toBeInstanceOf(RejectedUpload);
     expect((again as RejectedUpload).problem).toBe('used');
     uploadsDisk.assertCount(1);

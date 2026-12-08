@@ -10,13 +10,33 @@ export interface HelpPage {
 const PAGES: Readonly<Record<string, readonly HelpPage[]>> = {
   en: [
     { id: 'start', path: 'getting-started', title: 'Getting started', body: 'Create an account, then open the dashboard.' },
-    { id: 'install', path: 'getting-started/install', title: 'Install', body: 'Install the packages with pnpm and run the app with marmeon dev.' },
+    {
+      id: 'install',
+      path: 'getting-started/install',
+      title: 'Install',
+      body: 'Install the packages with pnpm and run the app with marmeon dev.',
+    },
     { id: 'passkeys', path: 'accounts/passkeys', title: 'Passkeys', body: 'Sign in with your device instead of a password.' },
   ],
   de: [
-    { id: 'start', path: 'erste-schritte', title: 'Erste Schritte', body: 'Legen Sie ein Konto an und öffnen Sie dann das Dashboard.' },
-    { id: 'install', path: 'erste-schritte/installation', title: 'Installation', body: 'Installieren Sie die Pakete mit pnpm und starten Sie die App mit marmeon dev.' },
-    { id: 'passkeys', path: 'konto/passkeys', title: 'Passkeys', body: 'Melden Sie sich mit Ihrem Gerät an statt mit einem Passwort.' },
+    {
+      id: 'start',
+      path: 'erste-schritte',
+      title: 'Erste Schritte',
+      body: 'Legen Sie ein Konto an und öffnen Sie dann das Dashboard.',
+    },
+    {
+      id: 'install',
+      path: 'erste-schritte/installation',
+      title: 'Installation',
+      body: 'Installieren Sie die Pakete mit pnpm und starten Sie die App mit marmeon dev.',
+    },
+    {
+      id: 'passkeys',
+      path: 'konto/passkeys',
+      title: 'Passkeys',
+      body: 'Melden Sie sich mit Ihrem Gerät an statt mit einem Passwort.',
+    },
   ],
 };
 
@@ -53,9 +73,11 @@ export class HelpPages {
 
   /** The page in every language that has it, by language. */
   versionsOf(page: HelpPage): Readonly<Record<string, HelpPage>> {
-    return Object.fromEntries(this.languages().flatMap((locale) => {
-      const version = this.inLanguage(page, locale);
-      return version ? [[locale, version] as const] : [];
-    }));
+    return Object.fromEntries(
+      this.languages().flatMap((locale) => {
+        const version = this.inLanguage(page, locale);
+        return version ? [[locale, version] as const] : [];
+      }),
+    );
   }
 }

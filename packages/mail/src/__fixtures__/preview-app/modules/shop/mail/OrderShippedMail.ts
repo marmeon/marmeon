@@ -15,11 +15,16 @@ export class OrderShippedMail implements Mailable {
   }
 
   envelope() {
-    return { to: { address: 'ada@example.com', name: 'Ada' }, subject: this.#locale === 'de' ? 'Deine Bestellung ist unterwegs' : 'Your order shipped' };
+    return {
+      to: { address: 'ada@example.com', name: 'Ada' },
+      subject: this.#locale === 'de' ? 'Deine Bestellung ist unterwegs' : 'Your order shipped',
+    };
   }
 
   content() {
-    return fromHtml(html`<p>Hello ${this.#name}</p><p><a href="${'https://shop.test/orders/1'}">Track it</a></p><script>alert(1)</script>`);
+    return fromHtml(
+      html`<p>Hello ${this.#name}</p><p><a href="${'https://shop.test/orders/1'}">Track it</a></p><script>alert(1)</script>`,
+    );
   }
 }
 
@@ -28,6 +33,7 @@ export class InternalMail implements Mailable {
   envelope() {
     return { to: 'ops@example.com', subject: 'internal' };
   }
+
   content() {
     return { html: '<p>x</p>', text: 'x' };
   }

@@ -16,7 +16,10 @@ export const SiteConfig = defineConfig('site', {
      * The Fathom Analytics site id (uppercase letters and digits). Empty: no analytics. Set, it is loaded in production only —
      * development and test never send a pageview — and the Content-Security-Policy names Fathom's origin for scripts.
      */
-    SITE_FATHOM_SITE: env.string().regex(new RegExp(`^$|${FATHOM_SITE_PATTERN.source}`), 'must be a Fathom site id (uppercase letters and digits) or empty').default(''),
+    SITE_FATHOM_SITE: env
+      .string()
+      .regex(new RegExp(`^$|${FATHOM_SITE_PATTERN.source}`), 'must be a Fathom site id (uppercase letters and digits) or empty')
+      .default(''),
     NODE_ENV: env.string().default('production'),
   }),
   resolve: (e) => ({

@@ -11,14 +11,37 @@ export function GuestFields({ form }: { form: FormPart<StoreGuestLabController, 
       <p>
         <label htmlFor="name">Name</label>
         <br />
-        <input id="name" name="name" value={form.data.name} onChange={(event) => form.set('name', event.target.value)} aria-invalid={!!form.errors.name} />
-        {form.errors.name && <small role="alert" data-error="name"> {form.errors.name}</small>}
+        <input
+          id="name"
+          name="name"
+          value={form.data.name}
+          onChange={(event) => form.set('name', event.target.value)}
+          aria-invalid={!!form.errors.name}
+        />
+        {form.errors.name && (
+          <small role="alert" data-error="name">
+            {' '}
+            {form.errors.name}
+          </small>
+        )}
       </p>
       <p>
         <label htmlFor="email">E-mail</label>
         <br />
-        <input id="email" name="email" type="email" value={form.data.email} onChange={(event) => form.set('email', event.target.value)} aria-invalid={!!form.errors.email} />
-        {form.errors.email && <small role="alert" data-error="email"> {form.errors.email}</small>}
+        <input
+          id="email"
+          name="email"
+          type="email"
+          value={form.data.email}
+          onChange={(event) => form.set('email', event.target.value)}
+          aria-invalid={!!form.errors.email}
+        />
+        {form.errors.email && (
+          <small role="alert" data-error="email">
+            {' '}
+            {form.errors.email}
+          </small>
+        )}
       </p>
     </>
   );

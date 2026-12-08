@@ -93,18 +93,27 @@ describe('the middleware of a package guard', () => {
     'confirmedSecondFactor()': OfficeGuard.confirmedSecondFactor({ verify: 'b' } as never) as Injectable,
   };
 
-  it.each(Object.entries(middleware))('%s is injected with its own guard\'s context, never the app\'s, and nothing a guard owns besides', (_name, Class) => {
-    expect(Class.inject?.[0]).toBe(context);
-    expect(Class.inject?.[0]).not.toBe(GuardContext);
-    expect(Class.inject!.slice(1).filter((key) => OWNED_BY_A_GUARD.includes(key))).toEqual([]);
-  });
+  it.each(Object.entries(middleware))(
+    "%s is injected with its own guard's context, never the app's, and nothing a guard owns besides",
+    (_name, Class) => {
+      expect(Class.inject?.[0]).toBe(context);
+      expect(Class.inject?.[0]).not.toBe(GuardContext);
+      expect(Class.inject!.slice(1).filter((key) => OWNED_BY_A_GUARD.includes(key))).toEqual([]);
+    },
+  );
 
-  it.each(Object.entries(middleware))('%s asks the request for the route\'s guard', (_name, Class) => {
+  it.each(Object.entries(middleware))("%s asks the request for the route's guard", (_name, Class) => {
     expect(Class.inject).toContain(RequestGuard);
   });
 
-  it('is the app\'s own context for the app\'s middleware, and each takes the request\'s guard as well', () => {
-    for (const Class of [authenticate(), guest(), confirmedPassword(), twoFactor({ setup: 'a', verify: 'b' } as never), confirmedSecondFactor({ verify: 'b' } as never)] as Injectable[]) {
+  it("is the app's own context for the app's middleware, and each takes the request's guard as well", () => {
+    for (const Class of [
+      authenticate(),
+      guest(),
+      confirmedPassword(),
+      twoFactor({ setup: 'a', verify: 'b' } as never),
+      confirmedSecondFactor({ verify: 'b' } as never),
+    ] as Injectable[]) {
       expect(Class.inject?.[0]).toBe(GuardContext);
       expect(Class.inject).toContain(RequestGuard);
     }
@@ -123,20 +132,37 @@ describe('the sources of the guard services', () => {
       if (Array.isArray(node)) return node.forEach(visit);
       if (typeof node !== 'object' || node === null) return;
       const current = node as Node;
+
       if (current.type === 'MethodDefinition' && current.kind === 'constructor') {
         const params: Node[] = current.value.params;
+
         if (params[0] && source.slice(params[0].start, params[0].end).includes(': GuardContext')) found.push({ source, params });
       }
+
       for (const value of Object.values(current)) if (typeof value === 'object') visit(value);
     };
+
     visit(parseSync(path.pathname, source).program);
+
     return found;
   }
 
   // `buildForGuard()` cannot see a default value (`Class.length` stops before it, and the injection list does too), so the sources must have none.
   it('have no optional or defaulted constructor parameter', () => {
-    const files = ['./auth.ts', './account-sessions.ts', './new-password.ts', './password-reset.ts', './live-audience.ts', './middleware.ts', './two-factor/two-factor.ts', './two-factor/middleware.ts', './two-factor/confirmed.ts', './passkeys/passkeys.ts'];
+    const files = [
+      './auth.ts',
+      './account-sessions.ts',
+      './new-password.ts',
+      './password-reset.ts',
+      './live-audience.ts',
+      './middleware.ts',
+      './two-factor/two-factor.ts',
+      './two-factor/middleware.ts',
+      './two-factor/confirmed.ts',
+      './passkeys/passkeys.ts',
+    ];
     const constructors = files.flatMap(guardConstructors);
+
     // Auth, AccountSessions, NewPassword, PasswordBroker, SignInAudience and the three middleware classes, then TwoFactor, Passkeys and their two middleware classes.
     expect(constructors.length).toBe(12);
     for (const { source, params } of constructors) {
@@ -153,11 +179,18 @@ describe('the events of the guard services', () => {
   const sourceDirectory = fileURLToPath(new URL('.', import.meta.url));
   /** Every non-test source file of the package, as a path relative to `src/`. */
   const files = readdirSync(sourceDirectory, { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts') && !file.endsWith('.test-d.ts') && !file.split('/').includes('test-helpers'))
+    .filter(
+      (file) =>
+        file.endsWith('.ts') &&
+        !file.endsWith('.test.ts') &&
+        !file.endsWith('.test-d.ts') &&
+        !file.split('/').includes('test-helpers'),
+    )
     .map((file) => `./${file}`)
     .toSorted();
 
-  const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && typeof (value as Node).type === 'string';
+  const isNode = (value: unknown): value is Node =>
+    typeof value === 'object' && value !== null && typeof (value as Node).type === 'string';
 
   /** Calls `visit` for `node` and everything below it. */
   function walk(node: unknown, parent: Node | undefined, visit: (node: Node, parent: Node | undefined) => void): void {
@@ -177,18 +210,24 @@ describe('the events of the guard services', () => {
       property !== undefined &&
       ((property.type === 'Identifier' && property.name === 'dispatch') ||
         (property.type === 'Literal' && property.value === 'dispatch') ||
-        (property.type === 'TemplateLiteral' && property.expressions.length === 0 && property.quasis[0]?.value?.cooked === 'dispatch'));
+        (property.type === 'TemplateLiteral' &&
+          property.expressions.length === 0 &&
+          property.quasis[0]?.value?.cooked === 'dispatch'));
     const isBare = (node: Node) => node.computed !== true || node.property?.type !== 'Identifier';
+
     walk(parseSync(path, source).program, undefined, (node) => {
       if (node.type === 'MemberExpression' && named(node.property) && isBare(node)) nodes.push(node);
-      else if (node.type === 'Property' && named(node.key) && (node.computed !== true || node.key?.type !== 'Identifier')) nodes.push(node);
+      else if (node.type === 'Property' && named(node.key) && (node.computed !== true || node.key?.type !== 'Identifier'))
+        nodes.push(node);
     });
+
     return nodes;
   }
 
   function dispatchNodes(file: string): { source: string; nodes: Node[] } {
     const path = new URL(file, import.meta.url);
     const source = readFileSync(path, 'utf8');
+
     return { source, nodes: dispatchNodesIn(source, path.pathname) };
   }
 
@@ -210,6 +249,7 @@ describe('the events of the guard services', () => {
 
   const dispatchUses = (file: string): string[] => {
     const { source, nodes } = dispatchNodes(file);
+
     return nodes.map((node) => `${file}: ${source.slice(node.start, node.start + 60)}`);
   };
 
@@ -235,9 +275,11 @@ describe('the events of the guard services', () => {
 
   it('has the one dispatch of guard-context.ts inside dispatchForGuard()', () => {
     const { source, nodes } = dispatchNodes('./guard-context.ts');
+
     expect(nodes).toHaveLength(1);
     const program = parseSync(fileURLToPath(new URL('./guard-context.ts', import.meta.url)), source).program;
     let helper: Node | undefined;
+
     walk(program, undefined, (node) => {
       if (node.type === 'FunctionDeclaration' && node.id?.name === 'dispatchForGuard') helper = node;
     });
@@ -249,6 +291,7 @@ describe('the events of the guard services', () => {
 describe('dispatchForGuard()', () => {
   const recording = () => {
     const seen: object[] = [];
+
     return { seen, events: { dispatch: async (event: object) => void seen.push(event) } as unknown as EventDispatcher };
   };
 
@@ -257,6 +300,7 @@ describe('dispatchForGuard()', () => {
     const [a, b] = [{ a: 1 }, { b: 2 }];
     const guard = { dispatched: (event: object) => (event === raised ? [a, b] : []) } as unknown as GuardContext;
     const { seen, events } = recording();
+
     await dispatchForGuard(guard, events, raised);
     expect(seen).toEqual([a, b]);
     expect(seen[0]).toBe(a);
@@ -266,6 +310,7 @@ describe('dispatchForGuard()', () => {
   it('dispatches nothing when the guard answers none', async () => {
     const guard = { dispatched: () => [] } as unknown as GuardContext;
     const { seen, events } = recording();
+
     await dispatchForGuard(guard, events, {});
     expect(seen).toEqual([]);
   });
@@ -287,6 +332,7 @@ describe('buildForGuard()', () => {
     const container = new Container();
     const context = guardContext();
     const built = buildForGuard(Service, container, context);
+
     expect(built.guard).toBe(context);
     expect(built.dep).toBeInstanceOf(Dep);
   });
@@ -312,6 +358,7 @@ describe('AppGuardContext', () => {
   it('has the names of the app guard, and dispatches every event as it is', () => {
     const context = contextOf(new Container());
     const event = new Date();
+
     expect(context.names).toBe(APP_GUARD_NAMES);
     expect(context.dispatched(event)).toEqual([event]);
   });
@@ -320,6 +367,7 @@ describe('AppGuardContext', () => {
     const container = new Container();
     const context = contextOf(container);
     const users = new MemoryUsers<AuthUser & { id: number }>() as UserProvider;
+
     container.instance(UserProvider, users);
     expect(context.users()).toBe(users);
     container.instance(UserProvider, new MemoryUsers() as UserProvider);
@@ -328,11 +376,13 @@ describe('AppGuardContext', () => {
 
   it('keeps one TwoFactorState, like the provider', () => {
     const context = contextOf(new Container().singleton(TwoFactorState, NoTwoFactorState));
+
     expect(context.factors()).toBe(context.factors());
   });
 
   it('has no change-of-address store or user sessions until the app binds them', () => {
     const context = contextOf(new Container());
+
     expect(context.emailChanges()).toBeUndefined();
     expect(context.userSessions()).toBeUndefined();
     expect(context.passkeyStore()).toBeUndefined();
@@ -340,17 +390,21 @@ describe('AppGuardContext', () => {
 });
 
 describe('PackageGuardContext', () => {
-  it('dispatches the guard\'s own event for what a service raised, and nothing for what the guard has none of', () => {
+  it("dispatches the guard's own event for what a service raised, and nothing for what the guard has none of", () => {
     const Office = defineGuard('office', { users: MemoryUsers as never, tablePrefix: 'office_', twoFactor: TwoFactor });
     const container = new Container();
+
     (Office as unknown as Guard).register(container);
     const context = container.make((Office as unknown as Guard).tokens.context) as GuardContext;
     const ada = { id: 1, name: 'Ada', email: 'ada@example.com' } as AuthUser;
     const dispatched = context.dispatched(new SignedIn(ada));
+
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0]).toBeInstanceOf(Office.events.SignedIn);
     expect(dispatched[0]).not.toBeInstanceOf(SignedIn);
-    expect(context.dispatched(new EverySessionEnded({ accounts: 0, resetTokens: 0, accessTokens: 0, signIns: 0 }, new Date()))).toEqual([]);
+    expect(
+      context.dispatched(new EverySessionEnded({ accounts: 0, resetTokens: 0, accessTokens: 0, signIns: 0 }, new Date())),
+    ).toEqual([]);
   });
 });
 
@@ -361,7 +415,13 @@ describe('Auth for a guard', () => {
 
   const authFor = (session: Session, names: typeof APP_GUARD_NAMES, users: MemoryUsers<typeof ada>) =>
     new Auth(
-      guardContext({ names, users: users as UserProvider, signIns: signInStore({ create: async () => 'S'.repeat(22), seen: async () => true }), fingerprints, signInThrottle: NO_LOGIN_LIMITS }),
+      guardContext({
+        names,
+        users: users as UserProvider,
+        signIns: signInStore({ create: async () => 'S'.repeat(22), seen: async () => true }),
+        fingerprints,
+        signInThrottle: NO_LOGIN_LIMITS,
+      }),
       session,
       {} as never,
       { dispatch: async () => {} } as never,
@@ -377,10 +437,13 @@ describe('Auth for a guard', () => {
 
   it('keeps its sign-in under its own keys and the app guard, on the same session and the same id, sees nobody', async () => {
     const session = new Session(new MemorySessionStore(), { lifetimeMinutes: 120 } as SessionConfig, plainSessionCodec);
+
     await session.start();
     const office = new MemoryUsers<typeof ada>();
+
     office.add(ada);
     const app = new MemoryUsers<typeof ada>();
+
     app.add({ ...ada, name: 'Another Ada' });
 
     expect(await authFor(session, guardNames('office'), office).signIn(ada)).toBe('signed-in');
@@ -393,8 +456,10 @@ describe('Auth for a guard', () => {
 
   it('asks the users of its context, not those of another guard', async () => {
     const session = new Session(new MemorySessionStore(), { lifetimeMinutes: 120 } as SessionConfig, plainSessionCodec);
+
     await session.start();
     const office = new MemoryUsers<typeof ada>();
+
     office.add(ada);
     await authFor(session, guardNames('office'), office).signIn(ada);
 

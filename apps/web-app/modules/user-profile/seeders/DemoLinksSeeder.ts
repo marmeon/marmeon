@@ -10,7 +10,12 @@ export class DemoLinksSeeder {
     // Listed by `created_at`: a UUIDv7 id orders by the millisecond only, so rows made together get their own times.
     const earlier = new Date(Date.now() - 1000).toISOString();
     const made = [
-      await links.create({ user_id: ada.id, label: 'Notes on the Analytical Engine', url: 'https://en.wikipedia.org/wiki/Note_G', created_at: earlier }),
+      await links.create({
+        user_id: ada.id,
+        label: 'Notes on the Analytical Engine',
+        url: 'https://en.wikipedia.org/wiki/Note_G',
+        created_at: earlier,
+      }),
       await links.create({ user_id: ada.id, label: 'Ada (language)', url: 'https://ada-lang.io' }),
     ];
     output?.info(`Made ${made.length} profile links for ada@example.com.`);

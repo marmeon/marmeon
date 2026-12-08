@@ -25,7 +25,11 @@ const profile = (user: User) => `/users/${user.public_id}`;
 
 /** Saves the profile without following the redirect: the message waits in the session — for the browser that has the cookie. */
 async function saved() {
-  const response = await app.actingAs(ada).put(profile(ada), { json: { name: 'Ada King', bio: '' } }).assertRedirect(profile(ada)).assertNoFlash();
+  const response = await app
+    .actingAs(ada)
+    .put(profile(ada), { json: { name: 'Ada King', bio: '' } })
+    .assertRedirect(profile(ada))
+    .assertNoFlash();
   response.assertFlashed('toast', { kind: 'success', message: 'Profile saved.' });
   return app.withCookie('marmeon_session', response.cookie('marmeon_session')!);
 }
@@ -43,7 +47,10 @@ describe('flash messages: taken only by an answer that is shown', () => {
 
   it('a partial reload delivers what waits — whatever props it asks for (a form sent with `only` lost it)', async () => {
     const browser = await saved();
-    const partial = await browser.reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] }).get(profile(ada)).assertOk();
+    const partial = await browser
+      .reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] })
+      .get(profile(ada))
+      .assertOk();
     expect(Object.keys(partial.page()!.props).sort()).toEqual(['_conflict', 'activity', 'errors']);
     partial.assertFlash('toast', { message: 'Profile saved.' });
   });
@@ -51,21 +58,34 @@ describe('flash messages: taken only by an answer that is shown', () => {
   it('delivered once — the next page, partial reload or deferred load brings it no more', async () => {
     const browser = await saved();
     await browser.navigating().get(profile(ada)).assertFlash('toast');
-    await browser.reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] }).get(profile(ada)).assertNoFlash();
+    await browser
+      .reloading<ShowUserProfileController>('user-profile/Show', { only: ['activity'] })
+      .get(profile(ada))
+      .assertNoFlash();
     await browser.navigating().get(profile(ada)).assertNoFlash();
   });
 
   it('a layer’s answer delivers it — and a deep link’s document carries it on the page, not in the layer', async () => {
     const layered = await saved();
-    await layered.layering().get(`${profile(ada)}/edit`).assertOk().assertFlash('toast', { message: 'Profile saved.' });
+    await layered
+      .layering()
+      .get(`${profile(ada)}/edit`)
+      .assertOk()
+      .assertFlash('toast', { message: 'Profile saved.' });
     const deep = await saved();
-    const document = await deep.get(`${profile(ada)}/edit`, { headers: { accept: 'text/html' } }).assertOk().assertFlash('toast');
+    const document = await deep
+      .get(`${profile(ada)}/edit`, { headers: { accept: 'text/html' } })
+      .assertOk()
+      .assertFlash('toast');
     expect(document.layers().map((layer) => layer.flash)).toEqual([undefined]);
   });
 
   it('a response with a message is never kept by a cache — a document from the HTTP cache would fire it again', async () => {
     const out = await app.actingAs(ada).post('/logout').assertRedirect('/login');
-    const login = await app.withCookie('marmeon_session', out.cookie('marmeon_session')!).get('/login', { headers: { accept: 'text/html' } }).assertOk();
+    const login = await app
+      .withCookie('marmeon_session', out.cookie('marmeon_session')!)
+      .get('/login', { headers: { accept: 'text/html' } })
+      .assertOk();
     login.assertFlash('toast', { message: 'You have been signed out.' }).assertHeader('cache-control', 'no-store');
   });
 

@@ -94,7 +94,15 @@ export const PREFETCHED = slot(
 /** The links that prefetch when they scroll into view, by element — a slot of the document: dropped when it is left. */
 const VIEWPORT = slot(
   'viewport',
-  (): Viewport => ({ observer: undefined, watched: new Map(), queue: [], running: 0, started: 0, pageUrl: undefined, stopVisible: undefined }),
+  (): Viewport => ({
+    observer: undefined,
+    watched: new Map(),
+    queue: [],
+    running: 0,
+    started: 0,
+    pageUrl: undefined,
+    stopVisible: undefined,
+  }),
   (viewport) => {
     for (const watched of viewport.watched.values()) clearTimeout(watched.timer);
     viewport.observer?.disconnect();
@@ -141,9 +149,11 @@ export class Prefetches {
    */
   prefetch(url: string, options: PrefetchOptions = {}): Promise<void> {
     const plan = this.#plan(url, options);
+
     if (!plan) return Promise.resolve();
     const { path, key } = plan;
     const existing = this.#pages.peek(key);
+
     if (existing && !existing.expired()) return existing.page.then(() => undefined);
 
     const cacheForMs = options.cacheForMs ?? DEFAULT_PREFETCH_CACHE_FOR_MS;
@@ -155,13 +165,16 @@ export class Prefetches {
         // Kept from when it arrived; nothing to keep → the visit asks the server.
         if (page && this.#pages.peek(key) === entry) entry.expiresAt = Date.now() + cacheForMs;
         else if (this.#pages.peek(key) === entry) this.#pages.delete(key);
+
         return page;
       }),
       expiresAt: Infinity,
       expired: () => Date.now() >= entry.expiresAt,
       settled: false,
     };
+
     this.#pages.set(key, entry);
+
     return entry.page.then(() => undefined);
   }
 
@@ -172,12 +185,21 @@ export class Prefetches {
     // Never anything but a GET — whatever a caller passes (a form, an action, is no page to fetch ahead) — and never once the
     // document was left, nor from another site.
     const method = (options as { method?: unknown }).method;
-    if (this.#core.left || (method !== undefined && String(method).toLowerCase() !== 'get') || target.origin !== window.location.origin) return undefined;
+
+    if (
+      this.#core.left ||
+      (method !== undefined && String(method).toLowerCase() !== 'get') ||
+      target.origin !== window.location.origin
+    )
+      return undefined;
     const { url: path } = buildRequest(target, 'get', options.data);
+
     if (path === page.url && !options.layer) return undefined;
     // Its visit went already (a press loaded this code, and the click came first): it asks the server itself.
     const visiting = this.#core.navigator.visiting;
+
     if (visiting && !visiting.async && visiting.url === path) return undefined;
+
     return { path, key: prefetchKey(path, options.layer === true) };
   }
 
@@ -189,20 +211,38 @@ export class Prefetches {
    * target the same way (`<Link preload="viewport">`) — it asks the server nothing, and takes its place in the same queue and the
    * same concurrency, but it counts for none of the 20; with no `url` that is all the link does.
    */
-  observe(element: Element, url: string | undefined, options: PrefetchOptions = {}, preload?: () => Promise<unknown>): () => void {
+  observe(
+    element: Element,
+    url: string | undefined,
+    options: PrefetchOptions = {},
+    preload?: () => Promise<unknown>,
+  ): () => void {
     const { window } = this.#core;
     const Observer = window.IntersectionObserver;
-    if (this.#core.left || !Observer || (url !== undefined && new URL(url, window.location.href).origin !== window.location.origin)) return () => {};
+
+    if (
+      this.#core.left ||
+      !Observer ||
+      (url !== undefined && new URL(url, window.location.href).origin !== window.location.origin)
+    )
+      return () => {};
+
     if (url === undefined && !preload) return () => {};
+
     const viewport = this.#viewport;
+
     this.#forget(element);
-    viewport.observer ??= new Observer((entries) => {
-      for (const entry of entries) this.#seen(entry);
-    }, { threshold: VIEWPORT_VISIBLE_RATIO });
+    viewport.observer ??= new Observer(
+      (entries) => {
+        for (const entry of entries) this.#seen(entry);
+      },
+      { threshold: VIEWPORT_VISIBLE_RATIO },
+    );
     viewport.pageUrl ??= this.#core.page.url;
     // A link that came into view (or whose dwell ran out) while the tab was hidden: the observer says nothing again until it
     // changes, so when the tab is shown they are watched anew — the observer reports each one as it is now.
     const doc = window.document;
+
     if (!viewport.stopVisible && doc?.addEventListener) {
       const shown = () => {
         if (doc.visibilityState === 'hidden') return;
@@ -212,11 +252,14 @@ export class Prefetches {
           viewport.observer?.observe(watching);
         }
       };
+
       doc.addEventListener('visibilitychange', shown);
       viewport.stopVisible = () => doc.removeEventListener?.('visibilitychange', shown);
     }
+
     viewport.watched.set(element, { url, options, preload, timer: undefined, queued: false });
     viewport.observer.observe(element);
+
     return () => this.#forget(element);
   }
 
@@ -234,14 +277,21 @@ export class Prefetches {
   #saving(): boolean {
     const { window } = this.#core;
     // `navigator.connection` is no standard type: Save-Data and the network's speed, where the browser says them.
-    const connection = (window as { navigator?: { connection?: { saveData?: boolean; effectiveType?: string } } }).navigator?.connection;
-    return window.document?.visibilityState === 'hidden' || connection?.saveData === true || /^(slow-)?2g$/.test(connection?.effectiveType ?? '');
+    const connection = (window as { navigator?: { connection?: { saveData?: boolean; effectiveType?: string } } }).navigator
+      ?.connection;
+
+    return (
+      window.document?.visibilityState === 'hidden' ||
+      connection?.saveData === true ||
+      /^(slow-)?2g$/.test(connection?.effectiveType ?? '')
+    );
   }
 
   /** The observer's word on a link: half in view starts its dwell, anything less ends it (or takes it out of the queue). */
   #seen({ target, isIntersecting, intersectionRatio }: ViewportEntry): void {
     const viewport = this.#viewport;
     const watched = viewport.watched.get(target);
+
     if (!watched) return;
     if (isIntersecting && intersectionRatio >= VIEWPORT_VISIBLE_RATIO) {
       if (watched.timer !== undefined || watched.queued || this.#saving()) return;
@@ -252,8 +302,10 @@ export class Prefetches {
         viewport.queue.push(target);
         this.#pump();
       }, VIEWPORT_DWELL_MS);
+
       return;
     }
+
     clearTimeout(watched.timer);
     watched.timer = undefined;
     this.#dequeue(target, watched);
@@ -264,12 +316,14 @@ export class Prefetches {
     watched.queued = false;
     const queue = this.#viewport.queue;
     const index = queue.indexOf(element);
+
     if (index >= 0) queue.splice(index, 1);
   }
 
   #forget(element: Element): void {
     const viewport = this.#viewport;
     const watched = viewport.watched.get(element);
+
     if (!watched) return;
     clearTimeout(watched.timer);
     this.#dequeue(element, watched);
@@ -281,52 +335,68 @@ export class Prefetches {
   #pump(): void {
     const viewport = this.#viewport;
     const shown = this.#core.page.url;
+
     if (viewport.pageUrl !== shown) {
       viewport.pageUrl = shown;
       viewport.started = 0;
     }
+
     // Hidden meanwhile (or Save-Data): the queue gives up — a link that comes into view again queues again.
     if (this.#core.left || this.#saving()) {
       for (const element of viewport.queue.splice(0)) {
         const watched = viewport.watched.get(element);
+
         if (watched) watched.queued = false;
       }
+
       return;
     }
+
     // Links that wait for the next page's 20: they keep their place at the front.
     const waiting: Element[] = [];
+
     while (viewport.running < VIEWPORT_CONCURRENCY) {
       const element = viewport.queue.shift();
+
       if (!element) break;
       const watched = viewport.watched.get(element);
+
       if (!watched) continue;
       if (viewport.started >= VIEWPORT_LIMIT && !watched.preload) {
         waiting.push(element);
         continue;
       }
+
       this.#forget(element);
       // Sends nothing (the page on screen, a page held or under way already, a repeated link): costs no part of the 20. Nor does a
       // code load, which asks the server nothing; with the 20 reached, a link with both still loads its code, and its fetch is dropped.
       const plan = watched.url === undefined ? undefined : this.#plan(watched.url, watched.options);
       const held = plan && this.#pages.peek(plan.key);
       const fetching = plan !== undefined && !(held && !held.expired()) && viewport.started < VIEWPORT_LIMIT;
+
       if (!fetching && !watched.preload) continue;
       if (fetching) viewport.started++;
       viewport.running++;
       const url = watched.url;
       // A code load that fails is forgotten: the visit loads it itself.
-      const loading = Promise.all([fetching && url !== undefined ? this.prefetch(url, watched.options) : undefined, watched.preload?.().catch(() => undefined)]);
+      const loading = Promise.all([
+        fetching && url !== undefined ? this.prefetch(url, watched.options) : undefined,
+        watched.preload?.().catch(() => undefined),
+      ]);
+
       void loading.finally(() => {
         viewport.running = Math.max(0, viewport.running - 1);
         this.#pump();
       });
     }
+
     viewport.queue.unshift(...waiting);
   }
 
   /** Whether a prefetch of `url` has its page already (and may still be used) — an instant visit then needs no placeholder. */
   ready(url: string, layer: boolean): boolean {
     const entry = this.#pages.peek(prefetchKey(url, layer));
+
     return entry !== undefined && entry.settled && !entry.expired() && Number.isFinite(entry.expiresAt);
   }
 
@@ -334,8 +404,10 @@ export class Prefetches {
   take(url: string, layer: boolean): Promise<PageObject | undefined> | undefined {
     const key = prefetchKey(url, layer);
     const entry = this.#pages.peek(key);
+
     if (!entry) return undefined;
     this.#pages.delete(key);
+
     return entry.expired() ? undefined : entry.page;
   }
 
@@ -347,21 +419,29 @@ export class Prefetches {
   /** The page of a prefetch — undefined for anything that is not a page to show as it is. */
   async #fetchAhead(url: string, signal: AbortSignal, layer: boolean): Promise<PageObject | undefined> {
     try {
-      const headers: Record<string, string> = layer ? { [PURPOSE_HEADER]: 'prefetch', [REGION_HEADER]: 'layer' } : { [PURPOSE_HEADER]: 'prefetch' };
+      const headers: Record<string, string> = layer
+        ? { [PURPOSE_HEADER]: 'prefetch', [REGION_HEADER]: 'layer' }
+        : { [PURPOSE_HEADER]: 'prefetch' };
       const response = await this.#core.send(url, { method: 'get', headers, signal });
+
       // A redirect led to another site: nothing of it is a page of this one.
       if (this.#core.foreign(response)) {
         await response.body?.cancel();
+
         return undefined;
       }
+
       // 409 (a new build, signing in or out), 5xx, a 4xx page, not a page: the visit asks again and handles it. Flash
       // messages wait for the page: the prefetch took none — the visit asks, and its answer brings them.
       if (!response.ok || !speaksProtocol(response.headers) || response.headers.get(FLASH_WAITING_HEADER) === 'true') {
         await response.body?.cancel();
+
         return undefined;
       }
+
       // A prefetch takes no flash message (the server sends none): nothing of the kind is kept with it either.
       const { page } = takeFlash((await response.json()) as PageObject);
+
       return this.#core.left || signal.aborted ? undefined : this.#core.once.receive(page);
     } catch {
       return undefined;
@@ -378,15 +458,22 @@ function prefetchKey(url: string, layer: boolean): string {
  * Prefetching as a feature: a plain GET visit takes the page fetched ahead (or waits for it), a write drops them all. What it
  * fetched lives in its slot of the document — gone when the document is left (signing out).
  */
-export const prefetch = /* @__PURE__ */ defineFeature('prefetch', (host) => {
-  const prefetches = new Prefetches(host);
-  host.on('write', () => prefetches.flush());
-  host.on('page', () => prefetches.landed());
-  host.on('start', (visit) => {
-    if (!visit.takes) return undefined;
-    // An instant visit shows no placeholder for a page that is here already.
-    visit.ready = prefetches.ready(visit.url, visit.layer);
-    return { page: prefetches.take(visit.url, visit.layer) };
-  });
-  return prefetches;
-}, 2);
+export const prefetch = /* @__PURE__ */ defineFeature(
+  'prefetch',
+  (host) => {
+    const prefetches = new Prefetches(host);
+
+    host.on('write', () => prefetches.flush());
+    host.on('page', () => prefetches.landed());
+    host.on('start', (visit) => {
+      if (!visit.takes) return undefined;
+      // An instant visit shows no placeholder for a page that is here already.
+      visit.ready = prefetches.ready(visit.url, visit.layer);
+
+      return { page: prefetches.take(visit.url, visit.layer) };
+    });
+
+    return prefetches;
+  },
+  2,
+);

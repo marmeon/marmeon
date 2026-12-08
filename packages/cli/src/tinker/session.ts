@@ -4,7 +4,15 @@ import { glob } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventDispatcher, EventRegistry, Translator, type Application, type Container, type Key } from '@marmeon/core';
-import { belongsTo, findPackage, importPackage, isInside, resolveExports, runtimeConditions, withCode } from '@marmeon/core/internal';
+import {
+  belongsTo,
+  findPackage,
+  importPackage,
+  isInside,
+  resolveExports,
+  runtimeConditions,
+  withCode,
+} from '@marmeon/core/internal';
 import { Router } from '@marmeon/router';
 import { appListedProviders, providerJobsOf } from '../app-providers.ts';
 import { secondCopies, UnreadableTree } from '../check/packages.ts';
@@ -26,7 +34,9 @@ export interface Helper {
 /** What `--sandbox` needs of `Connections` (@marmeon/database) — the class of the app's own copy of the package (found by {@link ownExport}), so the CLI does not depend on it. */
 interface SandboxConnections {
   transaction<R>(callback: () => Promise<R>): Promise<R>;
-  options(name?: string): { readonly driver: 'sqlite'; readonly database: string } | { readonly driver: 'pgsql' | 'mysql'; readonly url: string };
+  options(
+    name?: string,
+  ): { readonly driver: 'sqlite'; readonly database: string } | { readonly driver: 'pgsql' | 'mysql'; readonly url: string };
 }
 
 type RepositoryClass = (new (...args: any[]) => object) & { readonly table: string };
@@ -48,16 +58,20 @@ interface OwnExports {
 /** The names the app's `package.json` lists, as discovery reads its root: dependencies, optional and peer dependencies, dev dependencies. */
 function listedDependencies(root: string): Set<string> {
   const listed = new Set<string>();
+
   try {
     const json: unknown = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+
     if (typeof json !== 'object' || json === null) return listed;
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
       const list = Object.hasOwn(json, field) ? (json as Record<string, unknown>)[field] : undefined;
+
       if (typeof list === 'object' && list !== null) for (const name of Object.keys(list)) listed.add(name);
     }
   } catch {
     // No readable package.json: the app lists nothing.
   }
+
   return listed;
 }
 
@@ -72,13 +86,17 @@ async function ownExport(root: string, listed: ReadonlySet<string>, pkg: string,
   if (!listed.has(pkg)) return 'missing';
   try {
     const found = findPackage(pkg, root);
+
     if (!found) return 'missing';
     const entry = resolveExports(found, '.', runtimeConditions());
+
     if (!entry || !belongsTo(resolve(found.dir), resolve(entry))) return 'unloadable';
     const real = realpathSync.native(entry);
+
     if (!isInside(found.dir, real) || !belongsTo(found.dir, real)) return 'unloadable';
     // The URL discovery imports, so a package linked from outside `node_modules` in a test runner is the instance discovery loaded.
     const value = (await importPackage(pathToFileURL(entry).href, (file) => import(file)))[name];
+
     return typeof value === 'function' || (typeof value === 'object' && value !== null) ? (value as Key) : 'unloadable';
   } catch {
     return 'unloadable';
@@ -137,19 +155,28 @@ export class TinkerSession {
     const own = this.#own();
     const helper = (key: Own, label: string, pkg: string, name: string) => {
       const problem = this.#problem(key, label, pkg, name);
+
       return {
         available: problem === undefined,
         ...(problem && { problem: problem.kind }),
         value: () => {
           if (problem !== undefined) throw new Error(problem.message);
+
           return this.scope.make(key as Key<unknown>);
         },
       };
     };
     const repos = this.#problem(own.Connections, 'repos', '@marmeon/database', 'Connections');
     const translator = this.scope.has(Translator);
+
     return [
-      { name: 'app', usage: 'app', description: 'the Application — container, modules, root', available: true, value: () => this.app },
+      {
+        name: 'app',
+        usage: 'app',
+        description: 'the Application — container, modules, root',
+        available: true,
+        value: () => this.app,
+      },
       {
         name: 'make',
         usage: "make(Key) · make('Name')",
@@ -157,7 +184,12 @@ export class TinkerSession {
         available: true,
         value: () => (key: Key | string) => this.make(key),
       },
-      { name: 'db', usage: 'db', description: 'Kysely on the default connection', ...helper(own.Database, 'db', '@marmeon/database', 'Database') },
+      {
+        name: 'db',
+        usage: 'db',
+        description: 'Kysely on the default connection',
+        ...helper(own.Database, 'db', '@marmeon/database', 'Database'),
+      },
       {
         name: 'repos',
         usage: 'repos.<table>',
@@ -166,12 +198,29 @@ export class TinkerSession {
         ...(repos && { problem: repos.kind }),
         value: () => {
           if (repos !== undefined) throw new Error(repos.message);
+
           return this.#repositoryObject();
         },
       },
-      { name: 'jobs', usage: 'jobs.dispatch(Job, payload)', description: 'the Queue', ...helper(own.Queue, 'jobs', '@marmeon/queue', 'Queue') },
-      { name: 'events', usage: 'events.dispatch(new Event(…))', description: 'the EventDispatcher', available: true, value: () => this.scope.make(EventDispatcher) },
-      { name: 'mail', usage: 'mail.send(new Mail(…))', description: 'the Mailer', ...helper(own.Mailer, 'mail', '@marmeon/mail', 'Mailer') },
+      {
+        name: 'jobs',
+        usage: 'jobs.dispatch(Job, payload)',
+        description: 'the Queue',
+        ...helper(own.Queue, 'jobs', '@marmeon/queue', 'Queue'),
+      },
+      {
+        name: 'events',
+        usage: 'events.dispatch(new Event(…))',
+        description: 'the EventDispatcher',
+        available: true,
+        value: () => this.scope.make(EventDispatcher),
+      },
+      {
+        name: 'mail',
+        usage: 'mail.send(new Mail(…))',
+        description: 'the Mailer',
+        ...helper(own.Mailer, 'mail', '@marmeon/mail', 'Mailer'),
+      },
       {
         name: 'url',
         usage: "url('route.name', params?, query?)",
@@ -179,7 +228,9 @@ export class TinkerSession {
         available: this.scope.has(Router),
         value: () => {
           const router = this.scope.make(Router);
-          return (name: string, params?: Record<string, string | number>, query?: Record<string, unknown>) => (router.url as (...args: unknown[]) => string)(name, params, query);
+
+          return (name: string, params?: Record<string, string | number>, query?: Record<string, unknown>) =>
+            (router.url as (...args: unknown[]) => string)(name, params, query);
         },
       },
       {
@@ -188,12 +239,22 @@ export class TinkerSession {
         description: 'a text in APP_LOCALE',
         available: translator,
         value: () => {
-          if (!translator) throw new Error("t needs @marmeon/i18n (add it to the app: marmeon add i18n, or add I18nServiceProvider to the app's providers).");
+          if (!translator)
+            throw new Error(
+              "t needs @marmeon/i18n (add it to the app: marmeon add i18n, or add I18nServiceProvider to the app's providers).",
+            );
           const translations = this.scope.make(Translator);
+
           return (key: string, params?: Record<string, unknown>) => translations.text(key, params);
         },
       },
-      { name: 'config', usage: 'config.<name>', description: 'the resolved configuration, by name: config.app', available: true, value: () => this.#configObject() },
+      {
+        name: 'config',
+        usage: 'config.<name>',
+        description: 'the resolved configuration, by name: config.app',
+        available: true,
+        value: () => this.#configObject(),
+      },
     ];
   }
 
@@ -201,7 +262,9 @@ export class TinkerSession {
   make(key: Key | string): unknown {
     if (typeof key !== 'string') return this.scope.make(key as Key<unknown>);
     const found = this.#names.get(key) ?? this.#fallback.get(key);
+
     if (!found) throw new Error(`No class or token is known by the name "${key}".${didYouMean(key, this.names())}`);
+
     return this.scope.make(found as Key<unknown>);
   }
 
@@ -212,6 +275,7 @@ export class TinkerSession {
 
   routeNames(): string[] {
     if (!this.scope.has(Router)) return [];
+
     return this.scope
       .make(Router)
       .routes.flatMap((route) => (route.routeName ? [route.routeName] : []))
@@ -238,6 +302,7 @@ export class TinkerSession {
         this.#repositories = found;
         for (const Repository of found.values()) this.#addName(Repository.name, Repository);
         if (this.#context) for (const Repository of found.values()) this.#defineName(Repository.name, Repository);
+
         return found;
       },
       (error: unknown) => {
@@ -245,6 +310,7 @@ export class TinkerSession {
         throw error;
       },
     );
+
     return this.#loading;
   }
 
@@ -260,10 +326,12 @@ export class TinkerSession {
       this.#define(helper.name, {
         get: () => {
           if (!this.#values.has(helper.name)) this.#values.set(helper.name, helper.value());
+
           return this.#values.get(helper.name);
         },
       });
     }
+
     for (const [name, key] of this.#names) this.#defineName(name, key);
     // Resolved at use, so a repository loaded later takes the bare name too.
     for (const name of this.#fallback.keys()) {
@@ -275,11 +343,13 @@ export class TinkerSession {
   /** Takes everything {@link attach} put on the context away again — what was there before comes back. */
   detach(): void {
     const context = this.#context;
+
     if (!context) return;
     for (const [name, previous] of this.#previous) {
       if (previous) Object.defineProperty(context, name, previous);
       else Reflect.deleteProperty(context, name);
     }
+
     this.#previous.clear();
     this.#context = undefined;
   }
@@ -296,12 +366,18 @@ export class TinkerSession {
     if (/\brepos\b|Repository\b/.test(code)) await this.loadRepositories();
     // A provider's job name written out might be a repository's: while that is unknown, the input refuses with the load's error
     // and never runs a package's class in the repository's place.
-    else if (code.match(/[\w$]+/g)?.some((word) => this.#fallback.has(word) && !this.#names.has(word))) await this.loadRepositories();
+    else if (code.match(/[\w$]+/g)?.some((word) => this.#fallback.has(word) && !this.#names.has(word)))
+      await this.loadRepositories();
     const inside = this.#inside;
+
     // The sandbox promises a rollback: an input never runs outside its transaction (open() refused, or the session closed).
-    if (this.sandbox && !inside) throw new Error('The sandbox is not open, so the input did not run (it was refused at the start or the session has ended).');
+    if (this.sandbox && !inside)
+      throw new Error(
+        'The sandbox is not open, so the input did not run (it was refused at the start or the session has ended).',
+      );
     if (!inside) return run();
     const connections = this.#connections()!;
+
     return inside(() => connections.transaction(() => run()));
   }
 
@@ -315,11 +391,13 @@ export class TinkerSession {
     if (!this.sandbox || this.#done) return;
     const own = this.#own();
     const problem = this.#problem(own.Connections, '--sandbox', '@marmeon/database', 'Connections');
+
     if (problem !== undefined) throw new Error(problem.message);
     this.#refuseSecondCopy();
     const connections = this.#connections()!;
     const inside = Promise.withResolvers<<R>(fn: () => R) => R>();
     const end = Promise.withResolvers<void>();
+
     this.#end = end.resolve;
     // The transaction lasts as long as its callback: it captures the context (the transaction of this call chain) for the
     // inputs to come, then waits for the end of the session and throws — the rollback.
@@ -349,6 +427,7 @@ export class TinkerSession {
   close(): Promise<void> {
     this.#inside = undefined;
     this.#end?.();
+
     return this.#done ?? Promise.resolve();
   }
 
@@ -359,16 +438,24 @@ export class TinkerSession {
    */
   databaseWarning(): string | undefined {
     const problem = this.#problem(this.#own().Connections, 'db', '@marmeon/database', 'Connections');
+
     if (!problem || !this.app.container.keys().some((key) => key.name === 'Connections')) return undefined;
-    const reason = { missing: '@marmeon/database is not in your package.json, or not installed', unloadable: '@marmeon/database could not be loaded', unregistered: 'its provider is not registered' }[problem.kind];
+    const reason = {
+      missing: '@marmeon/database is not in your package.json, or not installed',
+      unloadable: '@marmeon/database could not be loaded',
+      unregistered: 'its provider is not registered',
+    }[problem.kind];
+
     return `db not shown (${reason}; make('Connections') may still reach one)`;
   }
 
   /** What the banner says about the default connection — the driver and where, never credentials. */
   database(): string | undefined {
     const connections = this.#connections();
+
     if (!connections) return undefined;
     const options = connections.options('default');
+
     switch (options.driver) {
       case 'sqlite':
         return `sqlite (${options.database})`;
@@ -379,18 +466,32 @@ export class TinkerSession {
         let url = URL.parse(options.url);
         const schemes = options.driver === 'mysql' ? ['mysql:'] : ['postgres:', 'postgresql:'];
         let path = '';
+
         try {
           path = url === null ? '' : decodeURIComponent(url.pathname);
         } catch {
           url = null;
         }
+
         // A host, or the libpq socket form `scheme:///db?host=/dir`; either way no `@` or `:` in the decoded path, where userinfo would hide (the banner masks nothing, it prints the path).
-        const server = url !== null && !/[@:]/.test(path) && (url.host !== '' || (url.href.startsWith(`${url.protocol}///`) && (url.searchParams.get('host') ?? '').startsWith('/')));
+        const server =
+          url !== null &&
+          !/[@:]/.test(path) &&
+          (url.host !== '' ||
+            (url.href.startsWith(`${url.protocol}///`) && (url.searchParams.get('host') ?? '').startsWith('/')));
+
         if (url === null || !server || !schemes.includes(url.protocol)) return `${options.driver} (invalid URL)`;
+
         return `${options.driver} (${url.host}${url.pathname})`;
       }
+
       default:
-        throw new Error(withCode('D29', `The database driver ${JSON.stringify((options as { driver: unknown }).driver)} is not one Marmeon knows.`));
+        throw new Error(
+          withCode(
+            'D29',
+            `The database driver ${JSON.stringify((options as { driver: unknown }).driver)} is not one Marmeon knows.`,
+          ),
+        );
     }
   }
 
@@ -398,10 +499,12 @@ export class TinkerSession {
   appName(): string {
     try {
       const { name } = JSON.parse(readFileSync(join(this.app.root, 'package.json'), 'utf8')) as { name?: unknown };
+
       if (typeof name === 'string' && name) return name;
     } catch {
       // No package.json — the directory names it.
     }
+
     return basename(this.app.root);
   }
 
@@ -416,33 +519,64 @@ export class TinkerSession {
     const name = '@marmeon/database';
     const lead = `--sandbox refuses: ${name} is installed more than once, and writes through another copy would not be rolled back.`;
     let lines: string[];
+
     try {
       lines = secondCopies(this.app.root, name);
     } catch (error) {
       if (!(error instanceof UnreadableTree)) throw error;
       throw new Error(`--sandbox refuses: the install could not be checked for a second copy of ${name} (${error.message}).`);
     }
-    if (lines.length === 0 && this.app.packages.filter((listed) => listed === name).length > 1) lines = [`discovery found ${name} in more than one directory`];
+
+    if (lines.length === 0 && this.app.packages.filter((listed) => listed === name).length > 1)
+      lines = [`discovery found ${name} in more than one directory`];
     if (lines.length === 0) return;
-    throw new Error([lead, ...lines.map((line) => `  ${line}`), 'Install one copy: docs/package-publishing.md#one-copy-of-a-framework-package'].join('\n'));
+    throw new Error(
+      [
+        lead,
+        ...lines.map((line) => `  ${line}`),
+        'Install one copy: docs/package-publishing.md#one-copy-of-a-framework-package',
+      ].join('\n'),
+    );
   }
 
   #own(): OwnExports {
     if (!this.#resolved) throw new Error('TinkerSession: call open() first.');
+
     return this.#resolved;
   }
 
   /** Why the app's `key` of `pkg` is no use to `label`: no such package of the app's, one that cannot be loaded, or a provider that is not registered. Undefined when it is usable. */
-  #problem(key: Own, label: string, pkg: string, name: string): { readonly kind: 'missing' | 'unloadable' | 'unregistered'; readonly message: string } | undefined {
-    if (key === 'missing') return { kind: 'missing', message: `${label} needs ${pkg} in your app's package.json, installed (marmeon add ${pkg.replace('@marmeon/', '')}, or install your dependencies).` };
-    if (key === 'unloadable') return { kind: 'unloadable', message: `${label} needs ${pkg}: it is installed, but it could not be loaded or lacks ${name} (reinstall it at your app's version).` };
-    if (!this.app.container.has(key)) return { kind: 'unregistered', message: `${label} needs ${pkg}: it is listed and installed, but its provider is not registered (run marmeon discover; with \`discover: false\`, add its service provider to the app's providers).` };
+  #problem(
+    key: Own,
+    label: string,
+    pkg: string,
+    name: string,
+  ): { readonly kind: 'missing' | 'unloadable' | 'unregistered'; readonly message: string } | undefined {
+    if (key === 'missing')
+      return {
+        kind: 'missing',
+        message: `${label} needs ${pkg} in your app's package.json, installed (marmeon add ${pkg.replace('@marmeon/', '')}, or install your dependencies).`,
+      };
+    if (key === 'unloadable')
+      return {
+        kind: 'unloadable',
+        message: `${label} needs ${pkg}: it is installed, but it could not be loaded or lacks ${name} (reinstall it at your app's version).`,
+      };
+    if (!this.app.container.has(key))
+      return {
+        kind: 'unregistered',
+        message: `${label} needs ${pkg}: it is listed and installed, but its provider is not registered (run marmeon discover; with \`discover: false\`, add its service provider to the app's providers).`,
+      };
+
     return undefined;
   }
 
   #connections(): SandboxConnections | undefined {
     const key = this.#own().Connections;
-    return typeof key !== 'string' && this.app.container.has(key) ? (this.scope.make(key as Key<SandboxConnections>) as SandboxConnections) : undefined;
+
+    return typeof key !== 'string' && this.app.container.has(key)
+      ? (this.scope.make(key as Key<SandboxConnections>) as SandboxConnections)
+      : undefined;
   }
 
   /** Finds the exports of @marmeon/database, @marmeon/queue and @marmeon/mail in the app's own copies — before the sandbox opens and the helpers are read. */
@@ -455,6 +589,7 @@ export class TinkerSession {
       ownExport(root, listed, '@marmeon/queue', 'Queue'),
       ownExport(root, listed, '@marmeon/mail', 'Mailer'),
     ]);
+
     this.#resolved = { Connections, Database, Queue, Mailer };
   }
 
@@ -466,21 +601,27 @@ export class TinkerSession {
       else if (value && typeof value === 'object') {
         for (const part of ['event', 'listener'] as const) {
           const item = (value as Record<string, unknown>)[part];
+
           if (typeof item === 'function') this.#addName(item.name, item as Key);
         }
       }
     };
+
     for (const module of this.app.modules) {
       for (const value of Object.values(module)) if (Array.isArray(value)) value.forEach(fromList);
     }
+
     // The jobs of every provider, the ones the app lists first: read through the prototype chain, the first of a name wins.
     const listedByApp = appListedProviders(this.app);
+
     for (const provider of [...listedByApp, ...this.app.providers.filter((candidate) => !listedByApp.includes(candidate))]) {
       for (const job of providerJobsOf(provider)) {
         const name = typeof job === 'function' ? (job as { name?: unknown }).name : undefined;
+
         if (typeof name === 'string' && NAME.test(name) && !this.#fallback.has(name)) this.#fallback.set(name, job as Key);
       }
     }
+
     if (this.app.container.has(EventRegistry)) this.app.container.make(EventRegistry).all().forEach(fromList);
   }
 
@@ -496,49 +637,75 @@ export class TinkerSession {
 
   #define(name: string, descriptor: PropertyDescriptor): void {
     const context = this.#context!;
+
     if (!this.#previous.has(name)) this.#previous.set(name, Object.getOwnPropertyDescriptor(context, name));
-    const replaceable = 'get' in descriptor ? { set: (value: unknown) => Object.defineProperty(context, name, { value, writable: true, configurable: true, enumerable: true }) } : {};
+    const replaceable =
+      'get' in descriptor
+        ? {
+            set: (value: unknown) =>
+              Object.defineProperty(context, name, { value, writable: true, configurable: true, enumerable: true }),
+          }
+        : {};
+
     Object.defineProperty(context, name, { configurable: true, enumerable: true, ...descriptor, ...replaceable });
   }
 
   #repositoryObject(): Record<string, unknown> {
     const repos: Record<string, unknown> = {};
+
     for (const [name, Repository] of this.#repositories ?? []) {
       let instance: unknown;
-      Object.defineProperty(repos, name, { enumerable: true, get: () => (instance ??= this.scope.make(Repository as unknown as Key<object>)) });
+
+      Object.defineProperty(repos, name, {
+        enumerable: true,
+        get: () => (instance ??= this.scope.make(Repository as unknown as Key<object>)),
+      });
     }
+
     return repos;
   }
 
   #configDefinitions(): Map<string, Key> {
     const definitions = new Map<string, Key>();
+
     for (const key of this.app.container.keys()) {
       if (typeof key === 'object' && 'resolve' in key && 'env' in key) definitions.set(key.name, key);
     }
+
     return definitions;
   }
 
   #configObject(): Record<string, unknown> {
     const config: Record<string, unknown> = {};
+
     for (const [name, definition] of this.#configDefinitions()) {
       Object.defineProperty(config, name, { enumerable: true, get: () => this.scope.make(definition as Key<unknown>) });
     }
+
     return config;
   }
 
   async #findRepositories(): Promise<Map<string, RepositoryClass>> {
     const classes: RepositoryClass[] = [];
-    for await (const file of glob('**/*Repository.ts', { cwd: this.app.root, exclude: (path) => NOT_APP_CODE.test(String(path)) })) {
+
+    for await (const file of glob('**/*Repository.ts', {
+      cwd: this.app.root,
+      exclude: (path) => NOT_APP_CODE.test(String(path)),
+    })) {
       const module = (await import(pathToFileURL(join(this.app.root, file)).href)) as Record<string, unknown>;
+
       for (const value of Object.values(module)) if (isRepositoryClass(value) && !classes.includes(value)) classes.push(value);
     }
+
     classes.sort((a, b) => a.name.localeCompare(b.name));
     const byTable = Map.groupBy(classes, (Repository) => Repository.table);
     const named = new Map<string, RepositoryClass>();
+
     for (const [table, shared] of byTable) {
       if (shared.length === 1) named.set(table, shared[0]!);
       else for (const Repository of shared) named.set(Repository.name, Repository);
     }
+
     return named;
   }
 }
@@ -547,6 +714,7 @@ export class TinkerSession {
 function isRepositoryClass(value: unknown): value is RepositoryClass {
   if (typeof value !== 'function' || typeof (value as { table?: unknown }).table !== 'string') return false;
   const prototype = (value as { prototype?: Record<string, unknown> }).prototype;
+
   return typeof prototype?.query === 'function' && typeof prototype.find === 'function';
 }
 
@@ -555,6 +723,9 @@ const NAME = /^[A-Z][\w$]*$/;
 
 function didYouMean(name: string, names: readonly string[]): string {
   const lower = name.toLowerCase();
-  const close = names.filter((candidate) => candidate.toLowerCase().includes(lower) || lower.includes(candidate.toLowerCase())).slice(0, 3);
+  const close = names
+    .filter((candidate) => candidate.toLowerCase().includes(lower) || lower.includes(candidate.toLowerCase()))
+    .slice(0, 3);
+
   return close.length ? ` Did you mean ${close.map((candidate) => `"${candidate}"`).join(', ')}?` : '';
 }

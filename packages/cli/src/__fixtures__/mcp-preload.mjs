@@ -8,6 +8,7 @@ if (process.env.MCP_SDK_LOG) {
   registerHooks({
     resolve(specifier, context, next) {
       if (specifier.startsWith('@modelcontextprotocol/')) appendFileSync(process.env.MCP_SDK_LOG, `${specifier}\n`);
+
       return next(specifier, context);
     },
   });

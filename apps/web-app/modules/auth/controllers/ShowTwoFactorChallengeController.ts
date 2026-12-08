@@ -14,6 +14,9 @@ export class ShowTwoFactorChallengeController extends Controller {
     const pending = this.#auth.pendingSecondFactor();
     if (pending === undefined) return this.redirect().route('auth.login');
     // Which factors the account has: the page offers the authenticator app's code and a passkey accordingly (recovery codes always).
-    return this.view('auth/TwoFactorChallenge', { totp: pending.factors.includes('totp'), passkey: pending.factors.includes('passkey') });
+    return this.view('auth/TwoFactorChallenge', {
+      totp: pending.factors.includes('totp'),
+      passkey: pending.factors.includes('passkey'),
+    });
   }
 }

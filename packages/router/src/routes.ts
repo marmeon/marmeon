@@ -56,7 +56,10 @@ type Entry<N> = N extends keyof Routes ? Routes[N] : never;
 type Instance<C> = C extends abstract new (...args: never) => infer I ? I : never;
 
 /** What the controller of route `N` answers with (awaited) — `never` for a closure. */
-type AnswerOf<N> = Instance<Entry<N> extends { readonly controller: infer C } ? C : never> extends { handle: (...args: never[]) => infer R } ? Awaited<R> : never;
+type AnswerOf<N> =
+  Instance<Entry<N> extends { readonly controller: infer C } ? C : never> extends { handle: (...args: never[]) => infer R }
+    ? Awaited<R>
+    : never;
 
 /** Whether route `N` is an island: its controller answers with `this.island(…)`. */
 type IsIsland<N> = [Extract<AnswerOf<N>, RegionResultMarker>] extends [never] ? false : true;
@@ -65,7 +68,9 @@ type IsIsland<N> = [Extract<AnswerOf<N>, RegionResultMarker>] extends [never] ? 
  * Names of island routes the browser may know — what `<Island route>` takes: GET routes whose controller answers
  * with `this.island(…)`. Any string while no routes are generated.
  */
-export type IslandRouteName = Registered extends true ? { [N in BrowserRouteName]: IsIsland<N> extends true ? N : never }[BrowserRouteName] : string;
+export type IslandRouteName = Registered extends true
+  ? { [N in BrowserRouteName]: IsIsland<N> extends true ? N : never }[BrowserRouteName]
+  : string;
 
 /**
  * `N` when it is an island route the browser may know; otherwise a message — a page route is named as one
@@ -95,7 +100,9 @@ export type CheckPageRouteName<N extends string> = string extends N
 type IsLayer<N> = [Extract<AnswerOf<N>, LayerResultMarker>] extends [never] ? false : true;
 
 /** Names of layer routes the browser may know — what `<Link layer>` opens. Any string while no routes are generated. */
-export type LayerRouteName = Registered extends true ? { [N in BrowserRouteName]: IsLayer<N> extends true ? N : never }[BrowserRouteName] : string;
+export type LayerRouteName = Registered extends true
+  ? { [N in BrowserRouteName]: IsLayer<N> extends true ? N : never }[BrowserRouteName]
+  : string;
 
 /**
  * `N` when it opens a layer; otherwise a message — `'user-profile.show' does not open a layer — its controller returns
@@ -138,13 +145,14 @@ export type CheckLayerBase<N extends string> = string extends N
       : `'${N}' is not a route name${Suggest<N, LayerBaseName>}`;
 
 /** The path parameters of route `N`: `{ user: Param }`, optional ones optional. Any for a name that is not one literal. */
-export type ParamsOf<N extends string> = true extends IsUnion<N>
-  ? Record<string, Param>
-  : N extends keyof Routes
-  ? Entry<N> extends { readonly path: infer P extends string }
-    ? ParamValues<ExtractParams<P>, RestParamName<P>>
-    : Record<string, Param>
-  : Record<string, Param>;
+export type ParamsOf<N extends string> =
+  true extends IsUnion<N>
+    ? Record<string, Param>
+    : N extends keyof Routes
+      ? Entry<N> extends { readonly path: infer P extends string }
+        ? ParamValues<ExtractParams<P>, RestParamName<P>>
+        : Record<string, Param>
+      : Record<string, Param>;
 
 /** The last segment of a path pattern. */
 type PathTail<Path extends string> = Path extends `${string}/${infer Rest}` ? PathTail<Rest> : Path;
@@ -153,7 +161,11 @@ type PathTail<Path extends string> = Path extends `${string}/${infer Rest}` ? Pa
 type RestParamName<Path extends string> = PathTail<Path> extends `:${infer Name}*` ? Name : never;
 
 /** Every parameter a {@link Param}, except the one that takes the rest of the path: that is optional, and only a string. */
-type ParamValues<T, Rest extends string = never> = Pick<{ [K in keyof T]: Param }, Exclude<keyof T, Rest>> & { readonly [K in Rest]?: string } extends infer V ? { [K in keyof V]: V[K] } : never;
+type ParamValues<T, Rest extends string = never> = Pick<{ [K in keyof T]: Param }, Exclude<keyof T, Rest>> & {
+  readonly [K in Rest]?: string;
+} extends infer V
+  ? { [K in keyof V]: V[K] }
+  : never;
 
 /** The parameters of an entry's path, the `locale` of a localized entry optional — the rule of redirects and of the browser alike. */
 type LocalizedParamValues<E> = E extends { readonly path: infer P extends string }
@@ -167,13 +179,14 @@ type LocalizedParamValues<E> = E extends { readonly path: infer P extends string
  * of {@link ParamsOf}, except that the `locale` of a localized route may be left out — the page on screen's is used. `E` is the
  * route's entry, what `marmeon route:types` wrote. On the server `Router.url()` keeps `locale` required.
  */
-export type BrowserParamsOf<N extends string, E = Entry<N>> = true extends IsUnion<N>
-  ? Record<string, Param>
-  : [E] extends [never]
-    ? ParamsOf<N>
-    : E extends { readonly path: string }
-      ? LocalizedParamValues<E>
-      : ParamsOf<N>;
+export type BrowserParamsOf<N extends string, E = Entry<N>> =
+  true extends IsUnion<N>
+    ? Record<string, Param>
+    : [E] extends [never]
+      ? ParamsOf<N>
+      : E extends { readonly path: string }
+        ? LocalizedParamValues<E>
+        : ParamsOf<N>;
 
 /** The HTTP method of route `N`, lower case (`'put'`). */
 export type MethodOf<N extends string> = Entry<N> extends { readonly method: infer M extends string } ? M : string;
@@ -182,7 +195,11 @@ export type MethodOf<N extends string> = Entry<N> extends { readonly method: inf
 export type ControllerOf<N extends string> = Entry<N> extends { readonly controller: infer C } ? C : never;
 
 /** The parsed query of controller class `C` (its `static request`'s `query` schema output), or `never`. */
-type ControllerQuery<C> = C extends { readonly request?: infer R } ? ([QuerySchemaOf<R>] extends [never] ? never : InferOutput<QuerySchemaOf<R>>) : never;
+type ControllerQuery<C> = C extends { readonly request?: infer R }
+  ? [QuerySchemaOf<R>] extends [never]
+    ? never
+    : InferOutput<QuerySchemaOf<R>>
+  : never;
 
 /**
  * The parsed query of route `N` — its controller's query schema, defaults filled in (what `ctx.query` is, and what
@@ -210,9 +227,8 @@ type IsUnion<T, U = T> = T extends unknown ? ([U] extends [T] ? false : true) : 
  * redirect().route('user-profile.show', { user: 7 }, { tab: 'links' });   // → /users/7?tab=links
  * ```
  */
-export type RouteArgs<N extends string> = {} extends ParamsOf<N>
-  ? [params?: ParamsOf<N>, query?: QueryParams<N>]
-  : [params: ParamsOf<N>, query?: QueryParams<N>];
+export type RouteArgs<N extends string> =
+  {} extends ParamsOf<N> ? [params?: ParamsOf<N>, query?: QueryParams<N>] : [params: ParamsOf<N>, query?: QueryParams<N>];
 
 /**
  * The arguments after a route name for the route entry `E` (what `marmeon route:types` writes) named `N`: the path's
@@ -232,7 +248,13 @@ export type RedirectArgsOf<E, N extends string> = E extends { readonly path: str
  * out — the redirect takes the locale of the request. Any other route needs every parameter it has, a `locale` of its own
  * path included.
  */
-export type RedirectRouteArgs<N extends string> = [N] extends [never] ? RouteArgs<N> : true extends IsUnion<N> ? RouteArgs<N> : N extends keyof Routes ? RedirectArgsOf<Routes[N], N> : RouteArgs<N>;
+export type RedirectRouteArgs<N extends string> = [N] extends [never]
+  ? RouteArgs<N>
+  : true extends IsUnion<N>
+    ? RouteArgs<N>
+    : N extends keyof Routes
+      ? RedirectArgsOf<Routes[N], N>
+      : RouteArgs<N>;
 
 // -- "Did you mean …?" ---------------------------------------------------------------------------------------
 

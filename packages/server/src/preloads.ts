@@ -53,6 +53,7 @@ const PROP_LOADER = /(?:^|\/)(?:@marmeon|packages)\/http\/dist\/client\/prop-loa
 function staysOnOrigin(file: string): boolean {
   try {
     const url = new URL(`/${file}`, 'http://h/');
+
     return url.host === 'h' && decodeURIComponent(url.pathname) === `/${file}`;
   } catch {
     return false;
@@ -62,16 +63,20 @@ function staysOnOrigin(file: string): boolean {
 /** The manifest `json` parsed from `where` (named in the message), or a thrown error when it is no Vite manifest. */
 export function parseManifest(json: unknown, where: string): ViteManifest {
   const invalid = () => new Error(`${where} is not a Vite manifest — run \`marmeon build\` again.`);
+
   if (typeof json !== 'object' || json === null || Array.isArray(json)) throw invalid();
   for (const chunk of Object.values(json)) {
     if (typeof chunk !== 'object' || chunk === null || Array.isArray(chunk)) throw invalid();
     const { file, imports, isEntry, css } = chunk as Record<string, unknown>;
+
     // `file` and every `css` entry become the href of a tag that carries the response's nonce: each must name exactly that path on this origin.
     if (typeof file !== 'string' || !staysOnOrigin(file)) throw invalid();
     if (isEntry !== undefined && typeof isEntry !== 'boolean') throw invalid();
     if (imports !== undefined && !(Array.isArray(imports) && imports.every((item) => typeof item === 'string'))) throw invalid();
-    if (css !== undefined && !(Array.isArray(css) && css.every((item) => typeof item === 'string' && staysOnOrigin(item)))) throw invalid();
+    if (css !== undefined && !(Array.isArray(css) && css.every((item) => typeof item === 'string' && staysOnOrigin(item))))
+      throw invalid();
   }
+
   return json as ViteManifest;
 }
 
@@ -80,10 +85,12 @@ function closure(manifest: ViteManifest, keys: Iterable<string>, seen = new Set<
   for (const key of keys) {
     // Own keys only: an import named `toString` is no chunk.
     const chunk = Object.hasOwn(manifest, key) ? manifest[key] : undefined;
+
     if (!chunk || seen.has(key)) continue;
     seen.add(key);
     closure(manifest, chunk.imports ?? [], seen);
   }
+
   return seen;
 }
 
@@ -94,11 +101,13 @@ function closure(manifest: ViteManifest, keys: Iterable<string>, seen = new Set<
 function stylesOf(manifest: ViteManifest, keys: Iterable<string>, seen = new Set<string>(), found: string[] = []): string[] {
   for (const key of keys) {
     const chunk = Object.hasOwn(manifest, key) ? manifest[key] : undefined;
+
     if (!chunk || seen.has(key)) continue;
     seen.add(key);
     stylesOf(manifest, chunk.imports ?? [], seen, found);
     found.push(...(chunk.css ?? []));
   }
+
   return found;
 }
 
@@ -107,7 +116,16 @@ function isBase(base: string): boolean {
   if (base === '/') return true;
   try {
     const url = new URL(base);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.href === base && url.pathname.endsWith('/') && !url.username && !url.password && !url.search && !url.hash;
+
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      url.href === base &&
+      url.pathname.endsWith('/') &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
   } catch {
     return false;
   }
@@ -116,16 +134,22 @@ function isBase(base: string): boolean {
 /** `value` of an HTML attribute with its character references resolved, as the browser reads it (Vite writes `&` in a URL as `&amp;`). */
 function decodeAttribute(value: string): string {
   const named: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
-  return value.replace(/&(?:#(\d+)|#[xX]([\da-fA-F]+)|(amp|quot|apos|lt|gt));/g, (match, dec?: string, hex?: string, name?: string) => {
-    if (name !== undefined) return named[name]!;
-    const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16);
-    return code <= 0x10ffff ? String.fromCodePoint(code) : match;
-  });
+
+  return value.replace(
+    /&(?:#(\d+)|#[xX]([\da-fA-F]+)|(amp|quot|apos|lt|gt));/g,
+    (match, dec?: string, hex?: string, name?: string) => {
+      if (name !== undefined) return named[name]!;
+      const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16);
+
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    },
+  );
 }
 
 /** `value` without the manifest `file` of the entry it ends with, or `undefined` when it ends with none. */
 function entryBase(value: string, files: readonly string[]): string | undefined {
   const file = files.find((candidate) => value.endsWith(candidate));
+
   return file === undefined ? undefined : value.slice(0, -file.length);
 }
 
@@ -136,22 +160,31 @@ function entryBase(value: string, files: readonly string[]): string | undefined 
  * `base` would 404 every asset.
  */
 export function baseOf(template: string, manifest?: ViteManifest): string {
-  const files = Object.values(manifest ?? {}).filter((chunk) => chunk.isEntry).map((chunk) => chunk.file);
+  const files = Object.values(manifest ?? {})
+    .filter((chunk) => chunk.isEntry)
+    .map((chunk) => chunk.file);
   let found: string | undefined;
+
   for (const [tag] of template.matchAll(/<script\b[^>]*>/gi)) {
     if (!/\btype\s*=\s*["']?module\b/i.test(tag)) continue;
     const src = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
     const raw = src?.[1] ?? src?.[2] ?? src?.[3];
+
     if (raw === undefined) continue;
     const value = decodeAttribute(raw);
     // Without a manifest the entry is unknown: every module script under `assets/` counts, so a foreign one cannot hide a path base.
     const base = manifest ? entryBase(value, files) : /^(.*\/|)assets\/[^/]+\.m?js$/.exec(value)?.[1];
+
     if (base === undefined) continue;
     if (!isBase(base)) {
-      throw new Error(`The build's \`base\` is '${base}', but the server serves dist/client under '/': build with \`base: '/'\`, or with an absolute URL where the assets are.`);
+      throw new Error(
+        `The build's \`base\` is '${base}', but the server serves dist/client under '/': build with \`base: '/'\`, or with an absolute URL where the assets are.`,
+      );
     }
+
     found ??= base;
   }
+
   return found ?? '/';
 }
 
@@ -170,30 +203,47 @@ export interface AssetPreloadsOptions {
  * starts with it; the manifest's own entries are checked as paths and stay on `base`. With `entry`, `initial` and the entry's
  * styles come from the closure of that one chunk; `pages` names the pages (a package's, keyed `<namespace>::<view>`).
  */
-export function assetPreloads(manifest: ViteManifest, { base = '/', entry: only, pages: named }: AssetPreloadsOptions = {}): AssetPreloads {
+export function assetPreloads(
+  manifest: ViteManifest,
+  { base = '/', entry: only, pages: named }: AssetPreloadsOptions = {},
+): AssetPreloads {
   if (!isBase(base)) throw new Error(`assetPreloads: base must be '/' or an absolute URL ending in '/', not '${base}'.`);
   const href = (file: string): string => `${base}${new URL(`/${file}`, 'http://h/').pathname.slice(1)}`;
   const script = (key: string): Preload => ({ href: href(manifest[key]!.file), as: 'script' });
-  const entries = only === undefined ? Object.keys(manifest).filter((key) => manifest[key]!.isEntry) : Object.hasOwn(manifest, only) ? [only] : [];
+  const entries =
+    only === undefined
+      ? Object.keys(manifest).filter((key) => manifest[key]!.isEntry)
+      : Object.hasOwn(manifest, only)
+        ? [only]
+        : [];
+
   if (only !== undefined && entries.length === 0) throw new Error(`assetPreloads: the manifest has no entry '${only}'.`);
   const initialKeys = new Set<string>();
-  for (const entry of entries) closure(manifest, (manifest[entry]!.imports ?? []), initialKeys);
+
+  for (const entry of entries) closure(manifest, manifest[entry]!.imports ?? [], initialKeys);
   const initial = [...closure(manifest, entries)].map(script);
   // The built index.html links these already.
   const entryStyles = new Set(stylesOf(manifest, entries));
   const pageStyles = new Map<string, readonly string[]>();
-  const withoutInitial = (keys: string[]) => keys.filter((key) => Object.hasOwn(manifest, key) && !initialKeys.has(key) && !manifest[key]!.isEntry).map(script);
+  const withoutInitial = (keys: string[]) =>
+    keys.filter((key) => Object.hasOwn(manifest, key) && !initialKeys.has(key) && !manifest[key]!.isEntry).map(script);
 
   const pages = new Map<string, readonly Preload[]>();
-  const pairs = named === undefined ? Object.keys(manifest).flatMap((key) => {
-    const name = pageName(key);
-    return name === undefined || name.includes('::') ? [] : [[name, key] as const];
-  }) : Object.entries(named);
+  const pairs =
+    named === undefined
+      ? Object.keys(manifest).flatMap((key) => {
+          const name = pageName(key);
+
+          return name === undefined || name.includes('::') ? [] : [[name, key] as const];
+        })
+      : Object.entries(named);
+
   for (const [name, key] of pairs) {
     if (!Object.hasOwn(manifest, key)) continue;
     pages.set(name, withoutInitial([...closure(manifest, [key])]));
     pageStyles.set(name, stylesOf(manifest, [key]));
   }
+
   const tabSync = Object.keys(manifest).find((key) => TAB_SYNC.test(key));
   const boot = tabSync === undefined ? [] : withoutInitial([...closure(manifest, [tabSync])]);
 
@@ -206,15 +256,25 @@ export function assetPreloads(manifest: ViteManifest, { base = '/', entry: only,
     forPage(page) {
       const seen = new Set<string>();
       const result: Preload[] = [];
-      for (const preload of [...(pages.get(page.component) ?? []), ...(page.layers ?? []).flatMap((layer) => pages.get(layer.component) ?? []), ...boot, ...(page.deferredProps || page.streamedProps ? deferred : [])]) {
+
+      for (const preload of [
+        ...(pages.get(page.component) ?? []),
+        ...(page.layers ?? []).flatMap((layer) => pages.get(layer.component) ?? []),
+        ...boot,
+        ...(page.deferredProps || page.streamedProps ? deferred : []),
+      ]) {
         if (seen.has(preload.href)) continue;
         seen.add(preload.href);
         result.push(preload);
       }
+
       return result;
     },
     stylesFor(page) {
-      const hrefs = [page.component, ...(page.layers ?? []).map((layer) => layer.component)].flatMap((component) => pageStyles.get(component) ?? []);
+      const hrefs = [page.component, ...(page.layers ?? []).map((layer) => layer.component)].flatMap(
+        (component) => pageStyles.get(component) ?? [],
+      );
+
       return [...new Set(hrefs)].filter((file) => !entryStyles.has(file)).map(href);
     },
   };
@@ -225,7 +285,10 @@ export function preloadTags(preloads: readonly Preload[], nonce: string | undefi
   return preloads
     .map(({ href, as }) => {
       const url = escapeHtml(href);
-      if (as === 'script') return `<link rel="modulepreload" href="${url}" crossorigin${nonce ? ` nonce="${escapeHtml(nonce)}"` : ''}>`;
+
+      if (as === 'script')
+        return `<link rel="modulepreload" href="${url}" crossorigin${nonce ? ` nonce="${escapeHtml(nonce)}"` : ''}>`;
+
       return `<link rel="preload" as="${as}" href="${url}" crossorigin>`;
     })
     .join('\n');
@@ -238,5 +301,9 @@ export function preloadTags(preloads: readonly Preload[], nonce: string | undefi
  * other tags the server writes.
  */
 export function stylesheetTags(hrefs: readonly string[], nonce: string | undefined): string {
-  return hrefs.map((href) => `<link rel="stylesheet" href="${escapeHtml(href)}" crossorigin${nonce ? ` nonce="${escapeHtml(nonce)}"` : ''}>`).join('\n');
+  return hrefs
+    .map(
+      (href) => `<link rel="stylesheet" href="${escapeHtml(href)}" crossorigin${nonce ? ` nonce="${escapeHtml(nonce)}"` : ''}>`,
+    )
+    .join('\n');
 }

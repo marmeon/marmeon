@@ -1,6 +1,15 @@
 import { TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { anyTransactionOf, leftTransactionOf, transactionOf, withCode, type TransactionFrame } from '@marmeon/core/internal';
-import { CompiledQuery, isAbortedTransactionError, type DatabaseConnection, type Dialect, type DialectAdapter, type Driver, type QueryResult, type TransactionSettings } from 'kysely';
+import {
+  CompiledQuery,
+  isAbortedTransactionError,
+  type DatabaseConnection,
+  type Dialect,
+  type DialectAdapter,
+  type Driver,
+  type QueryResult,
+  type TransactionSettings,
+} from 'kysely';
 import { markEndedIsolation } from './deadlock.ts';
 import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
@@ -25,17 +34,24 @@ export function connectionError(context: Pick<DriverContext, 'name' | 'target'>,
       ? 'no free connection within the connect timeout; raise DB_POOL_MAX or shorten transactions'
       : isMysqlRefusal(error)
         ? `${error.code}: ${error.message}`
-      : error instanceof Error && typeof (error as { path?: unknown }).path === 'string'
-      ? `${(error as { code?: string }).code ?? 'error'}: a certificate or key file named in the URL (sslcert, sslkey, sslrootcert) could not be read`
-      : error instanceof Error
-        ? error.message || (error as { code?: string }).code || error.name
-        : String(error);
-  return new DatabaseConnectionError(withCode('D11', `Could not connect to the database connection "${context.name}" (${context.target}): ${reason}`), { cause: error });
+        : error instanceof Error && typeof (error as { path?: unknown }).path === 'string'
+          ? `${(error as { code?: string }).code ?? 'error'}: a certificate or key file named in the URL (sslcert, sslkey, sslrootcert) could not be read`
+          : error instanceof Error
+            ? error.message || (error as { code?: string }).code || error.name
+            : String(error);
+
+  return new DatabaseConnectionError(
+    withCode('D11', `Could not connect to the database connection "${context.name}" (${context.target}): ${reason}`),
+    { cause: error },
+  );
 }
 
 /** The `mysql2` errors of a connection that reached the server and was turned away: its message names the account and the database, never the password. */
 function isMysqlRefusal(error: unknown): error is Error & { code: string } {
-  return error instanceof Error && ((error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR' || (error as { code?: unknown }).code === 'ER_BAD_DB_ERROR');
+  return (
+    error instanceof Error &&
+    ((error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR' || (error as { code?: unknown }).code === 'ER_BAD_DB_ERROR')
+  );
 }
 
 export interface DriverContext {
@@ -69,7 +85,11 @@ export interface DeferredQueries {
  */
 export function withMarmeonDriver(dialect: Dialect, context: DriverContext): { dialect: Dialect; driver: MarmeonDriver } {
   const adapter = dialect.createAdapter();
-  const driver = new MarmeonDriver(dialect.createDriver(), context, { single: adapter.supportsMultipleConnections === false, transactionOpen: sqliteTransactionOpen(dialect) });
+  const driver = new MarmeonDriver(dialect.createDriver(), context, {
+    single: adapter.supportsMultipleConnections === false,
+    transactionOpen: sqliteTransactionOpen(dialect),
+  });
+
   return {
     driver,
     dialect: {
@@ -157,7 +177,11 @@ export class MarmeonDriver implements Driver {
   /** A cached wrapper → the connection of the dialect's driver it wraps. */
   readonly #raw = new WeakMap<DatabaseConnection, DatabaseConnection>();
 
-  constructor(driver: Driver, context: DriverContext, options: { single?: boolean; detached?: boolean; transactionOpen?: () => boolean } = {}) {
+  constructor(
+    driver: Driver,
+    context: DriverContext,
+    options: { single?: boolean; detached?: boolean; transactionOpen?: () => boolean } = {},
+  ) {
     this.#driver = driver;
     this.#context = context;
     this.#single = options.single ?? false;
@@ -203,6 +227,7 @@ export class MarmeonDriver implements Driver {
       this.#init = undefined;
       throw error;
     });
+
     return this.#init;
   }
 
@@ -211,9 +236,14 @@ export class MarmeonDriver implements Driver {
 
     // Throws when this call chain's transaction has finished: never a silent fallback to a fresh connection.
     const frame = transactionOf(this);
+
     if (frame) this.#refuseEnded(frame);
-    if (frame) return frame.resource === undefined ? this.#begin(frame, options) : this.#lease(await this.#join(frame, frame.resource as DatabaseConnection), frame);
+    if (frame)
+      return frame.resource === undefined
+        ? this.#begin(frame, options)
+        : this.#lease(await this.#join(frame, frame.resource as DatabaseConnection), frame);
     const left = leftTransactionOf(this);
+
     if (left && (this.#single || this.#pinned)) {
       throw new TransactionError(
         `outsideTransaction() cannot reach the database connection "${this.#context.name}" while the transaction it stepped out of is open: ` +
@@ -221,6 +251,7 @@ export class MarmeonDriver implements Driver {
           'the work would wait for it forever. Do it after the transaction instead (catch the error, record, rethrow).',
       );
     }
+
     return this.#lease(await this.#acquire(options));
   }
 
@@ -232,10 +263,12 @@ export class MarmeonDriver implements Driver {
   #lease(connection: DatabaseConnection, frame?: TransactionFrame): DatabaseConnection {
     const lease: Lease = { connection, frame, done: false, transaction: false, ended: false, view: connection };
     const view = leaseOf(connection, () => this.#abandon(lease));
+
     if (!view) return connection;
     lease.view = view;
     this.#leases.set(view, lease);
     LEASED.set(view, connection);
+
     return view;
   }
 
@@ -247,6 +280,7 @@ export class MarmeonDriver implements Driver {
     lease.ended = true;
     endLease(lease.view);
     const routed = lease.frame ? this.#routed.get(lease.frame) : undefined;
+
     if (lease.frame && routed) this.#routed.set(lease.frame, routed - 1);
     this.#release(lease.connection).catch(ignore);
   }
@@ -266,21 +300,26 @@ export class MarmeonDriver implements Driver {
     for (let current: TransactionFrame | undefined = frame; current; current = current.parent) {
       if (current.owner !== this) continue;
       const outcome = this.#frameEnds.get(current);
+
       if (outcome !== undefined) throw new TransactionFinishedError(current, current.open ? outcome : undefined);
     }
   }
 
   async releaseConnection(connection: DatabaseConnection, options?: Parameters<Driver['releaseConnection']>[1]): Promise<void> {
     const lease = this.#leases.get(connection);
+
     if (lease) {
       if (lease.done) return;
       lease.done = true;
       connection = lease.connection;
     }
+
     // Kysely releases in the async context it acquired in.
     const frame = anyTransactionOf(this);
     const routed = frame ? this.#routed.get(frame) : undefined;
+
     if (frame && routed) this.#routed.set(frame, routed - 1);
+
     return this.#release(connection, options);
   }
 
@@ -291,16 +330,21 @@ export class MarmeonDriver implements Driver {
 
   async #release(connection: DatabaseConnection, options?: Parameters<Driver['releaseConnection']>[1]): Promise<void> {
     const holders = this.#holders.get(connection);
+
     if (holders !== undefined) {
       if (holders > 1) {
         this.#holders.set(connection, holders - 1);
+
         return;
       }
+
       this.#holders.delete(connection);
     }
+
     this.#holderOf.delete(connection);
     this.#ended.delete(connection);
     let leftOpen = false;
+
     try {
       // A transaction still recorded at the final release was left open (an error that made Kysely skip its rollback, a path nobody
       // thought of): undo it here, so the pool never hands it to the next request. A failed rollback leaves the discarding to the
@@ -311,6 +355,7 @@ export class MarmeonDriver implements Driver {
         this.#tainted.delete(connection);
         this.#context.metadata?.release(connection);
         let failed = false;
+
         leftOpen = true;
         // Whatever of this transaction still arrives is refused: before the rollback is queued, as at any end.
         this.#endFrames(connection, 1, 'rolled back');
@@ -322,12 +367,16 @@ export class MarmeonDriver implements Driver {
           failed = true;
           this.#kill(connection);
         }
+
         this.#warnLeftOpen(failed);
       }
-      if (connection !== this.#pinned && !this.#retired.has(connection)) await this.#driver.releaseConnection(connection, options);
+
+      if (connection !== this.#pinned && !this.#retired.has(connection))
+        await this.#driver.releaseConnection(connection, options);
     } finally {
       if (this.#single) this.#unlock();
     }
+
     // Whoever committed (or thought they did) did not commit: the transaction is undone, and the caller learns it.
     if (leftOpen) throw new TransactionError(withCode('D24', releasedOpen(this.#context.name)));
   }
@@ -341,14 +390,23 @@ export class MarmeonDriver implements Driver {
    */
   async #obtainLock(): Promise<void> {
     let withdraw: (() => void) | undefined;
+
     try {
       while (this.#lock.busy) {
         withdraw?.();
         withdraw = undefined;
         const holder = this.#lockHolder;
-        if (holder) withdraw = demandConnection(holder, () => (this.#depth.get(holder) ?? 0) <= (holder === this.#pinned ? 1 : 0) && (holder === this.#pinned || !this.#transactionOpen?.()));
+
+        if (holder)
+          withdraw = demandConnection(
+            holder,
+            () =>
+              (this.#depth.get(holder) ?? 0) <= (holder === this.#pinned ? 1 : 0) &&
+              (holder === this.#pinned || !this.#transactionOpen?.()),
+          );
         await Promise.race([this.#lock.free(), this.#nextHolder()]);
       }
+
       await this.#lock.obtain();
     } finally {
       withdraw?.();
@@ -390,16 +448,24 @@ export class MarmeonDriver implements Driver {
   async closed(frame: TransactionFrame, completed: boolean): Promise<void> {
     const base = this.#bases.get(frame);
     const connection = frame.resource as DatabaseConnection | undefined;
+
     if (base === undefined || connection === undefined) return;
     if (base === 0) {
       // The outermost transaction of a connection is held to this when a statement of its own still holds the connection: the final release,
       // which the guard in releaseConnection() watches, has not come. Once it has, the connection may belong to someone else already. Where
       // frames share one connection (SQLite), only the frame whose holders these are may undo what is open on it.
-      if (this.#holderOf.get(connection) !== frame || !this.#holders.has(connection) || !this.#depth.has(connection) || connection === this.#pinned) return;
+      if (
+        this.#holderOf.get(connection) !== frame ||
+        !this.#holders.has(connection) ||
+        !this.#depth.has(connection) ||
+        connection === this.#pinned
+      )
+        return;
       this.#depth.delete(connection);
       this.#tainted.delete(connection);
       this.#context.metadata?.release(connection);
       let failed = false;
+
       this.#endFrames(connection, 1, 'rolled back');
       this.#sealed.set(connection, 'end');
       try {
@@ -410,11 +476,15 @@ export class MarmeonDriver implements Driver {
         failed = true;
         this.#kill(connection);
       }
+
       if (failed) this.#warnLeftOpen(true);
       if (completed) throw new TransactionError(withCode('D24', UNCLOSED_LEVEL));
+
       return;
     }
+
     const open = this.#depth.get(connection);
+
     if (open === undefined || open <= base) return;
     this.#depth.set(connection, base);
     this.#healed(connection, base + 1);
@@ -438,6 +508,7 @@ export class MarmeonDriver implements Driver {
           'this one would wait for it forever. Do it after the transaction instead (afterCommit() runs outside of it).',
       );
     }
+
     if (!this.#pinned || this.#single || transactionOf(this)) return transaction();
     if (this.#turns.busy && !this.#warnedOfTurns) {
       this.#warnedOfTurns = true;
@@ -447,6 +518,7 @@ export class MarmeonDriver implements Driver {
         { type: 'MarmeonDatabaseWarning', code: 'MARMEON_SERIAL_TRANSACTIONS' },
       );
     }
+
     await this.#turns.obtain();
     try {
       return await transaction();
@@ -461,6 +533,7 @@ export class MarmeonDriver implements Driver {
     if (this.#closed) throw this.#closedError();
     if (this.#single) await this.#obtainLock();
     let connection: DatabaseConnection;
+
     try {
       // A request that waited for the lock while the application shut down gets the shutdown's message, not the closed file's.
       if (this.#closed) throw this.#closedError();
@@ -471,6 +544,7 @@ export class MarmeonDriver implements Driver {
       if (this.#single) this.#unlock();
       throw error;
     }
+
     if (!checked) return connection;
     try {
       await this.#context.metadata?.refresh(unlogged(connection), connection);
@@ -478,6 +552,7 @@ export class MarmeonDriver implements Driver {
       await this.#release(connection);
       throw error;
     }
+
     return connection;
   }
 
@@ -487,13 +562,17 @@ export class MarmeonDriver implements Driver {
    */
   async #begin(frame: TransactionFrame, options?: Parameters<Driver['acquireConnection']>[0]): Promise<DatabaseConnection> {
     let outer = frame.parent;
+
     while (outer && outer.owner !== this) outer = outer.parent;
     if (outer) {
       frame.resource = outer.resource;
       this.#bases.set(frame, this.#depth.get(outer.resource as DatabaseConnection) ?? 0);
+
       return this.#join(frame, outer.resource as DatabaseConnection);
     }
+
     const connection = await this.#acquire(options);
+
     frame.resource = connection;
     this.#bases.set(frame, this.#depth.get(connection) ?? 0);
     this.#routed.set(frame, (this.#routed.get(frame) ?? 0) + 1);
@@ -502,6 +581,7 @@ export class MarmeonDriver implements Driver {
       this.#holders.set(connection, 1);
       this.#holderOf.set(connection, frame);
     }
+
     return connection;
   }
 
@@ -509,6 +589,7 @@ export class MarmeonDriver implements Driver {
   async #join(frame: TransactionFrame, connection: DatabaseConnection): Promise<DatabaseConnection> {
     // Taken before the wait: the refresh can resume after the transaction released the connection, and this query's own release would be a second one.
     const holders = this.#holders.get(connection);
+
     if (holders !== undefined) this.#holders.set(connection, holders + 1);
     this.#routed.set(frame, (this.#routed.get(frame) ?? 0) + 1);
     try {
@@ -521,6 +602,7 @@ export class MarmeonDriver implements Driver {
       if (holders !== undefined) await this.#release(connection);
       throw error;
     }
+
     return connection;
   }
 
@@ -535,12 +617,14 @@ export class MarmeonDriver implements Driver {
     const acquired = await this.#connecting(() => this.#driver.acquireConnection());
     // Not the cached one: this isolation's own object tells its late releases from those of whoever gets the client next.
     const connection = this.#serialOf(acquired, false);
+
     try {
       await this.#driver.beginTransaction(this.#beginControls(connection), {});
     } catch (error) {
       await this.#driver.releaseConnection(acquired);
       throw error;
     }
+
     this.#depth.set(connection, 1);
     this.#tainted.delete(connection);
     if (this.#checksOwnTransaction()) {
@@ -554,8 +638,10 @@ export class MarmeonDriver implements Driver {
         throw error;
       }
     }
+
     this.#pinned = connection;
     this.#warnedOfTurns = false;
+
     return {
       rollback: async () => {
         if (this.#pinned !== connection) return { ended: this.#endedPinned.has(connection) };
@@ -571,12 +657,17 @@ export class MarmeonDriver implements Driver {
         // `rollback to savepoint` of the isolation's own savepoint finds even when a new transaction began), so what the test wrote may be committed.
         let ended = false;
         let own = false;
+
         try {
           if (this.#checksOwnTransaction()) own = ended = await this.#ownEnded(connection);
-          await this.#rollbackAfterCheck(this.#controls(connection, () => void (ended = true)), own);
+          await this.#rollbackAfterCheck(
+            this.#controls(connection, () => void (ended = true)),
+            own,
+          );
         } finally {
           await this.#driver.releaseConnection(acquired);
         }
+
         return { ended };
       },
     };
@@ -585,6 +676,7 @@ export class MarmeonDriver implements Driver {
   async beginTransaction(connection: DatabaseConnection, settings: TransactionSettings): Promise<void> {
     // Kysely's own transaction on a lease: the lease is the transaction's from now on, and stays so until it is released.
     const lease = this.#leases.get(connection);
+
     // Shadowed today by the lease's refusing `executeQuery`; kept so a Kysely that calls this differently still fails closed.
     if (lease?.ended) throw new Error(withCode('D33', leaseEnded(this.#context.name)));
     if (lease) {
@@ -592,25 +684,32 @@ export class MarmeonDriver implements Driver {
       // Marked here too: whether the dialect's driver begins through the lease's executeQuery (SQLite does) is its own business.
       carryLease(connection);
     }
+
     const executor = connection;
+
     connection = this.#canonical(connection);
     const depth = this.#depth.get(connection) ?? 0;
+
     // A transaction Postgres ended with its rollback answer is over, and a new one on the connection starts clean.
     if (depth === 0 && this.#ended.delete(connection)) this.#lift(connection);
     // Isolation level and access mode belong to the outermost transaction; a savepoint has neither.
     // SQLite upgrades a deferred transaction to a write lock at its first write — and fails at once with SQLITE_BUSY when another
     // connection (the worker, the scheduler) wrote in between. `begin immediate` takes the lock first and waits under the busy timeout.
-    if (depth === 0 && this.#single && settings.accessMode !== 'read only') await executor.executeQuery(CompiledQuery.raw('begin immediate'));
+    if (depth === 0 && this.#single && settings.accessMode !== 'read only')
+      await executor.executeQuery(CompiledQuery.raw('begin immediate'));
     else if (depth === 0) await this.#driver.beginTransaction(this.#beginControls(executor), settings);
     else await executor.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
     this.#depth.set(connection, depth + 1);
     const frame = anyTransactionOf(this);
+
     if (frame?.open && frame.resource === connection) {
       let levels = this.#frameLevels.get(connection);
+
       if (!levels) this.#frameLevels.set(connection, (levels = new Map()));
       // One level per frame (the first), overwriting what a frame of an earlier run left on this level.
       if (![...levels.values()].includes(frame)) levels.set(depth + 1, frame);
     }
+
     this.#tainted.get(connection)?.delete(depth + 1);
   }
 
@@ -624,10 +723,14 @@ export class MarmeonDriver implements Driver {
    */
   async commitTransaction(connection: DatabaseConnection): Promise<void> {
     const executor = connection;
+
     connection = this.#canonical(connection);
     const level = this.#depth.get(connection);
-    if (level !== undefined && this.#tainted.get(connection)?.has(level)) throw new TransactionError(withCode('D24', ABORTED_TRANSACTION));
+
+    if (level !== undefined && this.#tainted.get(connection)?.has(level))
+      throw new TransactionError(withCode('D24', ABORTED_TRANSACTION));
     const depth = this.#leave(connection);
+
     if (depth === 0) {
       try {
         await this.#driver.commitTransaction(this.#controls(executor));
@@ -642,16 +745,20 @@ export class MarmeonDriver implements Driver {
           this.#endFrames(connection, 1, 'rolled back');
           throw new TransactionError(withCode('D24', LATE_FAILURE), { cause: error });
         }
+
         // The commit itself failed (a deferred constraint, a serialization failure): Kysely rolls back next, with the original error kept.
         this.#depth.set(connection, 1);
         throw error;
       } finally {
         this.#context.metadata?.release(connection);
       }
+
       return;
     }
+
     // A failing `release` taints the level below, which it did not abort before: only a level that was tainted already stays so.
     const outerTainted = this.#tainted.get(connection)?.has(depth) ?? false;
+
     try {
       await executor.executeQuery(control(`release savepoint ${savepoint(depth)}`));
     } catch (error) {
@@ -659,22 +766,27 @@ export class MarmeonDriver implements Driver {
       this.#depth.set(connection, depth + 1);
       if (!outerTainted) this.#tainted.get(connection)?.delete(depth);
       // 25P02: a statement started inside this level failed after the check above, and the `release` met the aborted transaction.
-      if (isServerError(error) && (error as { code?: string }).code === '25P02') throw new TransactionError(withCode('D24', LATE_FAILURE), { cause: error });
+      if (isServerError(error) && (error as { code?: string }).code === '25P02')
+        throw new TransactionError(withCode('D24', LATE_FAILURE), { cause: error });
       throw error;
     }
   }
 
   async rollbackTransaction(connection: DatabaseConnection): Promise<void> {
     const executor = connection;
+
     connection = this.#canonical(connection);
     if (this.#ended.delete(connection)) {
       // The end that succeeded by sending nothing: the aborted commit was a rollback.
       this.#endFrames(connection, 1, 'rolled back');
       this.#lift(connection);
+
       return;
     }
+
     const level = this.#depth.get(connection);
     const depth = this.#leave(connection, 'rolled back');
+
     if (depth === 0) {
       this.#tainted.delete(connection);
       try {
@@ -694,9 +806,13 @@ export class MarmeonDriver implements Driver {
   }
 
   async savepoint(...args: Parameters<NonNullable<Driver['savepoint']>>): Promise<void> {
-    if (String(args[1]).toLowerCase() === ISOLATION_SAVEPOINT) throw new TransactionError(`The savepoint name "${ISOLATION_SAVEPOINT}" is the one the test isolation keeps for itself; choose another name.`);
+    if (String(args[1]).toLowerCase() === ISOLATION_SAVEPOINT)
+      throw new TransactionError(
+        `The savepoint name "${ISOLATION_SAVEPOINT}" is the one the test isolation keeps for itself; choose another name.`,
+      );
     this.#refuseEnded_(args[0]);
     args[0] = this.#canonical(args[0]);
+
     return this.#driver.savepoint!(...args);
   }
 
@@ -710,6 +826,7 @@ export class MarmeonDriver implements Driver {
   releaseSavepoint(...args: Parameters<NonNullable<Driver['releaseSavepoint']>>): Promise<void> {
     this.#refuseEnded_(args[0]);
     args[0] = this.#canonical(args[0]);
+
     return this.#driver.releaseSavepoint!(...args);
   }
 
@@ -725,6 +842,7 @@ export class MarmeonDriver implements Driver {
       this.#closing = undefined;
       throw error;
     });
+
     return this.#closing;
   }
 
@@ -735,6 +853,7 @@ export class MarmeonDriver implements Driver {
   #closedError(): Error {
     return new Error(`The database connections are closed (the application shut down); cannot use "${this.#context.name}".`);
   }
+
   #closing: Promise<void> | undefined;
 
   async #close(options?: Parameters<Driver['destroy']>[0]): Promise<void> {
@@ -743,6 +862,7 @@ export class MarmeonDriver implements Driver {
     // Closed while isolated (a test that closes its connections itself): its transaction is undone now, before the connection
     // goes — the isolation's rollback() finds nothing left to do instead of failing on a closed database.
     const pinned = this.#pinned;
+
     if (pinned) {
       this.#pinned = undefined;
       this.#depth.delete(pinned);
@@ -754,14 +874,19 @@ export class MarmeonDriver implements Driver {
       this.#endedPinned.add(pinned);
       let reported = false;
       let own = false;
+
       try {
         if (this.#checksOwnTransaction()) own = await this.#ownEnded(pinned);
-        await this.#rollbackAfterCheck(this.#controls(pinned, () => void (reported = true)), own);
+        await this.#rollbackAfterCheck(
+          this.#controls(pinned, () => void (reported = true)),
+          own,
+        );
         if (!own && !reported) this.#endedPinned.delete(pinned);
       } finally {
         await this.#driver.releaseConnection(pinned);
       }
     }
+
     return this.#driver.destroy(options);
   }
 
@@ -777,6 +902,7 @@ export class MarmeonDriver implements Driver {
   async #ownEnded(connection: DatabaseConnection): Promise<boolean> {
     try {
       await connection.executeQuery(control(`rollback to savepoint ${ISOLATION_SAVEPOINT}`));
+
       return false;
     } catch {
       return true;
@@ -792,13 +918,17 @@ export class MarmeonDriver implements Driver {
   /** Leaves one level and returns the level that remains (0 = the real transaction ends now). */
   #leave(connection: DatabaseConnection, outcome: 'committed' | 'rolled back' = 'committed'): number {
     const open = this.#depth.get(connection);
-    if (open === undefined) throw new Error('No transaction is open on this connection — a commit or rollback without its begin.');
+
+    if (open === undefined)
+      throw new Error('No transaction is open on this connection — a commit or rollback without its begin.');
     // Synchronously, before the end statement is queued: a statement sent after this can never take its turn ahead of it.
     this.#endFrames(connection, open, outcome);
     const depth = open - 1;
+
     if (depth === 0) this.#sealed.set(connection, 'end');
     if (depth === 0) this.#depth.delete(connection);
     else this.#depth.set(connection, depth);
+
     return depth;
   }
 
@@ -815,6 +945,7 @@ export class MarmeonDriver implements Driver {
     if (connection === this.#pinned) return;
     this.#sealed.set(connection, 'failed');
     const raw = this.#raw.get(connection);
+
     if (raw && this.#serial.get(raw) === connection) this.#serial.delete(raw);
   }
 
@@ -826,6 +957,7 @@ export class MarmeonDriver implements Driver {
   /** `rollback to savepoint` brought the transaction back from level `from` on: nothing in those levels is aborted any more. */
   #healed(connection: DatabaseConnection, from: number): void {
     const levels = this.#tainted.get(connection);
+
     if (!levels) return;
     for (const level of levels) if (level >= from) levels.delete(level);
   }
@@ -834,19 +966,23 @@ export class MarmeonDriver implements Driver {
   #serialOf(connection: DatabaseConnection, cached = true): DatabaseConnection {
     const isolated = !cached;
     let serial = cached ? this.#serial.get(connection) : undefined;
+
     if (!serial) {
       const { metadata, deferred, results } = this.#context;
       const hooks: SerialHooks = { name: this.#context.name };
       // A migration's transaction sees the schema as its plan has changed it so far (`SchemaMetadata.during`); everyone else the published one.
       const seen = <T>(work: () => T): T => (metadata ? metadata.as(serial!, work) : work());
+
       if (results) hooks.result = (query, result) => seen(() => results.convert(query, result));
       if (deferred) {
         hooks.deferred = (query) => deferred.deferred(query);
         hooks.resolve = async (query, own) => {
           await metadata?.settle(own, serial!, { limit: SCHEMA_CHANGE_WAIT_MS, name: this.#context.name });
+
           return seen(() => deferred.resolve(query));
         };
       }
+
       // The schema of a managed connection is the migrations', not the catalog's: a statement that changes the catalog changes nothing there.
       if (metadata && !metadata.managed) hooks.ran = (query) => this.#ran(serial!, query, metadata);
       if (this.#context.driver === 'mysql') hooks.refuse = (query) => this.#refuse(serial!, query);
@@ -857,17 +993,20 @@ export class MarmeonDriver implements Driver {
           if (metadata) noteMysqlDuplicate(error, metadata);
         };
       }
+
       if (!this.#detached) hooks.admit = (query) => this.#admit(serial!, query);
       if (this.#context.driver === 'pgsql') {
         hooks.failed = (error) => this.#failed(serial!, error);
         hooks.passed = (query) => this.#passed(serial!, query);
       }
+
       serial = serialQueries(connection, hooks);
       if (cached) {
         this.#serial.set(connection, serial);
         this.#raw.set(serial, connection);
       }
     }
+
     return serial;
   }
 
@@ -888,20 +1027,31 @@ export class MarmeonDriver implements Driver {
   #admit(connection: DatabaseConnection, query: CompiledQuery): Error | undefined {
     if (ENDS.has(query)) return undefined;
     const frame = anyTransactionOf(this);
+
     if (frame?.resource === connection) {
       const outcome = this.#frameEnds.get(frame);
+
       // Routed through the frame (#begin, #join) and not released: not infrastructure work that shares the one connection.
-      if (outcome !== undefined && this.#routed.get(frame)) return new TransactionFinishedError(frame, frame.open ? outcome : undefined);
+      if (outcome !== undefined && this.#routed.get(frame))
+        return new TransactionFinishedError(frame, frame.open ? outcome : undefined);
     }
+
     const sealed = this.#sealed.get(connection);
+
     if (sealed) return new TransactionError(sealedMessage(sealed, this.#context.name));
+
     return undefined;
   }
 
   /** MySQL commits a transaction at a schema change, silently: inside one the builder refuses it, before anything is sent. A temporary table, made or dropped, is no schema change to it. */
   #refuse(connection: DatabaseConnection, query: CompiledQuery): Error | undefined {
     if ((this.#depth.get(connection) ?? 0) === 0 || !MYSQL_COMMITS.has(query.query.kind)) return undefined;
-    if ((query.query.kind === 'CreateTableNode' || query.query.kind === 'DropTableNode') && (query.query as { temporary?: boolean }).temporary === true) return undefined;
+    if (
+      (query.query.kind === 'CreateTableNode' || query.query.kind === 'DropTableNode') &&
+      (query.query as { temporary?: boolean }).temporary === true
+    )
+      return undefined;
+
     return new TransactionError(
       withCode(
         'D30',
@@ -914,8 +1064,10 @@ export class MarmeonDriver implements Driver {
   /** A statement failed on the server (pg's error with a SQLSTATE) inside a transaction: Postgres aborted the level it ran in. */
   #failed(connection: DatabaseConnection, error: unknown): void {
     const depth = this.#depth.get(connection);
+
     if (depth === undefined || !isServerError(error)) return;
     let levels = this.#tainted.get(connection);
+
     if (!levels) this.#tainted.set(connection, (levels = new Set()));
     levels.add(depth);
   }
@@ -923,6 +1075,7 @@ export class MarmeonDriver implements Driver {
   /** A `rollback to savepoint` Postgres accepted (written by hand, or by a repository bound with `using(trx)`) brings the level back from its abort. */
   #passed(connection: DatabaseConnection, query: CompiledQuery): void {
     const depth = this.#depth.get(connection);
+
     if (depth !== undefined && ROLLBACK_TO.test(query.sql)) this.#tainted.get(connection)?.delete(depth);
   }
 
@@ -947,6 +1100,7 @@ export class MarmeonDriver implements Driver {
    */
   #undone(connection: DatabaseConnection): void {
     const { metadata } = this.#context;
+
     if (metadata?.holds(connection)) metadata.invalidate();
   }
 
@@ -989,9 +1143,16 @@ export class UncheckedDriver implements Driver {
         if (property === 'executeQuery') {
           return async (query: CompiledQuery, ...rest: unknown[]) => {
             const started = performance.now();
+
             try {
-              const result = await (plain.executeQuery as (...args: unknown[]) => Promise<QueryResult<unknown>>).call(plain, query, ...rest);
+              const result = await (plain.executeQuery as (...args: unknown[]) => Promise<QueryResult<unknown>>).call(
+                plain,
+                query,
+                ...rest,
+              );
+
               report?.({ query, durationMs: performance.now() - started });
+
               return result;
             } catch (error) {
               report?.({ query, durationMs: performance.now() - started, error });
@@ -999,11 +1160,15 @@ export class UncheckedDriver implements Driver {
             }
           };
         }
+
         const value = Reflect.get(target, property, target);
+
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+
     this.#real.set(view, real);
+
     return view;
   }
 
@@ -1040,14 +1205,17 @@ const ROLLBACK_TO = /^\s*rollback\s+to\b/i;
 export function isServerError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { code, severity } = error as { code?: unknown; severity?: unknown };
+
   return typeof severity === 'string' && typeof code === 'string' && SQLSTATE.test(code);
 }
+
 const ABORTED_TRANSACTION =
   'A statement failed inside this transaction and its error was caught inside it. Postgres aborted the transaction (or its savepoint), so nothing in it was ' +
   'committed. Catch the error outside the nested transaction(), or use tryInsert().';
+
 /** A level inside this transaction was left open: its rollback never ran. */
 export const UNCLOSED_LEVEL =
-  "A db.transaction() or db.startTransaction() opened inside this one was never closed, so Marmeon rolled this transaction back instead of committing it. " +
+  'A db.transaction() or db.startTransaction() opened inside this one was never closed, so Marmeon rolled this transaction back instead of committing it. ' +
   'The usual cause: Kysely does not roll back a db.transaction() whose callback throws an AbortedTransactionError, even when the error is caught outside the callback. ' +
   'Wrap that error before it leaves the callback (new Error(message, { cause })), or open nested transactions with connections.transaction(), which does it for you.';
 
@@ -1092,7 +1260,15 @@ export const LATE_FAILURE =
 
 /** The nodes of the builder that MySQL commits a transaction at: the ones that change the metadata, and views and schemas, which it does not reload for. */
 const MYSQL_COMMITS: ReadonlySet<string> = new Set([
-  'CreateTableNode', 'AlterTableNode', 'DropTableNode', 'CreateIndexNode', 'DropIndexNode', 'CreateViewNode', 'DropViewNode', 'CreateSchemaNode', 'DropSchemaNode',
+  'CreateTableNode',
+  'AlterTableNode',
+  'DropTableNode',
+  'CreateIndexNode',
+  'DropIndexNode',
+  'CreateViewNode',
+  'DropViewNode',
+  'CreateSchemaNode',
+  'DropSchemaNode',
 ]);
 
 /** The savepoint `isolate()` makes on Postgres and SQLite: no `marmeon_savepoint_<depth>` can equal it, and nothing of the driver releases it. */
@@ -1106,7 +1282,9 @@ const ENDS = new WeakSet<CompiledQuery>();
 /** A `release savepoint` or `rollback to savepoint` of the driver's own. */
 function control(text: string): CompiledQuery {
   const query = CompiledQuery.raw(text);
+
   ENDS.add(query);
+
   return query;
 }
 
@@ -1117,10 +1295,13 @@ function endStatements(connection: DatabaseConnection): DatabaseConnection {
       if (property === 'executeQuery') {
         return (query: CompiledQuery, ...rest: unknown[]) => {
           ENDS.add(query);
+
           return (target.executeQuery as (...args: unknown[]) => Promise<QueryResult<unknown>>).call(target, query, ...rest);
         };
       }
+
       const value = Reflect.get(target, property, target);
+
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
@@ -1130,10 +1311,10 @@ const sealedMessage = (kind: 'end' | 'retired' | 'closed' | 'failed', name: stri
   kind === 'failed'
     ? `The rollback of the transaction on "${name}" failed, so this statement was not sent: the handle of that transaction is dead. Start a new transaction.`
     : kind === 'end'
-    ? `The commit or rollback of the transaction on "${name}" was sent, so this statement was not sent. Await every statement of the transaction before commit() or rollback(). After a failed commit(), call rollback() on the transaction.`
-    : kind === 'retired'
-      ? `The test's database connection "${name}" was released when the test ended, so this statement was not sent. Await everything the test starts before it ends.`
-      : `The database connections were closed (the application shut down), so this statement was not sent. "${name}" accepts no more statements.`;
+      ? `The commit or rollback of the transaction on "${name}" was sent, so this statement was not sent. Await every statement of the transaction before commit() or rollback(). After a failed commit(), call rollback() on the transaction.`
+      : kind === 'retired'
+        ? `The test's database connection "${name}" was released when the test ended, so this statement was not sent. Await everything the test starts before it ends.`
+        : `The database connections were closed (the application shut down), so this statement was not sent. "${name}" accepts no more statements.`;
 
 /** A statement that may roll a savepoint back — a false alarm (the word in a string) costs one load, and only after a schema change. */
 const ROLLBACK = /rollback/i;
@@ -1147,6 +1328,7 @@ export function multipleConnections(adapter: DialectAdapter): DialectAdapter {
     get(target, property) {
       if (property === 'supportsMultipleConnections') return true;
       const value = Reflect.get(target, property, target);
+
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
@@ -1211,6 +1393,7 @@ const DEMAND = Symbol('demand');
 const DEAD = Symbol('dead');
 const CARRY = Symbol('carry');
 const CARRIED = Symbol('carried');
+
 function unlogged(connection: DatabaseConnection): DatabaseConnection {
   return (connection as unknown as Record<symbol, DatabaseConnection | undefined>)[UNLOGGED] ?? connection;
 }
@@ -1231,6 +1414,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
   const checked: Execute = refuse
     ? (query, ...rest) => {
         const refusal = refuse(query);
+
         return refusal ? Promise.reject(refusal) : execute(query, ...rest);
       }
     : execute;
@@ -1240,7 +1424,9 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
           ran?.(query);
           try {
             const result = await checked(query, ...rest);
+
             passed?.(query);
+
             return result;
           } catch (error) {
             failed?.(error);
@@ -1265,23 +1451,32 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     pending++;
     const start = () => {
       pending--;
+
       return run();
     };
     const result = tail ? tail.then(start, start) : start();
     const settled = result.then(ignore, ignore);
+
     tail = settled;
     void settled.then(() => {
       if (tail === settled) tail = undefined;
     });
     endStreams();
+
     return result;
   };
   const turned: Execute = (query, ...rest) => turn(() => run(query, ...rest));
+
   /**
    * The stream, as an iterator of its own: a generator that nobody reads cannot give up its turn. It ends at the chunk it is fetching,
    * once another query waits; `ended` then tells the lease it runs in, and its next read fails.
    */
-  function turnedStream(ended: (() => void) | undefined, plain: () => boolean, query: CompiledQuery, ...rest: unknown[]): AsyncIterableIterator<QueryResult<unknown>> {
+  function turnedStream(
+    ended: (() => void) | undefined,
+    plain: () => boolean,
+    query: CompiledQuery,
+    ...rest: unknown[]
+  ): AsyncIterableIterator<QueryResult<unknown>> {
     let phase: 'new' | 'open' | 'ended' | 'closed' = 'new';
     let inner: AsyncIterator<QueryResult<unknown>> | undefined;
     let finish: (() => void) | undefined;
@@ -1297,6 +1492,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     };
     const close = async (quietly: boolean): Promise<void> => {
       const release = finish;
+
       if (!release) return;
       finish = undefined;
       open.delete(handle);
@@ -1311,11 +1507,14 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     const take = async () => {
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
-      await new Promise<void>((started) =>
-        void turn(() => {
-          started();
-          return held;
-        }),
+
+      await new Promise<void>(
+        (started) =>
+          void turn(() => {
+            started();
+
+            return held;
+          }),
       );
       finish = release;
       phase = 'open';
@@ -1329,14 +1528,18 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         if (!inner) {
           await take();
           const refusal = refuse?.(query);
+
           if (refusal) throw refusal;
           inner = stream(query, ...rest)[Symbol.asyncIterator]();
         }
+
         const next = await inner.next();
+
         if (next.done) {
           phase = 'closed';
           await close(false);
         }
+
         return next;
       } catch (error) {
         failed?.(error);
@@ -1348,48 +1551,64 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     const iterator: AsyncIterableIterator<QueryResult<unknown>> = {
       next() {
         const result = chain.then(step);
+
         chain = result.then(ignore, ignore);
+
         return result;
       },
       return(value?: unknown) {
         const result = chain.then(async (): Promise<IteratorResult<QueryResult<unknown>>> => {
           const wasEnded = phase === 'ended';
+
           phase = 'closed';
           await close(wasEnded);
+
           return { done: true, value };
         });
+
         chain = result.then(ignore, ignore);
+
         return result;
       },
       [Symbol.asyncIterator]() {
         return iterator;
       },
     };
+
     return iterator;
   }
+
   // A statement sent after its transaction ended is refused in the sender's call chain, before it is queued behind the end.
   const admitted: Execute = admit
     ? (query, ...rest) => {
         const refusal = admit(query);
+
         return refusal ? Promise.reject(refusal) : turned(query, ...rest);
       }
     : turned;
   const admittedStream = (ended: (() => void) | undefined, plain: () => boolean, gate: () => Error | undefined): Stream =>
     async function* (query, ...rest) {
       const refusal = admit?.(query);
+
       if (refusal) throw refusal;
       // Asked again here: the lease may have been given up while the query waited to be resolved.
       const given = gate();
+
       if (given) throw given;
       yield* turnedStream(ended, plain, query, ...rest);
     };
   // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
   // resolve is queued at once, so queries keep the order they were sent in.
-  const unloggedView = { executeQuery: turned, streamQuery: (query: CompiledQuery, ...rest: unknown[]) => turnedStream(undefined, () => true, query, ...rest) } as unknown as DatabaseConnection;
+  const unloggedView = {
+    executeQuery: turned,
+    streamQuery: (query: CompiledQuery, ...rest: unknown[]) => turnedStream(undefined, () => true, query, ...rest),
+  } as unknown as DatabaseConnection;
   const resolving = (query: CompiledQuery) => {
     if (hooks.deferred?.(query)) return hooks.resolve!(query, unloggedView);
     // Built on a Kysely without Marmeon's plugins (or compiled by one): nothing resolved its placeholders.
-    if (query.sql.includes(PREFIX)) return Promise.reject(new Error(unresolved(hooks.name ?? 'default', query.sql.includes(SECRET))));
+    if (query.sql.includes(PREFIX))
+      return Promise.reject(new Error(unresolved(hooks.name ?? 'default', query.sql.includes(SECRET))));
+
     return undefined;
   };
   // Kysely's query log wraps the connection's executeQuery and streamQuery after this proxy exists, and the wrapper is resolved again
@@ -1406,18 +1625,23 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     after ? (query, ...rest) => inner(query, ...rest).then((result) => (after(query, result), result)) : inner;
   const resolvedExecute = (logged: Execute): Execute => {
     const inner = finished(logged);
+
     return (query, ...rest) => {
       const refusal = admit?.(query);
+
       if (refusal) return Promise.reject(refusal);
       const pending = resolving(query);
+
       return pending ? pending.then((resolved) => inner(resolved, ...rest)) : inner(query, ...rest);
     };
   };
   const resolvedStream = (inner: Stream): Stream =>
     async function* (query, ...rest) {
       const refusal = admit?.(query);
+
       if (refusal) throw refusal;
       const resolved = (await resolving(query)) ?? query;
+
       for await (const chunk of inner(resolved, ...rest)) {
         after?.(resolved, chunk);
         yield chunk;
@@ -1434,15 +1658,18 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     const given = () => (dead ? new Error(withCode('D33', leaseEnded(name))) : undefined);
     const gatedExecute: Execute = (query, ...rest) => {
       const refusal = given();
+
       return refusal ? Promise.reject(refusal) : admitted(query, ...rest);
     };
     const executeQuery = resolvedExecute(gatedExecute);
     // The stream starts here, once however many layers wrap it: a second one on the lease carries more than a stream.
     const starting = () => {
       if (++streamsSent > 1) carried = true;
+
       return given();
     };
     const streamQuery = resolvedStream(admittedStream(ended, () => !carried, starting));
+
     return new Proxy(connection, {
       get(target, property) {
         if (property === UNLOGGED) return unloggedView;
@@ -1453,28 +1680,36 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         if (property === CARRIED) return () => carried;
         if (property === 'executeQuery') {
           const send = (own.has(property) ? own.get(property) : executeQuery) as Execute;
+
           // Before anything of the lease's own (Kysely's query log captured the functions at hand-out): once given up, the connection is another caller's.
           return (query: CompiledQuery, ...rest: unknown[]) => {
             carried = true;
             const refusal = given();
+
             return refusal ? Promise.reject(refusal) : send(query, ...rest);
           };
         }
+
         if (property === 'streamQuery') {
           const send = (own.has(property) ? own.get(property) : streamQuery) as Stream;
+
           return (query: CompiledQuery, ...rest: unknown[]) => {
             const refusal = given();
+
             if (!refusal) return send(query, ...rest);
             const refused: AsyncIterableIterator<QueryResult<unknown>> = {
               next: () => Promise.reject(refusal),
               return: () => Promise.resolve({ done: true, value: undefined }),
               [Symbol.asyncIterator]: () => refused,
             };
+
             return refused;
           };
         }
+
         if (own.has(property)) return own.get(property);
         const value = Reflect.get(target, property, target);
+
         return typeof value === 'function' ? value.bind(target) : value;
       },
       set(_target, property, value) {
@@ -1482,6 +1717,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         if (property === 'executeQuery' && typeof value === 'function') own.set(property, resolvedExecute(value as Execute));
         else if (property === 'streamQuery' && typeof value === 'function') own.set(property, resolvedStream(value as Stream));
         else own.set(property, value);
+
         return true;
       },
     });
@@ -1489,8 +1725,10 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
   const demanded = (applies: () => boolean): (() => void) => {
     demands.add(applies);
     if (applies()) endStreams(true);
+
     return () => void demands.delete(applies);
   };
+
   return lease();
 }
 
@@ -1500,6 +1738,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
  */
 export function leaseOf(connection: DatabaseConnection, ended: () => void): DatabaseConnection | undefined {
   const lease = (connection as unknown as Record<symbol, ((ended: () => void) => DatabaseConnection) | undefined>)[LEASE];
+
   return lease?.(ended);
 }
 
@@ -1524,6 +1763,7 @@ export function endLease(lease: DatabaseConnection): void {
  */
 export function demandConnection(connection: DatabaseConnection, applies: () => boolean = () => true): () => void {
   const demand = (connection as unknown as Record<symbol, ((applies: () => boolean) => () => void) | undefined>)[DEMAND];
+
   return demand ? demand(applies) : ignore;
 }
 
@@ -1531,7 +1771,7 @@ function streamEnded(name: string): string {
   return (
     `This stream was ended: another query needed the database connection "${name}" that it held, so it was closed after the chunk it ` +
     'was fetching. A stream keeps its connection until you read it to the end or close it. On SQLite, a query that waits for the connection ends a stream that holds its connection of its own and nothing else; a query of the same ' +
-    'transaction, or any query on a test\'s isolated connection on MySQL, ends any stream of it. Read the stream to the end or close it before you send other queries on that ' +
+    "transaction, or any query on a test's isolated connection on MySQL, ends any stream of it. Read the stream to the end or close it before you send other queries on that " +
     'connection (a commit or rollback of the transaction is one), or send them to another connection. See docs/queries.md#queries-take-turns.'
   );
 }
@@ -1552,6 +1792,7 @@ function unresolved(name: string, secret: boolean): string {
       'there as it is, or build the query on connections.get() or Database. See docs/migrations.md#secret-columns.'
     );
   }
+
   return (
     "This query loads, counts or filters by relations, leaves out soft-deleted rows or touches a row's timestamps (with(), withCount(), " +
     "whereHas(), withRelation(), withTrashed(), a repository's query(), update() or delete()), which " +
@@ -1582,6 +1823,7 @@ class ConnectionLock {
 
   release(): void {
     const release = this.#release;
+
     this.#held = undefined;
     this.#release = undefined;
     release?.();

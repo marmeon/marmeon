@@ -59,7 +59,11 @@ function Many() {
 }
 
 const pages: Record<string, PageComponent> = { Links, Empty, Many };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const page = (name: string, url: string): PageObject => ({ component: `app/${name}`, props: {}, url, version: null });
 const respond = (body: PageObject) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
 
@@ -77,24 +81,30 @@ beforeEach(() => {
   requests = [];
   watching = new Set();
   let callback: (entries: { target: Element; isIntersecting: boolean; intersectionRatio: number }[]) => void = () => {};
+
   report = (element, ratio) => callback([{ target: element, isIntersecting: ratio > 0, intersectionRatio: ratio }]);
   (window as { IntersectionObserver?: unknown }).IntersectionObserver = class {
     constructor(next: typeof callback) {
       callback = next;
     }
+
     observe(element: Element) {
       watching.add(element);
     }
+
     unobserve(element: Element) {
       watching.delete(element);
     }
+
     disconnect() {
       watching.clear();
     }
   };
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input).replace(window.location.origin, '');
+
     requests.push({ url, headers: { ...(init.headers as Record<string, string>) } });
+
     return respond(page('Empty', new URL(url, location.href).pathname));
   });
 });
@@ -107,8 +117,11 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} />));
+  await act(async () =>
+    root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} />),
+  );
 }
 
 const $ = (testId: string) => container.querySelector(`[data-testid="${testId}"]`)!;
@@ -167,13 +180,16 @@ describe('<Link prefetch="viewport">', () => {
   it('50 visible links: at most 20 requests, two at a time', async () => {
     let underWay = 0;
     let most = 0;
+
     vi.mocked(window.fetch).mockImplementation(async (input, init = {}) => {
       const url = String(input).replace(window.location.origin, '');
+
       requests.push({ url, headers: { ...(init.headers as Record<string, string>) } });
       underWay++;
       most = Math.max(most, underWay);
       await new Promise((resolve) => setTimeout(resolve, 20));
       underWay--;
+
       return respond(page('Empty', url));
     });
     await mount(page('Many', '/a'));

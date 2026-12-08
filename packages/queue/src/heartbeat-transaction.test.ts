@@ -5,7 +5,14 @@ import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, freshTarget, silent, type QueueTarget } from './__fixtures__/targets.ts';
+import {
+  connectionOptions,
+  databaseConnections,
+  databaseKinds,
+  freshTarget,
+  silent,
+  type QueueTarget,
+} from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import type { ReservedJob } from './driver.ts';
 import { DatabaseQueueDriver } from './drivers/database.ts';
@@ -32,7 +39,9 @@ class TransactionJob {
 
   async handle(payload: JobPayload<typeof TransactionJob>): Promise<void> {
     await this.#connections.transaction(async () => {
-      await sql`insert into handled (uuid, n, attempt, pid, event) values (${crypto.randomUUID()}, ${payload.n}, 1, 0, 'tx')`.execute(this.#connections.get());
+      await sql`insert into handled (uuid, n, attempt, pid, event) values (${crypto.randomUUID()}, ${payload.n}, 1, 0, 'tx')`.execute(
+        this.#connections.get(),
+      );
       hold.entered.resolve();
       await hold.release.promise;
     });
@@ -62,8 +71,10 @@ class SpyDriver extends DatabaseQueueDriver {
     this.inside.push(inTransaction());
     try {
       const answer = await super.extend(job);
+
       this.answers.push(answer);
       this.answeredAt.push(performance.now());
+
       return answer;
     } catch (error) {
       this.answers.push(error);
@@ -80,6 +91,7 @@ describe.each(databaseKinds)('renewals of a claim on %s', (kind) => {
 
   beforeAll(async () => {
     const fresh = await freshTarget(kind);
+
     target = fresh.target as Exclude<QueueTarget, { kind: 'memory' }>;
     drop = fresh.drop;
   });
@@ -87,12 +99,25 @@ describe.each(databaseKinds)('renewals of a claim on %s', (kind) => {
 
   async function app(): Promise<Application> {
     hold = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>(), committedAt: undefined };
-    const database = target.kind === 'sqlite' ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file } : { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: target.url };
+    const database =
+      target.kind === 'sqlite'
+        ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file }
+        : { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: target.url };
     const application = await createApplication(
-      { root: tempDir('marmeon-queue-heartbeat-transaction-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [TransactionJob, WaitJob] }] },
-      { env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3', ...database }, override: (container) => container.instance(Logger, silent) },
+      {
+        root: tempDir('marmeon-queue-heartbeat-transaction-'),
+        discover: false,
+        providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
+        modules: [{ name: 'test', jobs: [TransactionJob, WaitJob] }],
+      },
+      {
+        env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3', ...database },
+        override: (container) => container.instance(Logger, silent),
+      },
     );
+
     await sql`delete from jobs`.execute(application.container.make(Connections).get());
+
     return application;
   }
 
@@ -101,19 +126,39 @@ describe.each(databaseKinds)('renewals of a claim on %s', (kind) => {
     const queue = application.container.make(Queue);
     const connections = application.container.make(Connections);
     const queues = application.container.make(QueueConnections);
+
     await queue.dispatch(TransactionJob, { n: 1 });
     const other = databaseConnections(connectionOptions(target));
+
     try {
       // Another process's claim, on its own connection. SQLite lets one writer in at a time: there the job's transaction holds everybody else out.
-      const second = new DatabaseQueueDriver({ db: other.get(), driver: target.kind as 'sqlite' | 'pgsql' }, { retryAfterSeconds: 3 });
-      const spy = new SpyDriver({ db: connections.get(), driver: target.kind as 'sqlite' | 'pgsql', inTransaction: () => connections.inTransaction() }, { retryAfterSeconds: 3 });
-      const run = new Worker({ driver: spy, connection: 'database', runner: queues.runner(), failed: queues.failed(), clock: { now: () => Date.now() } as never, logger: silent, retryAfterSeconds: 3, heartbeat: true }).run({ queues: ['default'], stopWhenEmpty: true });
+      const second = new DatabaseQueueDriver(
+        { db: other.get(), driver: target.kind as 'sqlite' | 'pgsql' },
+        { retryAfterSeconds: 3 },
+      );
+      const spy = new SpyDriver(
+        { db: connections.get(), driver: target.kind as 'sqlite' | 'pgsql', inTransaction: () => connections.inTransaction() },
+        { retryAfterSeconds: 3 },
+      );
+      const run = new Worker({
+        driver: spy,
+        connection: 'database',
+        runner: queues.runner(),
+        failed: queues.failed(),
+        clock: { now: () => Date.now() } as never,
+        logger: silent,
+        retryAfterSeconds: 3,
+        heartbeat: true,
+      }).run({ queues: ['default'], stopWhenEmpty: true });
+
       await hold.entered.promise;
       // Past the span of a claim on Postgres; past the first beat (1 s) on SQLite, whose renewal waits for the commit.
       await sleep(kind === 'pgsql' ? 3300 : 1500);
       const taken = kind === 'pgsql' ? await second.reserve(['default']) : undefined;
+
       hold.release.resolve();
       const result = await run;
+
       expect(taken, 'the claim is older than retryAfterSeconds and still held').toBeUndefined();
       expect(result).toMatchObject({ processed: 1, failed: 0, released: 0 });
       expect(await queue.size()).toBe(0);
@@ -136,17 +181,39 @@ describe.each(databaseKinds)('renewals of a claim on %s', (kind) => {
     await using application = await app();
     const connections = application.container.make(Connections);
     const queues = application.container.make(QueueConnections);
-    const spy = new SpyDriver({ db: connections.get(), driver: target.kind as 'sqlite' | 'pgsql', inTransaction: () => connections.inTransaction() }, { retryAfterSeconds: 3 });
+    const spy = new SpyDriver(
+      { db: connections.get(), driver: target.kind as 'sqlite' | 'pgsql', inTransaction: () => connections.inTransaction() },
+      { retryAfterSeconds: 3 },
+    );
+
     await application.container.make(Queue).dispatch(WaitJob, {});
-    const worker = new Worker({ driver: spy, connection: 'database', runner: queues.runner(), failed: queues.failed(), clock: { now: () => Date.now() } as never, logger: silent, retryAfterSeconds: 3, heartbeat: true });
+    const worker = new Worker({
+      driver: spy,
+      connection: 'database',
+      runner: queues.runner(),
+      failed: queues.failed(),
+      clock: { now: () => Date.now() } as never,
+      logger: silent,
+      retryAfterSeconds: 3,
+      heartbeat: true,
+    });
     const reserved = (await spy.reserve(['default']))!;
     const other = databaseConnections(connectionOptions(target));
-    const reservedAt = async () => Number((await sql<{ reserved_at: number | string }>`select reserved_at from jobs where id = ${Number(reserved.id)}`.execute(other.get())).rows[0]!.reserved_at);
+    const reservedAt = async () =>
+      Number(
+        (
+          await sql<{ reserved_at: number | string }>`select reserved_at from jobs where id = ${Number(reserved.id)}`.execute(
+            other.get(),
+          )
+        ).rows[0]!.reserved_at,
+      );
+
     try {
       const before = kind === 'pgsql' ? await reservedAt() : 0;
       let seenOutside: number | undefined;
       const work = connections.transaction(async () => {
         const processing = worker.process(reserved);
+
         await hold.entered.promise;
         // One and a half beats (the interval is 1 s): at least one renewal has been asked for.
         await sleep(1500);
@@ -155,10 +222,14 @@ describe.each(databaseKinds)('renewals of a claim on %s', (kind) => {
         await processing;
         if (outcome === 'rollback') throw new Rollback();
       });
+
       if (outcome === 'rollback') await expect(work).rejects.toBeInstanceOf(Rollback);
       else await work;
       expect(spy.inside.length, 'a renewal was asked for').toBeGreaterThanOrEqual(1);
-      expect(spy.inside.every((one) => one === false), 'every renewal ran outside the transaction').toBe(true);
+      expect(
+        spy.inside.every((one) => one === false),
+        'every renewal ran outside the transaction',
+      ).toBe(true);
       if (kind === 'pgsql') {
         expect(spy.answers[0]).toBe(true);
         expect(seenOutside!, 'another connection sees the renewal while the transaction is open').toBeGreaterThan(before);

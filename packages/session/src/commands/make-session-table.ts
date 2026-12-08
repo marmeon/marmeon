@@ -21,7 +21,11 @@ export class MakeSessionTableCommand {
   }
 
   async handle(input: CommandInput): Promise<number> {
-    const [{ publishOwnMigrations }, { SessionServiceProvider }] = await Promise.all([import('@marmeon/database/internal'), import('../provider.ts')]);
+    const [{ publishOwnMigrations }, { SessionServiceProvider }] = await Promise.all([
+      import('@marmeon/database/internal'),
+      import('../provider.ts'),
+    ]);
+
     return publishOwnMigrations(input, new URL('../../', import.meta.url), SessionServiceProvider, this.#app.providers);
   }
 }

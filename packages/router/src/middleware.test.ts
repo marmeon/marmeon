@@ -1,6 +1,14 @@
 import { errorCodeOf } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
-import { defineMiddleware, defineRoutes, everyone, RESERVED_CONTEXT_KEYS, Router, type EmptyObject, type HttpContext } from './index.ts';
+import {
+  defineMiddleware,
+  defineRoutes,
+  everyone,
+  RESERVED_CONTEXT_KEYS,
+  Router,
+  type EmptyObject,
+  type HttpContext,
+} from './index.ts';
 import { runPipeline } from './middleware.ts';
 import { describeMiddlewareProblem } from './router.ts';
 
@@ -8,7 +16,10 @@ const context = { request: new Request('http://localhost/') } as unknown as Http
 const errorResponse = (error: unknown) => new Response((error as Error).message, { status: 500 });
 const ok = async () => new Response('ok');
 
-function run(middleware: Parameters<typeof runPipeline<HttpContext>>[1], destination: (ctx: HttpContext) => Promise<Response> = ok) {
+function run(
+  middleware: Parameters<typeof runPipeline<HttpContext>>[1],
+  destination: (ctx: HttpContext) => Promise<Response> = ok,
+) {
   return runPipeline(context, middleware, destination, { onError: errorResponse });
 }
 
@@ -21,11 +32,13 @@ describe('next(extension)', () => {
 
       const response = await run([greedy], async () => {
         reached = true;
+
         return new Response('ok');
       });
 
       expect(response.status).toBe(500);
       const message = await response.text();
+
       expect(message).toContain('Middleware "greedy"');
       expect(message).toContain(`"${key}"`);
       expect(message).toContain('belongs to the framework');
@@ -43,11 +56,13 @@ describe('next(extension)', () => {
 
     const response = await run([authenticate, swap], async () => {
       reached = true;
+
       return new Response('ok');
     });
 
     expect(response.status).toBe(500);
     const message = await response.text();
+
     expect(message).toContain('Middleware "swap" cannot set "user"');
     expect(message).toContain('set it already');
     expect(reached).toBe(false);
@@ -60,6 +75,7 @@ describe('next(extension)', () => {
 
     const response = await runPipeline(context, [user, team], async (ctx) => {
       seen = ctx;
+
       return new Response('ok');
     });
 
@@ -74,19 +90,23 @@ describe('next(extension)', () => {
 
     expect((await run([first])).status).toBe(200);
     const response = await run([first, second]);
+
     expect(response.status).toBe(500);
     expect(await response.text()).toContain('Middleware "second" cannot set Symbol(mark)');
   });
 
-  it.each(['__proto__', 'then', 'toJSON', 'constructor', 'hasOwnProperty'])('refuses %s, a name with a meaning of its own on every object', async (key) => {
-    const extension = JSON.parse(`{"${key}":"x","team":"core"}`) as EmptyObject;
-    const add = defineMiddleware('add', (_ctx, next) => next(extension));
+  it.each(['__proto__', 'then', 'toJSON', 'constructor', 'hasOwnProperty'])(
+    'refuses %s, a name with a meaning of its own on every object',
+    async (key) => {
+      const extension = JSON.parse(`{"${key}":"x","team":"core"}`) as EmptyObject;
+      const add = defineMiddleware('add', (_ctx, next) => next(extension));
 
-    const response = await run([add]);
+      const response = await run([add]);
 
-    expect(response.status).toBe(500);
-    expect(await response.text()).toContain(`cannot set "${key}"`);
-  });
+      expect(response.status).toBe(500);
+      expect(await response.text()).toContain(`cannot set "${key}"`);
+    },
+  );
 
   it('merges the keys it checked: a Proxy that shows `user` from the second look on adds nothing', async () => {
     const mallory = { id: 'mallory' };
@@ -95,10 +115,12 @@ describe('next(extension)', () => {
     const sneaky = new Proxy(target, {
       ownKeys(inner) {
         calls.count++;
+
         return calls.count === 1 ? Reflect.ownKeys(inner) : [...Reflect.ownKeys(inner), 'user'];
       },
       getOwnPropertyDescriptor(inner, key) {
         if (key === 'user' && calls.count > 1) return { value: mallory, enumerable: true, configurable: true, writable: true };
+
         return Reflect.getOwnPropertyDescriptor(inner, key);
       },
       get(inner, key) {
@@ -111,6 +133,7 @@ describe('next(extension)', () => {
 
     const response = await run([authenticate, add], async (ctx) => {
       seen = ctx as typeof seen;
+
       return new Response('ok');
     });
 
@@ -128,12 +151,14 @@ describe('next(extension)', () => {
       } catch (error) {
         assigned = error;
       }
+
       return next();
     });
     let seen: { user?: string } | undefined;
 
     await runPipeline(context, [user, swap], async (ctx) => {
       seen = ctx as typeof seen;
+
       return new Response('ok');
     });
 
@@ -145,6 +170,7 @@ describe('next(extension)', () => {
   it('may call next() again after a refusal, because the refused call did not count', async () => {
     const retry = defineMiddleware('retry', async (_ctx, next) => {
       await next({ params: {} } as EmptyObject).catch(() => undefined);
+
       return next({ team: 'core' });
     });
 
@@ -155,10 +181,12 @@ describe('next(extension)', () => {
 describe('the reserved keys of the context', () => {
   it('stay locked when the exported set is changed', async () => {
     const copy = RESERVED_CONTEXT_KEYS as Set<string>;
+
     copy.delete('params');
     try {
       const greedy = defineMiddleware('greedy', (_ctx, next) => next({ params: {} } as EmptyObject));
       const response = await run([greedy]);
+
       expect(response.status).toBe(500);
       expect(await response.text()).toContain('belongs to the framework');
     } finally {
@@ -193,6 +221,7 @@ describe('the context a route receives', () => {
         Route.authorize(everyone)
           .get('/:id', (ctx) => {
             seen = ctx as unknown as HttpContext;
+
             return 'ok';
           })
           .name('show'),
@@ -220,7 +249,14 @@ describe('middleware that declare the same key', () => {
   };
 
   it('is a problem of the route, naming the key and both layers, before any request', () => {
-    const router = new Router().load(defineRoutes((Route) => Route.authorize(everyone).middleware(authenticate()).middleware(authenticate()).get('/', () => 'ok')));
+    const router = new Router().load(
+      defineRoutes((Route) =>
+        Route.authorize(everyone)
+          .middleware(authenticate())
+          .middleware(authenticate())
+          .get('/', () => 'ok'),
+      ),
+    );
 
     const [problem] = router.middlewareProblems();
 
@@ -231,8 +267,16 @@ describe('middleware that declare the same key', () => {
 
   it('finds a class and an object, and a group’s layer against a route’s', () => {
     const router = new Router();
+
     router.middleware.append('web', authenticate());
-    router.load({ group: 'web' }, defineRoutes((Route) => Route.authorize(everyone).middleware(Guard as never).get('/', () => 'ok')));
+    router.load(
+      { group: 'web' },
+      defineRoutes((Route) =>
+        Route.authorize(everyone)
+          .middleware(Guard as never)
+          .get('/', () => 'ok'),
+      ),
+    );
 
     expect(router.middlewareProblems().map((problem) => problem.key)).toEqual(['user']);
   });
@@ -240,7 +284,15 @@ describe('middleware that declare the same key', () => {
   it('is no problem when the same layer is listed twice, or the keys differ', () => {
     const once = authenticate();
     const team = defineMiddleware('team', (_ctx, next) => next({ team: 1 }), { adds: ['team'] });
-    const router = new Router().load(defineRoutes((Route) => Route.authorize(everyone).middleware(once).middleware(once).middleware(team).get('/', () => 'ok')));
+    const router = new Router().load(
+      defineRoutes((Route) =>
+        Route.authorize(everyone)
+          .middleware(once)
+          .middleware(once)
+          .middleware(team)
+          .get('/', () => 'ok'),
+      ),
+    );
 
     expect(router.middlewareProblems()).toEqual([]);
   });

@@ -10,7 +10,12 @@ export type DocumentName = string;
 export class UnknownEntryError extends Error {
   override name = 'UnknownEntryError';
   constructor(namespace: string) {
-    super(withCode('H16', `The view's namespace "${namespace}" belongs to no package with an entry, so no document can show it: check the namespace in its name, and that the package is installed and built.`));
+    super(
+      withCode(
+        'H16',
+        `The view's namespace "${namespace}" belongs to no package with an entry, so no document can show it: check the namespace in its name, and that the package is installed and built.`,
+      ),
+    );
   }
 }
 
@@ -26,8 +31,10 @@ export interface DocumentTable {
  */
 export function documentFor(view: string, { entries }: DocumentTable): DocumentName {
   const at = view.indexOf('::');
+
   if (at === -1) return 'app';
   const namespace = view.slice(0, at);
+
   if (entries.has(namespace)) return namespace;
   throw new UnknownEntryError(namespace);
 }
@@ -75,5 +82,6 @@ export function packageTemplate({ script, preloads, stylesheets }: PackageDocume
     ...stylesheets.map((href) => `<link rel="stylesheet" crossorigin href="${escapeHtml(href)}"${NONCE}>`),
     ...preloads.map((href) => `<link rel="modulepreload" crossorigin href="${escapeHtml(href)}"${NONCE}>`),
   ].join('\n');
+
   return FALLBACK_TEMPLATE.replace(HEAD_OUTLET, () => `${tags}\n${HEAD_OUTLET}`);
 }

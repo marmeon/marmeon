@@ -9,6 +9,7 @@ describe('the time of masking hostile input', () => {
     // 100 000 / 96 000 / 100 000 characters: n² is 10¹⁰ steps, seconds against the bound of 50 ms.
     for (const text of [`postgres://u:${'x'.repeat(100_000)}`, 'a://b:'.repeat(16_000), `http://h:80/${'/a:b'.repeat(25_000)}`]) {
       const started = performance.now();
+
       redactText(text);
       expect(performance.now() - started).toBeLessThan(50);
     }
@@ -16,8 +17,17 @@ describe('the time of masking hostile input', () => {
 
   it('runs in linear time on hostile input', () => {
     // 100 000 to 200 000 characters: n² is at least 10¹⁰ steps, seconds against the bound of 200 ms.
-    for (const input of ['a-'.repeat(50_000), `eyJ${'a'.repeat(100_000)}`, `eyJ${'a.'.repeat(50_000)}`, 'ghp_'.repeat(25_000), 'eyJ'.repeat(30_000), `${'a'.repeat(100_000)}!`, `${'Ab1-'.repeat(25_000)}`]) {
+    for (const input of [
+      'a-'.repeat(50_000),
+      `eyJ${'a'.repeat(100_000)}`,
+      `eyJ${'a.'.repeat(50_000)}`,
+      'ghp_'.repeat(25_000),
+      'eyJ'.repeat(30_000),
+      `${'a'.repeat(100_000)}!`,
+      `${'Ab1-'.repeat(25_000)}`,
+    ]) {
       const start = performance.now();
+
       redactText(input);
       expect(performance.now() - start, input.slice(0, 20)).toBeLessThan(200);
     }
@@ -39,8 +49,10 @@ describe('the time of masking hostile input', () => {
       `?state=${'a,'.repeat(100_000)}`,
       `${'-----BEGIN PRIVATE KEY-----'.repeat(7_000)}`,
     ];
+
     for (const input of inputs) {
       const started = performance.now();
+
       new Redactor().text(input);
       new Redactor().log({ agent: input });
       expect(performance.now() - started).toBeLessThan(100);
@@ -63,8 +75,10 @@ describe('the time of masking hostile input', () => {
       '?token=x)&'.repeat(40_000),
       '&amp;token=</a>'.repeat(20_000),
     ];
+
     for (const input of inputs) {
       const started = performance.now();
+
       new Redactor({ keys: ['pin'] }).text(input);
       expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(100);
     }
@@ -90,8 +104,10 @@ describe('the time of masking hostile input', () => {
       `{"e":"{\\"iban\\":\\"${'\\'.repeat(200_001)}x`,
       `{"e":"{\\"iban\\":\\"${'\\u00e9'.repeat(40_000)}`,
     ];
+
     for (const input of inputs) {
       const started = performance.now();
+
       redactor.text(input);
       redactText(input);
       expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(100);

@@ -36,6 +36,7 @@ const carried = new WeakMap<object, FlashEntry[]>();
 /** Adds a message to `result` (a page, a layer, JSON) — it goes out with that result's response. */
 export function addFlash<R extends object>(result: R, key: string, data: unknown): R {
   carried.set(result, [...(carried.get(result) ?? []), flashEntry(key, data)]);
+
   return result;
 }
 
@@ -47,12 +48,17 @@ export function flashOf(result: object): readonly FlashEntry[] {
 /** `to` (made from `from`: a layer from its view) carries what `from` did. */
 export function carryFlash(from: object, to: object): void {
   const messages = carried.get(from);
+
   if (messages) carried.set(to, [...messages]);
 }
 
 /** Defines `.flash()` on a plain result object — not enumerable: a result is data (spread, compared in tests). */
 export function withFlashMethod<R extends object>(result: R): R {
-  Object.defineProperty(result, 'flash', { enumerable: false, value: (key: string, data: unknown) => addFlash(result, key, data) });
+  Object.defineProperty(result, 'flash', {
+    enumerable: false,
+    value: (key: string, data: unknown) => addFlash(result, key, data),
+  });
+
   return result;
 }
 

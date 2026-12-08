@@ -12,7 +12,9 @@ import { WARM_UP_TIMEOUT, warmUpDatabase } from '../auth/warm-up.ts';
 beforeAll(warmUpDatabase, WARM_UP_TIMEOUT);
 
 /** A PNG as far as the server reads it: the 8 signature bytes and an IHDR that states 1 × 1 — the server goes by the first bytes. */
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1]);
+const PNG = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1,
+]);
 const png = (name = 'me.png') => new File([PNG], name, { type: 'image/png' });
 const HTML = '<!DOCTYPE html><html><body><script>fetch("/users/me/export",{method:"POST"})</script></body></html>';
 const SVG = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.cookie)</script></svg>';
@@ -29,8 +31,15 @@ async function setUp() {
   return { ada, as: app.actingAs(ada) };
 }
 
-const send = (as: TestApp, user: User, avatar: unknown) => as.expectingJson().put(`/users/${user.public_id}/avatar`, { json: { avatar } });
-const uploadRows = async () => (await app.make(Connections).get().selectFrom(UPLOADS_TABLE as never).selectAll().execute()) as { id: string; consumed_at: unknown }[];
+const send = (as: TestApp, user: User, avatar: unknown) =>
+  as.expectingJson().put(`/users/${user.public_id}/avatar`, { json: { avatar } });
+const uploadRows = async () =>
+  (await app
+    .make(Connections)
+    .get()
+    .selectFrom(UPLOADS_TABLE as never)
+    .selectAll()
+    .execute()) as { id: string; consumed_at: unknown }[];
 
 describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)', () => {
   it('uploads to the private uploads disk, then the form stores it on the public disk under a random name — shown on the profile and in the list', async () => {
@@ -40,18 +49,26 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
     app.storage.disk('uploads').assertCount(1);
     app.storage.disk('public').assertCount(0);
 
-    await send(as, ada, token).assertRedirect(`/users/${ada.public_id}`).assertFlashed('toast', { kind: 'success', message: 'Picture saved.' });
+    await send(as, ada, token)
+      .assertRedirect(`/users/${ada.public_id}`)
+      .assertFlashed('toast', { kind: 'success', message: 'Picture saved.' });
     const path = (await app.make(UserRepository).find(ada.id))!.avatar_path!;
     expect(path).toMatch(KEY);
     app.storage.disk('public').assertExists(path, (bytes) => bytes.join() === PNG.join());
     app.storage.disk('uploads').assertCount(0); // moved, not copied
 
     // On the profile and in the people list: its public URL — served inline as an image, nosniff.
-    const profile = (await as.navigating().get(`/users/${ada.public_id}`).assertOk()).page()!.props as { profile: { avatar: string | null } };
+    const profile = (await as.navigating().get(`/users/${ada.public_id}`).assertOk()).page()!.props as {
+      profile: { avatar: string | null };
+    };
     expect(profile.profile.avatar).toBe(`/storage/${path}`);
-    const people = (await as.navigating().get('/people').assertOk()).page()!.props as { people: { data: { publicId: string; avatar: string | null }[] } };
+    const people = (await as.navigating().get('/people').assertOk()).page()!.props as {
+      people: { data: { publicId: string; avatar: string | null }[] };
+    };
     expect(people.people.data.find((person) => person.publicId === ada.public_id)?.avatar).toBe(`/storage/${path}`);
-    const served = (await app.get(`/storage/${path}`).assertOk()).assertHeader('content-type', 'image/png').assertHeader('x-content-type-options', 'nosniff');
+    const served = (await app.get(`/storage/${path}`).assertOk())
+      .assertHeader('content-type', 'image/png')
+      .assertHeader('x-content-type-options', 'nosniff');
     expect(Array.from(served.bytes())).toEqual(Array.from(PNG));
 
     // A new picture replaces the old file.
@@ -76,22 +93,34 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
   it('the picture’s width and height are read from its bytes at store() and kept with the user — the profile hands them to <Image>', async () => {
     const { ada, as } = await setUp();
     const sized = new Uint8Array([...PNG.subarray(0, 16), 0, 0, 1, 0x2c, 0, 0, 0, 0xc8, 8, 6, 0, 0, 0]); // 300 × 200
-    await send(as, ada, await as.upload(ROUTE, 'avatar', new File([sized], 'me.png', { type: 'image/png' }), { user: ada.public_id })).assertRedirect();
+    await send(
+      as,
+      ada,
+      await as.upload(ROUTE, 'avatar', new File([sized], 'me.png', { type: 'image/png' }), { user: ada.public_id }),
+    ).assertRedirect();
     const stored = (await app.make(UserRepository).find(ada.id))!;
     expect([stored.avatar_width, stored.avatar_height]).toEqual([300, 200]);
-    const profile = (await as.navigating().get(`/users/${ada.public_id}`).assertOk()).page()!.props as { profile: { avatarSize: unknown } };
+    const profile = (await as.navigating().get(`/users/${ada.public_id}`).assertOk()).page()!.props as {
+      profile: { avatarSize: unknown };
+    };
     expect(profile.profile.avatarSize).toEqual({ width: 300, height: 200 });
 
     // A user whose size was never kept (an older avatar) still shows the fixed frame.
     await app.make(UserRepository).update(ada.id, { avatar_width: null, avatar_height: null });
-    const unsized = (await as.navigating().get(`/users/${ada.public_id}`).assertOk()).page()!.props as { profile: { avatarSize: unknown } };
+    const unsized = (await as.navigating().get(`/users/${ada.public_id}`).assertOk()).page()!.props as {
+      profile: { avatarSize: unknown };
+    };
     expect(unsized.profile.avatarSize).toBeNull();
   });
 
   it('a picture whose header states 100000 × 100000 pixels, or none that can be read, is a 422 on the field — the stored avatar stays as it was', async () => {
     const { ada, as } = await setUp();
     const sized = new Uint8Array([...PNG.subarray(0, 16), 0, 0, 1, 0x2c, 0, 0, 0, 0xc8, 8, 6, 0, 0, 0]); // 300 × 200
-    await send(as, ada, await as.upload(ROUTE, 'avatar', new File([sized], 'me.png', { type: 'image/png' }), { user: ada.public_id })).assertRedirect();
+    await send(
+      as,
+      ada,
+      await as.upload(ROUTE, 'avatar', new File([sized], 'me.png', { type: 'image/png' }), { user: ada.public_id }),
+    ).assertRedirect();
     const before = (await app.make(UserRepository).find(ada.id))!;
     expect([before.avatar_width, before.avatar_height]).toEqual([300, 200]);
 
@@ -99,12 +128,19 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
     const bombed = await as.upload(ROUTE, 'avatar', new File([bomb], 'bomb.png', { type: 'image/png' }), { user: ada.public_id });
     (await send(as, ada, bombed).assertStatus(422)).assertInvalid({ avatar: 'The image may have at most 40000000 pixels.' });
     // A header that cannot be read is refused as well, never let through unmeasured.
-    const cut = await as.upload(ROUTE, 'avatar', new File([PNG.subarray(0, 18)], 'cut.png', { type: 'image/png' }), { user: ada.public_id });
-    (await send(as, ada, cut).assertStatus(422)).assertInvalid({ avatar: 'The size of this image cannot be read — save it again as PNG, JPG, WEBP.' });
+    const cut = await as.upload(ROUTE, 'avatar', new File([PNG.subarray(0, 18)], 'cut.png', { type: 'image/png' }), {
+      user: ada.public_id,
+    });
+    (await send(as, ada, cut).assertStatus(422)).assertInvalid({
+      avatar: 'The size of this image cannot be read — save it again as PNG, JPG, WEBP.',
+    });
 
     const after = (await app.make(UserRepository).find(ada.id))!;
     expect([after.avatar_path, after.avatar_width, after.avatar_height]).toEqual([before.avatar_path, 300, 200]);
-    app.storage.disk('public').assertCount(1).assertExists(before.avatar_path!, (bytes) => bytes.join() === sized.join());
+    app.storage
+      .disk('public')
+      .assertCount(1)
+      .assertExists(before.avatar_path!, (bytes) => bytes.join() === sized.join());
   });
 
   it('path traversal in the file name: stored under a random name in avatars/ — the name never becomes a path', async () => {
@@ -113,7 +149,12 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
       await send(as, ada, await as.upload(ROUTE, 'avatar', png(name), { user: ada.public_id })).assertRedirect();
       expect((await app.make(UserRepository).find(ada.id))!.avatar_path).toMatch(KEY);
     }
-    expect(app.storage.disk('public').files().every((key) => KEY.test(key))).toBe(true);
+    expect(
+      app.storage
+        .disk('public')
+        .files()
+        .every((key) => KEY.test(key)),
+    ).toBe(true);
     app.storage.disk('public').assertCount(1);
   });
 
@@ -127,7 +168,9 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
     ];
     for (const file of spoofs) {
       const token = await as.upload(ROUTE, 'avatar', file, { user: ada.public_id });
-      (await send(as, ada, token).assertStatus(422)).assertInvalid({ avatar: 'This type of file is not accepted (allowed: PNG, JPG, WEBP).' });
+      (await send(as, ada, token).assertStatus(422)).assertInvalid({
+        avatar: 'This type of file is not accepted (allowed: PNG, JPG, WEBP).',
+      });
     }
     app.storage.disk('public').assertCount(0);
     expect((await app.make(UserRepository).find(ada.id))!.avatar_path).toBeNull();
@@ -136,7 +179,9 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
   it('a token of another session (another browser of the same user) is refused — 422', async () => {
     const { ada, as } = await setUp();
     const token = await as.upload(ROUTE, 'avatar', png(), { user: ada.public_id });
-    (await send(app.actingAs(ada), ada, token).assertStatus(422)).assertInvalid({ avatar: 'The file did not arrive — choose it again.' });
+    (await send(app.actingAs(ada), ada, token).assertStatus(422)).assertInvalid({
+      avatar: 'The file did not arrive — choose it again.',
+    });
     app.storage.disk('public').assertCount(0);
     await send(as, ada, token).assertRedirect(); // its own session still may
   });
@@ -155,7 +200,12 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
 
   it('a lying Content-Length: the stream is cut off after maxBytes (413) — nothing stays on the uploads disk', async () => {
     const { ada, as } = await setUp();
-    const target = (await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'big.png', size: 1000 } }).assertOk()).json() as { upload: { url: string } };
+    const target = (
+      await as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'big.png', size: 1000 } })
+        .assertOk()
+    ).json() as { upload: { url: string } };
     let pulled = 0;
     const fifty = 50 * 1024 * 1024;
     const body = new ReadableStream<Uint8Array>({
@@ -167,27 +217,59 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
         controller.enqueue(chunk);
       },
     });
-    await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'bytes', 'content-type': 'application/octet-stream', 'content-length': '1000' }).put(target.upload.url, { body }).assertStatus(413);
+    await as
+      .withHeaders({
+        [PAGE_HEADER]: PROTOCOL_VERSION,
+        [UPLOAD_HEADER]: 'bytes',
+        'content-type': 'application/octet-stream',
+        'content-length': '1000',
+      })
+      .put(target.upload.url, { body })
+      .assertStatus(413);
     expect(pulled).toBeLessThan(3 * 1024 * 1024); // cut off after 2 MB — not 50 MB read
     app.storage.disk('uploads').assertCount(0);
     // A Content-Length over the limit is refused before a byte is read.
-    const second = (await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'big.png', size: 10 } }).assertOk()).json() as { upload: { url: string } };
-    await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'bytes', 'content-length': '3000000' }).put(second.upload.url, { body: new Uint8Array(10) }).assertStatus(413);
+    const second = (
+      await as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'big.png', size: 10 } })
+        .assertOk()
+    ).json() as { upload: { url: string } };
+    await as
+      .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'bytes', 'content-length': '3000000' })
+      .put(second.upload.url, { body: new Uint8Array(10) })
+      .assertStatus(413);
   });
 
   it('the bytes of a target are sent once: a second PUT (another file) is refused (409) — the first file stays', async () => {
     const { ada, as } = await setUp();
-    const target = (await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'a.png', size: PNG.byteLength } }).assertOk()).json() as { token: string; upload: { url: string } };
-    const bytes = as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'bytes', 'content-type': 'application/octet-stream' });
+    const target = (
+      await as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'a.png', size: PNG.byteLength } })
+        .assertOk()
+    ).json() as { token: string; upload: { url: string } };
+    const bytes = as.withHeaders({
+      [PAGE_HEADER]: PROTOCOL_VERSION,
+      [UPLOAD_HEADER]: 'bytes',
+      'content-type': 'application/octet-stream',
+    });
     await bytes.put(target.upload.url, { body: PNG }).assertOk();
     await bytes.put(target.upload.url, { body: new TextEncoder().encode(HTML) }).assertStatus(409);
     await send(as, ada, target.token).assertRedirect();
-    app.storage.disk('public').assertExists((await app.make(UserRepository).find(ada.id))!.avatar_path!, (stored) => stored.join() === PNG.join());
+    app.storage
+      .disk('public')
+      .assertExists((await app.make(UserRepository).find(ada.id))!.avatar_path!, (stored) => stored.join() === PNG.join());
   });
 
   it('a file the browser says is too large is refused at the target (422) — no row, no target', async () => {
     const { ada, as } = await setUp();
-    (await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'huge.png', size: 2_000_001 } }).assertStatus(422)).assertInvalid({
+    (
+      await as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'huge.png', size: 2_000_001 } })
+        .assertStatus(422)
+    ).assertInvalid({
       avatar: 'The file may be at most 2 MB.',
     });
     expect(await uploadRows()).toEqual([]);
@@ -196,7 +278,10 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
   it('a session with 20 open uploads gets a 429 with the message and Retry-After for the 21st — a sent form frees a place', async () => {
     const { ada, as } = await setUp();
     app.freeze();
-    const target = () => as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'a.png', size: PNG.byteLength } });
+    const target = () =>
+      as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'a.png', size: PNG.byteLength } });
     const tokens: string[] = [];
     for (let index = 0; index < 20; index++) {
       tokens.push(((await target().assertOk()).json() as { token: string }).token);
@@ -218,7 +303,10 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
   it('an upload target only for a route field with an upload() rule (404), for whoever may send the form (403/401)', async () => {
     const { ada, as } = await setUp();
     const bob = await app.factory(UserFactory).create();
-    const target = (who: TestApp, path: string, field: string) => who.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: field, accept: 'application/json' }).put(path, { json: { name: 'a.png', size: 10 } });
+    const target = (who: TestApp, path: string, field: string) =>
+      who
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: field, accept: 'application/json' })
+        .put(path, { json: { name: 'a.png', size: 10 } });
     await target(as, `/users/${ada.public_id}`, 'avatar').assertNotFound(); // the profile's route: no upload() field
     await target(as, `/users/${ada.public_id}`, 'bio').assertNotFound();
     await target(as, `/users/${ada.public_id}/avatar`, 'bio').assertNotFound(); // the avatar route, but no such field
@@ -230,12 +318,20 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
 
   it('what is not a verified upload never passes: a file in the body, a made-up token, a token never sent, an expired one', async () => {
     const { ada, as } = await setUp();
-    await as.expectingJson().put(`/users/${ada.public_id}/avatar`, { multipart: { avatar: png() } }).assertStatus(422);
+    await as
+      .expectingJson()
+      .put(`/users/${ada.public_id}/avatar`, { multipart: { avatar: png() } })
+      .assertStatus(422);
     const made = `tu_${crypto.randomUUID()}.${'A'.repeat(43)}`;
     (await send(as, ada, made).assertStatus(422)).assertInvalid({ avatar: 'The file did not arrive — choose it again.' });
     (await send(as, ada, null).assertStatus(422)).assertInvalid({ avatar: 'Choose a file.' });
 
-    const target = (await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'a.png', size: PNG.byteLength } }).assertOk()).json() as { token: string };
+    const target = (
+      await as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'a.png', size: PNG.byteLength } })
+        .assertOk()
+    ).json() as { token: string };
     (await send(as, ada, target.token).assertStatus(422)).assertInvalid({ avatar: 'The file did not arrive — choose it again.' }); // no bytes sent
 
     // A real upload's id with a signature of one's own: the HMAC refuses it before anything else is looked at.
@@ -251,7 +347,12 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
   it('a failed submit never echoes the token back (old input) — and a log of the input shows no upload', async () => {
     const { ada, as } = await setUp();
     const token = await as.upload(ROUTE, 'avatar', new File([HTML], 'x.png', { type: 'image/png' }), { user: ada.public_id });
-    const response = await as.put(`/users/${ada.public_id}/avatar`, { json: { avatar: token }, headers: { accept: 'text/html', referer: `http://localhost/users/${ada.public_id}/edit` } }).assertRedirect();
+    const response = await as
+      .put(`/users/${ada.public_id}/avatar`, {
+        json: { avatar: token },
+        headers: { accept: 'text/html', referer: `http://localhost/users/${ada.public_id}/edit` },
+      })
+      .assertRedirect();
     const session = JSON.stringify(response.session());
     expect(session).toContain('errors'); // the failed submit went back with its errors …
     expect(session).not.toContain(token); // … but never with the token
@@ -264,7 +365,9 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
     const browser = app.withCookie('marmeon_session', login.cookie('marmeon_session')!);
     const edit = `http://localhost/users/${ada.public_id}/edit`;
     // A failed submit without JavaScript: back to the form, the errors flashed for exactly the next request that renders it.
-    await browser.put(`/users/${ada.public_id}`, { form: { name: 'A', bio: '' }, headers: { referer: edit, accept: 'text/html' } }).assertRedirect(`/users/${ada.public_id}/edit`);
+    await browser
+      .put(`/users/${ada.public_id}`, { form: { name: 'A', bio: '' }, headers: { referer: edit, accept: 'text/html' } })
+      .assertRedirect(`/users/${ada.public_id}/edit`);
     // Meanwhile (another tab, a slow upload) a file goes ahead: neither request may age the flashed errors away.
     expect(await browser.upload(ROUTE, 'avatar', png(), { user: ada.public_id })).toMatch(/^tu_/);
     const page = (await browser.navigating().get(`/users/${ada.public_id}/edit`).assertOk()).page()!;
@@ -314,7 +417,9 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
 
   it('the system schedule runs uploads:prune hourly, the user-profile schedule clears old data exports', async () => {
     app = await createTestApp(application, { database: 'refresh' });
-    expect(app.schedule.due('2026-10-03T12:00:00Z')).toEqual(expect.arrayContaining(['uploads:prune', 'user-profile.prune-data-exports']));
+    expect(app.schedule.due('2026-10-03T12:00:00Z')).toEqual(
+      expect.arrayContaining(['uploads:prune', 'user-profile.prune-data-exports']),
+    );
   });
 });
 
@@ -343,8 +448,20 @@ describe('the bytes of an upload, where the proxy lets them through without a li
     app = await createTestApp(application, { database: 'refresh', env: { SERVER_MAX_BODY_MB: '1' } });
     const ada = await app.factory(UserFactory).create({ name: 'Ada', email: 'ada@example.com' });
     const as = app.actingAs(ada);
-    const target = (await as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' }).put(`/users/${ada.public_id}/avatar`, { json: { name: 'big.png', size } }).assertOk()).json() as { token: string; upload: { url: string } };
-    return { as: as.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'bytes', 'content-type': 'application/octet-stream' }), target };
+    const target = (
+      await as
+        .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, [UPLOAD_HEADER]: 'avatar' })
+        .put(`/users/${ada.public_id}/avatar`, { json: { name: 'big.png', size } })
+        .assertOk()
+    ).json() as { token: string; upload: { url: string } };
+    return {
+      as: as.withHeaders({
+        [PAGE_HEADER]: PROTOCOL_VERSION,
+        [UPLOAD_HEADER]: 'bytes',
+        'content-type': 'application/octet-stream',
+      }),
+      target,
+    };
   }
 
   it('a file over the kernel’s own body limit (1 MB) is received at the size it announced', async () => {

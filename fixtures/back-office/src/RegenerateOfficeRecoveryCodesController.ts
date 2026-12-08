@@ -25,7 +25,9 @@ export class RegenerateOfficeRecoveryCodesController extends Controller {
     // Recovery codes belong to the editor's factors, whichever they are: without one there is nothing to make them for.
     if ((await this.#twoFactor.status()).factors.length === 0) return this.redirect().route('office.security');
     const made = await this.#twoFactor.regenerateRecoveryCodes(ctx.body.password);
+
     if (!made.ok) throw new ValidationError({ password: [passwordMessage(this.#translator, made.error)] });
+
     return this.view('office::RecoveryCodes', { codes: [...made.value], signedOut: false }).layer(CODES_LAYER);
   }
 }

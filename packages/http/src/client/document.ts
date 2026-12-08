@@ -3,12 +3,19 @@ import { APP_ORIGIN_META, isPageObject, PAGE_SCRIPT_ID, type PageObject } from '
 // Captured while the module loads: named elements in the page (`<img name="head">`, `<form name="getElementById">`) can replace
 // the properties of `document` itself, but not the members further up its prototype chain (`Document.prototype`).
 function inherited(name: string, kind: 'get' | 'value'): unknown {
-  for (let object = globalThis.document && Object.getPrototypeOf(globalThis.document); object; object = Object.getPrototypeOf(object)) {
+  for (
+    let object = globalThis.document && Object.getPrototypeOf(globalThis.document);
+    object;
+    object = Object.getPrototypeOf(object)
+  ) {
     const descriptor = Object.getOwnPropertyDescriptor(object, name);
+
     if (descriptor) return descriptor[kind];
   }
+
   return undefined;
 }
+
 const headOf = inherited('head', 'get') as (() => HTMLHeadElement | null) | undefined;
 const elementById = inherited('getElementById', 'value') as ((id: string) => Element | null) | undefined;
 const ScriptElement = globalThis.HTMLScriptElement;
@@ -25,9 +32,12 @@ function byId(doc: Pick<Document, 'getElementById'>, id: string): Element | null
 export function readInitialPage(doc: Pick<Document, 'getElementById'> = document): PageObject {
   const element = byId(doc, PAGE_SCRIPT_ID);
   // Of the real document only an HTML script counts: an SVG or MathML `<script>` can carry the same id.
-  const genuine = ScriptElement && doc === globalThis.document ? element instanceof ScriptElement && element.type === 'application/json' : true;
+  const genuine =
+    ScriptElement && doc === globalThis.document ? element instanceof ScriptElement && element.type === 'application/json' : true;
   const page: unknown = JSON.parse((genuine ? element?.textContent : null) ?? 'null');
+
   if (!isPageObject(page)) throw new Error(`Missing or invalid #${PAGE_SCRIPT_ID} script — was the page server-rendered?`);
+
   return page;
 }
 
@@ -36,9 +46,11 @@ export function readAppOrigin(doc: Pick<Document, 'head'> = document): string | 
   // Not one a `<Head>` wrote (those carry the marker): only the server's own tag is the base.
   const head = headOf && doc === globalThis.document ? headOf.call(doc) : doc.head;
   const content = head?.querySelector(`meta[name="${APP_ORIGIN_META}"]:not([data-marmeon-head])`)?.getAttribute('content');
+
   if (!content) return undefined;
   try {
     const { origin, protocol } = new URL(content);
+
     return protocol === 'http:' || protocol === 'https:' ? origin : undefined;
   } catch {
     return undefined;
@@ -48,11 +60,14 @@ export function readAppOrigin(doc: Pick<Document, 'head'> = document): string | 
 /** The element the server rendered into — waits for it while a streamed document is still arriving. */
 export async function rootElement(rootId: string, doc: Document = document): Promise<HTMLElement> {
   let root = byId(doc, rootId) as HTMLElement | null;
+
   if (!root && doc.readyState === 'loading') {
     await new Promise((resolve) => doc.addEventListener('DOMContentLoaded', resolve, { once: true }));
     root = byId(doc, rootId) as HTMLElement | null;
   }
+
   if (!root) throw new Error(`Root element #${rootId} not found.`);
+
   return root;
 }
 

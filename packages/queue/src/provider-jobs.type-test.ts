@@ -12,6 +12,7 @@ class Dependent {
   constructor(logger: Logger) {
     this.logger = logger;
   }
+
   handle(_payload: JobPayload<typeof Dependent>): void {}
 }
 
@@ -40,16 +41,24 @@ export const frozen: ServiceProviderClass = class {
 };
 
 // @ts-expect-error a job class needs handle()
-export const withoutHandle: ServiceProviderClass = class { static [providerJobs] = [NoHandle]; };
+export const withoutHandle: ServiceProviderClass = class {
+  static [providerJobs] = [NoHandle];
+};
 
 // @ts-expect-error a job class needs static schema
-export const withoutSchema: ServiceProviderClass = class { static [providerJobs] = [NoSchema]; };
+export const withoutSchema: ServiceProviderClass = class {
+  static [providerJobs] = [NoSchema];
+};
 
 // @ts-expect-error names are not classes
-export const strings: ServiceProviderClass = class { static [providerJobs] = ['test.dependent']; };
+export const strings: ServiceProviderClass = class {
+  static [providerJobs] = ['test.dependent'];
+};
 
 // @ts-expect-error a single class is not a list
-export const notAList: ServiceProviderClass = class { static [providerJobs] = Constant; };
+export const notAList: ServiceProviderClass = class {
+  static [providerJobs] = Constant;
+};
 
 class Other {
   static readonly job = 'test.other';
@@ -75,6 +84,7 @@ export const methodJobs: ServiceProviderClass = class {
   static jobs(): number {
     return 1;
   }
+
   register(): void {}
 };
 export const privateJobs: ServiceProviderClass = class {
@@ -96,7 +106,9 @@ export const both: ServiceProviderClass = class {
 };
 
 // @ts-expect-error the symbol's list holds job classes, not numbers
-export const numbers: ServiceProviderClass = class { static [providerJobs] = [1]; };
+export const numbers: ServiceProviderClass = class {
+  static [providerJobs] = [1];
+};
 
 // A registry subclass may declare members of its own named like what the package keeps apart.
 import { JobRegistry } from './registry.ts';
@@ -104,6 +116,7 @@ export class MyRegistry extends JobRegistry {
   addFromProvider(job: string): number {
     return job.length;
   }
+
   providerSourceOf(): boolean {
     return true;
   }

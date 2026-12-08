@@ -20,11 +20,27 @@ setTimeout(() => {
 
 try {
   const app = await createApplication(
-    { root, discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, LiveServiceProvider] },
-    { env: { APP_KEY: generateKey(), LIVE_DRIVER: 'database', NODE_ENV: 'production', DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'live.sqlite'), DB_MANAGED: 'false' }, override: (container) => container.instance(Logger, quiet) },
+    {
+      root,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, LiveServiceProvider],
+    },
+    {
+      env: {
+        APP_KEY: generateKey(),
+        LIVE_DRIVER: 'database',
+        NODE_ENV: 'production',
+        DB_DRIVER: 'sqlite',
+        DB_DATABASE: join(root, 'live.sqlite'),
+        DB_MANAGED: 'false',
+      },
+      override: (container) => container.instance(Logger, quiet),
+    },
   );
+
   await app.container.make(Broadcaster).refresh(channel, { only: ['status'] });
   const row = await sql<{ id: number }>`select max(id) as id from live_hints`.execute(app.container.make(Connections).get());
+
   await app.shutdown();
   process.stdout.write(`sent ${row.rows[0]!.id}\n`);
   process.exit(0);

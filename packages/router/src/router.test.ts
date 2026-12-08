@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { defineMiddleware, defineRoutes, everyone, Router, type ClassResolver, type EmptyObject, type HttpContext, type LoadOptions, type Next } from './index.ts';
+import {
+  defineMiddleware,
+  defineRoutes,
+  everyone,
+  Router,
+  type ClassResolver,
+  type EmptyObject,
+  type HttpContext,
+  type LoadOptions,
+  type Next,
+} from './index.ts';
 import { FRAMEWORK_ROUTES } from './internal.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
@@ -10,6 +20,7 @@ interface User {
 
 const authenticate = defineMiddleware<{ user: User }>('auth', (ctx, next) => {
   const id = ctx.request.headers.get('x-demo-user');
+
   return id ? next({ user: { id, isAdmin: id === '1' } }) : new Response('Unauthorized', { status: 401 });
 });
 
@@ -20,6 +31,7 @@ const requireAdmin = defineMiddleware<EmptyObject, { user: User }>('admin', (ctx
 class ClassAuthenticate {
   handle(ctx: HttpContext, next: Next<{ user: User }>) {
     const id = ctx.request.headers.get('x-demo-user');
+
     return id ? next({ user: { id, isAdmin: id === '1' } }) : new Response('Unauthorized', { status: 401 });
   }
 }
@@ -90,11 +102,13 @@ describe('Route registration', () => {
 });
 
 describe('Route checks', () => {
-  const files = (names: string[]) => defineRoutes((Route) => names.forEach((name) => Route.authorize(everyone).get(`/${name}`, () => name)));
+  const files = (names: string[]) =>
+    defineRoutes((Route) => names.forEach((name) => Route.authorize(everyone).get(`/${name}`, () => name)));
 
   it('runs a check once per route, whether it was registered before the load or after it', () => {
     const seen: string[] = [];
     const router = new Router();
+
     router.checkRoutes((route) => seen.push(`before ${route.path}`));
     router.load(files(['a']));
     router.checkRoutes((route) => seen.push(`after ${route.path}`));
@@ -106,6 +120,7 @@ describe('Route checks', () => {
     const router = new Router().checkRoutes((route) => {
       if (route.path === '/bad') throw new Error('refused /bad');
     });
+
     expect(() => router.load(files(['good', 'bad']))).toThrow('refused /bad');
   });
 });
@@ -119,11 +134,13 @@ describe('Dispatching', () => {
       request: request('42'),
       params: { team: 'core', id: '7' },
     });
+
     expect(await response.json()).toEqual({ team: 'core', member: '7', viewer: '42' });
   });
 
   it('invokes controllers without parameters', async () => {
     const response = await router.dispatch(route('ping'), { request: request(), params: {} });
+
     expect(await response.text()).toBe('pong');
   });
 
@@ -141,6 +158,7 @@ describe('Dispatching', () => {
     const withContainer = new Router({
       resolve: (Class) => {
         resolved.push(Class.name);
+
         return new (Class as new () => never)();
       },
     }).load(routes);
@@ -155,14 +173,20 @@ describe('Dispatching', () => {
   it('builds middleware classes through the resolver, once per dispatch', async () => {
     const built: string[] = [];
     const router = new Router().load(
-      openRoutes((Route) => Route.middleware(ClassAuthenticate).get('/me', (ctx) => ctx.user.id).name('me')),
+      openRoutes((Route) =>
+        Route.middleware(ClassAuthenticate)
+          .get('/me', (ctx) => ctx.user.id)
+          .name('me'),
+      ),
     );
     const resolve: ClassResolver = (Class) => {
       built.push(Class.name);
+
       return new (Class as new () => never)();
     };
 
     const first = await router.dispatch(router.findByName('me')!, { request: request('42'), params: {} }, { resolve });
+
     await router.dispatch(router.findByName('me')!, { request: request('7'), params: {} }, { resolve });
 
     expect(await first.text()).toBe('42');
@@ -172,9 +196,16 @@ describe('Dispatching', () => {
   it('rejects when a middleware calls next() twice', async () => {
     const twice = defineMiddleware('twice', async (_ctx, next) => {
       await next();
+
       return next();
     });
-    const router = new Router().load(openRoutes((Route) => Route.middleware(twice).get('/', () => 'ok').name('x')));
+    const router = new Router().load(
+      openRoutes((Route) =>
+        Route.middleware(twice)
+          .get('/', () => 'ok')
+          .name('x'),
+      ),
+    );
 
     await expect(router.dispatch(router.findByName('x')!, { request: request(), params: {} })).rejects.toThrow(
       /called next\(\) more than once/,
@@ -194,7 +225,9 @@ openRoutes((Route) => {
   Route.get('/me', (ctx) => ctx.user);
 
   // Middleware classes add context just like `defineMiddleware` objects:
-  Route.middleware(ClassAuthenticate).middleware(RequireAdminClass).get('/admin', (ctx) => ctx.user.isAdmin);
+  Route.middleware(ClassAuthenticate)
+    .middleware(RequireAdminClass)
+    .get('/admin', (ctx) => ctx.user.isAdmin);
 
   // @ts-expect-error — the class needs `user`, but nothing upstream provides it.
   Route.middleware(RequireAdminClass);
@@ -219,6 +252,7 @@ openRoutes((Route) => {
     const page: string | undefined = ctx.params.page;
     // @ts-expect-error — optional params are not guaranteed.
     const required: string = ctx.params.page;
+
     return [slug, page, required];
   });
 });
@@ -228,6 +262,7 @@ describe('The framework prefix', () => {
 
   it('refuses a route under /_marmeon/ and names its method and path', () => {
     const load = () => new Router().load(openRoutes((Route) => Route.get('/_marmeon/session', () => 'x')));
+
     expect(load).toThrow(reserved);
     expect(load).toThrow('GET /_marmeon/session');
   });
@@ -237,11 +272,18 @@ describe('The framework prefix', () => {
   });
 
   it('refuses it through the prefix option of load()', () => {
-    expect(() => new Router().load({ prefix: '/_marmeon' }, openRoutes((Route) => Route.get('/x', () => 'x')))).toThrow(reserved);
+    expect(() =>
+      new Router().load(
+        { prefix: '/_marmeon' },
+        openRoutes((Route) => Route.get('/x', () => 'x')),
+      ),
+    ).toThrow(reserved);
   });
 
   it('refuses it through a route group', () => {
-    expect(() => new Router().load(openRoutes((Route) => Route.prefix('/_marmeon').group((Route) => Route.post('/x', () => 'x'))))).toThrow(/POST \/_marmeon\/x/);
+    expect(() =>
+      new Router().load(openRoutes((Route) => Route.prefix('/_marmeon').group((Route) => Route.post('/x', () => 'x')))),
+    ).toThrow(/POST \/_marmeon\/x/);
   });
 
   it('ignores the case of the prefix', () => {
@@ -252,7 +294,13 @@ describe('The framework prefix', () => {
   it('does not accept anything but the marker', () => {
     // @ts-expect-error — only the marker is a valid value.
     const options: LoadOptions = { framework: true };
-    expect(() => new Router().load(options, openRoutes((Route) => Route.get('/_marmeon/x', () => 'x')))).toThrow(reserved);
+
+    expect(() =>
+      new Router().load(
+        options,
+        openRoutes((Route) => Route.get('/_marmeon/x', () => 'x')),
+      ),
+    ).toThrow(reserved);
   });
 
   it('lets look-alike paths through', () => {
@@ -262,33 +310,51 @@ describe('The framework prefix', () => {
         Route.get('/x/_marmeon/y', () => 'x');
       }),
     );
+
     expect(router.routes).toHaveLength(2);
   });
 
   it('lets the framework load its own routes, and only under /_marmeon/', () => {
-    const router = new Router().load({ framework: FRAMEWORK_ROUTES }, defineRoutes((Route) => Route.get('/_marmeon/session', () => 'x')));
+    const router = new Router().load(
+      { framework: FRAMEWORK_ROUTES },
+      defineRoutes((Route) => Route.get('/_marmeon/session', () => 'x')),
+    );
+
     expect(router.routes.map((route) => route.path)).toEqual(['/_marmeon/session']);
     expect(router.isFrameworkRoute(router.routes[0]!)).toBe(true);
   });
 
   it('refuses the marker for a path outside /_marmeon/, also in a nested load', () => {
     const outside = new Router();
-    expect(() => outside.load({ framework: FRAMEWORK_ROUTES }, defineRoutes((Route) => Route.get('/admin/users', () => 'x')))).toThrow('only routes under /_marmeon/');
+
+    expect(() =>
+      outside.load(
+        { framework: FRAMEWORK_ROUTES },
+        defineRoutes((Route) => Route.get('/admin/users', () => 'x')),
+      ),
+    ).toThrow('only routes under /_marmeon/');
     const nested = new Router();
+
     expect(() =>
       nested.load(
         { framework: FRAMEWORK_ROUTES },
         defineRoutes((Route) => {
           Route.get('/_marmeon/own', () => 'x');
-          nested.load({ framework: FRAMEWORK_ROUTES }, defineRoutes((Inner) => Inner.get('/admin', () => 'x')));
+          nested.load(
+            { framework: FRAMEWORK_ROUTES },
+            defineRoutes((Inner) => Inner.get('/admin', () => 'x')),
+          );
         }),
       ),
     ).toThrow('only routes under /_marmeon/');
   });
 
-  it('does not run a route that neither is the framework\'s nor says who may call it — also when dispatch is called directly', async () => {
+  it("does not run a route that neither is the framework's nor says who may call it — also when dispatch is called directly", async () => {
     const router = new Router().load(defineRoutes((Route) => Route.get('/x', () => 'ran')));
-    await expect(router.dispatch(router.routes[0]!, { request: new Request('http://localhost/x'), params: {} })).rejects.toThrow('does not say who may call');
+
+    await expect(router.dispatch(router.routes[0]!, { request: new Request('http://localhost/x'), params: {} })).rejects.toThrow(
+      'does not say who may call',
+    );
   });
 
   it('does not run an open route that binds a record by its key either — dispatch called directly', async () => {
@@ -297,19 +363,39 @@ describe('The framework prefix', () => {
         return { id: '1' };
       }
     }
-    const router = new Router().load(defineRoutes((Root) => Root.authorize(everyone).bind('note', NoteBinder).get('/notes/:note', () => 'ran')));
-    await expect(router.dispatch(router.routes[0]!, { request: new Request('http://localhost/notes/1'), params: { note: '1' } })).rejects.toThrow('binds `note` with NoteBinder');
+    const router = new Router().load(
+      defineRoutes((Root) =>
+        Root.authorize(everyone)
+          .bind('note', NoteBinder)
+          .get('/notes/:note', () => 'ran'),
+      ),
+    );
+
+    await expect(
+      router.dispatch(router.routes[0]!, { request: new Request('http://localhost/notes/1'), params: { note: '1' } }),
+    ).rejects.toThrow('binds `note` with NoteBinder');
   });
 
   it('names no secret of a path in its errors', async () => {
     const secret = 'k3JdP9xQw2LmZ8vTn5RbY7uHc1AeF4sG';
     const router = new Router().load(defineRoutes((Route) => Route.get(`/hooks/${secret}`, () => 'ran')));
-    const dispatched = await router.dispatch(router.routes[0]!, { request: new Request('http://localhost/x'), params: {} }).catch((error: Error) => error.message);
+    const dispatched = await router
+      .dispatch(router.routes[0]!, { request: new Request('http://localhost/x'), params: {} })
+      .catch((error: Error) => error.message);
+
     expect(dispatched).toContain('/hooks/');
     expect(dispatched).not.toContain(secret);
-    expect(() => new Router().load({ framework: FRAMEWORK_ROUTES }, defineRoutes((Route) => Route.get(`/hooks/${secret}`, () => 'x')))).toThrow(/\/hooks\//);
+    expect(() =>
+      new Router().load(
+        { framework: FRAMEWORK_ROUTES },
+        defineRoutes((Route) => Route.get(`/hooks/${secret}`, () => 'x')),
+      ),
+    ).toThrow(/\/hooks\//);
     try {
-      new Router().load({ framework: FRAMEWORK_ROUTES }, defineRoutes((Route) => Route.get(`/hooks/${secret}`, () => 'x')));
+      new Router().load(
+        { framework: FRAMEWORK_ROUTES },
+        defineRoutes((Route) => Route.get(`/hooks/${secret}`, () => 'x')),
+      );
     } catch (error) {
       expect((error as Error).message).not.toContain(secret);
     }

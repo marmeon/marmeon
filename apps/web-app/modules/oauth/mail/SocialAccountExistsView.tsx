@@ -1,7 +1,28 @@
 import type { Translator } from '@marmeon/i18n';
-import { MjmlAll, MjmlAttributes, MjmlBody, MjmlButton, MjmlColumn, MjmlDocument, MjmlHead, MjmlPreview, MjmlSection, MjmlText } from '@marmeon/react/mail';
+import {
+  MjmlAll,
+  MjmlAttributes,
+  MjmlBody,
+  MjmlButton,
+  MjmlColumn,
+  MjmlDocument,
+  MjmlHead,
+  MjmlPreview,
+  MjmlSection,
+  MjmlText,
+} from '@marmeon/react/mail';
 
-export function SocialAccountExistsView({ t, provider, login, appName }: { t: Translator; provider: string; login: string; appName: string }) {
+export function SocialAccountExistsView({
+  t,
+  provider,
+  login,
+  appName,
+}: {
+  t: Translator;
+  provider: string;
+  login: string;
+  appName: string;
+}) {
   return (
     <MjmlDocument lang={t.locale}>
       <MjmlHead>

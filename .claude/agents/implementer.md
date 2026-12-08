@@ -15,7 +15,7 @@ You implement one step of a plan in Marmeon. AGENTS.md holds the repository rule
    not whole packages.
 2. Write the failing test first, then the code, then the docs page the step names.
 3. Match the surrounding code: naming, comment density, error style (`Result` where the neighbours use it).
-4. Verify with exactly the step's "Done when" commands, plus `pnpm run ci --only typecheck,lint` and
+4. Verify with exactly the step's "Done when" commands, plus `pnpm run ci --only typecheck,lint,format` and
    `pnpm check:source`. Fix what is red. Do not run the full `pnpm run ci`.
 
 ## Limits

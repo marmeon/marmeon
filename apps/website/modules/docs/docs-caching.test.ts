@@ -36,8 +36,21 @@ describe('public pages: no cookie, cacheable — and a cache can tell the docume
     expect(etag).toMatch(/^"[\w-]{27}"$/);
     expect(json.headers.get('etag')).not.toBe(etag);
     for (const response of [html, json]) {
-      const vary = response.headers.get('vary')!.toLowerCase().split(/\s*,\s*/);
-      expect(vary).toEqual(expect.arrayContaining(['x-marmeon', 'x-marmeon-partial-component', 'x-marmeon-partial-data', 'x-marmeon-partial-except', 'purpose', 'x-marmeon-once', 'x-marmeon-version']));
+      const vary = response.headers
+        .get('vary')!
+        .toLowerCase()
+        .split(/\s*,\s*/);
+      expect(vary).toEqual(
+        expect.arrayContaining([
+          'x-marmeon',
+          'x-marmeon-partial-component',
+          'x-marmeon-partial-data',
+          'x-marmeon-partial-except',
+          'purpose',
+          'x-marmeon-once',
+          'x-marmeon-version',
+        ]),
+      );
     }
     const again = await app.get('/docs/queues', { headers: { accept: 'text/html', 'if-none-match': `W/${etag}` } });
     expect(again.status).toBe(304);
@@ -56,7 +69,9 @@ describe('public pages: no cookie, cacheable — and a cache can tell the docume
     const ssr = await createTestApp(application, { ssr: true, ssrServer: server });
     const first = await ssr.get('/docs/csp', document).assertOk();
     const second = await ssr.get('/docs/csp', document).assertOk();
-    expect(first.headers.get('content-security-policy')).toBe("script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'");
+    expect(first.headers.get('content-security-policy')).toBe(
+      "script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'",
+    );
     // No nonce attribute on a tag (the CSP page's text mentions `nonce=` — escaped, inside the page).
     expect(first.body).not.toMatch(/<[a-z]+ [^>]*\bnonce=/);
     expect(second.headers.get('etag')).toBe(first.headers.get('etag'));
@@ -65,7 +80,11 @@ describe('public pages: no cookie, cacheable — and a cache can tell the docume
     expect(missing.headers.get('content-security-policy')).toMatch(/^script-src 'self';/);
     // Never sniffed, no full URL to other sites, never framed — pages and the 404 alike (HSTS: the proxy).
     for (const answer of [first, missing]) {
-      expect(Object.fromEntries(['x-content-type-options', 'referrer-policy', 'x-frame-options'].map((name) => [name, answer.headers.get(name)]))).toEqual({
+      expect(
+        Object.fromEntries(
+          ['x-content-type-options', 'referrer-policy', 'x-frame-options'].map((name) => [name, answer.headers.get(name)]),
+        ),
+      ).toEqual({
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'strict-origin-when-cross-origin',
         'x-frame-options': 'DENY',
@@ -74,7 +93,9 @@ describe('public pages: no cookie, cacheable — and a cache can tell the docume
     // JSON visits carry no policy (it is for documents).
     expect((await ssr.navigating().get('/docs/csp').assertOk()).headers.get('content-security-policy')).toBeNull();
     const dev = await createTestApp(application, { env: { NODE_ENV: 'development', DOCS_SOURCE: repo } });
-    expect((await dev.get('/', document).assertOk()).headers.get('content-security-policy')).toMatch(/^script-src 'nonce-[\w+/=-]+' 'strict-dynamic'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'$/);
+    expect((await dev.get('/', document).assertOk()).headers.get('content-security-policy')).toMatch(
+      /^script-src 'nonce-[\w+/=-]+' 'strict-dynamic'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'$/,
+    );
     // Two more apps, each rendering every page with Shiki when it boots.
   });
 

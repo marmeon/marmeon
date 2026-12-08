@@ -28,14 +28,22 @@ interface ShopUser {
 declare class OfficeUsers implements UserProvider<OfficeUser> {
   findById(id: string): Promise<Credentials<OfficeUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<OfficeUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
 declare class ShopUsers implements UserProvider<ShopUser> {
   findById(id: string): Promise<Credentials<ShopUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<ShopUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
@@ -72,8 +80,12 @@ export function bindings(container: Container) {
 }
 
 export function twoFactorMiddleware() {
-  expectTypeOf(StaffSlot.twoFactor({ setup: 'a', verify: 'b' })).toEqualTypeOf<MiddlewareClass<{ readonly user: EditorUser }, {}>>();
-  expectTypeOf(StaffSlot.confirmedSecondFactor({ verify: 'b' })).toEqualTypeOf<MiddlewareClass<{ readonly user: EditorUser }, {}>>();
+  expectTypeOf(StaffSlot.twoFactor({ setup: 'a', verify: 'b' })).toEqualTypeOf<
+    MiddlewareClass<{ readonly user: EditorUser }, {}>
+  >();
+  expectTypeOf(StaffSlot.confirmedSecondFactor({ verify: 'b' })).toEqualTypeOf<
+    MiddlewareClass<{ readonly user: EditorUser }, {}>
+  >();
   // @ts-expect-error a slot made without `twoFactor: true` has no two-factor middleware
   EditorSlot.twoFactor({ setup: 'a', verify: 'b' });
   // @ts-expect-error nor a second-factor confirmation
@@ -82,8 +94,12 @@ export function twoFactorMiddleware() {
 
 export async function slotTypes(gate: Gate) {
   expectTypeOf(EditorSlot.Auth).toEqualTypeOf<Token<GuardAuth<EditorUser>>>();
-  expectTypeOf(EditorSlot.authenticate({ loginRoute: 'editor.login' })).toEqualTypeOf<MiddlewareClass<{}, { readonly user: EditorUser }>>();
-  expectTypeOf(EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm' })).toEqualTypeOf<MiddlewareClass<{ readonly user: EditorUser }, {}>>();
+  expectTypeOf(EditorSlot.authenticate({ loginRoute: 'editor.login' })).toEqualTypeOf<
+    MiddlewareClass<{}, { readonly user: EditorUser }>
+  >();
+  expectTypeOf(EditorSlot.confirmedPassword({ confirmRoute: 'editor.confirm' })).toEqualTypeOf<
+    MiddlewareClass<{ readonly user: EditorUser }, {}>
+  >();
   // The methods of a policy of the slot take the slot's user.
   expectTypeOf<PolicyUser<typeof PagePolicy>>().toEqualTypeOf<EditorUser>();
   await gate.allows(PagePolicy, 'edit', { id: 'a' });
@@ -95,7 +111,9 @@ export async function slotTypes(gate: Gate) {
 }
 
 export const routes = openRoutes((Route) => {
-  Route.middleware(EditorSlot.authenticate({ loginRoute: 'editor.login' })).authorize(can(PagePolicy, 'edit', () => ({ id: 'a' }))).get('/page', () => 'page');
+  Route.middleware(EditorSlot.authenticate({ loginRoute: 'editor.login' }))
+    .authorize(can(PagePolicy, 'edit', () => ({ id: 'a' })))
+    .get('/page', () => 'page');
   // @ts-expect-error a route of the slot's users: ctx.user is no editor without the slot's authenticate()
   Route.authorize(can(PagePolicy, 'edit', () => ({ id: 'a' }))).get('/open', () => 'page');
 });

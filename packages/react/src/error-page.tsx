@@ -11,9 +11,7 @@ export function ErrorPage({ status, title, message, exception }: ErrorPageProps)
       <h1 className="marmeon-error__title">{title}</h1>
       {message !== title && <p>{message}</p>}
       {exception && (
-        <pre className="marmeon-error__exception">
-          {exception.stack || `${exception.name}: ${exception.message}`}
-        </pre>
+        <pre className="marmeon-error__exception">{exception.stack || `${exception.name}: ${exception.message}`}</pre>
       )}
     </main>
   );

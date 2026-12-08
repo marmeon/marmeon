@@ -36,12 +36,12 @@ describe('DocsLines', { timeout: 30_000 }, () => {
     const { dir, pins } = copy();
     const lines = await new DocsLines({ dir, pins }).load();
     expect(lines.all().map((line) => [line.name, line.version, line.commit])).toEqual([['0.9.x', '0.9.0', COMMIT]]);
-    expect(lines.line('0.9.x')?.repository.pages().map((page) => page.path)).toEqual([
-      '/docs/0.9.x/routing',
-      '/docs/0.9.x/middleware',
-      '/docs/0.9.x/retired-feature',
-      '/docs/0.9.x/upgrade',
-    ]);
+    expect(
+      lines
+        .line('0.9.x')
+        ?.repository.pages()
+        .map((page) => page.path),
+    ).toEqual(['/docs/0.9.x/routing', '/docs/0.9.x/middleware', '/docs/0.9.x/retired-feature', '/docs/0.9.x/upgrade']);
     expect(lines.line('0.9.y')).toBeUndefined();
     expect(lines.line('../0.9.x')).toBeUndefined();
     expect(lines.line('__proto__')).toBeUndefined();
@@ -74,7 +74,9 @@ describe('DocsLines', { timeout: 30_000 }, () => {
 
     const wrongVersion = copy();
     editIndex(wrongVersion.snapshot, (index) => (index.version = '0.9.1'));
-    expect(await problemsOf(wrongVersion)).toEqual(['content/lines/0.9.x/docs/index.json is the version "0.9.1", but 0.9.x is pinned at 0.9.0.']);
+    expect(await problemsOf(wrongVersion)).toEqual([
+      'content/lines/0.9.x/docs/index.json is the version "0.9.1", but 0.9.x is pinned at 0.9.0.',
+    ]);
 
     const missing = copy();
     rmSync(join(missing.snapshot, 'docs/index.json'));
@@ -90,7 +92,9 @@ describe('DocsLines', { timeout: 30_000 }, () => {
     writePins(wrong.pins, { '0.9.x': pin('0.9.0', { commit: 'main' }) });
     expect(await problemsOf(wrong)).toContain('docs-lines.json: the commit of 0.9.x is not 40 hexadecimal digits.');
     writePins(wrong.pins, { '0.9.x': pin('0.9.0', { branch: 'main' }) });
-    expect(await problemsOf(wrong)).toContain('docs-lines.json: the pin of 0.9.x has to hold version, tag and commit and nothing else.');
+    expect(await problemsOf(wrong)).toContain(
+      'docs-lines.json: the pin of 0.9.x has to hold version, tag and commit and nothing else.',
+    );
     writePins(wrong.pins, { '0.8.x': pin('0.9.0') });
     expect(await problemsOf(wrong)).toContain('docs-lines.json: the version of 0.8.x is not one of that line.');
     writeFileSync(wrong.pins, '{ "format": 2, "lines": {} }');
@@ -121,7 +125,10 @@ describe('DocsLines', { timeout: 30_000 }, () => {
     cpSync(folder.snapshot, target, { recursive: true });
     rmSync(folder.snapshot, { recursive: true });
     symlinkSync(target, folder.snapshot);
-    expect(await problemsOf(folder)).toEqual(['content/lines/0.9.x is not a directory.', 'docs-lines.json pins 0.9.x, but content/lines/0.9.x does not exist.']);
+    expect(await problemsOf(folder)).toEqual([
+      'content/lines/0.9.x is not a directory.',
+      'docs-lines.json pins 0.9.x, but content/lines/0.9.x does not exist.',
+    ]);
 
     const docs = copy();
     const moved = join(docs.dir, '..', 'moved-docs');
@@ -144,7 +151,9 @@ describe('DocsLines', { timeout: 30_000 }, () => {
   it('stops the app: the website does not start with pins and snapshots that do not fit', async () => {
     const { dir, pins, snapshot } = copy();
     mkdirSync(join(snapshot, '..', 'latest'));
-    const error = await createTestApp(application, { env: { DOCS_LINES: dir, DOCS_LINE_PINS: pins } }).catch((reason: unknown) => reason);
+    const error = await createTestApp(application, { env: { DOCS_LINES: dir, DOCS_LINE_PINS: pins } }).catch(
+      (reason: unknown) => reason,
+    );
     expect(error).toBeInstanceOf(DocsError);
     expect((error as DocsError).problems).toEqual([expect.stringContaining('content/lines/latest has no pin')]);
   });

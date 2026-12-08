@@ -22,6 +22,7 @@ export function installDevtoolsHook(target: DevtoolsGlobal, onAttach: (attached:
   const hook: DevtoolsHook = {
     navigator(navigator) {
       const api = navigator.use(devtools);
+
       made.add(api);
       api.onStarted(() => {
         for (const other of made) if (other !== api) other.stop();
@@ -34,7 +35,9 @@ export function installDevtoolsHook(target: DevtoolsGlobal, onAttach: (attached:
     },
     ...reports,
   };
+
   target.__MARMEON_DEVTOOLS_HOOK__ = hook;
+
   return () => {
     if (target.__MARMEON_DEVTOOLS_HOOK__ === hook) delete target.__MARMEON_DEVTOOLS_HOOK__;
   };

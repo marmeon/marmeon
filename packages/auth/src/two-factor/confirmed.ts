@@ -1,5 +1,15 @@
 import { isPrefetch } from '@marmeon/http';
-import { addVary, EXPECTS_JSON_VARY, HttpError, Router, type CheckRouteName, type HttpContext, type MiddlewareClass, type Next, type RouteNameInput } from '@marmeon/router';
+import {
+  addVary,
+  EXPECTS_JSON_VARY,
+  HttpError,
+  Router,
+  type CheckRouteName,
+  type HttpContext,
+  type MiddlewareClass,
+  type Next,
+  type RouteNameInput,
+} from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from '../guard-context.ts';
@@ -24,12 +34,18 @@ export interface ConfirmedSecondFactorOptions<V extends string = string> {
  * The methods that change factors refuse the same sessions by themselves; this middleware makes the route say so instead of
  * answering 500. See `docs/two-factor-authentication.md#changing-the-factors`.
  */
-export function confirmedSecondFactor<const V extends RouteNameInput = never>(options: ConfirmedSecondFactorOptions<V>): MiddlewareClass<Authenticated, {}> {
+export function confirmedSecondFactor<const V extends RouteNameInput = never>(
+  options: ConfirmedSecondFactorOptions<V>,
+): MiddlewareClass<Authenticated, {}> {
   return confirmedSecondFactorFor(APP_MIDDLEWARE_GUARD, 'auth.login', options);
 }
 
 /** `confirmedSecondFactor()` for `whose`: the guard's own proof and factors, and A9 on a route that belongs to another guard. @internal */
-export function confirmedSecondFactorFor(whose: MiddlewareGuard, loginRoute: string | undefined, options: { readonly verify: string }): MiddlewareClass<Authenticated, {}> {
+export function confirmedSecondFactorFor(
+  whose: MiddlewareGuard,
+  loginRoute: string | undefined,
+  options: { readonly verify: string },
+): MiddlewareClass<Authenticated, {}> {
   const Confirmed = class {
     // Written out: the generated list cannot name a package guard's context.
     static readonly inject = [whose.context, Session, Router, RequestGuard] as const;
@@ -52,16 +68,28 @@ export function confirmedSecondFactorFor(whose: MiddlewareGuard, loginRoute: str
       else this.#request.requireGuard(whose.name, 'confirmedSecondFactor()');
       // Asked of the session itself, not of `ctx.user`: a pending sign-in, a token or a missing `authenticate()` are all "nobody" here.
       const user = await this.#guard.auth().user();
+
       if (!user) {
         if (ctx.expectsJson()) return Response.json({ message: 'Unauthenticated.' }, { status: 401, headers: VARY });
         // Past `requireGuard` only a middleware in between can have ended the sign-in. A package guard's middleware gets no login page
         // of its own and must never fall back to the app's `auth.login`: a browser gets the 401 page.
         if (loginRoute === undefined) throw new HttpError(401, undefined, VARY);
+
         return this.#redirect(ctx, loginRoute);
       }
+
       if ((await this.#guard.factors().factors(idOf(user))).length === 0) return next();
-      if (secondFactorProvenWithin(this.#session, FACTOR_CHANGE_MAX_AGE_SECONDS, Math.floor(this.#guard.clock().now() / 1000), this.#guard.names)) return next();
+      if (
+        secondFactorProvenWithin(
+          this.#session,
+          FACTOR_CHANGE_MAX_AGE_SECONDS,
+          Math.floor(this.#guard.clock().now() / 1000),
+          this.#guard.names,
+        )
+      )
+        return next();
       if (ctx.expectsJson()) return Response.json({ error: 'two_factor_unverified' }, { status: 403, headers: VARY });
+
       return this.#redirect(ctx, options.verify);
     }
 
@@ -69,11 +97,17 @@ export function confirmedSecondFactorFor(whose: MiddlewareGuard, loginRoute: str
       // Only a visit is remembered, to come back to after the factor: not a prefetch, not a form post, not a read-only island request.
       if (ctx.request.method === 'GET' && this.#session.started && !this.#session.readOnly && !isPrefetch(ctx.request)) {
         const url = new URL(ctx.request.url);
+
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
       }
+
       return new Response(null, { status: 302, headers: { location: urlFor(this.#router, route), ...VARY } });
     }
   };
-  Object.defineProperty(Confirmed, 'name', { value: whose.name === undefined ? 'confirmedSecondFactor' : `confirmedSecondFactor:${whose.name}` });
+
+  Object.defineProperty(Confirmed, 'name', {
+    value: whose.name === undefined ? 'confirmedSecondFactor' : `confirmedSecondFactor:${whose.name}`,
+  });
+
   return Confirmed;
 }

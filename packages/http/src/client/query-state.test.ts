@@ -20,25 +20,43 @@ let slow: Promise<void> | undefined;
 async function server(input: string, init: RequestInit = {}): Promise<Response> {
   const url = new URL(input, 'https://app.test');
   const headers = { ...(init.headers as Record<string, string>) };
+
   requests.push({ url: url.pathname + url.search, headers });
   await slow;
   const q = (url.searchParams.get('q') ?? '').trim();
   const sort = ['name', '-name'].includes(url.searchParams.get('sort') ?? '') ? url.searchParams.get('sort')! : 'name';
   const people = PEOPLE.filter((name) => name.toLowerCase().includes(q.toLowerCase()));
+
   if (sort === '-name') people.reverse();
   const query = withoutDefaults({ q, sort }, DEFAULTS) as Record<string, unknown>;
   const partial = headers[PARTIAL_COMPONENT_HEADER] === 'people/List' ? headers[PARTIAL_DATA_HEADER]?.split(',') : undefined;
   const props = partial ? { people } : { people, title: 'People' };
-  const body: PageObject = { component: 'people/List', url: url.pathname + url.search, props, query, queryDefaults: DEFAULTS, mergeProps: ['people'] };
+  const body: PageObject = {
+    component: 'people/List',
+    url: url.pathname + url.search,
+    props,
+    query,
+    queryDefaults: DEFAULTS,
+    mergeProps: ['people'],
+  };
+
   return new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json' } });
 }
 
 function start(url = '/people') {
   window.history.replaceState(null, '', url);
-  const initialPage: PageObject = { component: 'people/List', url, props: { people: PEOPLE, title: 'People' }, query: {}, queryDefaults: DEFAULTS, mergeProps: ['people'] };
+  const initialPage: PageObject = {
+    component: 'people/List',
+    url,
+    props: { people: PEOPLE, title: 'People' },
+    query: {},
+    queryDefaults: DEFAULTS,
+    mergeProps: ['people'],
+  };
   let rendered = initialPage;
   const navigator = new Navigator({ features: [historyFallback], initialPage, render: async (page) => void (rendered = page) });
   const stop = navigator.start();
+
   return { navigator, page: () => rendered, stop };
 }
 
@@ -49,8 +67,12 @@ afterEach(() => {
 
 describe('query state in the client core (no UI framework)', () => {
   it('builds URLs without the defaults, and reads the parsed query of a page (it never parses one)', () => {
-    expect(queryUrl({ url: '/people?q=old', queryDefaults: DEFAULTS }, { q: 'ada', sort: 'name', cursor: undefined })).toBe('/people?q=ada');
-    expect(queryUrl({ url: '/people', queryDefaults: DEFAULTS }, { q: '', sort: '-name', tags: ['a', 'b'] })).toBe('/people?sort=-name&tags=a&tags=b');
+    expect(queryUrl({ url: '/people?q=old', queryDefaults: DEFAULTS }, { q: 'ada', sort: 'name', cursor: undefined })).toBe(
+      '/people?q=ada',
+    );
+    expect(queryUrl({ url: '/people', queryDefaults: DEFAULTS }, { q: '', sort: '-name', tags: ['a', 'b'] })).toBe(
+      '/people?sort=-name&tags=a&tags=b',
+    );
     expect(pageQueryOf({ query: { sort: '-name' }, queryDefaults: DEFAULTS })).toEqual({ q: '', sort: '-name' });
     expect(linkQuery({ url: '/people?q=a', queryDefaults: DEFAULTS }, '/people', { q: 'a', sort: 'name' })).toEqual({ q: 'a' });
     expect(linkQuery({ url: '/people', queryDefaults: DEFAULTS }, '/users/1', { sort: 'name' })).toEqual({ sort: 'name' }); // another page: as given
@@ -60,18 +82,36 @@ describe('query state in the client core (no UI framework)', () => {
     expect(() => assertQueryPage('people', '/people', { url: '/users/1', queryDefaults: {} })).toThrow(
       'Query state of [people] (/people) is used on /users/1, a page of another route — it belongs to the page of its route.',
     );
-    expect(() => assertQueryPage('show', '/users/:user', { url: '/users/1' })).toThrow('Route [show] has no query schema to keep state in');
+    expect(() => assertQueryPage('show', '/users/:user', { url: '/users/1' })).toThrow(
+      'Route [show] has no query schema to keep state in',
+    );
     expect(() => assertQueryPage('show', '/users/:user{[0-9]+}', { url: '/users/12', queryDefaults: {} })).not.toThrow();
     // A localized route's page without a prefix belongs to its route once the page names the locale that has none.
-    expect(() => assertQueryPage('home', { path: '/:locale/people', localized: true }, { url: '/people', queryDefaults: {}, urlLocales: { unprefixed: 'de', supported: ['en', 'de'] } })).not.toThrow();
-    expect(() => assertQueryPage('home', { path: '/:locale/people', localized: true }, { url: '/people', queryDefaults: {} })).toThrow('[marmeon:C3]');
-    expect(() => assertQueryPage('home', '/:locale/people', { url: '/people', queryDefaults: {}, urlLocales: { unprefixed: 'de', supported: ['en', 'de'] } })).toThrow('[marmeon:C3]');
+    expect(() =>
+      assertQueryPage(
+        'home',
+        { path: '/:locale/people', localized: true },
+        { url: '/people', queryDefaults: {}, urlLocales: { unprefixed: 'de', supported: ['en', 'de'] } },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertQueryPage('home', { path: '/:locale/people', localized: true }, { url: '/people', queryDefaults: {} }),
+    ).toThrow('[marmeon:C3]');
+    expect(() =>
+      assertQueryPage('home', '/:locale/people', {
+        url: '/people',
+        queryDefaults: {},
+        urlLocales: { unprefixed: 'de', supported: ['en', 'de'] },
+      }),
+    ).toThrow('[marmeon:C3]');
   });
 
   it('typing: the state changes at once, the URL once per pause — one partial reload, replacing the history entry, the list replaced', async () => {
     window.fetch = server as typeof fetch;
     const { navigator, page, stop } = start();
-    const state = navigator.use(queryState).create<{ q: string; sort: string }>({ only: ['people'], debounceMs: 20, history: 'replace' });
+    const state = navigator
+      .use(queryState)
+      .create<{ q: string; sort: string }>({ only: ['people'], debounceMs: 20, history: 'replace' });
     const length = window.history.length;
 
     for (const q of ['a', 'al', 'ala']) state.set({ q });
@@ -90,8 +130,11 @@ describe('query state in the client core (no UI framework)', () => {
   it('keeps what is typed while a request is on its way — and what the server normalized away (a trailing space)', async () => {
     window.fetch = server as typeof fetch;
     const { navigator, stop } = start();
-    const state = navigator.use(queryState).create<{ q: string; sort: string }>({ only: ['people'], debounceMs: 10, history: 'replace' });
+    const state = navigator
+      .use(queryState)
+      .create<{ q: string; sort: string }>({ only: ['people'], debounceMs: 10, history: 'replace' });
     let release!: () => void;
+
     slow = new Promise((done) => (release = done));
     state.set({ q: 'ada ' });
     await vi.waitFor(() => expect(requests).toHaveLength(1));
@@ -111,6 +154,7 @@ describe('query state in the client core (no UI framework)', () => {
     window.fetch = server as typeof fetch;
     const { navigator, stop } = start();
     const state = navigator.use(queryState).create<{ q: string; sort: string }>({ only: ['people'] });
+
     state.set((current) => ({ sort: current.sort === 'name' ? '-name' : 'name' }));
     await vi.waitFor(() => expect(window.location.search).toBe('?sort=-name'));
     state.set({ q: 'a' });
@@ -119,6 +163,7 @@ describe('query state in the client core (no UI framework)', () => {
     await vi.waitFor(() => expect(window.location.search).toBe('?q=a'));
 
     const asked = requests.length;
+
     window.history.back();
     await vi.waitFor(() => expect(state.value()).toEqual({ q: 'a', sort: '-name' }));
     window.history.back();
@@ -133,6 +178,7 @@ describe('query state in the client core (no UI framework)', () => {
   it('"load more" with preserveUrl keeps the query of the page on screen, not the one it asked with', async () => {
     window.fetch = server as typeof fetch;
     const { navigator, stop } = start('/people?q=a');
+
     await navigator.visit('/people?q=a&sort=-name', { only: ['people'], preserveUrl: true });
     expect(navigator.page.url).toBe('/people?q=a');
     expect(navigator.page.query).toEqual({});
@@ -143,6 +189,7 @@ describe('query state in the client core (no UI framework)', () => {
     window.fetch = server as typeof fetch;
     const { navigator, stop } = start();
     const state = navigator.use(queryState).create({ debounceMs: 10 });
+
     state.set({ q: 'x' });
     state.dispose();
     await new Promise((done) => setTimeout(done, 30));

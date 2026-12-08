@@ -65,7 +65,9 @@ describe('the session’s epoch', () => {
     const guest = await epochFor(app);
     expect((await app.navigating().get('/login').assertOk()).page()!.epoch).toBe(guest);
     // A failed sign-in leaves a guest session behind (its errors): still a guest's epoch — the other tabs need not reload.
-    const failed = await app.post('/login', { form: { email: 'ada@example.com', password: 'wrong' }, headers: referer('/login') }).assertRedirect('/login');
+    const failed = await app
+      .post('/login', { form: { email: 'ada@example.com', password: 'wrong' }, headers: referer('/login') })
+      .assertRedirect('/login');
     expect(await epochFor(app.withCookie(SESSION, failed.cookie(SESSION)!))).toBe(guest);
 
     const once = await signIn();
@@ -103,7 +105,9 @@ describe('the session’s epoch', () => {
 describe('/_marmeon/session is read-only', () => {
   it('a remember-me cookie alone signs nobody in there (it would rotate the token and start a session) — the next page does', async () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
-    const login = await app.post('/login', { form: { email: ada.email, password: 'password', remember: 'on' }, headers: referer('/login') }).assertRedirect();
+    const login = await app
+      .post('/login', { form: { email: ada.email, password: 'password', remember: 'on' }, headers: referer('/login') })
+      .assertRedirect();
     const remembered = app.withCookie(REMEMBER, login.cookie(REMEMBER)!);
     const asked = await remembered.get(SESSION_PATH).assertOk();
     expect(asked.headers.getSetCookie()).toEqual([]);
@@ -116,18 +120,38 @@ describe('flash messages stay with the document that flashed them', () => {
   it('another tab’s poll does not take a message this tab’s save flashed — this tab’s next answer does', async () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const browser = await signIn();
-    await browser.put(`/users/${ada.public_id}`, { json: { name: 'Ada King', bio: '' }, headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [DOCUMENT_HEADER]: 'tab-a' } }).assertRedirect();
+    await browser
+      .put(`/users/${ada.public_id}`, {
+        json: { name: 'Ada King', bio: '' },
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [DOCUMENT_HEADER]: 'tab-a' },
+      })
+      .assertRedirect();
     // Tab B polls the people list (a partial reload, its own document).
-    await browser.navigating().get('/people', { headers: { [DOCUMENT_HEADER]: 'tab-b' } }).assertOk().assertNoFlash();
+    await browser
+      .navigating()
+      .get('/people', { headers: { [DOCUMENT_HEADER]: 'tab-b' } })
+      .assertOk()
+      .assertNoFlash();
     // Tab A follows its redirect.
-    await browser.navigating().get(`/users/${ada.public_id}`, { headers: { [DOCUMENT_HEADER]: 'tab-a' } }).assertFlash('toast', { message: 'Profile saved.' });
+    await browser
+      .navigating()
+      .get(`/users/${ada.public_id}`, { headers: { [DOCUMENT_HEADER]: 'tab-a' } })
+      .assertFlash('toast', { message: 'Profile saved.' });
   });
 
   it('a full page load (no document named — the one after a 409) takes it', async () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const browser = await signIn();
-    await browser.put(`/users/${ada.public_id}`, { json: { name: 'Ada King', bio: '' }, headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [DOCUMENT_HEADER]: 'tab-a' } }).assertRedirect();
-    await browser.get(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } }).assertOk().assertFlash('toast');
+    await browser
+      .put(`/users/${ada.public_id}`, {
+        json: { name: 'Ada King', bio: '' },
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [DOCUMENT_HEADER]: 'tab-a' },
+      })
+      .assertRedirect();
+    await browser
+      .get(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } })
+      .assertOk()
+      .assertFlash('toast');
   });
 });
 
@@ -150,7 +174,9 @@ class Channels {
         posted.push(structuredClone(data));
         const from = this.#self;
         setTimeout(() => {
-          for (const other of open) if (other !== from && !other.tab.frozen) other.target.dispatchEvent(new MessageEvent('message', { data: structuredClone(data) }));
+          for (const other of open)
+            if (other !== from && !other.tab.frozen)
+              other.target.dispatchEvent(new MessageEvent('message', { data: structuredClone(data) }));
         }, 0);
       }
       close() {
@@ -181,7 +207,11 @@ class Browser {
     const headers: Record<string, string> = { ...(init.headers as Record<string, string>) };
     for (let hop = 0; hop < 10; hop++) {
       const cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-      const response = await this.kernel.request(target.pathname + target.search, { method, headers: { ...headers, ...(cookie ? { cookie } : {}) }, body });
+      const response = await this.kernel.request(target.pathname + target.search, {
+        method,
+        headers: { ...headers, ...(cookie ? { cookie } : {}) },
+        body,
+      });
       for (const line of response.headers.getSetCookie()) {
         const [pair, ...attributes] = line.split(';');
         const [name, value] = [pair!.slice(0, pair!.indexOf('=')), pair!.slice(pair!.indexOf('=') + 1)];
@@ -274,7 +304,11 @@ class Tab {
       this.entries.splice(this.index + 1);
       this.entries.push({ url: response.url, state: 'null' });
       this.index++;
-    } else this.entries[this.index] = { url: response.url, state: response.url === this.entries[this.index]!.url ? this.entries[this.index]!.state : 'null' };
+    } else
+      this.entries[this.index] = {
+        url: response.url,
+        state: response.url === this.entries[this.index]!.url ? this.entries[this.index]!.state : 'null',
+      };
     this.#boot(page);
   }
 
@@ -316,7 +350,15 @@ class Tab {
       } as NavigatorWindow['history'],
       get location() {
         const url = new URL(entry().url);
-        return { href: url.href, origin: url.origin, pathname: url.pathname, search: url.search, assign: (to: string | URL) => full(to, 'push'), replace: (to: string | URL) => full(to, 'reload'), reload: () => full(entry().url, 'reload') } as NavigatorWindow['location'];
+        return {
+          href: url.href,
+          origin: url.origin,
+          pathname: url.pathname,
+          search: url.search,
+          assign: (to: string | URL) => full(to, 'push'),
+          replace: (to: string | URL) => full(to, 'reload'),
+          reload: () => full(entry().url, 'reload'),
+        } as NavigatorWindow['location'];
       },
       document: {
         querySelectorAll: () => [],
@@ -332,7 +374,9 @@ class Tab {
       scrollTo: () => {},
       fetch: (input, init) => {
         const url = new URL(input, entry().url);
-        this.requests.push(`${init?.method ?? 'GET'} ${url.pathname}${(init?.headers as Record<string, string> | undefined)?.[PAGE_HEADER] ? ' (visit)' : ''}`);
+        this.requests.push(
+          `${init?.method ?? 'GET'} ${url.pathname}${(init?.headers as Record<string, string> | undefined)?.[PAGE_HEADER] ? ' (visit)' : ''}`,
+        );
         const request = this.#browser.request(url.href, init ?? {});
         this.#pending.push(request);
         return request;
@@ -378,7 +422,9 @@ describe('two tabs of one browser', () => {
     expect(b.visible!.component).toBe('auth/Login');
     expect(JSON.stringify(b.visible)).not.toContain('ada@example.com');
     // The tabs said epochs to each other, nothing else.
-    expect(browser.channels.posted.every((message) => JSON.stringify(Object.keys(message as object)) === '["v","epoch"]')).toBe(true);
+    expect(browser.channels.posted.every((message) => JSON.stringify(Object.keys(message as object)) === '["v","epoch"]')).toBe(
+      true,
+    );
     // Ada's data as it would appear — not "ada" alone, which a random 22-character epoch contains now and then.
     expect(JSON.stringify(browser.channels.posted)).not.toMatch(/ada@example\.com|Ada Lovelace|marmeon_session|XSRF/);
   });

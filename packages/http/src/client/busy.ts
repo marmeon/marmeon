@@ -6,7 +6,10 @@ import type { Navigator } from './navigation.ts';
  * knows the page is about to change; CSS can dim it (`html[aria-busy] main { opacity: .6 }`). Background requests (deferred
  * props, polls) leave it. Returns the function that stops it.
  */
-export function markBusy(navigator: Pick<Navigator, 'on'>, element: Pick<Element, 'setAttribute' | 'removeAttribute'> = document.documentElement): () => void {
+export function markBusy(
+  navigator: Pick<Navigator, 'on'>,
+  element: Pick<Element, 'setAttribute' | 'removeAttribute'> = document.documentElement,
+): () => void {
   let running = 0;
   const stops = [
     navigator.on('start', (visit) => {
@@ -19,6 +22,7 @@ export function markBusy(navigator: Pick<Navigator, 'on'>, element: Pick<Element
       if (running === 0) element.removeAttribute('aria-busy');
     }),
   ];
+
   return () => {
     for (const stop of stops) stop();
     element.removeAttribute('aria-busy');

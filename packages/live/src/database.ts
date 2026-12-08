@@ -145,12 +145,15 @@ export class DatabaseLiveBackend implements LiveBackend {
 
   async refresh(channel: string, only: readonly string[] | null, except: string | undefined): Promise<number> {
     const id = await this.#insert(channel, messageText({ kind: 'refresh', channel, only, except }));
+
     this.#deliverNow(id, channel, { kind: 'refresh', channel, only, seq: id, ...(except === undefined ? {} : { except }) });
+
     return id;
   }
 
   async end(scope: string): Promise<void> {
     const id = await this.#insert(null, messageText({ kind: 'end', scope }));
+
     this.#deliverNow(id, null, { kind: 'end', scope });
   }
 
@@ -159,9 +162,13 @@ export class DatabaseLiveBackend implements LiveBackend {
     if (channels.length === 0) return [];
     const { db, sql } = await this.#use();
     const cursor = this.#cursor;
-    const { rows } = await sql<{ channel: string; seq: number | string }>`select channel, max(id) as seq from live_hints where channel in (${sql.join(channels)})
+    const { rows } = await sql<{
+      channel: string;
+      seq: number | string;
+    }>`select channel, max(id) as seq from live_hints where channel in (${sql.join(channels)})
       ${cursor === undefined ? sql`` : sql`and id <= ${cursor}`} group by channel`.execute(db);
     const seqs = new Map(rows.map((row) => [row.channel, Number(row.seq)]));
+
     return channels.map((channel) => Math.max(seqs.get(channel) ?? 0, this.#channelSeqs.get(channel) ?? 0));
   }
 
@@ -178,6 +185,7 @@ export class DatabaseLiveBackend implements LiveBackend {
       this.#listeners.delete(listener);
       throw error;
     }
+
     return async () => void this.#listeners.delete(listener);
   }
 
@@ -203,38 +211,72 @@ export class DatabaseLiveBackend implements LiveBackend {
   async prune(): Promise<number> {
     const { db, sql, driver, retryDeadlock } = await this.#use();
     const now = this.#clock.now();
-    const affected = async (statement: { execute: (db: Connection<any>) => Promise<{ numAffectedRows?: bigint | undefined }> }) => Number((await statement.execute(db)).numAffectedRows ?? 0n);
+    const affected = async (statement: { execute: (db: Connection<any>) => Promise<{ numAffectedRows?: bigint | undefined }> }) =>
+      Number((await statement.execute(db)).numAffectedRows ?? 0n);
     const recent = now - SUPERSEDED_MS;
+
     switch (driver) {
       case 'sqlite':
       case 'pgsql': {
-        let removed = await affected(sql`delete from live_hints where id in (select id from live_hints where channel is null and created_at < ${recent} limit ${PRUNE_BATCH})`);
-        removed += await affected(sql`delete from live_hints where id in (select h.id from live_hints h where h.channel is not null and h.created_at < ${recent}
+        let removed = await affected(
+          sql`delete from live_hints where id in (select id from live_hints where channel is null and created_at < ${recent} limit ${PRUNE_BATCH})`,
+        );
+
+        removed +=
+          await affected(sql`delete from live_hints where id in (select h.id from live_hints h where h.channel is not null and h.created_at < ${recent}
           and exists (select 1 from live_hints n where n.channel = h.channel and n.id > h.id) limit ${PRUNE_BATCH})`);
-        removed += await affected(sql`delete from live_hints where id in (select id from live_hints where created_at < ${now - KEEP_MS} limit ${PRUNE_BATCH})`);
+        removed += await affected(
+          sql`delete from live_hints where id in (select id from live_hints where created_at < ${now - KEEP_MS} limit ${PRUNE_BATCH})`,
+        );
+
         return removed;
       }
+
       case 'mysql': {
         // A delete cannot read its own table (1093) nor take `limit` in a subquery (1235), and one that joins a derived table of the same table deadlocks between processes.
         // A delete with `where … order by id limit` locks every row its scan meets (and the gaps), the whole backlog, which blocks the inserts of other processes. So every rule
         // reads its ids with a plain select (a consistent read, no locks) and deletes them by id, which on a large table locks only those rows (a small one may be scanned whole, for a statement of under a millisecond). The same bound repeats in the delete: a row
         // that changed meanwhile stays, and superseded stays superseded.
         const byId = async (ids: { id: number | string }[], bound: ReturnType<Sql>) =>
-          ids.length === 0 ? 0 : retryDeadlock(() => affected(sql`delete from live_hints where id in (${sql.join(ids.map((row) => row.id))}) and ${bound}`));
+          ids.length === 0
+            ? 0
+            : retryDeadlock(() =>
+                affected(sql`delete from live_hints where id in (${sql.join(ids.map((row) => row.id))}) and ${bound}`),
+              );
         let gone = await byId(
-          (await sql<{ id: number | string }>`select id from live_hints where channel is null and created_at < ${recent} order by id limit ${PRUNE_BATCH}`.execute(db)).rows,
+          (
+            await sql<{
+              id: number | string;
+            }>`select id from live_hints where channel is null and created_at < ${recent} order by id limit ${PRUNE_BATCH}`.execute(
+              db,
+            )
+          ).rows,
           sql`channel is null and created_at < ${recent}`,
         );
+
         gone += await byId(
           (
-            await sql<{ id: number | string }>`select h2.id as id from live_hints h2 where h2.channel is not null and h2.created_at < ${recent}
-              and exists (select 1 from live_hints n where n.channel = h2.channel and n.id > h2.id) order by h2.id limit ${PRUNE_BATCH}`.execute(db)
+            await sql<{
+              id: number | string;
+            }>`select h2.id as id from live_hints h2 where h2.channel is not null and h2.created_at < ${recent}
+              and exists (select 1 from live_hints n where n.channel = h2.channel and n.id > h2.id) order by h2.id limit ${PRUNE_BATCH}`.execute(
+              db,
+            )
           ).rows,
           sql`created_at < ${recent}`,
         );
-        gone += await byId((await sql<{ id: number | string }>`select id from live_hints where created_at < ${now - KEEP_MS} order by id limit ${PRUNE_BATCH}`.execute(db)).rows, sql`created_at < ${now - KEEP_MS}`);
+        gone += await byId(
+          (
+            await sql<{
+              id: number | string;
+            }>`select id from live_hints where created_at < ${now - KEEP_MS} order by id limit ${PRUNE_BATCH}`.execute(db)
+          ).rows,
+          sql`created_at < ${now - KEEP_MS}`,
+        );
+
         return gone;
       }
+
       default:
         throw new Error(`The hints table has no prune on ${String(driver satisfies never)}.`);
     }
@@ -252,6 +294,7 @@ export class DatabaseLiveBackend implements LiveBackend {
     // Read before the select: a hang in it counts as a pause.
     const startedAt = this.#clock.now();
     const { rows } = await sql<{ id: number | string | null }>`select max(id) as id from live_hints`.execute(db);
+
     this.#cursor = Number(rows[0]?.id ?? 0);
     this.#lastRead = startedAt;
     this.#schedule(this.#options.pollMs);
@@ -268,15 +311,18 @@ export class DatabaseLiveBackend implements LiveBackend {
 
   async #poll(): Promise<void> {
     let full = false;
+
     try {
       full = await this.#read();
-      if (this.#streakLogged && this.#failingSince !== undefined) this.#options.logger.info('Polling the live_hints table works again');
+      if (this.#streakLogged && this.#failingSince !== undefined)
+        this.#options.logger.info('Polling the live_hints table works again');
       this.#streakLogged = false;
       this.#failingSince = undefined;
     } catch (error) {
       this.#failingSince ??= this.#clock.now();
       this.#failed('poll', error, 'Polling the live_hints table failed; hints of other processes wait until it works again');
     }
+
     if (!this.#stopped && this.#clock.now() >= this.#nextPrune) {
       this.#nextPrune = this.#clock.now() + PRUNE_EVERY_MS * (0.8 + Math.random() * 0.4);
       try {
@@ -285,16 +331,19 @@ export class DatabaseLiveBackend implements LiveBackend {
         this.#failed('prune', error, 'Pruning the live_hints table failed');
       }
     }
+
     this.#schedule(full ? 0 : this.#options.pollMs);
   }
 
   /** Logs a failure of the loop — at most once a minute per kind, whatever the streak. Returns whether it logged. */
   #failed(kind: 'poll' | 'prune', error: unknown, message: string): boolean {
     const now = this.#clock.now();
+
     if (now - this.#lastFailureLog[kind] < LOG_EVERY_MS) return false;
     this.#lastFailureLog[kind] = now;
     this.#streakLogged = true;
     this.#options.logger.error(message, { exception: this.#options.redactor.text(String(error)) });
+
     return true;
   }
 
@@ -307,15 +356,24 @@ export class DatabaseLiveBackend implements LiveBackend {
     const { db, sql, driver } = await this.#use();
     // SQLite has the counter table only once some table counts with AUTOINCREMENT.
     let rows: { seq: number | string | null }[];
+
     switch (driver) {
       case 'sqlite': {
-        const counted = (await sql`select 1 as found from sqlite_master where name = 'sqlite_sequence'`.execute(db)).rows.length > 0;
-        rows = counted ? (await sql<{ seq: number | string | null }>`select seq from sqlite_sequence where name = 'live_hints'`.execute(db)).rows : [];
+        const counted =
+          (await sql`select 1 as found from sqlite_master where name = 'sqlite_sequence'`.execute(db)).rows.length > 0;
+
+        rows = counted
+          ? (await sql<{ seq: number | string | null }>`select seq from sqlite_sequence where name = 'live_hints'`.execute(db))
+              .rows
+          : [];
         break;
       }
+
       case 'pgsql':
         rows = (
-          await sql<{ seq: number | string | null }>`select case when pg_catalog.has_sequence_privilege(s, 'SELECT') then pg_catalog.pg_sequence_last_value(s) end as seq
+          await sql<{
+            seq: number | string | null;
+          }>`select case when pg_catalog.has_sequence_privilege(s, 'SELECT') then pg_catalog.pg_sequence_last_value(s) end as seq
             from (select pg_catalog.pg_get_serial_sequence('live_hints', 'id')::pg_catalog.regclass as s) as counter`.execute(db)
         ).rows;
         break;
@@ -325,18 +383,25 @@ export class DatabaseLiveBackend implements LiveBackend {
       default:
         throw new Error(`The hints table has no counter on ${String(driver satisfies never)}.`);
     }
+
     const last = rows[0]?.seq;
+
     if (last === null || last === undefined) {
       if (this.#cursor! > 0 && !this.#blindLogged) {
         // Only a table with rows has a counter that should be readable: an empty one (just created) is not worth a line.
         const newest = (await sql<{ id: number | string | null }>`select max(id) as id from live_hints`.execute(db)).rows[0]?.id;
+
         if (newest !== null && newest !== undefined) {
           this.#blindLogged = true;
-          this.#options.logger.info('The id counter of the live_hints table cannot be read; until it can, a recreated table is not noticed');
+          this.#options.logger.info(
+            'The id counter of the live_hints table cannot be read; until it can, a recreated table is not noticed',
+          );
         }
       }
+
       return false;
     }
+
     return Number(last) < this.#cursor!;
   }
 
@@ -349,8 +414,13 @@ export class DatabaseLiveBackend implements LiveBackend {
     try {
       return await db.connection().execute(async (connection) => {
         await sql`set session information_schema_stats_expiry = 0`.execute(connection);
-        const { rows } = await sql<{ next: number | string | null }>`select auto_increment as next from information_schema.tables where table_schema = database() and table_name = 'live_hints'`.execute(connection);
+        const { rows } = await sql<{
+          next: number | string | null;
+        }>`select auto_increment as next from information_schema.tables where table_schema = database() and table_name = 'live_hints'`.execute(
+          connection,
+        );
         const next = rows[0]?.next;
+
         return [{ seq: next === null || next === undefined ? null : Number(next) - 1 }];
       });
     } catch {
@@ -363,13 +433,22 @@ export class DatabaseLiveBackend implements LiveBackend {
     const { db, sql } = await this.#use();
     const cursor = this.#cursor!;
     const startedAt = this.#clock.now();
-    const { rows } = await sql<Row>`select id, channel, message from live_hints where id > ${cursor} order by id limit ${BATCH}`.execute(db);
+    const { rows } =
+      await sql<Row>`select id, channel, message from live_hints where id > ${cursor} order by id limit ${BATCH}`.execute(db);
     const late =
-      this.#pending.size === 0 ? [] : (await sql<Row>`select id, channel, message from live_hints where id in (${sql.join([...this.#pending.keys()])}) order by id`.execute(db)).rows;
+      this.#pending.size === 0
+        ? []
+        : (
+            await sql<Row>`select id, channel, message from live_hints where id in (${sql.join([...this.#pending.keys()])}) order by id`.execute(
+              db,
+            )
+          ).rows;
+
     if (this.#stopped) return false;
     // Read after both selects and before any `onLost`, so a hang in a query counts as a pause, like failed polls and a frozen process.
     const now = this.#clock.now();
     const gap = this.#lastRead !== undefined && now - this.#lastRead >= LOST_AFTER_MS;
+
     if (rows.length === 0 && late.length === 0 && (await this.#restarted())) {
       this.#cursor = 0;
       // A reconnect at `now` covers everything up to `now`; without a gap, the start of this read is the safe lower bound.
@@ -382,8 +461,10 @@ export class DatabaseLiveBackend implements LiveBackend {
       } catch {
         // Nothing left to report to.
       }
+
       return true;
     }
+
     this.#lastRead = gap ? now : startedAt;
     // Before the round's messages, so a stream reconnects before it hears anything from after the gap.
     if (gap) this.#lostRows();
@@ -391,52 +472,67 @@ export class DatabaseLiveBackend implements LiveBackend {
     const widen = this.#widen || (this.#failingSince !== undefined && now - this.#failingSince >= SUPERSEDED_MS);
     let unseen = false;
     let sent = false;
+
     for (const row of late) {
       this.#pending.delete(Number(row.id));
       sent = this.#deliverRow(row, widen) || sent;
     }
+
     let expected = cursor + 1;
+
     for (const row of rows) {
       const id = Number(row.id);
+
       for (let missing = expected; missing < id; missing++) {
         if (this.#pending.size >= MAX_PENDING) {
           this.#options.logger.debug('A gap in the live_hints ids is too large to wait for', { from: missing, to: id - 1 });
           unseen = true;
           break;
         }
+
         this.#pending.set(missing, now);
       }
+
       expected = id + 1;
       sent = this.#deliverRow(row, widen) || sent;
       this.#cursor = id;
     }
+
     for (const [id, since] of this.#pending) {
       if (now - since < PENDING_MS) continue;
       this.#pending.delete(id);
       unseen = true;
     }
+
     // Best effort: an id that never showed up (or was too far off to wait for) was often a rolled-back insert, but may have been a hint, so
     // the next refresh reloads every prop; after an outage this holds while the backlog still comes in full batches.
     // Such an id tells no listener to reconnect: most are rollbacks, and a reconnect of every stream for each would cost more than it saves.
     this.#widen = unseen || (widen && (!sent || rows.length === BATCH));
+
     return rows.length === BATCH;
   }
 
   /** Whether it sent a refresh. */
   #deliverRow(row: Row, widen: boolean): boolean {
     const id = Number(row.id);
+
     if (this.#delivered.has(id)) return false;
     const message = parseMessage(`${row.message.slice(0, -1)},"seq":${id}}`);
+
     if (!message) {
       const now = this.#clock.now();
+
       if (now - this.#lastInvalidLog >= LOG_EVERY_MS) {
         this.#lastInvalidLog = now;
         this.#options.logger.warn('A row of the live_hints table is no live message; ignored', { id });
       }
+
       return false;
     }
+
     this.#claim(id, row.channel);
     this.#send(widen && message.kind === 'refresh' ? { ...message, only: null } : message);
+
     return message.kind === 'refresh';
   }
 
@@ -464,18 +560,23 @@ export class DatabaseLiveBackend implements LiveBackend {
     for (const listener of [...this.#listeners.keys()]) {
       // Read now, not from the snapshot: a listener that an earlier `onLost` stopped or replaced is told by what stands.
       const onLost = this.#listeners.get(listener);
+
       if (!onLost) continue;
       try {
         onLost();
       } catch (error) {
         try {
           let text: string;
+
           try {
             text = String(error);
           } catch {
             text = Object.prototype.toString.call(error);
           }
-          this.#options.logger.error('A listener of the live backend failed to catch up', { exception: this.#options.redactor.text(text) });
+
+          this.#options.logger.error('A listener of the live backend failed to catch up', {
+            exception: this.#options.redactor.text(text),
+          });
         } catch {
           // Nothing left to report to.
         }
@@ -489,24 +590,39 @@ export class DatabaseLiveBackend implements LiveBackend {
       try {
         listener(message);
       } catch (error) {
-        this.#options.logger.error('A listener of the live backend failed', { exception: this.#options.redactor.text(String(error)) });
+        this.#options.logger.error('A listener of the live backend failed', {
+          exception: this.#options.redactor.text(String(error)),
+        });
       }
     }
   }
 
   async #insert(channel: string | null, message: string): Promise<number> {
     const { db, sql, driver } = await this.#use();
+
     switch (driver) {
       case 'sqlite':
       case 'pgsql': {
-        const { rows } = await sql<{ id: number | string }>`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()}) returning id`.execute(db);
+        const { rows } = await sql<{
+          id: number | string;
+        }>`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()}) returning id`.execute(
+          db,
+        );
+
         return Number(rows[0]!.id);
       }
+
       case 'mysql': {
-        const { insertId } = await sql`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()})`.execute(db);
+        const { insertId } =
+          await sql`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()})`.execute(
+            db,
+          );
+
         if (insertId === undefined) throw new Error('MySQL did not report the id of the hint it inserted.');
+
         return Number(insertId);
       }
+
       default:
         throw new Error(`The hints table has no insert on ${String(driver satisfies never)}.`);
     }
@@ -514,21 +630,29 @@ export class DatabaseLiveBackend implements LiveBackend {
 
   async #use(): Promise<DatabaseLiveConnection & { sql: Sql; retryDeadlock: Internal['retryDeadlock'] }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of live.
-    this.#sql ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({ sql: module.sql, retryDeadlock: internal.retryDeadlock }));
+    this.#sql ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({
+      sql: module.sql,
+      retryDeadlock: internal.retryDeadlock,
+    }));
     const [connection, { sql, retryDeadlock }] = await Promise.all([this.#connection(), this.#sql]);
+
     // Before any statement: on MySQL its SQL rests on the exact table the migration creates (`AUTO_INCREMENT` id, byte-exact `channel`).
     if (connection.driver === 'mysql') await this.#requireShape(connection.db);
+
     return { ...connection, sql, retryDeadlock };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */
   #requireShape(db: Connection<any>): Promise<void> {
     this.#shapeChecked ??= import('@marmeon/database/internal')
-      .then(({ requireMysqlTables }) => requireMysqlTables(db, LIVE_TABLE_SHAPES, { what: 'LIVE_DRIVER=database', command: 'marmeon make:live-table' }))
+      .then(({ requireMysqlTables }) =>
+        requireMysqlTables(db, LIVE_TABLE_SHAPES, { what: 'LIVE_DRIVER=database', command: 'marmeon make:live-table' }),
+      )
       .catch((error: unknown) => {
         this.#shapeChecked = undefined;
         throw error;
       });
+
     return this.#shapeChecked;
   }
 }

@@ -13,6 +13,7 @@ export const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::
 /** The host names development routes answer: the loopback ones and the host of `appUrl` (lower case, no port). */
 export function devHosts(appUrl: string | undefined): ReadonlySet<string> {
   const hosts = new Set(LOOPBACK_HOSTS);
+
   if (appUrl) {
     try {
       hosts.add(new URL(appUrl).hostname.toLowerCase());
@@ -20,6 +21,7 @@ export function devHosts(appUrl: string | undefined): ReadonlySet<string> {
       // Not a URL: only the loopback names (the app's own config reports a broken APP_URL).
     }
   }
+
   return hosts;
 }
 
@@ -29,11 +31,13 @@ export function devHosts(appUrl: string | undefined): ReadonlySet<string> {
  */
 export function hostNameAllowed(host: string, hosts: ReadonlySet<string>): boolean {
   let hostname: string;
+
   try {
     hostname = new URL(`http://${host}`).hostname.toLowerCase();
   } catch {
     return false;
   }
+
   // `http://a@evil.example` parses as evil.example; a path or query smuggled into Host never matches a bare name.
   return host.length <= 255 && !/[/?#@\\]/.test(host) && hosts.has(hostname);
 }
@@ -62,6 +66,7 @@ const DEV_HEADERS: Readonly<Record<string, string>> = {
  */
 export function devSecured(response: Response, own = false): Response {
   const out = new Response(response.body, response);
+
   for (const [name, value] of Object.entries(DEV_HEADERS)) out.headers.set(name, value);
   if (own) {
     if (!out.headers.has('content-security-policy')) out.headers.set('content-security-policy', "frame-ancestors 'self'");
@@ -69,7 +74,9 @@ export function devSecured(response: Response, own = false): Response {
     // Never a CSP here: a policy of the guard's would make the global middleware skip the page.
     out.headers.set('x-frame-options', 'SAMEORIGIN');
   }
+
   for (const name of [...out.headers.keys()]) if (name.startsWith('access-control-')) out.headers.delete(name);
+
   return out;
 }
 
@@ -111,6 +118,7 @@ export function devOnly<TArgs extends readonly [{ readonly request: Request }, .
 ): (...args: TArgs) => Promise<Response> {
   return async (...args) => {
     if (!devEnvironment()) return notInDevelopment();
+
     return hostAllowed(args[0].request, hosts) ? devSecured(await handler(...args)) : forbiddenDevHost();
   };
 }

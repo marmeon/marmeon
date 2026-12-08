@@ -6,7 +6,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import application from '../../bootstrap/app.ts';
 import { UserFactory } from '../auth/factories/UserFactory.ts';
 import { WARM_UP_TIMEOUT, warmUpDatabase } from '../auth/warm-up.ts';
-import type { ShowQueueRunLabController, ShowQueueRunsLabController, StartBatchLabController } from './controllers/QueueLabController.ts';
+import type {
+  ShowQueueRunLabController,
+  ShowQueueRunsLabController,
+  StartBatchLabController,
+} from './controllers/QueueLabController.ts';
 import { CountWordsJob } from './jobs/CountWordsJob.ts';
 import { NotifyBatchDoneJob } from './jobs/NotifyBatchDoneJob.ts';
 import { SummarizeJob } from './jobs/SummarizeJob.ts';
@@ -55,12 +59,30 @@ describe('a batch', () => {
     const otherPath = await start(ada, 'batches', 'one\ntwo');
 
     app.queue.assertBatchCount(2);
-    app.queue.assertBatched((batch) => batch.name === 'word counts' && batch.jobs.length === 3 && batch.jobs.every((job) => job.job === CountWordsJob) && batch.then?.job === NotifyBatchDoneJob);
-    expect(app.queue.batches()[0]!.jobs.map((job) => job.payload)).toEqual([{ text: 'the quick brown fox' }, { text: 'jumps over' }, { text: 'the lazy dog today' }]);
+    app.queue.assertBatched(
+      (batch) =>
+        batch.name === 'word counts' &&
+        batch.jobs.length === 3 &&
+        batch.jobs.every((job) => job.job === CountWordsJob) &&
+        batch.then?.job === NotifyBatchDoneJob,
+    );
+    expect(app.queue.batches()[0]!.jobs.map((job) => job.payload)).toEqual([
+      { text: 'the quick brown fox' },
+      { text: 'jumps over' },
+      { text: 'the lazy dog today' },
+    ]);
 
     const queued = await read(ada, path);
     expect(queued).toMatchObject({ kind: 'batch', notified: false, counts: [], summary: null });
-    expect(queued.progress).toEqual({ name: 'word counts', progress: 0, totalJobs: 3, processedJobs: 0, failedJobs: 0, finished: false, cancelled: false });
+    expect(queued.progress).toEqual({
+      name: 'word counts',
+      progress: 0,
+      totalJobs: 3,
+      processedJobs: 0,
+      failedJobs: 0,
+      finished: false,
+      cancelled: false,
+    });
 
     // One job only: the counters move, and `then` has not run.
     expect(await app.queue.work({ maxJobs: 1 })).toMatchObject({ processed: 1, failed: 0 });
@@ -80,15 +102,27 @@ describe('a batch', () => {
     expect(await read(ada, otherPath)).toMatchObject({ notified: true, counts: [1, 1] });
   });
 
-  it.each(['batches', 'flows'] as const)('refuses a text of more than ten lines, and a text of nothing, and queues nothing (%s)', async (kind) => {
-    const ada = await newUser();
-    const long = await app.actingAs(ada).post(`/lab/queue/${kind}`, { json: { text: Array.from({ length: 11 }, (_, i) => `line ${i}`).join('\n') }, headers: json }).assertUnprocessable();
-    long.assertInvalid<StartBatchLabController>({ text: 'The text has 11 lines; the most is 10.' });
-    const empty = await app.actingAs(ada).post(`/lab/queue/${kind}`, { json: { text: '   ' }, headers: json }).assertUnprocessable();
-    empty.assertInvalid<StartBatchLabController>({ text: 'The text field is required.' });
-    app.queue.assertNothingDispatched();
-    await app.assertDatabaseCount('lab_queue_runs', 0);
-  });
+  it.each(['batches', 'flows'] as const)(
+    'refuses a text of more than ten lines, and a text of nothing, and queues nothing (%s)',
+    async (kind) => {
+      const ada = await newUser();
+      const long = await app
+        .actingAs(ada)
+        .post(`/lab/queue/${kind}`, {
+          json: { text: Array.from({ length: 11 }, (_, i) => `line ${i}`).join('\n') },
+          headers: json,
+        })
+        .assertUnprocessable();
+      long.assertInvalid<StartBatchLabController>({ text: 'The text has 11 lines; the most is 10.' });
+      const empty = await app
+        .actingAs(ada)
+        .post(`/lab/queue/${kind}`, { json: { text: '   ' }, headers: json })
+        .assertUnprocessable();
+      empty.assertInvalid<StartBatchLabController>({ text: 'The text field is required.' });
+      app.queue.assertNothingDispatched();
+      await app.assertDatabaseCount('lab_queue_runs', 0);
+    },
+  );
 });
 
 describe('a flow', () => {
@@ -96,7 +130,10 @@ describe('a flow', () => {
     const ada = await newUser();
     const path = await start(ada, 'flows');
 
-    app.queue.assertFlowDispatched(SummarizeJob, (flow) => flow.children.length === 3 && flow.children.every((child) => child.job === CountWordsJob));
+    app.queue.assertFlowDispatched(
+      SummarizeJob,
+      (flow) => flow.children.length === 3 && flow.children.every((child) => child.job === CountWordsJob),
+    );
     expect(await read(ada, path)).toMatchObject({ kind: 'flow', summary: null });
 
     // One child ran: the parent waits for the others.
@@ -136,9 +173,12 @@ describe('who may read a run', () => {
     const grace = await newUser();
     const mine = (await start(ada, 'batches')).split('/').pop()!;
     await start(grace, 'flows');
-    (await app.actingAs(ada).navigating().get('/lab/queue').assertOk()).assertPage<ShowQueueRunsLabController>('lab/QueueRuns', (page) => {
-      expect(page.runs).toEqual([{ id: mine, kind: 'batch' }]);
-    });
+    (await app.actingAs(ada).navigating().get('/lab/queue').assertOk()).assertPage<ShowQueueRunsLabController>(
+      'lab/QueueRuns',
+      (page) => {
+        expect(page.runs).toEqual([{ id: mine, kind: 'batch' }]);
+      },
+    );
   });
 
   it('sends a guest to sign in', async () => {
@@ -153,8 +193,14 @@ describe('who may read a run', () => {
 
   it('refuses an account whose address is not confirmed', async () => {
     const eve = await app.factory(UserFactory).state('unverified').create();
-    await app.actingAs(eve).post('/lab/queue/batches', { json: { text: 'a' }, headers: json }).assertForbidden();
-    await app.actingAs(eve).post('/lab/queue/flows', { json: { text: 'a' }, headers: json }).assertForbidden();
+    await app
+      .actingAs(eve)
+      .post('/lab/queue/batches', { json: { text: 'a' }, headers: json })
+      .assertForbidden();
+    await app
+      .actingAs(eve)
+      .post('/lab/queue/flows', { json: { text: 'a' }, headers: json })
+      .assertForbidden();
     await app.actingAs(eve).get('/lab/queue').assertRedirect('/email/verify');
     app.queue.assertNothingDispatched();
     await app.assertDatabaseCount('lab_queue_runs', 0);
@@ -163,10 +209,23 @@ describe('who may read a run', () => {
   it('limits a user, not an address: ten starts a minute for each', async () => {
     const ada = await newUser();
     const bob = await newUser();
-    for (let i = 0; i < 10; i++) await app.actingAs(ada).post('/lab/queue/batches', { json: { text: 'a' }, headers: json }).assertRedirect();
-    await app.actingAs(ada).post('/lab/queue/batches', { json: { text: 'a' }, headers: json }).assertStatus(429);
-    await app.actingAs(ada).post('/lab/queue/flows', { json: { text: 'a' }, headers: json }).assertStatus(429);
-    await app.actingAs(bob).post('/lab/queue/batches', { json: { text: 'a' }, headers: json }).assertRedirect();
+    for (let i = 0; i < 10; i++)
+      await app
+        .actingAs(ada)
+        .post('/lab/queue/batches', { json: { text: 'a' }, headers: json })
+        .assertRedirect();
+    await app
+      .actingAs(ada)
+      .post('/lab/queue/batches', { json: { text: 'a' }, headers: json })
+      .assertStatus(429);
+    await app
+      .actingAs(ada)
+      .post('/lab/queue/flows', { json: { text: 'a' }, headers: json })
+      .assertStatus(429);
+    await app
+      .actingAs(bob)
+      .post('/lab/queue/batches', { json: { text: 'a' }, headers: json })
+      .assertRedirect();
     await app.assertDatabaseCount('lab_queue_runs', 11);
   });
 
@@ -181,7 +240,10 @@ describe('who may read a run', () => {
     await app.actingAs(ada).get(`/lab/queue/${id}`, { headers: json }).assertNotFound();
     for (const kind of ['batches', 'flows']) {
       await app.post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json }).assertNotFound();
-      await app.actingAs(ada).post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json }).assertNotFound();
+      await app
+        .actingAs(ada)
+        .post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json })
+        .assertNotFound();
     }
     app.queue.assertNothingDispatched();
     await app.assertDatabaseCount('lab_queue_runs', 0);
@@ -204,12 +266,20 @@ describe('the start page', () => {
     const ids: string[] = [];
     for (let i = 0; i < 11; i++) {
       // A stamp each second, so the order does not depend on the clock of the test.
-      const run = await runs.insert({ user_id: ada.id, kind: 'batch', batch_id: crypto.randomUUID(), created_at: new Date(Date.UTC(2031, 0, 1, 0, 0, i)) });
+      const run = await runs.insert({
+        user_id: ada.id,
+        kind: 'batch',
+        batch_id: crypto.randomUUID(),
+        created_at: new Date(Date.UTC(2031, 0, 1, 0, 0, i)),
+      });
       ids.push(run.id);
     }
-    (await app.actingAs(ada).navigating().get('/lab/queue').assertOk()).assertPage<ShowQueueRunsLabController>('lab/QueueRuns', (page) => {
-      expect(page.runs.map((run) => run.id)).toEqual(ids.slice(1).reverse());
-    });
+    (await app.actingAs(ada).navigating().get('/lab/queue').assertOk()).assertPage<ShowQueueRunsLabController>(
+      'lab/QueueRuns',
+      (page) => {
+        expect(page.runs.map((run) => run.id)).toEqual(ids.slice(1).reverse());
+      },
+    );
   });
 });
 
@@ -222,9 +292,16 @@ describe('a start that fails', () => {
 
   it.each(['batches', 'flows'] as const)('leaves no row and no work when attaching fails (%s)', async (kind) => {
     await app.close();
-    app = await createTestApp(application, { database: 'refresh', env: { LAB_PAGES: 'true' }, override: (c) => c.bind(QueueRunRepository, (scope) => new FailingAttach(scope.make(Connections))) });
+    app = await createTestApp(application, {
+      database: 'refresh',
+      env: { LAB_PAGES: 'true' },
+      override: (c) => c.bind(QueueRunRepository, (scope) => new FailingAttach(scope.make(Connections))),
+    });
     const ada = await newUser();
-    await app.actingAs(ada).post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json }).assertStatus(500);
+    await app
+      .actingAs(ada)
+      .post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json })
+      .assertStatus(500);
     app.queue.assertNothingDispatched();
     await app.assertDatabaseCount('lab_queue_runs', 0);
   });
@@ -236,7 +313,10 @@ describe('a start that fails', () => {
     const queue = app.make(Queue);
     vi.spyOn(queue, 'batch').mockRejectedValue(new Error('the dispatch failed'));
     vi.spyOn(queue, 'flow').mockRejectedValue(new Error('the dispatch failed'));
-    await app.actingAs(ada).post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json }).assertStatus(500);
+    await app
+      .actingAs(ada)
+      .post(`/lab/queue/${kind}`, { json: { text: 'a' }, headers: json })
+      .assertStatus(500);
     await app.assertDatabaseCount('lab_queue_runs', 0);
   });
 });

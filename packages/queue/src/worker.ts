@@ -1,17 +1,46 @@
 import type { Cache } from '@marmeon/cache';
-import { durationToSeconds, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
+import {
+  durationToSeconds,
+  outsideTransaction,
+  Redactor,
+  type Clock,
+  type Duration,
+  type ErrorReports,
+  type Logger,
+} from '@marmeon/core';
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { addToBatch, compositionReads, type CompositionSource } from './composition-access.ts';
 import { noStoreReason } from './drivers/database.ts';
 import { batchGateOf, FlowFailedError, flowGateOf, readState } from './batches.ts';
-import { BatchRefusedError, type BatchSettlement, type FailedJobStore, type JobRecord, type QueueDriver, type ReservedJob, type Settlement, type StoredBatchState } from './driver.ts';
+import {
+  BatchRefusedError,
+  type BatchSettlement,
+  type FailedJobStore,
+  type JobRecord,
+  type QueueDriver,
+  type ReservedJob,
+  type Settlement,
+  type StoredBatchState,
+} from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
 import { MAX_DELAY_SECONDS, MAX_JOB_NAME_LENGTH, QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
-import { CLOCK_SKEW_MS, envelopeOf, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Attempted, type Requested } from './runner.ts';
+import {
+  CLOCK_SKEW_MS,
+  envelopeOf,
+  FOREIGN_LIMIT_SECONDS,
+  nextInChain,
+  parseRecord,
+  schemaMismatch,
+  type JobRunner,
+  type Prepared,
+  type RecordIdentity,
+  type Attempted,
+  type Requested,
+} from './runner.ts';
 import { bounded, longTimeout, pause, sleep } from './timers.ts';
 
 /** A job did not stop within its timeout plus the grace period, or ignored `job.signal` after its claim was lost: Node cannot cancel it, so its worker must end. */
@@ -177,6 +206,7 @@ interface Claim {
 /** `payload`, the text of a record, without its chain. */
 function withoutChain(payload: string): string {
   const { chain: _chain, ...rest } = JSON.parse(payload) as Record<string, unknown>;
+
   return JSON.stringify(rest);
 }
 
@@ -191,7 +221,11 @@ type Outcome = 'processed' | 'released' | 'failed' | 'interrupted' | 'returned' 
 type ProcessOptions = Pick<WorkOptions, 'stopTimeout' | 'signal' | 'onStuck'> & {
   readonly interrupt?: AbortSignal;
   /** When the claim was asked for and when it runs out (`performance.now()` scale) — the loop's; without it the claim is not checked. */
-  readonly claim?: { readonly askedAt: number; readonly end: number; /** The claim was renewed and now runs out at `end` (same scale). */ readonly renewed?: (end: number) => void };
+  readonly claim?: {
+    readonly askedAt: number;
+    readonly end: number;
+    /** The claim was renewed and now runs out at `end` (same scale). */ readonly renewed?: (end: number) => void;
+  };
 };
 
 const DEFAULT_STOP_TIMEOUT = 10;
@@ -223,7 +257,9 @@ export const MAX_PAUSED = 1000;
 /** The queue names a {@link PAUSED_KEY} value holds; none for a missing value, `undefined` for one that is no list of at most {@link MAX_PAUSED} non-empty names. */
 export function parsePaused(value: unknown): string[] | undefined {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > MAX_PAUSED || value.some((queue) => typeof queue !== 'string' || queue === '')) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_PAUSED || value.some((queue) => typeof queue !== 'string' || queue === ''))
+    return undefined;
+
   return [...new Set(value as string[])].sort();
 }
 
@@ -238,6 +274,7 @@ const WAIT_OVERRUN_MS = 1000;
 const RESTART_READS_LEFT_PENDING = 3;
 /** How far ahead of this machine's clock a time in `queue:restart` still counts as a signal rather than a writer whose clock runs ahead (milliseconds). */
 const RESTART_AHEAD_MS = 1000;
+
 /** The prefix of a queue limit's counter in the cache; `docs/releases.md#stored-and-wire-formats` freezes it. */
 export const QUEUE_LIMIT_KEY = 'queue:limit:';
 /** How often a worker looks at the counter of a queue limit before claiming, at most, per queue (milliseconds). */
@@ -269,6 +306,7 @@ function within<T>(work: () => Promise<T>, ms: number, hung?: { timedOut(): void
       timer.clear();
       if (late) hung?.ended();
     };
+
     Promise.resolve()
       .then(work)
       .then(
@@ -286,14 +324,19 @@ function within<T>(work: () => Promise<T>, ms: number, hung?: { timedOut(): void
 
 function span(value: Duration, name: string, minimum: 'zero' | 'positive'): number {
   let seconds: number;
+
   try {
     seconds = durationToSeconds(value);
   } catch {
     seconds = Number.NaN;
   }
+
   if (!Number.isFinite(seconds) || (minimum === 'zero' ? seconds < 0 : seconds <= 0)) {
-    throw new QueueError(`${name} must be seconds ${minimum === 'zero' ? '≥' : '>'} 0 (or a duration), not ${JSON.stringify(value)}.`);
+    throw new QueueError(
+      `${name} must be seconds ${minimum === 'zero' ? '≥' : '>'} 0 (or a duration), not ${JSON.stringify(value)}.`,
+    );
   }
+
   return seconds;
 }
 
@@ -303,14 +346,22 @@ function stopTimeoutOf(options: Pick<WorkOptions, 'stopTimeout'>): number {
 
 function concurrencyOf(options: Pick<WorkOptions, 'concurrency'>): number {
   const { concurrency = 1 } = options;
-  if (!Number.isInteger(concurrency) || concurrency < 1) throw new QueueError(`concurrency must be a whole number ≥ 1, not ${String(concurrency)}.`);
+
+  if (!Number.isInteger(concurrency) || concurrency < 1)
+    throw new QueueError(`concurrency must be a whole number ≥ 1, not ${String(concurrency)}.`);
+
   return concurrency;
 }
 
 function memoryOf(options: Pick<WorkOptions, 'memory'>): number | undefined {
   const { memory } = options;
+
   if (memory === undefined) return undefined;
-  if (typeof memory !== 'number' || !Number.isFinite(memory) || memory <= 0) throw new QueueError(`memory must be a number of megabytes > 0, not ${typeof memory === 'string' ? JSON.stringify(memory) : String(memory)}.`);
+  if (typeof memory !== 'number' || !Number.isFinite(memory) || memory <= 0)
+    throw new QueueError(
+      `memory must be a number of megabytes > 0, not ${typeof memory === 'string' ? JSON.stringify(memory) : String(memory)}.`,
+    );
+
   return memory * 1024 * 1024;
 }
 
@@ -322,7 +373,12 @@ function workSpans(options: WorkOptions): WorkSpans {
     maxTime: options.maxTime === undefined ? undefined : span(options.maxTime, 'maxTime', 'zero'),
     block: options.block === undefined ? undefined : span(options.block, 'block', 'positive'),
     stopTimeout: stopTimeoutOf(options),
-    watchOtherQueues: options.watchOtherQueues === undefined ? 60 : options.watchOtherQueues === false ? false : span(options.watchOtherQueues, 'watchOtherQueues', 'positive'),
+    watchOtherQueues:
+      options.watchOtherQueues === undefined
+        ? 60
+        : options.watchOtherQueues === false
+          ? false
+          : span(options.watchOtherQueues, 'watchOtherQueues', 'positive'),
   };
 }
 
@@ -364,10 +420,16 @@ export class Worker {
    */
   async run(options: WorkOptions): Promise<WorkResult> {
     const spans = workSpans(options);
-    if (spans.block !== undefined && typeof this.#deps.driver.wait !== 'function') throw new QueueError('block needs a queue driver that can wait for a push, such as redis: this driver has no wait().');
-    if (this.#stuck) throw new QueueError('This worker ended with a JobStuckError: the attempt that got stuck is still running in this process, so the process must end. Start the worker in a new process instead of calling run() again.');
+
+    if (spans.block !== undefined && typeof this.#deps.driver.wait !== 'function')
+      throw new QueueError('block needs a queue driver that can wait for a push, such as redis: this driver has no wait().');
+    if (this.#stuck)
+      throw new QueueError(
+        'This worker ended with a JobStuckError: the attempt that got stuck is still running in this process, so the process must end. Start the worker in a new process instead of calling run() again.',
+      );
     // Queue limits are resolved before the first claim: a missing cache or a limit that cannot work stops the run here.
     const limits = await this.#deps.limits?.();
+
     // A boundary: claims, acks and jobs never run inside a transaction of whoever started the worker.
     return outsideTransaction(() => this.#loop(options, spans, limits && limits.queues.size > 0 ? limits : undefined));
   }
@@ -375,10 +437,15 @@ export class Worker {
   /** How close to the end of a claim the worker acts (and how long a claim must have waited to be given back): `retryAfterSeconds / 20`, at least a second. `undefined` without a `retryAfterSeconds`. */
   #margin(): number | undefined {
     const { retryAfterSeconds } = this.#deps;
+
     return retryAfterSeconds === undefined ? undefined : Math.max(1000, retryAfterSeconds * 50);
   }
 
-  async #loop(options: WorkOptions, spans: WorkSpans, limits: { readonly queues: ReadonlyMap<string, QueueLimit>; readonly cache: Cache } | undefined): Promise<WorkResult> {
+  async #loop(
+    options: WorkOptions,
+    spans: WorkSpans,
+    limits: { readonly queues: ReadonlyMap<string, QueueLimit>; readonly cache: Cache } | undefined,
+  ): Promise<WorkResult> {
     const started = performance.now();
     const counts = { processed: 0, failed: 0, released: 0 };
     const result = (reason: WorkResult['reason']): WorkResult => ({ ...counts, reason });
@@ -390,6 +457,7 @@ export class Worker {
     // Aborted once, for good, by a stuck slot, a failure, a failing claim or a stop request: every wait of the loop ends with it, wherever the loop is.
     const halt = new AbortController();
     const cleanup = new AbortController();
+
     if (options.signal?.aborted) halt.abort();
     else options.signal?.addEventListener('abort', () => halt.abort(), { once: true, signal: cleanup.signal });
     // The attempts running now. Claims stay one at a time: only this loop claims, and it claims in the order of `queues` each time a slot is free.
@@ -404,19 +472,23 @@ export class Worker {
     let slotEnded = new AbortController();
     const wake = () => {
       const ended = slotEnded;
+
       slotEnded = new AbortController();
       ended.abort();
     };
     /** Resolves when one of `promises` settles, one of `signals` aborts or the loop is halted — and leaves no reaction behind on a signal that stays pending. */
     const waitFor = (promises: Promise<unknown>[], signals: AbortSignal[] = []): Promise<void> => {
       const all = [halt.signal, ...signals];
+
       if (all.some((signal) => signal.aborted)) return Promise.resolve();
+
       return new Promise((resolve) => {
         const off = new AbortController();
         const done = () => {
           off.abort();
           resolve();
         };
+
         for (const signal of all) signal.addEventListener('abort', done, { once: true, signal: off.signal });
         for (const promise of promises) promise.then(done, done);
       });
@@ -440,6 +512,7 @@ export class Worker {
       if (ending !== undefined) return false;
       ending = reason;
       endingSet.abort();
+
       return true;
     };
     // The value of `queue:restart` the worker compares with; `undefined` until a read has worked.
@@ -449,12 +522,24 @@ export class Worker {
      * A key of the cache the loop looks at: at most one read in flight (never waited for by a claim, except the first of the paused queues) and
      * one per {@link RESTART_READ_EVERY_MS}. `active` ends for good when the app has no cache. `watch` resolves once its read answered or was given up on.
      */
-    const reader = (key: string, active: boolean, noCache: (error: unknown) => boolean, seen: (value: unknown) => void, failed: (error: unknown) => void) => {
-      const state = { active, reading: undefined as Promise<void> | undefined, lastRead: undefined as number | undefined, givenUp: 0 };
+    const reader = (
+      key: string,
+      active: boolean,
+      noCache: (error: unknown) => boolean,
+      seen: (value: unknown) => void,
+      failed: (error: unknown) => void,
+    ) => {
+      const state = {
+        active,
+        reading: undefined as Promise<void> | undefined,
+        lastRead: undefined as number | undefined,
+        givenUp: 0,
+      };
       const watch = (): Promise<void> | undefined => {
         // Reads given up on and still pending are counted: a cache that never answers is not asked again and again.
         if (!state.active || state.reading || state.givenUp >= RESTART_READS_LEFT_PENDING) return undefined;
         const now = performance.now();
+
         if (state.lastRead !== undefined && now - state.lastRead < RESTART_READ_EVERY_MS) return undefined;
         state.lastRead = now;
         let settled = false;
@@ -462,6 +547,7 @@ export class Worker {
         const attempt = (async () => {
           try {
             const value = await (await this.#deps.runner.cache()).get(key);
+
             settled = true;
             // An answer after its bound changes nothing: the read was given up on.
             if (!late) seen(value);
@@ -477,7 +563,9 @@ export class Worker {
           if (late) state.givenUp--;
           if (state.reading === mine) state.reading = undefined;
         });
+
         state.reading = mine;
+
         // A pending read must not keep the process up after the worker stopped (`unref`).
         return bounded(attempt, RESTART_READ_TIMEOUT_MS, true).then(() => {
           if (settled) return;
@@ -488,35 +576,52 @@ export class Worker {
           failed(new Error(`no answer within ${RESTART_READ_TIMEOUT_MS / 1000} s.`));
         });
       };
+
       return { state, watch };
     };
     const restartFailed = (error: unknown): void => {
       if (error instanceof QueueSetupError) {
         // No cache package or provider: nothing to watch, and `queue:restart` refuses loudly in such an app.
         guardedLog(() => this.#deps.logger.debug(`${RESTART_KEY} is not watched: ${this.#message(error)}`));
+
         return;
       }
+
       if (cacheWarned) return;
       cacheWarned = true;
-      guardedLog(() => this.#deps.logger.warn(`Could not read ${RESTART_KEY} from the cache: ${this.#message(error)} The worker goes on; marmeon queue:restart will not reach it while the cache cannot be read.`));
+      guardedLog(() =>
+        this.#deps.logger.warn(
+          `Could not read ${RESTART_KEY} from the cache: ${this.#message(error)} The worker goes on; marmeon queue:restart will not reach it while the cache cannot be read.`,
+        ),
+      );
     };
     const restartSeen = (value: unknown): void => {
       let won = false;
+
       if (!restartBase) {
         // No base yet (the start read is still out, or failed): a time between this process's start and now is a signal written while it booted or
         // while the cache was down. A time further ahead is a writer's clock that runs ahead: it only becomes the base, or every worker would end at once.
         const now = Date.now();
-        if (typeof value === 'number' && value >= performance.timeOrigin && value <= now + RESTART_AHEAD_MS) won = setEnding('restart');
+
+        if (typeof value === 'number' && value >= performance.timeOrigin && value <= now + RESTART_AHEAD_MS)
+          won = setEnding('restart');
         else {
           restartBase = { value };
           if (typeof value === 'number' && value > now + RESTART_AHEAD_MS) {
             guardedLog(() =>
-              this.#deps.logger.warn(`${RESTART_KEY} was written by a clock that is ahead of this machine's by about ${Math.round((value - now) / 1000)} s: the worker takes it as its base. Keep the clocks of your servers synchronised.`),
+              this.#deps.logger.warn(
+                `${RESTART_KEY} was written by a clock that is ahead of this machine's by about ${Math.round((value - now) / 1000)} s: the worker takes it as its base. Keep the clocks of your servers synchronised.`,
+              ),
             );
           }
         }
       } else if (value !== restartBase.value) won = setEnding('restart');
-      if (won) guardedLog(() => this.#deps.logger.info(`${RESTART_KEY} was asked for: the worker claims no more jobs and ends once the running ones are done.`));
+      if (won)
+        guardedLog(() =>
+          this.#deps.logger.info(
+            `${RESTART_KEY} was asked for: the worker claims no more jobs and ends once the running ones are done.`,
+          ),
+        );
     };
     // The queues paused now, as the last read found them: unchanged by a read that fails (a cache that hangs does not stop every queue, nor lift a pause), empty until one worked.
     let paused: ReadonlySet<string> = new Set();
@@ -531,30 +636,57 @@ export class Worker {
     const pauseNoCache = (error: unknown): boolean => error instanceof QueueSetupError;
     const pauseSeen = (value: unknown): void => {
       const list = parsePaused(value);
+
       if (list === undefined && !pauseInvalid) {
-        guardedLog(() => this.#deps.logger.warn(`The cache holds no list of at most ${MAX_PAUSED} queue names at ${pausedKey}: no queue counts as paused until it does. Fix it with marmeon queue:pause or queue:resume.`));
+        guardedLog(() =>
+          this.#deps.logger.warn(
+            `The cache holds no list of at most ${MAX_PAUSED} queue names at ${pausedKey}: no queue counts as paused until it does. Fix it with marmeon queue:pause or queue:resume.`,
+          ),
+        );
       }
+
       pauseInvalid = list === undefined;
       const next = new Set(list ?? []);
+
       if (next.size === paused.size && [...next].every((queue) => paused.has(queue))) return;
       paused = next;
       const ended = pauseChanged;
+
       pauseChanged = new AbortController();
       ended.abort();
-      guardedLog(() => this.#deps.logger.info(next.size === 0 ? `No queue of ${this.#deps.connection} is paused.` : `Paused queues of ${this.#deps.connection}: ${[...next].sort().map((queue) => JSON.stringify(queue)).join(', ')}.`));
+      guardedLog(() =>
+        this.#deps.logger.info(
+          next.size === 0
+            ? `No queue of ${this.#deps.connection} is paused.`
+            : `Paused queues of ${this.#deps.connection}: ${[...next]
+                .sort()
+                .map((queue) => JSON.stringify(queue))
+                .join(', ')}.`,
+        ),
+      );
     };
     const pauseFailed = (error: unknown): void => {
       if (pauseNoCache(error)) {
         guardedLog(() => this.#deps.logger.debug(`${pausedKey} is not watched: ${this.#message(error)}`));
+
         return;
       }
+
       if (pauseWarned) return;
       pauseWarned = true;
       guardedLog(() =>
-        this.#deps.logger.warn(`Could not read ${pausedKey} from the cache: ${this.#message(error)} The worker goes on with the queues it last knew as paused${paused.size === 0 ? ' (none)' : ''}; queue:pause and queue:resume will not reach it while the cache cannot be read.`),
+        this.#deps.logger.warn(
+          `Could not read ${pausedKey} from the cache: ${this.#message(error)} The worker goes on with the queues it last knew as paused${paused.size === 0 ? ' (none)' : ''}; queue:pause and queue:resume will not reach it while the cache cannot be read.`,
+        ),
       );
     };
-    const restartReader = reader(RESTART_KEY, options.stopOnRestart === true, (error) => error instanceof QueueSetupError, restartSeen, restartFailed);
+    const restartReader = reader(
+      RESTART_KEY,
+      options.stopOnRestart === true,
+      (error) => error instanceof QueueSetupError,
+      restartSeen,
+      restartFailed,
+    );
     const pauseReader = reader(pausedKey, this.#deps.pausable !== false, pauseNoCache, pauseSeen, pauseFailed);
     // Whether a nap or a wait is cut into pieces of one read interval, so the cache is looked at while it lasts.
     const observing = (): boolean => restartReader.state.active || pauseReader.state.active;
@@ -563,12 +695,19 @@ export class Worker {
       if (ending !== undefined) return;
       if (spans.memoryBytes !== undefined) {
         const rss = process.memoryUsage.rss();
+
         if (rss >= spans.memoryBytes) {
           setEnding('memory');
-          guardedLog(() => this.#deps.logger.warn(`The worker uses ${Math.round(rss / 1024 / 1024)} MB (limit ${options.memory} MB): it claims no more jobs and ends once the running ones are done.`));
+          guardedLog(() =>
+            this.#deps.logger.warn(
+              `The worker uses ${Math.round(rss / 1024 / 1024)} MB (limit ${options.memory} MB): it claims no more jobs and ends once the running ones are done.`,
+            ),
+          );
+
           return;
         }
       }
+
       restartReader.watch();
       pauseReader.watch();
     };
@@ -580,25 +719,32 @@ export class Worker {
     const states = new Map<string, { pending: Promise<void> | undefined; last: number | undefined; stuck: number }>();
     const stateOf = (queue: string) => {
       let state = states.get(queue);
+
       if (!state) states.set(queue, (state = { pending: undefined, last: undefined, stuck: 0 }));
+
       return state;
     };
     /** The queues no claim goes to now: a window that is shut, a queue whose look or count is still out — it is not claimed from before the answer —, and one whose calls hang. */
     const excluded = (): Set<string> => {
       const now = performance.now();
       const out = new Set<string>();
+
       for (const [queue, { until }] of shut) {
         if (until > now) out.add(queue);
         else shut.delete(queue);
       }
+
       // A cache that leaves its calls hanging is no cache to count on: the queue stays out until one of them ends, however long that takes.
       for (const [queue, state] of states) if (state.pending || state.stuck >= LIMIT_READS_LEFT_PENDING) out.add(queue);
+
       return out;
     };
     /** What a claim and a wait for a push leave out: the queues a limit keeps out ({@link excluded}) and the paused ones. */
     const leftOut = (): Set<string> => {
       const out = excluded();
+
       for (const queue of paused) out.add(queue);
+
       return out;
     };
     /** Keeps a queue out for `seconds` more. A shut is never shortened and stays `full` once it was: whatever answers later can only make the worker more careful (fail closed). */
@@ -606,6 +752,7 @@ export class Worker {
       const now = performance.now();
       const old = shut.get(queue);
       const live = old !== undefined && old.until > now ? old : undefined;
+
       shut.set(queue, { until: Math.max(live?.until ?? 0, now + seconds * 1000), full: full || (live?.full ?? false) });
     };
     const listed = options.queues ?? [];
@@ -614,42 +761,56 @@ export class Worker {
     // A paused queue is no part of the limit's decisions: it is neither looked at nor waited for, so a `stopWhenEmpty` worker calls it empty, as it does without a limit.
     const inScope = (queue: string): boolean => !paused.has(queue) && (takesAny || listed.includes(queue));
     /** The looks in flight on queues of this worker. */
-    const pendingInScope = (): Promise<void>[] => [...states].flatMap(([queue, state]) => (state.pending && inScope(queue) ? [state.pending] : []));
+    const pendingInScope = (): Promise<void>[] =>
+      [...states].flatMap(([queue, state]) => (state.pending && inScope(queue) ? [state.pending] : []));
     /** When the first window ends that keeps a queue of this worker out (`fullOnly`: only a used-up one), or `undefined`. */
     const firstWindowEnd = (fullOnly: boolean): number | undefined => {
       const now = performance.now();
       let end: number | undefined;
-      for (const [queue, { until, full }] of shut) if (until > now && inScope(queue) && (full || !fullOnly)) end = Math.min(end ?? Number.POSITIVE_INFINITY, until);
+
+      for (const [queue, { until, full }] of shut)
+        if (until > now && inScope(queue) && (full || !fullOnly)) end = Math.min(end ?? Number.POSITIVE_INFINITY, until);
+
       return end;
     };
     /**
      * Every queue the worker may take and that is not paused is out by a limit (a list without `*`): what it waits for, when the first window ends, and whether one
      * is used up. Otherwise `undefined` — also when every queue is paused: the claim then finds nothing, as it does without a limit.
      */
-    const blocked = (): { readonly pending: Promise<void>[]; readonly end: number | undefined; readonly full: boolean } | undefined => {
+    const blocked = ():
+      | { readonly pending: Promise<void>[]; readonly end: number | undefined; readonly full: boolean }
+      | undefined => {
       if (takesAny) return undefined;
       const open = listed.filter((queue) => !paused.has(queue));
       const out = excluded();
+
       if (open.length === 0 || !open.every((queue) => out.has(queue))) return undefined;
       const now = performance.now();
       let end: number | undefined;
       let full = false;
+
       for (const queue of open) {
         const closed = shut.get(queue);
+
         if (!closed || closed.until <= now) continue;
         end = Math.min(end ?? Number.POSITIVE_INFINITY, closed.until);
         full ||= closed.full;
       }
+
       return { pending: open.flatMap((queue) => states.get(queue)?.pending ?? []), end, full };
     };
     /** A queue of this worker that is out only because the cache failed (an error, or calls that hang), not because its window is used up: its error. */
     const failedOut = (): Error | undefined => {
       const now = performance.now();
+
       for (const [queue, error] of lastFailure) {
         if (!inScope(queue)) continue;
         const closed = shut.get(queue);
-        if ((closed && closed.until > now && !closed.full) || (states.get(queue)?.stuck ?? 0) >= LIMIT_READS_LEFT_PENDING) return error;
+
+        if ((closed && closed.until > now && !closed.full) || (states.get(queue)?.stuck ?? 0) >= LIMIT_READS_LEFT_PENDING)
+          return error;
       }
+
       return undefined;
     };
     // The span a failed count or read keeps a queue out, and a returned claim away: never below a second, so `--sleep=0` does not spin on a broken cache.
@@ -658,7 +819,12 @@ export class Worker {
     // The last cache failure per queue, as the error `run()` rejects with when a `stopWhenEmpty` worker can no longer tell whether the queue holds jobs.
     const lastFailure = new Map<string, Error>();
     const limitFailed = (queue: string, error: unknown, doing: string): void => {
-      lastFailure.set(queue, new Error(`Could not ${doing} the limit counter of the ${queue} queue in the cache: ${this.#message(error)}`, { cause: error }));
+      lastFailure.set(
+        queue,
+        new Error(`Could not ${doing} the limit counter of the ${queue} queue in the cache: ${this.#message(error)}`, {
+          cause: error,
+        }),
+      );
       shutFor(queue, failedSeconds, false);
       if (limitWarned) return;
       limitWarned = true;
@@ -673,10 +839,13 @@ export class Worker {
     const untilHalt = <T>(work: Promise<T>): Promise<T | typeof HALTED> => {
       if (halt.signal.aborted) {
         work.catch(() => {});
+
         return Promise.resolve(HALTED);
       }
+
       return new Promise((resolve, reject) => {
         const off = new AbortController();
+
         halt.signal.addEventListener('abort', () => resolve(HALTED), { once: true, signal: off.signal });
         work.then(
           (value) => (off.abort(), resolve(value)),
@@ -684,7 +853,8 @@ export class Worker {
         );
       });
     };
-    const counterOf = (queue: string, limit: QueueLimit): string => QUEUE_LIMIT_KEY + JSON.stringify([this.#deps.connection, queue, limit.decaySeconds]);
+    const counterOf = (queue: string, limit: QueueLimit): string =>
+      QUEUE_LIMIT_KEY + JSON.stringify([this.#deps.connection, queue, limit.decaySeconds]);
     /**
      * Seconds left of a counter's window, within `1…decaySeconds`: one second when the cache answers without a time (the window has just ended), the whole window when
      * it cannot be asked.
@@ -692,6 +862,7 @@ export class Worker {
     const windowLeft = async (key: string, decaySeconds: number): Promise<number> => {
       try {
         const ttl = await within(() => limits!.cache.ttlSeconds(key), LIMIT_CACHE_TIMEOUT_MS);
+
         return typeof ttl === 'number' && Number.isFinite(ttl) ? Math.min(decaySeconds, Math.max(1, ttl)) : 1;
       } catch {
         return decaySeconds;
@@ -704,10 +875,12 @@ export class Worker {
     const startLooks = (): void => {
       if (!limits) return;
       const now = performance.now();
+
       for (const [queue, limit] of limits.queues) {
         if (!inScope(queue)) continue;
         const state = stateOf(queue);
         const closed = shut.get(queue);
+
         if (state.pending || state.stuck >= LIMIT_READS_LEFT_PENDING || (closed && closed.until > now)) continue;
         if (state.last !== undefined && now - state.last < LIMIT_LOOK_EVERY_MS) continue;
         state.last = now;
@@ -717,14 +890,17 @@ export class Worker {
         const attempt = (async () => {
           try {
             const count = await limits.cache.get<unknown>(key);
+
             if (late) return;
-            if (typeof count === 'number' && count >= limit.maxAttempts) shutFor(queue, await windowLeft(key, limit.decaySeconds), true);
+            if (typeof count === 'number' && count >= limit.maxAttempts)
+              shutFor(queue, await windowLeft(key, limit.decaySeconds), true);
           } catch (error) {
             if (!late) limitFailed(queue, error, 'read');
           } finally {
             settled = true;
           }
         })();
+
         state.pending = bounded(attempt, LIMIT_CACHE_TIMEOUT_MS, true).then(() => {
           if (!settled) {
             late = true;
@@ -732,6 +908,7 @@ export class Worker {
             void attempt.then(() => void state.stuck--);
             limitFailed(queue, new Error(`no answer within ${LIMIT_CACHE_TIMEOUT_MS / 1000} s.`), 'read');
           }
+
           state.pending = undefined;
         });
       }
@@ -744,36 +921,65 @@ export class Worker {
       const { queue } = job;
       const key = counterOf(queue, limit);
       let count: number;
+
       try {
         const hung = stateOf(queue);
-        const answer: unknown = await untilHalt(within(() => limits!.cache.increment(key, 1, limit.decaySeconds), LIMIT_CACHE_TIMEOUT_MS, { timedOut: () => void hung.stuck++, ended: () => void hung.stuck-- }));
+        const answer: unknown = await untilHalt(
+          within(() => limits!.cache.increment(key, 1, limit.decaySeconds), LIMIT_CACHE_TIMEOUT_MS, {
+            timedOut: () => void hung.stuck++,
+            ended: () => void hung.stuck--,
+          }),
+        );
+
         // A stop request does not wait for a cache that hangs: the claim goes back at once, and the answer, if it ever comes, is dropped.
         if (answer === HALTED) {
           await this.#giveBack(job, 'the worker was stopping');
+
           return false;
         }
+
         // Fails closed: anything but a count of 1 or more after adding one (a custom store's `undefined`, `NaN`, a text, a 0 of a dropped write) is no start.
-        if (typeof answer !== 'number' || !Number.isSafeInteger(answer) || answer < 1) throw new Error(`the cache answered the counter with ${typeof answer === 'number' ? 'a number that is no count of 1 or more' : `a ${typeof answer}`}.`);
+        if (typeof answer !== 'number' || !Number.isSafeInteger(answer) || answer < 1)
+          throw new Error(
+            `the cache answered the counter with ${typeof answer === 'number' ? 'a number that is no count of 1 or more' : `a ${typeof answer}`}.`,
+          );
         count = answer;
       } catch (error) {
         limitFailed(queue, error, 'count against');
-        await this.#giveBack(job, `the limit of the ${queue} queue could not be counted`, Math.min(MAX_DELAY_SECONDS, failedSeconds));
+        await this.#giveBack(
+          job,
+          `the limit of the ${queue} queue could not be counted`,
+          Math.min(MAX_DELAY_SECONDS, failedSeconds),
+        );
+
         return false;
       }
+
       if (count > limit.maxAttempts) {
         const asked = await untilHalt(windowLeft(key, limit.decaySeconds));
+
         // A stop request does not wait for the time left: the claim goes back for a second, and nothing is shut — the worker takes no more claims anyway.
         if (asked === HALTED) {
           await this.#giveBack(job, `the limit of the ${queue} queue is used up and the worker was stopping`, 1);
+
           return false;
         }
+
         const left = asked;
+
         shutFor(queue, left, true);
         // The queue is out now, so this is the one line of the window.
-        guardedLog(() => this.#deps.logger.debug(`The ${queue} queue has started ${limit.maxAttempts} jobs in this window: the worker takes no job from it for ${left}s.`, { queue }));
+        guardedLog(() =>
+          this.#deps.logger.debug(
+            `The ${queue} queue has started ${limit.maxAttempts} jobs in this window: the worker takes no job from it for ${left}s.`,
+            { queue },
+          ),
+        );
         await this.#giveBack(job, `the limit of the ${queue} queue is used up`, left);
+
         return false;
       }
+
       if (count === limit.maxAttempts) {
         // The last start of the window starts now; the queue stays out until the cache has said how long the window lasts, then until its end.
         const state = stateOf(queue);
@@ -781,8 +987,10 @@ export class Worker {
         const tracked: Promise<void> = Promise.all([state.pending, closing]).then(() => {
           if (state.pending === tracked) state.pending = undefined;
         });
+
         state.pending = tracked;
       }
+
       return true;
     };
     const retry = this.#deps.retryAfterSeconds;
@@ -791,7 +999,10 @@ export class Worker {
       stuckEnd = Math.min(stuckEnd, slot.claimEnd);
       // Siblings get their `stopTimeout`, or less when the stuck job's claim would run out before they are given back.
       giveBackTimer?.clear();
-      giveBackTimer = longTimeout(() => giveBack.abort(), Math.min(spans.stopTimeout * 1000, stuckEnd - 2 * margin - performance.now()));
+      giveBackTimer = longTimeout(
+        () => giveBack.abort(),
+        Math.min(spans.stopTimeout * 1000, stuckEnd - 2 * margin - performance.now()),
+      );
       // `onStuck` ends the process: it must run before the stuck job's claim can be taken by another worker, whatever the others still do.
       if (retry === undefined) return;
       deadlineTimer?.clear();
@@ -799,13 +1010,19 @@ export class Worker {
     };
     const start = (job: ReservedJob, askedAt: number): void => {
       // `onStuck` is not passed: it ends the process, and the jobs next to this one would die with their attempts still counted.
-      const slot: Slot = { claimEnd: retry === undefined ? Number.POSITIVE_INFINITY : askedAt + retry * 1000, done: Promise.resolve() };
+      const slot: Slot = {
+        claimEnd: retry === undefined ? Number.POSITIVE_INFINITY : askedAt + retry * 1000,
+        done: Promise.resolve(),
+      };
+
       slot.done = this.process(job, {
         ...(options.stopTimeout === undefined ? {} : { stopTimeout: options.stopTimeout }),
         signal,
         interrupt: giveBack.signal,
         // `Math.max` is a guard: renewals start one after the other, so their ends only rise.
-        ...(retry === undefined ? {} : { claim: { askedAt, end: slot.claimEnd, renewed: (end: number) => (slot.claimEnd = Math.max(slot.claimEnd, end)) } }),
+        ...(retry === undefined
+          ? {}
+          : { claim: { askedAt, end: slot.claimEnd, renewed: (end: number) => (slot.claimEnd = Math.max(slot.claimEnd, end)) } }),
       }).then(
         (outcome) => {
           slots.delete(slot);
@@ -815,6 +1032,7 @@ export class Worker {
             if (outcome === 'failed') counts.failed++;
             if (outcome === 'released') counts.released++;
           }
+
           wake();
         },
         (error: unknown) => {
@@ -843,8 +1061,10 @@ export class Worker {
     let claimGeneration = pauseChanged.signal;
     const claim = (): void => {
       const askedAt = performance.now();
+
       claimGeneration = pauseChanged.signal;
       const outBy = limits ? pendingInScope() : [];
+
       inflight = claims
         .next(leftOut())
         .then(
@@ -852,8 +1072,10 @@ export class Worker {
             idle = job === undefined;
             if (!job) {
               recheck = outBy;
+
               return;
             }
+
             const stopping = (): boolean => failure !== undefined || stuck !== undefined || options.signal?.aborted === true;
             // The pause is checked at the claim too: a driver whose `reserveAny` ignores `except`, or a pause that arrived while the claim was out, hands out a paused queue's job.
             // Checked before the limit's count, so a paused job uses no slot of the window, and again after it, which may have waited for the cache while the pause arrived:
@@ -861,15 +1083,23 @@ export class Worker {
             const pausedBack = async (): Promise<void> => {
               if (!pausedHandedOut) {
                 pausedHandedOut = true;
-                guardedLog(() => this.#deps.logger.warn(`The queue driver returned a job of the paused ${job.queue} queue (reserveAny ignored its \`except\`, or the pause arrived while the claim was out): the job went back with its attempt given back, and no job of a paused queue starts (logged once per run).`, { queue: job.queue }));
+                guardedLog(() =>
+                  this.#deps.logger.warn(
+                    `The queue driver returned a job of the paused ${job.queue} queue (reserveAny ignored its \`except\`, or the pause arrived while the claim was out): the job went back with its attempt given back, and no job of a paused queue starts (logged once per run).`,
+                    { queue: job.queue },
+                  ),
+                );
               }
+
               // One second, whatever `--sleep` says: a resume reaches the job within about that, and 0 would be claimed again at once by a driver that ignores `except`.
               await this.#giveBack(job, `the ${job.queue} queue is paused`, 1);
               // The driver ignored `except` when the paused queues did not change meanwhile: the next claim would hand out the next such job at once, so the loop naps first.
               if (claimGeneration === pauseChanged.signal) pausedNap = true;
             };
+
             if (!stopping() && paused.has(job.queue)) return pausedBack();
             const limit = limits?.queues.get(job.queue);
+
             // The count comes after the claim and before anything of the job: a job that starts has been counted, a stop that came meanwhile gives it back.
             if (!stopping() && limit && !(await gate(job, limit))) return;
             if (stopping()) await this.#giveBack(job, 'the worker was stopping');
@@ -898,9 +1128,12 @@ export class Worker {
           stuckReported = true;
           options.onStuck?.(stuck.job, stuck.error);
         }
+
         throw stuck.error;
       }
+
       if (failure) throw failure.error;
+
       return result(interrupted ? 'interrupted' : 'stopped');
     };
 
@@ -910,12 +1143,14 @@ export class Worker {
     const blockForPush = async (generation: AbortSignal): Promise<boolean> => {
       const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime - (performance.now() - started) / 1000;
       const blockSeconds = Math.min(spans.block!, left);
+
       // Nothing left of `maxTime`: the loop ends the run at its next turn.
       if (blockSeconds <= 0) return true;
       // A queue kept out by a limit comes back when its shut ends, and nothing wakes the wait then: it lasts until the first of those ends at most. Never below 50 ms, so a
       // shut that is about to end makes a short wait and no busy loop.
       const shutEnd = firstWindowEnd(false);
-      const seconds = shutEnd === undefined ? blockSeconds : Math.min(blockSeconds, Math.max(0.05, (shutEnd - performance.now()) / 1000));
+      const seconds =
+        shutEnd === undefined ? blockSeconds : Math.min(blockSeconds, Math.max(0.05, (shutEnd - performance.now()) / 1000));
       const named = options.queues ?? [];
       const every = named.length === 0 || named.includes('*');
       // A stop request, a failure, a freed slot or a restart ends the wait at once, as it ends a nap.
@@ -928,41 +1163,59 @@ export class Worker {
         failed = true;
         if (blockWarned) return;
         blockWarned = true;
-        guardedLog(() => this.#deps.logger.warn(`The queue driver ${what} This round sleeps ${spans.sleep}s instead; the next idle round waits again (logged once per run).`));
+        guardedLog(() =>
+          this.#deps.logger.warn(
+            `The queue driver ${what} This round sleeps ${spans.sleep}s instead; the next idle round waits again (logged once per run).`,
+          ),
+        );
       };
       // Only the queues neither a limit keeps out nor a pause: a push to one of them could not be claimed anyway, and a paused queue's marker would end
       // every wait at once. With none in the way a worker on every queue waits on every queue, new ones included; with one in the way it waits on the
       // queues the driver lists, less those.
       const out = leftOut();
       let open: readonly string[] | undefined;
+
       if (!every || out.size > 0) {
         let names: readonly string[] = named;
+
         if (every) {
           // The listing is bounded and ends with the wait: a stop request, a freed slot or a restart does not wait for a driver that hangs. A late answer is dropped.
           const listing = within(() => this.#deps.driver.queues(), LIMIT_CACHE_TIMEOUT_MS).then(
             (found) => ({ found }),
             (error: unknown) => ({ error }),
           );
+
           await waitFor([listing], [generation, endingSet.signal]);
           if (generation.aborted || endingSet.signal.aborted || halt.signal.aborted) return true;
           const listed = await listing;
+
           if ('error' in listed) {
             if (!queuesWarned) {
               queuesWarned = true;
-              guardedLog(() => this.#deps.logger.warn(`Could not list the queues of the queue driver to wait on the ones that no limit keeps out and that are not paused: ${this.#message(listed.error)} The worker sleeps ${Math.max(1, spans.sleep)}s instead and tries again in the next idle round (logged once per run).`));
+              guardedLog(() =>
+                this.#deps.logger.warn(
+                  `Could not list the queues of the queue driver to wait on the ones that no limit keeps out and that are not paused: ${this.#message(listed.error)} The worker sleeps ${Math.max(1, spans.sleep)}s instead and tries again in the next idle round (logged once per run).`,
+                ),
+              );
             }
+
             await napFor(Math.max(1, spans.sleep) * 1000, generation, changes);
+
             return true;
           }
+
           names = listed.found;
         }
+
         open = names.filter((queue) => !out.has(queue));
         // Nothing left to wait on: sleep at most as long as `block` would have waited — a queue that is new under `*` must not wait for a window, and a resume ends it.
         if (open.length === 0) {
           await napFor(seconds * 1000, generation, changes);
+
           return true;
         }
       }
+
       const waiting = Promise.resolve()
         .then(() => this.#deps.driver.wait!(open, { seconds, signal: ends }))
         .catch((error: unknown) => {
@@ -972,13 +1225,19 @@ export class Worker {
       // The worker bounds the wait itself: one that hangs past its time (a long poll on a half-open socket) would hold the worker, `maxTime` and all, for good.
       const until = performance.now() + seconds * 1000 + WAIT_OVERRUN_MS;
       let over = false;
+
       void waiting.then(() => void (over = true));
       // The look at the cache and at the memory goes on while the wait blocks, about once a second.
       const looking = observing() || spans.memoryBytes !== undefined;
+
       while (!over) {
         const piece = new AbortController();
         const remaining = until - performance.now();
-        await waitFor([waiting, pause(looking ? Math.min(remaining, RESTART_READ_EVERY_MS) : remaining, piece.signal)], [generation, endingSet.signal, changes]);
+
+        await waitFor(
+          [waiting, pause(looking ? Math.min(remaining, RESTART_READ_EVERY_MS) : remaining, piece.signal)],
+          [generation, endingSet.signal, changes],
+        );
         piece.abort();
         if (over || generation.aborted || changes.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
         if (performance.now() >= until) {
@@ -986,8 +1245,10 @@ export class Worker {
           warnOnce(`did not end its wait within its time (${seconds}s and a second more).`);
           break;
         }
+
         lookForEnd();
       }
+
       // Not awaited when the loop left early: the wait already holds `ends`, and a driver that ignores it must not keep a stop request waiting.
       return !failed;
     };
@@ -1000,19 +1261,26 @@ export class Worker {
       const woken = new AbortController();
       let napped = false;
       const napping = sleep(ms, woken.signal).then(() => void (napped = true));
+
       while (!napped) {
         const piece = new AbortController();
-        await waitFor(observing() ? [napping, pause(RESTART_READ_EVERY_MS, piece.signal)] : [napping], changes ? [generation, endingSet.signal, changes] : [generation, endingSet.signal]);
+
+        await waitFor(
+          observing() ? [napping, pause(RESTART_READ_EVERY_MS, piece.signal)] : [napping],
+          changes ? [generation, endingSet.signal, changes] : [generation, endingSet.signal],
+        );
         piece.abort();
         if (napped || generation.aborted || changes?.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
         lookForEnd();
       }
+
       woken.abort();
     };
 
     const main = async (): Promise<WorkResult> => {
       // A worker that starts claims only once it knows which queues are paused (at most `RESTART_READ_TIMEOUT_MS`): a pause set before it started holds for it too.
       const first = pauseReader.watch();
+
       if (first) await waitFor([first]);
       for (;;) {
         if (failure || stuck || options.signal?.aborted) break;
@@ -1021,31 +1289,37 @@ export class Worker {
           await waitFor([inflight], [slotEnded.signal]);
           continue;
         }
+
         const closed =
           options.maxJobs !== undefined && counts.processed + slots.size >= options.maxJobs
             ? 'max-jobs'
             : spans.maxTime !== undefined && performance.now() - started >= spans.maxTime * 1000
               ? 'max-time'
               : ending;
+
         if (closed) {
           // No new claim; what runs ends normally.
           if (slots.size === 0) return result(closed);
           await waitFor([], [slotEnded.signal]);
           continue;
         }
+
         lookForEnd();
         if (ending) continue;
         if (slots.size >= spans.concurrency) {
           // Busy slots: the signal is still looked for, so a restart that came meanwhile is known when the next slot frees up — before it claims.
           const woken = new AbortController();
           const look = observing() ? [pause(RESTART_READ_EVERY_MS, woken.signal)] : [];
+
           await waitFor(look, [slotEnded.signal, endingSet.signal]);
           woken.abort();
           continue;
         }
+
         if (limits) {
           startLooks();
           const stopped = blocked();
+
           if (stopped) {
             idle = false;
             // A look or a closing is out: it is waited for (it is bounded), not slept through — `--sleep=0` must not spin.
@@ -1053,6 +1327,7 @@ export class Worker {
               await waitFor(stopped.pending, [slotEnded.signal, endingSet.signal]);
               continue;
             }
+
             // A failed read or count says nothing about jobs: a `stopWhenEmpty` worker cannot call the queue empty, and says so — `run()` rejects with the
             // cache's error, as it does for a claim that fails — also when another queue of the list has a used-up window. Only a used-up window is "not empty", and waited for.
             if (options.stopWhenEmpty && (!stopped.full || failedOut() !== undefined)) {
@@ -1061,53 +1336,73 @@ export class Worker {
                 await waitFor([], [slotEnded.signal]);
                 continue;
               }
-              failure ??= { job: undefined, error: failedOut() ?? new Error('A queue limit could not be checked: the cache failed.') };
+
+              failure ??= {
+                job: undefined,
+                error: failedOut() ?? new Error('A queue limit could not be checked: the cache failed.'),
+              };
               drain.abort();
               halt.abort();
               wake();
               continue;
             }
+
             // Every queue this worker may take is out: no claim, a sleep to the first end of a window — whatever `--sleep` says, and never past `maxTime`.
-            const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
+            const left =
+              spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
+
             // A pause change ends it too: `blocked()` judged the paused queues as they are now, so the current generation (not the last claim's) cannot make it spin.
-            await napFor(Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)), slotEnded.signal, pauseChanged.signal);
+            await napFor(
+              Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)),
+              slotEnded.signal,
+              pauseChanged.signal,
+            );
             continue;
           }
         }
+
         if (pausedNap) {
           pausedNap = false;
           // The current generation: a resume ends the nap, and it cannot spin on an aborted one.
           await napFor(1000, slotEnded.signal, pauseChanged.signal);
           continue;
         }
+
         if (!idle) {
           claim();
           continue;
         }
+
         // Nothing to claim. A running job may still hand a successor on, so it is waited for before the queue counts as empty.
         idle = false;
         // A look at a limit's counter is out: the queue it keeps out is claimed from, or not, once it has answered — a nap would delay that by `--sleep`.
         const looking = [...recheck, ...pendingInScope()];
+
         recheck = [];
         if (looking.length > 0) {
           // With another queue open the look races the usual nap: a look that hangs holds a push to an unlimited queue back for `--sleep` at most. When every queue
           // of the worker waits for a look, only the looks are waited for (bounded), so `--sleep=0` does not spin.
           const out = excluded();
+
           if (takesAny || listed.some((queue) => !out.has(queue))) {
             const woken = new AbortController();
             const napping = sleep(spans.sleep * 1000, woken.signal);
+
             await waitFor([...looking, napping], [slotEnded.signal, endingSet.signal]);
             woken.abort();
           } else await waitFor(looking, [slotEnded.signal, endingSet.signal]);
           continue;
         }
+
         if (options.stopWhenEmpty) {
           if (slots.size > 0) {
             await waitFor([], [slotEnded.signal]);
             continue;
           }
+
           // A queue kept out by a failing cache cannot be called empty: the run rejects with the cache's error (see above).
           const cacheError = failedOut();
+
           if (cacheError) {
             failure ??= { job: undefined, error: cacheError };
             drain.abort();
@@ -1115,24 +1410,32 @@ export class Worker {
             wake();
             continue;
           }
+
           // A queue kept out because its window is used up is not empty: the jobs behind it start when the window ends.
           const windowEnd = firstWindowEnd(true);
+
           if (windowEnd === undefined) return result('empty');
-          const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
+          const left =
+            spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
+
           // A resume ends this nap too: the claim after it takes a new pause generation, so an aborted one cannot make it spin.
           await napFor(Math.max(0, Math.min(windowEnd - performance.now(), left)), slotEnded.signal, claimGeneration);
           continue;
         }
+
         // A slot that ends during the look wakes the pause too: both wait on the generation taken here.
         const generation = slotEnded.signal;
+
         await waitFor([others.look()], [generation, endingSet.signal]);
         // With `block`, the driver's `wait` replaces the nap; when it fails, this round naps as usual.
         let napNeeded = true;
+
         if (spans.block !== undefined) {
           napNeeded = !(await blockForPush(generation));
           // A `wait` that resolves at once (a fake, a driver that cannot block) must not spin on microtasks: timers, the restart look and signals need a turn.
           if (!napNeeded) await new Promise((resolve) => setImmediate(resolve));
         }
+
         if (!napNeeded) continue;
         // A long `--sleep` does not hold back the look at the cache: the nap is cut into pieces of one read interval.
         await napFor(spans.sleep * 1000, generation, claimGeneration);
@@ -1142,7 +1445,9 @@ export class Worker {
       // as long as that (and, with a stuck job, no longer than the deadline): it may hang, and what it returns late is given back.
       if (failure || stuck) drain.abort();
       const claimWait = inflight && bounded(inflight, spans.stopTimeout * 1000);
+
       await Promise.race([Promise.all([...[...slots].map((slot) => slot.done), claimWait]), deadline.promise]);
+
       return finish();
     };
 
@@ -1162,7 +1467,12 @@ export class Worker {
     try {
       await this.#deps.driver.release(reserved, delaySeconds, { refund: true });
     } catch (error) {
-      guardedLog(() => this.#deps.logger.warn(`Could not give back job ${reserved.id} of the ${reserved.queue} queue (${why}): ${this.#message(error)} It runs again after retryAfterSeconds.`, { queue: reserved.queue }));
+      guardedLog(() =>
+        this.#deps.logger.warn(
+          `Could not give back job ${reserved.id} of the ${reserved.queue} queue (${why}): ${this.#message(error)} It runs again after retryAfterSeconds.`,
+          { queue: reserved.queue },
+        ),
+      );
     }
   }
 
@@ -1171,8 +1481,10 @@ export class Worker {
     // When the stop was asked for: from then on the attempt and a final `failed()` share one `stopTimeout`.
     let stoppedAt: number | undefined = options.signal?.aborted ? performance.now() : undefined;
     const tracking = new AbortController();
+
     options.signal?.addEventListener('abort', () => (stoppedAt ??= performance.now()), { once: true, signal: tracking.signal });
     const claim = this.#keep(reserved, options);
+
     try {
       return await this.#process(reserved, options, () => stoppedAt, claim);
     } catch (error) {
@@ -1200,7 +1512,11 @@ export class Worker {
 
   /** Whether this worker renews the claims of the jobs it runs: the driver can, the worker was not told otherwise, and the claim has a span. */
   #heartbeats(): boolean {
-    return this.#deps.heartbeat === true && typeof this.#deps.driver.extend === 'function' && this.#deps.retryAfterSeconds !== undefined;
+    return (
+      this.#deps.heartbeat === true &&
+      typeof this.#deps.driver.extend === 'function' &&
+      this.#deps.retryAfterSeconds !== undefined
+    );
   }
 
   /**
@@ -1212,7 +1528,9 @@ export class Worker {
   #keep(reserved: ReservedJob, options: ProcessOptions): Claim {
     const lost = new AbortController();
     const retryAfterSeconds = this.#deps.retryAfterSeconds;
-    if (!this.#heartbeats() || retryAfterSeconds === undefined) return { lost, keeper: undefined, locks: undefined, expired: false, bound: undefined };
+
+    if (!this.#heartbeats() || retryAfterSeconds === undefined)
+      return { lost, keeper: undefined, locks: undefined, expired: false, bound: undefined };
     const locks = new AttemptLocks(lost.signal);
     let warned = false;
     const where = `job ${reserved.id} of the ${reserved.queue} queue`;
@@ -1223,13 +1541,20 @@ export class Worker {
           since: options.claim?.askedAt ?? performance.now(),
           onRenewed: (end) => options.claim?.renewed?.(end),
           renewLocks: () => locks.renew(),
-          onLost: () => lost.abort(new JobClaimLostError(`The claim of ${where} is lost: no renewal confirmed it in time, or the driver reports that it is no longer held (another worker may hold the job). See docs/queues.md#timeouts-and-retryafterseconds.`)),
+          onLost: () =>
+            lost.abort(
+              new JobClaimLostError(
+                `The claim of ${where} is lost: no renewal confirmed it in time, or the driver reports that it is no longer held (another worker may hold the job). See docs/queues.md#timeouts-and-retryafterseconds.`,
+              ),
+            ),
           onError: (error) => {
             const first = !warned;
+
             warned = true;
             // The text is built inside the guard: an error that cannot be turned into text (no prototype) must not end the renewals.
             guardedLog(() => {
               const text = `Could not renew the claim of ${where}: ${this.#message(error)} It is tried again shortly; the claim is given up if no renewal succeeds in time.`;
+
               return first ? this.#deps.logger.warn(text, { queue: reserved.queue }) : this.#deps.logger.debug(text);
             });
           },
@@ -1249,12 +1574,18 @@ export class Worker {
         () => {
           claim.expired = true;
           keeper.expire();
-          guardedLog(() => this.#deps.logger.warn(`Dropped ${where}: it did not start within ${Math.round(limit / 1000)}s of its claim — reading the record, a listener of JobProcessing or the cache hangs. The claim is given up and the job runs again after retryAfterSeconds.`, { queue: reserved.queue }));
+          guardedLog(() =>
+            this.#deps.logger.warn(
+              `Dropped ${where}: it did not start within ${Math.round(limit / 1000)}s of its claim — reading the record, a listener of JobProcessing or the cache hangs. The claim is given up and the job runs again after retryAfterSeconds.`,
+              { queue: reserved.queue },
+            ),
+          );
         },
         ms,
         { unref: true },
       );
     };
+
     arm(limit - (performance.now() - claimedAt));
     claim.bound = {
       rearm: (ms) => {
@@ -1263,6 +1594,7 @@ export class Worker {
       },
       clear: () => timer?.clear(),
     };
+
     return claim;
   }
 
@@ -1275,6 +1607,7 @@ export class Worker {
     claim.bound?.clear();
     if (!claim.keeper) return true;
     await claim.keeper.stop();
+
     return !claim.keeper.lost;
   }
 
@@ -1287,53 +1620,99 @@ export class Worker {
     claim.bound?.clear();
     if (!claim.keeper) return true;
     await claim.keeper.stop({ checkClock: false });
+
     return !claim.keeper.refused && !claim.keeper.abandoned;
   }
 
   /** The attempt ended without a claim: the worker can no longer vouch for it, so it writes nothing — the job runs again, or already has. */
   #lost(reserved: ReservedJob, name: string, claim?: Claim, interrupted = false): Outcome {
     // A claim that gave itself up before the start said so already.
-    if (!claim?.expired) guardedLog(() => this.#deps.logger.warn(`Dropped ${name} (job ${reserved.id} of the ${reserved.queue} queue): its claim is lost, so this worker records nothing for it — the job runs again, or already has.`, { queue: reserved.queue }));
+    if (!claim?.expired)
+      guardedLog(() =>
+        this.#deps.logger.warn(
+          `Dropped ${name} (job ${reserved.id} of the ${reserved.queue} queue): its claim is lost, so this worker records nothing for it — the job runs again, or already has.`,
+          { queue: reserved.queue },
+        ),
+      );
+
     // An attempt the worker stopped still runs in this process, as one it gave back would: the run must end as interrupted, so `queue:work` exits once the app is down.
     return interrupted ? 'interrupted' : 'lost';
   }
 
-  async #process(reserved: ReservedJob, options: ProcessOptions, stoppedAt: () => number | undefined, claim: Claim): Promise<Outcome> {
+  async #process(
+    reserved: ReservedJob,
+    options: ProcessOptions,
+    stoppedAt: () => number | undefined,
+    claim: Claim,
+  ): Promise<Outcome> {
     const stopTimeout = stopTimeoutOf(options);
     const claimedAt = options.claim?.askedAt ?? performance.now();
     const { runner } = this.#deps;
-    const prepared = await runner.prepare(reserved.payload).catch((error: unknown): Prepared => ({ kind: 'poison', record: undefined, reason: `The record could not be prepared: ${this.#message(error)}` }));
+    const prepared = await runner.prepare(reserved.payload).catch((error: unknown): Prepared => ({
+      kind: 'poison',
+      record: undefined,
+      reason: `The record could not be prepared: ${this.#message(error)}`,
+    }));
     const attempt = { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection };
+
     if (prepared.kind === 'poison') {
       if (!(await this.#holds(claim))) return this.#lost(reserved, prepared.record?.job ?? prepared.identity?.job ?? '?', claim);
       const error = new Error(prepared.reason);
       const fail = () => this.#fail(reserved, prepared.record, error, ' at once (it cannot run)', undefined, prepared.identity);
+
       await (prepared.record ? runner.unrunnable(prepared.record, attempt, error, fail) : fail());
+
       return 'failed';
     }
+
     if (prepared.kind === 'foreign') return this.#hold(reserved, prepared, attempt, claim);
     const { record } = prepared;
+
     // A job that comes back more often than it may — its worker died during each attempt — fails instead of looping.
     if (reserved.attempts > record.tries) {
       // A member that no store of this connection can count waits like a member that is about to run (see `#batchState`): failing it here would end it uncounted for a worker that could have counted it.
       if (record.batch !== undefined) {
         const read = await this.#batchState(reserved, prepared, attempt, claim);
+
         if ('outcome' in read) return read.outcome;
       }
+
       if (!(await this.#holds(claim))) return this.#lost(reserved, record.job, claim);
-      await this.#fail(reserved, record, new Error(`${record.job} has been attempted ${reserved.attempts - 1} times without finishing (its worker stopped during each); it may run ${record.tries}.`), '', undefined, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+      await this.#fail(
+        reserved,
+        record,
+        new Error(
+          `${record.job} has been attempted ${reserved.attempts - 1} times without finishing (its worker stopped during each); it may run ${record.tries}.`,
+        ),
+        '',
+        undefined,
+        undefined,
+        undefined,
+        { prepared, grace: stopTimeout, signal: options.signal, stoppedAt },
+      );
+
       return 'failed';
     }
+
     // A member of a batch counts to it only through its settlement, and a cancelled batch skips it: the gate settles that before the job runs.
     let settles = false;
+
     if (record.batch !== undefined) {
       const gate = await this.#batchGate(reserved, prepared, attempt, claim);
+
       if ('outcome' in gate) return gate.outcome;
       settles = gate.settles;
     }
+
     // The parent of a flow runs only when its flow allows it: a failed or cancelled flow fails it without a run.
     if (record.parentOf !== undefined) {
-      const gate = await this.#flowGate(reserved, prepared, attempt, claim, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+      const gate = await this.#flowGate(reserved, prepared, attempt, claim, {
+        prepared,
+        grace: stopTimeout,
+        signal: options.signal,
+        stoppedAt,
+      });
+
       if (gate !== undefined) return gate.outcome;
     }
 
@@ -1346,10 +1725,14 @@ export class Worker {
     // when another worker takes the job. Back with the attempt given back, and a pause so the jobs behind it are taken first. A claim that did
     // not wait always runs — the start check covers it.
     const margin = this.#margin();
+
     if (options.claim && margin !== undefined) {
       const now = performance.now();
       // With renewals the attempt needs only time for the first one; without, the whole attempt must fit into what is left.
-      const needed = claim.keeper ? 2 * heartbeatInterval(this.#deps.retryAfterSeconds!) + margin : (timeoutOf(prepared.job) + stopTimeout) * 1000 + margin;
+      const needed = claim.keeper
+        ? 2 * heartbeatInterval(this.#deps.retryAfterSeconds!) + margin
+        : (timeoutOf(prepared.job) + stopTimeout) * 1000 + margin;
+
       if (now - options.claim.askedAt >= margin && options.claim.end - now <= needed) {
         if (!(await this.#refundable(claim))) return this.#lost(reserved, record.job, claim);
         await this.#deps.driver.release(reserved, 1, { refund: true });
@@ -1357,11 +1740,19 @@ export class Worker {
           const need = claim.keeper
             ? `the first renewal of the claim needs time to land (${Math.round((needed - margin) / 1000)}s)`
             : `the job may take its timeout plus the stop timeout (${Math.round((needed - margin) / 1000)}s)`;
-          guardedLog(() => logger.warn(`Gave ${record.job} back without running it: its claim waited ${Math.round((now - options.claim!.askedAt) / 1000)}s and has ${Math.round((options.claim!.end - now) / 1000)}s left, but ${need} and the worker keeps a margin of ${Math.round(margin / 1000)}s. It runs again in 1s; if this repeats, claiming is too slow — see docs/queues.md#running-jobs-at-once.`, base));
+
+          guardedLog(() =>
+            logger.warn(
+              `Gave ${record.job} back without running it: its claim waited ${Math.round((now - options.claim!.askedAt) / 1000)}s and has ${Math.round((options.claim!.end - now) / 1000)}s left, but ${need} and the worker keeps a margin of ${Math.round(margin / 1000)}s. It runs again in 1s; if this repeats, claiming is too slow — see docs/queues.md#running-jobs-at-once.`,
+              base,
+            ),
+          );
         }
+
         return 'returned';
       }
     }
+
     // Lost while the job was being prepared: it never starts.
     if (claim.keeper?.lost) return this.#lost(reserved, record.job, claim);
     logger.info(`Processing ${record.job}`, base);
@@ -1372,12 +1763,14 @@ export class Worker {
     } finally {
       claim.bound?.clear();
     }
+
     // Lost while the listeners and the cache were called (a claim that lost its renewals, or gave itself up): the job never starts.
     if (claim.keeper?.lost) return this.#lost(reserved, record.job, claim);
     const started = performance.now();
     const settled = await this.#attempt(reserved, prepared, options, stopTimeout, claim);
     const ms = Math.round(performance.now() - started);
     const context = { ...base, ms };
+
     // Every outcome below writes to the driver (release, fail, ack): the renewals end first, and a claim that is lost gets none of them.
     if (!(await this.#holds(claim))) return this.#lost(reserved, record.job, claim, settled.kind === 'interrupted');
 
@@ -1386,64 +1779,183 @@ export class Worker {
         // Asked to stop and the job did not finish in time: back to the queue at once, for another worker. The stop was the
         // worker's, not the job's: the attempt is given back, or a job with a single try would fail on the next worker.
         await this.#deps.driver.release(reserved, 0, { refund: true });
-        guardedLog(() => logger.warn(`Released ${record.job}: the worker is stopping and the job did not finish within the stop timeout`, context));
-        await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: 0, reason: 'stopping', ms }));
+        guardedLog(() =>
+          logger.warn(
+            `Released ${record.job}: the worker is stopping and the job did not finish within the stop timeout`,
+            context,
+          ),
+        );
+        await this.#emit(
+          new JobReleased({
+            ...this.#about(reserved, record),
+            attempt: reserved.attempts,
+            delaySeconds: 0,
+            reason: 'stopping',
+            ms,
+          }),
+        );
+
         return 'interrupted';
       case 'error':
         // `job.once` on a key another attempt runs right now: this attempt never got to it — back to the queue, the attempt given back.
         if (settled.error instanceof JobOnceBusyError) {
           await this.#deps.driver.release(reserved, ONCE_BUSY_DELAY, { refund: true });
           const { error } = settled;
-          guardedLog(() => logger.info(`Released ${record.job}: ${this.#message(error)} It runs again in ${ONCE_BUSY_DELAY}s, without using up a try.`, context));
-          await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: ONCE_BUSY_DELAY, reason: 'busy', ms }));
+
+          guardedLog(() =>
+            logger.info(
+              `Released ${record.job}: ${this.#message(error)} It runs again in ${ONCE_BUSY_DELAY}s, without using up a try.`,
+              context,
+            ),
+          );
+          await this.#emit(
+            new JobReleased({
+              ...this.#about(reserved, record),
+              attempt: reserved.attempts,
+              delaySeconds: ONCE_BUSY_DELAY,
+              reason: 'busy',
+              ms,
+            }),
+          );
+
           return 'released';
         }
-        return this.#retryOrFail(reserved, prepared, settled.error, ms, 'error', { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+
+        return this.#retryOrFail(reserved, prepared, settled.error, ms, 'error', {
+          prepared,
+          grace: stopTimeout,
+          signal: options.signal,
+          stoppedAt,
+        });
       case 'done':
         break;
     }
 
     const requested: Requested | undefined = settled.requested;
+
     if (requested?.kind === 'release') {
       const uncounted = requested.uncounted === true;
+
       // Released on its last attempt (by the job, or a middleware like withoutOverlapping): no attempt is left to run it. A release that does not count never used this one.
       if (!uncounted && reserved.attempts >= record.tries) {
-        await this.#fail(reserved, record, new Error(`${record.job} was released on its last attempt (${reserved.attempts} of ${record.tries}) — give it more tries if it waits for something.`), '', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+        await this.#fail(
+          reserved,
+          record,
+          new Error(
+            `${record.job} was released on its last attempt (${reserved.attempts} of ${record.tries}) — give it more tries if it waits for something.`,
+          ),
+          '',
+          ms,
+          undefined,
+          undefined,
+          { prepared, grace: stopTimeout, signal: options.signal, stoppedAt },
+        );
+
         return 'failed';
       }
+
       const retryFor = retryForOf(prepared.job);
-      if (retryFor !== undefined && this.#deps.clock.now() + Math.round(requested.delay * 1000) >= record.dispatchedAt + retryFor * 1000) {
-        await this.#fail(reserved, record, new Error(`${record.job} was released, but its retryFor of ${retryFor}s ends before the next attempt.`), '', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+
+      if (
+        retryFor !== undefined &&
+        this.#deps.clock.now() + Math.round(requested.delay * 1000) >= record.dispatchedAt + retryFor * 1000
+      ) {
+        await this.#fail(
+          reserved,
+          record,
+          new Error(`${record.job} was released, but its retryFor of ${retryFor}s ends before the next attempt.`),
+          '',
+          ms,
+          undefined,
+          undefined,
+          { prepared, grace: stopTimeout, signal: options.signal, stoppedAt },
+        );
+
         return 'failed';
       }
+
       const availableAt = this.#deps.clock.now() + Math.round(requested.delay * 1000);
+
       // The claim is held here (`#holds`): a refund gives back this attempt of this claim only, the same as for a busy `job.once`.
       await this.#deps.driver.release(reserved, requested.delay, uncounted ? { refund: true, availableAt } : { availableAt });
-      guardedLog(() => logger.info(`Released ${record.job} (${uncounted ? (requested.reason === 'throttled' ? 'paused after errors' : 'rate limited') : 'by the job'}), again in ${requested.delay}s${uncounted ? ', without using up a try' : ''}`, context));
-      await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: requested.delay, reason: requested.reason ?? 'job', ms }));
+      guardedLog(() =>
+        logger.info(
+          `Released ${record.job} (${uncounted ? (requested.reason === 'throttled' ? 'paused after errors' : 'rate limited') : 'by the job'}), again in ${requested.delay}s${uncounted ? ', without using up a try' : ''}`,
+          context,
+        ),
+      );
+      await this.#emit(
+        new JobReleased({
+          ...this.#about(reserved, record),
+          attempt: reserved.attempts,
+          delaySeconds: requested.delay,
+          reason: requested.reason ?? 'job',
+          ms,
+        }),
+      );
+
       return 'released';
     }
+
     if (requested?.kind === 'fail') {
-      await this.#fail(reserved, record, typeof requested.reason === 'string' ? new Error(requested.reason) : requested.reason, ' (by the job)', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+      await this.#fail(
+        reserved,
+        record,
+        typeof requested.reason === 'string' ? new Error(requested.reason) : requested.reason,
+        ' (by the job)',
+        ms,
+        undefined,
+        undefined,
+        { prepared, grace: stopTimeout, signal: options.signal, stoppedAt },
+      );
+
       return 'failed';
     }
+
     // Success hands the chain on — together with the acknowledgement (one atomic step of the driver). A discarded job
     // ends its chain: what comes next was waiting for it.
     const next = requested?.kind === 'discard' ? undefined : nextInChain(record, this.#deps.clock.now());
+
     if (requested === undefined && settled.resultError) {
       // A retry would repeat the job's side effects and return the same value: no more attempts.
-      await this.#fail(reserved, record, settled.resultError, ' at once (its result cannot be kept)', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+      await this.#fail(reserved, record, settled.resultError, ' at once (its result cannot be kept)', ms, undefined, undefined, {
+        prepared,
+        grace: stopTimeout,
+        signal: options.signal,
+        stoppedAt,
+      });
+
       return 'failed';
     }
+
     // A job that succeeded or discarded itself ends for its batch as succeeded; release and retry never reach here.
     const batch = settles ? this.#batchSettlement(record, 'succeeded') : undefined;
-    const kept = requested === undefined && settled.result !== undefined && (await this.#storeKeepsResults(record.job, settled.result.id)) ? settled.result : undefined;
-    const pushes = next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : [];
+    const kept =
+      requested === undefined && settled.result !== undefined && (await this.#storeKeepsResults(record.job, settled.result.id))
+        ? settled.result
+        : undefined;
+    const pushes = next
+      ? [
+          {
+            queue: reserved.queue,
+            payload: next,
+            delaySeconds: 0,
+            ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}),
+          },
+        ]
+      : [];
     // The parent of a flow that ran (or discarded itself) tells the flow so with its acknowledgement: the flow is needed no longer. Its gate found the store.
     let acknowledged: boolean;
     let lostEntry = false;
+
     try {
-      acknowledged = await this.#settled(record, batch, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept, record.parentOf);
+      acknowledged = await this.#settled(
+        record,
+        batch,
+        (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)),
+        kept,
+        record.parentOf,
+      );
     } catch (refused) {
       // The job ran, and its work is done: running it again on this release would repeat it without the store ever counting it. So it is acknowledged without its count (with its chain and its result),
       // and an entry of the failed jobs says why, written before the acknowledgement: `queue:retry` runs the job once more and counts it, once every worker reads the batch. Nothing is written when
@@ -1457,38 +1969,92 @@ export class Worker {
         queue: reserved.queue,
         job: record.job,
         payload: pushes.length > 0 ? withoutChain(reserved.payload) : reserved.payload,
-        exception: describeError(new Error(`${record.job} ran successfully, but its store refused to count it for its batch (${reason}): queue:retry once every worker runs the newer release, which runs the job again and counts it.`), this.#redactor),
+        exception: describeError(
+          new Error(
+            `${record.job} ran successfully, but its store refused to count it for its batch (${reason}): queue:retry once every worker runs the newer release, which runs the job again and counts it.`,
+          ),
+          this.#redactor,
+        ),
         failedAt: this.#deps.clock.now(),
       };
+
       await this.#deps.failed.record(entry);
       // An acknowledgement that does not go through (a lost claim, a store that fails) leaves the entry: the worker that holds the job then, or this one on its next claim, may count it,
       // and then the entry is stale and a retry runs the job once more. Removing it is not safe — entries are written and removed by uuid, so a removal could take an entry another
       // worker wrote after this one, the only way left to retry a job it failed. Once too often beats lost.
       try {
-        acknowledged = await this.#settled(record, undefined, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept);
+        acknowledged = await this.#settled(
+          record,
+          undefined,
+          (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)),
+          kept,
+        );
       } catch (error) {
-        guardedLog(() => logger.warn(`${record.job} could not be acknowledged without its count — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more`, context));
+        guardedLog(() =>
+          logger.warn(
+            `${record.job} could not be acknowledged without its count — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more`,
+            context,
+          ),
+        );
         throw error;
       }
+
       lostEntry = !acknowledged;
-      const outcome = acknowledged ? 'the job ran and is acknowledged without its count' : 'the job ran, and its claim was lost before it could be acknowledged without its count';
-      if (!this.#warnedAbout(`settlement:${batch.id}`)) guardedLog(() => logger.warn(`The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — ${outcome}, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice.`, context));
+      const outcome = acknowledged
+        ? 'the job ran and is acknowledged without its count'
+        : 'the job ran, and its claim was lost before it could be acknowledged without its count';
+
+      if (!this.#warnedAbout(`settlement:${batch.id}`))
+        guardedLog(() =>
+          logger.warn(
+            `The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — ${outcome}, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice.`,
+            context,
+          ),
+        );
     }
+
     if (!acknowledged) {
       // Another worker holds the job now: it acknowledges, frees the unique lock and hands the chain on.
-      const stale = lostEntry ? ` — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more` : '';
-      logger.warn(`${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well${stale}`, context);
+      const stale = lostEntry
+        ? ` — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more`
+        : '';
+
+      logger.warn(
+        `${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well${stale}`,
+        context,
+      );
     } else {
       await this.#releaseUnique(record, 'done');
     }
-    const dropped = requested?.kind === 'discard' && record.chain?.length ? ` (and the ${record.chain.length} job(s) chained after it)` : '';
-    if (requested?.kind === 'discard') logger.info(`Discarded ${record.job}${dropped}${requested.reason ? `: ${requested.reason}` : ''}`, context);
+
+    const dropped =
+      requested?.kind === 'discard' && record.chain?.length ? ` (and the ${record.chain.length} job(s) chained after it)` : '';
+
+    if (requested?.kind === 'discard')
+      logger.info(`Discarded ${record.job}${dropped}${requested.reason ? `: ${requested.reason}` : ''}`, context);
     else logger.info(`Processed ${record.job}`, context);
-    await this.#emit(new JobProcessed({ ...this.#about(reserved, record), attempt: reserved.attempts, ms, discarded: requested?.kind === 'discard' }));
+    await this.#emit(
+      new JobProcessed({
+        ...this.#about(reserved, record),
+        attempt: reserved.attempts,
+        ms,
+        discarded: requested?.kind === 'discard',
+      }),
+    );
     if (acknowledged && next) {
       const queued = (parseRecord(next) as { record: JobRecord }).record;
-      await this.#emit(new JobQueued({ connection: this.#deps.connection, queue: reserved.queue, job: queued.job, jobId: queued.uuid, delaySeconds: 0 }));
+
+      await this.#emit(
+        new JobQueued({
+          connection: this.#deps.connection,
+          queue: reserved.queue,
+          job: queued.job,
+          jobId: queued.uuid,
+          delaySeconds: 0,
+        }),
+      );
     }
+
     return 'processed';
   }
 
@@ -1504,14 +2070,21 @@ export class Worker {
     claim: Claim,
   ): Promise<{ readonly outcome: Outcome } | { readonly stored: StoredBatchState | undefined }> {
     const { record } = prepared;
-    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
+    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({
+      outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim),
+    });
     const store = await this.#deps.driver.composition?.();
-    if (store === undefined) return hold(`${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${await noStoreReason(this.#deps.driver)} It waits for a worker whose connection does.`);
+
+    if (store === undefined)
+      return hold(
+        `${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${await noStoreReason(this.#deps.driver)} It waits for a worker whose connection does.`,
+      );
     try {
       return { stored: await readState(store, record.batch!.id) };
     } catch (error) {
       // A batch the store cannot read is never touched: held until a worker that can read it runs the job.
       if (!(error instanceof QueueError) && !(error instanceof BatchRefusedError)) throw error;
+
       return hold(error.message);
     }
   }
@@ -1532,17 +2105,45 @@ export class Worker {
   ): Promise<{ readonly outcome: Outcome } | { readonly settles: boolean }> {
     const { record } = prepared;
     const batch = record.batch!;
+
     if (this.#batchSettlement(record, 'succeeded') === undefined) {
       if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
-      await this.#fail(reserved, record, new Error(`${record.job} names a batch member that is not its own id, so no batch could count it.`), ' at once (its batch cannot be settled)');
+      await this.#fail(
+        reserved,
+        record,
+        new Error(`${record.job} names a batch member that is not its own id, so no batch could count it.`),
+        ' at once (its batch cannot be settled)',
+      );
+
       return { outcome: 'failed' };
     }
+
     const read = await this.#batchState(reserved, prepared, attempt, claim);
+
     if ('outcome' in read) return read;
     const gate = batchGateOf(read.stored);
-    if (gate === 'gone') return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim, batch.id, attempt);
+
+    if (gate === 'gone')
+      return this.#endUnrun(
+        reserved,
+        record,
+        undefined,
+        `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`,
+        claim,
+        batch.id,
+        attempt,
+      );
     if (gate === 'run') return { settles: true };
-    return this.#endUnrun(reserved, record, this.#batchSettlement(record, 'skipped')!, `Skipped ${record.job}: its batch ${batch.id} was cancelled`, claim, batch.id, attempt);
+
+    return this.#endUnrun(
+      reserved,
+      record,
+      this.#batchSettlement(record, 'skipped')!,
+      `Skipped ${record.job}: its batch ${batch.id} was cancelled`,
+      claim,
+      batch.id,
+      attempt,
+    );
   }
 
   /**
@@ -1560,50 +2161,114 @@ export class Worker {
   ): Promise<{ readonly outcome: Outcome } | undefined> {
     const { record } = prepared;
     const flow = record.parentOf!;
-    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
+    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({
+      outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim),
+    });
     const store = await this.#deps.driver.composition?.();
-    if (store === undefined) return hold(`${record.job} is the parent of a flow, but the ${this.#deps.connection} queue connection keeps no flows: ${await noStoreReason(this.#deps.driver)} It waits for a worker whose connection does.`);
+
+    if (store === undefined)
+      return hold(
+        `${record.job} is the parent of a flow, but the ${this.#deps.connection} queue connection keeps no flows: ${await noStoreReason(this.#deps.driver)} It waits for a worker whose connection does.`,
+      );
     let stored;
+
     try {
       stored = await store.find(flow);
     } catch (error) {
       // A flow the store cannot read is never touched: held until a worker that can read it runs the parent.
       if (!(error instanceof QueueError)) throw error;
+
       return hold(error.message);
     }
+
     const gate = flowGateOf(flow, record.job, stored);
+
     if (gate.action === 'gone') {
       // The parent of a nested flow is a child of the flow around it: it counts there as failed, so that the outer parent does not wait for ever.
       const counted = this.#batchSettlement(record, 'failed');
-      return this.#endUnrun(reserved, record, counted, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running${counted === undefined ? '' : ` and counted as failed in its outer flow ${record.batch!.id}`}.`, claim, flow, attempt);
+
+      return this.#endUnrun(
+        reserved,
+        record,
+        counted,
+        `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running${counted === undefined ? '' : ` and counted as failed in its outer flow ${record.batch!.id}`}.`,
+        claim,
+        flow,
+        attempt,
+      );
     }
-    if (gate.action === 'hold') return hold(`${record.job} is the parent of the flow ${flow}, which still has children that have not ended. It waits until they have.`);
+
+    if (gate.action === 'hold')
+      return hold(
+        `${record.job} is the parent of the flow ${flow}, which still has children that have not ended. It waits until they have.`,
+      );
     if (gate.action === 'run') return undefined;
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
-    await this.#fail(reserved, record, new FlowFailedError(gate.message, gate.ids), ' at once (its flow did not complete)', undefined, undefined, undefined, final);
+    await this.#fail(
+      reserved,
+      record,
+      new FlowFailedError(gate.message, gate.ids),
+      ' at once (its flow did not complete)',
+      undefined,
+      undefined,
+      undefined,
+      final,
+    );
+
     return { outcome: 'failed' };
   }
 
   /** Ends a job of a batch or flow without running it: acknowledged, with `settlement` when it is to count, reported as discarded. `warnKey` names the batch or flow that a missing one warns about, once. */
-  async #endUnrun(reserved: ReservedJob, record: JobRecord, settlement: BatchSettlement | undefined, message: string, claim: Claim, warnKey: string, attempt: { readonly attempt: number; readonly queue: string; readonly connection: string }): Promise<{ readonly outcome: Outcome }> {
+  async #endUnrun(
+    reserved: ReservedJob,
+    record: JobRecord,
+    settlement: BatchSettlement | undefined,
+    message: string,
+    claim: Claim,
+    warnKey: string,
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string },
+  ): Promise<{ readonly outcome: Outcome }> {
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
     // A parent that is a member of an outer flow ends here too (skipped or dropped): its own flow is told so, and its children's results are no longer waited for.
     let acknowledged: boolean;
+
     try {
-      acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given), undefined, record.parentOf);
+      acknowledged = await this.#settled(
+        record,
+        settlement,
+        (given) => this.#deps.driver.ack(reserved, [], given),
+        undefined,
+        record.parentOf,
+      );
     } catch (error) {
       // The job never ran, so waiting costs nothing: held with its attempt given back for a worker that can count it, and failed uncounted once the hold ends (see `#hold`).
       if (!(error instanceof BatchRefusedError)) throw error;
-      return { outcome: await this.#hold(reserved, { kind: 'foreign', reason: error.message, envelope: envelopeOf(record), record }, attempt, claim) };
+
+      return {
+        outcome: await this.#hold(
+          reserved,
+          { kind: 'foreign', reason: error.message, envelope: envelopeOf(record), record },
+          attempt,
+          claim,
+        ),
+      };
     }
+
     if (acknowledged) await this.#releaseUnique(record, 'done');
-    else guardedLog(() => logger.warn(`${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`, { queue: reserved.queue }));
+    else
+      guardedLog(() =>
+        logger.warn(
+          `${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`,
+          { queue: reserved.queue },
+        ),
+      );
     // Without a settlement, or with a failure, the batch or flow is gone: one warning for it. A skipped job is the batch's own doing.
     if (settlement?.outcome !== 'skipped') {
       if (!this.#warnedAbout(warnKey)) guardedLog(() => logger.warn(message, { queue: reserved.queue }));
     } else guardedLog(() => logger.info(message, { queue: reserved.queue }));
     await this.#emit(new JobProcessed({ ...this.#about(reserved, record), attempt: reserved.attempts, ms: 0, discarded: true }));
+
     return { outcome: 'processed' };
   }
 
@@ -1614,17 +2279,49 @@ export class Worker {
    * decides what the job does (`#fail` and the acknowledgement of a job that ran each answer it their own way). The note `parentOf` on a flow is left out for either refusal: the flow is then
    * pruned like one whose parent has not ended. `result` keeps a result that rides along.
    */
-  async #settled(record: JobRecord | undefined, batch: BatchSettlement | undefined, write: (settlement: Settlement | undefined) => Promise<boolean>, result?: Settlement['result'], parentOf?: string): Promise<boolean> {
-    const given: Settlement | undefined = batch === undefined && result === undefined && parentOf === undefined ? undefined : { ...(batch === undefined ? {} : { batch }), ...(result === undefined ? {} : { result }), ...(parentOf === undefined ? {} : { parentOf }) };
-    const part = (kept: { batch?: BatchSettlement; flow?: string }): Settlement | undefined => (kept.batch === undefined && result === undefined && kept.flow === undefined ? undefined : { ...(kept.batch === undefined ? {} : { batch: kept.batch }), ...(result === undefined ? {} : { result }), ...(kept.flow === undefined ? {} : { parentOf: kept.flow }) });
+  async #settled(
+    record: JobRecord | undefined,
+    batch: BatchSettlement | undefined,
+    write: (settlement: Settlement | undefined) => Promise<boolean>,
+    result?: Settlement['result'],
+    parentOf?: string,
+  ): Promise<boolean> {
+    const given: Settlement | undefined =
+      batch === undefined && result === undefined && parentOf === undefined
+        ? undefined
+        : {
+            ...(batch === undefined ? {} : { batch }),
+            ...(result === undefined ? {} : { result }),
+            ...(parentOf === undefined ? {} : { parentOf }),
+          };
+    const part = (kept: { batch?: BatchSettlement; flow?: string }): Settlement | undefined =>
+      kept.batch === undefined && result === undefined && kept.flow === undefined
+        ? undefined
+        : {
+            ...(kept.batch === undefined ? {} : { batch: kept.batch }),
+            ...(result === undefined ? {} : { result }),
+            ...(kept.flow === undefined ? {} : { parentOf: kept.flow }),
+          };
     const warn = (id: string, error: Error, flow: boolean) => {
-      const what = flow ? `to note the end of ${record?.job ?? 'a parent job'} on the flow ${id}` : `to count ${record?.job ?? 'a job'} for the batch ${id}`;
-      const then = flow ? 'the job ends, and the flow is kept as if its parent had not ended' : 'the job ends without being counted';
-      if (!this.#warnedAbout(`settlement:${id}`)) guardedLog(() => this.#deps.logger.child({ job: record?.job, jobId: record?.uuid }).warn(`The store refused ${what} (${this.#message(error)}) — ${then}.`));
+      const what = flow
+        ? `to note the end of ${record?.job ?? 'a parent job'} on the flow ${id}`
+        : `to count ${record?.job ?? 'a job'} for the batch ${id}`;
+      const then = flow
+        ? 'the job ends, and the flow is kept as if its parent had not ended'
+        : 'the job ends without being counted';
+
+      if (!this.#warnedAbout(`settlement:${id}`))
+        guardedLog(() =>
+          this.#deps.logger
+            .child({ job: record?.job, jobId: record?.uuid })
+            .warn(`The store refused ${what} (${this.#message(error)}) — ${then}.`),
+        );
     };
     // A refused note on a flow only changes when the flow is pruned (as one whose parent has not ended), so it is dropped for either refusal. A batch part is dropped only when it can never be written (a `QueueError`):
     // a `BatchRefusedError` of the batch part goes to the caller, whose write without it leaves the note out as well.
-    const refusal = (error: unknown): error is QueueError | BatchRefusedError => error instanceof QueueError || error instanceof BatchRefusedError;
+    const refusal = (error: unknown): error is QueueError | BatchRefusedError =>
+      error instanceof QueueError || error instanceof BatchRefusedError;
+
     try {
       return await write(given);
     } catch (first) {
@@ -1633,36 +2330,52 @@ export class Worker {
       if (parentOf === undefined) {
         if (batch === undefined || first instanceof BatchRefusedError) throw first;
         const written = await write(part({}));
+
         warn(batch.id, first, false);
+
         return written;
       }
+
       if (batch === undefined) {
         const written = await write(part({}));
+
         warn(parentOf, first, true);
+
         return written;
       }
+
       // The batch is the greater part, so the flow is tried without first.
       let second: QueueError;
+
       try {
         const written = await write(part({ batch }));
+
         warn(parentOf, first, true);
+
         return written;
       } catch (error) {
         if (!(error instanceof QueueError)) throw error;
         second = error;
       }
+
       let third: QueueError | BatchRefusedError;
+
       try {
         const written = await write(part({ flow: parentOf }));
+
         warn(batch.id, second, false);
+
         return written;
       } catch (error) {
         if (!refusal(error)) throw error;
         third = error;
       }
+
       const written = await write(part({}));
+
       warn(batch.id, second, false);
       warn(parentOf, third, true);
+
       return written;
     }
   }
@@ -1670,13 +2383,23 @@ export class Worker {
   /** How `record` ended for its batch, or `undefined` when it has none or the record's membership does not read as its own (a member is its own id, a UUID). */
   #batchSettlement(record: JobRecord | undefined, outcome: BatchSettlement['outcome']): BatchSettlement | undefined {
     const batch = record?.batch;
-    if (record === undefined || batch === undefined || !isCompositionId(batch.id) || !isCompositionId(record.uuid) || batch.member !== record.uuid) return undefined;
+
+    if (
+      record === undefined ||
+      batch === undefined ||
+      !isCompositionId(batch.id) ||
+      !isCompositionId(record.uuid) ||
+      batch.member !== record.uuid
+    )
+      return undefined;
+
     return { id: batch.id, member: batch.member, outcome, job: record.uuid };
   }
 
   /** What a running job reads of its batch or flow, and adds to it, on the store of this connection. */
   #source(): CompositionSource {
     const { runner, connection, clock, batchConnection, driver, logger } = this.#deps;
+
     return {
       store: async () => driver.composition?.(),
       noStore: () => noStoreReason(driver),
@@ -1695,13 +2418,28 @@ export class Worker {
    * settlement and leave the finished job claimed), is said once per job name and process, and the job is acknowledged without a result.
    */
   async #storeKeepsResults(job: string, id: string): Promise<boolean> {
-    const why = !isCompositionId(id) ? 'its id is no lowercase UUID' : job.length > MAX_JOB_NAME_LENGTH ? `its name is longer than ${MAX_JOB_NAME_LENGTH} characters, the most a store keeps` : (await this.#deps.driver.composition?.()) === undefined ? `the ${this.#deps.connection} queue connection cannot keep job results` : undefined;
+    const why = !isCompositionId(id)
+      ? 'its id is no lowercase UUID'
+      : job.length > MAX_JOB_NAME_LENGTH
+        ? `its name is longer than ${MAX_JOB_NAME_LENGTH} characters, the most a store keeps`
+        : (await this.#deps.driver.composition?.()) === undefined
+          ? `the ${this.#deps.connection} queue connection cannot keep job results`
+          : undefined;
+
     if (why === undefined) return true;
     const key = `${job}\0${why}`;
+
     if (!this.#warnedNoStore.has(key)) {
       this.#warnedNoStore.add(key);
-      guardedLog(() => this.#deps.logger.child({ job }).warn(`The result of ${job.length > MAX_JOB_NAME_LENGTH ? `${job.slice(0, 40)}…` : job} is not stored: ${why} (see docs/queues.md#job-results).`));
+      guardedLog(() =>
+        this.#deps.logger
+          .child({ job })
+          .warn(
+            `The result of ${job.length > MAX_JOB_NAME_LENGTH ? `${job.slice(0, 40)}…` : job} is not stored: ${why} (see docs/queues.md#job-results).`,
+          ),
+      );
     }
+
     return false;
   }
 
@@ -1712,38 +2450,49 @@ export class Worker {
   #claims(list: readonly string[] | undefined): { next(excluded: ReadonlySet<string>): Promise<ReservedJob | undefined> } {
     const { driver } = this.#deps;
     const every = !list || list.every((queue) => queue === '*'); // also an empty list
+
     if (every) {
       const any = this.#any([]);
+
       return { next: (excluded) => any(excluded) };
     }
+
     const named = list.filter((queue) => queue !== '*');
     const steps: ((excluded: ReadonlySet<string>) => Promise<ReservedJob | undefined>)[] = [];
     let group: string[] = [];
     const flush = () => {
       if (group.length === 0) return;
       const queues = group;
+
       // A group whose queues are all excluded is skipped: the next one is taken from, in order.
       steps.push(async (excluded) => {
         const open = queues.filter((queue) => !excluded.has(queue));
+
         return open.length === 0 ? undefined : driver.reserve(open);
       });
       group = [];
     };
+
     for (const queue of list) {
       if (queue !== '*') {
         group.push(queue);
         continue;
       }
+
       flush();
       steps.push(this.#any(named));
     }
+
     flush();
+
     return {
       next: async (excluded) => {
         for (const step of steps) {
           const job = await step(excluded);
+
           if (job) return job;
         }
+
         return undefined;
       },
     };
@@ -1755,18 +2504,33 @@ export class Worker {
    */
   #any(except: readonly string[]): (excluded: ReadonlySet<string>) => Promise<ReservedJob | undefined> {
     const { driver } = this.#deps;
+
     if (driver.reserveAny) return (excluded) => driver.reserveAny!(excluded.size === 0 ? except : [...except, ...excluded]);
-    if (!driver.queues) throw new Error('This queue driver can neither claim from every queue (reserveAny) nor list its queues (queues) — name the queues: --queue=mail,default.');
+    if (!driver.queues)
+      throw new Error(
+        'This queue driver can neither claim from every queue (reserveAny) nor list its queues (queues) — name the queues: --queue=mail,default.',
+      );
     let known: { queues: readonly string[]; at: number } | undefined;
     let last: string | undefined;
+
     return async (excluded) => {
-      if (!known || performance.now() - known.at >= 1000) known = { queues: (await driver.queues()).filter((queue) => !except.includes(queue)), at: performance.now() };
+      if (!known || performance.now() - known.at >= 1000)
+        known = { queues: (await driver.queues()).filter((queue) => !except.includes(queue)), at: performance.now() };
       const open = known.queues.filter((queue) => !excluded.has(queue));
+
       if (open.length === 0) return undefined;
-      const start = last === undefined ? 0 : Math.max(0, open.findIndex((queue) => queue > last!));
+      const start =
+        last === undefined
+          ? 0
+          : Math.max(
+              0,
+              open.findIndex((queue) => queue > last!),
+            );
       const job = await driver.reserve([...open.slice(start), ...open.slice(0, start)]);
+
       if (job) last = job.queue;
       else known = undefined;
+
       return job;
     };
   }
@@ -1778,27 +2542,33 @@ export class Worker {
    */
   #others(options: WorkOptions, every: number | false, paused: () => ReadonlySet<string>): { look(): Promise<void> } {
     const list = options.queues ?? [];
+
     if (every === false || list.length === 0 || list.includes('*')) return { look: async () => {} };
     const taken = new Set(list);
     const { driver, logger, connection } = this.#deps;
     let last = Number.NEGATIVE_INFINITY;
     let waiting = new Set<string>();
     const named = new Set<string>();
+
     return {
       look: async () => {
         if (performance.now() - last < every * 1000) return;
         last = performance.now();
         const now = new Set<string>();
+
         try {
           for (const queue of await driver.queues()) {
             if (taken.has(queue) || named.has(queue) || paused().has(queue)) continue;
             const counts = driver.counts ? await driver.counts(queue) : { ready: await driver.size(queue), reserved: 0 };
+
             if (counts.ready > 0 && counts.reserved === 0) now.add(queue);
           }
         } catch (error) {
           logger.debug(`Could not look at the other queues: ${this.#message(error)}`);
+
           return;
         }
+
         for (const queue of now) {
           if (!waiting.has(queue)) continue;
           named.add(queue);
@@ -1808,6 +2578,7 @@ export class Worker {
             { queue, connection },
           );
         }
+
         waiting = now;
       },
     };
@@ -1822,7 +2593,13 @@ export class Worker {
     try {
       await releaseUnique(this.#deps.runner.cache, record, moment);
     } catch (error) {
-      guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid }).warn(`Could not free the unique lock of ${record.job} (it expires after ${record.unique?.for}s): ${this.#message(error)}`));
+      guardedLog(() =>
+        this.#deps.logger
+          .child({ job: record.job, jobId: record.uuid })
+          .warn(
+            `Could not free the unique lock of ${record.job} (it expires after ${record.unique?.for}s): ${this.#message(error)}`,
+          ),
+      );
     }
   }
 
@@ -1833,8 +2610,14 @@ export class Worker {
       await this.#deps.events(event);
     } catch (error) {
       // A `JobQueued` names the job handed on, which is not the one running.
-      const bindings = event instanceof JobQueued ? { dispatched: event.job, dispatchedId: event.jobId } : { job: event.job, jobId: event.jobId, attempt: event.attempt };
-      guardedLog(() => this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(error)}`));
+      const bindings =
+        event instanceof JobQueued
+          ? { dispatched: event.job, dispatchedId: event.jobId }
+          : { job: event.job, jobId: event.jobId, attempt: event.attempt };
+
+      guardedLog(() =>
+        this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#message(error)}`),
+      );
     }
   }
 
@@ -1867,14 +2650,22 @@ export class Worker {
         ...compositionReads(source),
         addToBatch: (id, jobs, inherit) => addToBatch(source, reserved.queue, id, jobs, inherit.priority),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
-        ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
+        ...(this.#deps.retryAfterSeconds === undefined
+          ? {}
+          : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
         ...(claim.locks ? { locks: claim.locks } : {}),
         // A job unique until processing frees its key when its `handle()` is about to run, not before the middleware: an attempt held back keeps it.
         started: () => this.#releaseUnique(prepared.record, 'processing'),
         // A lost claim and a stop end the attempt without the job having failed: a middleware that counts errors leaves them out.
         interruption: (reason) => reason instanceof JobClaimLostError || reason instanceof WorkerStoppingError,
         bookkeeping: (error) =>
-          guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).warn(`A middleware of ${prepared.record.job} could not do its bookkeeping in the cache: ${this.#message(error)}`, { queue: reserved.queue })),
+          guardedLog(() =>
+            this.#deps.logger
+              .child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts })
+              .warn(`A middleware of ${prepared.record.job} could not do its bookkeeping in the cache: ${this.#message(error)}`, {
+                queue: reserved.queue,
+              }),
+          ),
       })
       .then(
         (attempted) => ({ kind: 'done' as const, ...attempted }),
@@ -1883,12 +2674,15 @@ export class Worker {
     const wait = (ms: number) => pause(ms, timers.signal);
     const timedOut = wait(timeout * 1000).then((elapsed) => {
       if (elapsed) abort.abort(new JobTimeoutError(`${prepared.record.job} timed out after ${timeout}s`));
+
       return elapsed;
     });
-    const stuck = timedOut.then((elapsed) => (elapsed ? wait(grace * 1000) : false)).then((elapsed) => (elapsed ? ({ kind: 'stuck', claimLost: false } as const) : undefined));
-    const stopped = stopRequested(options.signal, timers.signal).then((requested) => (requested ? wait(grace * 1000) : false)).then((elapsed) =>
-      elapsed ? ({ kind: 'interrupted' } as const) : undefined,
-    );
+    const stuck = timedOut
+      .then((elapsed) => (elapsed ? wait(grace * 1000) : false))
+      .then((elapsed) => (elapsed ? ({ kind: 'stuck', claimLost: false } as const) : undefined));
+    const stopped = stopRequested(options.signal, timers.signal)
+      .then((requested) => (requested ? wait(grace * 1000) : false))
+      .then((elapsed) => (elapsed ? ({ kind: 'interrupted' } as const) : undefined));
 
     // A lost claim aborts `job.signal` too. The job gets `grace` to stop, but not past the end of the last confirmed claim (less the loop's margin):
     // another worker may take the job from then on, and `onStuck` must end this process before.
@@ -1896,13 +2690,18 @@ export class Worker {
       .then((requested) => {
         if (!requested) return false;
         abort.abort(claim.lost.signal.reason);
-        const until = claim.keeper ? claim.keeper.confirmedEnd - (this.#margin() ?? 0) - performance.now() : Number.POSITIVE_INFINITY;
+        const until = claim.keeper
+          ? claim.keeper.confirmedEnd - (this.#margin() ?? 0) - performance.now()
+          : Number.POSITIVE_INFINITY;
+
         return wait(Math.max(0, Math.min(grace * 1000, until)));
       })
       .then((elapsed) => (elapsed ? ({ kind: 'stuck', claimLost: true } as const) : undefined));
 
     // The worker needs the claim of a stuck job's neighbours back before that claim runs out: no more waiting for `grace`.
-    const givenBack = stopRequested(options.interrupt, timers.signal).then((requested) => (requested ? ({ kind: 'interrupted' } as const) : undefined));
+    const givenBack = stopRequested(options.interrupt, timers.signal).then((requested) =>
+      requested ? ({ kind: 'interrupted' } as const) : undefined,
+    );
 
     try {
       type First = Awaited<typeof running> | { kind: 'stuck'; claimLost: boolean } | { kind: 'interrupted' };
@@ -1913,6 +2712,7 @@ export class Worker {
         stopped.then((value) => value ?? never<First>()),
         givenBack.then((value) => value ?? never<First>()),
       ]);
+
       if (first.kind === 'stuck') {
         // A stuck job sends no more heartbeats, and `onStuck` (which ends the process) must run before its claim runs out.
         claim.keeper?.halt();
@@ -1923,15 +2723,27 @@ export class Worker {
             : `${prepared.record.job} ignored its timeout of ${timeout}s and did not stop within ${grace}s more (job.signal aborted). ` +
                 `Node cannot cancel a running promise, so this worker must end; the job runs again once retryAfterSeconds is over (attempt ${reserved.attempts} of ${prepared.record.tries}).`,
         );
+
         // A sink that fails must not keep onStuck from running (`process()` calls it), nor the run from ending with this error.
-        guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).error(error.message));
+        guardedLog(() =>
+          this.#deps.logger
+            .child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts })
+            .error(error.message),
+        );
         throw error;
       }
+
       if (first.kind === 'interrupted') abort.abort(new WorkerStoppingError('the worker is stopping'));
-      if (first.kind === 'error' && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !(first.error instanceof JobTimeoutError)) {
+      if (
+        first.kind === 'error' &&
+        abort.signal.aborted &&
+        abort.signal.reason instanceof JobTimeoutError &&
+        !(first.error instanceof JobTimeoutError)
+      ) {
         // The job stopped because of its timeout: say so, with what it threw as the cause.
         return { kind: 'error', error: new JobTimeoutError(abort.signal.reason.message, { cause: first.error }) };
       }
+
       return first;
     } finally {
       timers.abort();
@@ -1944,104 +2756,244 @@ export class Worker {
    * then it is failed with the reason. It never runs here, and a worker that dies during the wait cannot use up its tries.
    * One without a readable id or time cannot be held (nothing to bound the wait, nothing to key the warning): it fails at once.
    */
-  async #hold(reserved: ReservedJob, prepared: Extract<Prepared, { kind: 'foreign' }>, attempt: { readonly attempt: number; readonly queue: string; readonly connection: string }, claim: Claim): Promise<Outcome> {
+  async #hold(
+    reserved: ReservedJob,
+    prepared: Extract<Prepared, { kind: 'foreign' }>,
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string },
+    claim: Claim,
+  ): Promise<Outcome> {
     const { envelope, record, reason } = prepared;
     const name = envelope.job ?? '?';
     const error = new Error(reason);
     const failNow = async (cause: Error, how: string): Promise<Outcome> => {
       // A failed job is recorded before the driver is asked, and the record is not tied to the claim: the claim must be held.
       if (!(await this.#holds(claim))) return this.#lost(reserved, name, claim);
-      const fail = () => this.#fail(reserved, record, cause, how, undefined, { ...(envelope.uuid === undefined ? {} : { uuid: envelope.uuid }), job: name }, prepared.issues ? schemaMismatch(name, prepared.issues) : undefined);
+      const fail = () =>
+        this.#fail(
+          reserved,
+          record,
+          cause,
+          how,
+          undefined,
+          { ...(envelope.uuid === undefined ? {} : { uuid: envelope.uuid }), job: name },
+          prepared.issues ? schemaMismatch(name, prepared.issues) : undefined,
+        );
+
       await (record ? this.#deps.runner.unrunnable(record, attempt, cause, fail) : fail());
+
       return 'failed';
     };
     const id = envelope.uuid;
-    if (id === undefined) return failNow(new Error(`${reason} It has no readable id, so it cannot be held for a worker that knows it.`), ' at once (it cannot run)');
+
+    if (id === undefined)
+      return failNow(
+        new Error(`${reason} It has no readable id, so it cannot be held for a worker that knows it.`),
+        ' at once (it cannot run)',
+      );
     const now = this.#deps.clock.now();
     const { dispatchedAt, availableAt } = envelope;
+
     // A time ahead of this clock by more than a skew is a forged or broken record: held by it, it would wait far past six hours.
-    if (dispatchedAt === undefined || dispatchedAt > now + CLOCK_SKEW_MS || (availableAt !== undefined && availableAt > now + CLOCK_SKEW_MS)) {
-      return failNow(new Error(`${reason} Its dispatch time cannot be read, so it cannot be held for a worker that knows it.`), ' at once (it cannot run)');
+    if (
+      dispatchedAt === undefined ||
+      dispatchedAt > now + CLOCK_SKEW_MS ||
+      (availableAt !== undefined && availableAt > now + CLOCK_SKEW_MS)
+    ) {
+      return failNow(
+        new Error(`${reason} Its dispatch time cannot be read, so it cannot be held for a worker that knows it.`),
+        ' at once (it cannot run)',
+      );
     }
+
     const age = Math.max(0, (now - Math.max(dispatchedAt, availableAt ?? 0)) / 1000);
+
     if (age > FOREIGN_LIMIT_SECONDS) {
-      return failNow(new Error(withCode('Q2', `${withoutCode(reason)} No worker could run it within ${FOREIGN_LIMIT_SECONDS / 3600} hours.`)), ' (no worker could run it in time)');
+      return failNow(
+        new Error(withCode('Q2', `${withoutCode(reason)} No worker could run it within ${FOREIGN_LIMIT_SECONDS / 3600} hours.`)),
+        ' (no worker could run it in time)',
+      );
     }
+
     const delay = holdDelaySeconds(age);
+
     // Holding gives the attempt back: like a claim that waited, it needs no live claim, only no renewal that could still land after it.
     if (!(await this.#refundable(claim))) return this.#lost(reserved, name, claim);
     const release = async () => {
       await this.#deps.driver.release(reserved, delay, { refund: true });
       if (!this.#warnedAbout(id)) {
-        guardedLog(() => this.#deps.logger.child({ job: name, jobId: id, attempt: reserved.attempts }).warn(`Holding ${name}: ${this.#message(error)} It waits for a worker that can run it, again in ${delay}s.`, { queue: reserved.queue }));
+        guardedLog(() =>
+          this.#deps.logger
+            .child({ job: name, jobId: id, attempt: reserved.attempts })
+            .warn(`Holding ${name}: ${this.#message(error)} It waits for a worker that can run it, again in ${delay}s.`, {
+              queue: reserved.queue,
+            }),
+        );
       }
-      await this.#emit(new JobReleased({ connection: this.#deps.connection, queue: reserved.queue, job: name, jobId: id, attempt: reserved.attempts, delaySeconds: delay, reason: 'unknown' }));
+
+      await this.#emit(
+        new JobReleased({
+          connection: this.#deps.connection,
+          queue: reserved.queue,
+          job: name,
+          jobId: id,
+          attempt: reserved.attempts,
+          delaySeconds: delay,
+          reason: 'unknown',
+        }),
+      );
     };
+
     await (record ? this.#deps.runner.unrunnable(record, attempt, error, release) : release());
+
     return 'released';
   }
 
   /** Whether this process warned about the capped backoff of `id` already; remembers it. Same bound as `#warnedAbout`. */
   #warnedCappedAbout(id: string): boolean {
     const known = this.#warnedCapped.delete(id);
+
     this.#warnedCapped.add(id);
     if (this.#warnedCapped.size > 1000) this.#warnedCapped.delete(this.#warnedCapped.values().next().value!);
+
     return known;
   }
 
   /** Whether this process gave `id` back for a claim that waited already; remembers it. Same bound as `#warnedAbout`. */
   #warnedWaitingAbout(id: string): boolean {
     const known = this.#warnedWaiting.delete(id);
+
     this.#warnedWaiting.add(id);
     if (this.#warnedWaiting.size > 1000) this.#warnedWaiting.delete(this.#warnedWaiting.values().next().value!);
+
     return known;
   }
 
   /** Whether this process warned about `id` already; remembers it. The newest thousand are kept, the oldest forgotten. */
   #warnedAbout(id: string): boolean {
     const known = this.#warned.delete(id);
+
     this.#warned.add(id);
     if (this.#warned.size > 1000) this.#warned.delete(this.#warned.values().next().value!);
+
     return known;
   }
 
-  async #retryOrFail(reserved: ReservedJob, prepared: Extract<Prepared, { kind: 'ready' }>, error: unknown, ms: number | undefined, reason: 'error', final: FinalContext): Promise<Outcome> {
+  async #retryOrFail(
+    reserved: ReservedJob,
+    prepared: Extract<Prepared, { kind: 'ready' }>,
+    error: unknown,
+    ms: number | undefined,
+    reason: 'error',
+    final: FinalContext,
+  ): Promise<Outcome> {
     const { record } = prepared;
     const context = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
     const { maxExceptions } = prepared.job;
     // Read from the stored record; a driver that keeps no count starts from 0 on every attempt.
     const exceptions = (record.exceptions ?? 0) + 1;
+
     if (reserved.attempts < record.tries && maxExceptions !== undefined && exceptions >= maxExceptions) {
-      await this.#fail(reserved, record, error, ` after it threw ${exceptions} time${exceptions === 1 ? '' : 's'} (maxExceptions ${maxExceptions})`, ms, undefined, undefined, final);
+      await this.#fail(
+        reserved,
+        record,
+        error,
+        ` after it threw ${exceptions} time${exceptions === 1 ? '' : 's'} (maxExceptions ${maxExceptions})`,
+        ms,
+        undefined,
+        undefined,
+        final,
+      );
+
       return 'failed';
     }
+
     if (reserved.attempts < record.tries) {
       const child = () => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
-      const delay = retryDelayOf(prepared.job, record, reserved.attempts, error, (problem, cause) =>
-        guardedLog(() => child().warn(`Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${this.#message(cause)}`}`, context)),
+      const delay = retryDelayOf(
+        prepared.job,
+        record,
+        reserved.attempts,
+        error,
+        (problem, cause) =>
+          guardedLog(() =>
+            child().warn(
+              `Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${this.#message(cause)}`}`,
+              context,
+            ),
+          ),
         (uuid) => !this.#warnedCappedAbout(uuid),
       );
       const now = this.#deps.clock.now();
       const retryFor = retryForOf(prepared.job);
+
       if (retryFor !== undefined && now + Math.round(delay * 1000) >= record.dispatchedAt + retryFor * 1000) {
-        await this.#fail(reserved, record, error, ` (its retryFor of ${retryFor}s ends before the next attempt)`, ms, undefined, undefined, final);
+        await this.#fail(
+          reserved,
+          record,
+          error,
+          ` (its retryFor of ${retryFor}s ends before the next attempt)`,
+          ms,
+          undefined,
+          undefined,
+          final,
+        );
+
         return 'failed';
       }
-      await this.#deps.driver.release(reserved, delay, { availableAt: now + Math.round(delay * 1000), ...(maxExceptions === undefined ? {} : { exceptions }) });
-      guardedLog(() => child().warn(`Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${this.#message(error)}`, context));
-      await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: delay, reason, ...(ms === undefined ? {} : { ms }) }));
+
+      await this.#deps.driver.release(reserved, delay, {
+        availableAt: now + Math.round(delay * 1000),
+        ...(maxExceptions === undefined ? {} : { exceptions }),
+      });
+      guardedLog(() =>
+        child().warn(
+          `Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${this.#message(error)}`,
+          context,
+        ),
+      );
+      await this.#emit(
+        new JobReleased({
+          ...this.#about(reserved, record),
+          attempt: reserved.attempts,
+          delaySeconds: delay,
+          reason,
+          ...(ms === undefined ? {} : { ms }),
+        }),
+      );
+
       return 'released';
     }
-    await this.#fail(reserved, record, error, record.tries > 1 ? ` after ${record.tries} attempts` : '', ms, undefined, undefined, final);
+
+    await this.#fail(
+      reserved,
+      record,
+      error,
+      record.tries > 1 ? ` after ${record.tries} attempts` : '',
+      ms,
+      undefined,
+      undefined,
+      final,
+    );
+
     return 'failed';
   }
 
   /** `identity`: what a payload that is no record says about itself — its id, name and unique lock label the failure. */
   /** `reported`: what the error reporters are told instead of `error`, when its text quotes the payload. */
   /** `final`: the job and its readable payload — its `failed()` is called, if this worker removed the job; without it (a payload that cannot run) nothing is. */
-  async #fail(reserved: ReservedJob, record: JobRecord | undefined, error: unknown, how: string, ms?: number, identity?: RecordIdentity, reported?: Error, final?: FinalContext): Promise<void> {
+  async #fail(
+    reserved: ReservedJob,
+    record: JobRecord | undefined,
+    error: unknown,
+    how: string,
+    ms?: number,
+    identity?: RecordIdentity,
+    reported?: Error,
+    final?: FinalContext,
+  ): Promise<void> {
     const name = record?.job ?? identity?.job ?? '?';
     const uuid = record?.uuid ?? identity?.uuid ?? crypto.randomUUID();
+
     // Recorded first, then removed: a crash in between runs the job once more (at-least-once), it never vanishes.
     await this.#deps.failed.record({
       uuid,
@@ -2055,56 +3007,106 @@ export class Worker {
     // A member that fails for good ends for its batch in the same step; only a connection that keeps batches takes the settlement.
     const batch = this.#batchSettlement(record, 'failed');
     // The failure of a flow's parent is noted on the flow with it, so the flow stays until `--failed-hours` after the failure.
-    const stores = batch !== undefined || record?.parentOf !== undefined ? (await this.#deps.driver.composition?.()) !== undefined : false;
+    const stores =
+      batch !== undefined || record?.parentOf !== undefined ? (await this.#deps.driver.composition?.()) !== undefined : false;
     const counted = stores ? batch : undefined;
-    const write = (given: Settlement | undefined) => (given ? this.#deps.driver.fail(reserved, given) : this.#deps.driver.fail(reserved));
+    const write = (given: Settlement | undefined) =>
+      given ? this.#deps.driver.fail(reserved, given) : this.#deps.driver.fail(reserved);
     let removed: boolean;
     let uncounted = false;
+
     try {
       removed = await this.#settled(record, counted, write, undefined, stores ? record?.parentOf : undefined);
     } catch (refused) {
       // Only a store that cannot count the failure now, but a newer release could, ends here; anything else is the caller's and the claim stays held. The entry above carries the real error already.
       // The job leaves the queue under the same claim, uncounted, and `queue:retry` brings it back once every worker reads the batch: holding it instead would loop on a store that may refuse for good.
       if (!(refused instanceof BatchRefusedError) || counted === undefined) throw refused;
-      if (!this.#warnedAbout(`settlement:${counted.id}`)) guardedLog(() => this.#deps.logger.child({ job: name, jobId: uuid }).warn(`The store refused to count the failure of ${name} for the batch ${counted.id} (${this.#message(refused)}) — the job fails without being counted: queue:retry it once every worker runs the newer release.`));
+      if (!this.#warnedAbout(`settlement:${counted.id}`))
+        guardedLog(() =>
+          this.#deps.logger
+            .child({ job: name, jobId: uuid })
+            .warn(
+              `The store refused to count the failure of ${name} for the batch ${counted.id} (${this.#message(refused)}) — the job fails without being counted: queue:retry it once every worker runs the newer release.`,
+            ),
+        );
       uncounted = true;
       removed = await write(undefined);
     }
+
     // Another worker holds the job now: it records, reports and calls failed() for its own end of the job.
     if (uncounted && !removed) return;
     const dropped = record?.chain?.length ? ` — the ${record.chain.length} job(s) chained after it will not run` : '';
     const bindings = { job: name, ...(record || identity?.uuid ? { jobId: uuid } : {}), attempt: reserved.attempts };
     const fields = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
     const line = `Failed ${name}${how}${dropped}: ${this.#message(error)}`;
+
     guardedLog(() => {
       if (this.#deps.errors && record?.fromReporter !== true) {
         // The payload is not in the context: only who ran where.
-        const context = { job: name, jobId: uuid, queue: reserved.queue, connection: this.#deps.connection, attempt: String(reserved.attempts) };
-        this.#deps.errors.report(reported ?? withoutValues(name, error), { source: 'job', context, log: { message: line, bindings, fields: { channel: 'queue', ...fields } } });
+        const context = {
+          job: name,
+          jobId: uuid,
+          queue: reserved.queue,
+          connection: this.#deps.connection,
+          attempt: String(reserved.attempts),
+        };
+
+        this.#deps.errors.report(reported ?? withoutValues(name, error), {
+          source: 'job',
+          context,
+          log: { message: line, bindings, fields: { channel: 'queue', ...fields } },
+        });
       } else {
         return this.#deps.logger.child(bindings).error(line, fields);
       }
     });
     // A unique job that failed for good is done: a new one with its key may be queued.
     const locked = record ?? (identity?.unique ? ({ uuid, job: name, unique: identity.unique } as JobRecord) : undefined);
+
     if (removed && locked) await this.#releaseUnique(locked, 'done');
     // Only the worker that removed the job calls it: with a lost claim another one holds the job and calls it (or finishes the job).
     if (final && removed) await this.#callFailed(final, reserved, name, error, bindings);
-    await this.#emit(new JobFailed({ connection: this.#deps.connection, queue: reserved.queue, job: name, jobId: uuid, attempt: reserved.attempts, error: error instanceof Error ? error : new Error(String(error)) }));
+    await this.#emit(
+      new JobFailed({
+        connection: this.#deps.connection,
+        queue: reserved.queue,
+        job: name,
+        jobId: uuid,
+        attempt: reserved.attempts,
+        error: error instanceof Error ? error : new Error(String(error)),
+      }),
+    );
   }
 
   /**
    * The job's `failed()`, bounded like an attempt: at the job's timeout its `job.signal` aborts; one that has not settled a grace
    * period later (or when a stop request has waited that long) is no longer waited for. What it throws is logged, masked; nothing stops the worker.
    */
-  async #callFailed({ prepared, grace, signal, stoppedAt }: FinalContext, reserved: ReservedJob, name: string, error: unknown, bindings: Record<string, unknown>): Promise<void> {
+  async #callFailed(
+    { prepared, grace, signal, stoppedAt }: FinalContext,
+    reserved: ReservedJob,
+    name: string,
+    error: unknown,
+    bindings: Record<string, unknown>,
+  ): Promise<void> {
     const timeout = timeoutOf(prepared.job);
     const abort = new AbortController();
     const timers = new AbortController();
     // The child logger is built inside the guard: a logger whose child() throws costs neither failed() nor JobFailed.
-    const log = (message: string): void => guardedLog(() => this.#deps.logger.child(bindings).error(message, { queue: reserved.queue }));
+    const log = (message: string): void =>
+      guardedLog(() => this.#deps.logger.child(bindings).error(message, { queue: reserved.queue }));
     const running = this.#deps.runner
-      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, ...compositionReads(this.#source()) }, error)
+      .failed(
+        prepared,
+        {
+          attempt: reserved.attempts,
+          queue: reserved.queue,
+          connection: this.#deps.connection,
+          signal: abort.signal,
+          ...compositionReads(this.#source()),
+        },
+        error,
+      )
       .then(
         () => undefined,
         (thrown: unknown) => log(`failed() of ${name} threw: ${this.#message(thrown)}`),
@@ -2113,19 +3115,32 @@ export class Worker {
     const late = wait(timeout * 1000)
       .then((elapsed) => {
         if (elapsed) abort.abort(new JobTimeoutError(`failed() of ${name} timed out after ${timeout}s`));
+
         return elapsed ? wait(grace * 1000) : false;
       })
       .then((elapsed) => (elapsed ? timeout : undefined));
     // Since the stop the attempt has used part of `grace`: `failed()` gets what is left, so both together never exceed it.
     const stopped = stopRequested(signal, timers.signal)
-      .then((requested) => (requested ? wait(Math.max(0, grace * 1000 - (performance.now() - (stoppedAt() ?? performance.now())))) : false))
+      .then((requested) =>
+        requested ? wait(Math.max(0, grace * 1000 - (performance.now() - (stoppedAt() ?? performance.now())))) : false,
+      )
       .then((elapsed) => {
         if (elapsed) abort.abort(new JobTimeoutError('the worker is stopping'));
+
         return elapsed ? 0 : undefined;
       });
+
     try {
-      const waited = await Promise.race([running.then(() => undefined), late.then((v) => v ?? never<number>()), stopped.then((v) => v ?? never<number>())]);
-      if (waited !== undefined) log(`failed() of ${name} did not finish within ${waited === 0 ? `${grace}s of the stop request` : `its timeout of ${timeout}s and ${grace}s more`}; the worker does not wait for it`);
+      const waited = await Promise.race([
+        running.then(() => undefined),
+        late.then((v) => v ?? never<number>()),
+        stopped.then((v) => v ?? never<number>()),
+      ]);
+
+      if (waited !== undefined)
+        log(
+          `failed() of ${name} did not finish within ${waited === 0 ? `${grace}s of the stop request` : `its timeout of ${timeout}s and ${grace}s more`}; the worker does not wait for it`,
+        );
     } finally {
       timers.abort();
     }
@@ -2140,6 +3155,7 @@ export class Worker {
 /** An error that carries schema issues (a payload that no longer matches, a notification's data) is reported by its fields only: the issues quote the values. @internal */
 export function withoutValues(job: string, error: unknown): unknown {
   const issues = typeof error === 'object' && error !== null ? (error as { issues?: unknown }).issues : undefined;
+
   return Array.isArray(issues) && issues.length > 0 ? schemaMismatch(job, issues) : error;
 }
 
@@ -2147,6 +3163,7 @@ export function withoutValues(job: string, error: unknown): unknown {
 function stopRequested(signal: AbortSignal | undefined, cancel: AbortSignal): Promise<boolean> {
   if (!signal) return Promise.resolve(false);
   if (signal.aborted) return Promise.resolve(true);
+
   return new Promise((resolve) => {
     const done = (value: boolean) => {
       signal.removeEventListener('abort', onStop);
@@ -2155,6 +3172,7 @@ function stopRequested(signal: AbortSignal | undefined, cancel: AbortSignal): Pr
     };
     const onStop = () => done(true);
     const onCancel = () => done(false);
+
     signal.addEventListener('abort', onStop, { once: true });
     cancel.addEventListener('abort', onCancel, { once: true });
   });

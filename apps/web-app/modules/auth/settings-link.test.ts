@@ -19,10 +19,18 @@ const page = { headers: { accept: 'text/html' } };
 const current = '<a href="/settings/security" aria-current="page"';
 
 describe('the header’s Settings link', { timeout: 30_000 }, () => {
-  it.each(['/settings/security', '/settings/two-factor', '/settings/passkeys', '/settings/tokens'])('is marked current on %s', async (path) => {
-    const ada = await app.factory(UserFactory).create();
-    // A fresh sign-in counts as the password confirmation the settings pages ask for.
-    const login = await app.post('/login', { form: { email: ada.email, password: 'password' } });
-    await app.withCookie(cookieNames(app).session, login.cookie(cookieNames(app).session)!).get(path, page).assertOk().assertServerRendered().assertSee(current);
-  });
+  it.each(['/settings/security', '/settings/two-factor', '/settings/passkeys', '/settings/tokens'])(
+    'is marked current on %s',
+    async (path) => {
+      const ada = await app.factory(UserFactory).create();
+      // A fresh sign-in counts as the password confirmation the settings pages ask for.
+      const login = await app.post('/login', { form: { email: ada.email, password: 'password' } });
+      await app
+        .withCookie(cookieNames(app).session, login.cookie(cookieNames(app).session)!)
+        .get(path, page)
+        .assertOk()
+        .assertServerRendered()
+        .assertSee(current);
+    },
+  );
 });

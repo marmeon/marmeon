@@ -40,6 +40,7 @@ export interface CheckReport {
 /** The report of a check that ran: its status is the worst of `problems`. */
 export function reportOf(name: string, problems: readonly CheckProblem[], ms: number): CheckReport {
   const status = problems.some((problem) => problem.severity === 'error') ? 'failed' : problems.length > 0 ? 'warning' : 'passed';
+
   return { name, status, ms, problems };
 }
 
@@ -51,17 +52,22 @@ export function unrunReport(name: string, status: 'skipped' | 'error', reason: s
 /** The exit code of `marmeon check`: 1 when any check found an error, else 3 when one could not run, else 0. */
 export function exitCodeOf(reports: readonly CheckReport[]): 0 | 1 | 3 {
   if (reports.some((report) => report.status === 'failed')) return 1;
+
   return reports.some((report) => report.status === 'error') ? 3 : 0;
 }
 
 /** `text` with control characters (a file name can hold them, and a terminal obeys them) written as `\xNN`; line feeds and tabs stay when `keepWhitespace` (a carriage return can overwrite the line before it, so it never does). */
 export function escapeControl(text: string, keepWhitespace = false): string {
   let escaped = '';
+
   for (const character of text) {
     const code = character.codePointAt(0)!;
     const control = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-    escaped += control && !(keepWhitespace && (code === 9 || code === 10)) ? `\\x${code.toString(16).padStart(2, '0')}` : character;
+
+    escaped +=
+      control && !(keepWhitespace && (code === 9 || code === 10)) ? `\\x${code.toString(16).padStart(2, '0')}` : character;
   }
+
   return escaped;
 }
 

@@ -26,11 +26,13 @@ type Importer = (url: string) => Promise<Record<string, any>>;
  */
 export function testImporter(url: string): Importer | undefined {
   const importer = (globalThis as Record<symbol, unknown>)[TEST_IMPORT];
+
   if (typeof importer !== 'function' || environment.isProtected()) return undefined;
   try {
     // An installed package is not routed: a test's `vi.mock` of one must not reach discovery's own import of it. The real path decides — a
     // workspace package is linked into `node_modules`, and a link into an installed package leads back there.
     const segments = realpathSync.native(fileURLToPath(url)).split(sep === '\\' ? /[\\/]/ : sep);
+
     return segments.some((segment) => segment.toLowerCase() === 'node_modules') ? undefined : (importer as Importer);
   } catch {
     // not a file, or one that cannot be read: Node's import says why
@@ -51,13 +53,16 @@ const packageModules = new Map<string, Promise<Record<string, any>>>();
  */
 export function importModule(url: string): { module: Promise<Record<string, any>>; routed: boolean } {
   const importer = testImporter(url);
+
   if (importer) return { module: importer(url), routed: true };
   let module = packageModules.get(url);
+
   if (!module) {
     module = import(url) as Promise<Record<string, any>>;
     packageModules.set(url, module);
     module.catch(() => packageModules.delete(url));
   }
+
   return { module, routed: false };
 }
 
@@ -66,7 +71,11 @@ export function importModule(url: string): { module: Promise<Record<string, any>
  * of its own here, so the caller's own `import()` stays the one that runs (docs/vite.md#packages-of-your-workspace).
  * @internal
  */
-export function importPackage(url: string, load: (url: string) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+export function importPackage(
+  url: string,
+  load: (url: string) => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
   const importer = testImporter(url);
+
   return importer ? importer(url) : load(url);
 }

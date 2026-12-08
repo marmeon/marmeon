@@ -6,6 +6,7 @@ export class FakeMailer implements Mailer {
   constructor(clock: Clock) {
     this.#clock = clock;
   }
+
   send(to: string) {
     return `fake → ${to} at ${this.#clock.now()}`;
   }

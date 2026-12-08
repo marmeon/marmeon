@@ -37,7 +37,10 @@ export function sourceLinks(source: string): { links: SourceLink[] } | { problem
     } else if (token.type === 'inline') {
       if (token.map) units.push({ map: token.map, children: token.children ?? [] });
       else if (row) row.children.push(...(token.children ?? []));
-      else return { problem: `a block the scanner cannot place (near "${token.content.slice(0, 30).replace(/\s+/g, ' ')}") — write links inline: [text](target)` };
+      else
+        return {
+          problem: `a block the scanner cannot place (near "${token.content.slice(0, 30).replace(/\s+/g, ' ')}") — write links inline: [text](target)`,
+        };
     }
   }
   for (const unit of units) {
@@ -54,7 +57,9 @@ export function sourceLinks(source: string): { links: SourceLink[] } | { problem
         continue;
       }
       const near = link ? source.slice(Math.max(0, link.start - 20), link.end + 10) : (rendered?.href ?? '');
-      return { problem: `a link the source and the renderer read differently (near "${near.replace(/\s+/g, ' ')}") — write links inline: [text](target)` };
+      return {
+        problem: `a link the source and the renderer read differently (near "${near.replace(/\s+/g, ' ')}") — write links inline: [text](target)`,
+      };
     }
   }
   return { links };
@@ -116,7 +121,8 @@ function renderedLinks(tokens: readonly Token[]): { kind: 'link' | 'image'; href
   const found: { kind: 'link' | 'image'; href: string }[] = [];
   const visit = (list: readonly Token[]) => {
     for (const token of list) {
-      if (token.type === 'link_open' && token.markup !== 'autolink') found.push({ kind: 'link', href: String(token.attrGet('href') ?? '') });
+      if (token.type === 'link_open' && token.markup !== 'autolink')
+        found.push({ kind: 'link', href: String(token.attrGet('href') ?? '') });
       else if (token.type === 'image') found.push({ kind: 'image', href: String(token.attrGet('src') ?? '') });
       if (token.children) visit(token.children);
     }

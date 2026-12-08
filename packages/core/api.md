@@ -243,7 +243,7 @@ export type ErrorReporterClass = new (...args: any[]) => ErrorReporter;
 // ErrorReports
 export declare class ErrorReports {
     #private;
-    report(error: unknown, { source, context, log }: {
+    report(error: unknown, { source, context, log, }: {
         source: ErrorReport['source'];
         context?: Readonly<Record<string, string>>;
         log?: false | {
@@ -716,7 +716,7 @@ declare const port: (message?: string) => EnvNumber;
 // string
 declare const string: () => EnvString;
 // url
-declare const url: ({ protocols, message }?: {
+declare const url: ({ protocols, message, }?: {
     readonly protocols?: readonly [string, ...string[]];
     readonly message?: string;
 }) => EnvBlock<string>;

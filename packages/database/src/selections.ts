@@ -1,4 +1,11 @@
-import { AliasNode, IdentifierNode, type Expression, type KyselyPlugin, type OperationNode, type RootOperationNode } from 'kysely';
+import {
+  AliasNode,
+  IdentifierNode,
+  type Expression,
+  type KyselyPlugin,
+  type OperationNode,
+  type RootOperationNode,
+} from 'kysely';
 import { isSecretSelection } from './secret-guard.ts';
 import type { SelectQuery } from './builder.ts';
 
@@ -9,9 +16,12 @@ import type { SelectQuery } from './builder.ts';
 export function selectionsOf(query: SelectQuery<any, any, any>): { selected: ReadonlySet<string>; secret: ReadonlySet<string> } {
   const selected = new Set<string>();
   const secret = new Set<string>();
+
   for (const { selection } of query.toOperationNode().selections ?? []) {
-    if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) (isSecretSelection(selection) ? secret : selected).add(selection.alias.name);
+    if (AliasNode.is(selection) && IdentifierNode.is(selection.alias))
+      (isSecretSelection(selection) ? secret : selected).add(selection.alias.name);
   }
+
   return { selected, secret };
 }
 
@@ -22,10 +32,19 @@ export function selectionsOf(query: SelectQuery<any, any, any>): { selected: Rea
  */
 export function selectedExpression(query: SelectQuery<any, any, any>, name: string): Expression<unknown> | undefined {
   const found: OperationNode[] = [];
+
   for (const { selection } of query.toOperationNode().selections ?? []) {
-    if (AliasNode.is(selection) && IdentifierNode.is(selection.alias) && selection.alias.name === name && !isSecretSelection(selection)) found.push(selection.node);
+    if (
+      AliasNode.is(selection) &&
+      IdentifierNode.is(selection.alias) &&
+      selection.alias.name === name &&
+      !isSecretSelection(selection)
+    )
+      found.push(selection.node);
   }
+
   const [node] = found;
+
   return found.length === 1 && node !== undefined ? { expressionType: undefined, toOperationNode: () => node } : undefined;
 }
 
@@ -44,7 +63,11 @@ class LeaveOut implements KyselyPlugin {
 
   transformQuery({ node }: { node: RootOperationNode }): RootOperationNode {
     if (node.kind !== 'SelectQueryNode' || !node.selections) return node;
-    const kept = node.selections.filter(({ selection }) => !(AliasNode.is(selection) && IdentifierNode.is(selection.alias) && this.#names.has(selection.alias.name)));
+    const kept = node.selections.filter(
+      ({ selection }) =>
+        !(AliasNode.is(selection) && IdentifierNode.is(selection.alias) && this.#names.has(selection.alias.name)),
+    );
+
     return kept.length === node.selections.length ? node : { ...node, selections: kept };
   }
 

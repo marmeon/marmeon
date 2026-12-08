@@ -19,12 +19,16 @@ export default defineRoutes((Route) => {
 
   // @ts-expect-error — the page's registrar has no authenticate(), and the attached routes read the user.
   open.get('/a', () => 'a').attach(needsUser);
-  open.middleware(authenticate).get('/b', () => 'b').attach(needsUser);
+  open
+    .middleware(authenticate)
+    .get('/b', () => 'b')
+    .attach(needsUser);
   open.get('/c', () => 'c').attach(needsNothing);
 
   // Existing annotations keep compiling: a typed route is a RouteDefinition, and a list may mix methods.
   const page: RouteDefinition = open.get('/d/:id', () => 'd');
   const list: readonly RouteDefinition[] = [open.get('/e', () => 'e'), open.post('/e', () => 'e')];
+
   void [page, list];
 
   // @ts-expect-error — a page typed as a plain RouteDefinition knows no context, so it takes no attachment with needs.

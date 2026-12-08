@@ -70,7 +70,9 @@ export class RedisStore implements CacheStore, LockStore {
     const redis = await this.#connection();
     const name = redis.key(`cache:${key}`);
     const [value, ttl] = await Promise.all([redis.command<string | null>(['GET', name]), redis.command<number>(['PTTL', name])]);
+
     if (value === null || ttl === -2) return undefined; // -2: expired between the two replies
+
     return { value: decodeValue(value), expires: ttl >= 0 ? this.#clock.now() + ttl : null };
   }
 
@@ -79,6 +81,7 @@ export class RedisStore implements CacheStore, LockStore {
     const redis = await this.#connection();
     const name = redis.key(`cache:${key}`);
     const ms = this.#remaining(entry.expires);
+
     if (ms === undefined) await redis.command(['SET', name, text]);
     else if (ms <= 0) await redis.command(['DEL', name]); // already expired
     else await redis.command(['SET', name, text, 'PX', ms]);
@@ -89,17 +92,22 @@ export class RedisStore implements CacheStore, LockStore {
     const redis = await this.#connection();
     const ms = this.#remaining(entry.expires);
     const args = ['SET', redis.key(`cache:${key}`), text, 'NX', ...(ms === undefined ? [] : ['PX', Math.max(1, ms)])];
+
     return (await redis.command(args)) === 'OK';
   }
 
   async increment(key: string, by: number, expires: number | null): Promise<number> {
     const redis = await this.#connection();
     const ms = this.#remaining(expires);
-    return Number(await redis.run(INCREMENT, [redis.key(`cache:${key}`)], [by, ms === undefined ? '' : Math.max(1, ms), COUNT_LIMIT]));
+
+    return Number(
+      await redis.run(INCREMENT, [redis.key(`cache:${key}`)], [by, ms === undefined ? '' : Math.max(1, ms), COUNT_LIMIT]),
+    );
   }
 
   async delete(key: string): Promise<void> {
     const redis = await this.#connection();
+
     await redis.command(['DEL', redis.key(`cache:${key}`)]);
   }
 
@@ -107,8 +115,17 @@ export class RedisStore implements CacheStore, LockStore {
     // Only this cache's keys (never FLUSHDB: sessions, queues and locks may share the database), in batches.
     const redis = await this.#connection();
     let cursor = '0';
+
     do {
-      const [next, keys] = await redis.command<[string, string[]]>(['SCAN', cursor, 'MATCH', `${escapeGlob(redis.key('cache:'))}*`, 'COUNT', 500]);
+      const [next, keys] = await redis.command<[string, string[]]>([
+        'SCAN',
+        cursor,
+        'MATCH',
+        `${escapeGlob(redis.key('cache:'))}*`,
+        'COUNT',
+        500,
+      ]);
+
       cursor = next;
       if (keys.length > 0) await redis.command(['UNLINK', ...keys]);
     } while (cursor !== '0');
@@ -116,21 +133,25 @@ export class RedisStore implements CacheStore, LockStore {
 
   async lock(name: string, owner: string, expires: number): Promise<boolean> {
     const redis = await this.#connection();
+
     return Number(await redis.run(LOCK, [redis.key(`lock:${name}`)], [owner, Math.max(1, expires - this.#clock.now())])) === 1;
   }
 
   async unlock(name: string, owner: string): Promise<boolean> {
     const redis = await this.#connection();
+
     return Number(await redis.run(UNLOCK, [redis.key(`lock:${name}`)], [owner])) === 1;
   }
 
   async forceUnlock(name: string): Promise<void> {
     const redis = await this.#connection();
+
     await redis.command(['DEL', redis.key(`lock:${name}`)]);
   }
 
   async lockOwner(name: string): Promise<string | undefined> {
     const redis = await this.#connection();
+
     return (await redis.command<string | null>(['GET', redis.key(`lock:${name}`)])) ?? undefined;
   }
 

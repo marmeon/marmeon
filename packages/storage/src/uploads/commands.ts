@@ -5,7 +5,10 @@ import { UploadsConfig } from './config.ts';
 import { TemporaryUploads } from './service.ts';
 
 /** The migration `make:uploads-table` copies — a real file, so the tests run exactly what apps get. */
-export const UPLOADS_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000000_create_temporary_uploads_table.ts', import.meta.url);
+export const UPLOADS_MIGRATION = new URL(
+  '../../stubs/migrations/0001_01_01_000000_create_temporary_uploads_table.ts',
+  import.meta.url,
+);
 
 /** The connection `temporary_uploads` belongs on — for the migration `make:uploads-table` writes: `UPLOADS_CONNECTION`. */
 export function uploadsTableConnection(container: Resolver): string {
@@ -26,7 +29,11 @@ export class MakeUploadsTableCommand {
   }
 
   async handle(input: CommandInput): Promise<number> {
-    const [{ publishOwnMigrations }, { StorageServiceProvider }] = await Promise.all([import('@marmeon/database/internal'), import('../index.ts')]);
+    const [{ publishOwnMigrations }, { StorageServiceProvider }] = await Promise.all([
+      import('@marmeon/database/internal'),
+      import('../index.ts'),
+    ]);
+
     return publishOwnMigrations(input, new URL('../../', import.meta.url), StorageServiceProvider, this.#app.providers);
   }
 }
@@ -43,7 +50,9 @@ const HOUR = 3_600_000;
  */
 export class PruneUploadsCommand {
   static command = 'uploads:prune';
-  static description = 'Delete unused expired temporary uploads at once and the rest after a day, retrying files that could not be deleted';
+  static description =
+    'Delete unused expired temporary uploads at once and the rest after a day, retrying files that could not be deleted';
+
   static usage = '[--hours=24] [--force]';
   static options = { hours: { type: 'string' }, force: { type: 'boolean' } } as const;
 
@@ -60,28 +69,41 @@ export class PruneUploadsCommand {
 
   async handle({ options, output }: CommandInput): Promise<number> {
     const hours = options.hours === undefined ? 24 : Number(options.hours);
+
     // A blank value is `Number('') === 0`: `--hours=` with `--force` would delete every upload.
     if ((typeof options.hours === 'string' && options.hours.trim() === '') || !Number.isFinite(hours) || hours < 0) {
-      throw new CommandArgumentsError(`--hours must be a number ≥ 0 (uploads made longer ago than that are deleted), not ${String(options.hours)}.`);
+      throw new CommandArgumentsError(
+        `--hours must be a number ≥ 0 (uploads made longer ago than that are deleted), not ${String(options.hours)}.`,
+      );
     }
+
     const lifetime = this.#config.lifetimeMinutes; // minutes
+
     if (hours * 60 < lifetime && options.force !== true) {
       output.error(
         `--hours=${String(options.hours)} would delete uploads whose token still works: a token works for ${lifetime} minutes (UPLOADS_LIFETIME_MINUTES), ` +
           `so --hours must be at least ${formatHours(lifetime / 60)} — or pass --force to delete them anyway (a form still open loses its files).`,
       );
+
       return 1;
     }
+
     const { pruned, failed, error, elsewhere } = await this.#uploads.prune(this.#clock.now() - hours * HOUR);
+
     output.success(`Pruned ${pruned} temporary ${pruned === 1 ? 'upload' : 'uploads'}.`);
     for (const [disk, count] of elsewhere) {
-      output.warn(`${count} ${count === 1 ? 'file stays' : 'files stay'} on the disk "${disk}", which uploads no longer use (UPLOADS_DISK): delete ${count === 1 ? 'it' : 'them'} there.`);
+      output.warn(
+        `${count} ${count === 1 ? 'file stays' : 'files stay'} on the disk "${disk}", which uploads no longer use (UPLOADS_DISK): delete ${count === 1 ? 'it' : 'them'} there.`,
+      );
     }
+
     if (failed === 0) return 0;
     const reason = error instanceof Error ? error.message : String(error);
+
     output.error(
       `${failed} temporary ${failed === 1 ? 'upload keeps its row' : 'uploads keep their rows'}: ${failed === 1 ? 'its file' : 'their files'} could not be deleted (${reason}). The next uploads:prune tries again.`,
     );
+
     return 1;
   }
 }

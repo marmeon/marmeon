@@ -224,7 +224,7 @@ export interface AnyDocument {
     readonly filters?: Partial<Record<string, FilterValue>>;
 }
 // CommonFilterNames
-type CommonFilterNames<I extends SearchIndexClass> = FilterNamesOf<I> extends infer Name ? (Name extends string ? (false extends (I extends SearchIndexClass ? (Name extends FilterNamesOf<I> ? true : false) : never) ? never : Name) : never) : never;
+type CommonFilterNames<I extends SearchIndexClass> = FilterNamesOf<I> extends infer Name ? Name extends string ? false extends (I extends SearchIndexClass ? (Name extends FilterNamesOf<I> ? true : false) : never) ? never : Name : never : never;
 // DEFINITION
 declare const DEFINITION: unique symbol;
 // DeclaredFields
@@ -234,7 +234,7 @@ type DeclaredFields<I> = I extends {
 // DeclaredFilters
 type DeclaredFilters<I> = I extends {
     readonly filters: infer List;
-} ? (List extends readonly unknown[] ? KnownNames<List[number]> : never) : never;
+} ? List extends readonly unknown[] ? KnownNames<List[number]> : never : never;
 // FilterScalar
 export type FilterScalar = string | number | boolean;
 // KnownNames

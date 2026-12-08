@@ -32,9 +32,11 @@ function addressValue(href: string): string {
 /** Who may be pinged by a raw message: nobody unless it names them. */
 function allowedMentions(raw: { everyone?: boolean; users?: 'all' | string[]; roles?: 'all' | string[] } | undefined): ChatJson {
   const parse: string[] = [];
+
   if (raw?.everyone === true) parse.push('everyone');
   if (raw?.users === 'all') parse.push('users');
   if (raw?.roles === 'all') parse.push('roles');
+
   return {
     parse,
     ...(Array.isArray(raw?.users) ? { users: raw.users } : {}),
@@ -55,50 +57,83 @@ export const discord = Object.freeze({
   paths: Object.freeze(['/api/webhooks/', '/api/v10/webhooks/']),
   render(content, raw) {
     const format = parseRaw('discord', discordRawSchema, raw);
+
     if (format !== undefined) {
       const json: Record<string, ChatJson> = { allowed_mentions: allowedMentions(format.allowedMentions) };
+
       if (format.content !== undefined) json.content = format.content;
       if (format.embeds !== undefined) json.embeds = format.embeds as ChatJson[];
       if (format.components !== undefined) json.components = format.components as ChatJson[];
+
       return format.components === undefined ? { json } : { json, search: { with_components: 'true' } };
     }
 
     const buttons = content.links.filter((link) => link.url.length <= LIMITS.url);
     const shown: Shown[] = [
       ...content.fields.map((field) => ({ name: field.label, source: field.value, address: false })),
-      ...content.links.filter((link) => link.url.length > LIMITS.url).map((link) => ({ name: link.label, source: link.url, address: true })),
+      ...content.links
+        .filter((link) => link.url.length > LIMITS.url)
+        .map((link) => ({ name: link.label, source: link.url, address: true })),
     ];
 
     const title = content.title === undefined ? '' : fitEscaped(content.title, escapeDiscordMarkdown, LIMITS.title);
     let description = fitEscaped(content.text, escapeDiscordMarkdown, LIMITS.description);
     const fieldNames = shown.map((field) => fitEscaped(field.name, escapeDiscordMarkdown, LIMITS.name));
-    const values = shown.map((field) => (field.address ? addressValue(field.source) : fitEscaped(field.source, escapeDiscordMarkdown, LIMITS.value) || EMPTY));
+    const values = shown.map((field) =>
+      field.address ? addressValue(field.source) : fitEscaped(field.source, escapeDiscordMarkdown, LIMITS.value) || EMPTY,
+    );
 
     // the embed as a whole: the description down to its floor, then field values from the last
-    const total = (): number => title.length + description.length + fieldNames.reduce((sum, name) => sum + name.length, 0) + values.reduce((sum, value) => sum + value.length, 0);
+    const total = (): number =>
+      title.length +
+      description.length +
+      fieldNames.reduce((sum, name) => sum + name.length, 0) +
+      values.reduce((sum, value) => sum + value.length, 0);
     let over = total() - LIMITS.embed;
+
     if (over > 0) {
-      description = fitEscaped(content.text, escapeDiscordMarkdown, Math.max(Math.min(DESCRIPTION_FLOOR, description.length), description.length - over));
+      description = fitEscaped(
+        content.text,
+        escapeDiscordMarkdown,
+        Math.max(Math.min(DESCRIPTION_FLOOR, description.length), description.length - over),
+      );
       over = total() - LIMITS.embed;
     }
+
     for (let index = values.length - 1; index >= 0 && over > 0; index -= 1) {
       const field = shown[index] as Shown;
       const current = values[index] as string;
-      values[index] = field.address ? CUT : fitEscaped(field.source, escapeDiscordMarkdown, Math.max(1, current.length - over)) || EMPTY;
+
+      values[index] = field.address
+        ? CUT
+        : fitEscaped(field.source, escapeDiscordMarkdown, Math.max(1, current.length - over)) || EMPTY;
       over = total() - LIMITS.embed;
     }
+
     // only now the description below its floor: one character and the ellipsis at the least
     if (over > 0) description = fitEscaped(content.text, escapeDiscordMarkdown, Math.max(2, description.length - over));
 
     const embed: Record<string, ChatJson> = {};
+
     if (title !== '') embed.title = title;
     if (description !== '') embed.description = description;
-    if (fieldNames.length > 0) embed.fields = fieldNames.map((name, index) => ({ name, value: values[index] as string, inline: false }));
+    if (fieldNames.length > 0)
+      embed.fields = fieldNames.map((name, index) => ({ name, value: values[index] as string, inline: false }));
     const json: Record<string, ChatJson> = { allowed_mentions: { parse: [] }, embeds: [embed] };
+
     if (buttons.length === 0) return { json };
     json.components = [
-      { type: 1, components: buttons.map((link) => ({ type: 2, style: 5, label: fitEscaped(link.label, plain, LIMITS.label), url: link.url })) },
+      {
+        type: 1,
+        components: buttons.map((link) => ({
+          type: 2,
+          style: 5,
+          label: fitEscaped(link.label, plain, LIMITS.label),
+          url: link.url,
+        })),
+      },
     ];
+
     return { json, search: { with_components: 'true' } };
   },
 } satisfies ChatDriver);

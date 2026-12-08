@@ -22,15 +22,20 @@ export function liveValidationData(data: Record<string, unknown>): Record<string
     if (Array.isArray(value)) return value.map(strip).filter((item) => item !== undefined);
     if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
       const result: Record<string, unknown> = {};
+
       for (const [key, item] of Object.entries(value)) {
         if (isSensitiveField(key)) continue;
         const kept = strip(item);
+
         if (kept !== undefined) result[key] = kept;
       }
+
       return result;
     }
+
     return value;
   };
+
   return strip(data) as Record<string, unknown>;
 }
 
@@ -58,14 +63,22 @@ export type LiveValidationOutcome =
 const CANCELLED: LiveValidationOutcome = { kind: 'cancelled' };
 
 /** Sends one live validation through the actions' host (fetch, XSRF, the document being left). */
-export async function sendLiveValidation(host: ActionHost, url: string, { method, data, fields, signal }: LiveValidationRequest): Promise<LiveValidationOutcome> {
+export async function sendLiveValidation(
+  host: ActionHost,
+  url: string,
+  { method, data, fields, signal }: LiveValidationRequest,
+): Promise<LiveValidationOutcome> {
   const named = fields.filter((field) => !isSensitiveField(field));
+
   if (host.left || signal?.aborted || named.length === 0) return CANCELLED;
   const target = new URL(url, host.href);
+
   // The XSRF token and the form's data go to this site only.
-  if (target.origin !== new URL(host.href).origin) throw new Error(`A live validation goes to this site, not to ${target.origin} (${url}).`);
+  if (target.origin !== new URL(host.href).origin)
+    throw new Error(`A live validation goes to this site, not to ${target.origin} (${url}).`);
   const request = host.request(target, method, liveValidationData(data));
   let response: Response;
+
   try {
     response = await host.fetch(request.url, {
       method: method.toUpperCase(),
@@ -79,28 +92,43 @@ export async function sendLiveValidation(host: ActionHost, url: string, { method
   } catch (cause) {
     return signal?.aborted || host.left ? CANCELLED : { kind: 'exception', exception: { type: 'network', cause } };
   }
+
   if (signal?.aborted || host.left) {
     await response.body?.cancel();
+
     return CANCELLED;
   }
+
   const location = response.status === 409 ? response.headers.get(LOCATION_HEADER) : null;
+
   if (location) {
     // The document changed under it (signed out, a new build): loaded fully, nothing of this one stays.
     await response.body?.cancel();
     host.leaveFor(location);
+
     return CANCELLED;
   }
+
   const validated = response.headers.get(VALIDATED_HEADER);
+
   if (response.status === 204 && validated !== null) return { kind: 'valid', fields: named };
   if (response.status === 422 && validated !== null) {
     const body = (await response.json().catch(() => undefined)) as { errors?: unknown } | undefined;
     const errors = body && typeof body.errors === 'object' && body.errors !== null ? (body.errors as ValidationErrors) : {};
     // Only what was asked — whatever else a server says is not this check's to show.
-    const asked = Object.fromEntries(Object.entries(errors).filter(([field, messages]) => named.some((name) => field === name || field.startsWith(`${name}.`)) && Array.isArray(messages)));
+    const asked = Object.fromEntries(
+      Object.entries(errors).filter(
+        ([field, messages]) => named.some((name) => field === name || field.startsWith(`${name}.`)) && Array.isArray(messages),
+      ),
+    );
+
     return { kind: 'invalid', fields: named, errors: asked };
   }
+
   const redirected = response.headers.has(ACTION_REDIRECT_HEADER) || response.type === 'opaqueredirect';
+
   await response.body?.cancel();
+
   return { kind: 'exception', exception: { type: 'server', status: redirected ? 302 : response.status, message: undefined } };
 }
 
@@ -155,6 +183,7 @@ export class LiveValidation {
   eligible(field: string): boolean {
     if (isSensitiveField(field)) return false;
     const allowed = this.#options.fields;
+
     return !allowed || allowed.some((name) => field === name || field.startsWith(`${name}.`));
   }
 
@@ -171,7 +200,8 @@ export class LiveValidation {
     if (this.#closed || !this.eligible(field)) return;
     this.#touched.add(field);
     this.#versions.set(field, (this.#versions.get(field) ?? 0) + 1);
-    if (this.#options.on === 'change' || this.#options.hasError?.(field)) this.#schedule(this.#options.debounceMs ?? DEFAULT_LIVE_VALIDATION_DEBOUNCE_MS);
+    if (this.#options.on === 'change' || this.#options.hasError?.(field))
+      this.#schedule(this.#options.debounceMs ?? DEFAULT_LIVE_VALIDATION_DEBOUNCE_MS);
   }
 
   /** `field` was left: the touched fields are checked now — when it was touched (tabbing through an empty form asks nothing). */
@@ -185,6 +215,7 @@ export class LiveValidation {
   validate(...fields: string[]): Promise<LiveValidationOutcome> {
     for (const field of fields) if (this.eligible(field)) this.#touched.add(field);
     clearTimeout(this.#timer);
+
     return this.#run();
   }
 
@@ -196,6 +227,7 @@ export class LiveValidation {
   /** Whether a check of `field` (or, without one, of any field) is under way. */
   validating(field?: string): boolean {
     if (field === undefined) return this.#pending.length > 0;
+
     return this.#pending.some((name) => name === field || name.startsWith(`${field}.`));
   }
 
@@ -222,6 +254,7 @@ export class LiveValidation {
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
+
     return () => void this.#listeners.delete(listener);
   };
 
@@ -233,35 +266,57 @@ export class LiveValidation {
   async #run(): Promise<LiveValidationOutcome> {
     this.#timer = undefined;
     const fields = [...this.#touched];
+
     if (this.#closed || fields.length === 0) return CANCELLED;
     // A newer check of the same form replaces the one under way: it names the same fields (and more) with newer data.
     this.#running?.abort();
     const controller = new AbortController();
+
     this.#running = controller;
     const versions = new Map(fields.map((field) => [field, this.#versions.get(field) ?? 0]));
+
     this.#setPending(fields);
     let outcome: LiveValidationOutcome;
+
     try {
-      outcome = await this.#options.send({ method: this.#options.method, data: this.#options.data(), fields, signal: controller.signal });
+      outcome = await this.#options.send({
+        method: this.#options.method,
+        data: this.#options.data(),
+        fields,
+        signal: controller.signal,
+      });
     } catch (error) {
       if (this.#running === controller) {
         this.#running = undefined;
         this.#setPending([]);
       }
+
       throw error;
     }
+
     if (this.#running !== controller || controller.signal.aborted || this.#closed) return CANCELLED;
     this.#running = undefined;
     this.#setPending([]);
     if (outcome.kind !== 'valid' && outcome.kind !== 'invalid') return outcome;
     // A field typed into while it was checked: its result is about an older value — not shown (the next check brings its own).
     const current = outcome.fields.filter((field) => versions.get(field) === (this.#versions.get(field) ?? 0));
+
     if (current.length === 0) return CANCELLED;
     const result =
       outcome.kind === 'valid'
         ? { kind: 'valid' as const, fields: current }
-        : { kind: 'invalid' as const, fields: current, errors: Object.fromEntries(Object.entries(outcome.errors).filter(([field]) => current.some((name) => field === name || field.startsWith(`${name}.`)))) };
+        : {
+            kind: 'invalid' as const,
+            fields: current,
+            errors: Object.fromEntries(
+              Object.entries(outcome.errors).filter(([field]) =>
+                current.some((name) => field === name || field.startsWith(`${name}.`)),
+              ),
+            ),
+          };
+
     this.#options.onResult(result);
+
     return result;
   }
 

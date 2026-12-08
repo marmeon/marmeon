@@ -25,8 +25,14 @@ describe('a component of a package with a namespace, in the production build of 
     try {
       // As an app builds: a fresh process without the test environment. The type check is the typecheck job's.
       const env: Record<string, string | undefined> = { ...process.env };
-      for (const key of Object.keys(env)) if (key.startsWith('VITEST') || key === 'TEST' || key === 'NODE_ENV' || key === 'NODE_OPTIONS') delete env[key];
-      const built = spawnSync(process.execPath, [cli, 'build', '--no-typecheck'], { cwd: app, env, encoding: 'utf8', timeout: 240_000 });
+      for (const key of Object.keys(env))
+        if (key.startsWith('VITEST') || key === 'TEST' || key === 'NODE_ENV' || key === 'NODE_OPTIONS') delete env[key];
+      const built = spawnSync(process.execPath, [cli, 'build', '--no-typecheck'], {
+        cwd: app,
+        env,
+        encoding: 'utf8',
+        timeout: 240_000,
+      });
       expect(`${built.stdout}${built.stderr}`).toContain('Built dist/client and dist/server');
       expect(built.status).toBe(0);
 

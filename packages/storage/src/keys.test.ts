@@ -65,8 +65,17 @@ describe('content types', () => {
     expect(mimeTypeOf('x.svg')).toBe('image/svg+xml');
     expect(mimeTypeOf('noext')).toBe('application/octet-stream');
     expect(mimeTypeOf('.png')).toBe('application/octet-stream'); // a dotfile, not an extension
-    for (const type of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'IMAGE/PNG; x=y']) expect(isInlineType(type)).toBe(true);
-    for (const type of ['image/svg+xml', 'text/html', 'application/xhtml+xml', 'application/pdf', 'text/plain', 'application/octet-stream', 'text/xml']) {
+    for (const type of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'IMAGE/PNG; x=y'])
+      expect(isInlineType(type)).toBe(true);
+    for (const type of [
+      'image/svg+xml',
+      'text/html',
+      'application/xhtml+xml',
+      'application/pdf',
+      'text/plain',
+      'application/octet-stream',
+      'text/xml',
+    ]) {
       expect(isInlineType(type)).toBe(false);
     }
   });
@@ -74,6 +83,7 @@ describe('content types', () => {
   it('an extension named like a member of Object.prototype is unknown, not that member', () => {
     for (const extension of ['constructor', '__proto__', 'CONSTRUCTOR', 'Constructor', '__PROTO__']) {
       const type = mimeTypeOf(`uploads/report.${extension}`);
+
       expect(type).toBe('application/octet-stream');
       expect(isInlineType(type)).toBe(false);
     }
@@ -81,7 +91,11 @@ describe('content types', () => {
 
   it('Content-Disposition: a quoted ASCII fallback and the UTF-8 name', () => {
     expect(contentDisposition('attachment', 'report.csv')).toBe(`attachment; filename="report.csv"; filename*=UTF-8''report.csv`);
-    expect(contentDisposition('attachment', 'a"b\\c\r\nd.txt')).toBe(`attachment; filename="a_b_c__d.txt"; filename*=UTF-8''a%22b%5Cc%0D%0Ad.txt`);
-    expect(contentDisposition('inline', "Über (1)'.png")).toBe(`inline; filename="_ber (1)'.png"; filename*=UTF-8''%C3%9Cber%20%281%29%27.png`);
+    expect(contentDisposition('attachment', 'a"b\\c\r\nd.txt')).toBe(
+      `attachment; filename="a_b_c__d.txt"; filename*=UTF-8''a%22b%5Cc%0D%0Ad.txt`,
+    );
+    expect(contentDisposition('inline', "Über (1)'.png")).toBe(
+      `inline; filename="_ber (1)'.png"; filename*=UTF-8''%C3%9Cber%20%281%29%27.png`,
+    );
   });
 });

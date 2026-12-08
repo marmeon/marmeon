@@ -14,22 +14,26 @@ export function resultTypes(): void {
   const done: Ok<void> = ok();
   const taken: Err<{ readonly kind: 'taken'; readonly email: string }> = err({ kind: 'taken', email: String('ada@example.com') });
   const both: Result<{ id: number }, Missing | Taken> = Math.random() > 0.5 ? found : taken;
+
   void [done, both];
 
   // Only the kind is a literal: the payload keeps its own types — an array stays a mutable array, also when the err is made before it
   // meets the declared type.
   const invalid = err({ kind: 'invalid', fields: ['email'], first: 'email' });
   const declared: Err<{ kind: 'invalid'; fields: string[]; first: string }> = invalid;
+
   void declared;
   expectTypeOf(invalid).toEqualTypeOf<Err<{ kind: 'invalid'; fields: string[]; first: string }>>();
   // Type 'Err<{ kind: string; }>' is not assignable to type 'Err<Missing>'.
   // @ts-expect-error — a kind that is any string is not the kind 'missing'
   const widened: Err<Missing> = err({ kind: String('missing') });
+
   void widened;
 
   // Narrowed by `ok`: the value only on an Ok, the error only on an Err.
   if (result.ok) {
     const id: number = result.value.id;
+
     void id;
     // Property 'error' does not exist on type 'Ok<{ id: number; }>'.
     // @ts-expect-error — an Ok has no error
@@ -65,7 +69,10 @@ export function messageChecked(failed: Err<Missing | Taken>) {
 
 export function commitAnywayTypes(): void {
   // commitAnyway keeps the error's type: the caller sees a plain Err.
-  const kept: Err<{ readonly kind: 'taken'; readonly email: string }> = commitAnyway(err({ kind: 'taken', email: String('ada@example.com') }));
+  const kept: Err<{ readonly kind: 'taken'; readonly email: string }> = commitAnyway(
+    err({ kind: 'taken', email: String('ada@example.com') }),
+  );
+
   void kept;
 
   // Property 'error' is missing in type 'Ok<number>' but required in type 'Err<unknown>'.

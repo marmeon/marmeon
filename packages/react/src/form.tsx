@@ -1,6 +1,39 @@
-import { conflictOf, submitHeaders, defaultFormEntries, errorRecord, fieldPath, firstErrors, FORM_METHOD_FIELD, FORM_TOKEN_FIELD, formEntries, formObject, linkQuery, liveValidationOnFirstUse, restoreFormEntries, sameEntries, sensitiveControl, type FormLiveValidation } from '@marmeon/http/client/adapter';
-import { isSensitiveRememberField, resolveRoute, type Confirm, type LooksLikePassword, type VisitMethod, type VisitOptions, type VisitProgress } from '@marmeon/http/client';
-import type { ActionConflictOf, BrowserParamsOf, BrowserRouteNameInput, CheckBrowserRouteName, MethodOf, RouteQueryOf, Routes } from '@marmeon/http/page';
+import {
+  conflictOf,
+  submitHeaders,
+  defaultFormEntries,
+  errorRecord,
+  fieldPath,
+  firstErrors,
+  FORM_METHOD_FIELD,
+  FORM_TOKEN_FIELD,
+  formEntries,
+  formObject,
+  linkQuery,
+  liveValidationOnFirstUse,
+  restoreFormEntries,
+  sameEntries,
+  sensitiveControl,
+  type FormLiveValidation,
+} from '@marmeon/http/client/adapter';
+import {
+  isSensitiveRememberField,
+  resolveRoute,
+  type Confirm,
+  type LooksLikePassword,
+  type VisitMethod,
+  type VisitOptions,
+  type VisitProgress,
+} from '@marmeon/http/client';
+import type {
+  ActionConflictOf,
+  BrowserParamsOf,
+  BrowserRouteNameInput,
+  CheckBrowserRouteName,
+  MethodOf,
+  RouteQueryOf,
+  Routes,
+} from '@marmeon/http/page';
 import {
   useCallback,
   useContext,
@@ -40,13 +73,21 @@ type NameOf<P extends string, V, Depth extends unknown[]> = V extends Primitive 
       ? Nested<P, V, Depth>
       : P;
 
-type Nested<P extends string, V, Depth extends unknown[]> = { [K in keyof V & string]-?: NameOf<`${P}[${K}]`, NonNullable<V[K]>, [...Depth, 0]> }[keyof V & string];
+type Nested<P extends string, V, Depth extends unknown[]> = {
+  [K in keyof V & string]-?: NameOf<`${P}[${K}]`, NonNullable<V[K]>, [...Depth, 0]>;
+}[keyof V & string];
 
 /** A GET form writes the query: its fields are the route's query schema's — never a body. */
 type QueryFieldsOf<N extends string> = [RouteQueryOf<N>] extends [never] ? {} : RouteQueryOf<N>;
 
 /** The fields of `<Form route>`: a GET route's query schema, any other route's request schema (none: a button-only form). */
-export type FormFieldsOf<N extends string> = [MethodOf<N>] extends ['get'] ? QueryFieldsOf<N> : RouteFormFields<N> extends Record<string, unknown> ? (string extends keyof RouteFormFields<N> ? {} : RouteFormFields<N>) : RouteFormFields<N>;
+export type FormFieldsOf<N extends string> = [MethodOf<N>] extends ['get']
+  ? QueryFieldsOf<N>
+  : RouteFormFields<N> extends Record<string, unknown>
+    ? string extends keyof RouteFormFields<N>
+      ? {}
+      : RouteFormFields<N>
+    : RouteFormFields<N>;
 
 /**
  * A route `<Form>` may send to: one the browser knows — a GET route only with a query schema (its fields are the query:
@@ -101,9 +142,17 @@ export interface FormRenderState<F, C = unknown> {
 }
 
 /** The fields of a form that `remember.include` may name: any but those named like a password, which are never remembered. */
-type IncludableName<F> = Extract<FieldName<F>, string> extends infer N ? (N extends string ? (LooksLikePassword<N> extends true ? never : N) : never) : never;
+type IncludableName<F> =
+  Extract<FieldName<F>, string> extends infer N
+    ? N extends string
+      ? LooksLikePassword<N> extends true
+        ? never
+        : N
+      : never
+    : never;
 
-type ParamsProp<N extends string> = {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
+type ParamsProp<N extends string> =
+  {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
 
 /**
  * The props of {@link Form}: the `route` it sends to, its `children`, and the options for a confirmation, live
@@ -116,7 +165,7 @@ export type FormProps<N extends string> = {
   /** Ask first: `confirm="Revoke the token?"`, or with a title, labels or a text to type. A no sends nothing. */
   confirm?: Confirm;
   /** Live validation: fields checked against the server's schema when they are left (or while typed into). Not for GET. */
-  validate?: true | Omit<LiveValidationSetting<FormFieldsOf<N>>, 'fields'> & { fields?: readonly string[] };
+  validate?: true | (Omit<LiveValidationSetting<FormFieldsOf<N>>, 'fields'> & { fields?: readonly string[] });
   /** The navigation guard while the form is dirty — `true`, or the question to ask. Its own submit passes. */
   guard?: boolean | string;
   /**
@@ -184,6 +233,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const [recentlySuccessful, setRecentlySuccessful] = useState(false);
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   useEffect(() => () => clearTimeout(timer.current), []);
 
   // Dirty: the entries now against where the form started — the markup's defaults, or what the last success sent.
@@ -191,24 +241,38 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const [dirtyNames, setDirtyNames] = useState<readonly string[]>([]);
   const measure = useCallback(() => {
     const form = element.current;
+
     if (!form) return;
     const start = baseline.current ?? defaultFormEntries(form);
     const now = formEntries(form);
     const names = [...new Set([...start, ...now].map(([name]) => name))].filter(
-      (name) => !sameEntries(start.filter(([n]) => n === name), now.filter(([n]) => n === name)),
+      (name) =>
+        !sameEntries(
+          start.filter(([n]) => n === name),
+          now.filter(([n]) => n === name),
+        ),
     );
-    setDirtyNames((current) => (current.length === names.length && current.every((name, index) => name === names[index]) ? current : names));
+
+    setDirtyNames((current) =>
+      current.length === names.length && current.every((name, index) => name === names[index]) ? current : names,
+    );
   }, []);
   const dirty = dirtyNames.length > 0;
-  const guard = useGuard(guardSetting !== undefined && guardSetting !== false && dirty, typeof guardSetting === 'string' ? guardSetting : undefined);
+  const guard = useGuard(
+    guardSetting !== undefined && guardSetting !== false && dirty,
+    typeof guardSetting === 'string' ? guardSetting : undefined,
+  );
 
   // Remembered input: the entries (never sensitive ones, never files) and the errors, with the history entry.
   const remember = rememberSetting === undefined ? undefined : rememberOf(rememberSetting, route as string);
   const { store, key: rememberKey } = useRememberStore(remember?.key ?? '');
+
   useLayoutEffect(() => {
     const form = element.current;
+
     if (!form || !remember || !store?.has(rememberKey)) return;
     const kept = store.get(rememberKey) as KeptEntries;
+
     restoreFormEntries(form, kept.entries, kept.names);
     setErrors(errorRecord(Object.entries(kept.errors)));
     measure();
@@ -218,6 +282,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
   const keep = useCallback(
     (nextErrors: Partial<Record<string, string>>) => {
       const form = element.current;
+
       if (!form || !remember || !store) return;
       // A control that says what it holds (a password, a one-time code, a card detail) counts, whatever its name; only a card
       // detail can be let in, by name, with `include`. A name stays one it has been: a show-password toggle that turns the field
@@ -225,23 +290,36 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       const never = neverNames.current;
       const card = new Set<string>();
       const controls = Array.from(form.elements as unknown as ArrayLike<HTMLInputElement>);
+
       for (const control of controls) {
         const kind = sensitiveControl(control);
+
         if (kind) (kind === 'never' ? never : card).add(control.name);
       }
+
       // What the controls say about themselves is noted now, before a toggle can change it; the rest is read when the rules that
       // tell sensitive names are there (the first write waits for their chunk).
       store.set(rememberKey, () => {
-        const allowed = (name: string) => !never.has(name) && !(card.has(name) && !remember.include.includes(fieldPath(name))) && !isSensitiveRememberField(fieldPath(name), remember.include);
+        const allowed = (name: string) =>
+          !never.has(name) &&
+          !(card.has(name) && !remember.include.includes(fieldPath(name))) &&
+          !isSensitiveRememberField(fieldPath(name), remember.include);
         const entries = formEntries(form).filter(([name]) => allowed(name));
         const names = [...new Set(controls.map((control) => control.name).filter((name) => name && allowed(name)))];
-        const unchanged = sameEntries(entries, (baseline.current ?? defaultFormEntries(form)).filter(([name]) => allowed(name)));
+        const unchanged = sameEntries(
+          entries,
+          (baseline.current ?? defaultFormEntries(form)).filter(([name]) => allowed(name)),
+        );
+
         // Nothing typed and nothing to show: nothing to keep.
-        return unchanged && Object.keys(nextErrors).length === 0 ? undefined : ({ entries, names, errors: nextErrors } satisfies KeptEntries);
+        return unchanged && Object.keys(nextErrors).length === 0
+          ? undefined
+          : ({ entries, names, errors: nextErrors } satisfies KeptEntries);
       });
     },
     [remember?.key, remember?.include.join(','), store, rememberKey],
   );
+
   useEffect(() => keep(errors), [keep, errors]);
 
   // Live validation: the form's data as the server would parse it, the field left by its path.
@@ -249,28 +327,39 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
 
   const send = async (submitter?: HTMLElement | null) => {
     const form = element.current;
+
     if (!form || processing) return;
     live?.cancel();
     // The button that sent it adds its `name=value` (a form of buttons: the language switcher) — when it is this form's.
     const data = submitter && (submitter as HTMLButtonElement).form === form ? new FormData(form, submitter) : new FormData(form);
+
     data.delete(FORM_TOKEN_FIELD);
     data.delete(FORM_METHOD_FIELD);
     const entries = [...data];
     let url = target.url;
     let body: VisitOptions['data'];
+
     if (method === 'get') {
       // A GET form writes the query — its fields, nothing else; defaults of the page on screen left out.
       const query: Record<string, string | string[]> = {};
+
       for (const [name, value] of entries) {
         if (typeof value !== 'string') continue;
         const current = query[name];
+
         query[name] = current === undefined ? value : [...(Array.isArray(current) ? current : [current]), value];
       }
-      url = resolveRoute(manifest, route as string, { params, query: linkQuery(page as never, target.url, query), ...pageUrlOptions(page) }).url;
+
+      url = resolveRoute(manifest, route as string, {
+        params,
+        query: linkQuery(page as never, target.url, query),
+        ...pageUrlOptions(page),
+      }).url;
     } else {
       // Files: multipart (with progress), as the browser would; else the fields as the server parses them.
       body = entries.some(([, value]) => value instanceof Blob) ? data : formObject(entries);
     }
+
     setProcessing(true);
     setWasSuccessful(false);
     setConflict(undefined);
@@ -291,23 +380,31 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         ignoreGuards: [guard],
         onProgress: (next) => setProgress(next),
       });
+
       if (!answer) return;
       const failed = firstErrors(answer);
+
       setErrors(failed);
       if (Object.keys(failed).length > 0) {
         onError?.(failed);
+
         return;
       }
+
       const conflicted = conflictOf(answer);
+
       if (conflicted) {
         // Not saved: the form keeps what was typed — no reset, no new baseline, no success.
         const seen = { message: conflicted.message, current: conflicted.current };
+
         setRecentlySuccessful(false);
         clearTimeout(timer.current);
         setConflict(seen);
         (onConflict as ((conflict: FormConflict) => void) | undefined)?.(seen);
+
         return;
       }
+
       if (resetOnSuccess) {
         form.reset();
         baseline.current = sent;
@@ -315,6 +412,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         // What was sent is where it starts over: not dirty any more (the guard lets go).
         baseline.current = formEntries(form);
       }
+
       measure();
       setWasSuccessful(true);
       setRecentlySuccessful(true);
@@ -344,7 +442,10 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     isDirty: (name?: string) => (name === undefined ? dirty : dirtyNames.includes(name)),
     field: (name: string) => ({ name, ...(Object.hasOwn(errors, fieldPath(name)) ? { 'aria-invalid': true as const } : {}) }),
     error: (name: string) => (Object.hasOwn(errors, fieldPath(name)) ? errors[fieldPath(name)] : undefined),
-    validating: (name?: string) => (live ? live.pending.some((path) => name === undefined || path === fieldPath(name) || path.startsWith(`${fieldPath(name)}.`)) : false),
+    validating: (name?: string) =>
+      live
+        ? live.pending.some((path) => name === undefined || path === fieldPath(name) || path.startsWith(`${fieldPath(name)}.`))
+        : false,
     submit: () => void send(),
     reset: () => {
       element.current?.reset();
@@ -356,12 +457,16 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
     },
     clearErrors: (...names: string[]) => {
       const paths = names.map(fieldPath);
-      setErrors((current) => errorRecord(paths.length === 0 ? [] : Object.entries(current).filter(([path]) => !paths.includes(path))));
+
+      setErrors((current) =>
+        errorRecord(paths.length === 0 ? [] : Object.entries(current).filter(([path]) => !paths.includes(path))),
+      );
     },
   } as unknown as FormRenderState<Record<string, unknown>>;
 
   // Without JavaScript: a plain form — POST for every write (the method in `_method`), the token in `_token`.
   const native = method === 'get' ? 'get' : 'post';
+
   return (
     <form
       {...attributes}
@@ -374,6 +479,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
         measure();
         keep(errors);
         const name = (event.target as { name?: unknown }).name;
+
         if (typeof name === 'string' && name !== '') live?.changed(fieldPath(name));
       }}
       onChange={(event) => {
@@ -384,6 +490,7 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       onBlur={(event) => {
         attributes.onBlur?.(event);
         const name = (event.target as { name?: unknown }).name;
+
         if (typeof name === 'string' && name !== '') live?.blurred(fieldPath(name));
       }}
       {...(processing ? { 'data-pending': '' } : {})}
@@ -392,7 +499,9 @@ export function Form<const N extends BrowserRouteNameInput>(props: FormProps<N>)
       {/* `_method` first: the server looks for it at the start of the body only. */}
       {native === 'post' && method !== 'post' && <input type="hidden" name={FORM_METHOD_FIELD} value={method.toUpperCase()} />}
       {native === 'post' && page.csrf !== undefined && <input type="hidden" name={FORM_TOKEN_FIELD} value={page.csrf} />}
-      {typeof children === 'function' ? (children as (form: FormRenderState<Record<string, unknown>>) => ReactNode)(state) : children}
+      {typeof children === 'function'
+        ? (children as (form: FormRenderState<Record<string, unknown>>) => ReactNode)(state)
+        : children}
     </form>
   );
 }
@@ -404,9 +513,13 @@ interface KeptEntries {
   readonly errors: Partial<Record<string, string>>;
 }
 
-function rememberOf(setting: NonNullable<FormProps<string>['remember']>, route: string): { key: string; include: readonly string[] } {
+function rememberOf(
+  setting: NonNullable<FormProps<string>['remember']>,
+  route: string,
+): { key: string; include: readonly string[] } {
   if (setting === true) return { key: `form:${route}`, include: [] };
   if (typeof setting === 'string') return { key: setting, include: [] };
+
   return { key: setting.key ?? `form:${route}`, include: ((setting.include ?? []) as readonly string[]).map(fieldPath) };
 }
 
@@ -421,11 +534,13 @@ function useFormLiveValidation(
 ): FormLiveValidation | undefined {
   const navigator = useRouterContext().navigator();
   const errorsRef = useRef(errors);
+
   errorsRef.current = errors;
   const config = setting === true ? {} : setting || undefined;
   const fieldsKey = config?.fields?.join(',');
   const live = useMemo(() => {
     if (!navigator || !config || method === 'get') return undefined;
+
     return liveValidationOnFirstUse(navigator, url, {
       method,
       data: () => (element.current ? formObject(formEntries(element.current)) : {}),
@@ -435,14 +550,28 @@ function useFormLiveValidation(
       ...(config.fields ? { fields: config.fields.map(fieldPath) } : {}),
       onResult: (outcome) =>
         setErrors((current) => {
-          const kept = Object.entries(current).filter(([field]) => !outcome.fields.some((name) => field === name || field.startsWith(`${name}.`)));
-          const added = outcome.kind === 'invalid' ? Object.entries(outcome.errors).flatMap(([field, messages]) => (typeof messages[0] === 'string' ? [[field, messages[0]] as const] : [])) : [];
+          const kept = Object.entries(current).filter(
+            ([field]) => !outcome.fields.some((name) => field === name || field.startsWith(`${name}.`)),
+          );
+          const added =
+            outcome.kind === 'invalid'
+              ? Object.entries(outcome.errors).flatMap(([field, messages]) =>
+                  typeof messages[0] === 'string' ? [[field, messages[0]] as const] : [],
+                )
+              : [];
+
           return errorRecord([...kept, ...added]);
         }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `config` is a new object each render: the memo follows its URL, method, trigger, debounce and field list
   }, [navigator, url, method, config === undefined, config?.on, config?.debounceMs, fieldsKey]);
+
   useEffect(() => () => live?.cancel(), [live]);
-  useSyncExternalStore(live?.subscribe ?? noSubscription, () => live?.pending ?? NOTHING_PENDING, () => NOTHING_PENDING);
+  useSyncExternalStore(
+    live?.subscribe ?? noSubscription,
+    () => live?.pending ?? NOTHING_PENDING,
+    () => NOTHING_PENDING,
+  );
+
   return live;
 }

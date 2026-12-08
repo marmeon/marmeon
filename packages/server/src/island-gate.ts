@@ -30,6 +30,7 @@ export async function refuseIslandRequest(
   if (route !== undefined && isIslandAction(route.action)) return undefined;
   // The exception handler's own answer to a 404, as for an unknown path: in production no request tells the two apart.
   const message = debug ? islandRefusalMessage(request.method, new URL(request.url).pathname, route) : undefined;
+
   return toRegionResponse(await render(message));
 }
 
@@ -41,9 +42,14 @@ export async function refuseIslandRequest(
  * before the route's and its group's middleware and before the controller, so a guest is not sent to the login first and no
  * session or "intended URL" is written. `message` is for a debugging app only.
  */
-export function islandOpenedByItself(request: Request, route: RouteDefinition, debug: boolean): { readonly message: string | undefined } | undefined {
+export function islandOpenedByItself(
+  request: Request,
+  route: RouteDefinition,
+  debug: boolean,
+): { readonly message: string | undefined } | undefined {
   if (!isIslandAction(route.action) || (regionOf(request) === 'island' && !isPrefetch(request))) return undefined;
   const path = new URL(request.url).pathname;
+
   return {
     message: debug
       ? `${request.method} ${path} is an island: it is loaded by <Island route> on a page (x-marmeon-region: island), never visited, linked, prefetched or opened by itself — it is a 404 before its middleware runs (docs/deferred-props.md#the-islands-route).`

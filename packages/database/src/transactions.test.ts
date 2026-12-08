@@ -6,7 +6,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { freshConnections, silent, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
 import { DatabaseConnectionError } from './driver.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { afterCommit, afterRollback, Connections, inTransaction, outsideTransaction, Repository, TransactionError, TransactionFinishedError } from './index.ts';
+import {
+  afterCommit,
+  afterRollback,
+  Connections,
+  inTransaction,
+  outsideTransaction,
+  Repository,
+  TransactionError,
+  TransactionFinishedError,
+} from './index.ts';
 
 // The ambient transaction context: `connections.transaction(callback)` and everything awaited inside it.
 
@@ -36,7 +45,9 @@ function within<T>(promise: Promise<T>, ms = 3000): Promise<T> {
 async function createNotes(db: Kysely<any>, driver: 'sqlite' | 'pgsql'): Promise<void> {
   await db.schema
     .createTable('notes')
-    .addColumn('id', driver === 'sqlite' ? 'integer' : 'bigint', (c) => (driver === 'sqlite' ? c.primaryKey().autoIncrement() : c.primaryKey().generatedByDefaultAsIdentity()))
+    .addColumn('id', driver === 'sqlite' ? 'integer' : 'bigint', (c) =>
+      driver === 'sqlite' ? c.primaryKey().autoIncrement() : c.primaryKey().generatedByDefaultAsIdentity(),
+    )
     .addColumn('title', 'text', (c) => c.notNull())
     .execute();
 }
@@ -46,11 +57,20 @@ async function createNotes(db: Kysely<any>, driver: 'sqlite' | 'pgsql'): Promise
  * transaction's call chain, after the end statement ran and before Kysely's `execute()` returns. `settled()` is what `work` came to:
  * `'ran'`, or the error it was refused with.
  */
-function afterStatement(connections: Connections, statement: string, work: () => Promise<unknown>): { settled: () => Promise<unknown>; stop: () => void } {
+function afterStatement(
+  connections: Connections,
+  statement: string,
+  work: () => Promise<unknown>,
+): { settled: () => Promise<unknown>; stop: () => void } {
   let started: Promise<unknown> | undefined;
   const stop = connections.onQuery((query) => {
-    if (started === undefined && query.sql === statement && query.error === undefined) started = work().then(() => 'ran', (error: unknown) => error);
+    if (started === undefined && query.sql === statement && query.error === undefined)
+      started = work().then(
+        () => 'ran',
+        (error: unknown) => error,
+      );
   });
+
   return { settled: async () => started ?? Promise.reject(new Error(`no "${statement}" ran, so nothing was started`)), stop };
 }
 
@@ -82,7 +102,9 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
         connections.transaction(async () => {
           await notes.insert({ title: 'rolled back' });
           // Also a plain `db` of the connection joins — and sees the uncommitted row.
-          expect(await db.selectFrom('notes').select('title').where('title', '=', 'rolled back').executeTakeFirst()).toEqual({ title: 'rolled back' });
+          expect(await db.selectFrom('notes').select('title').where('title', '=', 'rolled back').executeTakeFirst()).toEqual({
+            title: 'rolled back',
+          });
           throw new Rollback();
         }),
       ),
@@ -95,9 +117,11 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
       connections.transaction(async (trx) => {
         expect(trx.isTransaction).toBe(true);
         await notes.using(trx as unknown as Kysely<NoteTables>).insert({ title: 'through trx' });
+
         return notes.titles();
       }),
     );
+
     expect(result).toEqual(['through trx']);
   });
 
@@ -149,11 +173,14 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
   it('refuses work started inside that runs after the transaction finished — loud, never on the bare connection', async () => {
     let late!: Promise<unknown>;
     let timer!: Promise<unknown>;
+
     await within(
       connections.transaction(async () => {
         // Not awaited: runs after the commit.
         late = sleep(20).then(() => notes.insert({ title: 'late' }));
-        timer = new Promise((resolve, reject) => setTimeout(() => db.insertInto('notes').values({ title: 'timer' }).execute().then(resolve, reject), 20));
+        timer = new Promise((resolve, reject) =>
+          setTimeout(() => db.insertInto('notes').values({ title: 'timer' }).execute().then(resolve, reject), 20),
+        );
       }),
     );
     await expect(late).rejects.toBeInstanceOf(TransactionFinishedError);
@@ -163,6 +190,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     await expect(timer).rejects.toBeInstanceOf(TransactionFinishedError);
 
     let lateAfterRollback!: Promise<unknown>;
+
     await expect(
       within(
         connections.transaction(async () => {
@@ -177,6 +205,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
 
   it('runs afterCommit work after the outermost commit, outside the transaction — and never after a rollback', async () => {
     const seen: string[] = [];
+
     await afterCommit(() => seen.push('no transaction: at once'));
     await within(
       connections.transaction(async () => {
@@ -202,11 +231,17 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
         }),
       ),
     ).rejects.toBeInstanceOf(Rollback);
-    expect(seen).toEqual(['no transaction: at once', 'callback done', 'outer: in transaction false, sees kept', 'savepoint, committed with the outer']);
+    expect(seen).toEqual([
+      'no transaction: at once',
+      'callback done',
+      'outer: in transaction false, sees kept',
+      'savepoint, committed with the outer',
+    ]);
   });
 
   it('runs afterRollback work right after a rollback, outside the transaction — and never after a commit', async () => {
     const seen: string[] = [];
+
     await afterRollback(() => seen.push('no transaction: never'));
     await within(
       connections.transaction(async () => {
@@ -260,10 +295,13 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
         throw original;
       }),
     ).catch((caught: unknown) => caught);
+
     expect(error).toBeInstanceOf(SuppressedError);
     expect((error as SuppressedError).suppressed).toBe(original);
     expect((error as SuppressedError).error).toEqual(new Error('the lock server is down'));
-    expect((error as Error).message).toContain('After-rollback work failed (the transaction on "default" is rolled back): the lock server is down');
+    expect((error as Error).message).toContain(
+      'After-rollback work failed (the transaction on "default" is rolled back): the lock server is down',
+    );
   });
 
   it('throws an error of afterCommit work from transaction() — after the commit', async () => {
@@ -283,9 +321,9 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
   it('refuses two transactions at once inside one transaction', async () => {
     await within(
       connections.transaction(async () => {
-        await expect(Promise.all([connections.transaction(() => sleep(10)), connections.transaction(() => sleep(10))])).rejects.toThrow(
-          'Two transactions were opened at the same time inside one transaction on "default"',
-        );
+        await expect(
+          Promise.all([connections.transaction(() => sleep(10)), connections.transaction(() => sleep(10))]),
+        ).rejects.toThrow('Two transactions were opened at the same time inside one transaction on "default"');
         await sleep(30);
       }),
     );
@@ -294,15 +332,23 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
   it('refuses an isolation level on a nested transaction (a savepoint has none)', async () => {
     await within(
       connections.transaction(async () => {
-        await expect(connections.transaction(async () => {}, { isolationLevel: 'serializable' })).rejects.toThrow('becomes a savepoint, which has no isolation level');
+        await expect(connections.transaction(async () => {}, { isolationLevel: 'serializable' })).rejects.toThrow(
+          'becomes a savepoint, which has no isolation level',
+        );
       }),
     );
   });
 
   it('refuses an isolation level it does not know, before beginning', async () => {
     let ran = false;
-    // @ts-expect-error — 'snapshot' is Kysely's, not Marmeon's
-    const snapshot = connections.transaction(async () => { ran = true; }, { isolationLevel: 'snapshot' });
+    const snapshot = connections.transaction(
+      async () => {
+        ran = true;
+      },
+      // @ts-expect-error — 'snapshot' is Kysely's, not Marmeon's
+      { isolationLevel: 'snapshot' },
+    );
+
     await expect(snapshot).rejects.toThrow(TypeError);
     await expect(snapshot).rejects.toThrow("the level is one of 'read committed', 'repeatable read', 'serializable'");
     expect(ran).toBe(false);
@@ -314,6 +360,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     // start a moment later and wait for a's commit.
     const signal = () => {
       let open!: () => void;
+
       return Object.assign(new Promise<void>((resolve) => (open = resolve)), { open: () => open() });
     };
     const aInserted = signal();
@@ -327,15 +374,19 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
             await notes.insert({ title });
             inserted();
             const seen = { inTransaction: inTransaction(), titles: await notes.titles() };
+
             looked();
             await hold;
+
             return seen;
           }),
         ),
       );
     const outside = after(bLooked, 15).then(async () => {
       const seen = { inTransaction: inTransaction(), titles: await within(notes.titles()) };
+
       plainLooked.open();
+
       return seen;
     });
     // a stays open until b and the plain chain have looked; b starts while it is open and stays open until the plain chain has looked.
@@ -344,6 +395,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
       chain('b', after(aInserted, 5), () => {}, bLooked.open, after(plainLooked, 10)),
       outside,
     ]);
+
     expect(a).toEqual({ inTransaction: true, titles: ['a'] });
     // On SQLite (one connection) b waits for a's commit, so it sees a; on Postgres both run at once and b sees only its own.
     expect(b).toEqual({ inTransaction: true, titles: driver === 'sqlite' ? ['a', 'b'] : ['b'] });
@@ -355,7 +407,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
   it(
     driver === 'pgsql'
       ? 'keeps an outsideTransaction() write when the transaction rolls back'
-      : 'fails outsideTransaction() at once while the transaction holds SQLite\'s one connection (instead of hanging)',
+      : "fails outsideTransaction() at once while the transaction holds SQLite's one connection (instead of hanging)",
     async () => {
       const run = within(
         connections.transaction(async () => {
@@ -364,6 +416,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
           throw new Rollback();
         }),
       );
+
       if (driver === 'pgsql') {
         await expect(run).rejects.toBeInstanceOf(Rollback);
         expect(await notes.titles()).toEqual(['failed attempt']);
@@ -373,23 +426,31 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
         );
         expect(await notes.titles()).toEqual([]);
       }
+
       // After the transaction, outsideTransaction() is a plain call.
       await outsideTransaction(() => notes.insert({ title: 'later' }));
       expect(await notes.titles()).toContain('later');
     },
   );
 
-  it.runIf(driver === 'sqlite')("fails a transaction opened in outsideTransaction() at once instead of waiting for SQLite's one connection", { timeout: 5000 }, async () => {
-    await expect(
-      connections.transaction(() => outsideTransaction(() => connections.transaction(() => notes.insert({ title: 'never' })))),
-    ).rejects.toThrow('cannot start inside outsideTransaction()');
-    expect(await notes.titles()).not.toContain('never');
-  });
+  it.runIf(driver === 'sqlite')(
+    "fails a transaction opened in outsideTransaction() at once instead of waiting for SQLite's one connection",
+    { timeout: 5000 },
+    async () => {
+      await expect(
+        connections.transaction(() => outsideTransaction(() => connections.transaction(() => notes.insert({ title: 'never' })))),
+      ).rejects.toThrow('cannot start inside outsideTransaction()');
+      expect(await notes.titles()).not.toContain('never');
+    },
+  );
 
   it('refuses a query that already had the transaction’s connection but reached it after the rollback — it never autocommits', async () => {
     let handle!: Kysely<any>;
     const lateDb = afterStatement(connections, 'rollback', () => db.insertInto('notes').values({ title: 'late, db' }).execute());
-    const lateTrx = afterStatement(connections, 'rollback', () => handle.insertInto('notes').values({ title: 'late, trx' }).execute());
+    const lateTrx = afterStatement(connections, 'rollback', () =>
+      handle.insertInto('notes').values({ title: 'late, trx' }).execute(),
+    );
+
     try {
       await expect(
         within(
@@ -408,25 +469,34 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
       lateDb.stop();
       lateTrx.stop();
     }
+
     expect(await notes.titles()).toEqual([]);
   });
 
   it('refuses a query that reached the connection after the commit', async () => {
     const late = afterStatement(connections, 'commit', () => db.insertInto('notes').values({ title: 'late' }).execute());
+
     try {
       await within(connections.transaction(() => notes.insert({ title: 'kept' })));
       const outcome = await late.settled();
+
       expect(outcome).toBeInstanceOf(TransactionFinishedError);
       expect((outcome as Error).message).toContain('ran after that transaction was committed');
     } finally {
       late.stop();
     }
+
     expect(await notes.titles()).toEqual(['kept']);
   });
 
   it('refuses a query of a savepoint that arrives after the savepoint ended — it does not run in the transaction around it', async () => {
-    const afterRollbackTo = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () => db.insertInto('notes').values({ title: 'late, after rollback to' }).execute());
-    const afterRelease = afterStatement(connections, 'release savepoint marmeon_savepoint_1', () => db.insertInto('notes').values({ title: 'late, after release' }).execute());
+    const afterRollbackTo = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () =>
+      db.insertInto('notes').values({ title: 'late, after rollback to' }).execute(),
+    );
+    const afterRelease = afterStatement(connections, 'release savepoint marmeon_savepoint_1', () =>
+      db.insertInto('notes').values({ title: 'late, after release' }).execute(),
+    );
+
     try {
       await within(
         connections.transaction(async () => {
@@ -446,16 +516,24 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
       afterRollbackTo.stop();
       afterRelease.stop();
     }
+
     expect(await notes.titles()).toEqual(['inner, kept', 'outer, after']);
   });
 
   it('refuses late work of a nested transaction after the middle savepoint rolled back, and a transaction started after it', async () => {
     let innermost!: ReturnType<typeof AsyncLocalStorage.snapshot>;
-    const lateMiddle = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () => db.insertInto('notes').values({ title: 'late, middle' }).execute());
-    const lateInnermost = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () => innermost(() => db.insertInto('notes').values({ title: 'late, innermost' }).execute()));
+    const lateMiddle = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () =>
+      db.insertInto('notes').values({ title: 'late, middle' }).execute(),
+    );
+    const lateInnermost = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () =>
+      innermost(() => db.insertInto('notes').values({ title: 'late, innermost' }).execute()),
+    );
     // A transaction that starts after its parent savepoint ended would register at the next level and run in the transaction around the parent.
-    const lateNested = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () => connections.transaction(() => notes.insert({ title: 'late, nested' })));
+    const lateNested = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () =>
+      connections.transaction(() => notes.insert({ title: 'late, nested' })),
+    );
     const late = [lateMiddle, lateInnermost, lateNested];
+
     try {
       await within(
         connections.transaction(async () => {
@@ -477,6 +555,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     } finally {
       for (const one of late) one.stop();
     }
+
     expect(await notes.titles()).toEqual(['outer', 'outer, after']);
   });
 
@@ -492,12 +571,14 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
 
   it('runs the statements that follow a transaction on a reserved connection(): the connection is not sealed once the transaction ended', async () => {
     const reserved = (work: (connection: Kysely<any>) => Promise<void>) => within(db.connection().execute(work));
+
     await reserved(async (connection) => {
       await connection.transaction().execute((trx) => trx.insertInto('notes').values({ title: 'transaction' }).execute());
       expect(await connection.selectFrom('notes').select('title').execute()).toEqual([{ title: 'transaction' }]);
     });
     await reserved(async (connection) => {
       const trx = await connection.startTransaction().execute();
+
       await trx.insertInto('notes').values({ title: 'started' }).execute();
       await trx.commit().execute();
       await connection.insertInto('notes').values({ title: 'after the commit' }).execute();
@@ -512,13 +593,17 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
 
   it('still runs infrastructure work in the call chain of a finished transaction — it never joins one', async () => {
     let inside!: ReturnType<typeof AsyncLocalStorage.snapshot>;
+
     await within(
       connections.transaction(async () => {
         await notes.insert({ title: 'inside' });
         inside = AsyncLocalStorage.snapshot();
       }),
     );
-    const rows = await within(inside(() => sql<{ one: number }>`select 1 as one`.execute(connections.infrastructure()).then((result) => result.rows)));
+    const rows = await within(
+      inside(() => sql<{ one: number }>`select 1 as one`.execute(connections.infrastructure()).then((result) => result.rows)),
+    );
+
     expect(rows).toEqual([{ one: 1 }]);
   });
 
@@ -531,10 +616,20 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
           await notes.insert({ title: 'first' });
           // Volatile, so it fails only after the sleep: the commit is queued behind it, long before it fails.
           const failing = sql`select 1 / (0 * extract(epoch from clock_timestamp()))::int from pg_sleep(0.2)`.execute(trx);
-          late = failing.catch(() => db.insertInto('notes').values({ title: 'late' }).execute()).then(() => 'ran', (error: unknown) => error);
+
+          late = failing
+            .catch(() => db.insertInto('notes').values({ title: 'late' }).execute())
+            .then(
+              () => 'ran',
+              (error: unknown) => error,
+            );
           await new Promise((resolve) => setImmediate(resolve));
         })
-        .then(() => undefined, (error: unknown) => error);
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+
       // Postgres answered the commit with a rollback: transaction() says so (D24) and keeps the aborted error as the cause.
       expect(outcome).toBeInstanceOf(TransactionError);
       expect((outcome as Error).message).toMatch(/^\[marmeon:D24\]/);
@@ -544,41 +639,66 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
     },
   );
 
-  it.runIf(driver === 'sqlite')('refuses the handle of a transaction whose rollback failed for good — also after the connection was handed out again', async () => {
-    const any = db as Kysely<any>;
-    await sql`create table taken (id integer primary key)`.execute(any);
-    try {
-      let handle!: Kysely<any>;
-      // SQLite rolls the transaction back itself at the conflict, so Kysely's own rollback fails and leaves the handle active.
-      await expect(
-        within(
-          connections.transaction(async (trx) => {
-            handle = trx;
-            await sql`insert into taken (id) values (1)`.execute(trx);
-            await sql`insert or rollback into taken (id) values (1)`.execute(trx);
-          }),
-        ),
-      ).rejects.toThrow();
-      // The next query hands the connection out again.
-      expect(await notes.titles()).toEqual([]);
-      const late = await handle.insertInto('notes').values({ title: 'late, dead handle' }).execute().then(() => 'ran', (error: unknown) => error);
-      expect(late).toBeInstanceOf(TransactionError);
-      expect(await notes.titles()).toEqual([]);
-    } finally {
-      await sql`drop table taken`.execute(any);
-    }
-  });
+  it.runIf(driver === 'sqlite')(
+    'refuses the handle of a transaction whose rollback failed for good — also after the connection was handed out again',
+    async () => {
+      const any = db as Kysely<any>;
+
+      await sql`create table taken (id integer primary key)`.execute(any);
+      try {
+        let handle!: Kysely<any>;
+
+        // SQLite rolls the transaction back itself at the conflict, so Kysely's own rollback fails and leaves the handle active.
+        await expect(
+          within(
+            connections.transaction(async (trx) => {
+              handle = trx;
+              await sql`insert into taken (id) values (1)`.execute(trx);
+              await sql`insert or rollback into taken (id) values (1)`.execute(trx);
+            }),
+          ),
+        ).rejects.toThrow();
+        // The next query hands the connection out again.
+        expect(await notes.titles()).toEqual([]);
+        const late = await handle
+          .insertInto('notes')
+          .values({ title: 'late, dead handle' })
+          .execute()
+          .then(
+            () => 'ran',
+            (error: unknown) => error,
+          );
+
+        expect(late).toBeInstanceOf(TransactionError);
+        expect(await notes.titles()).toEqual([]);
+      } finally {
+        await sql`drop table taken`.execute(any);
+      }
+    },
+  );
 
   it('refuses a statement on a startTransaction() whose commit failed, until rollback() — never on the bare connection', async () => {
     const any = db as Kysely<any>;
+
     await sql`create table late_parents (id integer primary key)`.execute(any);
-    await sql`create table late_children (id integer primary key, parent_id integer not null references late_parents (id) deferrable initially deferred)`.execute(any);
+    await sql`create table late_children (id integer primary key, parent_id integer not null references late_parents (id) deferrable initially deferred)`.execute(
+      any,
+    );
     try {
       const trx = await db.startTransaction().execute();
+
       await (trx as Kysely<any>).insertInto('late_children').values({ id: 1, parent_id: 999 }).execute();
       // The foreign key is checked at the commit.
       await expect(trx.commit().execute()).rejects.toThrow();
-      const refused = await trx.insertInto('notes').values({ title: 'after the failed commit' }).execute().then(() => 'ran', (error: unknown) => error);
+      const refused = await trx
+        .insertInto('notes')
+        .values({ title: 'after the failed commit' })
+        .execute()
+        .then(
+          () => 'ran',
+          (error: unknown) => error,
+        );
+
       expect(refused).toBeInstanceOf(TransactionError);
       expect(refused).not.toBeInstanceOf(TransactionFinishedError);
       expect((refused as Error).message).toContain('was sent, so this statement was not sent');
@@ -588,6 +708,7 @@ describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
       // The rollback that succeeded lifted the seal: the pool serves plain statements and a new transaction again.
       await notes.insert({ title: 'plain' });
       const next = await db.startTransaction().execute();
+
       await next.insertInto('notes').values({ title: 'second transaction' }).execute();
       await next.commit().execute();
       expect(await notes.titles()).toEqual(['plain', 'second transaction']);
@@ -620,17 +741,21 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
     const result = await within(
       connections.transaction(async () => {
         await notes.insert({ title: 'rolled back' });
+
         return failed;
       }),
     );
+
     expect(result).toBe(failed);
     expect(await notes.titles()).toEqual([]);
     const fine = await within(
       connections.transaction(async () => {
         await notes.insert({ title: 'committed' });
+
         return ok(1);
       }),
     );
+
     expect(fine).toEqual({ ok: true, value: 1 });
     expect(await notes.titles()).toEqual(['committed']);
   });
@@ -641,12 +766,16 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
         await notes.insert({ title: 'outer' });
         const result = await connections.transaction(async () => {
           await notes.insert({ title: 'inner, rolled back' });
+
           return err({ kind: 'invalid' });
         });
+
         await notes.insert({ title: 'outer, after' });
+
         return result;
       }),
     );
+
     // The outer callback returned the inner err as its own: the outer transaction rolls back too.
     expect(inner).toEqual({ ok: false, error: { kind: 'invalid' } });
     expect(await notes.titles()).toEqual([]);
@@ -656,8 +785,10 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
         await notes.insert({ title: 'outer' });
         const result = await connections.transaction(async () => {
           await notes.insert({ title: 'inner, rolled back' });
+
           return err({ kind: 'invalid' });
         });
+
         expect(result.ok).toBe(false);
         await notes.insert({ title: 'outer, after' });
       }),
@@ -667,12 +798,14 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
 
   it('runs afterRollback work and drops afterCommit work after an err — in a savepoint and outermost', async () => {
     const seen: string[] = [];
+
     await within(
       connections.transaction(async () => {
         await afterCommit(() => seen.push('outer committed'));
         await connections.transaction(async () => {
           await afterCommit(() => seen.push('savepoint err — never'));
           await afterRollback(() => seen.push(`savepoint err: in transaction ${inTransaction()}`));
+
           return err({ kind: 'invalid' });
         });
         seen.push('callback done');
@@ -682,6 +815,7 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
       connections.transaction(async () => {
         await afterCommit(() => seen.push('outermost err — never'));
         await afterRollback(() => seen.push('outermost err'));
+
         return err({ kind: 'invalid' });
       }),
     );
@@ -695,9 +829,11 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
         await notes.insert({ title: 'request dropped' });
         await afterCommit(() => seen.push('committed'));
         await afterRollback(() => seen.push('rolled back — never'));
+
         return commitAnyway(err({ kind: 'taken', email: 'ada@example.com' }));
       }),
     );
+
     expect(result).toEqual({ ok: false, error: { kind: 'taken', email: 'ada@example.com' } });
     expect(JSON.stringify(result)).toBe('{"ok":false,"error":{"kind":"taken","email":"ada@example.com"}}');
     expect(seen).toEqual(['committed']);
@@ -708,12 +844,15 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
     const again = await within(
       connections.transaction(async () => {
         await notes.insert({ title: 'outer, rolled back' });
+
         return connections.transaction(async () => {
           await notes.insert({ title: 'savepoint, committed' });
+
           return commitAnyway(err({ kind: 'taken', email: 'ada@example.com' }));
         });
       }),
     );
+
     expect(again.ok).toBe(false);
     expect(await notes.titles()).toEqual([]);
   });
@@ -723,15 +862,18 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
     const result = await within(
       connections.transaction(async () => {
         await notes.insert({ title: 'committed' });
+
         return payload;
       }),
     );
+
     expect(result).toBe(payload);
     expect(await notes.titles()).toEqual(['committed']);
     // A copy of a real err loses the mark: data, not a result.
     await within(
       connections.transaction(async () => {
         await notes.insert({ title: 'copied' });
+
         return { ...err({ kind: 'invalid' }) };
       }),
     );
@@ -740,6 +882,7 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
 
   it('throws the error of afterRollback work after an err — one as it is, several as an AggregateError', async () => {
     const lockServer = new Error('the lock server is down');
+
     await expect(
       within(
         connections.transaction(async () => {
@@ -747,6 +890,7 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
           await afterRollback(() => {
             throw lockServer;
           });
+
           return err({ kind: 'invalid' });
         }),
       ),
@@ -763,12 +907,16 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
         await afterRollback(() => {
           throw new Error('second');
         });
+
         return err({ kind: 'invalid' });
       }),
     ).catch((caught: unknown) => caught);
+
     expect(error).toBeInstanceOf(AggregateError);
     expect((error as AggregateError).errors).toEqual([new Error('first'), new Error('second')]);
-    expect((error as Error).message).toBe('2 pieces of after-rollback work failed (the transaction on "default" returned an err and is rolled back).');
+    expect((error as Error).message).toBe(
+      '2 pieces of after-rollback work failed (the transaction on "default" returned an err and is rolled back).',
+    );
     expect(seen).toEqual(['still runs']);
   });
 
@@ -779,10 +927,12 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
     it('rolls back on an err and returns it, commits a commitAnyway(err) as a plain err, commits a look-alike', async () => {
       const repository = repositoryOf(notes);
       const failed = err({ kind: 'invalid' });
+
       expect(
         await within(
           repository.transaction(async (inside) => {
             await inside.insert({ title: 'rolled back' });
+
             return failed;
           }),
         ),
@@ -792,15 +942,18 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
       const dropped = await within(
         repository.transaction(async (inside) => {
           await inside.insert({ title: 'committed anyway' });
+
           return commitAnyway(err({ kind: 'taken', email: 'ada@example.com' }));
         }),
       );
+
       expect(dropped).toEqual({ ok: false, error: { kind: 'taken', email: 'ada@example.com' } });
       // A plain err now: the next transaction that returns it rolls back.
       expect(
         await within(
           repository.transaction(async (inside) => {
             await inside.insert({ title: 'rolled back' });
+
             return dropped;
           }),
         ),
@@ -809,6 +962,7 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
       await within(
         repository.transaction(async (inside) => {
           await inside.insert({ title: 'look-alike' });
+
           return { ok: false, error: { kind: 'invalid' } };
         }),
       );
@@ -820,6 +974,7 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
     const dropRequest = () =>
       connections.transaction(async () => {
         await notes.insert({ title: 'request dropped' });
+
         return commitAnyway(err({ kind: 'taken', email: 'ada@example.com' }));
       });
 
@@ -827,10 +982,13 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
       connections.transaction(async () => {
         await notes.insert({ title: 'outer' });
         const result = await dropRequest();
+
         if (!result.ok) return result;
+
         return ok(undefined);
       }),
     );
+
     expect(plainly).toEqual({ ok: false, error: { kind: 'taken', email: 'ada@example.com' } });
     expect(await notes.titles()).toEqual([]);
 
@@ -838,16 +996,20 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
       connections.transaction(async () => {
         await notes.insert({ title: 'outer' });
         const result = await dropRequest();
+
         if (!result.ok) return commitAnyway(result);
+
         return ok(undefined);
       }),
     );
+
     expect(kept).toEqual({ ok: false, error: { kind: 'taken', email: 'ada@example.com' } });
     expect(await notes.titles()).toEqual(['outer', 'request dropped']);
   });
 
   it('repository.transaction() without Connections still rejects with a thrown error and rolls back', async () => {
     const thrown = new Rollback();
+
     await expect(
       within(
         notes.using(db).transaction(async (inside) => {
@@ -864,22 +1026,29 @@ describe.each(otherDrivers)('a transaction callback that returns a Result on %s'
     const results = await within(
       db.transaction().execute(async (trx) => {
         const bound = notes.using(trx);
+
         await bound.insert({ title: 'outer' });
         const failed = await bound.transaction(async (inside) => {
           await inside.insert({ title: 'savepoint, rolled back' });
+
           return err({ kind: 'invalid' });
         });
         const dropped = await bound.transaction(async (inside) => {
           await inside.insert({ title: 'savepoint, committed anyway' });
+
           return commitAnyway(err({ kind: 'taken', email: 'ada@example.com' }));
         });
+
         await bound.transaction(async (inside) => {
           await inside.insert({ title: 'savepoint, look-alike' });
+
           return { ok: false, error: { kind: 'invalid' } };
         });
+
         return [failed, dropped];
       }),
     );
+
     expect(results).toEqual([
       { ok: false, error: { kind: 'invalid' } },
       { ok: false, error: { kind: 'taken', email: 'ada@example.com' } },
@@ -902,6 +1071,7 @@ describe.each(otherDrivers)('transactions in an isolated test connection on %s',
 
   it('become savepoints in the test transaction, take turns when concurrent, and are undone with it', async () => {
     const isolation = await connections.isolate();
+
     try {
       await within(connections.transaction(() => notes.insert({ title: 'kept in the test' })));
       await expect(
@@ -916,39 +1086,49 @@ describe.each(otherDrivers)('transactions in an isolated test connection on %s',
       await within(
         Promise.all(
           ['x', 'y'].map((title) =>
-            connections.transaction(async () => {
-              await notes.insert({ title });
-              await sleep(10);
-              if (title === 'x') throw new Rollback();
-            }).catch((error: unknown) => {
-              if (!(error instanceof Rollback)) throw error;
-            }),
+            connections
+              .transaction(async () => {
+                await notes.insert({ title });
+                await sleep(10);
+                if (title === 'x') throw new Rollback();
+              })
+              .catch((error: unknown) => {
+                if (!(error instanceof Rollback)) throw error;
+              }),
           ),
         ),
       );
       expect(await notes.titles()).toEqual(['kept in the test', 'y']);
       // An err rolls back the same way here, where the app's outermost transaction is a savepoint of the test's.
       const failed = err({ kind: 'invalid' });
+
       expect(
         await within(
           connections.transaction(async () => {
             await notes.insert({ title: 'err, rolled back' });
+
             return failed;
           }),
         ),
       ).toBe(failed);
       expect(await notes.titles()).toEqual(['kept in the test', 'y']);
       // outsideTransaction() cannot leave the test's single connection while a transaction is open on it.
-      await expect(within(connections.transaction(() => outsideTransaction(() => notes.insert({ title: 'out' }))))).rejects.toBeInstanceOf(TransactionError);
+      await expect(
+        within(connections.transaction(() => outsideTransaction(() => notes.insert({ title: 'out' })))),
+      ).rejects.toBeInstanceOf(TransactionError);
     } finally {
       await isolation.rollback();
     }
+
     expect(await notes.titles()).toEqual([]);
   });
 
   it('refuses a query that reached the pinned connection after its transaction rolled back — the test’s transaction does not keep it', async () => {
     const isolation = await connections.isolate();
-    const late = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () => connections.get<NoteTables>().insertInto('notes').values({ title: 'late' }).execute());
+    const late = afterStatement(connections, 'rollback to savepoint marmeon_savepoint_1', () =>
+      connections.get<NoteTables>().insertInto('notes').values({ title: 'late' }).execute(),
+    );
+
     try {
       await expect(
         within(
@@ -972,10 +1152,14 @@ it('types the callback and the result', () => {
   void (async (connections: Connections) => {
     const count: number = await connections.transaction(async (trx) => (trx.isTransaction ? 1 : 0));
     // A Result comes back as the callback returned it — narrowed by ok.
-    const outcome: Result<number, { kind: 'invalid' }> = await connections.transaction(async () => (count > 0 ? ok(count) : err({ kind: 'invalid' })));
+    const outcome: Result<number, { kind: 'invalid' }> = await connections.transaction(async () =>
+      count > 0 ? ok(count) : err({ kind: 'invalid' }),
+    );
+
     if (!outcome.ok) return outcome.error.kind;
     // @ts-expect-error — the options are an object: { connection: 'reporting' }
     await connections.transaction(async () => {}, 'reporting');
+
     return count;
   });
 });
@@ -992,7 +1176,11 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   const D24 = /^\[marmeon:D24\] This transaction was ended by MySQL: /;
 
   /** What a refused or failed statement threw, or `undefined` when it went through. */
-  const thrown = (work: Promise<unknown>): Promise<unknown> => work.then(() => undefined, (error: unknown) => error);
+  const thrown = (work: Promise<unknown>): Promise<unknown> =>
+    work.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
   const names = async () => (await db.selectFrom('marks').select('name').orderBy('name').execute()).map((row) => row.name);
   /** The statements the session of `trx` has run of one kind (`Com_do` for `do 0`): the server counts them for the connection. */
   const counted = async (trx: Kysely<any>, name: string) =>
@@ -1002,19 +1190,34 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     ({ connections, close } = await freshConnections('mysql'));
     db = connections.get<MysqlTables>();
     const setup = migratorConnection(connections);
-    await setup.schema.createTable('lockers').addColumn('id', 'integer', (c) => c.primaryKey()).addColumn('v', 'integer', (c) => c.notNull()).execute();
-    await setup.schema.createTable('marks').addColumn('id', 'integer', (c) => c.primaryKey().autoIncrement()).addColumn('name', 'varchar(50)', (c) => c.notNull().unique()).execute();
+
+    await setup.schema
+      .createTable('lockers')
+      .addColumn('id', 'integer', (c) => c.primaryKey())
+      .addColumn('v', 'integer', (c) => c.notNull())
+      .execute();
+    await setup.schema
+      .createTable('marks')
+      .addColumn('id', 'integer', (c) => c.primaryKey().autoIncrement())
+      .addColumn('name', 'varchar(50)', (c) => c.notNull().unique())
+      .execute();
   });
   afterAll(() => close());
   beforeEach(async () => {
     await db.deleteFrom('lockers').execute();
     await db.deleteFrom('marks').execute();
-    await db.insertInto('lockers').values([{ id: 1, v: 0 }, { id: 2, v: 0 }]).execute();
+    await db
+      .insertInto('lockers')
+      .values([
+        { id: 1, v: 0 },
+        { id: 2, v: 0 },
+      ])
+      .execute();
   });
-
 
   it('refuses a query that reached the connection after the rollback — the marked rollback still goes out', async () => {
     const late = afterStatement(connections, 'rollback', () => db.insertInto('marks').values({ name: 'late' }).execute());
+
     try {
       await expect(
         within(
@@ -1028,6 +1231,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     } finally {
       late.stop();
     }
+
     expect(await names()).toEqual([]);
     await within(connections.transaction(() => db.insertInto('marks').values({ name: 'after' }).execute()));
     expect(await names()).toEqual(['after']);
@@ -1045,14 +1249,17 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     const timer = setTimeout(release, 5000);
     const losers: string[] = [];
     const cross = (trx: Kysely<any>, first: number, second: number) =>
-      how === 'text' ? sql.raw(`update lockers set v = ${first} where id = ${second}`).execute(trx) : trx.updateTable('lockers').set({ v: first }).where('id', '=', second).execute();
+      how === 'text'
+        ? sql.raw(`update lockers set v = ${first} where id = ${second}`).execute(trx)
+        : trx.updateTable('lockers').set({ v: first }).where('id', '=', second).execute();
     const run = (first: number, second: number, name: string) =>
       connections.transaction(async (trx: Kysely<any>) => {
         await trx.updateTable('lockers').set({ v: first }).where('id', '=', first).execute();
         if (++arrived === 2) release();
         await both;
         try {
-          if (how === 'nested') await connections.transaction(async (inner: Kysely<any>) => void (await cross(inner, first, second)));
+          if (how === 'nested')
+            await connections.transaction(async (inner: Kysely<any>) => void (await cross(inner, first, second)));
           else await cross(trx, first, second);
         } catch (error) {
           expect((error as { errno?: number }).errno).toBe(1213);
@@ -1060,34 +1267,47 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
           // The code catches the error and goes on, as it may on SQLite: this is what must not autocommit.
           await afterwards(trx);
         }
+
         return name;
       });
+
     try {
       const outcomes = await within(Promise.allSettled([run(1, 2, 'first'), run(2, 1, 'second')]), 15_000);
+
       return { losers, outcomes };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  it.each(['prepared', 'text', 'nested'] as const)('refuses the statement after a deadlock and the commit with D24, and nothing of the loser is committed (%s)', async (how) => {
-    const { losers, outcomes } = await deadlock(async (trx) => {
-      const refusal = await thrown(trx.insertInto('marks').values({ name: 'after the deadlock' }).execute());
-      expect(refusal).toBeInstanceOf(TransactionError);
-      expect((refusal as Error).message).toMatch(D24);
-      expect((refusal as Error).message).toContain('deadlock (error 1213)');
-    }, how);
-    expect(losers).toHaveLength(1);
-    const results = losers[0] === 'first' ? outcomes : [...outcomes].reverse();
-    // The loser's callback returned, and its commit was refused; the other one committed.
-    expect(results[0]).toMatchObject({ status: 'rejected', reason: expect.any(TransactionError) });
-    expect(((results[0] as PromiseRejectedResult).reason as Error).message).toMatch(D24);
-    expect(results[1]).toMatchObject({ status: 'fulfilled' });
-    expect(await names()).toEqual([]);
-    // The loser's first update was rolled back: only the winner's two rows changed.
-    const winner = losers[0] === 'first' ? 2 : 1;
-    expect(await db.selectFrom('lockers').select(['id', 'v']).orderBy('id').execute()).toEqual([{ id: 1, v: winner }, { id: 2, v: winner }]);
-  });
+  it.each(['prepared', 'text', 'nested'] as const)(
+    'refuses the statement after a deadlock and the commit with D24, and nothing of the loser is committed (%s)',
+    async (how) => {
+      const { losers, outcomes } = await deadlock(async (trx) => {
+        const refusal = await thrown(trx.insertInto('marks').values({ name: 'after the deadlock' }).execute());
+
+        expect(refusal).toBeInstanceOf(TransactionError);
+        expect((refusal as Error).message).toMatch(D24);
+        expect((refusal as Error).message).toContain('deadlock (error 1213)');
+      }, how);
+
+      expect(losers).toHaveLength(1);
+      const results = losers[0] === 'first' ? outcomes : [...outcomes].reverse();
+
+      // The loser's callback returned, and its commit was refused; the other one committed.
+      expect(results[0]).toMatchObject({ status: 'rejected', reason: expect.any(TransactionError) });
+      expect(((results[0] as PromiseRejectedResult).reason as Error).message).toMatch(D24);
+      expect(results[1]).toMatchObject({ status: 'fulfilled' });
+      expect(await names()).toEqual([]);
+      // The loser's first update was rolled back: only the winner's two rows changed.
+      const winner = losers[0] === 'first' ? 2 : 1;
+
+      expect(await db.selectFrom('lockers').select(['id', 'v']).orderBy('id').execute()).toEqual([
+        { id: 1, v: winner },
+        { id: 2, v: winner },
+      ]);
+    },
+  );
 
   it('does not let a statement after a deadlock autocommit: a transaction of the next caller on the same connection starts clean', async () => {
     await deadlock(async (trx) => void (await thrown(trx.insertInto('marks').values({ name: 'after the deadlock' }).execute())));
@@ -1108,6 +1328,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       held();
       await finished;
     });
+
     await holding;
     let after: unknown;
     const commit = await thrown(
@@ -1115,12 +1336,14 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         connections.transaction(async (trx: Kysely<any>) => {
           await sql`set session innodb_lock_wait_timeout = 1`.execute(trx);
           const timeout = await thrown(trx.updateTable('lockers').set({ v: 6 }).where('id', '=', 1).execute());
+
           expect((timeout as { errno?: number }).errno).toBe(1205);
           after = await thrown(trx.insertInto('marks').values({ name: 'after the timeout' }).execute());
         }),
         8000,
       ),
     );
+
     done();
     clearTimeout(timer);
     await holder;
@@ -1139,6 +1362,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
       }),
     );
+
     expect(after).toBeInstanceOf(TransactionError);
     expect((after as Error).message).toMatch(/^\[marmeon:D24\] This transaction was ended by MySQL: a statement committed it \(/);
     expect(commit).toBeInstanceOf(TransactionError);
@@ -1147,14 +1371,19 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     expect(await names()).toEqual(['before']);
     await sql`drop table t2`.execute(db);
     // The connection is clean for the next transaction.
-    await connections.transaction(async (trx: Kysely<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()));
+    await connections.transaction(
+      async (trx: Kysely<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()),
+    );
     expect(await names()).toEqual(['before', 'next']);
   });
 
   it('refuses what follows a statement that commits, also one that is prepared (a call with a parameter)', async () => {
     const setup = migratorConnection(connections);
+
     await sql`create procedure commits_in(in x int) begin update lockers set v = x where id = 1; commit; end`.execute(setup);
-    await sql`create procedure keeps_in(in x int) begin select x as one; update lockers set v = x where id = 1; end`.execute(setup);
+    await sql`create procedure keeps_in(in x int) begin select x as one; update lockers set v = x where id = 1; end`.execute(
+      setup,
+    );
     let after: unknown;
     const commit = await thrown(
       connections.transaction(async (trx: Kysely<any>) => {
@@ -1162,6 +1391,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         after = await thrown(trx.insertInto('marks').values({ name: 'after the call' }).execute());
       }),
     );
+
     expect(after).toBeInstanceOf(TransactionError);
     expect(commit).toBeInstanceOf(TransactionError);
     expect(await names()).toEqual([]);
@@ -1183,13 +1413,22 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         await trx.schema.createTable('t3').addColumn('id', 'integer').execute();
       }),
     );
+
     stop?.();
     expect(error).toBeInstanceOf(TransactionError);
     expect((error as Error).message).toMatch(/^\[marmeon:D30\] MySQL commits a transaction at a schema change/);
     expect(await names()).toEqual([]);
     // The log has the attempt, failed with the refusal: the server never saw a `create table`, and the table does not exist.
-    expect(events.filter((event) => event.sql.startsWith('create table'))).toEqual([{ sql: expect.stringMatching(/^create table `t3`/), error: expect.any(TransactionError) }]);
-    expect(await sql<{ n: number }>`select count(*) as n from information_schema.tables where table_schema = database() and table_name = 't3'`.execute(db).then((r) => Number(r.rows[0]!.n))).toBe(0);
+    expect(events.filter((event) => event.sql.startsWith('create table'))).toEqual([
+      { sql: expect.stringMatching(/^create table `t3`/), error: expect.any(TransactionError) },
+    ]);
+    expect(
+      await sql<{
+        n: number;
+      }>`select count(*) as n from information_schema.tables where table_schema = database() and table_name = 't3'`
+        .execute(db)
+        .then((r) => Number(r.rows[0]!.n)),
+    ).toBe(0);
   });
 
   it('lets a temporary table through, made and dropped, which MySQL does not commit for: the transaction stays open and rolls back', async () => {
@@ -1203,6 +1442,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         throw new Rollback();
       }),
     );
+
     expect(error).toBeInstanceOf(Rollback);
     expect(await names()).toEqual([]);
   });
@@ -1210,7 +1450,12 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   it('keeps the outer transaction when a savepoint of a caught duplicate-key error is rolled back, as on SQLite', async () => {
     await connections.transaction(async (trx: Kysely<any>) => {
       await trx.insertInto('marks').values({ name: 'taken' }).execute();
-      const error = await thrown(connections.transaction(async (inner: Kysely<any>) => void (await inner.insertInto('marks').values({ name: 'taken' }).execute())));
+      const error = await thrown(
+        connections.transaction(
+          async (inner: Kysely<any>) => void (await inner.insertInto('marks').values({ name: 'taken' }).execute()),
+        ),
+      );
+
       expect((error as { errno?: number }).errno).toBe(1062);
       await trx.insertInto('marks').values({ name: 'after' }).execute();
     });
@@ -1219,11 +1464,16 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
   it('runs a transaction at its isolation level, shown by what it locks, and refuses a write in a read only one', async () => {
     // A serializable read takes a shared lock, so another connection cannot lock the row for update.
-    const nowait = (id: number) => connections.transaction((other: Kysely<any>) => sql`select id from lockers where id = ${id} for update nowait`.execute(other));
+    const nowait = (id: number) =>
+      connections.transaction((other: Kysely<any>) =>
+        sql`select id from lockers where id = ${id} for update nowait`.execute(other),
+      );
+
     await connections.transaction(
       async (trx: Kysely<any>) => {
         await sql`select v from lockers where id = 1`.execute(trx);
         const blocked = await thrown(outsideTransaction(() => nowait(1)));
+
         expect((blocked as { errno?: number }).errno).toBe(3572);
       },
       { isolationLevel: 'serializable' },
@@ -1233,11 +1483,22 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       await sql`select v from lockers where id = 1`.execute(trx);
       expect((await outsideTransaction(() => nowait(1))).rows).toEqual([{ id: 1 }]);
     });
-    const error = await thrown(db.transaction().setAccessMode('read only').execute(async (trx) => void (await trx.insertInto('marks').values({ name: 'nope' }).execute())));
+    const error = await thrown(
+      db
+        .transaction()
+        .setAccessMode('read only')
+        .execute(async (trx) => void (await trx.insertInto('marks').values({ name: 'nope' }).execute())),
+    );
+
     expect((error as { errno?: number }).errno).toBe(1792);
     expect(await names()).toEqual([]);
     // A read only transaction is a transaction: it can be committed, and its answers (IN_TRANS and read only) are not taken for an implicit commit.
-    expect(await db.transaction().setAccessMode('read only').execute((trx) => trx.selectFrom('lockers').select('id').orderBy('id').execute())).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(
+      await db
+        .transaction()
+        .setAccessMode('read only')
+        .execute((trx) => trx.selectFrom('lockers').select('id').orderBy('id').execute()),
+    ).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
   it('does not take `set autocommit = 1` for an end: the transaction stays open, and rolls back whole', async () => {
@@ -1249,14 +1510,17 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         throw new Rollback();
       }),
     );
+
     expect(error).toBeInstanceOf(Rollback);
     expect(await names()).toEqual([]);
   });
 
   it('isolates a test in a transaction: its rows are undone, and a schema change of the builder is refused instead of committing them', async () => {
     const isolation = await connections.isolate();
+
     await db.insertInto('marks').values({ name: 'of the test' }).execute();
     const error = await thrown(db.schema.createTable('t4').addColumn('id', 'integer').execute());
+
     expect(error).toBeInstanceOf(TransactionError);
     expect((error as Error).message).toMatch(/^\[marmeon:D30\] /);
     // The refusal sent nothing: the transaction is still the test's, and goes on.
@@ -1267,9 +1531,11 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
   it('under isolate(), a raw schema change ends the test’s transaction: what follows is refused (D24), and the rollback still goes out', async () => {
     const isolation = await connections.isolate();
+
     await db.insertInto('marks').values({ name: 'of the test' }).execute();
     await sql`create table t5 (id int)`.execute(db);
     const refused = await thrown(db.insertInto('marks').values({ name: 'after' }).execute());
+
     expect(refused).toBeInstanceOf(TransactionError);
     expect((refused as Error).message).toMatch(D24);
     await isolation.rollback();
@@ -1282,8 +1548,13 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   describe('after an answer without a status', () => {
     beforeAll(async () => {
       const setup = migratorConnection(connections);
-      await sql`create procedure p_fail() begin select 1 as one; signal sqlstate '45000' set message_text = 'only a signal'; end`.execute(setup);
-      await sql`create procedure commits_then_signals() begin update lockers set v = 3 where id = 1; commit; signal sqlstate '45000' set message_text = 'after the commit'; end`.execute(setup);
+
+      await sql`create procedure p_fail() begin select 1 as one; signal sqlstate '45000' set message_text = 'only a signal'; end`.execute(
+        setup,
+      );
+      await sql`create procedure commits_then_signals() begin update lockers set v = 3 where id = 1; commit; signal sqlstate '45000' set message_text = 'after the commit'; end`.execute(
+        setup,
+      );
     });
 
     const afterwards = async (statement: (trx: Kysely<any>) => Promise<unknown>) => {
@@ -1295,6 +1566,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
           seen = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
       );
+
       return { failure, seen, commit };
     };
 
@@ -1307,6 +1579,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
         (trx: Kysely<any>) => sql`call commits_then_signals()`.execute(trx),
       ]) {
         const { seen, commit } = await afterwards(statement);
+
         expect(seen, statement.toString()).toBeInstanceOf(TransactionError);
         expect((seen as Error).message).toMatch(D24);
         expect(commit).toBeInstanceOf(TransactionError);
@@ -1328,6 +1601,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
           );
         }),
       );
+
       expect((failure as { errno?: number }).errno).toBe(1050);
       expect(streamed).toBeInstanceOf(TransactionError);
       expect((streamed as Error).message).toMatch(D24);
@@ -1339,10 +1613,12 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     it('asks after a stream that was left before its end: the next statement is asked about first, and the transaction goes on', async () => {
       await connections.transaction(async (trx: Kysely<any>) => {
         const before = await counted(trx, 'Com_do');
+
         for await (const _row of trx.selectFrom('lockers').selectAll().stream()) {
           void _row;
           break;
         }
+
         expect(await counted(trx, 'Com_do')).toBe(before + 1);
         await trx.insertInto('marks').values({ name: 'after the break' }).execute();
       });
@@ -1351,6 +1627,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
 
     it('does not cry wolf for a call that only signals: the transaction goes on and commits', async () => {
       const { failure, seen, commit } = await afterwards((trx) => sql`call p_fail()`.execute(trx));
+
       expect(failure).toBeDefined();
       expect(seen).toBeUndefined();
       expect(commit).toBeUndefined();
@@ -1363,10 +1640,13 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       const commit = await thrown(
         connections.transaction(async (trx: Kysely<any>) => {
           await trx.insertInto('marks').values({ name: 'before' }).execute();
-          inner = await thrown(connections.transaction((nested: Kysely<any>) => sql`create table lockers (id int)`.execute(nested)));
+          inner = await thrown(
+            connections.transaction((nested: Kysely<any>) => sql`create table lockers (id int)`.execute(nested)),
+          );
           after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
       );
+
       // The error of the statement, not "SAVEPOINT does not exist" from the rollback of the savepoint.
       expect((inner as { errno?: number }).errno).toBe(1050);
       expect(after).toBeInstanceOf(TransactionError);
@@ -1378,6 +1658,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
     it('asks only after such an answer: a select in a transaction sends no question, a call that failed does', async () => {
       await connections.transaction(async (trx: Kysely<any>) => {
         const before = await counted(trx, 'Com_do');
+
         await sql`select 1`.execute(trx);
         await trx.selectFrom('lockers').selectAll().execute();
         await trx.updateTable('lockers').set({ v: 1 }).where('id', '=', 1).execute();
@@ -1401,7 +1682,12 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       expect(await names()).toEqual(['after', 'before']);
     });
 
-    it.each(['/*!80000 begin */', '/*!99999 x */ /*!80000 begin */', '/*!80000 commit and chain */', '/*!99999 /* a */ x */ begin'])('that runs a begin or commit ends the transaction for what follows: %s', async (statement) => {
+    it.each([
+      '/*!80000 begin */',
+      '/*!99999 x */ /*!80000 begin */',
+      '/*!80000 commit and chain */',
+      '/*!99999 /* a */ x */ begin',
+    ])('that runs a begin or commit ends the transaction for what follows: %s', async (statement) => {
       let after: unknown;
       const commit = await thrown(
         connections.transaction(async (trx: Kysely<any>) => {
@@ -1409,6 +1695,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
           after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
       );
+
       expect(after).toBeInstanceOf(TransactionError);
       expect(commit).toBeInstanceOf(TransactionError);
       expect(await names()).toEqual([]);
@@ -1425,12 +1712,15 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
           after = await thrown(trx.insertInto('marks').values({ name: 'after' }).execute());
         }),
       );
+
       expect(after).toBeInstanceOf(DatabaseConnectionError);
       expect((after as Error).message).toMatch(/^\[marmeon:D28\] .*completion_type is no longer NO_CHAIN \(now "CHAIN"\)/);
       expect(error).toBeInstanceOf(DatabaseConnectionError);
       // The connection was discarded with its transaction: the commit never went out.
       expect(await names()).toEqual([]);
-      await connections.transaction(async (trx: Kysely<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()));
+      await connections.transaction(
+        async (trx: Kysely<any>) => void (await trx.insertInto('marks').values({ name: 'next' }).execute()),
+      );
       expect(await names()).toEqual(['next']);
     });
 
@@ -1438,8 +1728,10 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       // One connection for both statements: a lease ends at its release, and the next one starts from the reset.
       const refused = await db.connection().execute(async (connection) => {
         await sql`set autocommit = 0`.execute(connection);
+
         return thrown(connection.selectFrom('lockers').selectAll().execute());
       });
+
       expect(refused).toBeInstanceOf(DatabaseConnectionError);
       expect((refused as Error).message).toMatch(/autocommit is OFF/);
       expect(await db.selectFrom('lockers').select('id').orderBy('id').execute()).toEqual([{ id: 1 }, { id: 2 }]);
@@ -1449,6 +1741,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
   describe('a stored procedure', () => {
     beforeAll(async () => {
       const setup = migratorConnection(connections);
+
       await sql`create procedure keeps() begin select 1 as one; update lockers set v = 7 where id = 1; end`.execute(setup);
       await sql`create procedure commits() begin update lockers set v = 8 where id = 1; commit; end`.execute(setup);
       await sql`create procedure opens() begin start transaction; update lockers set v = 9 where id = 2; end`.execute(setup);
@@ -1472,6 +1765,7 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
           after = await thrown(trx.insertInto('marks').values({ name: 'after the call' }).execute());
         }),
       );
+
       expect(after).toBeInstanceOf(TransactionError);
       expect(commit).toBeInstanceOf(TransactionError);
       expect(await names()).toEqual([]);
@@ -1481,14 +1775,20 @@ describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', ()
       // The caller of a statement does not wait for the way back of its connection, and until the reset has run, the transaction holds its
       // lock for every other connection of the pool. With one connection the order is certain: its next lease waits for the way back of the one before.
       const options = connections.options();
+
       if (options.driver !== 'mysql') throw new Error(`The suite runs on MySQL, not on ${options.driver}.`);
       const one = new Connections({ connections: { default: { ...options, poolMax: 1 } }, root: '/', logger: silent });
+
       try {
         await sql`call opens()`.execute(one.get());
         await sql`do 0`.execute(one.get());
         // Checked from another connection before `one` closes, for a closed connection ends its transaction too. `nowait` fails at once on a
         // row that another transaction still holds, and the row's old value tells a rollback from a commit.
-        expect(await connections.transaction((trx: Kysely<any>) => sql`select id, v from lockers where id = 2 for update nowait`.execute(trx).then((result) => result.rows))).toEqual([{ id: 2, v: 0 }]);
+        expect(
+          await connections.transaction((trx: Kysely<any>) =>
+            sql`select id, v from lockers where id = 2 for update nowait`.execute(trx).then((result) => result.rows),
+          ),
+        ).toEqual([{ id: 2, v: 0 }]);
       } finally {
         await one.destroy();
       }

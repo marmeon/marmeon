@@ -279,12 +279,14 @@ export function toMjml(element: ReactElement): Mjml;
 export function toMjml(view: ReactElement | ((props: never) => ReactNode), props?: object): Mjml {
   const element = isValidElement(view) ? view : createElement(view as (props: object) => ReactNode, props);
   const markup = renderToStaticMarkup(element);
+
   // A root, when there is one, must come first: anything in front of it (a sibling in a fragment) is dropped by mjml without a word.
   if (!MJML_START.test(markup) || (!MJML_ROOT_FIRST.test(markup) && MJML_ROOT.test(markup))) {
     throw new MjmlError(
       `The view rendered ${JSON.stringify(markup.trimStart().slice(0, 40))} where MJML was expected. React moves a JSX <title>, <meta> or <link> out of the mail, also from inside MjmlRaw, in front of the root where mjml drops it, and it adds a <link> to preload a JSX <img>. Use MjmlTitle for the title, <MjmlRaw dangerouslySetInnerHTML={{ __html: '<meta …>' }} /> for a <meta> or <link>, and MjmlImage for an image. A view renders <MjmlDocument> first or, as a layout's body, the tags inside <mj-body>.`,
     );
   }
+
   // `raw()` is sound here: React wrote every text and attribute value escaped, with the characters `html` escapes. The two ways to
   // raw output are MjmlRaw's dangerouslySetInnerHTML and the string child of MjmlStyle — as with `raw()`, markup and CSS you wrote,
   // never data; every other component refuses them (checkedProps). What compiles is still a `Mjml`: strict validation, the

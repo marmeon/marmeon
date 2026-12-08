@@ -18,8 +18,11 @@ export abstract class ScheduledTaskEvent {
 
   constructor(data: { task: string; dueAt: number; reason: RunReason }) {
     if (typeof data?.dueAt !== 'number') {
-      throw new TypeError('A scheduler event takes { task, dueAt, reason }: dueAt is the time the task was due (epoch ms), not minute.');
+      throw new TypeError(
+        'A scheduler event takes { task, dueAt, reason }: dueAt is the time the task was due (epoch ms), not minute.',
+      );
     }
+
     this.task = data.task;
     this.dueAt = data.dueAt;
     this.reason = data.reason;

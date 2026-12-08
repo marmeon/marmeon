@@ -34,15 +34,27 @@ type Swapped<T, U> = {
 
 /** The constructor parameters of the app's class, with the app's user type replaced by the guard's. */
 type GuardParameters<P extends readonly unknown[], U> = {
-  [I in keyof P]: [P[I]] extends [AuthUser] ? U : [P[I]] extends [AuthUser | undefined] ? ([P[I]] extends [undefined] ? P[I] : U | undefined) : P[I];
+  [I in keyof P]: [P[I]] extends [AuthUser]
+    ? U
+    : [P[I]] extends [AuthUser | undefined]
+      ? [P[I]] extends [undefined]
+        ? P[I]
+        : U | undefined
+      : P[I];
 };
 
 /** The queueable side of a guard's class: the name behind the guard's own (`office.auth.signed-in`) and a schema whose output also says which guard, with the guard's id type. */
-type GuardStatics<C, U> = C extends { readonly event: infer E extends string; readonly schema: StandardSchemaV1<infer I, infer O> }
+type GuardStatics<C, U> = C extends {
+  readonly event: infer E extends string;
+  readonly schema: StandardSchemaV1<infer I, infer O>;
+}
   ? {
       readonly event: `${string}.${E}`;
       // `slot?: never` keeps a slot's payload apart from a guard's: a listener written for one does not compile on the other, even for users of one shape.
-      readonly schema: StandardSchemaV1<Swapped<I, U>, Omit<Swapped<O, U>, 'guard'> & { readonly guard: string } & { readonly slot?: never }>;
+      readonly schema: StandardSchemaV1<
+        Swapped<I, U>,
+        Omit<Swapped<O, U>, 'guard'> & { readonly guard: string } & { readonly slot?: never }
+      >;
     }
   : unknown;
 
@@ -50,7 +62,9 @@ type GuardStatics<C, U> = C extends { readonly event: infer E extends string; re
  * An event class of a guard: the public fields and getters of the app's class `C` with the guard's user type `U` for the user and its id, but another class,
  * which the app's class's listeners never see and which no `instanceof` of the app's class holds for.
  */
-export type GuardEventClass<C extends EventConstructor, U> = (new (...parameters: GuardParameters<ConstructorParameters<C>, U>) => Swapped<InstanceType<C>, U> & { readonly [guardEvent]: true }) &
+export type GuardEventClass<C extends EventConstructor, U> = (new (
+  ...parameters: GuardParameters<ConstructorParameters<C>, U>
+) => Swapped<InstanceType<C>, U> & { readonly [guardEvent]: true }) &
   GuardStatics<C, U>;
 
 /**
@@ -86,7 +100,10 @@ export type GuardEvents<U = AuthUser> = { readonly [K in keyof GuardEventBases]:
 type SlotStatics<C, U> = C extends { readonly event: infer E extends string; readonly schema: StandardSchemaV1<infer I, infer O> }
   ? {
       readonly event: `slot.${string}.${E}`;
-      readonly schema: StandardSchemaV1<Omit<Swapped<I, U>, 'guard'> & { readonly guard: string }, Omit<Swapped<O, U>, 'guard'> & { readonly guard: string; readonly slot: string }>;
+      readonly schema: StandardSchemaV1<
+        Omit<Swapped<I, U>, 'guard'> & { readonly guard: string },
+        Omit<Swapped<O, U>, 'guard'> & { readonly guard: string; readonly slot: string }
+      >;
     }
   : unknown;
 
@@ -95,7 +112,10 @@ type SlotStatics<C, U> = C extends { readonly event: infer E extends string; rea
  * the event happened in (`'web'` or the bound guard's name). Another class than the app's and than any guard's, so no listener of those hears it and none of
  * their types takes it. The constructor takes the mode first and throws a `TypeError` for anything but `'web'` or a guard's name. See `docs/authentication.md#events-of-a-guard-slot`.
  */
-export type SlotEventClass<C extends EventConstructor, U> = (new (guard: string, ...parameters: GuardParameters<ConstructorParameters<C>, U>) => Swapped<InstanceType<C>, U> & {
+export type SlotEventClass<C extends EventConstructor, U> = (new (
+  guard: string,
+  ...parameters: GuardParameters<ConstructorParameters<C>, U>
+) => Swapped<InstanceType<C>, U> & {
   readonly guard: string;
   readonly [slotEvent]: true;
 }) &
@@ -143,13 +163,16 @@ export interface GuardEventSet {
  */
 function withGuard(base: StandardSchemaV1, guard: string): StandardSchemaV1 {
   const inner = base['~standard'];
-  const add = (result: StandardResult<unknown>): StandardResult<unknown> => (result.issues === undefined ? { ...result, value: { ...(result.value as object), guard } } : result);
+  const add = (result: StandardResult<unknown>): StandardResult<unknown> =>
+    result.issues === undefined ? { ...result, value: { ...(result.value as object), guard } } : result;
+
   return {
     '~standard': {
       version: 1,
       vendor: inner.vendor,
       validate: (value, options) => {
         const result = inner.validate(value, options);
+
         return result instanceof Promise ? result.then(add) : add(result);
       },
     },
@@ -175,29 +198,45 @@ export interface DeriveOptions {
  *
  * @internal
  */
-export function deriveEvents(options: DeriveOptions): { readonly events: Record<string, new (...parameters: never[]) => object>; readonly derived: Map<unknown, new (...parameters: never[]) => object> } {
+export function deriveEvents(options: DeriveOptions): {
+  readonly events: Record<string, new (...parameters: never[]) => object>;
+  readonly derived: Map<unknown, new (...parameters: never[]) => object>;
+} {
   const derived = new Map<unknown, new (...parameters: never[]) => object>();
   const events: Record<string, new (...parameters: never[]) => object> = {};
+
   for (const [key, Base] of Object.entries(BASES)) {
-    const named = Base as unknown as { readonly event?: string; readonly schema?: StandardSchemaV1; readonly name: string; readonly prototype: object };
+    const named = Base as unknown as {
+      readonly event?: string;
+      readonly schema?: StandardSchemaV1;
+      readonly name: string;
+      readonly prototype: object;
+    };
     const Own = class {
       constructor(...parameters: never[]) {
-        if (options.construct === undefined) Object.assign(this, new (Base as unknown as new (...parameters: never[]) => object)(...parameters));
+        if (options.construct === undefined)
+          Object.assign(this, new (Base as unknown as new (...parameters: never[]) => object)(...parameters));
         else options.construct(Base as unknown as new (...parameters: never[]) => object, parameters, this);
       }
     };
+
     for (const [property, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(named.prototype))) {
       if (property !== 'constructor') Object.defineProperty(Own.prototype, property, descriptor);
     }
+
     Object.defineProperty(Own, 'name', { value: options.className(named.name) });
-    if (named.event !== undefined) Object.defineProperty(Own, 'event', { value: options.eventName(named.event), enumerable: true });
-    if (named.schema !== undefined) Object.defineProperty(Own, 'schema', { value: options.schema(named.schema), enumerable: true });
+    if (named.event !== undefined)
+      Object.defineProperty(Own, 'event', { value: options.eventName(named.event), enumerable: true });
+    if (named.schema !== undefined)
+      Object.defineProperty(Own, 'schema', { value: options.schema(named.schema), enumerable: true });
     Object.freeze(Own.prototype);
     Object.freeze(Own);
     derived.set(Base, Own);
     events[key] = Own;
   }
+
   Object.freeze(events);
+
   return { events, derived };
 }
 
@@ -206,12 +245,18 @@ export function deriveEvents(options: DeriveOptions): { readonly events: Record<
  * failure never reports it as the app's.
  */
 export function guardEvents(guard: string): GuardEventSet {
-  const { events, derived } = deriveEvents({ className: (base) => `${guard}:${base}`, eventName: (event) => `${guard}.${event}`, schema: (base) => withGuard(base, guard) });
+  const { events, derived } = deriveEvents({
+    className: (base) => `${guard}:${base}`,
+    eventName: (event) => `${guard}.${event}`,
+    schema: (base) => withGuard(base, guard),
+  });
+
   return {
     events: events as unknown as GuardEvents,
     map(event) {
       // The exact class, not `instanceof`: an event that is not one of the listed classes is dropped.
       const Own = derived.get((event as { constructor?: unknown }).constructor);
+
       return Own === undefined ? undefined : Object.assign(Object.create(Own.prototype) as object, event);
     },
   };

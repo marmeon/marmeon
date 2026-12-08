@@ -64,10 +64,12 @@ export class LineCommentTracker {
     for (let at = 0; at < text.length; at++) {
       const char = text[at]!;
       const position = this.#length + at;
+
       if (this.#pendingDashes >= 0) {
         if (endsMysqlDashes(char.charCodeAt(0))) this.#commentStart = this.#pendingDashes;
         this.#pendingDashes = -1;
       }
+
       if (char === '\n') this.#commentStart = -1;
       else {
         for (const marker of this.#markers) {
@@ -76,8 +78,10 @@ export class LineCommentTracker {
           else this.#commentStart = position - (marker.length - 1);
         }
       }
+
       this.#previous = char;
     }
+
     this.#length += text.length;
   }
 
@@ -124,7 +128,13 @@ export function refuseExplainFormat(format: unknown): void {
  */
 export function refuseOperator(operator: unknown, commentStarts: readonly string[]): void {
   if (typeof operator === 'string' && !commentStarts.some((start) => operator.includes(start))) return;
-  if (typeof operator !== 'string') throw new Error(withCode('D10', 'This query has an operator that is no string, so the statement was not compiled and nothing was sent. See docs/queries.md#writing-queries.'));
+  if (typeof operator !== 'string')
+    throw new Error(
+      withCode(
+        'D10',
+        'This query has an operator that is no string, so the statement was not compiled and nothing was sent. See docs/queries.md#writing-queries.',
+      ),
+    );
   throw new Error(
     withCode(
       'D10',
@@ -138,8 +148,14 @@ export function refuseOperator(operator: unknown, commentStarts: readonly string
  * it, with no space (`"a"->'b'`), so another operator could join that into a comment (`/` before `*`, `-` before `-1`).
  */
 export function refuseJsonOperator(operator: OperationNode | undefined): void {
-  if (operator === undefined || (OperatorNode.is(operator) && (operator.operator === '->' || operator.operator === '->>'))) return;
-  throw new Error(withCode('D10', 'A JSON reference in this query has an operator other than -> and ->>, which the compiler writes against what follows it — the query was not sent. See docs/queries.md#writing-queries.'));
+  if (operator === undefined || (OperatorNode.is(operator) && (operator.operator === '->' || operator.operator === '->>')))
+    return;
+  throw new Error(
+    withCode(
+      'D10',
+      'A JSON reference in this query has an operator other than -> and ->>, which the compiler writes against what follows it — the query was not sent. See docs/queries.md#writing-queries.',
+    ),
+  );
 }
 
 /**
@@ -152,7 +168,19 @@ export function minusBeforeMinus(node: UnaryOperationNode): boolean {
 }
 
 /** The node kinds whose SQL never starts with `-`: a name, a function call, `(`, `*` or a keyword. */
-const NO_LEADING_MINUS: ReadonlySet<string> = new Set(['ReferenceNode', 'ColumnNode', 'IdentifierNode', 'TableNode', 'ParensNode', 'FunctionNode', 'AggregateFunctionNode', 'SelectQueryNode', 'CastNode', 'CaseNode', 'SelectAllNode']);
+const NO_LEADING_MINUS: ReadonlySet<string> = new Set([
+  'ReferenceNode',
+  'ColumnNode',
+  'IdentifierNode',
+  'TableNode',
+  'ParensNode',
+  'FunctionNode',
+  'AggregateFunctionNode',
+  'SelectQueryNode',
+  'CastNode',
+  'CaseNode',
+  'SelectAllNode',
+]);
 
 /**
  * Whether a node's SQL may start with `-`, read from its leftmost part only (one step per level, so the check stays linear): a minus,
@@ -161,16 +189,25 @@ const NO_LEADING_MINUS: ReadonlySet<string> = new Set(['ReferenceNode', 'ColumnN
  */
 function mayStartWithMinus(node: OperationNode): boolean {
   if (NO_LEADING_MINUS.has(node.kind)) return false;
-  if (ValueNode.is(node)) return node.immediate === true && (typeof node.value === 'number' || typeof node.value === 'bigint') && String(node.value).startsWith('-');
-  if (UnaryOperationNode.is(node)) return !(OperatorNode.is(node.operator) && (node.operator.operator === 'not' || node.operator.operator === 'exists'));
+  if (ValueNode.is(node))
+    return (
+      node.immediate === true &&
+      (typeof node.value === 'number' || typeof node.value === 'bigint') &&
+      String(node.value).startsWith('-')
+    );
+  if (UnaryOperationNode.is(node))
+    return !(OperatorNode.is(node.operator) && (node.operator.operator === 'not' || node.operator.operator === 'exists'));
   if (BinaryOperationNode.is(node)) return mayStartWithMinus(node.leftOperand);
   if (AliasNode.is(node)) return mayStartWithMinus(node.node);
   if (RawNode.is(node)) {
     const first = node.sqlFragments[0] ?? '';
+
     if (first !== '') return first.startsWith('-');
     // Empty, or led by raw text that may compile to nothing (`sql.join([])`): what follows it is not read, so it may.
     const lead = node.parameters[0];
+
     return lead === undefined || RawNode.is(lead) || mayStartWithMinus(lead);
   }
+
   return true;
 }

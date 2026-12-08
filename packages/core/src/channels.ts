@@ -347,7 +347,11 @@ export type ChannelName = TracingName | EventName;
 /**
  * The message of a channel: `ChannelMessage<'db.query'>`.
  */
-export type ChannelMessage<N extends ChannelName> = N extends TracingName ? TracingMessages[N] : N extends EventName ? EventMessages[N] : never;
+export type ChannelMessage<N extends ChannelName> = N extends TracingName
+  ? TracingMessages[N]
+  : N extends EventName
+    ? EventMessages[N]
+    : never;
 
 /** What a subscriber of a traced operation hears. */
 export interface TracingHandlers<M> {
@@ -386,8 +390,12 @@ const TRACING: readonly TracingName[] = [
 const EVENTS: readonly EventName[] = ['log', 'exception', 'event', 'browser.log'];
 
 // Node's channels are process-wide by name; these are handles to them, created once (Node recommends top-level handles).
-const tracings = new Map<string, TracingChannel<object>>(TRACING.map((name) => [name, tracingChannel<object>(`marmeon:${name}`)]));
-const events = new Map<string, EventChannel<object>>(EVENTS.map((name) => [name, plainChannel(`marmeon:${name}`) as EventChannel<object>]));
+const tracings = new Map<string, TracingChannel<object>>(
+  TRACING.map((name) => [name, tracingChannel<object>(`marmeon:${name}`)]),
+);
+const events = new Map<string, EventChannel<object>>(
+  EVENTS.map((name) => [name, plainChannel(`marmeon:${name}`) as EventChannel<object>]),
+);
 
 /** Messages built for an app — tests prove that nothing is built without a subscriber. Kept on the app itself. */
 const BUILT: unique symbol = Symbol.for('marmeon.diagnostics.built');
@@ -396,14 +404,22 @@ const BUILT: unique symbol = Symbol.for('marmeon.diagnostics.built');
 const arounds = new Map<object, Set<{ readonly app: Application; readonly around: Around<object> }>>();
 
 /** A subscriber's error never reaches the operation it watches (Node would rethrow it as an uncaught exception). */
-function guarded<M>(name: string, handler: ((message: M) => void) | undefined, app: Application): ((message: M) => void) | undefined {
+function guarded<M>(
+  name: string,
+  handler: ((message: M) => void) | undefined,
+  app: Application,
+): ((message: M) => void) | undefined {
   if (!handler) return undefined;
+
   return (message) => {
     if ((message as { app?: unknown }).app !== app) return;
     try {
       handler(message);
     } catch (error) {
-      process.emitWarning(`A subscriber of marmeon:${name} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, 'MarmeonDiagnosticsWarning');
+      process.emitWarning(
+        `A subscriber of marmeon:${name} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+        'MarmeonDiagnosticsWarning',
+      );
     }
   };
 }
@@ -411,35 +427,50 @@ function guarded<M>(name: string, handler: ((message: M) => void) | undefined, a
 /**
  * What `channels.subscribe` takes for a channel: `{ start?, end?, error? }` for a traced one, one function for a plain one.
  */
-export type ChannelHandlers<N extends ChannelName> = N extends TracingName ? TracingHandlers<TracingMessages[N]> : (message: ChannelMessage<N>) => void;
+export type ChannelHandlers<N extends ChannelName> = N extends TracingName
+  ? TracingHandlers<TracingMessages[N]>
+  : (message: ChannelMessage<N>) => void;
 
 function subscribe<N extends ChannelName>(app: Application, name: N, handlers: ChannelHandlers<N>): () => void;
-function subscribe(app: Application, name: ChannelName, handlers: TracingHandlers<object> | ((message: object) => void)): () => void {
+function subscribe(
+  app: Application,
+  name: ChannelName,
+  handlers: TracingHandlers<object> | ((message: object) => void),
+): () => void {
   const tracing = tracings.get(name);
+
   if (tracing) {
-    if (typeof handlers !== 'object' || handlers === null) throw new TypeError(`channels.subscribe(app, '${name}', handlers): give { start?, end?, error? }.`);
+    if (typeof handlers !== 'object' || handlers === null)
+      throw new TypeError(`channels.subscribe(app, '${name}', handlers): give { start?, end?, error? }.`);
     const subscribers: Partial<Record<'start' | 'asyncEnd' | 'error', (message: object) => void>> = {};
     const start = guarded(name, handlers.start?.bind(handlers), app);
     const end = guarded(name, handlers.end?.bind(handlers), app);
     const error = guarded(name, handlers.error?.bind(handlers) as ((message: object) => void) | undefined, app);
+
     if (start) subscribers.start = start;
     if (end) subscribers.asyncEnd = end;
     if (error) subscribers.error = error;
     tracing.subscribe(subscribers);
     let subscribed = true;
+
     return () => {
       if (!subscribed) return;
       subscribed = false;
       tracing.unsubscribe(subscribers);
     };
   }
+
   const event = events.get(name);
+
   if (!event) throw new TypeError(`There is no channel "${name}". Channels: ${[...TRACING, ...EVENTS].join(', ')}.`);
-  if (typeof handlers !== 'function') throw new TypeError(`channels.subscribe(app, '${name}', handler): give a function — ${name} is a plain channel.`);
+  if (typeof handlers !== 'function')
+    throw new TypeError(`channels.subscribe(app, '${name}', handler): give a function — ${name} is a plain channel.`);
   const handler = guarded(name, handlers, app)!;
   const named = plainChannel(`marmeon:${name}`);
+
   named.subscribe(handler as (message: unknown) => void);
   let subscribed = true;
+
   return () => {
     if (!subscribed) return;
     subscribed = false;
@@ -469,11 +500,15 @@ export const channels = {
    */
   around<N extends TracingName>(app: Application, name: N, around: Around<TracingMessages[N]>): () => void {
     const tracing = tracings.get(name);
+
     if (!tracing) throw new TypeError(`There is no traced channel "${name}". Traced: ${TRACING.join(', ')}.`);
     let set = arounds.get(tracing);
+
     if (!set) arounds.set(tracing, (set = new Set()));
     const entry = { app, around: around as Around<object> };
+
     set.add(entry);
+
     return () => {
       set.delete(entry);
     };
@@ -486,14 +521,18 @@ export const channels = {
    */
   tracing<N extends TracingName>(name: N): TracingChannel<TracingMessages[N]> {
     const tracing = tracings.get(name);
+
     if (!tracing) throw new TypeError(`There is no traced channel "${name}". Traced: ${TRACING.join(', ')}.`);
+
     return tracing as unknown as TracingChannel<TracingMessages[N]>;
   },
 
   /** A plain channel (`log`, `exception`), typed. */
   event<N extends EventName>(name: N): EventChannel<EventMessages[N]> {
     const event = events.get(name);
+
     if (!event) throw new TypeError(`There is no plain channel "${name}". Plain: ${EVENTS.join(', ')}.`);
+
     return event as EventChannel<EventMessages[N]>;
   },
 
@@ -509,10 +548,12 @@ export const channels = {
  */
 export function messageBase(app: Application): MessageBase {
   const counted = app as unknown as { [BUILT]?: number };
+
   counted[BUILT] = (counted[BUILT] ?? 0) + 1;
   const request = currentRequest();
   const job = currentJob();
   const task = currentTask();
+
   return {
     app,
     startedAt: performance.timeOrigin + performance.now(),
@@ -527,12 +568,20 @@ export function messageBase(app: Application): MessageBase {
  * operation counts as ended, and `fn` inside the start channel's bound stores (a tracer's context). `finish` fills in what
  * the result says (a status, an outcome) before the `end` handlers run.
  */
-export function trace<M extends MessageBase & Ended, T>(channel: TracingChannel<M>, message: M, fn: () => Promise<T>, finish?: (message: M, result: T) => void): Promise<T> {
+export function trace<M extends MessageBase & Ended, T>(
+  channel: TracingChannel<M>,
+  message: M,
+  fn: () => Promise<T>,
+  finish?: (message: M, result: T) => void,
+): Promise<T> {
   const started = performance.now();
+
   return channel.tracePromise(async () => {
     try {
       const result = await within(channel, message, fn);
+
       finish?.(message, result);
+
       return result;
     } finally {
       message.durationMs = performance.now() - started;
@@ -542,40 +591,56 @@ export function trace<M extends MessageBase & Ended, T>(channel: TracingChannel<
 
 function nameOf(channel: object): string | undefined {
   for (const [name, tracing] of tracings) if (tracing === channel) return name;
+
   return undefined;
 }
 
 /** `fn`, inside the wrappers of `message.app` on `channel` ({@link channels.around}), in the order they were added. */
 function within<M extends MessageBase, T>(channel: TracingChannel<M>, message: M, fn: () => Promise<T>): Promise<T> {
   const set = arounds.get(channel);
+
   if (!set || set.size === 0) return fn();
   let run = fn;
+
   for (const { app, around } of set) {
     if (app !== message.app) continue;
     const inner = run;
+
     run = () => {
       // The operation runs once: inside the wrapper if it calls `run`, else (it threw first, or forgot) without it.
       let called = false;
       let started: Promise<T> | undefined;
+
       try {
         around(message, () => {
           if (!called) {
             called = true;
             started = inner();
           }
+
           return started;
         });
       } catch (error) {
         if (called && started === undefined) throw error; // the operation itself threw, synchronously
-        process.emitWarning(`A wrapper of marmeon:${String(nameOf(channel))} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`, 'MarmeonDiagnosticsWarning');
+        process.emitWarning(
+          `A wrapper of marmeon:${String(nameOf(channel))} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+          'MarmeonDiagnosticsWarning',
+        );
       }
+
       if (!called) {
-        process.emitWarning(`A wrapper of marmeon:${String(nameOf(channel))} did not run the operation; it ran without it.`, 'MarmeonDiagnosticsWarning');
+        process.emitWarning(
+          `A wrapper of marmeon:${String(nameOf(channel))} did not run the operation; it ran without it.`,
+          'MarmeonDiagnosticsWarning',
+        );
+
         return inner();
       }
+
       return started!;
     };
   }
+
   return run();
 }
 

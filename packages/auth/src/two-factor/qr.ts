@@ -10,17 +10,22 @@ export interface QrPath {
 export function qrPath(text: string): QrPath {
   const { size, data } = encode(text, { ecc: 'M', border: 0 });
   let path = '';
+
   data.forEach((row, y) => {
     let x = 0;
+
     while (x < size) {
       if (!row[x]) {
         x++;
         continue;
       }
+
       const start = x;
+
       while (x < size && row[x]) x++;
       path += `M${start} ${y}h${x - start}v1h-${x - start}z`;
     }
   });
+
   return { size, path };
 }

@@ -1,5 +1,15 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { Clock, createApplication, EventDispatcher, inTransaction, listen, Logger, type Application, type EventPayload, type ModuleDefinition } from '@marmeon/core';
+import {
+  Clock,
+  createApplication,
+  EventDispatcher,
+  inTransaction,
+  listen,
+  Logger,
+  type Application,
+  type EventPayload,
+  type ModuleDefinition,
+} from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -62,6 +72,7 @@ export class SendShippingMail {
     this.#seen = seen;
     this.#unit = unit;
   }
+
   async handle(payload: EventPayload<typeof OrderShipped>): Promise<void> {
     this.#seen.entries.push({ listener: 'SendShippingMail', payload, inTransaction: inTransaction(), unit: this.#unit.id });
   }
@@ -75,35 +86,52 @@ export class UpdateWarehouse {
   constructor(seen: Seen) {
     this.#seen = seen;
   }
+
   handle(payload: EventPayload<typeof OrderShipped>): void {
     this.#seen.entries.push({ listener: 'UpdateWarehouse', payload, inTransaction: inTransaction(), unit: '' });
   }
 }
 
-async function app(options: { listeners?: ModuleDefinition['listeners']; fake?: boolean; logger?: Logger } = {}): Promise<Application & { seen: Seen; clock: TestClock }> {
+async function app(
+  options: { listeners?: ModuleDefinition['listeners']; fake?: boolean; logger?: Logger } = {},
+): Promise<Application & { seen: Seen; clock: TestClock }> {
   const seen = new Seen();
   const clock = new TestClock();
-  const application = await createApplication({
-    root: tempDir('marmeon-queue-listeners-'),
-    discover: false,
-    providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider],
-    modules: [{ name: 'shop', listeners: options.listeners ?? [listen(OrderShipped, SendShippingMail), listen(OrderShipped, UpdateWarehouse)] }],
-  }, {
-    env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test' },
-    override: (container) => {
-      container.instance(Clock, clock);
-      container.instance(Seen, seen);
-      container.scoped(UnitOfWork);
-      container.instance(Logger, options.logger ?? silent);
-      if (options.fake) container.instance(Queue, new QueueFake(container));
+  const application = await createApplication(
+    {
+      root: tempDir('marmeon-queue-listeners-'),
+      discover: false,
+      providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider],
+      modules: [
+        {
+          name: 'shop',
+          listeners: options.listeners ?? [listen(OrderShipped, SendShippingMail), listen(OrderShipped, UpdateWarehouse)],
+        },
+      ],
     },
-  });
+    {
+      env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test' },
+      override: (container) => {
+        container.instance(Clock, clock);
+        container.instance(Seen, seen);
+        container.scoped(UnitOfWork);
+        container.instance(Logger, options.logger ?? silent);
+        if (options.fake) container.instance(Queue, new QueueFake(container));
+      },
+    },
+  );
+
   await migrate(application.container.make(Connections));
+
   return Object.assign(application, { seen, clock });
 }
 
 const jobRows = async (application: Application) =>
-  (await sql<{ queue: string; payload: string }>`select queue, payload from jobs order by id`.execute(application.container.make(Connections).get())).rows;
+  (
+    await sql<{ queue: string; payload: string }>`select queue, payload from jobs order by id`.execute(
+      application.container.make(Connections).get(),
+    )
+  ).rows;
 
 describe('queued listeners', () => {
   it('are queued as an encrypted marmeon.listener job with the event payload — and a worker runs them in a scope of their own', async () => {
@@ -111,16 +139,27 @@ describe('queued listeners', () => {
     await application.container.createScope().make(EventDispatcher).dispatch(new OrderShipped('order-77'));
 
     const rows = await jobRows(application);
+
     expect(rows.map((row) => row.queue)).toEqual(['mail', 'default']);
-    const record = JSON.parse(rows[0]!.payload) as { job: string; encrypted: boolean; data: unknown; tries: number; backoff: number[] };
+    const record = JSON.parse(rows[0]!.payload) as {
+      job: string;
+      encrypted: boolean;
+      data: unknown;
+      tries: number;
+      backoff: number[];
+    };
+
     expect(record).toMatchObject({ job: 'marmeon.listener', encrypted: true, tries: 3, backoff: [10, 60] }); // the listener's settings
     expect(rows.map((row) => row.payload).join()).not.toContain('order-77'); // no plaintext payload
     expect(application.seen.entries).toEqual([]);
 
     // A worker on every queue: the job queued first runs first — the mail, then the default queue's.
     const result = await application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true });
+
     expect(result).toMatchObject({ processed: 2, failed: 0 });
-    expect(application.seen.entries.map(({ listener, payload, inTransaction }) => ({ listener, payload, inTransaction }))).toEqual([
+    expect(
+      application.seen.entries.map(({ listener, payload, inTransaction }) => ({ listener, payload, inTransaction })),
+    ).toEqual([
       { listener: 'SendShippingMail', payload: { orderId: 'order-77' }, inTransaction: false }, // only what the schema reads — not the customer
       { listener: 'UpdateWarehouse', payload: { orderId: 'order-77' }, inTransaction: false },
     ]);
@@ -130,6 +169,7 @@ describe('queued listeners', () => {
     await using application = await app();
     const connections = application.container.make(Connections);
     const inside: string[][] = [];
+
     await connections.transaction(async () => {
       await application.container.createScope().make(EventDispatcher).dispatch(new OrderShipped('order-1'));
       inside.push((await jobRows(application)).map((row) => row.queue));
@@ -152,12 +192,21 @@ describe('queued listeners', () => {
     await using application = await app({ fake: true });
     await application.container.createScope().make(EventDispatcher).dispatch(new OrderShipped('order-5'));
     const queue = application.container.make(Queue) as QueueFake;
-    queue.assertListenerQueued(SendShippingMail, { orderId: 'order-5' }).assertListenerQueued(UpdateWarehouse).assertListenerNotQueued(SendShippingMail, { orderId: 'other' });
+
+    queue
+      .assertListenerQueued(SendShippingMail, { orderId: 'order-5' })
+      .assertListenerQueued(UpdateWarehouse)
+      .assertListenerNotQueued(SendShippingMail, { orderId: 'other' });
     expect(queue.listenerQueued(SendShippingMail).map((entry) => entry.dispatched.queue)).toEqual(['mail']);
     expect(() => queue.assertListenerQueued(SendShippingMail, { orderId: 'other' })).toThrow(
       'Expected the queued listener shop.send-shipping-mail to be queued with a matching payload. Queued listeners: shop.send-shipping-mail, shop.update-warehouse.',
     );
-    expect(queue.pending().map((entry) => entry.payload).join()).not.toContain('order-5'); // encrypted in the fake's queue too
+    expect(
+      queue
+        .pending()
+        .map((entry) => entry.payload)
+        .join(),
+    ).not.toContain('order-5'); // encrypted in the fake's queue too
 
     expect(await queue.work()).toMatchObject({ processed: 2, failed: 0 });
     expect(application.seen.entries.map((entry) => entry.payload)).toEqual([{ orderId: 'order-5' }, { orderId: 'order-5' }]);
@@ -169,16 +218,22 @@ describe('queued listeners', () => {
     await using application = await app({ fake: true });
     await application.container.createScope().make(EventDispatcher).dispatch(new OrderShipped('order-6'));
     const queue = application.container.make(Queue) as QueueFake;
+
     queue.assertListenerQueued(SendShippingMail);
     expect(queue.listenerQueued(Sub as never)).toEqual([]);
     queue.assertListenerNotQueued(Sub as never);
   });
 
-  it('hold a queued run whose payload this worker\'s event schema rejects (a rolling deploy) — it never runs the listener and shows the fields only', async () => {
+  it("hold a queued run whose payload this worker's event schema rejects (a rolling deploy) — it never runs the listener and shows the fields only", async () => {
     await using application = await app({ fake: true });
     const queue = application.container.make(Queue) as QueueFake;
     const { CallQueuedListener } = await import('./listeners.ts');
-    await queue.dispatch(CallQueuedListener as never, { event: 'shop.order-shipped', listener: 'shop.send-shipping-mail', payload: { orderId: 7 } } as never, { [RECORD_OPTIONS]: { tries: 3 } } as never);
+
+    await queue.dispatch(
+      CallQueuedListener as never,
+      { event: 'shop.order-shipped', listener: 'shop.send-shipping-mail', payload: { orderId: 7 } } as never,
+      { [RECORD_OPTIONS]: { tries: 3 } } as never,
+    );
     expect(await queue.work()).toMatchObject({ failed: 0, released: 1 });
     expect(await queue.failed()).toEqual([]);
     expect(application.seen.entries).toEqual([]);
@@ -187,15 +242,30 @@ describe('queued listeners', () => {
   it('hold a payload the schema rejects until it fails, and show no value of it in the log, the failed job or the reports', async () => {
     const secret = 'secret-value-91';
     const lines: string[] = [];
-    const logger: Logger = { debug() {}, info() {}, warn: (m, c) => void lines.push(`${m} ${JSON.stringify(c ?? {})}`), error: (m, c) => void lines.push(`${m} ${JSON.stringify(c ?? {})}`), child: () => logger };
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn: (m, c) => void lines.push(`${m} ${JSON.stringify(c ?? {})}`),
+      error: (m, c) => void lines.push(`${m} ${JSON.stringify(c ?? {})}`),
+      child: () => logger,
+    };
+
     await using application = await app({ listeners: [listen(OrderPaid, NoteOrderPaid)], logger });
     const { CallQueuedListener } = await import('./listeners.ts');
-    await application.container.make(Queue).dispatch(CallQueuedListener as never, { event: 'shop.order-paid', listener: 'shop.note-order-paid', payload: { status: secret } } as never);
+
+    await application.container
+      .make(Queue)
+      .dispatch(
+        CallQueuedListener as never,
+        { event: 'shop.order-paid', listener: 'shop.note-order-paid', payload: { status: secret } } as never,
+      );
     const worker = () => application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true });
+
     expect(await worker()).toMatchObject({ failed: 0, released: 1 });
     application.clock.travel({ hours: 7 });
     expect(await worker()).toMatchObject({ failed: 1 });
     const [failed] = await application.container.make(QueueConnections).failed().all();
+
     expect(failed!.exception).toContain('fields: status');
     expect(failed!.exception).not.toContain(secret);
     expect(lines.length).toBeGreaterThan(0);
@@ -206,9 +276,14 @@ describe('queued listeners', () => {
     await using application = await app({ fake: true });
     const queue = application.container.make(Queue) as QueueFake;
     const { CallQueuedListener } = await import('./listeners.ts');
+
     for (const listener of ['SendShippingMail', 'shop.renamed-listener']) {
-      await queue.dispatch(CallQueuedListener as never, { event: 'shop.order-shipped', listener, payload: { orderId: 'x' } } as never);
+      await queue.dispatch(
+        CallQueuedListener as never,
+        { event: 'shop.order-shipped', listener, payload: { orderId: 'x' } } as never,
+      );
     }
+
     expect(await queue.work()).toMatchObject({ failed: 0, released: 2 });
     expect(application.seen.entries).toEqual([]);
   });
@@ -221,6 +296,7 @@ describe('queued listeners', () => {
       constructor(seen: Seen) {
         this.#seen = seen;
       }
+
       handle(payload: EventPayload<typeof OrderShipped>): void {
         this.#seen.entries.push({ listener: 'Renamed', payload, inTransaction: false, unit: '' });
       }
@@ -228,25 +304,39 @@ describe('queued listeners', () => {
     await using application = await app({ listeners: [listen(OrderShipped, Renamed)] });
     await application.container.createScope().make(EventDispatcher).dispatch(new OrderShipped('order-9'));
     expect(JSON.parse((await jobRows(application))[0]!.payload)).toMatchObject({ job: 'marmeon.listener', encrypted: true });
-    expect(await application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true })).toMatchObject({ processed: 1, failed: 0 });
+    expect(await application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true })).toMatchObject({
+      processed: 1,
+      failed: 0,
+    });
     expect(application.seen.entries.map((entry) => entry.listener)).toEqual(['Renamed']);
   });
 
   it('read every fixture of the stored job a queued listener leaves', async () => {
     const files = readdirSync(new URL('queued-listener/', FORMATS));
+
     expect(files).toContain('v1.json');
     for (const name of files) {
       await using application = await app();
       const text = readFileSync(new URL(`queued-listener/${name}`, FORMATS), 'utf8');
-      await sql`insert into jobs (queue, payload, attempts, available_at, created_at) values ('default', ${text}, 0, 0, 0)`.execute(application.container.make(Connections).get());
-      expect(await application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true }), name).toMatchObject({ processed: 1, failed: 0 });
-      expect(application.seen.entries.map((entry) => entry.payload), name).toEqual([{ orderId: 'order-77' }]);
+
+      await sql`insert into jobs (queue, payload, attempts, available_at, created_at) values ('default', ${text}, 0, 0, 0)`.execute(
+        application.container.make(Connections).get(),
+      );
+      expect(
+        await application.container.make(QueueConnections).worker('database', 10).run({ stopWhenEmpty: true }),
+        name,
+      ).toMatchObject({ processed: 1, failed: 0 });
+      expect(
+        application.seen.entries.map((entry) => entry.payload),
+        name,
+      ).toEqual([{ orderId: 'order-77' }]);
     }
   });
 
   it('refuse an event their schema rejects — at the dispatch, in the dispatching code', async () => {
     await using application = await app({ fake: true });
     const broken = new OrderShipped('x');
+
     Object.defineProperty(broken, 'orderId', { value: 42 });
     await expect(application.container.createScope().make(EventDispatcher).dispatch(broken)).rejects.toThrow(
       'OrderShipped cannot be queued for SendShippingMail: The data of the event does not match its schema (fields: orderId).',
@@ -318,25 +408,38 @@ describe('queued listeners', () => {
       handle(): void {}
     }
     const fails = (listeners: ModuleDefinition['listeners']) => app({ listeners });
+
     await expect(fails([listen(JobQueued, Listens as never)])).rejects.toThrow(
       /\[marmeon:Q4\] Listens is a queued listener \(static queue\) of JobQueued, which cannot be queued: give JobQueued static event = 'module.what-happened'.*Job events \(JobQueued …\) never can/,
     );
-    await expect(fails([listen(NoSchema, Listens as never)])).rejects.toThrow('[marmeon:Q4] NoSchema (shop.no-schema) has a queued listener (Listens) and needs static schema');
-    await expect(fails([listen(OrderShipped, Listens as never), listen(Twin, Listens as never)])).rejects.toThrow('[marmeon:Q4] Two events are named "shop.order-shipped": OrderShipped and Twin.');
+    await expect(fails([listen(NoSchema, Listens as never)])).rejects.toThrow(
+      '[marmeon:Q4] NoSchema (shop.no-schema) has a queued listener (Listens) and needs static schema',
+    );
+    await expect(fails([listen(OrderShipped, Listens as never), listen(Twin, Listens as never)])).rejects.toThrow(
+      '[marmeon:Q4] Two events are named "shop.order-shipped": OrderShipped and Twin.',
+    );
     await expect(fails([listen(OrderShipped, Unnamed as never)])).rejects.toThrow(
       "[marmeon:Q3] Unnamed (static queue) needs static listener — the stable name its queued jobs carry, never the class name (a rename or a minifier changes that): static listener = '<module>.unnamed'.",
     );
-    await expect(fails([listen(OrderShipped, Shouting as never)])).rejects.toThrow('[marmeon:Q4] Shouting (static queue): "Shop.Shouting" is not a name like');
+    await expect(fails([listen(OrderShipped, Shouting as never)])).rejects.toThrow(
+      '[marmeon:Q4] Shouting (static queue): "Shop.Shouting" is not a name like',
+    );
     await expect(fails([listen(OrderShipped, Listens as never), listen(OrderShipped, Twin2 as never)])).rejects.toThrow(
       '[marmeon:Q4] Listens and Twin2, both queued listeners of OrderShipped, have the same static listener "shop.listens".',
     );
     await expect(fails([listen(OrderShipped, BadTries as never)])).rejects.toThrow(QueueSetupError);
-    await expect(fails([listen(OrderShipped, FarBackoff as never)])).rejects.toThrow('[marmeon:Q4] FarBackoff (static queue): backoff must be seconds ≥ 0 and at most 2147483647 — a number');
-    const delay = '[marmeon:Q4] %s (static queue): delay must be seconds ≥ 0 and at most 2147483647 — a number or a duration like { minutes: 5 }.';
+    await expect(fails([listen(OrderShipped, FarBackoff as never)])).rejects.toThrow(
+      '[marmeon:Q4] FarBackoff (static queue): backoff must be seconds ≥ 0 and at most 2147483647 — a number',
+    );
+    const delay =
+      '[marmeon:Q4] %s (static queue): delay must be seconds ≥ 0 and at most 2147483647 — a number or a duration like { minutes: 5 }.';
+
     await expect(fails([listen(OrderShipped, FarDelay as never)])).rejects.toThrow(delay.replace('%s', 'FarDelay'));
     await expect(fails([listen(OrderShipped, NegativeDelay as never)])).rejects.toThrow(delay.replace('%s', 'NegativeDelay'));
     await expect(fails([listen(OrderShipped, WordDelay as never)])).rejects.toThrow(delay.replace('%s', 'WordDelay'));
-    await expect(fails([listen(OrderShipped, Typo as never)])).rejects.toThrow('[marmeon:Q4] Typo (static queue): unknown setting "aftercommit"');
+    await expect(fails([listen(OrderShipped, Typo as never)])).rejects.toThrow(
+      '[marmeon:Q4] Typo (static queue): unknown setting "aftercommit"',
+    );
     await expect(fails([listen(OrderShipped, StillAfterCommit as never)])).rejects.toThrow(
       '[marmeon:Q4] StillAfterCommit (static queue): afterCommit is always on: queued listeners join the transaction — remove it.',
     );

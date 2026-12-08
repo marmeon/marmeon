@@ -11,16 +11,23 @@ const owned = new WeakSet<Response>();
  */
 export function ownResponse<R extends Response>(response: R): R {
   owned.add(response);
+
   return response;
 }
 
 /** The platform's own `Response`: what `Response` is when no adapter has put a class of its own in front of it. */
 const platformResponse = (() => {
   let platform: { prototype: object } = Response;
+
   // Up to the class whose parent is no class: the parent of the root is a realm's `Function.prototype`, which has no `prototype`.
-  for (let parent = Object.getPrototypeOf(platform) as { prototype?: unknown } | null; typeof parent?.prototype === 'object' && parent.prototype !== null; parent = Object.getPrototypeOf(platform)) {
+  for (
+    let parent = Object.getPrototypeOf(platform) as { prototype?: unknown } | null;
+    typeof parent?.prototype === 'object' && parent.prototype !== null;
+    parent = Object.getPrototypeOf(platform)
+  ) {
     platform = parent as { prototype: object };
   }
+
   return platform;
 })();
 
@@ -34,9 +41,13 @@ const platformResponse = (() => {
 export function isResponse(value: unknown): value is Response {
   if (!platformResponse.prototype.isPrototypeOf(value as object)) return false;
   const response = value as Response;
+
   if (response.type !== 'default' || response.bodyUsed || response.body?.locked) {
-    throw new TypeError("A route returned a Response it must not pass on: one from fetch(), Response.error(), or one whose body is used or locked. Build a Response of your own from the body and the headers you mean to pass on.");
+    throw new TypeError(
+      'A route returned a Response it must not pass on: one from fetch(), Response.error(), or one whose body is used or locked. Build a Response of your own from the body and the headers you mean to pass on.',
+    );
   }
+
   return true;
 }
 
@@ -49,7 +60,9 @@ export function isResponse(value: unknown): value is Response {
 export function editableResponse(response: Response): Response {
   if (owned.has(response)) return response;
   const copy = new Response(response.body, response);
+
   owned.add(copy);
+
   return copy;
 }
 
@@ -62,5 +75,6 @@ export function contentDisposition(type: 'attachment' | 'inline', filename: stri
   // encodeURIComponent throws on a lone surrogate (a slice() through an emoji).
   filename = filename.toWellFormed();
   const fallback = filename.replace(/[^\x20-\x7e]|["\\/%]/g, '_');
+
   return `${type}; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }

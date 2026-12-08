@@ -21,6 +21,7 @@ function realOr(path: string): string {
 export function installRoot(root: string): string {
   const start = realOr(root);
   const lockfile = findLockfile(start, LOCKFILES);
+
   return lockfile === undefined ? start : dirname(lockfile);
 }
 
@@ -29,8 +30,12 @@ function declaresWorkspace(dir: string): boolean {
   if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return true;
   try {
     const { workspaces } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { workspaces?: unknown };
+
     if (Array.isArray(workspaces)) return true;
-    return typeof workspaces === 'object' && workspaces !== null && Array.isArray((workspaces as { packages?: unknown }).packages);
+
+    return (
+      typeof workspaces === 'object' && workspaces !== null && Array.isArray((workspaces as { packages?: unknown }).packages)
+    );
   } catch {
     return false;
   }
@@ -44,5 +49,6 @@ function declaresWorkspace(dir: string): boolean {
 export function workspaceRoot(root: string): string {
   const install = installRoot(root);
   const app = realOr(root);
+
   return install !== app && declaresWorkspace(install) ? install : app;
 }

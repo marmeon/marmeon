@@ -34,14 +34,18 @@ export interface RouteLookup {
  */
 export function namesLocaleSegment(path: string, supported: readonly string[]): boolean {
   const first = path.split('/')[1];
+
   if (first === undefined || first === '') return false;
   let decoded: string;
+
   try {
     decoded = decodeURIComponent(first);
   } catch {
     return true;
   }
+
   const lower = decoded.toLowerCase();
+
   return supported.some((locale) => locale.toLowerCase() === lower);
 }
 
@@ -56,12 +60,26 @@ export const withoutLocale = (pattern: string): string => pattern.replace(/^\/:l
  *
  * @internal
  */
-export function localePath(name: string, pattern: string, params: Readonly<Record<string, Param | undefined>>, locale: string | undefined, unprefixed: string | undefined, supported: readonly string[] | undefined): string {
+export function localePath(
+  name: string,
+  pattern: string,
+  params: Readonly<Record<string, Param | undefined>>,
+  locale: string | undefined,
+  unprefixed: string | undefined,
+  supported: readonly string[] | undefined,
+): string {
   return localeAddress(name, pattern, params, locale, unprefixed, supported).path;
 }
 
 /** @internal What {@link localePath} fills, with the pattern it filled (to check the path against) and the parameters that did not fit it. */
-export function localeAddress(name: string, pattern: string, params: Readonly<Record<string, Param | undefined>>, locale: string | undefined, unprefixed: string | undefined, supported: readonly string[] | undefined): { path: string; rest: Record<string, Param>; pattern: string } {
+export function localeAddress(
+  name: string,
+  pattern: string,
+  params: Readonly<Record<string, Param | undefined>>,
+  locale: string | undefined,
+  unprefixed: string | undefined,
+  supported: readonly string[] | undefined,
+): { path: string; rest: Record<string, Param>; pattern: string } {
   return fillLocalized(name, pattern, params, locale, unprefixed, supported);
 }
 
@@ -69,15 +87,26 @@ export function localeAddress(name: string, pattern: string, params: Readonly<Re
  * Fills the address of one locale. `locale` must not come back in `rest`, where it would land in the query; a `locale` in `params` is
  * replaced by `locale` (or by `unprefixed`, for a page that keeps its prefix because its address without one would start with one of `supported`).
  */
-function fillLocalized(name: string, pattern: string, params: Readonly<Record<string, Param | undefined>>, locale: string | undefined, unprefixed: string | undefined, supported: readonly string[] | undefined): { path: string; rest: Record<string, Param>; pattern: string } {
+function fillLocalized(
+  name: string,
+  pattern: string,
+  params: Readonly<Record<string, Param | undefined>>,
+  locale: string | undefined,
+  unprefixed: string | undefined,
+  supported: readonly string[] | undefined,
+): { path: string; rest: Record<string, Param>; pattern: string } {
   if (locale === undefined || locale === unprefixed) {
     const bare = withoutLocale(pattern);
     const filled = fillPath(name, bare, { ...params, locale: undefined });
+
     // A path that starts with a locale is that locale's own, which the address without a prefix never answers: the page keeps its prefix.
     // Without the locales to compare with, a locale without a prefix keeps its prefix: that is at worst a 301, never another locale's page.
-    if (unprefixed === undefined || (supported !== undefined && !namesLocaleSegment(filled.path, supported))) return { ...filled, pattern: bare };
+    if (unprefixed === undefined || (supported !== undefined && !namesLocaleSegment(filled.path, supported)))
+      return { ...filled, pattern: bare };
+
     return { ...fillPath(name, pattern, { ...params, locale: unprefixed }), pattern };
   }
+
   return { ...fillPath(name, pattern, { ...params, locale }), pattern };
 }
 
@@ -86,58 +115,83 @@ function fillLocalized(name: string, pattern: string, params: Readonly<Record<st
  * come back as `rest` — callers put them into the query.
  * @internal
  */
-export function fillPath(name: string, pattern: string, params: Readonly<Record<string, Param | undefined>> = {}): { path: string; rest: Record<string, Param> } {
+export function fillPath(
+  name: string,
+  pattern: string,
+  params: Readonly<Record<string, Param | undefined>> = {},
+): { path: string; rest: Record<string, Param> } {
   const used = new Set<string>();
   let path = '';
   const tokens = tokenizePattern(pattern);
   const hasRest = tokens.some((token) => 'rest' in token && token.rest);
+
   for (const token of tokens) {
     if ('text' in token) {
       path += token.text;
       continue;
     }
+
     const key = token.name;
+
     used.add(key);
     const value = params[key];
+
     if (token.rest) {
       path += restPath(name, key, value);
       continue;
     }
+
     if (value === undefined || value === '') {
       if (token.optional) continue;
       throw new Error(`Missing required parameter [${key}] for route [${name}].`);
     }
+
     // A browser resolves even `%2E%2E` as a dot segment: no encoding keeps the link on its route.
-    if (value === '.' || value === '..') throw new Error(`Parameter [${key}] of route [${name}] cannot be [${value}]: a dot segment leads to another route.`);
+    if (value === '.' || value === '..')
+      throw new Error(`Parameter [${key}] of route [${name}] cannot be [${value}]: a dot segment leads to another route.`);
     // The server counts the segments before a rest: a value it would read as more than one (or refuse) leads to a 404.
     const problem = hasRest ? restSegmentProblem(String(value)) : undefined;
-    if (problem !== undefined) throw new Error(`Parameter [${key}] of route [${name}] cannot be [${value}]: a segment before the rest of the path ${problem}.`);
+
+    if (problem !== undefined)
+      throw new Error(
+        `Parameter [${key}] of route [${name}] cannot be [${value}]: a segment before the rest of the path ${problem}.`,
+      );
     path += `/${encodeURIComponent(String(value))}`;
   }
+
   const rest: Record<string, Param> = {};
+
   for (const [key, value] of Object.entries(params)) if (!used.has(key) && value !== undefined) rest[key] = value;
+
   return { path: path || '/', rest };
 }
 
 /** The path a `/:name*` parameter adds: each segment of `value` encoded, nothing for a missing or empty value. */
 function restPath(route: string, key: string, value: Param | undefined): string {
   if (value === undefined || value === '') return '';
-  if (typeof value !== 'string') throw new TypeError(`Parameter [${key}] of route [${route}] takes the rest of the path as a string, got ${typeof value}.`);
+  if (typeof value !== 'string')
+    throw new TypeError(`Parameter [${key}] of route [${route}] takes the rest of the path as a string, got ${typeof value}.`);
   let path = '';
+
   for (const segment of value.split('/')) {
     const problem = restSegmentProblem(segment);
+
     if (problem !== undefined) {
       const hint = value.startsWith('/') && segment === '' && path === '' ? ' (leave out the leading /)' : '';
+
       throw new Error(`Parameter [${key}] of route [${route}] cannot be [${value}]: a segment ${problem}${hint}.`);
     }
+
     path += `/${encodeURIComponent(segment)}`;
   }
+
   return path;
 }
 
 /** @internal The framework's: query values as search parameters, in the given order; `null`/`undefined` left out. */
 export function toSearchParams(...queries: Query[]): URLSearchParams {
   const search = new URLSearchParams();
+
   for (const query of queries) {
     for (const [key, value] of Object.entries(query)) {
       for (const item of Array.isArray(value) ? value : [value]) {
@@ -145,6 +199,7 @@ export function toSearchParams(...queries: Query[]): URLSearchParams {
       }
     }
   }
+
   return search;
 }
 
@@ -157,14 +212,23 @@ export function toSearchParams(...queries: Query[]): URLSearchParams {
  *
  * @internal The framework's; an app uses `Router.url` and `redirect().route()`.
  */
-export function urlFor(routes: RouteLookup, name: string, params: Readonly<Record<string, Param | undefined>> = {}, query: Query = {}): string {
+export function urlFor(
+  routes: RouteLookup,
+  name: string,
+  params: Readonly<Record<string, Param | undefined>> = {},
+  query: Query = {},
+): string {
   const route = routes.findByName(name);
+
   // The code is written out: this file loads in the browser and imports no server code.
   if (!route) throw new Error(`[marmeon:H4] Route [${name}] is not defined.`);
   // The locale without a prefix has the address of the pattern without `/:locale`; any other keeps it.
   const bare = route.localized && typeof params.locale === 'string' && params.locale === routes.unprefixedLocale;
-  const { path, rest } = bare ? localeAddress(name, route.path, params, params.locale as string, routes.unprefixedLocale, routes.locales) : fillPath(name, route.path, params);
+  const { path, rest } = bare
+    ? localeAddress(name, route.path, params, params.locale as string, routes.unprefixedLocale, routes.locales)
+    : fillPath(name, route.path, params);
   const search = toSearchParams(rest, query).toString();
+
   return search ? `${path}?${search}` : path;
 }
 

@@ -23,7 +23,12 @@ export function mysqlConnections(url: string): Connections {
 
 /** The `Migrator` of an app whose only module is the stub migration of this package. */
 export function stubMigrator(connections: Connections): Migrator {
-  const app = { modules: [{ name: 'system', migrations: STUBS }], root: workspaceTempDir('marmeon-search-mysql-'), container: { has: () => false, make: () => ({}) } };
+  const app = {
+    modules: [{ name: 'system', migrations: STUBS }],
+    root: workspaceTempDir('marmeon-search-mysql-'),
+    container: { has: () => false, make: () => ({}) },
+  };
+
   return new Migrator(app as never, connections);
 }
 
@@ -31,16 +36,24 @@ export function stubMigrator(connections: Connections): Migrator {
 export async function freshMysql(): Promise<{ url: string; connections: Connections; drop: () => Promise<void> }> {
   // `marmeon_test_<tag>_`: the prefix the run's cleanup drops after an interrupted run.
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_search_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
-  const admin = new Connections({ connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } }, root: '/', logger: silent });
+  const admin = new Connections({
+    connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } },
+    root: '/',
+    logger: silent,
+  });
+
   try {
     await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
   } catch (error) {
     await admin.destroy();
     throw error;
   }
+
   const url = new URL(MYSQL_URL!);
+
   url.pathname = `/${name}`;
   const connections = mysqlConnections(url.href);
+
   return {
     url: url.href,
     connections,
@@ -53,12 +66,17 @@ export async function freshMysql(): Promise<{ url: string; connections: Connecti
 }
 
 /** A `Rebuilder` on `connections` with the given indexes and a driver that keeps its documents in memory. */
-export function mysqlRebuilder(connections: Connections, indexes: readonly SearchIndexClass[], options: { clock?: Clock; hooks?: RebuildHooks; driver?: MemoryDriver } = {}): { rebuilder: Rebuilder; driver: MemoryDriver } {
+export function mysqlRebuilder(
+  connections: Connections,
+  indexes: readonly SearchIndexClass[],
+  options: { clock?: Clock; hooks?: RebuildHooks; driver?: MemoryDriver } = {},
+): { rebuilder: Rebuilder; driver: MemoryDriver } {
   const registry = new SearchIndexes().add(indexes, 'test');
   const container: Resolver = {
     make: ((key: unknown) => {
       if (key === Application) return { definition: { config: [] }, modules: [], providers: [] };
       if (key === Database) return connections.get();
+
       return new (key as new () => unknown)();
     }) as Resolver['make'],
   };
@@ -72,5 +90,6 @@ export function mysqlRebuilder(connections: Connections, indexes: readonly Searc
     clock: options.clock ?? { now: () => Date.now() },
     hooks: options.hooks,
   });
+
   return { rebuilder, driver };
 }

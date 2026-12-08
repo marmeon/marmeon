@@ -13,24 +13,28 @@ function layout() {
   const base = realpathSync(tempDir('marmeon-native-realpath-'));
   const root = join(base, 'root');
   const outside = join(base, 'outside');
+
   mkdirSync(root);
   mkdirSync(join(outside, 'sub'), { recursive: true });
   writeFileSync(join(root, 'x'), 'inside');
   writeFileSync(join(outside, 'x'), 'outside');
   symlinkSync(join('..', 'outside', 'sub'), join(root, 'd'));
   symlinkSync('d/../x', join(root, 'evil'));
+
   return { root, outside };
 }
 
 describe('containment follows a link the way the system does', () => {
   it('agents:install refuses to write through a link that lands outside the app', () => {
     const { root } = layout();
+
     expect(unsafePath(root, join(root, 'evil'))).toMatch(/outside the app/);
     expect(unsafe(root, join(root, 'evil'))).toMatch(/outside the app/);
   });
 
   it('readRegularIn does not read a file the link leads out of the root to', () => {
     const { root } = layout();
+
     expect(readRegularIn(root, 'evil')).toBeUndefined();
     expect(readRegularIn(root, 'x')?.text).toBe('inside');
   });

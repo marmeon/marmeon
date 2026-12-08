@@ -59,9 +59,11 @@ export class ServerServing {
   async begin(slow?: (deadlineMs: number) => void): Promise<void> {
     for (const callback of this.#callbacks) {
       let timer: NodeJS.Timeout | undefined;
+
       try {
         // A little after the deadline the callback itself was told: one that keeps its own deadline has said so by then.
         const late = new Promise<'late'>((resolve) => (timer = setTimeout(resolve, this.deadlineMs + 100, 'late')));
+
         if ((await Promise.race([callback(this.deadlineMs), late])) === 'late') slow?.(this.deadlineMs);
       } finally {
         clearTimeout(timer);

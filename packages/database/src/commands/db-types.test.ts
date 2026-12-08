@@ -14,15 +14,24 @@ describe('DbTypesCommand --check', { timeout: 30_000 }, () => {
     const root = workspaceTempDir('marmeon-db-types-command-');
     const generator = typeGenerator({ root, modules, container: { has: () => false } } as unknown as Application);
     const lines: string[] = [];
-    const output = { success: (m: string) => lines.push(`ok ${m}`), error: (m: string) => lines.push(`err ${m}`), warn: () => {}, line: () => {} };
-    const run = () => new DbTypesCommand(generator).handle({ root, args: [], options: { check: true }, output } as unknown as CommandInput);
+    const output = {
+      success: (m: string) => lines.push(`ok ${m}`),
+      error: (m: string) => lines.push(`err ${m}`),
+      warn: () => {},
+      line: () => {},
+    };
+    const run = () =>
+      new DbTypesCommand(generator).handle({ root, args: [], options: { check: true }, output } as unknown as CommandInput);
 
     await generator.write();
     expect(await run()).toBe(0);
 
     const { source } = await generator.render();
+
     writeFileSync(join(root, 'bootstrap/database.d.ts'), source.replace('articles', 'posts_old'));
     expect(await run()).toBe(1);
-    expect(lines.at(-1)).toBe("err bootstrap/database.d.ts is out of date — a migration or a module's `exposes` may have changed. Run: marmeon db:types");
+    expect(lines.at(-1)).toBe(
+      "err bootstrap/database.d.ts is out of date — a migration or a module's `exposes` may have changed. Run: marmeon db:types",
+    );
   });
 });

@@ -10,6 +10,7 @@ export function isLanguageTag(value: unknown): value is string {
 /** `de-AT` → `de`; `de` → undefined. */
 export function baseLanguage(locale: string): string | undefined {
   const at = locale.indexOf('-');
+
   return at === -1 ? undefined : locale.slice(0, at);
 }
 
@@ -25,18 +26,23 @@ export function localeKey(locale: string): string {
 /** Every locale of `locales` once, in the spelling it has first, in order. */
 export function uniqueLocales(locales: readonly string[]): string[] {
   const seen = new Map<string, string>();
+
   for (const locale of locales) if (!seen.has(localeKey(locale))) seen.set(localeKey(locale), locale);
+
   return [...seen.values()];
 }
 
 /** The first two spellings of one locale in `locales` (`en-US`, `en-us`) — a locale repeated in one spelling is no pair. */
 export function twoSpellings(locales: readonly string[]): readonly [string, string] | undefined {
   const first = new Map<string, string>();
+
   for (const locale of locales) {
     const earlier = first.get(localeKey(locale));
+
     if (earlier === undefined) first.set(localeKey(locale), locale);
     else if (earlier !== locale) return [earlier, locale];
   }
+
   return undefined;
 }
 
@@ -47,6 +53,7 @@ export function twoSpellings(locales: readonly string[]): readonly [string, stri
 export function supportedLocale(value: unknown, supported: readonly string[]): string | undefined {
   if (!isLanguageTag(value)) return undefined;
   const wanted = localeKey(value);
+
   return supported.find((locale) => localeKey(locale) === wanted);
 }
 
@@ -67,7 +74,10 @@ export function negotiateLocale(header: string | null | undefined, supported: re
     .slice(0, MAX_LANGUAGES)
     .map((entry, index) => {
       const [tag = '', ...parameters] = entry.trim().split(';');
-      const q = parameters.map((parameter) => /^\s*q\s*=\s*([01](?:\.\d{0,3})?)\s*$/i.exec(parameter)?.[1]).find((value) => value !== undefined);
+      const q = parameters
+        .map((parameter) => /^\s*q\s*=\s*([01](?:\.\d{0,3})?)\s*$/i.exec(parameter)?.[1])
+        .find((value) => value !== undefined);
+
       return { tag: tag.trim(), quality: q === undefined ? 1 : Number(q), index };
     })
     .filter(({ tag, quality }) => quality > 0 && quality <= 1 && isLanguageTag(tag))
@@ -75,12 +85,16 @@ export function negotiateLocale(header: string | null | undefined, supported: re
 
   for (const { tag } of wanted) {
     const exact = supportedLocale(tag, supported);
+
     if (exact) return exact;
     const base = baseLanguage(tag);
     const language = base ? supportedLocale(base, supported) : undefined;
+
     if (language) return language;
     const region = supported.find((locale) => localeKey(baseLanguage(locale) ?? '') === localeKey(tag));
+
     if (region) return region;
   }
+
   return undefined;
 }

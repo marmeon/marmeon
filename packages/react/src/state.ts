@@ -21,27 +21,40 @@ const noSubscription = () => () => {};
  * <button disabled={saving} data-pending={saving || undefined}>Save</button>
  * ```
  */
-export function usePending<const N extends BrowserRouteNameInput>(name: CheckBrowserRouteName<N>, { delay, delayMs = 0 }: UsePendingOptions = {}): boolean {
+export function usePending<const N extends BrowserRouteNameInput>(
+  name: CheckBrowserRouteName<N>,
+  { delay, delayMs = 0 }: UsePendingOptions = {},
+): boolean {
   const navigator = useRouterContext().navigator();
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!navigator) return () => {};
+
       // Visits, and what features have under way (actions): `isPending` reads both.
       return navigator.subscribeVisiting(listener);
     },
     [navigator],
   );
-  const pending = useSyncExternalStore(navigator ? subscribe : noSubscription, () => navigator?.isPending(name) ?? false, () => false);
+  const pending = useSyncExternalStore(
+    navigator ? subscribe : noSubscription,
+    () => navigator?.isPending(name) ?? false,
+    () => false,
+  );
   const wait = delay === 'short' ? SHORT_PENDING_DELAY_MS : delayMs;
   const [late, setLate] = useState(false);
+
   useEffect(() => {
     if (!pending || wait <= 0) {
       setLate(false);
+
       return undefined;
     }
+
     const timer = setTimeout(() => setLate(true), wait);
+
     return () => clearTimeout(timer);
   }, [pending, wait]);
+
   return wait <= 0 ? pending : pending && late;
 }
 
@@ -53,9 +66,11 @@ export function useGuard(when: boolean, message: string | undefined): Navigation
   const router = useRouterContext();
   const navigator = router.navigator();
   const latest = useRef(message);
+
   latest.current = message;
   const layer = router.layer;
   const guard = useRef<NavigationGuard | null>(null);
+
   if (guard.current === null || guard.current.layer !== (layer ?? undefined)) {
     guard.current = {
       get message() {
@@ -64,10 +79,13 @@ export function useGuard(when: boolean, message: string | undefined): Navigation
       ...(layer ? { layer } : {}),
     };
   }
+
   const handle = guard.current;
+
   // The guard feature attaches with the first guard that holds — static here: a guard loaded later could not stop a
   // navigation that came first.
   useEffect(() => (when && navigator ? navigator.use(guardFeature).add(handle) : undefined), [when, navigator, handle]);
+
   return handle;
 }
 
@@ -113,5 +131,6 @@ export function useNewVersion(): NewVersion | undefined {
     () => navigator?.newVersion,
     () => undefined,
   );
+
   return location === undefined || !navigator ? undefined : { location, reload: () => navigator.reloadForNewVersion() };
 }

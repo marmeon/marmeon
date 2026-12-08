@@ -68,7 +68,11 @@ export class MailDeliveryError extends MailError {
   declare readonly providerCode?: string;
   declare readonly retryAfterSeconds?: number;
 
-  constructor(reason: MailDeliveryReason, message: string, options?: { status?: number; providerCode?: string; retryAfterSeconds?: number }) {
+  constructor(
+    reason: MailDeliveryReason,
+    message: string,
+    options?: { status?: number; providerCode?: string; retryAfterSeconds?: number },
+  ) {
     super(message);
     this.name = 'MailDeliveryError';
     this.reason = reason;
@@ -88,13 +92,17 @@ export async function compose(mailable: Mailable, defaultFrom: Address): Promise
   const envelope = await mailable.envelope();
   const content = await contentOf(mailable);
   const to = addresses(envelope.to);
+
   if (to.length === 0) throw new MailError(`${mailable.constructor.name} has no recipient.`);
   const headers = { ...envelope.headers };
+
   for (const [name, value] of Object.entries(headers)) {
     if (!/^[A-Za-z0-9-]+$/.test(name)) throw new MailError(`Invalid mail header name "${name}".`);
     singleLine(value, `header ${name}`);
   }
+
   checkLinks(mailable, content.html);
+
   return {
     from: address(envelope.from ?? defaultFrom),
     to,
@@ -122,7 +130,13 @@ export class TransportMailer implements Mailer {
   readonly #report: MailSentReporter | undefined;
 
   /** `app`: the mails are reported on its `mail.send` channel. `report`: tells the app a sent mail went out (`MailSent`). */
-  constructor(transport: MailTransport | (() => MailTransport), from: Address, queue?: MailQueue, app?: Application, report?: MailSentReporter) {
+  constructor(
+    transport: MailTransport | (() => MailTransport),
+    from: Address,
+    queue?: MailQueue,
+    app?: Application,
+    report?: MailSentReporter,
+  ) {
     this.#transport = typeof transport === 'function' ? transport : () => transport;
     this.#from = from;
     this.#queue = queue;
@@ -135,18 +149,27 @@ export class TransportMailer implements Mailer {
       const message = await compose(mailable, this.#from);
       // After delivery nothing may throw: a retry would send the mail twice. A transport that resolves with nothing has no id.
       const receipt = (await this.#transport().send(message, {})) as MailReceipt | undefined;
+
       return { ...message, messageId: messageIdOf(receipt) };
     });
+
     await this.#report?.({ mailable: mailable.constructor.name, message: sent, messageId: sent.messageId, queued: false });
+
     return sent;
   }
 
   async queue(mailable: Mailable, options: QueueMailOptions = {}): Promise<MailMessage> {
-    if (!this.#queue) throw new MailError('mailer.queue() needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or send the mail now: mailer.send().');
+    if (!this.#queue)
+      throw new MailError(
+        'mailer.queue() needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or send the mail now: mailer.send().',
+      );
     const queue = this.#queue;
+
     return traceMail(this.#app, mailable.constructor.name, 'queue', async () => {
       const message = await compose(mailable, this.#from);
+
       await queue({ mailable: mailable.constructor.name, message: toQueued(message) }, options);
+
       return message;
     });
   }
@@ -167,6 +190,7 @@ function checkLinks(mailable: Mailable, html: string): void {
   for (const [tag] of html.matchAll(TAG)) {
     for (const match of tag.matchAll(LINK)) {
       const link = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+
       if (ABSOLUTE.test(link)) continue;
       throw new MailError(
         `${mailable.constructor.name} links to "${link}" — a link in a mail must be absolute. Build it from APP_URL: new URL(path, config.url).href, or a signed URL with { base: config.url }.`,
@@ -180,17 +204,21 @@ async function contentOf(mailable: Mailable): Promise<MailContent> {
   // An engine first: an Mjml is an Html, and would otherwise go out uncompiled and unchecked.
   const engine = rendersMail(content);
   const rendered = engine ? await content[RENDER_MAIL]() : content instanceof Html ? fromHtml(content) : content;
+
   if (engine && (typeof rendered?.html !== 'string' || typeof rendered?.text !== 'string')) {
     throw new MailError(`${mailable.constructor.name}'s template rendered no { html, text } strings.`);
   }
+
   if (typeof rendered?.html !== 'string' || typeof rendered?.text !== 'string') {
     throw new MailError(`${mailable.constructor.name}.content() must return mjml\`…\`, html\`…\` or { html, text } strings.`);
   }
+
   return rendered;
 }
 
 function addresses(value: Address | readonly Address[] | undefined): { address: string; name?: string }[] {
   if (value === undefined) return [];
+
   return (Array.isArray(value) ? value : [value as Address]).map(address);
 }
 
@@ -198,12 +226,15 @@ const EMAIL = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+$/;
 
 function address(value: Address): { address: string; name?: string } {
   const { address: email, name } = typeof value === 'string' ? { address: value, name: undefined } : value;
+
   if (!EMAIL.test(email)) throw new MailError(`Invalid mail address "${email}".`);
+
   return name === undefined ? { address: email } : { address: email, name: singleLine(name, 'address name') };
 }
 
 /** No line breaks where a header goes: a "\r\nBcc: …" in a subject would add recipients (header injection). */
 function singleLine(value: string, what: string): string {
   if (/[\r\n]/.test(value)) throw new MailError(`The mail's ${what} must be a single line.`);
+
   return value;
 }

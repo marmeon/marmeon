@@ -52,7 +52,11 @@ const INTERNAL_PATTERN: Pattern = { regex: '^@marmeon/[^/]+/internal(?:/|$)', me
  */
 function boundaryPattern(depth: number): Pattern {
   const up = '../'.repeat(depth + 1);
-  return { group: [`${up}*/**`, `!${up}*/index.*`, `!${up}../**`, `${up}../modules/*/**`, `!${up}../modules/*/index.*`], message: BOUNDARY_MESSAGE };
+
+  return {
+    group: [`${up}*/**`, `!${up}*/index.*`, `!${up}../**`, `${up}../modules/*/**`, `!${up}../modules/*/index.*`],
+    message: BOUNDARY_MESSAGE,
+  };
 }
 
 const restrict = (patterns: Pattern[]) => ({ 'no-restricted-imports': ['error', { patterns }] });
@@ -66,17 +70,22 @@ const levels = (depth: number) => '*/'.repeat(depth);
  */
 export function specifierPatterns(dir: readonly string[], glob: string): string[] {
   const segments = glob.split('/');
+
   if (segments[0] === '**') return [glob];
   const patterns: string[] = [];
+
   for (let k = 0; k <= Math.min(dir.length, segments.length - 1); k++) {
     if (k > 0) {
       const i = k - 1;
       const segment = segments[i] as string;
       const folder = dir[i] as string;
+
       if (segment === '**' || !(segment === '*' || (folder !== '*' && matchesGlob(folder, segment)))) break;
     }
+
     patterns.push((dir.length - k === 0 ? './' : '../'.repeat(dir.length - k)) + segments.slice(k).join('/'));
   }
+
   return patterns;
 }
 
@@ -91,12 +100,15 @@ const EXTENSION = '(?:\\.[cm]?[jt]sx?)?';
 function globRegex(glob: string): string {
   const segments = glob.split('/');
   const escape = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+
   return segments
     .map((segment, index) => {
       const last = index === segments.length - 1;
+
       if (segment === '**') return last ? '.*' : '(?:[^/]+/)*';
       const extension = last ? /\.[cm]?[jt]sx?$/.exec(segment) : null;
       const text = extension ? segment.slice(0, -extension[0].length) : segment;
+
       return `${escape(text)}${extension ? EXTENSION : ''}${last ? '' : '/'}`;
     })
     .join('');
@@ -105,6 +117,7 @@ function globRegex(glob: string): string {
 /** A module name: the segment after `modules/` in a declared glob, when it names one module (no glob characters). */
 function namedModule(glob: string): string | undefined {
   const [first, name, ...rest] = glob.replace(/^!/, '').split('/');
+
   return first === 'modules' && name !== undefined && rest.length > 0 && !/[*?[\]{}()!]/.test(name) ? name : undefined;
 }
 
@@ -125,7 +138,10 @@ export function lintConfig({
 }: { boundaries?: boolean; depth?: number; serverModules?: readonly string[] } = {}): Record<string, unknown> {
   const overrides: Override[] = [];
   // Repositories and service providers are in the regex entries already: a second hit would report an import twice.
-  const positive = [...SERVER_MODULES.map((module) => module.pattern).filter((glob) => !BY_REGEX.has(glob)), ...serverModules.filter((glob) => !glob.startsWith('!'))];
+  const positive = [
+    ...SERVER_MODULES.map((module) => module.pattern).filter((glob) => !BY_REGEX.has(glob)),
+    ...serverModules.filter((glob) => !glob.startsWith('!')),
+  ];
   const negative = serverModules.filter((glob) => glob.startsWith('!')).map((glob) => glob.slice(1));
   /** The rules of client files in `dir`: the server modules as specifier patterns, the regexes and the internals. */
   const clientRules = (dir: readonly string[], boundaryLevel?: number) => {
@@ -151,20 +167,32 @@ export function lintConfig({
     const climbing = above.filter((glob) => !glob.startsWith('**/')).map(globRegex);
     const anywhere = above.filter((glob) => glob.startsWith('**/')).map(globRegex);
     const regexes: Pattern[] = [
-      ...(climbing.length > 0 ? [{ regex: `^(?:\\.\\./){${dir.length}}(?:${climbing.join('|')})$`, allowTypeImports: true, message: CLIENT_MESSAGE }] : []),
+      ...(climbing.length > 0
+        ? [{ regex: `^(?:\\.\\./){${dir.length}}(?:${climbing.join('|')})$`, allowTypeImports: true, message: CLIENT_MESSAGE }]
+        : []),
       ...(anywhere.length > 0 ? [{ regex: `^(?:${anywhere.join('|')})$`, allowTypeImports: true, message: CLIENT_MESSAGE }] : []),
     ];
-    return restrict([...regexes, ...CLIENT_REGEX_PATTERNS, INTERNAL_PATTERN, ...(boundaryLevel === undefined ? [] : [boundaryPattern(boundaryLevel)]), server]);
+
+    return restrict([
+      ...regexes,
+      ...CLIENT_REGEX_PATTERNS,
+      INTERNAL_PATTERN,
+      ...(boundaryLevel === undefined ? [] : [boundaryPattern(boundaryLevel)]),
+      server,
+    ]);
   };
 
   if (boundaries) {
-    for (let level = 0; level < depth; level++) overrides.push({ files: [`modules/*/${levels(level)}*`], rules: restrict([boundaryPattern(level), INTERNAL_PATTERN]) });
+    for (let level = 0; level < depth; level++)
+      overrides.push({ files: [`modules/*/${levels(level)}*`], rules: restrict([boundaryPattern(level), INTERNAL_PATTERN]) });
   }
+
   // Files deeper than the overrides below cover keep the protection of the controllers and the regexes.
   overrides.push({ files: CLIENT_FILES, rules: restrict([...CLIENT_PATTERNS, INTERNAL_PATTERN]) });
   // Client files inside a module (views/ and layouts/): generic for every module, then one per module a declared glob names —
   // only there is a folder of the same module known.
   const named = [...new Set(serverModules.map(namedModule).filter((name): name is string => name !== undefined))];
+
   for (const module of ['*', ...named]) {
     for (let level = 0; level < depth - 1; level++) {
       overrides.push({
@@ -173,19 +201,26 @@ export function lintConfig({
       });
     }
   }
+
   // The app's own layouts and the client entry.
-  for (let level = 0; level < depth; level++) overrides.push({ files: [`layouts/${levels(level)}*`], rules: clientRules(['layouts', ...Array<string>(level).fill('*')]) });
+  for (let level = 0; level < depth; level++)
+    overrides.push({ files: [`layouts/${levels(level)}*`], rules: clientRules(['layouts', ...Array<string>(level).fill('*')]) });
   overrides.push({ files: ['bootstrap/client.*'], rules: clientRules(['bootstrap']) });
   // Tests run on the server, never in the browser: they reach into any module (factories, jobs, controllers' types), but not
   // into the framework's internals.
   overrides.push({ files: TEST_FILES, rules: restrict([INTERNAL_PATTERN]) });
+
   // oxlint reports nothing from node_modules or dist then, even without a .gitignore. (It still walks them: only a .gitignore —
   // which every app has — or --ignore-pattern keeps it out; through pnpm's links that walk takes half a minute.)
   // `no-unused-private-class-members` is off for every class, not only for events: `readonly #event = true` (make:event) makes an
   // event a type of its own and is never read, and the rule cannot tell that field from another.
   return {
     ignorePatterns: ['node_modules/**', 'dist/**'],
-    rules: { 'typescript/no-import-type-side-effects': 'error', 'no-unused-private-class-members': 'off', ...restrict([INTERNAL_PATTERN]) },
+    rules: {
+      'typescript/no-import-type-side-effects': 'error',
+      'no-unused-private-class-members': 'off',
+      ...restrict([INTERNAL_PATTERN]),
+    },
     overrides,
   };
 }
@@ -201,38 +236,50 @@ export function serverModulesFingerprint(declared: readonly string[]): string {
 /** How many folders deep the app's modules go (`modules/<name>/a/b/file.ts` = 2). */
 function deepestModuleFolder(root: string): number {
   const modules = join(root, 'modules');
+
   if (!existsSync(modules)) return 0;
   let deepest = 0;
+
   for (const entry of readdirSync(modules, { recursive: true, withFileTypes: true, encoding: 'utf8' })) {
     if (!entry.isFile() || /(^|[/\\])node_modules([/\\]|$)/.test(entry.parentPath)) continue;
     const below = entry.parentPath.slice(modules.length).split(/[/\\]/).filter(Boolean);
+
     deepest = Math.max(deepest, below.length - 1);
   }
+
   return deepest;
 }
 
 export class MakeLintConfigCommand {
   static command = 'make:lint-config';
-  static description = 'Create .oxlintrc.json: client code imports server code (the conventions, package.json serverModules) as types only (--boundaries: modules through their entry), no @marmeon/*/internal';
+  static description =
+    'Create .oxlintrc.json: client code imports server code (the conventions, package.json serverModules) as types only (--boundaries: modules through their entry), no @marmeon/*/internal';
+
   static usage = '[--boundaries] [--force]';
   static options = { boundaries: { type: 'boolean' }, force: { type: 'boolean' } } as const;
   static boots = false;
 
   handle({ options, output, root }: CommandInput): number {
     const file = join(root, LINT_CONFIG_FILE);
+
     if (leavesProject({ root, output }, [file])) return 1;
     if (options.force === true && refusesOverwrite({ root, output }, [file])) return 1;
     if (existsSync(file) && options.force !== true) {
       output.error(`${LINT_CONFIG_FILE} already exists (use --force to overwrite).`);
+
       return 1;
     }
+
     let declared: readonly string[];
+
     try {
       declared = declaredServerModules(root);
     } catch (error) {
       output.error((error as Error).message);
+
       return 1;
     }
+
     const boundaries = options.boundaries === true;
     const config = lintConfig({ boundaries, depth: Math.max(MIN_DEPTH, deepestModuleFolder(root) + 2), serverModules: declared });
     const header = [
@@ -245,11 +292,12 @@ export class MakeLintConfigCommand {
       '// Unused private class members are no warning, in any class: `readonly #event = true` (make:event) makes an event a type of its own and is never read.',
       ...(boundaries
         ? [
-            "// --boundaries (opt-in): a module imports another module only through its entry (#modules/<name>). oxlint matches the",
+            '// --boundaries (opt-in): a module imports another module only through its entry (#modules/<name>). oxlint matches the',
             '// import as text, so there is one override per folder depth; tests may reach into any module.',
           ]
         : []),
     ];
+
     writeProjectFile(file, `${header.join('\n')}\n${formatConfig(config)}\n`);
     output.success(`Created ${LINT_CONFIG_FILE}`);
     output.line();
@@ -261,6 +309,7 @@ export class MakeLintConfigCommand {
       output.line(`Modules import each other through ${style('bold', "'#modules/<name>'")} — map it in package.json:`);
       output.line(style('dim', '  "imports": { "#modules/*": "./modules/*/index.ts" }'));
     }
+
     return 0;
   }
 }
@@ -269,21 +318,29 @@ export class MakeLintConfigCommand {
 export function formatConfig(config: Record<string, unknown>): string {
   const { overrides = [], ...rest } = config as { overrides?: Override[] };
   // `{ "a": 1 }` and `["x", "y"]` on one line.
-  const inline = (value: unknown) => JSON.stringify(value, null, 1).replace(/\n\s*/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']');
+  const inline = (value: unknown) =>
+    JSON.stringify(value, null, 1).replace(/\n\s*/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']');
   const rule = ([name, value]: [string, unknown]) => {
     const [level, options] = Array.isArray(value) ? value : [value];
     const patterns = (options as { patterns?: Pattern[] } | undefined)?.patterns;
+
     if (!patterns) return `${JSON.stringify(name)}: ${inline(value)}`;
+
     return `${JSON.stringify(name)}: [${JSON.stringify(level)}, { "patterns": [\n${patterns.map((pattern) => `        ${inline(pattern)}`).join(',\n')}\n      ] }]`;
   };
-  const lines = overrides.map(({ files, rules }) => `    {\n      "files": ${inline(files)},\n      "rules": { ${Object.entries(rules).map(rule).join(', ')} }\n    }`);
+  const lines = overrides.map(
+    ({ files, rules }) =>
+      `    {\n      "files": ${inline(files)},\n      "rules": { ${Object.entries(rules).map(rule).join(', ')} }\n    }`,
+  );
   const head = Object.entries(rest).map(([key, value]) => `  ${JSON.stringify(key)}: ${inline(value)}`);
+
   return `{\n${[...head, `  "overrides": [\n${lines.join(',\n')}\n  ]`].join(',\n')}\n}`;
 }
 
 function hasModuleImports(root: string): boolean {
   try {
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { imports?: Record<string, unknown> };
+
     return manifest.imports?.['#modules/*'] !== undefined;
   } catch {
     return false;

@@ -30,6 +30,7 @@ export function loadSensitiveFields(): Promise<void> {
 export function isSensitiveRememberField(field: string, include: readonly string[] = []): boolean {
   if (!rules) return true;
   if (rules.isPasswordField(field)) return true;
+
   return !include.includes(field) && rules.isSensitiveField(field);
 }
 
@@ -41,21 +42,31 @@ export function isSensitiveRememberField(field: string, include: readonly string
 export function rememberable(value: unknown, include: readonly string[] = []): unknown {
   if (!rules) return undefined;
   const copy = (item: unknown, path: string): unknown => {
-    if (item instanceof Blob || typeof item === 'function' || typeof item === 'symbol' || typeof item === 'bigint') return undefined;
+    if (item instanceof Blob || typeof item === 'function' || typeof item === 'symbol' || typeof item === 'bigint')
+      return undefined;
     if (item instanceof Date) return new Date(item.getTime());
-    if (Array.isArray(item)) return item.map((entry, index) => copy(entry, path === '' ? String(index) : `${path}.${index}`)).filter((entry) => entry !== undefined);
+    if (Array.isArray(item))
+      return item
+        .map((entry, index) => copy(entry, path === '' ? String(index) : `${path}.${index}`))
+        .filter((entry) => entry !== undefined);
     if (typeof item === 'object' && item !== null) {
       const result: Record<string, unknown> = {};
+
       for (const [key, entry] of Object.entries(item)) {
         const field = path === '' ? key : `${path}.${key}`;
+
         if (isSensitiveRememberField(field, include)) continue;
         const kept = copy(entry, field);
+
         if (kept !== undefined) result[key] = kept;
       }
+
       return result;
     }
+
     return item;
   };
+
   return copy(value, '');
 }
 
@@ -91,16 +102,24 @@ export class Remembered {
    */
   set(key: string, source: unknown, include: readonly string[] = [], field?: string): void {
     const ticket = (this.#tickets.get(key) ?? 0) + 1;
+
     this.#tickets.set(key, ticket);
     if (!rules) {
       const epoch = this.#epoch;
+
       loadSensitiveFields().then(
         () => this.#epoch === epoch && this.#tickets.get(key) === ticket && this.set(key, source, include, field),
         () => {},
       );
+
       return;
     }
-    const kept = field !== undefined && isSensitiveRememberField(field, include) ? undefined : rememberable(typeof source === 'function' ? source() : source, include);
+
+    const kept =
+      field !== undefined && isSensitiveRememberField(field, include)
+        ? undefined
+        : rememberable(typeof source === 'function' ? source() : source, include);
+
     if (kept === undefined) this.#values.delete(key);
     else this.#values.set(key, kept);
   }

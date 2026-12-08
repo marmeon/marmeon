@@ -8,5 +8,6 @@ import { openRoutes } from './open-routes.ts';
  */
 export function pageOf(table: DataTable, path = '/x'): RouteDefinition {
   const router = new Router().load(openRoutes((Route) => void Route.get(path, () => 'page').attach(table.endpoints() as never)));
+
   return router.routes.find((route) => route.path === path)!;
 }

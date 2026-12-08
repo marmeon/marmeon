@@ -21,10 +21,17 @@ function Register({ on }: { on?: 'blur' | 'change' }) {
   const form = useForm('register', { name: '', email: '', password: '' }, { validate: on ? { on, debounceMs: 20 } : true });
   const field = (name: 'name' | 'email') => (
     <p>
-      <input data-testid={name} value={String(form.data[name])} onChange={(event) => form.set(name, event.target.value)} onBlur={() => form.validate(name)} aria-busy={form.validating(name) || undefined} />
+      <input
+        data-testid={name}
+        value={String(form.data[name])}
+        onChange={(event) => form.set(name, event.target.value)}
+        onBlur={() => form.validate(name)}
+        aria-busy={form.validating(name) || undefined}
+      />
       <span data-testid={`${name}-error`}>{form.errors[name] ?? ''}</span>
     </p>
   );
+
   return (
     <form
       onSubmit={(event) => {
@@ -34,7 +41,12 @@ function Register({ on }: { on?: 'blur' | 'change' }) {
     >
       {field('name')}
       {field('email')}
-      <input data-testid="password" type="password" value={String(form.data.password)} onChange={(event) => form.set('password', event.target.value)} />
+      <input
+        data-testid="password"
+        type="password"
+        value={String(form.data.password)}
+        onChange={(event) => form.set('password', event.target.value)}
+      />
       <span data-testid="password-error">{form.errors.password ?? ''}</span>
       <button data-testid="send">Send</button>
     </form>
@@ -44,13 +56,30 @@ function Register({ on }: { on?: 'blur' | 'change' }) {
 /** A field named like an Object member has no error, so typing in it checks nothing until it is left. */
 function Members() {
   const form = useForm('register', { constructor: '' }, { validate: true });
-  return <input data-testid="member" value={String(form.data['constructor'])} onChange={(event) => form.set('constructor', event.target.value)} />;
+
+  return (
+    <input
+      data-testid="member"
+      value={String(form.data['constructor'])}
+      onChange={(event) => form.set('constructor', event.target.value)}
+    />
+  );
 }
 
 const pages: Record<string, PageComponent> = { Register, Members };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, page]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: page })]),
+  ),
+);
 const routes: RouteManifest = { register: { method: 'post', path: '/register' } };
-const page = (props: Record<string, unknown> = {}, extra: Partial<PageObject> = {}): PageObject => ({ component: 'app/Register', props, url: '/register', version: null, ...extra });
+const page = (props: Record<string, unknown> = {}, extra: Partial<PageObject> = {}): PageObject => ({
+  component: 'app/Register',
+  props,
+  url: '/register',
+  version: null,
+  ...extra,
+});
 
 type Sent = { fields: string | null; body: Record<string, unknown> };
 let server: (sent: Sent, init: RequestInit) => Response | Promise<Response>;
@@ -65,8 +94,13 @@ beforeEach(() => {
   sent = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (_input, init = {}) => {
     const headers = new Headers(init.headers as Record<string, string>);
-    const request = { fields: headers.get(VALIDATE_HEADER), body: JSON.parse(String(init.body ?? '{}')) as Record<string, unknown> };
+    const request = {
+      fields: headers.get(VALIDATE_HEADER),
+      body: JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>,
+    };
+
     sent.push(request);
+
     return server(request, init);
   });
 });
@@ -78,8 +112,13 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (testId: string) => container.querySelector(`[data-testid="${testId}"]`)! as HTMLInputElement;
@@ -87,6 +126,7 @@ const wait = (ms = 10) => act(async () => void (await new Promise((resolve) => s
 const type = (testId: string, value: string) =>
   act(async () => {
     const element = $(testId);
+
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
     element.dispatchEvent(new Event('input', { bubbles: true }));
   });
@@ -96,10 +136,15 @@ const blur = (testId: string) => act(async () => void $(testId).dispatchEvent(ne
 function validator({ fields, body }: Sent): Response {
   const named = fields?.split(',') ?? [];
   const errors: Record<string, string[]> = {};
+
   if (named.includes('name') && String(body.name ?? '').length < 2) errors.name = ['Too short.'];
   if (named.includes('email') && body.email === 'ada@example.com') errors.email = ['Taken.'];
+
   return Object.keys(errors).length > 0
-    ? new Response(JSON.stringify({ message: 'Invalid.', errors }), { status: 422, headers: { 'content-type': 'application/json', [VALIDATED_HEADER]: named.join(',') } })
+    ? new Response(JSON.stringify({ message: 'Invalid.', errors }), {
+        status: 422,
+        headers: { 'content-type': 'application/json', [VALIDATED_HEADER]: named.join(',') },
+      })
     : new Response(null, { status: 204, headers: { [VALIDATED_HEADER]: named.join(',') } });
 }
 
@@ -137,6 +182,7 @@ describe('useForm(…, { validate }) — live validation', () => {
 
   it('pending per field while a check is under way (`validating`, aria-busy)', async () => {
     let open!: (response: Response) => void;
+
     server = () => new Promise((resolve) => (open = resolve));
     await mount(page());
     await type('name', 'A');
@@ -160,10 +206,13 @@ describe('useForm(…, { validate }) — live validation', () => {
 
   it('sending the form cancels a check under way: the submit’s answer decides the errors', async () => {
     let openCheck!: (response: Response) => void;
+
     server = (request) =>
       request.fields
         ? new Promise((resolve) => (openCheck = resolve))
-        : new Response(JSON.stringify(page({ errors: { password: ['Too short.'] } })), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
+        : new Response(JSON.stringify(page({ errors: { password: ['Too short.'] } })), {
+            headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION },
+          });
     await mount(page());
     await type('name', 'A');
     await blur('name');

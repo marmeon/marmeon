@@ -139,7 +139,11 @@ export abstract class SignInStore {
 
   /** Refuses to be built itself: the container builds an unbound abstract key as an empty object, which would fail much later. */
   constructor() {
-    if (new.target === SignInStore) throw new ContainerError(withCode('K1', `SignInStore is abstract: bind a store with container.singleton(SignInStore, YourStore).`), { reason: 'unbound', key: 'SignInStore', path: [] });
+    if (new.target === SignInStore)
+      throw new ContainerError(
+        withCode('K1', `SignInStore is abstract: bind a store with container.singleton(SignInStore, YourStore).`),
+        { reason: 'unbound', key: 'SignInStore', path: [] },
+      );
   }
 
   /** A new sign-in, without a remember-me token; returns its id (128 random bits, base64url). */
@@ -242,10 +246,20 @@ export class DatabaseSignIns extends SignInStore {
   async create(input: { userId: AuthUserId; userAgent: string | undefined }): Promise<string> {
     const id = randomBytes(16).toString('base64url');
     const now = this.#now();
+
     await this.#db()
       .insertInto(this.#table)
-      .values({ id, user_id: input.userId, user_agent: cleanUserAgent(input.userAgent), signed_in_at: now, last_seen_at: now, created_at: now, updated_at: now })
+      .values({
+        id,
+        user_id: input.userId,
+        user_agent: cleanUserAgent(input.userAgent),
+        signed_in_at: now,
+        last_seen_at: now,
+        created_at: now,
+        updated_at: now,
+      })
       .execute();
+
     return id;
   }
 
@@ -256,14 +270,22 @@ export class DatabaseSignIns extends SignInStore {
     // MySQL: this read decides whether the sign-in still exists, and inside a transaction of the app a plain read would show the snapshot, where an ended sign-in is still there.
     // A read that may write next takes the write lock at once: two requests of one session would otherwise both hold a share lock and deadlock on the upgrade.
     const row = await (onMysql(this.#connections) ? (touch ? find.forUpdate() : find.forShare()) : find).executeTakeFirst();
+
     if (!row) return false;
     if (touch) {
       const now = this.#now();
+
       // `!(a > b)`: an unreadable time counts as old and is rewritten.
       if (!(new Date(row.last_seen_at).getTime() > now.getTime() - SEEN_GRANULARITY_SECONDS * 1000)) {
-        await db.updateTable(this.#table).set({ last_seen_at: now, updated_at: now }).where('id', '=', id).where('user_id', '=', userId).execute();
+        await db
+          .updateTable(this.#table)
+          .set({ last_seen_at: now, updated_at: now })
+          .where('id', '=', id)
+          .where('user_id', '=', userId)
+          .execute();
       }
     }
+
     return true;
   }
 
@@ -281,6 +303,7 @@ export class DatabaseSignIns extends SignInStore {
       )
       .orderBy('last_seen_at', 'desc')
       .execute();
+
     return rows.map((row) => ({
       id: row.id,
       userId: row.user_id as AuthUserId,
@@ -295,12 +318,15 @@ export class DatabaseSignIns extends SignInStore {
   async end(userId: AuthUserId, id: string): Promise<boolean> {
     if (!ID.test(id)) return false;
     const result = await this.#db().deleteFrom(this.#table).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+
     return result.numDeletedRows > 0n;
   }
 
   async endAll(userId: AuthUserId, except?: string): Promise<number> {
     let query = this.#db().deleteFrom(this.#table).where('user_id', '=', userId);
+
     if (except !== undefined && ID.test(except)) query = query.where('id', '!=', except);
+
     return Number((await query.executeTakeFirst()).numDeletedRows);
   }
 
@@ -310,11 +336,17 @@ export class DatabaseSignIns extends SignInStore {
 
   async prune(window: SignInWindow, rememberMaxAgeDays: number): Promise<number> {
     const now = this.#clock.now();
+
     await this.#db()
       .updateTable(this.#table)
       .set({ ...NO_TOKEN, updated_at: new Date(now) })
       .where(sql<boolean>`${sql.ref('remember_selector')} is not null`)
-      .where((eb) => eb.or([eb('remember_until', '<=', new Date(now)), eb('remember_created_at', '<=', new Date(now - rememberMaxAgeDays * 86_400_000))]))
+      .where((eb) =>
+        eb.or([
+          eb('remember_until', '<=', new Date(now)),
+          eb('remember_created_at', '<=', new Date(now - rememberMaxAgeDays * 86_400_000)),
+        ]),
+      )
       .execute();
     const result = await this.#db()
       .deleteFrom(this.#table)
@@ -326,6 +358,7 @@ export class DatabaseSignIns extends SignInStore {
         ]),
       )
       .executeTakeFirst();
+
     return Number(result.numDeletedRows);
   }
 
@@ -351,7 +384,10 @@ export class DatabaseSignIns extends SignInStore {
           .where('user_id', '=', userId)
           .executeTakeFirst()
       : undefined;
-    if (!result || result.numUpdatedRows === 0n) throw new Error('auth: cannot issue a remember-me token: the user has no such sign-in.');
+
+    if (!result || result.numUpdatedRows === 0n)
+      throw new Error('auth: cannot issue a remember-me token: the user has no such sign-in.');
+
     return `${selector}.${validator}`;
   }
 
@@ -367,6 +403,7 @@ export class DatabaseSignIns extends SignInStore {
 
   async consume(cookie: string): Promise<Result<RememberedDevice, RememberTokenError>> {
     const parts = parseCookie(cookie);
+
     if (!parts) return err({ kind: 'invalid' }); // malformed: no query
     const db = this.#db();
     const first = db
@@ -386,21 +423,39 @@ export class DatabaseSignIns extends SignInStore {
     // by another tab, would otherwise be missed (the grace branch answers without writing). Not `for share`: two tabs with one cookie would both hold a share lock and deadlock
     // on the update; the second waits here and reads the rotated row. Autocommit releases the lock with the statement, a transaction of the app holds it until it ends.
     // The lock is taken by the primary key (see `#byPrimaryKey`, which says where that order holds), the order in which `#removeAllOf` locks.
-    const row = await this.#byPrimaryKey(parts.selector, (id) => this.#locked(id === undefined ? first : first.where('id', '=', id), 'update').executeTakeFirst());
+    const row = await this.#byPrimaryKey(parts.selector, (id) =>
+      this.#locked(id === undefined ? first : first.where('id', '=', id), 'update').executeTakeFirst(),
+    );
+
     // A row with a selector but no validator was not made by `issueToken()`: no cookie can match it.
     if (!row || row.remember_validator_hash === null || row.remember_created_at === null) return err({ kind: 'invalid' });
     const expiresAt = new Date(row.remember_until ?? 0);
+
     // `!(a > b)`: an unreadable time counts as expired.
     if (!(expiresAt.getTime() > this.#clock.now())) {
       // Only the token goes: the row is the sign-in, which lives by its own session.
-      await db.updateTable(this.#table).set({ ...NO_TOKEN, updated_at: this.#now() }).where('id', '=', row.id).where(selectorIs(parts.selector)).execute();
+      await db
+        .updateTable(this.#table)
+        .set({ ...NO_TOKEN, updated_at: this.#now() })
+        .where('id', '=', row.id)
+        .where(selectorIs(parts.selector))
+        .execute();
+
       return commitAnyway(err({ kind: 'invalid' })); // the update stays when an ambient transaction would roll back an err
     }
 
     const createdAt = new Date(row.remember_created_at);
     const device = (rotated: string | undefined): Result<RememberedDevice, RememberTokenError> =>
-      ok({ userId: row.user_id as AuthUserId, signIn: row.id, cookie: rotated, expiresAt, createdAt, fingerprint: row.remember_fingerprint ?? undefined });
+      ok({
+        userId: row.user_id as AuthUserId,
+        signIn: row.id,
+        cookie: rotated,
+        expiresAt,
+        createdAt,
+        fingerprint: row.remember_fingerprint ?? undefined,
+      });
     const presented = sha256(parts.validator);
+
     if (equal(presented, row.remember_validator_hash)) {
       const validator = randomBytes(32).toString('base64url');
       const now = this.#now();
@@ -408,41 +463,80 @@ export class DatabaseSignIns extends SignInStore {
       // remembered browser that comes back is a sign-in that starts now, as the session window counts it.
       const result = await db
         .updateTable(this.#table)
-        .set({ remember_validator_hash: sha256(validator), remember_previous_validator_hash: row.remember_validator_hash, remember_rotated_at: now, signed_in_at: now, last_seen_at: now, updated_at: now })
+        .set({
+          remember_validator_hash: sha256(validator),
+          remember_previous_validator_hash: row.remember_validator_hash,
+          remember_rotated_at: now,
+          signed_in_at: now,
+          last_seen_at: now,
+          updated_at: now,
+        })
         .where('id', '=', row.id)
         .where((eb) => secretEquals(eb, 'remember_validator_hash', row.remember_validator_hash))
         .executeTakeFirst();
+
       if (result.numUpdatedRows > 0n) return device(`${parts.selector}.${validator}`);
       // The row changed after it was read: a rotation by another request, or a revocation, an end, a new token. Only a cookie that is the
       // row's previous validator now — the other tab's — still signs in; anything else finds no token.
       const again = db
         .selectFrom(this.#table)
-        .select((eb) => [secret(eb, 'remember_previous_validator_hash'), 'remember_rotated_at', 'remember_until', 'remember_created_at', 'remember_fingerprint'])
+        .select((eb) => [
+          secret(eb, 'remember_previous_validator_hash'),
+          'remember_rotated_at',
+          'remember_until',
+          'remember_created_at',
+          'remember_fingerprint',
+        ])
         .where('id', '=', row.id)
         .where(selectorIs(parts.selector));
       // MySQL: a locking read. The first read of this method holds the row's lock inside a transaction of the app, but in autocommit the lock ended with that statement: the update above matched nothing because the row changed, and a plain read would show the snapshot from before that change.
       const current = await (onMysql(this.#connections) ? again.forShare() : again).executeTakeFirst();
-      if (!current || current.remember_previous_validator_hash === null || !equal(presented, current.remember_previous_validator_hash) || current.remember_rotated_at === null || current.remember_created_at === null) return err({ kind: 'invalid' });
+
+      if (
+        !current ||
+        current.remember_previous_validator_hash === null ||
+        !equal(presented, current.remember_previous_validator_hash) ||
+        current.remember_rotated_at === null ||
+        current.remember_created_at === null
+      )
+        return err({ kind: 'invalid' });
       const freshUntil = new Date(current.remember_until ?? 0);
-      if (!(this.#clock.now() - new Date(current.remember_rotated_at).getTime() < GRACE_MS && freshUntil.getTime() > this.#clock.now())) return err({ kind: 'invalid' });
+
+      if (!(
+        this.#clock.now() - new Date(current.remember_rotated_at).getTime() < GRACE_MS && freshUntil.getTime() > this.#clock.now()
+      ))
+        return err({ kind: 'invalid' });
+
       // What the row says now, not what the first read said: the token may have been re-stamped meanwhile.
-      return ok({ userId: row.user_id as AuthUserId, signIn: row.id, cookie: undefined, expiresAt: freshUntil, createdAt: new Date(current.remember_created_at), fingerprint: current.remember_fingerprint ?? undefined });
+      return ok({
+        userId: row.user_id as AuthUserId,
+        signIn: row.id,
+        cookie: undefined,
+        expiresAt: freshUntil,
+        createdAt: new Date(current.remember_created_at),
+        fingerprint: current.remember_fingerprint ?? undefined,
+      });
     }
+
     const rotatedAt = row.remember_rotated_at === null ? 0 : new Date(row.remember_rotated_at).getTime();
     const previous = row.remember_previous_validator_hash !== null && equal(presented, row.remember_previous_validator_hash);
+
     if (previous && this.#clock.now() - rotatedAt < GRACE_MS) return device(undefined); // the other tab's response carries the new cookie
     // A validator that is neither current nor just rotated: someone else used this cookie first. Deleting every sign-in of the account
     // and deciding who reports it are one step (one statement; on MySQL a locking select and a delete in one transaction): if it fails, nothing is deleted and the next replay starts over. Only the
     // request whose statement removed this row reports; parallel replays find it gone and are plain invalid ones, so the owner is
     // told once. No `outsideTransaction()`: SQLite has one connection.
     const removed = await this.#removeAllOf(row.user_id);
+
     if (!removed.includes(row.id)) return commitAnyway(err({ kind: 'invalid' }));
+
     // The revocation must survive an ambient transaction that would roll back on an err.
     return commitAnyway(err({ kind: 'stolen', userId: row.user_id as AuthUserId, reused: previous }));
   }
 
   async remembered(cookie: string): Promise<boolean> {
     const parts = parseCookie(cookie);
+
     if (!parts) return false;
     const find = this.#db()
       .selectFrom(this.#table)
@@ -450,35 +544,53 @@ export class DatabaseSignIns extends SignInStore {
       .where(selectorIs(parts.selector))
       .where(sql<boolean>`${sql.ref('remember_validator_hash')} is not null`);
     // MySQL: a locking read, so that a sign-in ended after the snapshot of a transaction of the app is not found.
-    const row = await this.#byPrimaryKey(parts.selector, (id) => this.#locked(id === undefined ? find : find.where('id', '=', id), 'share').executeTakeFirst());
+    const row = await this.#byPrimaryKey(parts.selector, (id) =>
+      this.#locked(id === undefined ? find : find.where('id', '=', id), 'share').executeTakeFirst(),
+    );
+
     return row !== undefined;
   }
 
   async forgetToken(cookie: string): Promise<void> {
     const parts = parseCookie(cookie);
+
     if (!parts) return;
     // On MySQL the row is found through the selector index first and deleted by its primary key (see `#byPrimaryKey`): a delete through the index takes the index record before the row.
     const remove = this.#db().deleteFrom(this.#table).where(selectorIs(parts.selector));
+
     await this.#byPrimaryKey(parts.selector, (id) => (id === undefined ? remove : remove.where('id', '=', id)).execute());
   }
 
   async rebind(userId: AuthUserId, cookie: string, fingerprint: string): Promise<Result<void, RememberTokenError>> {
     const parts = parseCookie(cookie);
+
     if (!parts) return err({ kind: 'invalid' });
     const db = this.#db();
     // Scoped to the user: a cookie of another account's device is never re-stamped for this one.
     const first = db
       .selectFrom(this.#table)
-      .select((eb) => ['id', 'user_id', secret(eb, 'remember_validator_hash'), secret(eb, 'remember_previous_validator_hash'), 'remember_rotated_at', 'remember_until'])
+      .select((eb) => [
+        'id',
+        'user_id',
+        secret(eb, 'remember_validator_hash'),
+        secret(eb, 'remember_previous_validator_hash'),
+        'remember_rotated_at',
+        'remember_until',
+      ])
       .where(selectorIs(parts.selector))
       .where('user_id', '=', userId);
     // MySQL: `for update`, because this read also decides the theft branch: on the snapshot of a transaction of the app, a rotation by the holder of a copy after it would turn a theft into a plain `invalid`.
-    const row = await this.#byPrimaryKey(parts.selector, (id) => this.#locked(id === undefined ? first : first.where('id', '=', id), 'update').executeTakeFirst());
-    if (!row || row.remember_validator_hash === null || !(new Date(row.remember_until ?? 0).getTime() > this.#clock.now())) return err({ kind: 'invalid' });
+    const row = await this.#byPrimaryKey(parts.selector, (id) =>
+      this.#locked(id === undefined ? first : first.where('id', '=', id), 'update').executeTakeFirst(),
+    );
+
+    if (!row || row.remember_validator_hash === null || !(new Date(row.remember_until ?? 0).getTime() > this.#clock.now()))
+      return err({ kind: 'invalid' });
     const presented = sha256(parts.validator);
     const rotatedAt = row.remember_rotated_at === null ? 0 : new Date(row.remember_rotated_at).getTime();
     const current = equal(presented, row.remember_validator_hash);
     const previous = row.remember_previous_validator_hash !== null && equal(presented, row.remember_previous_validator_hash);
+
     if (current || (previous && this.#clock.now() - rotatedAt < GRACE_MS)) {
       // Only the row whose validator is still the one that was checked: a rotation in between leaves it unstamped (refused later).
       const result = await db
@@ -488,12 +600,16 @@ export class DatabaseSignIns extends SignInStore {
         .where('user_id', '=', userId)
         .where((eb) => secretEquals(eb, 'remember_validator_hash', row.remember_validator_hash))
         .executeTakeFirst();
+
       return result.numUpdatedRows > 0n ? ok() : err({ kind: 'invalid' });
     }
+
     // A validator that is neither current nor just rotated: someone else holds a newer cookie of this token — the copy `consume()` reports.
     // Every sign-in of the account goes in one step (one statement; on MySQL a locking select and a delete in one transaction), and only the request that removed this row reports it.
     const removed = await this.#removeAllOf(row.user_id);
+
     if (!removed.includes(row.id)) return commitAnyway(err({ kind: 'invalid' }));
+
     return commitAnyway(err({ kind: 'stolen', userId: row.user_id as AuthUserId, reused: previous }));
   }
 
@@ -510,13 +626,16 @@ export class DatabaseSignIns extends SignInStore {
   async #byPrimaryKey<R>(selector: string, read: (id: string | undefined) => Promise<R>): Promise<R | undefined> {
     if (!onMysql(this.#connections)) return read(undefined);
     const found = await this.#db().selectFrom(this.#table).select('id').where(selectorIs(selector)).executeTakeFirst();
+
     if (found !== undefined) return read(found.id);
+
     return this.#connections.inTransaction() ? read(undefined) : undefined;
   }
 
   /** `query` with a locking read on MySQL, none on the other drivers. */
   #locked<Q extends { forUpdate(): Q; forShare(): Q }>(query: Q, mode: 'update' | 'share'): Q {
     if (!onMysql(this.#connections)) return query;
+
     return mode === 'update' ? query.forUpdate() : query.forShare();
   }
 
@@ -527,10 +646,19 @@ export class DatabaseSignIns extends SignInStore {
    */
   async #removeAllOf(userId: number | string): Promise<readonly string[]> {
     const db = this.#db();
-    if (!onMysql(this.#connections)) return (await db.deleteFrom(this.#table).where('user_id', '=', userId).returning('id').execute()).map((signIn) => signIn.id);
+
+    if (!onMysql(this.#connections))
+      return (await db.deleteFrom(this.#table).where('user_id', '=', userId).returning('id').execute()).map(
+        (signIn) => signIn.id,
+      );
+
     return mysqlTransaction(this.#connections, async () => {
-      const ids = (await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).forUpdate().execute()).map((signIn) => signIn.id);
+      const ids = (await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).forUpdate().execute()).map(
+        (signIn) => signIn.id,
+      );
+
       if (ids.length > 0) await db.deleteFrom(this.#table).where('id', 'in', ids).execute();
+
       return ids;
     });
   }
@@ -545,7 +673,8 @@ export class DatabaseSignIns extends SignInStore {
 }
 
 // A row lives while its remember-me cookie does, or while it is within the idle limit (plus the write granularity) and the absolute one.
-const lastSeenLimit = (now: number, window: SignInWindow) => new Date(now - (window.idleSeconds + SEEN_GRANULARITY_SECONDS) * 1000);
+const lastSeenLimit = (now: number, window: SignInWindow) =>
+  new Date(now - (window.idleSeconds + SEEN_GRANULARITY_SECONDS) * 1000);
 const signedInLimit = (now: number, window: SignInWindow) => new Date(now - window.maxSeconds * 1000);
 
 /** The row whose remember-me selector this is. The column is a secret, so it is named in raw SQL like the other secrets. */
@@ -553,7 +682,9 @@ const selectorIs = (selector: string) => sql<boolean>`${sql.ref('remember_select
 
 function parseCookie(cookie: string): { selector: string; validator: string } | undefined {
   const [selector, validator, ...rest] = cookie.split('.');
+
   if (rest.length || !selector || !validator || !SELECTOR.test(selector) || !VALIDATOR.test(validator)) return undefined;
+
   return { selector, validator };
 }
 
@@ -564,12 +695,17 @@ function sha256(value: string): string {
 function equal(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
+
   return left.byteLength === right.byteLength && timingSafeEqual(left, right);
 }
 
 /** Cleaned and cut to 255 characters; nothing left → `null`. */
 function cleanUserAgent(userAgent: string | undefined): string | null {
   // Control and format characters (bidi overrides included) out; a cut must not leave half of a surrogate pair.
-  const clean = (userAgent ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, USER_AGENT_LENGTH).replace(/[\uD800-\uDBFF]$/, '');
+  const clean = (userAgent ?? '')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .slice(0, USER_AGENT_LENGTH)
+    .replace(/[\uD800-\uDBFF]$/, '');
+
   return clean === '' ? null : clean;
 }

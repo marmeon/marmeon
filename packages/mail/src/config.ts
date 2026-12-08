@@ -12,7 +12,10 @@ export const MailConfig = defineConfig('mail', {
      * `log` (default: written to the log, nothing is sent), `array` (kept in memory), `smtp` (nodemailer, a dependency of this package),
      * `postmark` or `resend` (their APIs, through @marmeon/fetch) or a transport a provider brings. A name nobody brought stops the start.
      */
-    MAIL_DRIVER: env.string().regex(/^[a-z][a-z0-9-]*$/, 'must be a driver name: lowercase letters, digits and dashes').default('log'),
+    MAIL_DRIVER: env
+      .string()
+      .regex(/^[a-z][a-z0-9-]*$/, 'must be a driver name: lowercase letters, digits and dashes')
+      .default('log'),
     MAIL_FROM_ADDRESS: env.email('MAIL_FROM_ADDRESS must be an e-mail address').optional(),
     MAIL_FROM_NAME: env.string().default(''),
     MAIL_HOST: env.string().default('127.0.0.1'),
@@ -32,6 +35,7 @@ export const MailConfig = defineConfig('mail', {
   }).renamed('MAIL_MAILER', 'MAIL_DRIVER'),
   resolve: (e) => {
     const address = e.MAIL_FROM_ADDRESS ?? DEFAULT_FROM_ADDRESS;
+
     return {
       driver: e.MAIL_DRIVER,
       from: e.MAIL_FROM_NAME ? { address, name: e.MAIL_FROM_NAME } : address,

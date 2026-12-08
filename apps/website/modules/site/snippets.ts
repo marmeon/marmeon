@@ -83,7 +83,11 @@ export type NoteChanges = RowUpdate<'notes'>;
 `,
   },
   // A piece of a file above, where a step of the chain points at it.
-  controllerCall: { source: { app: 'modules/notes/controllers/ShowNoteController.ts' }, lang: 'ts', code: `return this.view('notes/Show', { note: ctx.params.note });\n` },
+  controllerCall: {
+    source: { app: 'modules/notes/controllers/ShowNoteController.ts' },
+    lang: 'ts',
+    code: `return this.view('notes/Show', { note: ctx.params.note });\n`,
+  },
   pageBody: {
     file: 'modules/notes/views/Show.tsx',
     source: { app: 'modules/notes/views/Show.tsx' },
@@ -93,7 +97,11 @@ export type NoteChanges = RowUpdate<'notes'>;
       <Link route="notes.index">All notes</Link>
 `,
   },
-  routeLink: { source: { app: 'modules/notes/views/Show.tsx' }, lang: 'tsx', code: `<Link route="notes.index">All notes</Link>\n` },
+  routeLink: {
+    source: { app: 'modules/notes/views/Show.tsx' },
+    lang: 'tsx',
+    code: `<Link route="notes.index">All notes</Link>\n`,
+  },
   // The batteries section's one piece of code: an excerpt of 4 to 10 lines, a complete unit (balanced brackets) and a word-for-word piece of the file it names. The other cards draw pictures (`batteries.ts`).
   batteryAuth: {
     file: 'modules/user-profile/policies/ProfileLinkPolicy.ts',
@@ -128,7 +136,11 @@ export class ProfileLinkPolicy {
     route="site.render-clock"
     load="visible"
     pollMs={10_000}
-    fallback={<p className="island-fallback">With JavaScript, the browser loads an island here: a part of the page the server renders on its own.</p>}
+    fallback={
+      <p className="island-fallback">
+        With JavaScript, the browser loads an island here: a part of the page the server renders on its own.
+      </p>
+    }
     className="island-frame"
   />
 );

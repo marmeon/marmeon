@@ -4,8 +4,27 @@ import { MARMEON_THEME, ROLE_COLOURS } from './shiki-theme.ts';
 /** `code` in `lang` as a `<pre>` with highlighted, escaped markup — on the server only: the browser gets no highlighter. */
 export type Highlighter = (code: string, lang: string) => string;
 
-const LANGS = ['ts', 'tsx', 'js', 'json', 'sh', 'yaml', 'sql', 'diff', 'html', 'css'] as const satisfies readonly BundledLanguage[];
-const ALIASES: Record<string, string> = { typescript: 'ts', javascript: 'js', bash: 'sh', shell: 'sh', zsh: 'sh', console: 'sh', yml: 'yaml' };
+const LANGS = [
+  'ts',
+  'tsx',
+  'js',
+  'json',
+  'sh',
+  'yaml',
+  'sql',
+  'diff',
+  'html',
+  'css',
+] as const satisfies readonly BundledLanguage[];
+const ALIASES: Record<string, string> = {
+  typescript: 'ts',
+  javascript: 'js',
+  bash: 'sh',
+  shell: 'sh',
+  zsh: 'sh',
+  console: 'sh',
+  yml: 'yaml',
+};
 
 /**
  * The theme's placeholder colour of each role → a class; `styles/code.css` gives each class its colour on the dark code

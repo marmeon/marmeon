@@ -18,8 +18,13 @@ function run(path: string) {
 function fakeZizmor(version: string, code: number): string {
   const directory = tempDir('marmeon-zizmor-');
   const file = join(directory, 'zizmor');
-  writeFileSync(file, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "zizmor ${version}"; exit 0; fi\necho "args: $*"\nexit ${code}\n`);
+
+  writeFileSync(
+    file,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "zizmor ${version}"; exit 0; fi\necho "args: $*"\nexit ${code}\n`,
+  );
   chmodSync(file, 0o755);
+
   return directory;
 }
 
@@ -30,17 +35,24 @@ describe('zizmorVersion — the version ci.yml runs', () => {
 
   it('is undefined without a zizmor job, or without an exact version in it', () => {
     expect(zizmorVersion('jobs:\n  check:\n    name: check\n    steps:\n      - run: echo\n')).toBeUndefined();
-    expect(zizmorVersion('jobs:\n  zizmor:\n    name: zizmor\n    steps:\n      - uses: zizmorcore/zizmor-action@v1\n        with:\n          version: latest\n')).toBeUndefined();
+    expect(
+      zizmorVersion(
+        'jobs:\n  zizmor:\n    name: zizmor\n    steps:\n      - uses: zizmorcore/zizmor-action@v1\n        with:\n          version: latest\n',
+      ),
+    ).toBeUndefined();
   });
 
   it('does not read the version of the job after it', () => {
-    expect(zizmorVersion('jobs:\n  zizmor:\n    name: zizmor\n  other:\n    steps:\n      - with:\n          version: 1.2.3\n')).toBeUndefined();
+    expect(
+      zizmorVersion('jobs:\n  zizmor:\n    name: zizmor\n  other:\n    steps:\n      - with:\n          version: 1.2.3\n'),
+    ).toBeUndefined();
   });
 });
 
 describe('pnpm zizmor', () => {
   it('is skipped (exit 75) with the way to install it when zizmor is not installed', () => {
     const result = run(tempDir('marmeon-zizmor-'));
+
     expect(result.status).toBe(75);
     expect(result.stderr).toContain('not installed');
     expect(result.stderr).toMatch(/uv tool install zizmor==\d+\.\d+\.\d+/);
@@ -48,15 +60,18 @@ describe('pnpm zizmor', () => {
 
   it('fails, not skips, when zizmor is there but cannot be started', () => {
     const directory = tempDir('marmeon-zizmor-');
+
     writeFileSync(join(directory, 'zizmor'), '#!/bin/sh\nexit 0\n');
     chmodSync(join(directory, 'zizmor'), 0o644);
     const result = run(directory);
+
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('could not be started');
   });
 
   it('hands the regular persona, --offline and the repository to zizmor, and turns its finding red', () => {
     const result = run(fakeZizmor(pinned(), 13));
+
     expect(result.status).toBe(13);
     expect(ZIZMOR_ARGS).toContain('--offline');
     expect(result.stdout).toContain(`args: ${ZIZMOR_ARGS.join(' ')}`);
@@ -69,6 +84,7 @@ describe('pnpm zizmor', () => {
 
   it('notes another version and runs anyway', () => {
     const result = run(fakeZizmor('0.0.1', 13));
+
     expect(result.status).toBe(13);
     expect(result.stderr).toContain('zizmor 0.0.1 is installed');
     expect(result.stdout).toContain('args:');

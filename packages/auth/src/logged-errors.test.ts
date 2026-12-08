@@ -22,8 +22,10 @@ const users = (overrides: Partial<UserProvider> = {}) =>
 function recordingLogger() {
   const redactor = new Redactor().addKeys('marmeon_session');
   const entries: string[] = [];
-  const record = (message: string, context?: LogContext) => void entries.push(JSON.stringify({ message, context: redactor.log(context ?? {}) }));
+  const record = (message: string, context?: LogContext) =>
+    void entries.push(JSON.stringify({ message, context: redactor.log(context ?? {}) }));
   const logger: Logger = { debug: record, info: record, warn: record, error: record, child: () => logger };
+
   return { logger, entries };
 }
 
@@ -32,7 +34,10 @@ describe('errors that quote a secret stay out of the log', () => {
     const { logger, entries } = recordingLogger();
     const signIns = signInStore({ endEveryone: async () => Promise.reject(new Error(`store refused: ${leak}`)) });
     const accounts = new AccountSessions(guardContext({ users: users(), signIns, logger }));
-    const thrown = (await accounts.endEveryone({ accessTokens: false, resetTokens: false }).catch((error: unknown) => error)) as Error;
+    const thrown = (await accounts
+      .endEveryone({ accessTokens: false, resetTokens: false })
+      .catch((error: unknown) => error)) as Error;
+
     expect(thrown.message).toContain('s3ss10nvalue');
     expect(thrown.cause).toBeInstanceOf(Error);
     expect(entries).toHaveLength(1);
@@ -43,13 +48,19 @@ describe('errors that quote a secret stay out of the log', () => {
 
   it('endEveryone(): live streams that cannot be told are logged masked', async () => {
     const { logger, entries } = recordingLogger();
-    const endings = { endAccount: async () => Promise.reject(new Error(leak)), endEverySession: async () => Promise.reject(new Error(leak)) };
+    const endings = {
+      endAccount: async () => Promise.reject(new Error(leak)),
+      endEverySession: async () => Promise.reject(new Error(leak)),
+    };
     let key: string | null = null;
     const provider = users({
       findById: async () => ({ user: ada, passwordHash: null, sessionKey: key }),
       updateEverySessionKey: async (next: string) => ((key = next), { accounts: 1, sampleId: ada.id }),
     });
-    const accounts = new AccountSessions(guardContext({ users: provider, signIns: signInStore({ endEveryone: async () => 1 }), logger, endings: endings as never }));
+    const accounts = new AccountSessions(
+      guardContext({ users: provider, signIns: signInStore({ endEveryone: async () => 1 }), logger, endings: endings as never }),
+    );
+
     await accounts.endEveryone({ accessTokens: false, resetTokens: false });
     expect(entries.some((entry) => entry.includes('could not be told'))).toBe(true);
     for (const entry of entries) expect(entry).not.toContain('s3ss10nvalue');

@@ -16,6 +16,7 @@ interface AuthState {
 class Authenticate {
   handle(ctx: HttpContext, next: Next<AuthState>) {
     const id = ctx.request.headers.get('x-user');
+
     return id ? next({ user: { id } }) : new Response(null, { status: 401 });
   }
 }
@@ -35,6 +36,7 @@ export class UpdateProfileController {
   static request = UpdateProfileRequest;
   handle(ctx: ContextOf<typeof UpdateProfileRequest>) {
     const age: number | undefined = ctx.body.age; // the output type
+
     return { name: ctx.body.name, age, id: ctx.params.id, by: ctx.user.id };
   }
 }
@@ -61,6 +63,7 @@ describe('request validation (REPR)', () => {
 
   it('hands handle() the validated, transformed body', async () => {
     const response = await put('1', { name: '  Ada ', age: '36', ignored: true });
+
     expect(await response.json()).toEqual({ name: 'Ada', age: 36, id: '1', by: '1' });
   });
 
@@ -70,6 +73,7 @@ describe('request validation (REPR)', () => {
 
   it('collects field errors (422, first message + count)', async () => {
     const error = (await put('1', { name: 'A', bio: 'far too long' }).catch((e: unknown) => e)) as ValidationError;
+
     expect(error).toBeInstanceOf(ValidationError);
     expect(error).toBeInstanceOf(HttpError);
     expect(error.status).toBe(422);
@@ -80,17 +84,21 @@ describe('request validation (REPR)', () => {
 
   it('names nested fields by path', () => {
     const error = ValidationError.fromIssues(
-      [
-        { message: 'Required.', path: [{ key: 'address' }, { key: 'city' }] },
-        { message: 'Form broken.' },
-      ],
+      [{ message: 'Required.', path: [{ key: 'address' }, { key: 'city' }] }, { message: 'Form broken.' }],
       {},
     );
+
     expect(error.errors).toEqual({ 'address.city': ['Required.'], _: ['Form broken.'] });
   });
 
   it('answers 422 for body fields named like Object members', async () => {
-    const request = defineRequest({ schema: v.object({ toString: v.pipe(v.string(), v.minLength(2, 'Too short.')), constructor: v.pipe(v.string(), v.minLength(2, 'Too short.')) }), authorize: () => true });
+    const request = defineRequest({
+      schema: v.object({
+        toString: v.pipe(v.string(), v.minLength(2, 'Too short.')),
+        constructor: v.pipe(v.string(), v.minLength(2, 'Too short.')),
+      }),
+      authorize: () => true,
+    });
     const Controller = class {
       static request = request;
       handle() {
@@ -99,8 +107,16 @@ describe('request validation (REPR)', () => {
     };
     const own = new Router().load(defineRoutes((Route) => Route.post('/m', Controller)));
     const error = (await own
-      .dispatch(own.routes[0]!, { request: new Request('http://app.test/m', { method: 'POST', body: '{"toString":"a","constructor":"b"}', headers: { 'content-type': 'application/json' } }), params: {} })
+      .dispatch(own.routes[0]!, {
+        request: new Request('http://app.test/m', {
+          method: 'POST',
+          body: '{"toString":"a","constructor":"b"}',
+          headers: { 'content-type': 'application/json' },
+        }),
+        params: {},
+      })
       .catch((e: unknown) => e)) as ValidationError;
+
     expect(error).toBeInstanceOf(ValidationError);
     expect(error.status).toBe(422);
     expect(error.errors['toString']).toEqual(['Too short.']);
@@ -109,6 +125,7 @@ describe('request validation (REPR)', () => {
 
   it('gives errors from the constructor the same prototype-free map', () => {
     const error = new ValidationError({ title: ['Invalid'] });
+
     expect(error.errors['constructor']).toBeUndefined();
     expect(Object.getPrototypeOf(error.errors)).toBeNull();
     expect(error.errors).toEqual({ title: ['Invalid'] });
@@ -116,8 +133,12 @@ describe('request validation (REPR)', () => {
   });
 
   it('keys errors by field names that are Object members', () => {
-    const issues = ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__'].map((key) => ({ message: `Bad ${key}.`, path: [key] }));
+    const issues = ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__'].map((key) => ({
+      message: `Bad ${key}.`,
+      path: [key],
+    }));
     const error = ValidationError.fromIssues([...issues, { message: 'Again.', path: ['toString'] }], {});
+
     expect(Object.keys(error.errors)).toEqual(['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']);
     expect(error.errors['toString']).toEqual(['Bad toString.', 'Again.']);
     expect(error.errors['__proto__']).toEqual(['Bad __proto__.']);
@@ -125,11 +146,13 @@ describe('request validation (REPR)', () => {
     expect(({} as Record<string, unknown>)['length']).toBeUndefined();
     expect(JSON.parse(JSON.stringify({ errors: error.errors })).errors.constructor).toEqual(['Bad constructor.']);
     const translated = error.translate({ has: () => false, text: (key: string) => key } as never);
+
     expect(translated.errors['valueOf']).toEqual(['Bad valueOf.']);
   });
 
   it('never builds the controller for rejected requests', async () => {
     let built = 0;
+
     class Counting extends UpdateProfileController {
       constructor() {
         super();
@@ -137,8 +160,15 @@ describe('request validation (REPR)', () => {
       }
     }
     const counting = new Router().load(defineRoutes((Route) => Route.middleware(Authenticate).put('/users/:id', Counting)));
-    const request = new Request('http://app.test/users/1', { method: 'PUT', body: '{}', headers: { 'content-type': 'application/json', 'x-user': '1' } });
-    await expect(counting.dispatch(counting.routes[0]!, { request, params: { id: '1' } })).rejects.toBeInstanceOf(ValidationError);
+    const request = new Request('http://app.test/users/1', {
+      method: 'PUT',
+      body: '{}',
+      headers: { 'content-type': 'application/json', 'x-user': '1' },
+    });
+
+    await expect(counting.dispatch(counting.routes[0]!, { request, params: { id: '1' } })).rejects.toBeInstanceOf(
+      ValidationError,
+    );
     expect(built).toBe(0);
   });
 });
@@ -179,6 +209,7 @@ export function typeLevelTests(): void {
 
   // only authorize needs `user` — the hole a union type would have had
   const AdminRequest = defineRequest({ schema: profileSchema, authorize: (ctx: HttpContext<AuthState>) => ctx.user.id === '1' });
+
   class AdminOnly {
     static request = AdminRequest;
     handle(ctx: HttpContext<Validated<typeof AdminRequest>>) {
@@ -191,6 +222,7 @@ export function typeLevelTests(): void {
 
   // handle validates against a different request than the one attached
   const ContactRequest = defineRequest({ schema: v.object({ message: v.string() }) });
+
   class MixedUp {
     static request = ContactRequest;
     handle(ctx: ContextOf<typeof UpdateProfileRequest>) {
@@ -201,7 +233,11 @@ export function typeLevelTests(): void {
   AuthRoute.put('/users/:id', MixedUp);
 
   // Forms get the schema's *input* type, from the controller instance (like PageProps<C>)
-  expectTypeOf<FormOf<UpdateProfileController>>().toEqualTypeOf<{ name: string; bio?: string | undefined; age?: string | undefined }>();
+  expectTypeOf<FormOf<UpdateProfileController>>().toEqualTypeOf<{
+    name: string;
+    bio?: string | undefined;
+    age?: string | undefined;
+  }>();
   const form: FormOf<UpdateProfileController> = { name: 'Ada', age: '36' };
   // @ts-expect-error -- 7: `age` is sent as a string (input), not the transformed number
   const wrongForm: FormOf<UpdateProfileController> = { name: 'Ada', age: 36 };
@@ -209,5 +245,6 @@ export function typeLevelTests(): void {
   const noForm: FormOf<NoRequest> = { name: 'x' };
   // @ts-expect-error -- 9: unknown field
   const typo: FormOf<UpdateProfileController> = { nmae: 'Ada' };
+
   void [form, wrongForm, noForm, typo];
 }

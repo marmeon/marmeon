@@ -22,5 +22,6 @@ it('static migrations takes a file URL and a module, and nothing else', () => {
       static migrations = [{ from: directory, module: 'things' }];
     },
   ];
+
   expect(providers).toHaveLength(4);
 });

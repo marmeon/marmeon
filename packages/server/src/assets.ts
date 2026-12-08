@@ -19,12 +19,16 @@ export function serveAssets(clientDir: string): MiddlewareHandler[] {
   const headers: MiddlewareHandler = async (c, next) => {
     await next();
     const { status } = c.res;
+
     if (status !== 200 && status !== 206) return;
     c.res.headers.set('cache-control', ASSET_CACHE_CONTROL);
     if (COMPRESSIBLE.test(c.res.headers.get('content-type') ?? '')) {
       const vary = c.res.headers.get('vary');
-      if (!vary?.toLowerCase().includes('accept-encoding')) c.res.headers.set('vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+
+      if (!vary?.toLowerCase().includes('accept-encoding'))
+        c.res.headers.set('vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
     }
   };
+
   return [headers, serveStatic({ root: clientDir, precompressed: true })];
 }

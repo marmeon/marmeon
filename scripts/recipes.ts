@@ -35,22 +35,33 @@ export interface Recipe {
 function readRecipe(recipes: string, name: string): Recipe {
   const path = join(recipes, name, 'recipe.json');
   let json: unknown;
+
   try {
     json = JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
     throw new SmokeError(`${path}: ${(error as Error).message}`);
   }
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new SmokeError(`${path}: must be an object { page, reference? }.`);
+
+  if (typeof json !== 'object' || json === null || Array.isArray(json))
+    throw new SmokeError(`${path}: must be an object { page, reference? }.`);
   const extra = Object.keys(json).filter((key) => key !== 'page' && key !== 'reference');
-  if (extra.length > 0) throw new SmokeError(`${path}: unknown ${extra.length === 1 ? 'key' : 'keys'} ${extra.map((key) => JSON.stringify(key)).join(', ')} — only "page" and "reference" are read.`);
+
+  if (extra.length > 0)
+    throw new SmokeError(
+      `${path}: unknown ${extra.length === 1 ? 'key' : 'keys'} ${extra.map((key) => JSON.stringify(key)).join(', ')} — only "page" and "reference" are read.`,
+    );
   const { page, reference } = json as { page?: unknown; reference?: unknown };
-  if (page !== `docs/recipe-${name}.md`) throw new SmokeError(`${path}: "page" must be "docs/recipe-${name}.md", the page of the directory's name.`);
+
+  if (page !== `docs/recipe-${name}.md`)
+    throw new SmokeError(`${path}: "page" must be "docs/recipe-${name}.md", the page of the directory's name.`);
   if (reference !== undefined) {
     if (typeof reference !== 'string' || reference === '' || isAbsolute(reference) || reference.split('/').includes('..')) {
       throw new SmokeError(`${path}: "reference" must be a path inside the repository, not absolute and without "..".`);
     }
+
     return { name, overlay: join(recipes, name), page, reference };
   }
+
   return { name, overlay: join(recipes, name), page };
 }
 
@@ -58,7 +69,13 @@ function load(repository: string): { recipes: Recipe[]; problems: string[] } {
   const directory = join(repository, 'examples/recipes');
   const recipes: Recipe[] = [];
   const problems: string[] = [];
-  const names = existsSync(directory) ? readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
+  const names = existsSync(directory)
+    ? readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort()
+    : [];
+
   for (const name of names) {
     try {
       recipes.push(readRecipe(directory, name));
@@ -66,14 +83,24 @@ function load(repository: string): { recipes: Recipe[]; problems: string[] } {
       problems.push((error as Error).message);
     }
   }
+
   const docs = join(repository, 'docs');
-  const pages = existsSync(docs) ? readdirSync(docs).filter((file) => /^recipe-.+\.md$/.test(file)).sort() : [];
+  const pages = existsSync(docs)
+    ? readdirSync(docs)
+        .filter((file) => /^recipe-.+\.md$/.test(file))
+        .sort()
+    : [];
+
   for (const file of pages) {
-    if (!names.includes(file.slice('recipe-'.length, -'.md'.length))) problems.push(`docs/${file}: there is no examples/recipes/${file.slice('recipe-'.length, -'.md'.length)} for this recipe.`);
+    if (!names.includes(file.slice('recipe-'.length, -'.md'.length)))
+      problems.push(`docs/${file}: there is no examples/recipes/${file.slice('recipe-'.length, -'.md'.length)} for this recipe.`);
   }
+
   for (const name of names) {
-    if (!pages.includes(`recipe-${name}.md`)) problems.push(`examples/recipes/${name}: there is no docs/recipe-${name}.md for this recipe.`);
+    if (!pages.includes(`recipe-${name}.md`))
+      problems.push(`examples/recipes/${name}: there is no docs/recipe-${name}.md for this recipe.`);
   }
+
   return { recipes, problems };
 }
 
@@ -81,7 +108,9 @@ function load(repository: string): { recipes: Recipe[]; problems: string[] } {
 export function readRecipes(repository: string = REPOSITORY): Recipe[] {
   const { recipes, problems } = load(repository);
   const broken = problems.find((problem) => problem.includes('recipe.json'));
+
   if (broken) throw new SmokeError(broken);
+
   return recipes;
 }
 
@@ -92,20 +121,31 @@ export function readRecipes(repository: string = REPOSITORY): Recipe[] {
  */
 export function recipeProblems(repository: string = REPOSITORY): string[] {
   const { recipes, problems } = load(repository);
+
   for (const recipe of recipes) {
     const file = join(repository, recipe.page);
+
     if (!existsSync(file)) continue;
     problems.push(
-      ...guideProblems(readFileSync(file, 'utf8'), { page: recipe.page, overlay: recipe.overlay, reference: recipe.reference, requireTitles: true, root: repository }),
+      ...guideProblems(readFileSync(file, 'utf8'), {
+        page: recipe.page,
+        overlay: recipe.overlay,
+        reference: recipe.reference,
+        requireTitles: true,
+        root: repository,
+      }),
     );
   }
+
   return problems;
 }
 
 /** The files `*.test.ts` below `dir`, relative to `app`. */
 function testFiles(app: string, dir: string): string[] {
   const path = join(app, dir);
+
   if (!existsSync(path)) return [];
+
   return readdirSync(path, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.test.ts'))
     .map((entry) => join(entry.parentPath, entry.name).slice(app.length + 1));
@@ -130,28 +170,43 @@ const GUARDED = ['raw-sql', 'inner-html', 'throttle'];
  * run; type check; lint; build; `marmeon check --json --skip=readiness` passes with no finding in `raw-sql`, `inner-html` or `throttle`;
  * and `marmeon docs --json` lists every recipe under "Recipes". A difference is a `SmokeError` with the page and the line.
  */
-export function checkRecipes(smoke: DemoTarget, pm: 'pnpm', repository: string = REPOSITORY, recipes: readonly Recipe[] = readRecipes(repository)): void {
+export function checkRecipes(
+  smoke: DemoTarget,
+  pm: 'pnpm',
+  repository: string = REPOSITORY,
+  recipes: readonly Recipe[] = readRecipes(repository),
+): void {
   const marmeon = (...args: string[]) => smoke.run(pm, ['exec', 'marmeon', ...args]);
   const modules: string[] = [];
   const slugs: string[] = [];
+
   for (const recipe of recipes) {
     applyOverlay(smoke.app, (args) => void marmeon(...args), recipe.overlay);
     const titled = blocks(readFileSync(join(repository, recipe.page), 'utf8')).filter((block) => block.title !== undefined);
+
     for (const block of titled) {
       const where = `${recipe.page}:${block.line} (${block.title})`;
-      if (isAbsolute(block.title!) || block.title!.split('/').includes('..')) throw new SmokeError(`${where}: the title must be a path inside the app.`);
+
+      if (isAbsolute(block.title!) || block.title!.split('/').includes('..'))
+        throw new SmokeError(`${where}: the title must be a path inside the app.`);
       const file = join(smoke.app, block.title!);
+
       if (!existsSync(file)) throw new SmokeError(`${where}: the app has no such file after the recipe's commands.`);
       if (!readFileSync(file, 'utf8').includes(block.text)) throw new SmokeError(`${where}: the block is not in the app's file.`);
     }
+
     modules.push(...modulesOf(titled));
     slugs.push(recipe.page.slice('docs/'.length, -'.md'.length));
   }
 
   const expected = [...new Set(modules)].flatMap((dir) => testFiles(smoke.app, dir));
-  if (expected.length === 0 && recipes.length > 0) throw new SmokeError('the recipes brought no test file (modules/<name>/*.test.ts) into the app.');
+
+  if (expected.length === 0 && recipes.length > 0)
+    throw new SmokeError('the recipes brought no test file (modules/<name>/*.test.ts) into the app.');
   const tests = smoke.run(pm, ['run', 'test', '--reporter=verbose']);
-  for (const file of expected) if (!tests.includes(file)) throw new SmokeError(`vitest did not run ${file}, a test of a recipe:\n${tests}`);
+
+  for (const file of expected)
+    if (!tests.includes(file)) throw new SmokeError(`vitest did not run ${file}, a test of a recipe:\n${tests}`);
   if (!/Tests\s+\d+ passed/.test(tests)) throw new SmokeError(`the recipes' tests did not pass:\n${tests}`);
   smoke.run(pm, ['run', 'typecheck']);
   smoke.run(pm, ['run', 'lint', '--deny-warnings']);
@@ -159,25 +214,33 @@ export function checkRecipes(smoke: DemoTarget, pm: 'pnpm', repository: string =
   smoke.buildWithoutEnv();
 
   let report: CheckReport;
+
   try {
     report = JSON.parse(marmeon('check', '--json', '--skip=readiness')) as CheckReport;
   } catch (error) {
     throw new SmokeError(`marmeon check --json did not print JSON: ${(error as Error).message}`);
   }
-  if (report.ok !== true || !Array.isArray(report.checks)) throw new SmokeError(`marmeon check did not pass: ${JSON.stringify(report)}`);
+
+  if (report.ok !== true || !Array.isArray(report.checks))
+    throw new SmokeError(`marmeon check did not pass: ${JSON.stringify(report)}`);
   for (const check of report.checks) {
-    if (check.status !== 'passed' && check.status !== 'skipped') throw new SmokeError(`marmeon check: ${String(check.name)} is ${String(check.status)}, not passed.`);
+    if (check.status !== 'passed' && check.status !== 'skipped')
+      throw new SmokeError(`marmeon check: ${String(check.name)} is ${String(check.status)}, not passed.`);
     if (GUARDED.includes(String(check.name)) && (check.problems?.length ?? 0) > 0) {
       throw new SmokeError(`marmeon check: ${String(check.name)} found ${JSON.stringify(check.problems)} in the recipes' code.`);
     }
   }
 
   let docs: { sections?: { title?: unknown; pages?: { slug?: unknown }[] }[] };
+
   try {
     docs = JSON.parse(marmeon('docs', '--json'));
   } catch (error) {
     throw new SmokeError(`marmeon docs --json did not print JSON: ${(error as Error).message}`);
   }
+
   const listed = new Set(docs.sections?.find((section) => section.title === 'Recipes')?.pages?.map((page) => page.slug));
-  for (const slug of slugs) if (!listed.has(slug)) throw new SmokeError(`marmeon docs --json lists no "${slug}" under "Recipes".`);
+
+  for (const slug of slugs)
+    if (!listed.has(slug)) throw new SmokeError(`marmeon docs --json lists no "${slug}" under "Recipes".`);
 }

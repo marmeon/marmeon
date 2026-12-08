@@ -10,6 +10,7 @@ describe('the size table', () => {
 
   it('shows the base, the delta in KB and in percent, signed', () => {
     const table = renderSizeTable({ core: 11.5, emptyApp: 13, table: 16 }, { core: 11, emptyApp: 13, table: 16.4 });
+
     expect(table.split('\n').slice(2)).toEqual([
       '| core | 11.00 | 11.50 | +0.50 | +4.5 % |',
       '| emptyApp | 13.00 | 13.00 | 0.00 | 0.0 % |',
@@ -19,6 +20,7 @@ describe('the size table', () => {
 
   it('marks a scenario the base does not have, and never judges a size', () => {
     const table = renderSizeTable({ core: 100, fresh: 3 }, { core: 10 });
+
     expect(table).toContain('| core | 10.00 | 100.00 | +90.00 | +900.0 % |');
     expect(table).toContain('| fresh | n/a | 3.00 |  |  |');
     expect(table).not.toMatch(/fail|limit|over/i);

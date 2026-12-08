@@ -55,34 +55,45 @@ export async function untilSomeoneWaits(connections: Connections): Promise<void>
  * commits while the write waits for the row must not be set back to the version the write started from. Without the lock the
  * write reads the old version, waits on the update, and writes it back after the rename.
  */
-describe.skipIf(process.env.DB_DRIVER !== 'pgsql')('the version of a link while it is featured or unfeatured, under real contention', () => {
-  let app: TestApp;
-  afterEach(() => app.close());
+describe.skipIf(process.env.DB_DRIVER !== 'pgsql')(
+  'the version of a link while it is featured or unfeatured, under real contention',
+  () => {
+    let app: TestApp;
+    afterEach(() => app.close());
 
-  for (const name of ['unfeature', 'feature'] as const) {
-    it(`${name}() keeps the version a rename committed while it waited for the row`, async () => {
-      app = await createTestApp(application, { database: 'isolated' });
-      const connections = app.make(Connections);
-      const links = app.make(ProfileLinkRepository);
-      const ada = await app.factory(UserFactory).create();
-      const link = await links.insert({ user_id: ada.id, label: 'Before', url: 'https://example.com', featured: name === 'unfeature' });
-      const seen = new Date(link.updated_at);
-      const renamedAt = new Date(seen.getTime() + 60_000);
+    for (const name of ['unfeature', 'feature'] as const) {
+      it(`${name}() keeps the version a rename committed while it waited for the row`, async () => {
+        app = await createTestApp(application, { database: 'isolated' });
+        const connections = app.make(Connections);
+        const links = app.make(ProfileLinkRepository);
+        const ada = await app.factory(UserFactory).create();
+        const link = await links.insert({
+          user_id: ada.id,
+          label: 'Before',
+          url: 'https://example.com',
+          featured: name === 'unfeature',
+        });
+        const seen = new Date(link.updated_at);
+        const renamedAt = new Date(seen.getTime() + 60_000);
 
-      const release = await holdRow(connections, 'profile_links', link.id, async () => {
-        expect(await links.renameIfCurrent(link.id, 'Renamed', seen, renamedAt)).toMatchObject({ ok: true, value: { label: 'Renamed' } });
+        const release = await holdRow(connections, 'profile_links', link.id, async () => {
+          expect(await links.renameIfCurrent(link.id, 'Renamed', seen, renamedAt)).toMatchObject({
+            ok: true,
+            value: { label: 'Renamed' },
+          });
+        });
+        const change = name === 'unfeature' ? links.unfeature(link.id) : links.feature(link);
+        try {
+          await untilSomeoneWaits(connections);
+        } finally {
+          await release();
+        }
+
+        expect((await change).ok).toBe(true);
+        const after = (await links.find(link.id))!;
+        expect(after).toMatchObject({ label: 'Renamed', featured: name === 'feature' });
+        expect(new Date(after.updated_at).getTime()).toBe(renamedAt.getTime());
       });
-      const change = name === 'unfeature' ? links.unfeature(link.id) : links.feature(link);
-      try {
-        await untilSomeoneWaits(connections);
-      } finally {
-        await release();
-      }
-
-      expect((await change).ok).toBe(true);
-      const after = (await links.find(link.id))!;
-      expect(after).toMatchObject({ label: 'Renamed', featured: name === 'feature' });
-      expect(new Date(after.updated_at).getTime()).toBe(renamedAt.getTime());
-    });
-  }
-});
+    }
+  },
+);

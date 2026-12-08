@@ -24,7 +24,8 @@ const ACCOUNT_DAY_WINDOW = { attempts: 100, seconds: 86_400 } as const;
 
 type Names = Pick<GuardNames, 'limiterKey'>;
 
-const sessionKey = (window: string, scope: PasswordCheckScope, names: Names) => names.limiterKey(`password-check-${window}:session:${scope.session}`);
+const sessionKey = (window: string, scope: PasswordCheckScope, names: Names) =>
+  names.limiterKey(`password-check-${window}:session:${scope.session}`);
 const accountKey = (userId: number | string, names: Names) => names.limiterKey(`password-check-hour:account:${userId}`);
 const accountDayKey = (userId: number | string, names: Names) => names.limiterKey(`password-check-day:account:${userId}`);
 
@@ -48,34 +49,52 @@ export type PasswordCheckError = { readonly kind: 'invalid-password' } | Passwor
  * cap does not apply to — show that, not a wait.
  * For a password, `Auth.checkPassword()` is the way: it counts, checks and clears. This is for the app's own secrets of a signed-in user.
  */
-export function takePasswordCheck(limiter: RateLimiter, scope: PasswordCheckScope, userId: number | string): Promise<PasswordThrottled | undefined> {
+export function takePasswordCheck(
+  limiter: RateLimiter,
+  scope: PasswordCheckScope,
+  userId: number | string,
+): Promise<PasswordThrottled | undefined> {
   return takeGuardPasswordCheck(limiter, scope, userId, APP_GUARD_NAMES);
 }
 
 /** {@link takePasswordCheck} for the guard of `names`: its counters carry the guard's name. @internal */
-export async function takeGuardPasswordCheck(limiter: RateLimiter, scope: PasswordCheckScope, userId: number | string, names: Names): Promise<PasswordThrottled | undefined> {
+export async function takeGuardPasswordCheck(
+  limiter: RateLimiter,
+  scope: PasswordCheckScope,
+  userId: number | string,
+  names: Names,
+): Promise<PasswordThrottled | undefined> {
   const waits: number[] = [];
   let account = false;
+
   for (const window of SESSION_WINDOWS) {
     const key = sessionKey(window.name, scope, names);
-    if (!(await limiter.attempt(key, { maxAttempts: window.attempts, decay: window.seconds }))) waits.push(await limiter.availableInSeconds(key));
+
+    if (!(await limiter.attempt(key, { maxAttempts: window.attempts, decay: window.seconds })))
+      waits.push(await limiter.availableInSeconds(key));
   }
+
   // Only a check the sign-in itself allows counts against the account: one that is held up has guessed nothing.
   if (waits.length === 0 && !scope.typed) {
     const key = accountKey(userId, names);
+
     if (!(await limiter.attempt(key, { maxAttempts: ACCOUNT_WINDOW.attempts, decay: ACCOUNT_WINDOW.seconds }))) {
       waits.push(await limiter.availableInSeconds(key));
       account = true;
     }
   }
+
   if (waits.length === 0) {
     const key = accountDayKey(userId, names);
+
     if (!(await limiter.attempt(key, { maxAttempts: ACCOUNT_DAY_WINDOW.attempts, decay: ACCOUNT_DAY_WINDOW.seconds }))) {
       waits.push(await limiter.availableInSeconds(key));
       account = true;
     }
   }
+
   if (waits.length === 0) return undefined;
+
   return { kind: 'throttled', retryAfterSeconds: Math.max(1, ...waits), ...(account ? { account: true as const } : {}) };
 }
 

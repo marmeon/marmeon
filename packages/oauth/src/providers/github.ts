@@ -12,7 +12,8 @@ const API = 'https://api.github.com';
 // GitHub refuses a request without a user agent. The `accept` header is the one the package sets for every provider request: plain JSON.
 const HEADERS = { 'user-agent': 'marmeon-oauth' };
 
-const objectOf = (value: unknown): Readonly<Record<string, unknown>> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+const objectOf = (value: unknown): Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 /**
@@ -22,7 +23,10 @@ const textOf = (value: unknown): string | null => (typeof value === 'string' ? v
  */
 export const github: OAuthProviderFactory = defineOAuthProvider<GitHubRaw>({
   label: 'GitHub',
-  endpoints: { authorizeUrl: 'https://github.com/login/oauth/authorize', tokenUrl: 'https://github.com/login/oauth/access_token' },
+  endpoints: {
+    authorizeUrl: 'https://github.com/login/oauth/authorize',
+    tokenUrl: 'https://github.com/login/oauth/access_token',
+  },
   scopes: ['read:user', 'user:email'],
   pkce: true,
   clientAuth: 'client_secret_post',
@@ -31,13 +35,16 @@ export const github: OAuthProviderFactory = defineOAuthProvider<GitHubRaw>({
   profile: async ({ http, tokens }) => {
     const user = objectOf(await http.json(`${API}/user`, { bearer: tokens.accessToken, headers: HEADERS }));
     let emails: readonly unknown[] | null = null;
+
     try {
       const answer = await http.json(`${API}/user/emails?per_page=100`, { bearer: tokens.accessToken, headers: HEADERS });
+
       emails = Array.isArray(answer) ? answer : null;
     } catch (error) {
       // A token without the `user:email` scope (403) or an account without the list (404) leaves the public address; any other failure is a failure.
       if (!(error instanceof OAuthHttpError) || (error.status !== 403 && error.status !== 404)) throw error;
     }
+
     return { user, emails };
   },
   mapUser: ({ user, emails }) => {
@@ -46,6 +53,7 @@ export const github: OAuthProviderFactory = defineOAuthProvider<GitHubRaw>({
     // address of `/user` carries no flag, so it is never verified.
     const primary = (emails ?? []).map(objectOf).find((entry) => entry.primary === true && typeof entry.email === 'string');
     const email = primary === undefined ? textOf(user.email) : (primary.email as string);
+
     return {
       id,
       email,

@@ -31,15 +31,18 @@ export class BackRevalidation {
   /** Back/Forward showed entry `key`'s page from memory: what its view declares reloads in the background. */
   async page(key: string, page: PageObject): Promise<void> {
     const spec = await this.#declared(page.component);
+
     if (!spec || this.#core.key !== key || this.#core.left) return;
     // In a chunk of its own, loaded by the first reload; a chunk that cannot load reloads nothing (what is shown stays).
     const module = await import('../revalidate.ts').catch(() => undefined);
+
     await module?.revalidate(this.#core, key, spec, new AbortController().signal);
   }
 
   /** Back/Forward showed a layer from memory: what its view declares reloads in the background. */
   async layer(layer: Layer): Promise<void> {
     const spec = await this.#declared(layer.page.component);
+
     if (!spec || layer.closed || this.#core.left) return;
     await layer.revalidate(spec);
   }
@@ -51,13 +54,17 @@ export class BackRevalidation {
   async #declared(component: string): Promise<ReloadSpec | undefined> {
     if (!this.#declare) return undefined;
     let declared: RevalidateOnBack | undefined;
+
     try {
       declared = await this.#declare(component);
     } catch {
       return undefined;
     }
+
     if (declared === true) return {};
-    if (Array.isArray(declared) && declared.length > 0 && declared.every((prop) => typeof prop === 'string')) return { only: [...declared] };
+    if (Array.isArray(declared) && declared.length > 0 && declared.every((prop) => typeof prop === 'string'))
+      return { only: [...declared] };
+
     return undefined;
   }
 }
@@ -67,14 +74,20 @@ export class BackRevalidation {
  * shows its page, layer or island from memory. Keeps nothing. Attached by the adapter where views can declare it (React: the
  * pages of `resolveModulePages`).
  */
-export const revalidateOnBack = /* @__PURE__ */ defineFeature('revalidateOnBack', (host) => {
-  const back = new BackRevalidation(host, host.options.revalidateOnBack);
-  host.on('declared', back.region);
-  host.on('restored', (page, key, layer) => {
-    if (layer) return void back.layer(layer);
-    void back.page(key, page);
-    // The layers it brought back with the page, too.
-    for (const over of host.layers) void back.layer(over);
-  });
-  return back;
-}, 8);
+export const revalidateOnBack = /* @__PURE__ */ defineFeature(
+  'revalidateOnBack',
+  (host) => {
+    const back = new BackRevalidation(host, host.options.revalidateOnBack);
+
+    host.on('declared', back.region);
+    host.on('restored', (page, key, layer) => {
+      if (layer) return void back.layer(layer);
+      void back.page(key, page);
+      // The layers it brought back with the page, too.
+      for (const over of host.layers) void back.layer(over);
+    });
+
+    return back;
+  },
+  8,
+);

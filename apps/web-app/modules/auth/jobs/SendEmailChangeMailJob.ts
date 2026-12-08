@@ -34,7 +34,16 @@ export class SendEmailChangeMailJob {
   readonly #app: AppConfig;
   readonly #limiter: RateLimiter;
 
-  constructor(users: UserRepository, changes: EmailChangeStore, mailer: Mailer, signer: UrlSigner, translators: Translators, clock: Clock, app: AppConfig, limiter: RateLimiter) {
+  constructor(
+    users: UserRepository,
+    changes: EmailChangeStore,
+    mailer: Mailer,
+    signer: UrlSigner,
+    translators: Translators,
+    clock: Clock,
+    app: AppConfig,
+    limiter: RateLimiter,
+  ) {
     this.#users = users;
     this.#changes = changes;
     this.#mailer = mailer;
@@ -66,12 +75,21 @@ export class SendEmailChangeMailJob {
     try {
       const owner = await this.#users.findByEmail(payload.email);
       if (owner) {
-        await this.#mailer.queue(new EmailInUseMail(owner, this.#translators.for(owner.locale ?? payload.locale)), { queue: 'mail' });
+        await this.#mailer.queue(new EmailInUseMail(owner, this.#translators.for(owner.locale ?? payload.locale)), {
+          queue: 'mail',
+        });
         return;
       }
       // The link expires with the request; it works for the signed-in account it names (ConfirmEmailChangeController).
-      const link = this.#signer.signedRoute('auth.email.confirm', { id: user.id, token: payload.token }, { expiresIn: left, base: this.#app.url });
-      await this.#mailer.queue(new ConfirmNewEmailMail(user, payload.email, link, this.#translators.for(user.locale ?? payload.locale)), { queue: 'mail' });
+      const link = this.#signer.signedRoute(
+        'auth.email.confirm',
+        { id: user.id, token: payload.token },
+        { expiresIn: left, base: this.#app.url },
+      );
+      await this.#mailer.queue(
+        new ConfirmNewEmailMail(user, payload.email, link, this.#translators.for(user.locale ?? payload.locale)),
+        { queue: 'mail' },
+      );
     } catch (error) {
       await this.#limiter.clear(own); // nothing was sent: the retry of the job may still send it
       await this.#limiter.clear(all);

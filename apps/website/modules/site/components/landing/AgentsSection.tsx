@@ -15,11 +15,14 @@ export function AgentsSection() {
                 Your coding agent <span className="serif-accent">sees what you see.</span>
               </h2>
               <p>
-                It reads the app's real routes, the last server error and the docs of exactly the installed version instead of guessing. The MCP server starts only in development, and its tools look things up: none of them edits your code, and the one file they keep current is the generated <code>.marmeon/schema.json</code>.
+                It reads the app's real routes, the last server error and the docs of exactly the installed version instead of
+                guessing. The MCP server starts only in development, and its tools look things up: none of them edits your code,
+                and the one file they keep current is the generated <code>.marmeon/schema.json</code>.
               </p>
               <Terminal commands={[AGENTS_INSTALL_COMMAND]} output={AGENTS_INSTALL_OUTPUT} />
               <p className="agents-clients">
-                <code>agents:install</code> sets up Claude Code. Cursor and Copilot read the same skills, Codex with <code>--shared</code>, and each takes the server with one entry in its config.{' '}
+                <code>agents:install</code> sets up Claude Code. Cursor and Copilot read the same skills, Codex with{' '}
+                <code>--shared</code>, and each takes the server with one entry in its config.{' '}
                 <Link href="/docs/agents">Coding agents</Link> · <Link href="/docs/mcp">MCP server</Link>
               </p>
             </div>

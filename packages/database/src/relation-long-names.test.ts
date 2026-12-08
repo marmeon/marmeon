@@ -34,6 +34,7 @@ describe.runIf(PGSQL_URL !== undefined)('relations whose names Postgres cuts at 
       await sql`create table ${sql.id(name)} (id integer primary key, parent_id integer)`.execute(db);
       await sql`insert into ${sql.id(name)} values (1, null), (2, 1), (3, 1)`.execute(db);
     }
+
     await sql`create table owners (id integer primary key)`.execute(db);
     await sql`create table owned (id integer primary key, owner_id integer)`.execute(db);
     await sql`insert into owners values (1), (2)`.execute(db);
@@ -48,6 +49,7 @@ describe.runIf(PGSQL_URL !== undefined)('relations whose names Postgres cuts at 
       .withRelation('kids', { table: name, foreignKey: 'parent_id' }, (q: any) => q.select(`${name}.id`).orderBy(`${name}.id`))
       .orderBy(`${name}.id`)
       .execute();
+
     expect(rows).toEqual([
       { id: 1, kids: [{ id: 2 }, { id: 3 }] },
       { id: 2, kids: [] },
@@ -58,8 +60,13 @@ describe.runIf(PGSQL_URL !== undefined)('relations whose names Postgres cuts at 
   it('refuses a join whose alias Postgres cuts to the name of the outer table', async () => {
     const outer = 'o'.repeat(63);
     const join = (q: any) => q.innerJoin(`owners as ${outer}z`, `${outer}z.id`, 'owned.owner_id').select('owned.id');
+
     await expect(
-      db.selectFrom(`owners as ${outer}`).select(`${outer}.id`).withRelation('owned', { table: 'owned', foreignKey: 'owner_id' }, join).execute(),
+      db
+        .selectFrom(`owners as ${outer}`)
+        .select(`${outer}.id`)
+        .withRelation('owned', { table: 'owned', foreignKey: 'owner_id' }, join)
+        .execute(),
     ).rejects.toThrow(/the name of the table it is loaded for/);
   });
 
@@ -73,29 +80,40 @@ describe.runIf(PGSQL_URL !== undefined)('relations whose names Postgres cuts at 
         .execute();
     const aliased = (q: any) => q.innerJoin(sql`(select 1 as id)`.as(sql.raw(`${outer}z`)) as any, (on: any) => on.onTrue());
     const written = (q: any) => q.innerJoin(sql.raw(`(select 1 as id) as ${outer}zz`) as any, (on: any) => on.onTrue());
+
     await expect(relation(aliased)).rejects.toThrow(/joins raw SQL that may name the table it is loaded for/);
     await expect(relation(written)).rejects.toThrow(/joins raw SQL that may name the table it is loaded for/);
-    const other = (q: any) => q.innerJoin(sql`(select 1 as id)`.as(sql.raw(`z${'o'.repeat(62)}`)) as any, (on: any) => on.onTrue());
+    const other = (q: any) =>
+      q.innerJoin(sql`(select 1 as id)`.as(sql.raw(`z${'o'.repeat(62)}`)) as any, (on: any) => on.onTrue());
+
     expect(await relation(other)).toHaveLength(2);
   });
 
   it('cuts a raw name before it folds it: a letter that folds to fewer bytes does not hide the cut', async () => {
     const kelvin = '\u212a'.repeat(21);
-    const aliased = (q: any) => q.innerJoin(sql`(select 1 as id)`.as(sql.raw(`${kelvin}x`)) as any, (on: any) => on.onTrue()).select('owned.id');
+    const aliased = (q: any) =>
+      q.innerJoin(sql`(select 1 as id)`.as(sql.raw(`${kelvin}x`)) as any, (on: any) => on.onTrue()).select('owned.id');
+
     await expect(
-      db.selectFrom(`owners as ${kelvin}`).select(`${kelvin}.id`).withRelation('owned', { table: 'owned', foreignKey: 'owner_id' }, aliased).execute(),
+      db
+        .selectFrom(`owners as ${kelvin}`)
+        .select(`${kelvin}.id`)
+        .withRelation('owned', { table: 'owned', foreignKey: 'owner_id' }, aliased)
+        .execute(),
     ).rejects.toThrow(/joins raw SQL that may name the table it is loaded for/);
   });
 
   it('keeps loading when the alias differs within the 63 bytes', async () => {
     const outer = 'o'.repeat(63);
-    const join = (q: any) => q.innerJoin(`owners as z${'o'.repeat(62)}`, `z${'o'.repeat(62)}.id`, 'owned.owner_id').select('owned.id');
+    const join = (q: any) =>
+      q.innerJoin(`owners as z${'o'.repeat(62)}`, `z${'o'.repeat(62)}.id`, 'owned.owner_id').select('owned.id');
     const rows = await db
       .selectFrom(`owners as ${outer}`)
       .select(`${outer}.id`)
       .withRelation('owned', { table: 'owned', foreignKey: 'owner_id' }, join)
       .orderBy(`${outer}.id`)
       .execute();
+
     expect(rows).toEqual([
       { id: 1, owned: [{ id: 10 }] },
       { id: 2, owned: [] },
@@ -129,8 +147,11 @@ describe('names as the encoding of the database cuts them', () => {
     'gives a self-relation an alias of at most 63 bytes in every encoding, with its number whole (%s)',
     (encoding) => {
       const alias = pgSelfAlias(umlauts(40, 'x'), '__12', encoding);
+
       expect(alias.endsWith('__12')).toBe(true);
-      const longest = encoding === 'EUC_JP' ? 3 : encoding === undefined ? 4 : encoding === 'LATIN1' || encoding === 'WIN1252' ? 1 : 2;
+      const longest =
+        encoding === 'EUC_JP' ? 3 : encoding === undefined ? 4 : encoding === 'LATIN1' || encoding === 'WIN1252' ? 1 : 2;
+
       expect([...alias].reduce((sum, letter) => sum + (letter.codePointAt(0)! < 128 ? 1 : longest), 0)).toBeLessThanOrEqual(63);
       expect(samePgName(alias, umlauts(40, 'x'), encoding)).toBe(false);
     },
@@ -179,6 +200,7 @@ describe.runIf(PGSQL_URL !== undefined).each(['LATIN1', 'EUC_JP'] as const)('rel
       .withRelation('kids', { table, foreignKey: 'parent_id' }, (q: any) => q.select(`${table}.id`).orderBy(`${table}.id`))
       .orderBy(`${table}.id`)
       .execute();
+
     expect(rows).toEqual([
       { id: 1, kids: [{ id: 2 }, { id: 3 }] },
       { id: 2, kids: [] },

@@ -1,6 +1,17 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
-import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, refusalOf, settlementProblem, startBatch, toStoredBatch, toStoredState } from '../composition.ts';
+import {
+  BATCH_FORMAT,
+  isCompositionId,
+  type BatchState,
+  newBatchProblem,
+  readBatchState,
+  refusalOf,
+  settlementProblem,
+  startBatch,
+  toStoredBatch,
+  toStoredState,
+} from '../composition.ts';
 import { QueueError } from '../registry.ts';
 import { PRIORITY_LIMIT, priorityOf } from '../runner.ts';
 import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
@@ -381,8 +392,11 @@ return count`,
     ),
     // KEYS: list, delayed, reserved, wake marker, priority set. ARGV: now (ms), claim expiry (ms). The claim — migrate, pop, count the attempt,
     // record the claim — is one atomic step: two workers never pop the same member.
-    reserve: defineRedisScript('queue.reserve', `${GUARD}${MIGRATE}${CLAIM}refuseClaim(KEYS[1], KEYS[2], KEYS[3], KEYS[5], KEYS[4])
-return claim(KEYS[1], KEYS[2], KEYS[3], KEYS[5], KEYS[4], ARGV[1], ARGV[2])`),
+    reserve: defineRedisScript(
+      'queue.reserve',
+      `${GUARD}${MIGRATE}${CLAIM}refuseClaim(KEYS[1], KEYS[2], KEYS[3], KEYS[5], KEYS[4])
+return claim(KEYS[1], KEYS[2], KEYS[3], KEYS[5], KEYS[4], ARGV[1], ARGV[2])`,
+    ),
     // KEYS: list, delayed, reserved, wake marker, priority set of each queue in turn. ARGV: now (ms), claim expiry (ms), the queue to try first (1-based).
     // Every queue in one call: from the start queue round to the one before it, the first claim wins — `{ queue, member }`.
     reserveAny: defineRedisScript(
@@ -448,17 +462,26 @@ end
 return earliest`,
     ),
     // KEYS: wake marker. ARGV: time (ms). Puts the marker back, only when earlier than the one there.
-    wake: defineRedisScript('queue.wake', `${WAKE}wake(KEYS[1], ARGV[1])
-return 1`),
+    wake: defineRedisScript(
+      'queue.wake',
+      `${WAKE}wake(KEYS[1], ARGV[1])
+return 1`,
+    ),
     // KEYS: list, delayed, reserved, priority set.
-    size: defineRedisScript('queue.size', `return redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3]) + redis.call('zcard', KEYS[4])`),
+    size: defineRedisScript(
+      'queue.size',
+      `return redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3]) + redis.call('zcard', KEYS[4])`,
+    ),
     // KEYS: list, delayed, priority set. Drops the waiting jobs of every priority and the delayed jobs, never a claimed one (the reserved set
     // stays untouched, also its expired claims); returns how many. One script, so no claim runs between the count and the unlink. The queue's
     // index entry and wake marker stay: a worker the marker wakes finds nothing and waits again.
-    clear: defineRedisScript('queue.clear', `${GUARD}refuse(KEYS[1], 'list', KEYS[2], 'zset', KEYS[3], 'zset')
+    clear: defineRedisScript(
+      'queue.clear',
+      `${GUARD}refuse(KEYS[1], 'list', KEYS[2], 'zset', KEYS[3], 'zset')
 local count = redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3])
 redis.call('unlink', KEYS[1], KEYS[2], KEYS[3])
-return count`),
+return count`,
+    ),
     // The acknowledgement or failure of a job with a settlement: the claim, the next jobs of a chain, the counting of the job's member, the
     // continuations that became due and the result, in one step — only while this claim is held, and nothing is written when a check
     // refuses. KEYS: reserved, queue index, result index, then (with a batch) the batch hash, its failed hash, its members hash and its
@@ -832,6 +855,7 @@ end
 return removed`,
     ),
   }));
+
   return scripts;
 }
 
@@ -853,12 +877,15 @@ function isReservedName(queue: string): boolean {
  */
 export function queueNameProblem(queue: string): string | undefined {
   const suffix = collidingSuffix(queue);
+
   if (suffix === undefined) return undefined;
+
   return `The queue "${queue}" cannot be used with the redis driver: its name ends in "${suffix}", which the driver's keys for the queue "${queue.slice(0, -suffix.length)}" use.`;
 }
 
 function assertQueueName(queue: string): void {
   const problem = queueNameProblem(queue);
+
   if (problem !== undefined) throw new Error(`${problem} Rename the queue.`);
 }
 
@@ -905,7 +932,13 @@ export class RedisQueueDriver implements QueueDriver {
     const id = crypto.randomUUID();
     const now = this.#clock.now();
     const keys = this.#keys(redis, queue);
-    await redis.run(push, [keys.list, keys.delayed, redis.key('queues'), keys.marker, keys.priority], [queue, `${id}:0:${payload}`, availableAtOf(now, delaySeconds), now, priority]);
+
+    await redis.run(
+      push,
+      [keys.list, keys.delayed, redis.key('queues'), keys.marker, keys.priority],
+      [queue, `${id}:0:${payload}`, availableAtOf(now, delaySeconds), now, priority],
+    );
+
     return id;
   }
 
@@ -919,25 +952,36 @@ export class RedisQueueDriver implements QueueDriver {
     const now = this.#clock.now();
     const keys = [redis.key('queues')];
     const args: (string | number)[] = [now];
+
     for (const [index, { queue, payload, delaySeconds }] of entries.entries()) {
       const target = this.#keys(redis, queue);
+
       keys.push(target.list, target.delayed, target.marker, target.priority);
       args.push(queue, `${crypto.randomUUID()}:0:${payload}`, availableAtOf(now, delaySeconds), priorities[index]!);
     }
+
     await redis.run(pushMany, keys, args);
   }
 
   async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
     for (const queue of queues) assertQueueName(queue);
     const [redis, { reserve }] = await Promise.all([this.#connection(), loadScripts()]);
+
     for (const queue of queues) {
       const now = this.#clock.now();
       const keys = this.#keys(redis, queue);
-      const member = await redis.run<string | null>(reserve, [keys.list, keys.delayed, keys.reserved, keys.marker, keys.priority], [now, now + this.#retryAfterSeconds * 1000]);
+      const member = await redis.run<string | null>(
+        reserve,
+        [keys.list, keys.delayed, keys.reserved, keys.marker, keys.priority],
+        [now, now + this.#retryAfterSeconds * 1000],
+      );
+
       if (typeof member !== 'string') continue;
       const { id, attempts, payload } = parseMember(member);
+
       return { id, queue, payload, attempts, reservedAt: now };
     }
+
     return undefined;
   }
 
@@ -950,34 +994,48 @@ export class RedisQueueDriver implements QueueDriver {
   async reserveAny(except: readonly string[] = []): Promise<ReservedJob | undefined> {
     const [redis, { reserveAny }] = await Promise.all([this.#connection(), loadScripts()]);
     const queues = (await this.#registry(redis)).filter((queue) => !except.includes(queue));
+
     if (queues.length === 0) return this.#forget();
     // Round robin by name, not by position: a queue that appears in between does not shift whose turn it is.
     const last = this.#last;
     const after = last === undefined ? 0 : queues.findIndex((queue) => queue > last);
     const keys = queues.flatMap((queue) => {
       const { list, delayed, reserved, marker, priority } = this.#keys(redis, queue);
+
       return [list, delayed, reserved, marker, priority];
     });
     const now = this.#clock.now();
-    const claimed = await redis.run<[number, string] | null>(reserveAny, keys, [now, now + this.#retryAfterSeconds * 1000, Math.max(after, 0) + 1]);
+    const claimed = await redis.run<[number, string] | null>(reserveAny, keys, [
+      now,
+      now + this.#retryAfterSeconds * 1000,
+      Math.max(after, 0) + 1,
+    ]);
+
     if (!Array.isArray(claimed)) return this.#forget();
     const queue = queues[Number(claimed[0]) - 1]!;
+
     this.#last = queue;
     const { id, attempts, payload } = parseMember(claimed[1]);
+
     return { id, queue, payload, attempts, reservedAt: now };
   }
 
   /** The registry's queues, at most a second old (sorted, like `queues()`, without the names the driver refuses). */
   async #registry(redis: RedisConnection): Promise<string[]> {
     if (this.#known && performance.now() - this.#known.at < 1000) return this.#known.queues;
-    const queues = (await redis.command<string[]>(['SMEMBERS', redis.key('queues')])).filter((queue) => !isReservedName(queue)).sort();
+    const queues = (await redis.command<string[]>(['SMEMBERS', redis.key('queues')]))
+      .filter((queue) => !isReservedName(queue))
+      .sort();
+
     this.#known = { queues, at: performance.now() };
+
     return queues;
   }
 
   /** No job in any queue: ask the registry again next time — a new queue is taken in the next round. */
   #forget(): undefined {
     this.#known = undefined;
+
     return undefined;
   }
 
@@ -986,17 +1044,27 @@ export class RedisQueueDriver implements QueueDriver {
     for (const push of next) assertQueueName(push.queue);
     const priorities = next.map((push) => priorityOf(push.priority));
     const problem = settlementProblem(settlement);
+
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
-    if (settlement?.batch !== undefined || settlement?.result !== undefined || settlement?.parentOf !== undefined) return this.#settle(job, next, priorities, settlement, false);
+    if (settlement?.batch !== undefined || settlement?.result !== undefined || settlement?.parentOf !== undefined)
+      return this.#settle(job, next, priorities, settlement, false);
     const [redis, { ack }] = await Promise.all([this.#connection(), loadScripts()]);
     const now = this.#clock.now();
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues')];
     const args: (string | number)[] = [member(job), now];
+
     for (const [index, push] of next.entries()) {
       const target = this.#keys(redis, push.queue);
+
       keys.push(target.list, target.delayed, target.marker, target.priority);
-      args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds), priorities[index]!);
+      args.push(
+        push.queue,
+        `${crypto.randomUUID()}:0:${push.payload}`,
+        availableAtOf(now, push.delaySeconds),
+        priorities[index]!,
+      );
     }
+
     return Number(await redis.run(ack, keys, args)) === 1;
   }
 
@@ -1006,15 +1074,27 @@ export class RedisQueueDriver implements QueueDriver {
     const keys = this.#keys(redis, job.queue);
     const payload = withReleaseFields(job.payload, options);
     const back = `${job.id}:${options.refund ? job.attempts - 1 : job.attempts}:${payload}`;
-    return Number(await redis.run(release, [keys.reserved, keys.delayed, keys.marker], [member(job), availableAtOf(this.#clock.now(), delaySeconds), back])) === 1;
+
+    return (
+      Number(
+        await redis.run(
+          release,
+          [keys.reserved, keys.delayed, keys.marker],
+          [member(job), availableAtOf(this.#clock.now(), delaySeconds), back],
+        ),
+      ) === 1
+    );
   }
 
   async fail(job: ReservedJob, settlement?: Settlement): Promise<boolean> {
     assertQueueName(job.queue);
     const problem = settlementProblem(settlement);
+
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
-    if (settlement?.batch !== undefined || settlement?.result !== undefined || settlement?.parentOf !== undefined) return this.#settle(job, [], [], settlement, true);
+    if (settlement?.batch !== undefined || settlement?.result !== undefined || settlement?.parentOf !== undefined)
+      return this.#settle(job, [], [], settlement, true);
     const redis = await this.#connection();
+
     return Number(await redis.command(['ZREM', this.#keys(redis, job.queue).reserved, member(job)])) === 1;
   }
 
@@ -1025,7 +1105,16 @@ export class RedisQueueDriver implements QueueDriver {
   async extend(job: ReservedJob): Promise<boolean> {
     assertQueueName(job.queue);
     const [redis, { extend }] = await Promise.all([this.#connection(), loadScripts()]);
-    return Number(await redis.run(extend, [this.#keys(redis, job.queue).reserved], [member(job), this.#clock.now() + this.#retryAfterSeconds * 1000])) === 1;
+
+    return (
+      Number(
+        await redis.run(
+          extend,
+          [this.#keys(redis, job.queue).reserved],
+          [member(job), this.#clock.now() + this.#retryAfterSeconds * 1000],
+        ),
+      ) === 1
+    );
   }
 
   /**
@@ -1040,6 +1129,7 @@ export class RedisQueueDriver implements QueueDriver {
   async wait(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void> {
     if (queues !== undefined) for (const queue of queues) assertQueueName(queue);
     const { seconds, signal } = options;
+
     if (!(seconds > 0) || signal?.aborted) return;
     // `seconds` may be `Infinity` from a caller of its own: the wait then lasts the longest a timer holds, and the loop asks again.
     const span = timerSpan(Math.min(seconds * 1000, MAX_TIMER_MS));
@@ -1047,12 +1137,15 @@ export class RedisQueueDriver implements QueueDriver {
     // `halt` ends the preparation (connect, registry, what is due, the id) at the caller's abort or at the time.
     const halt = new AbortController();
     const onHalt = () => halt.abort();
+
     signal?.addEventListener('abort', onHalt, { once: true });
     const timer = longTimeout(onHalt, span, { unref: true });
     const work = this.#watch(queues, deadline, halt.signal, signal);
+
     // Settled by the halt whatever the work is doing; the work ends in the background.
     work.catch(() => {});
     const halted = new Promise<void>((resolve) => halt.signal.addEventListener('abort', () => resolve(), { once: true }));
+
     try {
       await Promise.race([work, halted]);
     } finally {
@@ -1066,10 +1159,17 @@ export class RedisQueueDriver implements QueueDriver {
    * pop took is put back at every end except in two cases: it is past once what is due has been asked (a job there would have been
    * claimable), and a marker still unexamined is put back too. The caller's claim goes on with the chain when it returns for a job.
    */
-  async #watch(queues: readonly string[] | undefined, deadline: number, halt: AbortSignal, abort: AbortSignal | undefined): Promise<void> {
+  async #watch(
+    queues: readonly string[] | undefined,
+    deadline: number,
+    halt: AbortSignal,
+    abort: AbortSignal | undefined,
+  ): Promise<void> {
     const [redis, { nextDue, wake }] = await Promise.all([this.#connection(), loadScripts()]);
+
     if (halt.aborted) return;
     const watched = queues ?? (await this.#registry(redis));
+
     if (halt.aborted) return;
     if (watched.length === 0) return sleep(deadline - performance.now(), halt, { unref: true });
     const keys = watched.map((queue) => this.#keys(redis, queue));
@@ -1077,19 +1177,24 @@ export class RedisQueueDriver implements QueueDriver {
     const due = keys.flatMap(({ list, delayed, reserved, priority }) => [list, delayed, reserved, priority]);
     // Per marker key the earliest score taken: `wake` only moves a marker earlier.
     const held = new Map<string, number>();
+
     try {
       while (!halt.aborted) {
         // What is claimable is asked of Redis after every wake, never worked out from a marker's score: the pusher's clock may differ.
         const next = await redis.run<string | null>(nextDue, due);
+
         if (halt.aborted) break;
         const now = this.#clock.now();
+
         for (const [key, score] of held) if (score <= now) held.delete(key);
         // Redis writes an infinite score as `inf` (nothing is due) or `-inf` (due now, as `migrate` takes it).
         const at = next === '-inf' ? Number.NEGATIVE_INFINITY : Number(next);
         const dueAt = typeof next === 'string' && at < Number.POSITIVE_INFINITY ? at : undefined;
+
         if (dueAt !== undefined && dueAt - now <= 0) return;
         if (!(deadline - performance.now() > 0)) return;
         const popped = await this.#block(redis, markers, deadline, dueAt, halt, abort);
+
         if (popped) held.set(popped[0], Math.min(held.get(popped[0]) ?? Number.POSITIVE_INFINITY, Number(popped[2])));
       }
     } finally {
@@ -1124,17 +1229,29 @@ export class RedisQueueDriver implements QueueDriver {
       discard = true;
       void blocking.destroy().catch(() => {});
     };
+
     halt.addEventListener('abort', dropOnHalt, { once: true });
     try {
       // Asked every time: a connection that reconnected in the pool has another id.
       const id = Number(await blocking.command(['CLIENT', 'ID']));
+
       halt.removeEventListener('abort', dropOnHalt);
       if (halt.aborted) return undefined;
-      const remaining = Math.min(deadline - performance.now(), dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(), MAX_TIMER_MS - POP_GRACE);
+      const remaining = Math.min(
+        deadline - performance.now(),
+        dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(),
+        MAX_TIMER_MS - POP_GRACE,
+      );
+
       if (!(remaining > 0)) return undefined;
       // Never 0 (which would block forever): at least a millisecond.
       const milliseconds = Math.max(1, Math.ceil(remaining));
-      const pop = blocking.command<[string, string, number | string] | null>(['BZPOPMIN', ...markers, String(milliseconds / 1000)]);
+      const pop = blocking.command<[string, string, number | string] | null>([
+        'BZPOPMIN',
+        ...markers,
+        String(milliseconds / 1000),
+      ]);
+
       onAbort = () => {
         void unblock(redis, id, () => settled).then((unblocked) => {
           // Settled meanwhile: the connection went back to the pool, or was closed there; it is not this handler's to close.
@@ -1143,6 +1260,7 @@ export class RedisQueueDriver implements QueueDriver {
           void blocking.destroy().catch(() => {});
         });
       };
+
       abort?.addEventListener('abort', onAbort, { once: true });
       // The server ends the pop at its timeout; one that is not over a moment later is stuck.
       hung = longTimeout(
@@ -1155,11 +1273,13 @@ export class RedisQueueDriver implements QueueDriver {
         { unref: true },
       );
       let popped: Awaited<typeof pop>;
+
       try {
         popped = await pop;
       } finally {
         settled = true;
       }
+
       return Array.isArray(popped) ? popped : undefined;
     } catch (error) {
       // An error reply of the server leaves a healthy connection; a lost socket does not. A health check tells them apart, no error class.
@@ -1182,6 +1302,7 @@ export class RedisQueueDriver implements QueueDriver {
     assertQueueName(queue);
     const [redis, { size }] = await Promise.all([this.#connection(), loadScripts()]);
     const keys = this.#keys(redis, queue);
+
     return Number(await redis.run(size, [keys.list, keys.delayed, keys.reserved, keys.priority]));
   }
 
@@ -1189,6 +1310,7 @@ export class RedisQueueDriver implements QueueDriver {
     assertQueueName(queue);
     const [redis, { clear }] = await Promise.all([this.#connection(), loadScripts()]);
     const keys = this.#keys(redis, queue);
+
     return Number(await redis.run(clear, [keys.list, keys.delayed, keys.priority]));
   }
 
@@ -1202,28 +1324,45 @@ export class RedisQueueDriver implements QueueDriver {
       redis.command<number>(['ZCARD', keys.delayed]),
       redis.command<number>(['ZCARD', keys.reserved]),
     ]);
+
     return { ready: Number(waiting) + Number(prioritized), delayed: Number(delayed), reserved: Number(reserved) };
   }
 
   async queues(): Promise<string[]> {
     const redis = await this.#connection();
+
     return (await redis.command<string[]>(['SMEMBERS', redis.key('queues')])).filter((queue) => !isReservedName(queue)).sort();
   }
 
   #keys(redis: RedisConnection, queue: string) {
     const list = redis.key(`queues:${queue}`);
-    return { list, delayed: `${list}:delayed`, reserved: `${list}:reserved`, marker: redis.key(`queues-wake:${queue}`), priority: redis.key(`queues-priority:${queue}`) };
+
+    return {
+      list,
+      delayed: `${list}:delayed`,
+      reserved: `${list}:reserved`,
+      marker: redis.key(`queues-wake:${queue}`),
+      priority: redis.key(`queues-priority:${queue}`),
+    };
   }
 
   /** The keys of the batch `id`, built from nothing but a UUID: an id that is not one never reaches a key. */
   #batchKeys(redis: RedisConnection, id: string) {
     if (!isCompositionId(id)) throw new TypeError('The keys of a batch are built from a UUID.');
     const hash = redis.key(`queues-batch:${id}`);
-    return { hash, failed: `${hash}:failed`, results: `${hash}:results`, order: `${hash}:order`, members: redis.key(`queues-batch-members:${id}`) };
+
+    return {
+      hash,
+      failed: `${hash}:failed`,
+      results: `${hash}:results`,
+      order: `${hash}:order`,
+      members: redis.key(`queues-batch-members:${id}`),
+    };
   }
 
   #resultKey(redis: RedisConnection, id: string): string {
     if (!isCompositionId(id)) throw new TypeError('The key of a result is built from a UUID.');
+
     return redis.key(`queues-result:${id}`);
   }
 
@@ -1237,14 +1376,23 @@ export class RedisQueueDriver implements QueueDriver {
    * of those queues from here (the script checks that what it reads is what was read here). A batch of another format version has none: the script refuses it.
    */
   async #continuations(redis: RedisConnection, hash: string): Promise<Candidate[]> {
-    const fields = await redis.command<(string | null)[]>(['HMGET', hash, 'v', ...CONTINUATIONS.flatMap((name) => [`${name}.queue`, `${name}.priority`])]);
+    const fields = await redis.command<(string | null)[]>([
+      'HMGET',
+      hash,
+      'v',
+      ...CONTINUATIONS.flatMap((name) => [`${name}.queue`, `${name}.priority`]),
+    ]);
+
     if (fields[0] !== null && fields[0] !== String(BATCH_FORMAT)) return [];
     const found: Candidate[] = [];
+
     for (const [index, name] of CONTINUATIONS.entries()) {
       const queue = fields[1 + 2 * index];
+
       if (queue === null || queue === undefined) continue;
       found.push(checkedContinuation(name, queue, fields[2 + 2 * index] ?? '0'));
     }
+
     return found;
   }
 
@@ -1252,45 +1400,87 @@ export class RedisQueueDriver implements QueueDriver {
   #targets(redis: RedisConnection, candidates: readonly Candidate[]): { keys: string[]; args: string[] } {
     const keys: string[] = [];
     const args: string[] = [];
+
     for (const { name, queue, priority } of candidates) {
       const target = this.#keys(redis, queue);
+
       keys.push(target.list, target.delayed, target.marker, target.priority);
       args.push(name, queue, priority, crypto.randomUUID());
     }
+
     return { keys, args };
   }
 
   /** `ack` and `fail` with a settlement: the claim, the chain, the counting, the continuations and the result in one script. */
-  async #settle(job: ReservedJob, next: readonly QueuedPush[], priorities: readonly number[], settlement: Settlement, failing: boolean): Promise<boolean> {
+  async #settle(
+    job: ReservedJob,
+    next: readonly QueuedPush[],
+    priorities: readonly number[],
+    settlement: Settlement,
+    failing: boolean,
+  ): Promise<boolean> {
     const { batch, result, parentOf } = settlement;
     const [redis, { settle }] = await Promise.all([this.#connection(), loadScripts()]);
     const now = this.#now();
     const id = batch?.id ?? result?.batch;
     const block = id === undefined ? undefined : this.#batchKeys(redis, id);
     // A continuation that cannot be read is a batch this release cannot count, as the script below would find: the same refusal.
-    const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash).catch((error: unknown) => Promise.reject(refusalOf(error)));
+    const candidates =
+      batch === undefined || block === undefined
+        ? []
+        : await this.#continuations(redis, block.hash).catch((error: unknown) => Promise.reject(refusalOf(error)));
     const continuations = this.#targets(redis, candidates);
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues'), redis.key('queues-results')];
-    const args: (string | number)[] = [member(job), now, batch?.outcome ?? '', batch?.member ?? '', batch?.job ?? '', id ?? '', block === undefined ? 0 : 1, result === undefined ? 0 : 1, parentOf === undefined ? 0 : failing ? 2 : 1, candidates.length, next.length];
+    const args: (string | number)[] = [
+      member(job),
+      now,
+      batch?.outcome ?? '',
+      batch?.member ?? '',
+      batch?.job ?? '',
+      id ?? '',
+      block === undefined ? 0 : 1,
+      result === undefined ? 0 : 1,
+      parentOf === undefined ? 0 : failing ? 2 : 1,
+      candidates.length,
+      next.length,
+    ];
+
     if (block !== undefined) keys.push(block.hash, block.failed, block.members, block.results);
     if (parentOf !== undefined) keys.push(this.#batchKeys(redis, parentOf).hash);
     if (result !== undefined) {
       keys.push(this.#resultKey(redis, result.id));
       const life = Math.ceil(result.expiresAt - now);
+
       // A result that has expired already is listed (or kept with its flow) but never written as a key: SET refuses a time of 0 or less.
       // Redis keeps the key a moment longer than the result lives, so that its own clock never ends a result earlier than `expiresAt` says; `result` compares the time.
-      args.push(result.id, clampTime(result.expiresAt), life >= 1 ? Math.min(life + RESULT_GRACE_MS, Number.MAX_SAFE_INTEGER) : 0, storedResultHead(result), result.batch === undefined ? 0 : 1);
+      args.push(
+        result.id,
+        clampTime(result.expiresAt),
+        life >= 1 ? Math.min(life + RESULT_GRACE_MS, Number.MAX_SAFE_INTEGER) : 0,
+        storedResultHead(result),
+        result.batch === undefined ? 0 : 1,
+      );
     }
+
     keys.push(...continuations.keys);
     args.push(...continuations.args);
     for (const [index, push] of next.entries()) {
       const target = this.#keys(redis, push.queue);
+
       keys.push(target.list, target.delayed, target.marker, target.priority);
-      args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds), priorities[index]!);
+      args.push(
+        push.queue,
+        `${crypto.randomUUID()}:0:${push.payload}`,
+        availableAtOf(now, push.delaySeconds),
+        priorities[index]!,
+      );
     }
+
     const code = Number(await redis.run(settle, keys, args));
+
     if (code === -3) throw refusalOf(refusal(-1, parentOf));
     if (code < 0) throw refusalOf(refusal(code, id));
+
     return code === 1;
   }
 
@@ -1304,11 +1494,19 @@ export class RedisQueueDriver implements QueueDriver {
     for (const [index, name] of CONTINUATIONS.entries()) {
       const queue = fields[2 * index];
       const verdict = Number(verdicts[index]);
+
       if (queue === null || queue === undefined) {
-        if (verdict !== 0) throw new QueueError(`The stored batch ${id} cannot be read: the ${name} has a payload and no queue. Nothing was changed.`);
+        if (verdict !== 0)
+          throw new QueueError(
+            `The stored batch ${id} cannot be read: the ${name} has a payload and no queue. Nothing was changed.`,
+          );
         continue;
       }
-      if (verdict !== 1) throw new QueueError(`The stored batch ${id} cannot be read: the ${name} has a queue and no payload that is a job record. Nothing was changed.`);
+
+      if (verdict !== 1)
+        throw new QueueError(
+          `The stored batch ${id} cannot be read: the ${name} has a queue and no payload that is a job record. Nothing was changed.`,
+        );
       checkedContinuation(name, queue, fields[2 * index + 1] ?? '0');
     }
   }
@@ -1316,7 +1514,8 @@ export class RedisQueueDriver implements QueueDriver {
   /** A batch as `find` reports it, or a `QueueError` for a stored structure this release cannot read. */
   #read(id: string, scalars: readonly (string | null)[]): BatchState {
     const [v, kind, name, total, pending, failed, allow, created, cancelled, finished, parentSettled, parentFailed] = scalars;
-    const count = (text: string | null | undefined) => (text === null || text === undefined ? undefined : /^\d{1,16}$/.test(text) ? Number(text) : text);
+    const count = (text: string | null | undefined) =>
+      text === null || text === undefined ? undefined : /^\d{1,16}$/.test(text) ? Number(text) : text;
     const read = readBatchState({
       v: count(v),
       id,
@@ -1332,23 +1531,30 @@ export class RedisQueueDriver implements QueueDriver {
       parentSettledAt: count(parentSettled),
       parentFailedAt: count(parentFailed),
     });
-    if (read.state === undefined) throw new QueueError(`The stored batch ${id} cannot be read: ${read.reason}. Nothing was changed.`);
+
+    if (read.state === undefined)
+      throw new QueueError(`The stored batch ${id} cannot be read: ${read.reason}. Nothing was changed.`);
+
     return read.state;
   }
 
   readonly #composition: QueueComposition = {
     create: async (batches: readonly NewBatch[], jobs: readonly QueuedPush[]) => {
       const seen = new Set<string>();
+
       for (const batch of batches) {
         const problem = newBatchProblem(batch);
+
         if (problem !== undefined) throw new QueueError(problem);
         if (seen.has(batch.id)) throw new QueueError(`The batch ${batch.id} exists already.`);
         seen.add(batch.id);
         for (const name of CONTINUATIONS) {
           const continuation = batch[name];
+
           if (continuation !== undefined) assertContinuation(continuation);
         }
       }
+
       for (const { queue } of jobs) assertQueueName(queue);
       const priorities = jobs.map(({ priority }) => priorityOf(priority));
       const [redis, { createBatches }] = await Promise.all([this.#connection(), loadScripts()]);
@@ -1361,21 +1567,36 @@ export class RedisQueueDriver implements QueueDriver {
       let pushes = 0;
       const add = (queue: string, member: string, availableAt: number, priority: number) => {
         const target = this.#keys(redis, queue);
+
         pushKeys.push(target.list, target.delayed, target.marker, target.priority);
         pushArgs.push(queue, member, availableAt, priority);
         pushes++;
       };
+
       for (const batch of batches) {
         const { state, push, members } = startBatch(batch, now);
         const target = this.#batchKeys(redis, state.id);
+
         keys.push(target.hash, target.members, target.order);
         const fields = batchFields(state);
+
         batchArgs.push(state.id, state.createdAt, fields.length / 2, ...fields, members.length);
         for (const { member: id, job } of members) batchArgs.push(id, `${id}:${job}`);
-        for (const continuation of push) add(continuation.queue, `${crypto.randomUUID()}:0:${withAvailableAt(continuation.payload, now)}`, now, priorityOf(continuation.priority));
+        for (const continuation of push)
+          add(
+            continuation.queue,
+            `${crypto.randomUUID()}:0:${withAvailableAt(continuation.payload, now)}`,
+            now,
+            priorityOf(continuation.priority),
+          );
       }
-      for (const [index, job] of jobs.entries()) add(job.queue, `${crypto.randomUUID()}:0:${job.payload}`, available[index]!, priorities[index]!);
-      const code = Number(await redis.run(createBatches, [...keys, ...pushKeys], [now, batches.length, pushes, ...batchArgs, ...pushArgs]));
+
+      for (const [index, job] of jobs.entries())
+        add(job.queue, `${crypto.randomUUID()}:0:${job.payload}`, available[index]!, priorities[index]!);
+      const code = Number(
+        await redis.run(createBatches, [...keys, ...pushKeys], [now, batches.length, pushes, ...batchArgs, ...pushArgs]),
+      );
+
       if (code === -5) throw new QueueError('A batch exists already. Nothing was created.');
       if (code < 0) throw refusal(code, undefined);
     },
@@ -1384,22 +1605,43 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(id)) return undefined;
       const [redis, { findBatch }] = await Promise.all([this.#connection(), loadScripts()]);
       const keys = this.#batchKeys(redis, id);
-      const found = await redis.run<[(string | null)[], string[], string[], (string | null)[], number[], string[]] | null>(findBatch, [keys.hash, keys.failed, keys.order, keys.members]);
+      const found = await redis.run<[(string | null)[], string[], string[], (string | null)[], number[], string[]] | null>(
+        findBatch,
+        [keys.hash, keys.failed, keys.order, keys.members],
+      );
+
       if (!Array.isArray(found)) return undefined;
       const state = this.#read(id, found[0]);
+
       this.#readContinuations(id, found[3], found[4]);
       const failed = new Map<string, string>();
+
       for (let index = 0; index + 1 < found[1].length; index += 2) failed.set(found[1][index]!, found[1][index + 1]!);
       if (state.kind === 'batch') return toStoredBatch(state, [...failed.values()].toSorted(), undefined);
       const ended = new Map<string, string>();
+
       for (let index = 0; index + 1 < found[5].length; index += 2) ended.set(found[5][index]!, found[5][index + 1]!);
       const members = found[2].map((entry): StoredMember => {
-        if (entry.length < 38 || entry[36] !== ':' || !isCompositionId(entry.slice(0, 36))) throw new QueueError(`The stored batch ${id} cannot be read: a member of the flow is not an id and a job name. Nothing was changed.`);
+        if (entry.length < 38 || entry[36] !== ':' || !isCompositionId(entry.slice(0, 36)))
+          throw new QueueError(
+            `The stored batch ${id} cannot be read: a member of the flow is not an id and a job name. Nothing was changed.`,
+          );
         const memberId = entry.slice(0, 36);
         const stored = ended.get(memberId);
+
         // A state this release does not know counts as not ended: a caller that compensates for work then treats the job as possibly running.
-        return { id: memberId, job: entry.slice(37), state: stored === 'done' ? 'done' : stored?.startsWith('failed:') === true && isCompositionId(stored.slice(7)) ? 'failed' : 'pending' };
+        return {
+          id: memberId,
+          job: entry.slice(37),
+          state:
+            stored === 'done'
+              ? 'done'
+              : stored?.startsWith('failed:') === true && isCompositionId(stored.slice(7))
+                ? 'failed'
+                : 'pending',
+        };
       });
+
       return toStoredBatch(
         state,
         members.flatMap((entry) => failed.get(entry.id) ?? []),
@@ -1410,11 +1652,16 @@ export class RedisQueueDriver implements QueueDriver {
     state: async (id: string): Promise<StoredBatchState | undefined> => {
       if (!isCompositionId(id)) return undefined;
       const [redis, { stateBatch }] = await Promise.all([this.#connection(), loadScripts()]);
-      const found = await redis.run<[(string | null)[], (string | null)[], number[]] | null>(stateBatch, [this.#batchKeys(redis, id).hash]);
+      const found = await redis.run<[(string | null)[], (string | null)[], number[]] | null>(stateBatch, [
+        this.#batchKeys(redis, id).hash,
+      ]);
+
       if (!Array.isArray(found)) return undefined;
       try {
         const state = this.#read(id, found[0]);
+
         this.#readContinuations(id, found[1], found[2]);
+
         return toStoredState(state);
       } catch (error) {
         throw refusalOf(error);
@@ -1427,8 +1674,16 @@ export class RedisQueueDriver implements QueueDriver {
       const keys = this.#batchKeys(redis, id);
       const candidates = await this.#continuations(redis, keys.hash);
       const continuations = this.#targets(redis, candidates);
-      const code = Number(await redis.run(cancelBatch, [redis.key('queues'), keys.hash, ...continuations.keys], [this.#now(), candidates.length, ...continuations.args]));
+      const code = Number(
+        await redis.run(
+          cancelBatch,
+          [redis.key('queues'), keys.hash, ...continuations.keys],
+          [this.#now(), candidates.length, ...continuations.args],
+        ),
+      );
+
       if (code < 0) throw refusal(code, id);
+
       return code === 1;
     },
 
@@ -1436,7 +1691,9 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(id)) return false;
       const [redis, { reopenParent }] = await Promise.all([this.#connection(), loadScripts()]);
       const code = Number(await redis.run(reopenParent, [this.#batchKeys(redis, id).hash], []));
+
       if (code < 0) throw refusalOf(refusal(code, id));
+
       return code === 1;
     },
 
@@ -1452,13 +1709,24 @@ export class RedisQueueDriver implements QueueDriver {
       const continuations = this.#targets(redis, candidates);
       const jobKeys: string[] = [];
       const jobArgs: (string | number)[] = [];
+
       for (const [index, job] of jobs.entries()) {
         const target = this.#keys(redis, job.queue);
+
         jobKeys.push(target.list, target.delayed, target.marker, target.priority);
         jobArgs.push(job.queue, `${crypto.randomUUID()}:0:${job.payload}`, available[index]!, priorities[index]!);
       }
-      const code = Number(await redis.run(addToBatch, [redis.key('queues'), keys.hash, ...continuations.keys, ...jobKeys], [now, jobs.length, candidates.length, ...continuations.args, ...jobArgs]));
+
+      const code = Number(
+        await redis.run(
+          addToBatch,
+          [redis.key('queues'), keys.hash, ...continuations.keys, ...jobKeys],
+          [now, jobs.length, candidates.length, ...continuations.args, ...jobArgs],
+        ),
+      );
+
       if (code < 0) throw refusal(code, id);
+
       return code === 1;
     },
 
@@ -1467,6 +1735,7 @@ export class RedisQueueDriver implements QueueDriver {
       const redis = await this.#connection();
       const text = await redis.command<string | null>(['GET', this.#resultKey(redis, id)]);
       const stored = typeof text === 'string' ? parseStoredResult(text) : undefined;
+
       return stored !== undefined && stored.id === id && stored.expiresAt > this.#clock.now() ? stored : undefined;
     },
 
@@ -1475,52 +1744,90 @@ export class RedisQueueDriver implements QueueDriver {
       const [redis, { batchResults }] = await Promise.all([this.#connection(), loadScripts()]);
       const keys = this.#batchKeys(redis, batch);
       const found = await redis.run<[string[], string[]] | number>(batchResults, [keys.hash, keys.results, keys.order]);
+
       if (Array.isArray(found)) {
         const [members, flat] = found;
         // A hash keeps no order: the flow's member list, read in the same script, does — and only its members' results count.
         const order = new Map(members.map((entry, index) => [entry.slice(0, 36), index] as const));
         const results: StoredResult[] = [];
+
         for (let index = 0; index + 1 < flat.length; index += 2) {
           const field = flat[index]!;
+
           if (!order.has(field)) continue;
           const text = flat[index + 1]!.slice(flat[index + 1]!.indexOf(' ') + 1);
           const stored = parseStoredResult(text);
+
           // A member's entry that cannot be read is no job that kept no result: it comes back with no job name, which no class reads, so a parent that wants it is told.
-          results.push(stored !== undefined && stored.id === field && stored.batch === batch ? stored : { id: field, job: '', value: text, expiresAt: 0, batch });
+          results.push(
+            stored !== undefined && stored.id === field && stored.batch === batch
+              ? stored
+              : { id: field, job: '', value: text, expiresAt: 0, batch },
+          );
         }
+
         return results.toSorted((a, b) => order.get(a.id)! - order.get(b.id)!);
       }
+
       if (Number(found) < 0) throw refusal(Number(found), batch);
+
       return [];
     },
 
     prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
       const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore, options.failedBefore];
-      if (![options.now, ...cutoffs].every((time, at) => (time === undefined && at > 0) || (Number.isSafeInteger(time) && time! >= 0))) throw new QueueError('Pruning takes whole epoch milliseconds of 0 or more.');
+
+      if (
+        ![options.now, ...cutoffs].every(
+          (time, at) => (time === undefined && at > 0) || (Number.isSafeInteger(time) && time! >= 0),
+        )
+      )
+        throw new QueueError('Pruning takes whole epoch milliseconds of 0 or more.');
       const [redis, { pruneBatch, pruneResults }] = await Promise.all([this.#connection(), loadScripts()]);
       let batches = 0;
       let results = 0;
       // Every batch that is due was created before the latest of its cutoffs, so the pages stop there.
       const ceiling = Math.max(...cutoffs.filter((cutoff): cutoff is number => cutoff !== undefined));
+
       if (Number.isFinite(ceiling)) {
         const index = redis.key('queues-batches');
         const cutoffArgs = cutoffs.map((cutoff) => cutoff ?? '');
+
         // A page of batches that stay keeps its place: the next page starts behind them.
-        for (let offset = 0; ; ) {
-          const page = await redis.command<string[]>(['ZRANGEBYSCORE', index, '-inf', `(${ceiling}`, 'LIMIT', offset, PRUNE_PAGE]);
+        for (let offset = 0; ;) {
+          const page = await redis.command<string[]>([
+            'ZRANGEBYSCORE',
+            index,
+            '-inf',
+            `(${ceiling}`,
+            'LIMIT',
+            offset,
+            PRUNE_PAGE,
+          ]);
           let kept = 0;
+
           for (const id of page) {
             if (!isCompositionId(id)) {
               kept++;
               continue;
             }
+
             const keys = this.#batchKeys(redis, id);
             const held = (await redis.command<string[]>(['HKEYS', keys.results])).filter(isCompositionId);
             const [removed, expired] = await redis.run<[number, number]>(
               pruneBatch,
-              [index, keys.hash, keys.failed, keys.members, keys.results, keys.order, ...held.map((result) => this.#resultKey(redis, result))],
+              [
+                index,
+                keys.hash,
+                keys.failed,
+                keys.members,
+                keys.results,
+                keys.order,
+                ...held.map((result) => this.#resultKey(redis, result)),
+              ],
               [id, options.now, ...cutoffArgs, ...held],
             );
+
             if (Number(removed) === 1) {
               batches++;
               results += Number(expired);
@@ -1528,33 +1835,48 @@ export class RedisQueueDriver implements QueueDriver {
               kept++;
             }
           }
+
           if (page.length < PRUNE_PAGE) break;
           offset += kept;
         }
       }
+
       const index = redis.key('queues-results');
+
       for (;;) {
         const page = await redis.command<string[]>(['ZRANGEBYSCORE', index, '-inf', options.now, 'LIMIT', 0, PRUNE_PAGE]);
         const valid = page.filter(isCompositionId);
         const invalid = page.filter((id) => !isCompositionId(id));
+
         if (invalid.length > 0) await redis.command(['ZREM', index, ...invalid]);
-        const removed = valid.length === 0 ? 0 : Number(await redis.run(pruneResults, [index, ...valid.map((id) => this.#resultKey(redis, id))], [options.now, ...valid]));
+        const removed =
+          valid.length === 0
+            ? 0
+            : Number(
+                await redis.run(pruneResults, [index, ...valid.map((id) => this.#resultKey(redis, id))], [options.now, ...valid]),
+              );
+
         results += removed;
         // A page that removed nothing would be asked again forever.
         if (page.length < PRUNE_PAGE || (removed === 0 && invalid.length === 0)) break;
       }
+
       return { batches, results };
     },
   };
 }
 
 const CONTINUATIONS = ['then', 'catch', 'finally', 'parent'] as const;
+
 /** A continuation as the batch hash stores it, refused with a `QueueError` unless its queue is a name the driver can use and its priority a whole number in range. */
 function checkedContinuation(name: Candidate['name'], queue: string, priority: string): Candidate {
   const named = queueNameProblem(queue);
+
   if (named !== undefined) throw new QueueError(`${named} The stored ${name} of a batch names it. Nothing was changed.`);
-  if (!/^-?\d+$/.test(priority)) throw new QueueError(`The stored priority of the ${name} of a batch is not a whole number. Nothing was changed.`);
+  if (!/^-?\d+$/.test(priority))
+    throw new QueueError(`The stored priority of the ${name} of a batch is not a whole number. Nothing was changed.`);
   priorityOf(Number(priority));
+
   return { name, queue, priority };
 }
 
@@ -1584,16 +1906,34 @@ function clampTime(time: number): number {
  * settled a flow's member. A JSON encoder runs here, never in Lua.
  */
 function storedResultHead(result: NonNullable<Settlement['result']>): string {
-  return JSON.stringify({ v: RESULT_FORMAT, id: result.id, job: result.job, value: result.value, expiresAt: result.expiresAt, ...(result.batch === undefined ? {} : { batch: result.batch }) }).slice(0, -1);
+  return JSON.stringify({
+    v: RESULT_FORMAT,
+    id: result.id,
+    job: result.job,
+    value: result.value,
+    expiresAt: result.expiresAt,
+    ...(result.batch === undefined ? {} : { batch: result.batch }),
+  }).slice(0, -1);
 }
 
 function parseStoredResult(text: string): StoredResult | undefined {
   try {
     const value: unknown = JSON.parse(text);
+
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
     const { v, id, job, value: envelope, expiresAt, batch } = value as Record<string, unknown>;
-    if (v !== RESULT_FORMAT || !isCompositionId(id) || typeof job !== 'string' || typeof envelope !== 'string' || typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return undefined;
+
+    if (
+      v !== RESULT_FORMAT ||
+      !isCompositionId(id) ||
+      typeof job !== 'string' ||
+      typeof envelope !== 'string' ||
+      typeof expiresAt !== 'number' ||
+      !Number.isFinite(expiresAt)
+    )
+      return undefined;
     if (batch !== undefined && !isCompositionId(batch)) return undefined;
+
     return { id, job, value: envelope, expiresAt, ...(batch === undefined ? {} : { batch }) };
   } catch {
     return undefined;
@@ -1602,7 +1942,23 @@ function parseStoredResult(text: string): StoredResult | undefined {
 
 /** The fields of the batch hash for a state: plain text, a continuation as three fields of its own. A priority of 0 has no field. */
 function batchFields(state: BatchState): string[] {
-  const fields = ['v', String(state.v), 'kind', state.kind, 'total', String(state.totalJobs), 'pending', String(state.pendingJobs), 'failed', String(state.failedJobs), 'allow', state.allowFailures ? '1' : '0', 'created', String(state.createdAt)];
+  const fields = [
+    'v',
+    String(state.v),
+    'kind',
+    state.kind,
+    'total',
+    String(state.totalJobs),
+    'pending',
+    String(state.pendingJobs),
+    'failed',
+    String(state.failedJobs),
+    'allow',
+    state.allowFailures ? '1' : '0',
+    'created',
+    String(state.createdAt),
+  ];
+
   if (state.name !== undefined) fields.push('name', state.name);
   if (state.cancelledAt !== undefined) fields.push('cancelled', String(state.cancelledAt));
   if (state.finishedAt !== undefined) fields.push('finished', String(state.finishedAt));
@@ -1610,10 +1966,13 @@ function batchFields(state: BatchState): string[] {
   if (state.parentFailedAt !== undefined) fields.push('parentFailed', String(state.parentFailedAt));
   for (const name of CONTINUATIONS) {
     const continuation = state[name];
+
     if (continuation === undefined) continue;
     fields.push(`${name}.queue`, continuation.queue, `${name}.payload`, continuation.payload);
-    if (continuation.priority !== undefined && continuation.priority !== 0) fields.push(`${name}.priority`, String(continuation.priority));
+    if (continuation.priority !== undefined && continuation.priority !== 0)
+      fields.push(`${name}.priority`, String(continuation.priority));
   }
+
   return fields;
 }
 
@@ -1626,20 +1985,25 @@ function assertContinuation(continuation: StoredPush): void {
   assertQueueName(continuation.queue);
   priorityOf(continuation.priority);
   const problem = payloadProblem(continuation.payload);
+
   if (problem !== undefined) throw new QueueError(`The payload of a continuation ${problem}.`);
 }
 
 function payloadProblem(payload: string): string | undefined {
   if (!payload.startsWith('{')) return 'must be the JSON text of an object, which starts with a brace';
   let parsed: unknown;
+
   try {
     parsed = JSON.parse(payload);
   } catch {
     return 'is not valid JSON';
   }
+
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'must be the JSON text of an object';
   if (Object.keys(parsed).length === 0) return 'must be a job record with fields, not an empty object';
-  if (Object.hasOwn(parsed, 'availableAt')) return 'must not have an availableAt of its own: the queue sets it when it queues the job';
+  if (Object.hasOwn(parsed, 'availableAt'))
+    return 'must not have an availableAt of its own: the queue sets it when it queues the job';
+
   return undefined;
 }
 
@@ -1651,8 +2015,15 @@ function withAvailableAt(payload: string, now: number): string {
 /** The error for a refusal code of a batch script: nothing was written. */
 function refusal(code: number, id: string | undefined): QueueError {
   const batch = id === undefined ? 'A stored batch' : `The stored batch ${id}`;
-  if (code === -2) return new QueueError(`A member of ${id === undefined ? 'a batch' : `the batch ${id}`} has a state this release does not know. Nothing was changed.`);
-  return new QueueError(`${batch} cannot be read: it has a format version this release does not read, or a field is missing or wrong, and a newer release may own it. Nothing was changed.`);
+
+  if (code === -2)
+    return new QueueError(
+      `A member of ${id === undefined ? 'a batch' : `the batch ${id}`} has a state this release does not know. Nothing was changed.`,
+    );
+
+  return new QueueError(
+    `${batch} cannot be read: it has a format version this release does not read, or a field is missing or wrong, and a newer release may own it. Nothing was changed.`,
+  );
 }
 
 /** The claimed member a job came from — `<id>:<attempts>:<payload>`, attempts as claimed (the claim's token). */
@@ -1664,6 +2035,7 @@ function member(job: ReservedJob): string {
 export function parseMember(value: string): { id: string; attempts: number; payload: string } {
   const first = value.indexOf(':');
   const second = value.indexOf(':', first + 1);
+
   return { id: value.slice(0, first), attempts: Number(value.slice(first + 1, second)), payload: value.slice(second + 1) };
 }
 
@@ -1686,5 +2058,6 @@ async function unblock(redis: RedisConnection, id: number, settled: () => boolea
   } catch {
     return false;
   }
+
   return settled();
 }

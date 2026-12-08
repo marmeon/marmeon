@@ -52,6 +52,7 @@ export interface ErrorPageProps {
  */
 export function pageName(path: string): string | undefined {
   const match = /^\/?modules\/([^/]+)\/views\/(.+)\.[jt]sx$/.exec(path.replaceAll('\\', '/'));
+
   return match ? `${match[1]}/${match[2]}` : undefined;
 }
 
@@ -71,6 +72,8 @@ export function isPackagePageName(key: string): boolean {
 export function legacyFrameworkPage(path: string): string | undefined {
   const file = path.replaceAll('\\', '/').replace(/^\//, '');
   const error = /^modules\/errors\/views\/(Error|\d{3})\.[jt]sx$/.exec(file);
+
   if (error) return `modules/system/views/errors/${error[1]}.tsx`;
+
   return /^modules\/layers\/views\/Backdrop\.[jt]sx$/.test(file) ? 'modules/system/views/layers/Backdrop.tsx' : undefined;
 }

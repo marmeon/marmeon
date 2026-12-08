@@ -26,63 +26,107 @@ interface Result {
 }
 
 export async function main(argv: string[]): Promise<number> {
-  const { values } = parseArgs({ args: argv, options: { streams: { type: 'string', default: '50000' }, runs: { type: 'string', default: '9' }, live: { type: 'string' }, run: { type: 'boolean' } } });
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      streams: { type: 'string', default: '50000' },
+      runs: { type: 'string', default: '9' },
+      live: { type: 'string' },
+      run: { type: 'boolean' },
+    },
+  });
   const streams = Number(values.streams);
   const runs = Number(values.runs);
+
   if (!Number.isInteger(streams) || streams < 1 || !Number.isInteger(runs) || runs < 1) {
     process.stderr.write('--streams and --runs expect whole numbers from 1.\n');
+
     return 2;
   }
+
   // The measurement runs in a process of its own: the framework's sources (or a base's dist), a heap that is only this.
   if (!values.run) {
-    const child = spawn(process.execPath, ['--expose-gc', '--conditions=@marmeon/source', import.meta.filename, '--run', ...argv], { stdio: ['ignore', 'inherit', 'inherit'] });
+    const child = spawn(
+      process.execPath,
+      ['--expose-gc', '--conditions=@marmeon/source', import.meta.filename, '--run', ...argv],
+      { stdio: ['ignore', 'inherit', 'inherit'] },
+    );
     const [code] = (await once(child, 'exit')) as [number | null];
+
     return code ?? 1;
   }
+
   const result = await measure(streams, runs, values.live);
+
   process.stdout.write(
     `${values.live ?? 'packages/live (sources)'} — ${result.streams} streams, ${result.heapPerStreamKB} KB heap each\n` +
       `  one follower:  ${result.oneFollowerMs} ms per hint (median of ${runs})\n` +
       `  all followers: ${result.allFollowersEnqueueMs} ms enqueued, ${result.allFollowersReadMs} ms until every stream read it (median of ${Math.min(runs, 3)})\n`,
   );
+
   return 0;
 }
 
 async function measure(count: number, runs: number, live: string | undefined): Promise<Result> {
-  const load = (file: string) => import(live ? pathToFileURL(resolve(live, `packages/live/dist/${file}.js`)).href : `../../packages/live/src/${file}.ts`);
-  const module = { ...((await load('backend')) as typeof import('../../packages/live/src/backend.ts')), ...((await load('hub')) as typeof import('../../packages/live/src/hub.ts')) };
+  const load = (file: string) =>
+    import(live ? pathToFileURL(resolve(live, `packages/live/dist/${file}.js`)).href : `../../packages/live/src/${file}.ts`);
+  const module = {
+    ...((await load('backend')) as typeof import('../../packages/live/src/backend.ts')),
+    ...((await load('hub')) as typeof import('../../packages/live/src/hub.ts')),
+  };
   const logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => logger };
   const backend = new module.MemoryLiveBackend();
-  const hub = new module.LiveHub(backend, { heartbeatSeconds: 300, retryMs: 3000, maxStreams: count + 1 }, logger, undefined, new Redactor());
+  const hub = new module.LiveHub(
+    backend,
+    { heartbeatSeconds: 300, retryMs: 3000, maxStreams: count + 1 },
+    logger,
+    undefined,
+    new Redactor(),
+  );
   const gc = (globalThis as { gc?: () => void }).gc;
+
   gc?.();
   const before = process.memoryUsage().heapUsed;
   const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+
   for (let n = 0; n < count; n++) {
-    const response = await hub.open({ channels: ['shared', `own.${n}`], scope: `scope-${n}`, connection: `tab${String(n).padStart(9, '0')}` });
+    const response = await hub.open({
+      channels: ['shared', `own.${n}`],
+      scope: `scope-${n}`,
+      connection: `tab${String(n).padStart(9, '0')}`,
+    });
     const reader = response.body!.getReader();
+
     await reader.read(); // hello
     readers.push(reader);
   }
+
   gc?.();
   const heapPerStreamKB = Number(((process.memoryUsage().heapUsed - before) / count / 1024).toFixed(2));
   const one: number[] = [];
+
   for (let run = 0; run < runs; run++) {
     const started = performance.now();
+
     await backend.refresh(`own.${run % count}`, ['profile'], undefined);
     one.push(performance.now() - started);
     await readers[run % count]!.read();
   }
+
   const enqueued: number[] = [];
   const read: number[] = [];
+
   for (let run = 0; run < Math.min(runs, 3); run++) {
     const started = performance.now();
+
     await backend.refresh('shared', ['profile'], undefined);
     enqueued.push(performance.now() - started);
     await Promise.all(readers.map((reader) => reader.read()));
     read.push(performance.now() - started);
   }
+
   await hub.close();
+
   return {
     streams: count,
     heapPerStreamKB,
@@ -94,6 +138,7 @@ async function measure(count: number, runs: number, live: string | undefined): P
 
 function median(values: number[]): number {
   const sorted = values.toSorted((a, b) => a - b);
+
   return sorted[Math.floor(sorted.length / 2)]!;
 }
 

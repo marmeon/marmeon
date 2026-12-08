@@ -11,7 +11,13 @@ import { heldReason, SendQueuedNotification } from './job.ts';
 import type { NotificationClass, RecipientResolvers } from './notification.ts';
 import { NotificationDeliverer, Notifications, NotificationSender, type QueueNotification } from './notifications.ts';
 import { backoffSeconds, NotificationRegistry, NotificationSetupError, RecipientRegistry } from './registry.ts';
-import { NOTIFICATION_STORE_DRIVERS, NOTIFICATION_STORE_FEATURE, NOTIFICATIONS_COLUMNS, NOTIFICATIONS_TABLE, NotificationStore } from './store.ts';
+import {
+  NOTIFICATION_STORE_DRIVERS,
+  NOTIFICATION_STORE_FEATURE,
+  NOTIFICATIONS_COLUMNS,
+  NOTIFICATIONS_TABLE,
+  NotificationStore,
+} from './store.ts';
 import { withCode } from '@marmeon/core/internal';
 import { importOptional } from './optional.ts';
 
@@ -92,17 +98,27 @@ export class NotificationServiceProvider implements ServiceProvider {
   register(container: Container): void {
     container.singleton(NotificationRegistry, (c) => {
       const registry = new NotificationRegistry();
+
       for (const module of c.make(Application).modules) registry.add(module.notifications ?? [], `module ${module.name}`);
+
       return registry;
     });
     container.singleton(RecipientRegistry, (c) => {
       const registry = new RecipientRegistry();
-      for (const module of c.make(Application).modules) registry.add((module.recipients ?? {}) as Record<string, never>, `module ${module.name}`);
+
+      for (const module of c.make(Application).modules)
+        registry.add((module.recipients ?? {}) as Record<string, never>, `module ${module.name}`);
+
       return registry;
     });
-    container.singleton(NotificationStore, (c) => new NotificationStore(c.make(Connections), c.make(NotificationConfig).connection, c.make(Clock)));
+    container.singleton(
+      NotificationStore,
+      (c) => new NotificationStore(c.make(Connections), c.make(NotificationConfig).connection, c.make(Clock)),
+    );
     container.singleton(Inbox, (c) => new Inbox(c.make(NotificationStore)));
-    container.singleton(NotificationChannels, (c) => new NotificationChannels().add('database', () => new DatabaseChannel(c.make(NotificationStore))));
+    container.singleton(NotificationChannels, (c) =>
+      new NotificationChannels().add('database', () => new DatabaseChannel(c.make(NotificationStore))),
+    );
     container.singleton(
       NotificationDeliverer,
       (c) =>
@@ -117,9 +133,16 @@ export class NotificationServiceProvider implements ServiceProvider {
     );
     const queue: QueueNotification = async (pending, options) => {
       const module = this.#queue;
+
       if (!module || !container.has(module.Queue)) {
-        throw new NotificationSetupError(withCode('Q6', 'notifications.send() queues the delivery and needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or deliver now: notifications.sendNow().'));
+        throw new NotificationSetupError(
+          withCode(
+            'Q6',
+            'notifications.send() queues the delivery and needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or deliver now: notifications.sendNow().',
+          ),
+        );
       }
+
       const { queue: name, connection, delay, tries, backoff } = pending.notification.queue ?? {};
       const when = options.delay ?? delay;
       const dispatch = {
@@ -127,17 +150,44 @@ export class NotificationServiceProvider implements ServiceProvider {
         ...(connection === undefined ? {} : { connection }),
         ...(when === undefined ? {} : { delay: when }),
         // The notification's own tries and backoff, for its job (like a queued listener's).
-        [module.RECORD_OPTIONS]: { ...(tries === undefined ? {} : { tries }), ...(backoff === undefined ? {} : { backoff: backoffSeconds(backoff) }), label: pending.notification.notification },
+        [module.RECORD_OPTIONS]: {
+          ...(tries === undefined ? {} : { tries }),
+          ...(backoff === undefined ? {} : { backoff: backoffSeconds(backoff) }),
+          label: pending.notification.notification,
+        },
       };
+
       // Like any dispatch: inside a transaction it exists with the commit — a database queue writes it into it.
-      await container
-        .make(module.Queue)
-        .dispatch(SendQueuedNotification as never, { id: pending.id, notification: pending.notification.notification, recipient: pending.recipient, data: pending.data } as never, dispatch);
+      await container.make(module.Queue).dispatch(
+        SendQueuedNotification as never,
+        {
+          id: pending.id,
+          notification: pending.notification.notification,
+          recipient: pending.recipient,
+          data: pending.data,
+        } as never,
+        dispatch,
+      );
     };
+
     // Per resolution, bound to the container that asks: `sendNow` in a request builds the notification and the resolver
     // from the request's scope.
-    container.bind(Notifications, (c) => new NotificationSender(c, c.make(NotificationRegistry), c.make(RecipientRegistry), () => c.make(NotificationDeliverer), queue, c.make(Application)));
-    container.bind(SendQueuedNotification, (c) => new SendQueuedNotification(c, c.make(NotificationDeliverer), c.make(NotificationRegistry)));
+    container.bind(
+      Notifications,
+      (c) =>
+        new NotificationSender(
+          c,
+          c.make(NotificationRegistry),
+          c.make(RecipientRegistry),
+          () => c.make(NotificationDeliverer),
+          queue,
+          c.make(Application),
+        ),
+    );
+    container.bind(
+      SendQueuedNotification,
+      (c) => new SendQueuedNotification(c, c.make(NotificationDeliverer), c.make(NotificationRegistry)),
+    );
     container.bind(PruneNotificationsCommand, (c) => new PruneNotificationsCommand(c.make(NotificationStore), c.make(Clock)));
   }
 
@@ -145,39 +195,63 @@ export class NotificationServiceProvider implements ServiceProvider {
     const { container } = app;
     // Two notifications with one name, a class without one, two resolvers for one kind: the start fails.
     const registry = container.make(NotificationRegistry);
+
     container.make(RecipientRegistry);
     if (!container.has(Connections)) {
-      throw new NotificationSetupError(withCode('Q6', 'Notifications keep their rows in the database — register the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).'));
+      throw new NotificationSetupError(
+        withCode(
+          'Q6',
+          'Notifications keep their rows in the database — register the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).',
+        ),
+      );
     }
+
     // An unknown connection name fails here, with the known ones.
     const connection = container.make(NotificationConfig).connection;
+
     container.make(Connections).options(connection);
     // Only a notification with `static database` is delivered to the table (and the Inbox reads only those rows): then /up/ready is red
     // until the table has the new name and every column the store uses.
     if (registry.all().some((notification) => notification.database !== undefined)) {
       const { requireDriver } = await import('@marmeon/database/internal');
-      requireDriver(container.make(Connections).options(connection).driver, NOTIFICATION_STORE_DRIVERS, NOTIFICATION_STORE_FEATURE);
+
+      requireDriver(
+        container.make(Connections).options(connection).driver,
+        NOTIFICATION_STORE_DRIVERS,
+        NOTIFICATION_STORE_FEATURE,
+      );
       const { SchemaRequirements } = await import('@marmeon/database');
+
       container.make(SchemaRequirements).require({ connection, table: NOTIFICATIONS_TABLE, columns: NOTIFICATIONS_COLUMNS });
     }
 
     const mail: MailModule | undefined = await importOptional(() => import('@marmeon/mail'), '@marmeon/mail');
+
     if (mail && container.has(mail.Mailer)) {
-      container.make(NotificationChannels).add('mail', (scope) => new MailChannel((message, options) => scope.make(mail.Mailer).queue(message as never, options)));
+      container
+        .make(NotificationChannels)
+        .add('mail', (scope) => new MailChannel((message, options) => scope.make(mail.Mailer).queue(message as never, options)));
     }
+
     this.#i18n = await importOptional(() => import('@marmeon/i18n'), '@marmeon/i18n');
 
     // The job behind send(): a framework job (`marmeon.notification`) — registered only when the app has notifications.
-    this.#queue = await importOptional(async () => ({ ...(await import('@marmeon/queue')), ...(await import('@marmeon/queue/internal')) }), '@marmeon/queue');
+    this.#queue = await importOptional(
+      async () => ({ ...(await import('@marmeon/queue')), ...(await import('@marmeon/queue/internal')) }),
+      '@marmeon/queue',
+    );
     if (this.#queue && container.has(this.#queue.JobRegistry) && registry.all().length > 0) {
       (SendQueuedNotification as unknown as Record<symbol, unknown>)[this.#queue.TARGET_UNKNOWN] = heldReason;
-      container.make(this.#queue.JobRegistry).add([SendQueuedNotification as never], '@marmeon/notifications', { framework: true });
+      container
+        .make(this.#queue.JobRegistry)
+        .add([SendQueuedNotification as never], '@marmeon/notifications', { framework: true });
     }
   }
 
   /** A translator in the recipient's language — `Translators.for(locale)` of @marmeon/i18n; without it, the scope's (or English fallbacks). */
   #translator(root: Container, locale: string | null | undefined, scope: Resolver): Translator {
     const i18n = this.#i18n;
+
     if (i18n && root.has(i18n.Translators)) return root.make(i18n.Translators).for(locale);
     if (root.has(Translator)) {
       try {
@@ -186,6 +260,11 @@ export class NotificationServiceProvider implements ServiceProvider {
         // Bound per request only — not in this scope.
       }
     }
-    return { locale: locale ?? 'en', has: () => false, text: (key, params, fallback) => fillPlaceholders(fallback ?? key, params) };
+
+    return {
+      locale: locale ?? 'en',
+      has: () => false,
+      text: (key, params, fallback) => fillPlaceholders(fallback ?? key, params),
+    };
   }
 }

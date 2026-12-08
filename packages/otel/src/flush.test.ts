@@ -23,6 +23,7 @@ const TIMED_OUT = 'The OpenTelemetry SDK did not finish flushing within 2000 ms 
 /** An SDK adapter whose `forceFlush` the test decides; `shutdown` is the app's, so it must never be called. */
 function adapter(forceFlush: () => unknown) {
   const sdk = new TracerProvider();
+
   return {
     getTracer: (...args: Parameters<TracerProvider['getTracer']>) => sdk.getTracer(...args),
     forceFlush: vi.fn(forceFlush),
@@ -32,12 +33,17 @@ function adapter(forceFlush: () => unknown) {
 
 async function boot(logger: RecordingLogger, sdk: ReturnType<typeof adapter>) {
   trace.setGlobalTracerProvider(sdk as never);
-  const app = await createApplication({
-    root: import.meta.dirname,
-    discover: false,
-    providers: [OtelServiceProvider],
-  }, { env: {}, override: (container) => container.instance(Logger, logger) });
+  const app = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [OtelServiceProvider],
+    },
+    { env: {}, override: (container) => container.instance(Logger, logger) },
+  );
+
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
   return app;
 }
 
@@ -50,6 +56,7 @@ describe('OtelServiceProvider shutdown flush', () => {
       throw new Error('exporter gone');
     });
     const app = await boot(logger, sdk);
+
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(warnings(logger)).toEqual([FAILED]);
     expect(sdk.shutdown).not.toHaveBeenCalled();
@@ -60,6 +67,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const logger = new RecordingLogger();
     const sdk = adapter(() => undefined);
     const app = await boot(logger, sdk);
+
     vi.spyOn(ProxyTracerProvider.prototype, 'getDelegate').mockImplementation(() => {
       throw new Error('foreign copy');
     });
@@ -74,6 +82,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const logger = new RecordingLogger();
     const sdk = adapter(() => undefined);
     const app = await boot(logger, sdk);
+
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(sdk.forceFlush).toHaveBeenCalledTimes(1);
     expect(warnings(logger)).toEqual([]);
@@ -85,6 +94,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const logger = new RecordingLogger();
     const sdk = adapter(() => Promise.reject(new Error('export failed, token=tok-1')));
     const app = await boot(logger, sdk);
+
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(logger.lines.filter((line) => line.level === 'warn')).toEqual([{ level: 'warn', message: FAILED }]);
     expect(JSON.stringify(logger.lines)).not.toMatch(/tok-1|export failed/);
@@ -98,6 +108,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const app = await boot(logger, sdk);
     let done = false;
     const shutdown = app.shutdown().then(() => void (done = true));
+
     await vi.advanceTimersByTimeAsync(1_999);
     expect(done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
@@ -114,6 +125,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const app = await boot(logger, sdk);
     let finished = false;
     const shutdown = app.shutdown().then(() => void (finished = true));
+
     await vi.advanceTimersByTimeAsync(1_000);
     expect(finished).toBe(false);
     expect(sdk.forceFlush).toHaveBeenCalledTimes(1);
@@ -136,6 +148,7 @@ describe('OtelServiceProvider shutdown flush', () => {
       throw new Error('exporter gone');
     });
     const app = await boot(logger, sdk);
+
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -145,6 +158,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const sdk = adapter(() => undefined);
     const bare = { getTracer: sdk.getTracer };
     const app = await boot(logger, bare as never);
+
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(warnings(logger)).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
@@ -159,6 +173,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const sdk = adapter(() => new Promise<void>(() => undefined));
     const app = await boot(new Throwing(), sdk);
     const shutdown = app.shutdown();
+
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(shutdown).resolves.toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
@@ -168,6 +183,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const logger = new RecordingLogger();
     const sdk = adapter(() => undefined);
     const app = await boot(logger, sdk);
+
     vi.spyOn(trace, 'getTracerProvider').mockReturnValue({ getDelegate: () => sdk } as never);
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(sdk.forceFlush).toHaveBeenCalledTimes(1);
@@ -180,6 +196,7 @@ describe('OtelServiceProvider shutdown flush', () => {
     const inner = adapter(() => undefined);
     const fn = Object.assign(() => undefined, { getTracer: inner.getTracer, forceFlush: vi.fn(), shutdown: vi.fn() });
     const app = await boot(logger, fn as never);
+
     await expect(app.shutdown()).resolves.toBeUndefined();
     expect(fn.forceFlush).toHaveBeenCalledTimes(1);
     expect(warnings(logger)).toEqual([]);

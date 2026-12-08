@@ -62,7 +62,14 @@ export const REPORT_TIMEOUT = 10_000;
 const DROPPED_LOG_INTERVAL = 60_000;
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
-const UNPRINTABLE: ReportedError = Object.freeze({ name: 'Error', message: 'Unprintable error', stack: '', code: undefined, status: undefined, cause: undefined });
+const UNPRINTABLE: ReportedError = Object.freeze({
+  name: 'Error',
+  message: 'Unprintable error',
+  stack: '',
+  code: undefined,
+  status: undefined,
+  cause: undefined,
+});
 
 /** Set while a reporter runs, in everything it starts: an error it reports itself is not reported again. */
 const reporting = new AsyncLocalStorage<true>();
@@ -100,23 +107,40 @@ export class ErrorReports {
    * Builds the reporters now, so what their constructors start (timers, sockets) does not belong to the request that happens to report
    * first. One that cannot be built stops the start (K12): reporting silently off is worse. `owners` names the provider of each class.
    */
-  constructor(logger: Logger, redactor: Redactor, container: Container, reporters: readonly ErrorReporterClass[] = [], owners: ReadonlyMap<ErrorReporterClass, string> = new Map()) {
+  constructor(
+    logger: Logger,
+    redactor: Redactor,
+    container: Container,
+    reporters: readonly ErrorReporterClass[] = [],
+    owners: ReadonlyMap<ErrorReporterClass, string> = new Map(),
+  ) {
     this.#logger = logger;
     this.#redactor = redactor;
     for (const Reporter of new Set(reporters)) {
       try {
-        this.#instances.set(Reporter, outsideTransaction(() => container.make(Reporter)));
+        this.#instances.set(
+          Reporter,
+          outsideTransaction(() => container.make(Reporter)),
+        );
       } catch (failure) {
         // Neither the message nor the cause: they may carry the value (a DSN) that is wrong.
         // Names are the code's own, but any string: only an identifier is repeated.
         let kind = 'a non-error';
+
         try {
           if (failure instanceof Error) kind = identifier(String(failure.name), 'Error');
         } catch {
           kind = 'Error';
         }
+
         const owner = owners.get(Reporter);
-        throw new TypeError(withCode('K12', `The error reporter ${identifier(Reporter.name)}${owner === undefined ? '' : ` (static errorReporters of ${identifier(owner)})`} could not be built: its constructor threw ${kind}. Check its constructor and the configuration it reads.`));
+
+        throw new TypeError(
+          withCode(
+            'K12',
+            `The error reporter ${identifier(Reporter.name)}${owner === undefined ? '' : ` (static errorReporters of ${identifier(owner)})`} could not be built: its constructor threw ${kind}. Check its constructor and the configuration it reads.`,
+          ),
+        );
       }
     }
   }
@@ -127,11 +151,20 @@ export class ErrorReports {
    */
   report(
     error: unknown,
-    { source, context = {}, log }: { source: ErrorReport['source']; context?: Readonly<Record<string, string>>; log?: false | { readonly message: string; readonly fields?: LogContext; readonly bindings?: LogContext } },
+    {
+      source,
+      context = {},
+      log,
+    }: {
+      source: ErrorReport['source'];
+      context?: Readonly<Record<string, string>>;
+      log?: false | { readonly message: string; readonly fields?: LogContext; readonly bindings?: LogContext };
+    },
   ): void {
     // The message is the log line's own text, the stack a string: masked like text by the app's Redactor — keys alone would
     // not catch a connection URL or a token an error quotes, and the core's list alone not the names packages add (the session cookie).
     const { name, message, stack } = asError(error);
+
     // A logger that forwards error() back into report() (even after an await) would loop: the nested call skips its log line and only reports.
     if (!logging.getStore()) {
       logging.run(true, () =>
@@ -140,16 +173,23 @@ export class ErrorReports {
             ? this.#logger.error(this.#redactor.text(message), { exception: name, stack: this.#redactor.text(stack) })
             : log === false
               ? undefined
-              : (log.bindings ? this.#logger.child(log.bindings) : this.#logger).error(this.#redactor.text(log.message), log.fields),
+              : (log.bindings ? this.#logger.child(log.bindings) : this.#logger).error(
+                  this.#redactor.text(log.message),
+                  log.fields,
+                ),
         ),
       );
     }
+
     if (this.#instances.size === 0 || reporting.getStore()) return;
     const report: ErrorReport = Object.freeze({
       error: this.#reported(error, new Set(), 0),
       source,
-      context: Object.freeze(Object.fromEntries(Object.entries(context).map(([key, value]) => [key, this.#redactor.text(value)]))),
+      context: Object.freeze(
+        Object.fromEntries(Object.entries(context).map(([key, value]) => [key, this.#redactor.text(value)])),
+      ),
     });
+
     for (const Reporter of this.#instances.keys()) this.#send(Reporter, report);
   }
 
@@ -175,8 +215,14 @@ export class ErrorReports {
         }
       }),
     ]).then(() => 'done' as const);
+
     try {
-      if ((await Promise.race([flushing, timeout])) === 'timeout') guardedLog(() => this.#logger.warn(`Error reporters did not finish within ${FLUSH_TIMEOUT} ms of the shutdown; their reports may be lost.`));
+      if ((await Promise.race([flushing, timeout])) === 'timeout')
+        guardedLog(() =>
+          this.#logger.warn(
+            `Error reporters did not finish within ${FLUSH_TIMEOUT} ms of the shutdown; their reports may be lost.`,
+          ),
+        );
     } finally {
       clearTimeout(timer);
     }
@@ -186,11 +232,14 @@ export class ErrorReports {
   #send(Reporter: ErrorReporterClass, report: ErrorReport): void {
     const open = this.#open.get(Reporter) ?? 0;
     const abandoned = this.#abandoned.get(Reporter) ?? 0;
+
     // Calls that ran into the timeout still hold their report: they count until they settle, so a stuck reporter holds 100 reports at most.
     if (open + abandoned >= MAX_OPEN_REPORTS) {
       this.#drop(Reporter, abandoned > 0);
+
       return;
     }
+
     this.#open.set(Reporter, open + 1);
     const reporter = this.#instances.get(Reporter)!;
     let timer: NodeJS.Timeout | undefined;
@@ -204,6 +253,7 @@ export class ErrorReports {
       }, REPORT_TIMEOUT);
       timer.unref();
     });
+
     call
       .catch(() => {})
       .finally(() => {
@@ -219,6 +269,7 @@ export class ErrorReports {
         this.#pending.delete(done);
         if (this.#pending.size === 0) this.#drained();
       });
+
     this.#pending.add(done);
   }
 
@@ -235,7 +286,9 @@ export class ErrorReports {
         ),
       );
     }
+
     const now = Date.now();
+
     this.#dropSince ??= now;
     if (now - this.#dropSince >= DROPPED_LOG_INTERVAL) this.#logDropped(now);
   }
@@ -248,12 +301,18 @@ export class ErrorReports {
   /** Nothing is open any more: say how many reports were dropped meanwhile — at most once a minute. */
   #drained(): void {
     const now = Date.now();
+
     if (this.#dropped > 0 && now - this.#loggedDropped >= DROPPED_LOG_INTERVAL) this.#logDropped(now);
   }
 
   #logDropped(now: number): void {
     const stuck = [...this.#warnedFull].map((Reporter) => identifier(Reporter.name)).join(', ');
-    guardedLog(() => this.#logger.warn(`${this.#dropped} error reports were dropped because a reporter had too many open${stuck ? ` (${stuck})` : ''}.`));
+
+    guardedLog(() =>
+      this.#logger.warn(
+        `${this.#dropped} error reports were dropped because a reporter had too many open${stuck ? ` (${stuck})` : ''}.`,
+      ),
+    );
     this.#dropped = 0;
     this.#dropSince = undefined;
     this.#loggedDropped = now;
@@ -262,26 +321,36 @@ export class ErrorReports {
   /** Once per failing report: the reporter's own failure is never reported again. */
   #failed(Reporter: ErrorReporterClass, failure: unknown): void {
     const { name, message } = asError(failure);
-    guardedLog(() => this.#logger.warn(`Error reporter ${identifier(Reporter.name)} failed: ${this.#redactor.text(message)}`, { exception: name }));
+
+    guardedLog(() =>
+      this.#logger.warn(`Error reporter ${identifier(Reporter.name)} failed: ${this.#redactor.text(message)}`, {
+        exception: name,
+      }),
+    );
   }
 
   /** The masked, frozen view of `error`; `seen` stops a cause that leads back to an error already shown. */
   #reported(error: unknown, seen: Set<unknown>, depth: number): ReportedError {
     try {
       const { name, message, stack } = asError(error);
+
       seen.add(error);
       const object = typeof error === 'object' && error !== null ? error : undefined;
       const code = read(object, 'code');
       const status = read(object, 'status');
       const cause = read(object, 'cause');
       const maskedName = this.#redactor.text(name);
+
       return Object.freeze({
         name: IDENTIFIER.test(maskedName) ? maskedName : 'Error',
         message: this.#redactor.text(message),
         stack: this.#redactor.text(stack),
         code: typeof code === 'string' || typeof code === 'number' ? this.#redactor.text(String(code)) : undefined,
         status: typeof status === 'number' ? status : undefined,
-        cause: cause === undefined || cause === null || seen.has(cause) || depth >= MAX_REPORTED_CAUSES ? undefined : this.#reported(cause, seen, depth + 1),
+        cause:
+          cause === undefined || cause === null || seen.has(cause) || depth >= MAX_REPORTED_CAUSES
+            ? undefined
+            : this.#reported(cause, seen, depth + 1),
       });
     } catch {
       return UNPRINTABLE;
@@ -305,7 +374,9 @@ function read(object: object | undefined, key: string): unknown {
 
 function asError(error: unknown): { name: string; message: string; stack: string } {
   try {
-    if (error instanceof Error) return { name: String(error.name), message: String(error.message), stack: String(error.stack ?? '') };
+    if (error instanceof Error)
+      return { name: String(error.name), message: String(error.message), stack: String(error.stack ?? '') };
+
     return { name: 'Error', message: String(error), stack: '' };
   } catch {
     return { name: 'Error', message: 'Unprintable error', stack: '' };

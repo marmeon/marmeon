@@ -14,18 +14,23 @@ export function severalKeys() {
   useFlash('toast', (data, message) => {
     const text: string = data.message;
     const id: string = message.id;
+
     // @ts-expect-error — `saved` belongs to the `draft` key
     data.saved;
+
     return [text, id];
   });
   useFlash('draft', (data) => {
     const saved: boolean = data.saved;
+
     // @ts-expect-error — `message` belongs to the `toast` key
     data.message;
+
     return saved;
   });
   // @ts-expect-error — not a key of the app
   useFlash('missing', () => {});
   const both: FlashMessage['key'] = 'draft';
+
   return both;
 }

@@ -20,6 +20,7 @@ export class QueueHealthCheck implements HealthCheck {
 
   async handle(): Promise<string> {
     const waiting = await this.#queue.size();
+
     return `${this.#config.default}, ${waiting} waiting`;
   }
 }

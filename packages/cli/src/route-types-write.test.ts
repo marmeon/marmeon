@@ -7,11 +7,19 @@ import { RouteTypes } from './route-types.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 describe('RouteTypes.write — the file is a link', () => {
-  const router = new Router().load({ group: 'web' }, defineRoutes((Route) => Route.authorize(everyone).get('/', () => 'home').name('home')));
+  const router = new Router().load(
+    { group: 'web' },
+    defineRoutes((Route) =>
+      Route.authorize(everyone)
+        .get('/', () => 'home')
+        .name('home'),
+    ),
+  );
   const typesIn = (root: string) => new RouteTypes({ root, definition: {} } as unknown as Application, router);
 
   it('rewrites a regular file', async () => {
     const root = realpathSync(tempDir('marmeon-route-types-'));
+
     mkdirSync(join(root, 'bootstrap'));
     writeFileSync(join(root, 'bootstrap/routes.ts'), 'old');
     expect((await typesIn(root).write()).changed).toBe(true);
@@ -21,6 +29,7 @@ describe('RouteTypes.write — the file is a link', () => {
   it('refuses bootstrap/routes.ts as a link out of the project and leaves the file it points at', async () => {
     const root = realpathSync(tempDir('marmeon-route-types-'));
     const outside = realpathSync(tempDir('marmeon-route-types-outside-'));
+
     writeFileSync(join(outside, 'kept.ts'), 'untouched');
     mkdirSync(join(root, 'bootstrap'));
     symlinkSync(join(outside, 'kept.ts'), join(root, 'bootstrap/routes.ts'));
@@ -32,6 +41,7 @@ describe('RouteTypes.write — the file is a link', () => {
     const root = realpathSync(tempDir('marmeon-route-types-'));
     const outside = realpathSync(tempDir('marmeon-route-types-outside-'));
     const types = typesIn(root);
+
     writeFileSync(join(outside, 'same.ts'), (await types.render()).source);
     mkdirSync(join(root, 'bootstrap'));
     symlinkSync(join(outside, 'same.ts'), join(root, 'bootstrap/routes.ts'));
@@ -41,6 +51,7 @@ describe('RouteTypes.write — the file is a link', () => {
   it('refuses a bootstrap folder that is a link out of the project', async () => {
     const root = realpathSync(tempDir('marmeon-route-types-'));
     const outside = realpathSync(tempDir('marmeon-route-types-outside-'));
+
     symlinkSync(outside, join(root, 'bootstrap'));
     await expect(typesIn(root).write()).rejects.toThrow(/leads out of the project/);
     expect(existsSync(join(outside, 'routes.ts'))).toBe(false);
@@ -50,6 +61,7 @@ describe('RouteTypes.write — the file is a link', () => {
     const root = realpathSync(tempDir('marmeon-route-types-'));
     const outside = realpathSync(tempDir('marmeon-route-types-outside-'));
     const types = typesIn(root);
+
     writeFileSync(join(outside, 'same.ts'), (await types.render()).source);
     mkdirSync(join(root, 'bootstrap'));
     symlinkSync(join(outside, 'same.ts'), join(root, 'bootstrap/routes.ts'));

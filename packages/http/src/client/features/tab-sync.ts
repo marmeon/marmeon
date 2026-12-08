@@ -13,7 +13,8 @@ import { isHistoryState, newKey } from '../history.ts';
 import { notify } from '../notify.ts';
 
 /** What the user is asked when another tab changed the session and unsaved changes are on screen. */
-export const DEFAULT_SESSION_CHANGED_MESSAGE = 'You signed in or out, or changed the language, in another tab. Load this page again? Your unsaved changes will be lost.';
+export const DEFAULT_SESSION_CHANGED_MESSAGE =
+  'You signed in or out, or changed the language, in another tab. Load this page again? Your unsaved changes will be lost.';
 
 /** Where a change of the epoch was noticed: an answer of this tab, another tab's message, the server asked (visible again, bfcache). */
 export type EpochOrigin = 'self' | 'tab' | 'server';
@@ -66,6 +67,7 @@ const EPOCH = /^[\w-]{1,64}$/;
 export function isTabSyncMessage(data: unknown): data is TabSyncMessage {
   if (typeof data !== 'object' || data === null || Object.keys(data).length !== 2) return false;
   const { v, epoch } = data as Record<string, unknown>;
+
   return v === 1 && typeof epoch === 'string' && EPOCH.test(epoch);
 }
 
@@ -83,24 +85,33 @@ export const tabSync = /* @__PURE__ */ defineFeature(
     const id = newKey();
     const first = (host.initial ?? host.page)?.epoch;
     const init = state();
+
     init.epoch = init.known = first;
 
     // Every history entry holds the epoch it was written under (a position — registered, checked as a string): the writer
     // asks for it with every entry it writes (no wrapping of the writer).
-    history.field('epoch', (value) => typeof value === 'string' && EPOCH.test(value), (entry) => {
-      const current = state();
-      (current.keys ??= new Set()).add(entry.key);
-      return current.epoch;
-    });
+    history.field(
+      'epoch',
+      (value) => typeof value === 'string' && EPOCH.test(value),
+      (entry) => {
+        const current = state();
+
+        (current.keys ??= new Set()).add(entry.key);
+
+        return current.epoch;
+      },
+    );
 
     const post = (): void => {
       const { channel, epoch } = state();
+
       if (channel && epoch !== undefined) channel.postMessage({ v: 1, epoch } satisfies TabSyncMessage);
     };
 
     /** The entries in memory that are not on screen — let go of (with what features keep of them), and every page fetched ahead. */
     const forgetHidden = (): void => {
       const shown = new Set([host.key, ...host.layers.map((layer) => layer.entry)]);
+
       for (const key of state().keys ?? []) if (!shown.has(key)) host.cache.delete(key);
       host.fire('write');
     };
@@ -115,14 +126,18 @@ export const tabSync = /* @__PURE__ */ defineFeature(
     /** Asks the user whether to load the page again — once the tab is visible (a hidden tab's dialog would wait unseen). */
     const ask = (): void => {
       const current = state();
+
       if (doc?.visibilityState === 'hidden') return void (current.asking = true);
       current.asking = false;
-      void host.ask({ kind: 'leave', reason: 'session', message: DEFAULT_SESSION_CHANGED_MESSAGE }).then((yes) => yes && reload());
+      void host
+        .ask({ kind: 'leave', reason: 'session', message: DEFAULT_SESSION_CHANGED_MESSAGE })
+        .then((yes) => yes && reload());
     };
 
     const change = (next: string, origin: EpochOrigin): void => {
       const current = state();
       const previous = current.known;
+
       current.known = next;
       notify(listeners, { previous, next, origin });
       if (host.left) return;
@@ -134,10 +149,13 @@ export const tabSync = /* @__PURE__ */ defineFeature(
         // A page of the newest session is on screen (also after the user kept one of an older): nothing waits for it any more.
         host.fire('stale', false);
         const entry: unknown = history.state;
+
         if (isHistoryState(entry)) history.replace(entry, win.location.href);
         post();
+
         return;
       }
+
       // Unsaved changes on screen: the page stays, the user decides — pages fetched ahead go (a click would show one), and Back or
       // Forward to an entry of the old epoch loads it from the server (`popState` below). Otherwise the document goes, and loads again.
       if (host.blocking(() => true).length === 0) return reload();
@@ -150,10 +168,12 @@ export const tabSync = /* @__PURE__ */ defineFeature(
     /** What the server says — another epoch than the tab's changes it (`origin`: why it asked). Offline: nothing. */
     const check = (origin: EpochOrigin): Promise<void> => {
       const current = state();
+
       return (current.checking ??= (async () => {
         try {
           const response = await win.fetch(SESSION_PATH, { headers: { accept: 'application/json' }, cache: 'no-store' });
           const next: unknown = response.ok ? ((await response.json()) as { epoch?: unknown }).epoch : undefined;
+
           if (typeof next === 'string' && EPOCH.test(next) && next !== state().known && !host.left) change(next, origin);
         } catch {
           // Offline, or the server is away: the tab asks again when it becomes visible next.
@@ -167,6 +187,7 @@ export const tabSync = /* @__PURE__ */ defineFeature(
     host.navigator.subscribe((page) => {
       const current = state();
       const next = page.epoch;
+
       if (next === undefined || next === current.epoch || host.left) return;
       if (next === current.known) {
         // The server's answer after the user kept the page: now what is on screen is of the new epoch, too.
@@ -179,8 +200,10 @@ export const tabSync = /* @__PURE__ */ defineFeature(
     // Back/Forward to an entry of another epoch: from the server, never from memory — the whole document, as it is now.
     host.on('popState', (entry) => {
       const epoch = (entry as { epoch?: unknown }).epoch;
+
       if (typeof epoch !== 'string' || epoch === state().known) return undefined;
       reload();
+
       return true;
     });
 
@@ -199,19 +222,23 @@ export const tabSync = /* @__PURE__ */ defineFeature(
     const onPageShow = (event: Event): void => {
       if ((event as PageTransitionEvent).persisted && !host.left) void check('server');
     };
+
     host.on('started', () => {
       doc?.addEventListener?.('visibilitychange', onVisible);
       const Channel = win.BroadcastChannel;
       const current = state();
+
       if (Channel && !current.channel) {
         current.channel = new Channel(TAB_SYNC_CHANNEL);
         current.channel.addEventListener('message', onMessage);
       }
+
       win.addEventListener('pageshow', onPageShow);
       post();
     });
     host.on('stopped', () => {
       const current = state();
+
       current.channel?.close();
       current.channel = undefined;
       win.removeEventListener('pageshow', onPageShow);
@@ -224,6 +251,7 @@ export const tabSync = /* @__PURE__ */ defineFeature(
       },
       on: (_event, listener) => {
         listeners.add(listener);
+
         return () => void listeners.delete(listener);
       },
       check: () => check('server'),

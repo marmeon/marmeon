@@ -1,7 +1,14 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { editDefinition, editDefinitionFile, importedBindings, type DefinitionEdit } from '@marmeon/core';
-import { bindingNameOf, migrationTimestamp, newestMigration, parseSync, stampsBehind, writeProjectFile } from '@marmeon/core/internal';
+import {
+  bindingNameOf,
+  migrationTimestamp,
+  newestMigration,
+  parseSync,
+  stampsBehind,
+  writeProjectFile,
+} from '@marmeon/core/internal';
 import { CommandArgumentsError, CommandRegistry, isReservedCommand, RESERVED_COMMANDS, type CommandInput } from '../command.ts';
 import { style } from '../output.ts';
 import { leavesProject, refusesOverwrite } from '../write-guard.ts';
@@ -15,33 +22,44 @@ export function write(input: CommandInput, file: string, contents: string): bool
   if (input.options.force === true && refusesOverwrite(input, [file])) return false;
   if (existsSync(file) && input.options.force !== true) {
     input.output.error(`${relative(input.root, file)} already exists (use --force to overwrite).`);
+
     return false;
   }
+
   writeProjectFile(file, contents);
   input.output.success(`Created ${relative(input.root, file)}`);
+
   return true;
 }
 
 export function moduleDir(input: CommandInput): string | undefined {
   const module = input.options.module;
+
   if (typeof module !== 'string' || !KEBAB.test(module)) {
     throw new CommandArgumentsError('Pass the module: --module=<kebab-case-name>');
   }
+
   const dir = join(input.root, 'modules', module);
+
   if (!existsSync(dir)) {
     input.output.error(`Module "${module}" does not exist. Create it first: marmeon make:module ${module}`);
+
     return undefined;
   }
+
   // Registering edits the module's entry at its real location: a link out of the project is not followed.
   if (input.options['no-register'] !== true && leavesProject(input, [join(dir, 'index.ts')])) return undefined;
+
   return dir;
 }
 
 export function className(input: CommandInput, suffix = ''): string | undefined {
   const [name] = input.args;
+
   if (!name || !PASCAL.test(name)) {
     throw new CommandArgumentsError(`Pass a PascalCase name, e.g. ${suffix ? `Show${suffix}` : 'OrderShipped'}.`);
   }
+
   return suffix && !name.endsWith(suffix) ? `${name}${suffix}` : name;
 }
 
@@ -81,14 +99,18 @@ export function registerInModule(
     printLines();
   };
   const file = messages.target?.file ?? join(dir, 'index.ts');
+
   if (input.options['no-register'] === true || (messages.target !== undefined && !existsSync(file))) {
     input.output.line();
     input.output.line(messages.heading);
     printLines();
+
     return 'printed';
   }
+
   if (leavesProject(input, [file])) return 'printed';
   const outcome = editDefinitionFile(file, edit, shown);
+
   if (outcome.status === 'added') {
     if (messages.added !== undefined) {
       input.output.line();
@@ -100,12 +122,14 @@ export function registerInModule(
       input.output.line(messages.present);
     }
   } else notRegistered(outcome.reason);
+
   return outcome.status === 'manual' ? 'manual' : outcome.status;
 }
 
 /** Adds the module to `modules` in bootstrap/app.ts — or prints the lines to add. */
 export function registerModule(input: CommandInput, name: string, dir: string): ReturnType<typeof registerInModule> {
   const variable = bindingNameOf(name);
+
   return registerInModule(
     input,
     name,
@@ -135,25 +159,37 @@ export class MakeModuleCommand {
 
   handle(input: CommandInput): number | Promise<number> {
     const [name] = input.args;
+
     if (!name || !KEBAB.test(name)) {
       throw new CommandArgumentsError('Pass a kebab-case name, e.g. marmeon make:module billing');
     }
+
     const dir = join(input.root, 'modules', name);
+
     if (input.options['no-register'] !== true && leavesProject(input, [join(input.root, 'bootstrap', 'app.ts')])) return 1;
     const routes = input.options['no-routes'] !== true;
+
     if (!routes && existsSync(join(dir, 'routes.ts'))) {
-      input.output.error(`${relative(input.root, join(dir, 'routes.ts'))} exists, and a module without routes would leave it unlisted. Remove it first, or leave out --no-routes.`);
+      input.output.error(
+        `${relative(input.root, join(dir, 'routes.ts'))} exists, and a module without routes would leave it unlisted. Remove it first, or leave out --no-routes.`,
+      );
+
       return 1;
     }
-    const ok = write(input, join(dir, 'index.ts'), MODULE(name, routes)) && (!routes || write(input, join(dir, 'routes.ts'), ROUTES));
+
+    const ok =
+      write(input, join(dir, 'index.ts'), MODULE(name, routes)) && (!routes || write(input, join(dir, 'routes.ts'), ROUTES));
+
     if (!ok) return 1;
 
     const registered = registerModule(input, name, dir);
+
     // The app sees the module only once it is registered; `db:types` lists the modules the app registers.
     if (!dependsOn(input.root, '@marmeon/database')) return 0;
     if (registered === 'added' || registered === 'present') return this.#writeTypes(input, name);
     // Registered by hand, the module reaches the types only after `db:types` runs again.
     input.output.line(style('dim', '  marmeon db:types'));
+
     return 0;
   }
 
@@ -161,7 +197,9 @@ export class MakeModuleCommand {
   async #writeTypes(input: CommandInput, name: string): Promise<number> {
     input.output.line();
     const code = await input.spawn('db:types').catch(() => 1);
+
     if (code !== 0) input.output.warn(`Run marmeon db:types before you use Database<'${name}'>.`);
+
     return 0;
   }
 }
@@ -176,6 +214,7 @@ export class MakeControllerCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Controller');
+
     if (!dir || !name) return 1;
 
     const module = input.options.module as string;
@@ -183,24 +222,28 @@ export class MakeControllerCommand {
     const withView = input.options.view === true;
     // A GET has no body: a reading endpoint (Show…, List…, Create… as the page of a form) gets a `query` schema, any other a body `schema`.
     const reads = READING.test(name);
+
     // A writing endpoint answers its form with a redirect: a page beside it would never render.
     if (withView && input.options.request === true && !reads) {
       throw new CommandArgumentsError(
         `--view renders a page, and ${name} answers a form with a redirect (--request on a name that does not read). Name a reading endpoint (Show…, List…, Index…, Search…, Get…, Find…, Browse…, Create…, New…) for a page (Create… is the page of a form, Store… sends it), or leave out --view.`,
       );
     }
+
     const template =
       input.options.request === true
         ? reads
           ? QUERY_REQUEST_CONTROLLER(name, page, withView ? `${module}/${page}` : undefined)
           : REQUEST_CONTROLLER(name, page)
         : CONTROLLER(name, withView ? `${module}/${page}` : undefined);
+
     if (!write(input, join(dir, 'controllers', `${name}.ts`), template)) return 1;
     if (withView && !write(input, join(dir, 'views', `${page}.tsx`), VIEW(name, page))) return 1;
 
     input.output.line();
     const method = input.options.request === true && !reads ? 'post' : 'get';
     const route = `Route.${method}('/…', ${name}).name('${module}.…');`;
+
     if (existsSync(join(dir, 'routes.ts'))) {
       input.output.line(`Add a route in modules/${module}/routes.ts:`);
       input.output.line(style('dim', `  ${route}`));
@@ -217,13 +260,19 @@ export class MakeControllerCommand {
       ]) {
         input.output.line(style('dim', `  ${line}`));
       }
+
       input.output.line(`Then list it in ${indexOf(module)}:`);
       input.output.line(style('dim', "  import routes from './routes.ts';"));
       input.output.line(style('dim', '  defineModule({ …, routes })'));
     }
+
     input.output.line(
-      style('dim', 'Say who may call it: `authorize: can(Policy, …)` in its request, or `Route.authorize(…)` on its registrar; `everyone` if anyone may.'),
+      style(
+        'dim',
+        'Say who may call it: `authorize: can(Policy, …)` in its request, or `Route.authorize(…)` on its registrar; `everyone` if anyone may.',
+      ),
     );
+
     return 0;
   }
 }
@@ -238,7 +287,9 @@ export class MakeEventCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input);
+
     if (!dir || !name) return 1;
+
     return write(input, join(dir, 'events', `${name}.ts`), EVENT(name)) ? 0 : 1;
   }
 }
@@ -254,18 +305,32 @@ export class MakeListenerCommand {
     const dir = moduleDir(input);
     const name = className(input);
     const event = input.options.event;
+
     if (!dir || !name) return 1;
     if (typeof event !== 'string' || !PASCAL.test(event)) {
       throw new CommandArgumentsError('Pass the event: --event=<EventName>');
     }
+
     const module = input.options.module as string;
     const source = eventSource(dir, module, event);
+
     // A listener importing an event that is not there would not compile, so nothing is written.
     if (source.problem !== undefined) {
       input.output.error(`${source.problem}. Nothing was written.`);
+
       return 1;
     }
-    const listener = input.options.queued ? QUEUED_LISTENER(name, event, source.listenerFrom, source.listenerImport, `${module}.${stableName(name, 'Listener') || 'listener'}`) : LISTENER(name, event, source.listenerFrom, source.listenerImport);
+
+    const listener = input.options.queued
+      ? QUEUED_LISTENER(
+          name,
+          event,
+          source.listenerFrom,
+          source.listenerImport,
+          `${module}.${stableName(name, 'Listener') || 'listener'}`,
+        )
+      : LISTENER(name, event, source.listenerFrom, source.listenerImport);
+
     if (!write(input, join(dir, 'listeners', `${name}.ts`), listener)) return 1;
 
     registerInModule(
@@ -294,6 +359,7 @@ export class MakeListenerCommand {
         ],
       },
     );
+
     return 0;
   }
 }
@@ -309,21 +375,37 @@ function eventSource(
 ): { indexFrom: string; listenerFrom: string; listenerImport: string; followed: boolean; problem?: string } {
   const own = `events/${event}.ts`;
   const ownSource = { indexFrom: `./${own}`, listenerFrom: `../${own}`, listenerImport: event, followed: false };
+
   if (existsSync(join(dir, own))) return ownSource;
   const index = join(dir, 'index.ts');
   const text = existsSync(index) ? readFileSync(index, 'utf8') : undefined;
   const binding = text === undefined ? undefined : importedBindings(text, 'index.ts').get(event);
+
   if (binding && !binding.typeOnly && binding.imported !== 'default' && binding.imported !== '*') {
     const from = binding.from;
     const listenerFrom = from.startsWith('./') ? `../${from.slice(2)}` : from.startsWith('../') ? `../${from}` : from;
-    return { indexFrom: from, listenerFrom, listenerImport: binding.imported === event ? event : `${binding.imported} as ${event}`, followed: true };
+
+    return {
+      indexFrom: from,
+      listenerFrom,
+      listenerImport: binding.imported === event ? event : `${binding.imported} as ${event}`,
+      followed: true,
+    };
   }
+
   // A file that does not parse has no bindings; the editor names that reason, not a missing event.
   const probe =
     text === undefined
       ? undefined
-      : editDefinition(text, 'index.ts', { define: { name: 'defineModule', from: '@marmeon/core' }, key: 'probe', add: { value: '0' } });
-  if (probe?.status === 'manual' && probe.reason.includes('parse')) return { ...ownSource, problem: `${indexOf(module)} does not parse. Fix it and run the command again` };
+      : editDefinition(text, 'index.ts', {
+          define: { name: 'defineModule', from: '@marmeon/core' },
+          key: 'probe',
+          add: { value: '0' },
+        });
+
+  if (probe?.status === 'manual' && probe.reason.includes('parse'))
+    return { ...ownSource, problem: `${indexOf(module)} does not parse. Fix it and run the command again` };
+
   return {
     ...ownSource,
     problem: `${event} is neither in modules/${module}/events/ nor imported by ${indexOf(module)}. Create it with make:event, or import it in ${indexOf(module)} first`,
@@ -340,8 +422,10 @@ export class MakeJobCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Job');
+
     if (!dir || !name) return 1;
     const module = input.options.module as string;
+
     // The stable name the queue stores — from the class name once; renaming the class later keeps it.
     if (!write(input, join(dir, 'jobs', `${name}.ts`), JOB(name, `${module}.${stableName(name, 'Job') || 'job'}`))) return 1;
 
@@ -362,7 +446,10 @@ export class MakeJobCommand {
         manual: [`import { ${name} } from './jobs/${name}.ts';`, `jobs: [${name}]`],
       },
     );
-    input.output.line(style('dim', `Dispatch it: await queue.dispatch(${name}, { id: 1 });   (constructor(queue: Queue), from @marmeon/queue)`));
+    input.output.line(
+      style('dim', `Dispatch it: await queue.dispatch(${name}, { id: 1 });   (constructor(queue: Queue), from @marmeon/queue)`),
+    );
+
     return 0;
   }
 }
@@ -386,10 +473,19 @@ export class MakeNotificationCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Notification');
+
     if (!dir || !name) return 1;
     const module = input.options.module as string;
+
     // The stable name the queue and the notifications table store — from the class name once, like a job's.
-    if (!write(input, join(dir, 'notifications', `${name}.ts`), NOTIFICATION(name, `${module}.${stableName(name, 'Notification') || 'notification'}`))) return 1;
+    if (
+      !write(
+        input,
+        join(dir, 'notifications', `${name}.ts`),
+        NOTIFICATION(name, `${module}.${stableName(name, 'Notification') || 'notification'}`),
+      )
+    )
+      return 1;
 
     registerInModule(
       input,
@@ -409,40 +505,68 @@ export class MakeNotificationCommand {
       },
     );
     input.output.line(
-      style('dim', `Send it: await notifications.send({ type: 'user', id: user.id }, ${name}, { id: 1 });   (constructor(notifications: Notifications), from @marmeon/notifications)`),
+      style(
+        'dim',
+        `Send it: await notifications.send({ type: 'user', id: user.id }, ${name}, { id: 1 });   (constructor(notifications: Notifications), from @marmeon/notifications)`,
+      ),
     );
-    input.output.line(style('dim', 'An app without the notifications table: marmeon make:notifications-table && marmeon migrate'));
+    input.output.line(
+      style('dim', 'An app without the notifications table: marmeon make:notifications-table && marmeon migrate'),
+    );
+
     return 0;
   }
 }
 
 export class MakeMailCommand {
   static command = 'make:mail';
-  static description = 'Create a mail (envelope(), content() in the app\'s layout and a static preview()); with a React view in an app that has @marmeon/react';
+  static description =
+    "Create a mail (envelope(), content() in the app's layout and a static preview()); with a React view in an app that has @marmeon/react";
+
   static usage = '<Name> --module=<module> [--layout=<module>] [--template | --html]';
-  static options = { ...moduleOption, layout: { type: 'string' }, template: { type: 'boolean' }, html: { type: 'boolean' } } as const;
+  static options = {
+    ...moduleOption,
+    layout: { type: 'string' },
+    template: { type: 'boolean' },
+    html: { type: 'boolean' },
+  } as const;
+
   static boots = false;
 
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Mail');
+
     if (!dir || !name) return 1;
     if (input.options.html === true && (input.options.layout !== undefined || input.options.template === true)) {
       throw new CommandArgumentsError('--html writes a mail without a frame: it cannot be combined with --layout or --template');
     }
+
     // A React view when the app has the adapter, the template (MJML without React) when it has not or --template says so.
-    const kind = input.options.html === true ? 'html' : input.options.template === true || !dependsOn(input.root, '@marmeon/react') ? 'template' : 'react';
+    const kind =
+      input.options.html === true
+        ? 'html'
+        : input.options.template === true || !dependsOn(input.root, '@marmeon/react')
+          ? 'template'
+          : 'react';
     const shared = sharedLayoutModule(input, kind === 'react');
+
     if (shared === null) return 1;
-    for (const [name, why] of [['@marmeon/mail', 'A mail is sent by the Mailer of'], ['@marmeon/i18n', 'A mail speaks the language of its recipient with the Translators of']] as const) {
+    for (const [name, why] of [
+      ['@marmeon/mail', 'A mail is sent by the Mailer of'],
+      ['@marmeon/i18n', 'A mail speaks the language of its recipient with the Translators of'],
+    ] as const) {
       if (!dependsOn(input.root, name)) {
         input.output.error(`${why} ${name}: marmeon add ${name.replace('@marmeon/', '')}`);
+
         return 1;
       }
     }
+
     const module = input.options.module as string;
     const mailDir = join(dir, 'mail');
     const file = join(mailDir, `${name}.ts`);
+
     if (kind === 'html') {
       if (!write(input, file, MAIL_HTML(name))) return 1;
     } else if (kind === 'template') {
@@ -451,32 +575,47 @@ export class MakeMailCommand {
     } else {
       const view = `${name.slice(0, -'Mail'.length)}View`;
       const viewFile = join(mailDir, `${view}.tsx`);
+
       // Both files are checked first, so a mail that is there is never left with a view of the new one.
       for (const existing of [file, viewFile]) {
         if (input.options.force !== true && existsSync(existing)) {
           input.output.error(`${relative(input.root, existing)} already exists (use --force to overwrite).`);
+
           return 1;
         }
       }
+
       // The frame as the module has it: a `Layout.tsx` is a component the view wraps itself in; a template `layout.ts` a function
       // the class nests the view's body into. A module without either gets the component.
-      const own = existsSync(join(mailDir, 'Layout.tsx')) ? 'component' : existsSync(join(mailDir, 'layout.ts')) ? 'function' : undefined;
+      const own = existsSync(join(mailDir, 'Layout.tsx'))
+        ? 'component'
+        : existsSync(join(mailDir, 'layout.ts'))
+          ? 'function'
+          : undefined;
       const frame = shared ?? { module: undefined, kind: own ?? 'component' };
       // The guards of every file this writes run before the first of them is written.
       const frameFile = join(mailDir, frame.kind === 'component' ? 'Layout.tsx' : 'layout.ts');
       const files = shared === undefined && own === undefined ? [file, viewFile, frameFile] : [file, viewFile];
+
       if (leavesProject(input, files) || (input.options.force === true && refusesOverwrite(input, files))) return 1;
-      const from = shared === undefined ? (frame.kind === 'component' ? './Layout.tsx' : './layout.ts') : `#modules/${shared.module}`;
+      const from =
+        shared === undefined ? (frame.kind === 'component' ? './Layout.tsx' : './layout.ts') : `#modules/${shared.module}`;
+
       if (!write(input, file, MAIL_CLASS_VIEW(name, view, frame.kind === 'function' ? from : undefined))) return 1;
       if (!write(input, viewFile, frame.kind === 'function' ? MAIL_VIEW_BODY(name, view) : MAIL_VIEW(name, view, from))) return 1;
       if (!dependsOn(input.root, 'oxc-transform')) {
         input.output.warn('Mail views are compiled by oxc-transform, which this app does not list: pnpm add -D oxc-transform');
       }
     }
+
     if (shared !== undefined) {
       const exportName = shared.kind === 'component' ? 'Layout' : 'layout';
-      const line = shared.kind === 'component' ? "  export { Layout } from './mail/Layout.tsx';" : "  export { layout } from './mail/layout.ts';";
+      const line =
+        shared.kind === 'component'
+          ? "  export { Layout } from './mail/Layout.tsx';"
+          : "  export { layout } from './mail/layout.ts';";
       const exported = exportsName(join(input.root, 'modules', shared.module, 'index.ts'), exportName);
+
       if (exported === 'unparsable') {
         input.output.line();
         input.output.warn(`modules/${shared.module}/index.ts does not parse; check that it exports ${exportName}:`);
@@ -490,12 +629,22 @@ export class MakeMailCommand {
       // The layout belongs to the app, not to the mail: a layout that is there stays, even with --force.
       const component = kind === 'react' && (existsSync(join(mailDir, 'Layout.tsx')) || !existsSync(join(mailDir, 'layout.ts')));
       const layout = join(mailDir, component ? 'Layout.tsx' : 'layout.ts');
+
       if (existsSync(layout)) input.output.line(style('dim', `Using ${relative(input.root, layout)}`));
       else if (!write(input, layout, component ? MAIL_LAYOUT_COMPONENT : MAIL_LAYOUT)) return 1;
     }
+
     input.output.line(style('dim', `Preview it in development: /_marmeon/mail/${module}/${name}`));
-    input.output.line(style('dim', `Send it: await mailer.send(new ${name}({ address: user.email, name: user.name }, translators.for(user.locale)));   (Mailer from @marmeon/mail, Translators from @marmeon/i18n)`));
-    input.output.line(style('dim', shared === undefined ? 'See docs/mail.md#writing-mails' : 'See docs/mail.md#one-frame-for-several-modules'));
+    input.output.line(
+      style(
+        'dim',
+        `Send it: await mailer.send(new ${name}({ address: user.email, name: user.name }, translators.for(user.locale)));   (Mailer from @marmeon/mail, Translators from @marmeon/i18n)`,
+      ),
+    );
+    input.output.line(
+      style('dim', shared === undefined ? 'See docs/mail.md#writing-mails' : 'See docs/mail.md#one-frame-for-several-modules'),
+    );
+
     return 0;
   }
 }
@@ -512,21 +661,32 @@ interface SharedLayout {
  */
 function sharedLayoutModule(input: CommandInput, react: boolean): SharedLayout | undefined | null {
   const shared = input.options.layout;
+
   if (shared === undefined) return undefined;
-  if (typeof shared !== 'string' || !KEBAB.test(shared)) throw new CommandArgumentsError('Pass the module of the frame: --layout=<kebab-case-name>');
+  if (typeof shared !== 'string' || !KEBAB.test(shared))
+    throw new CommandArgumentsError('Pass the module of the frame: --layout=<kebab-case-name>');
   if (shared === input.options.module) return undefined;
   const dir = join(input.root, 'modules', shared);
+
   if (!existsSync(dir)) {
-    input.output.error(`Module "${shared}" does not exist, so there is no frame to import. Create it first: marmeon make:module ${shared}`);
+    input.output.error(
+      `Module "${shared}" does not exist, so there is no frame to import. Create it first: marmeon make:module ${shared}`,
+    );
+
     return null;
   }
+
   const entry = join(dir, 'index.ts');
+
   // The files of the module's mail/ decide; the entry's exports only when neither is there (`Layout` is also a common page's name).
   if (react && existsSync(join(dir, 'mail', 'Layout.tsx'))) return { module: shared, kind: 'component' };
   if (existsSync(join(dir, 'mail', 'layout.ts'))) return { module: shared, kind: 'function' };
   if (react && exportsName(entry, 'Layout') === 'exported') return { module: shared, kind: 'component' };
   if (exportsName(entry, 'layout') === 'exported') return { module: shared, kind: 'function' };
-  input.output.error(`Module "${shared}" has no frame: marmeon make:mail <Mail> --module=${shared} writes the frame there first.`);
+  input.output.error(
+    `Module "${shared}" has no frame: marmeon make:mail <Mail> --module=${shared} writes the frame there first.`,
+  );
+
   return null;
 }
 
@@ -534,16 +694,27 @@ function sharedLayoutModule(input: CommandInput, react: boolean): SharedLayout |
 function exportsName(file: string, name: string): 'exported' | 'missing' | 'unparsable' {
   if (!existsSync(file)) return 'missing';
   const { program, errors } = parseSync(file, readFileSync(file, 'utf8'));
+
   if (errors.length > 0) return 'unparsable';
-  const named = (node: { type: string; name?: string; value?: unknown }) => (node.type === 'Literal' ? node.value === name : node.name === name);
+  const named = (node: { type: string; name?: string; value?: unknown }) =>
+    node.type === 'Literal' ? node.value === name : node.name === name;
+
   for (const declaration of program.body as Array<Record<string, any>>) {
     // A type-only export cannot be imported as the value the mail calls.
     if (declaration.type !== 'ExportNamedDeclaration' || declaration.exportKind === 'type') continue;
-    if ((declaration.specifiers as Array<Record<string, any>>).some((specifier) => specifier.exportKind !== 'type' && named(specifier.exported))) return 'exported';
+    if (
+      (declaration.specifiers as Array<Record<string, any>>).some(
+        (specifier) => specifier.exportKind !== 'type' && named(specifier.exported),
+      )
+    )
+      return 'exported';
     const inner = declaration.declaration as Record<string, any> | null;
+
     if (inner?.id !== undefined && inner.id !== null && inner.id.name === name) return 'exported';
-    if (inner?.type === 'VariableDeclaration' && inner.declarations.some((d: Record<string, any>) => d.id.name === name)) return 'exported';
+    if (inner?.type === 'VariableDeclaration' && inner.declarations.some((d: Record<string, any>) => d.id.name === name))
+      return 'exported';
   }
+
   return 'missing';
 }
 
@@ -568,25 +739,33 @@ export class MakeCommandCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Command');
+
     if (!dir || !name) return 1;
     const module = input.options.module as string;
     // The name typed on the command line — from the class name once (renaming the class later keeps it), or the one passed.
     const chosen = input.options.command;
+
     if (chosen !== undefined && (typeof chosen !== 'string' || !COMMAND_NAME.test(chosen) || isReservedCommand(chosen))) {
       throw new CommandArgumentsError(
         `--command is the name typed on the command line: kebab-case words, with a colon before a group, e.g. --command=${module}:prune. ${RESERVED_COMMANDS.map((name) => `"${name}"`).join(', ')} are marmeon's own.`,
       );
     }
+
     const command = chosen ?? `${module}:${stableName(name, 'Command') || 'command'}`;
     const file = join(dir, 'commands', `${name}.ts`);
     // The registry is what the start checks: a file no module lists is not a command yet. The same class in this module
     // is a regeneration (`--force` over the file this writes), not a clash.
     const taken = this.#commands.owner(command);
     const regeneration = existsSync(file) && taken?.source === `module ${module}` && taken.command.name === name;
+
     if (taken && !regeneration) {
-      input.output.error(`${command} is already the name of ${taken.command.name} (${taken.source}): two commands cannot share a name. Rename the class, choose another module or pass another --command.`);
+      input.output.error(
+        `${command} is already the name of ${taken.command.name} (${taken.source}): two commands cannot share a name. Rename the class, choose another module or pass another --command.`,
+      );
+
       return 1;
     }
+
     if (!write(input, file, COMMAND(name, command))) return 1;
 
     registerInModule(
@@ -606,6 +785,7 @@ export class MakeCommandCommand {
         manual: [`import { ${name} } from './commands/${name}.ts';`, `commands: [${name}]`],
       },
     );
+
     return 0;
   }
 }
@@ -620,8 +800,10 @@ export class MakeSeederCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Seeder');
+
     if (!dir || !name) return 1;
     const module = input.options.module as string;
+
     if (!write(input, join(dir, 'seeders', `${name}.ts`), SEEDER(name))) return 1;
 
     const outcome = registerInModule(
@@ -641,8 +823,16 @@ export class MakeSeederCommand {
         manual: [`import { ${name} } from './seeders/${name}.ts';`, `seeders: [${name}]`],
       },
     );
+
     // Seeders run in the order of the list, and the generator cannot know where this one belongs.
-    if (outcome === 'added') input.output.line(style('dim', `Seeders run in the order of \`seeders\`; ${name} was added last. Move it after the seeders whose rows it needs.`));
+    if (outcome === 'added')
+      input.output.line(
+        style(
+          'dim',
+          `Seeders run in the order of \`seeders\`; ${name} was added last. Move it after the seeders whose rows it needs.`,
+        ),
+      );
+
     return 0;
   }
 }
@@ -657,7 +847,9 @@ export class MakeMiddlewareCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input);
+
     if (!dir || !name) return 1;
+
     return write(input, join(dir, 'middleware', `${name}.ts`), MIDDLEWARE(name)) ? 0 : 1;
   }
 }
@@ -677,21 +869,35 @@ export class MakePolicyCommand {
   handle(input: CommandInput): number {
     const dir = moduleDir(input);
     const name = className(input, 'Policy');
+
     if (!dir || !name) return 1;
     const ability = input.options.ability;
+
     if (ability !== undefined && (typeof ability !== 'string' || !ABILITY.test(ability) || ABILITY_NOT_A_METHOD.has(ability))) {
       throw new CommandArgumentsError(
         '--ability is the name of one method: camelCase, e.g. --ability=exportReports. `before` is a hook, `then` would make the policy a thenable, and `constructor` and the other names every object has are not abilities.',
       );
     }
+
     if (!dependsOn(input.root, '@marmeon/auth')) {
-      input.output.error('A policy answers with `deny…` of @marmeon/auth: marmeon add auth (it publishes migrations, so the app must boot; otherwise pnpm add -E @marmeon/auth@<version of your app>)');
+      input.output.error(
+        'A policy answers with `deny…` of @marmeon/auth: marmeon add auth (it publishes migrations, so the app must boot; otherwise pnpm add -E @marmeon/auth@<version of your app>)',
+      );
+
       return 1;
     }
+
     const source = ability === undefined ? POLICY(name, 'Owned', OWNED) : USER_POLICY(name, ability);
+
     if (!write(input, join(dir, 'policies', `${name}.ts`), source)) return 1;
-    input.output.line(style('dim', `Use it in a request: authorize: can(${name}, ${ability === undefined ? "'update', '<param>'" : `'${ability}'`})`));
+    input.output.line(
+      style(
+        'dim',
+        `Use it in a request: authorize: can(${name}, ${ability === undefined ? "'update', '<param>'" : `'${ability}'`})`,
+      ),
+    );
     input.output.line(style('dim', 'See docs/authorization.md#writing-policies'));
+
     return 0;
   }
 }
@@ -708,18 +914,26 @@ export class MakeTestCommand {
 
   handle(input: CommandInput): number {
     const [name] = input.args;
+
     if (!name || !KEBAB.test(name)) {
       throw new CommandArgumentsError('Pass a kebab-case name, e.g. marmeon make:test checkout --module=shop');
     }
+
     const dir = moduleDir(input);
+
     if (!dir) return 1;
     const path = input.options.path ?? `/${input.options.module}`;
+
     if (typeof path !== 'string' || !TEST_PATH.test(path)) {
-      throw new CommandArgumentsError('Pass --path as a URL path that starts with /, e.g. --path=/shop (letters, digits and . _ ~ / : - only).');
+      throw new CommandArgumentsError(
+        'Pass --path as a URL path that starts with /, e.g. --path=/shop (letters, digits and . _ ~ / : - only).',
+      );
     }
+
     if (!write(input, join(dir, `${name}.test.ts`), TEST(name.replaceAll('-', ' '), path))) return 1;
     input.output.line(style('dim', `The test fails until ${path} answers 200 — change it to what you test.`));
     input.output.line(style('dim', 'See docs/http-tests.md#making-requests'));
+
     return 0;
   }
 }
@@ -728,8 +942,10 @@ export class MakeTestCommand {
 export function dependsOn(root: string, name: string): boolean {
   try {
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, unknown>;
+
     return ['dependencies', 'devDependencies'].some((field) => {
       const group = manifest[field];
+
       return typeof group === 'object' && group !== null && name in group;
     });
   } catch {
@@ -757,19 +973,26 @@ export class MakeMigrationCommand {
 
   handle(input: CommandInput): number {
     const [name] = input.args;
+
     if (!name || !SNAKE.test(name)) {
-      throw new CommandArgumentsError('Pass a snake_case name, e.g. marmeon make:migration create_invoices_table --module=billing');
+      throw new CommandArgumentsError(
+        'Pass a snake_case name, e.g. marmeon make:migration create_invoices_table --module=billing',
+      );
     }
+
     const dir = moduleDir(input);
+
     if (!dir) return 1;
     const stamp = nextStamp(input, dir);
     const create = /^create_(\w+?)_table$/.exec(name)?.[1];
     const alter = /_(?:to|from|in)_(\w+?)_table$/.exec(name)?.[1];
     const contents = create ? CREATE_MIGRATION(create) : alter ? ALTER_MIGRATION(alter) : BLANK_MIGRATION;
+
     if (!write(input, join(dir, 'migrations', `${stamp}_${name}.ts`), contents)) return 1;
 
     const module = input.options.module as string;
     const index = join(dir, 'index.ts');
+
     // A module that already says `migrations:` (also in a definition built elsewhere, which the editor cannot read) needs neither
     // an edit nor the hint.
     if (existsSync(index) && MIGRATIONS_PROPERTY.test(readFileSync(index, 'utf8'))) return 0;
@@ -777,13 +1000,18 @@ export class MakeMigrationCommand {
       input,
       module,
       dir,
-      { define: { name: 'defineModule', from: '@marmeon/core' }, key: 'migrations', add: { value: "new URL('./migrations/', import.meta.url)" } },
+      {
+        define: { name: 'defineModule', from: '@marmeon/core' },
+        key: 'migrations',
+        add: { value: "new URL('./migrations/', import.meta.url)" },
+      },
       {
         added: `Registered the migrations folder in ${indexOf(module)}`,
         heading: 'Register the directory in the module (once):',
         manual: ["defineModule({ …, migrations: new URL('./migrations/', import.meta.url) })"],
       },
     );
+
     return 0;
   }
 }
@@ -817,7 +1045,11 @@ ${page ? `    return this.view('${page}', {});` : `    return this.json({ path: 
 const READING = /^(Show|List|Index|Search|Get|Find|Browse|Create|New)[A-Z]/;
 
 /** REPR for a GET: the query schema (every field optional or with a default — an invalid one falls back to it). */
-const QUERY_REQUEST_CONTROLLER = (name: string, subject: string, page: string | undefined) => `import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
+const QUERY_REQUEST_CONTROLLER = (
+  name: string,
+  subject: string,
+  page: string | undefined,
+) => `import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
 import { rules as r } from '@marmeon/validation';
 
 export const ${subject}Request = defineRequest({
@@ -840,7 +1072,10 @@ ${page ? `    return this.view('${page}', { query: ctx.query });` : `    return 
 `;
 
 /** REPR: the request (schema), the endpoint and its answer in one file. */
-const REQUEST_CONTROLLER = (name: string, subject: string) => `import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
+const REQUEST_CONTROLLER = (
+  name: string,
+  subject: string,
+) => `import { Controller, defineRequest, type ContextOf } from '@marmeon/http';
 import { rules as r } from '@marmeon/validation';
 
 export const ${subject}Request = defineRequest({
@@ -890,7 +1125,13 @@ export class ${name} {
 }
 `;
 
-const QUEUED_LISTENER = (name: string, event: string, from: string, imported: string, listener: string) => `import type { EventPayload } from '@marmeon/core';
+const QUEUED_LISTENER = (
+  name: string,
+  event: string,
+  from: string,
+  imported: string,
+  listener: string,
+) => `import type { EventPayload } from '@marmeon/core';
 import type { ${imported} } from '${from}';
 
 /**
@@ -935,7 +1176,10 @@ export class ${name} {
 }
 `;
 
-const NOTIFICATION = (name: string, notification: string) => `import type { DatabaseInput, NotificationData } from '@marmeon/notifications';
+const NOTIFICATION = (
+  name: string,
+  notification: string,
+) => `import type { DatabaseInput, NotificationData } from '@marmeon/notifications';
 import { rules as r } from '@marmeon/validation';
 
 /**
@@ -1031,7 +1275,11 @@ export function layout(t: Translator, { preview, body }: { preview: string; body
 `;
 
 /** The class of a mail whose body is a React view. With `layoutFrom` the module has a template `layout()`, and the class nests the view's body into it. */
-const MAIL_CLASS_VIEW = (name: string, view: string, layoutFrom: string | undefined) => `import { Translators, type Translator } from '@marmeon/i18n';
+const MAIL_CLASS_VIEW = (
+  name: string,
+  view: string,
+  layoutFrom: string | undefined,
+) => `import { Translators, type Translator } from '@marmeon/i18n';
 import type { Address, Mailable, MailPreviewContext } from '@marmeon/mail';
 import { toMjml } from '@marmeon/react/mail';
 ${layoutFrom === undefined ? '' : `import { layout } from '${layoutFrom}';\n`}import { ${view} } from './${view}.tsx';
@@ -1218,7 +1466,11 @@ type Owned = { readonly user_id: AuthUser['id'] };
  * Fail-closed: only the owner passes, everyone else gets the answer for a record that does not exist
  * (a 403 would confirm the id exists). `declaration` brings `recordType` into the file, with its import if it needs one.
  */
-export const POLICY = (name: string, recordType: string, declaration: string) => `import { denyAsNotFound, type AuthUser } from '@marmeon/auth';
+export const POLICY = (
+  name: string,
+  recordType: string,
+  declaration: string,
+) => `import { denyAsNotFound, type AuthUser } from '@marmeon/auth';
 
 ${declaration}
 
@@ -1297,22 +1549,31 @@ export class ${name} {
  */
 export function nextStamp(input: CommandInput, dir: string): string {
   let newest: ReturnType<typeof newestMigration>;
+
   try {
     newest = newestMigration(join(input.root, 'modules'));
   } catch (error) {
     const { code, path } = error as NodeJS.ErrnoException;
+
     if (code !== 'EACCES' && code !== 'EPERM') throw error;
-    input.output.warn(`${path === undefined ? 'A migrations folder' : relative(input.root, path)} cannot be read, so a new migration is stamped behind its own module only.`);
+    input.output.warn(
+      `${path === undefined ? 'A migrations folder' : relative(input.root, path)} cannot be read, so a new migration is stamped behind its own module only.`,
+    );
+
     return ownStamp(dir);
   }
+
   const next = stampsBehind(newest, 1, input.root, 'a new migration');
+
   if (!('error' in next)) return migrationTimestamp(next.stamps[0]!);
   input.output.warn(next.error);
+
   return ownStamp(dir);
 }
 
 function ownStamp(dir: string): string {
   const own = migrationStamp(join(dir, 'migrations'));
+
   // The module's own newest may leave no room either: a year beyond four digits is no name the migrator reads.
   return /^\d{4}_\d\d_\d\d_\d{6}$/.test(own) ? own : migrationTimestamp(new Date());
 }
@@ -1330,6 +1591,7 @@ function migrationStamp(directory: string): string {
         .map(([, y, mo, d, h, mi, se]) => Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(se)))
         .reduce((max, time) => Math.max(max, time), 0)
     : 0;
+
   return format(new Date(Math.max(Date.now(), latest + 1000)));
 }
 

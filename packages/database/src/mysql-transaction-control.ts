@@ -35,15 +35,27 @@ export function reportEnded(parameters: unknown): void {
 export function transactionControls(connection: DatabaseConnection, onEnded?: () => void): DatabaseConnection {
   const marked = (query: CompiledQuery): CompiledQuery => {
     if (query.query.kind === 'RawNode' && query.parameters.length === 0) {
-      if (CONTROLS.has(query.sql)) return { ...query, parameters: Object.assign([], { [CONTROL]: query.sql as Control, [ENDED]: query.sql === 'rollback' ? onEnded : undefined }) };
+      if (CONTROLS.has(query.sql))
+        return {
+          ...query,
+          parameters: Object.assign([], {
+            [CONTROL]: query.sql as Control,
+            [ENDED]: query.sql === 'rollback' ? onEnded : undefined,
+          }),
+        };
       if (query.sql.startsWith('set transaction ')) return query;
     }
-    throw new Error(`The transaction of a MySQL connection sent ${JSON.stringify(query.sql)}, which Marmeon does not track: it expects begin, commit, rollback and set transaction.`);
+
+    throw new Error(
+      `The transaction of a MySQL connection sent ${JSON.stringify(query.sql)}, which Marmeon does not track: it expects begin, commit, rollback and set transaction.`,
+    );
   };
+
   return new Proxy(connection, {
     get(target, property) {
       if (property === 'executeQuery') return async (query: CompiledQuery) => target.executeQuery(marked(query));
       const value = Reflect.get(target, property, target);
+
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });

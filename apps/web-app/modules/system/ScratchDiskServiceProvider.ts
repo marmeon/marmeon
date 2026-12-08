@@ -56,7 +56,8 @@ class ScratchDisk implements DiskDriver {
 
   async put(key: string, contents: FileContents, options: PutOptions = {}): Promise<void> {
     const checked = this.#key(key);
-    if (!this.#files.has(checked) && this.#files.size >= this.#capacity) throw new Error(`The scratch disk "${this.name}" holds ${this.#capacity} files at most.`);
+    if (!this.#files.has(checked) && this.#files.size >= this.#capacity)
+      throw new Error(`The scratch disk "${this.name}" holds ${this.#capacity} files at most.`);
     const bytes = new Uint8Array(await new Response(contents as BodyInit).arrayBuffer());
     this.#files.set(checked, { bytes, contentType: options.contentType ?? 'application/octet-stream', lastModified: new Date() });
   }
@@ -82,7 +83,8 @@ class ScratchDisk implements DiskDriver {
     if (range === undefined) return { ...whole, body: await this.stream(key) };
     // The last 0 bytes, or a start at or after the end, cannot be answered; a suffix of an empty file is the (empty) file.
     const start = range.last === undefined ? range.start : Math.max(0, size - range.last);
-    if (range.last === 0 || (range.last === undefined && start >= size)) return { ...whole, body: new Response(new Uint8Array(0)).body!, range: 'unsatisfiable' };
+    if (range.last === 0 || (range.last === undefined && start >= size))
+      return { ...whole, body: new Response(new Uint8Array(0)).body!, range: 'unsatisfiable' };
     if (size === 0) return { ...whole, body: await this.stream(key) };
     const end = Math.min(range.last === undefined ? (range.end ?? size - 1) : size - 1, size - 1);
     return { ...whole, body: new Response(file.bytes.slice(start, end + 1)).body!, range: { start, end } };
@@ -133,8 +135,10 @@ class ScratchDisk implements DiskDriver {
   }
 }
 
-const scratch: DiskDriverFactory<{ capacity: number; visibility?: Visibility }> = ({ capacity, visibility }, { name, container }) =>
-  new ScratchDisk(name, visibility ?? 'private', capacity, container);
+const scratch: DiskDriverFactory<{ capacity: number; visibility?: Visibility }> = (
+  { capacity, visibility },
+  { name, container },
+) => new ScratchDisk(name, visibility ?? 'private', capacity, container);
 
 /** A disk driver of the app's own, `driver: 'scratch'` in config/storage.ts — a package brings its drivers the same way (docs/drivers.md#bringing-a-driver). */
 export class ScratchDiskServiceProvider {

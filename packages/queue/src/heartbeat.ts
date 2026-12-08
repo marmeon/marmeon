@@ -66,6 +66,7 @@ export class ClaimKeeper {
   /** The claim is no longer held — or cannot be shown to be. Nothing may be written for the job then. */
   get lost(): boolean {
     if (!this.#lost && !this.#stopped) this.#checkClock();
+
     return this.#lost;
   }
 
@@ -106,6 +107,7 @@ export class ClaimKeeper {
     this.#stopped = true;
     this.#timer?.clear();
     const inflight = this.#inflight;
+
     // The deadline timer stays armed for this wait only.
     if (inflight && !this.#lost) await Promise.race([inflight, this.#deadline.promise]);
     // Also when the claim was lost before: a call that is still out may land after whatever the caller writes next.
@@ -113,6 +115,7 @@ export class ClaimKeeper {
       this.#abandoned = true;
       this.#lose();
     }
+
     if (checkClock && !this.#lost) this.#checkClock();
     this.halt();
   }
@@ -154,65 +157,89 @@ export class ClaimKeeper {
   #beat(): void {
     if (this.#stopped || this.#lost) return;
     const start = performance.now();
+
     this.#attemptStart = start;
     const inflight: Promise<void> = this.#renew(start)
       .catch(() => {})
       .finally(() => {
         if (this.#inflight === inflight) this.#inflight = undefined;
       });
+
     this.#inflight = inflight;
   }
 
   async #renew(start: number): Promise<void> {
     let answer: unknown;
+
     try {
       answer = await this.#driver.extend!(this.#job);
     } catch (error) {
       if (!this.#lost) this.#tell(() => this.#options.onError(error));
       // Half an interval: the retry of a renewal that failed once still lands before the claim counts as lost.
       this.#schedule(this.#interval / 2);
+
       return;
     }
+
     if (this.#lost) return;
     if (answer === false) {
       this.#refused = true;
       this.#lose();
+
       return;
     }
+
     if (answer !== true) {
-      this.#tell(() => this.#options.onError(new Error(`The queue driver's extend() returned a value of type ${answer === null ? 'null' : typeof answer}, not a boolean.`)));
+      this.#tell(() =>
+        this.#options.onError(
+          new Error(
+            `The queue driver's extend() returned a value of type ${answer === null ? 'null' : typeof answer}, not a boolean.`,
+          ),
+        ),
+      );
       this.#schedule(this.#interval / 2);
+
       return;
     }
+
     // After a stop the renewal still holds the claim a little longer, but nobody counts on it any more.
     if (this.#stopped) return;
     // A confirmation that comes after the deadline is no confirmation: the claim may have been taken in between.
     if (performance.now() >= this.#confirmed + this.#span) {
       this.#lose();
+
       return;
     }
+
     if (this.#options.renewLocks) {
       // After the renewal of the claim, so a lock never ends before the claim does. The claim is confirmed only when its locks are too:
       // with a cache that keeps failing the deadline passes and the claim is lost, before the locks can have run out (a span from the last pass).
       let held: boolean;
+
       try {
         held = await this.#options.renewLocks();
       } catch (error) {
         if (!this.#lost) this.#tell(() => this.#options.onError(error));
         this.#schedule(this.#interval / 2);
+
         return;
       }
+
       if (this.#lost || this.#stopped) return;
       if (!held) {
         this.#refused = true;
         this.#lose();
+
         return;
       }
+
       if (performance.now() >= this.#confirmed + this.#span) {
         this.#lose();
+
         return;
       }
     }
+
     this.#confirmed = start;
     this.#armDeadline();
     this.#tell(() => this.#options.onRenewed(start + this.#options.retryAfterSeconds * 1000));

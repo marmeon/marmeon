@@ -17,6 +17,7 @@ export class DbSeedCommand {
 
   async handle(input: CommandInput): Promise<number> {
     if (!confirmed(input, 'seed')) return 1;
+
     return seed(this.#seeding, input);
   }
 }
@@ -28,16 +29,22 @@ export async function seed(seeding: Seeding, { options, output }: CommandInput):
     seeder: typeof options.class === 'string' ? options.class : undefined,
   };
   let seeders;
+
   try {
     seeders = seeding.seeders(filter);
   } catch (error) {
     output.error((error as Error).message);
+
     return 1;
   }
+
   if (seeders.length === 0) {
     output.info('No seeders. Add them to a module: defineModule({ seeders: [DemoUsersSeeder] }).');
+
     return 0;
   }
+
   await seeding.run(filter, (run) => output.success(`Seeded ${run.seeder} (${run.module}) ${run.ms.toFixed(1)} ms`), output);
+
   return 0;
 }

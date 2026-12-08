@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { STATUSES } from './comparisons.ts';
 
 /**
  * The headers' layout rules, read as text: the site tests render on the server and see no layout, and a browser test would need a
@@ -8,6 +9,7 @@ import { describe, expect, it } from 'vitest';
  * Also: every relative `url()` in the stylesheets names a file that exists.
  */
 const chrome = readFileSync(resolve(import.meta.dirname, '../../styles/chrome.css'), 'utf8');
+const compare = readFileSync(resolve(import.meta.dirname, '../../styles/compare.css'), 'utf8');
 
 /** The text of the `@media` block of `query` (the first one). */
 function media(text: string, query: string): string {
@@ -87,7 +89,7 @@ describe('the landing header', () => {
     expect(Number(rule(chrome, '.site-header').get('z-index'))).toBeGreaterThan(0);
   });
 
-  it('puts the sheet at the header\'s height: its token is the row\'s min-height plus the border', () => {
+  it("puts the sheet at the header's height: its token is the row's min-height plus the border", () => {
     const height = rule(chrome, '.site-header').get('--site-header-height');
     const row = Number.parseInt(rule(chrome, '.site-header-inner').get('min-height') ?? '', 10);
     const border = Number.parseInt(/^(\d+)px solid/.exec(rule(chrome, '.site-header').get('border-bottom') ?? '')?.[1] ?? '', 10);
@@ -109,26 +111,44 @@ describe('the headers at their breakpoints', () => {
     expect(rule(media(chrome, '(min-width: 900px) and (max-width: 1149px)'), '.site-search-label').get('display')).toBe('none');
   });
 
-  it('hides the docs top bar\'s search box and links on a phone on purpose: the magnifier and the footer take over', () => {
+  it("hides the docs top bar's search box and links on a phone on purpose: the magnifier and the footer take over", () => {
     expect(media(chrome, '(max-width: 760px)')).toMatch(/\.docs-search-box,\s*\.docs-top-nav\s*\{[^}]*display:\s*none/);
   });
 });
 
 describe('the stylesheets', () => {
+  it('keeps the comparison matrix in its own scroll box and gives each status a shape', () => {
+    expect(rule(compare, '.compare-matrix').get('overflow-x')).toBe('auto');
+    expect(rule(compare, '.compare-matrix table').get('min-width')).toBe('56rem');
+    for (const status of Object.keys(STATUSES)) expect(() => rule(compare, `.compare-dot-${status}`), status).not.toThrow();
+    // The colours contrast.test.ts holds to 3:1 on the cell and on the Marmeon tint.
+    expect(rule(compare, '.compare-dot-built-in').get('background')).toBe('var(--accent)');
+    expect(rule(compare, '.compare-dot-partly').get('border')).toBe('1px solid var(--accent)');
+    expect(rule(compare, '.compare-dot-hosted').get('background')).toBe('var(--fg-2)');
+    expect(rule(compare, '.compare-dot-bring-your-own').get('border')).toBe('2px solid var(--muted)');
+  });
+
   it('only point at files that exist: every relative url() in styles/ resolves on disk', () => {
     const root = resolve(import.meta.dirname, '../../styles');
     const sheets = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.css'));
     expect(sheets).toContain('base.css');
     const urls = sheets.flatMap((sheet) =>
-      [...readFileSync(resolve(root, sheet), 'utf8').matchAll(/url\(\s*(['"]?)(\.{1,2}\/[^'")]+)\1\s*\)/g)].map(([, , path]) => resolve(root, dirname(sheet), path!)),
+      [...readFileSync(resolve(root, sheet), 'utf8').matchAll(/url\(\s*(['"]?)(\.{1,2}\/[^'")]+)\1\s*\)/g)].map(([, , path]) =>
+        resolve(root, dirname(sheet), path!),
+      ),
     );
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.filter((path) => !existsSync(path))).toEqual([]);
   });
 
-  it('colours the testing and islands cards\' own headings only: no selector of testing.css reaches the editor\'s file names', () => {
-    const css = readFileSync(resolve(import.meta.dirname, '../../styles/landing/testing.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    const selectors = [...css.matchAll(/(?:^|\})\s*([^{}]+)\{/g)].flatMap((match) => match[1]!.split(',').map((selector) => selector.trim()));
+  it("colours the testing and islands cards' own headings only: no selector of testing.css reaches the editor's file names", () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../../styles/landing/testing.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const selectors = [...css.matchAll(/(?:^|\})\s*([^{}]+)\{/g)].flatMap((match) =>
+      match[1]!.split(',').map((selector) => selector.trim()),
+    );
     const headings = selectors.filter((selector) => /(^|[\s>])h[1-6]\b/.test(selector));
     expect(new Set(headings)).toEqual(new Set(['.landing .duo-card > h2']));
     // A bare descendant selector on the band or the card would colour `.editor .tabs-heading` too.

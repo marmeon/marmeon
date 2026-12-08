@@ -21,9 +21,11 @@ export function marmeonInjection(): InjectionPlugin {
     enforce: 'pre',
     transform(code, id) {
       const file = id.split('?')[0]!;
+
       if (!/\.[cm]?tsx?$/.test(file) || file.includes('/node_modules/') || isBrowserSource(file)) return null;
 
       const output = injectConstructorDependencies(code, file);
+
       // Insertions stay on the class's own line, so the existing mapping is still accurate.
       return output === code ? null : { code: output, map: null };
     },

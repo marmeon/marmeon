@@ -18,7 +18,11 @@ interface Form {
   ROOTPATH: string;
 }
 
-export const checked: [CheckLiveField<Form, 'name'>, CheckLiveField<Form, 'email'>, CheckLiveField<Form, 'zip_code'>] = ['name', 'email', 'zip_code'];
+export const checked: [CheckLiveField<Form, 'name'>, CheckLiveField<Form, 'email'>, CheckLiveField<Form, 'zip_code'>] = [
+  'name',
+  'email',
+  'zip_code',
+];
 export const capitals: [CheckLiveField<Form, 'FOOTPRINT'>, CheckLiveField<Form, 'ROOTPATH'>] = ['FOOTPRINT', 'ROOTPATH'];
 export const fields: LiveField<Form>[] = ['name', 'email', 'zip_code'];
 

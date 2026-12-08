@@ -3,7 +3,9 @@ import { isPublic, parseAddress, parseRange } from './addresses.ts';
 
 function judge(text: string, allow: string[] = []): boolean {
   const address = parseAddress(text);
+
   if (!address) throw new Error(`not an address: ${text}`);
+
   return isPublic(address, allow.map(parseRange));
 }
 
@@ -25,6 +27,7 @@ describe('isPublic — IPv4 ranges: first, last, one outside', () => {
     ['224.0.0.0/4', '224.0.0.0', '239.255.255.255', '223.255.255.255'],
     ['240.0.0.0/4', '240.0.0.0', '255.255.255.255', '239.255.255.255'],
   ];
+
   it.each(refused)('%s', (_range, first, last, outside) => {
     expect(judge(first)).toBe(false);
     expect(judge(last)).toBe(false);
@@ -45,7 +48,18 @@ describe('isPublic — IPv4 ranges: first, last, one outside', () => {
 
 describe('isPublic — IPv6', () => {
   it('refuses everything outside 2000::/3', () => {
-    for (const text of ['::', '::1', 'fc00::1', 'fd00:ec2::254', 'fe80::1', 'fec0::1', 'ff02::1', '100::1', '1fff::1', '4000::1']) {
+    for (const text of [
+      '::',
+      '::1',
+      'fc00::1',
+      'fd00:ec2::254',
+      'fe80::1',
+      'fec0::1',
+      'ff02::1',
+      '100::1',
+      '1fff::1',
+      '4000::1',
+    ]) {
       expect(judge(text), text).toBe(false);
     }
   });
@@ -55,17 +69,31 @@ describe('isPublic — IPv6', () => {
   });
 
   it('refuses the special ranges inside 2000::/3', () => {
-    for (const text of ['2001::1', '2001:0:ffff::1', '2001:1::1', '2001:2::1', '2001:10::1', '2001:30::1', '2001:1ff:ffff::1', '2001:db8::1', '2001:db8:ffff::1', '3fff::1', '3fff:0fff:ffff::1']) {
+    for (const text of [
+      '2001::1',
+      '2001:0:ffff::1',
+      '2001:1::1',
+      '2001:2::1',
+      '2001:10::1',
+      '2001:30::1',
+      '2001:1ff:ffff::1',
+      '2001:db8::1',
+      '2001:db8:ffff::1',
+      '3fff::1',
+      '3fff:0fff:ffff::1',
+    ]) {
       expect(judge(text), text).toBe(false);
     }
   });
 
   it('lets the neighbours of the special ranges through', () => {
-    for (const text of ['2001:200::1', '2001:db9::1', '2001:db7::1', '3fff:1000::1', '2000::1']) expect(judge(text), text).toBe(true);
+    for (const text of ['2001:200::1', '2001:db9::1', '2001:db7::1', '3fff:1000::1', '2000::1'])
+      expect(judge(text), text).toBe(true);
   });
 
   const embeds = (v4: [number, number, number, number]) => {
     const [a, b, c, d] = v4.map((byte) => byte.toString(16).padStart(2, '0')) as [string, string, string, string];
+
     return {
       mapped: [`::ffff:${v4.join('.')}`, `::ffff:${a}${b}:${c}${d}`, `0:0:0:0:0:ffff:${a}${b}:${c}${d}`],
       compatible: [`::${v4.join('.')}`, `::${a}${b}:${c}${d}`],
@@ -74,9 +102,12 @@ describe('isPublic — IPv6', () => {
     };
   };
 
-  it.each([[[127, 0, 0, 1]], [[10, 0, 0, 1]], [[169, 254, 169, 254]]] as [[number, number, number, number]][])('refuses the mapped, compatible, NAT64 and 6to4 forms of %j', (v4) => {
-    for (const forms of Object.values(embeds(v4))) for (const text of forms) expect(judge(text), text).toBe(false);
-  });
+  it.each([[[127, 0, 0, 1]], [[10, 0, 0, 1]], [[169, 254, 169, 254]]] as [[number, number, number, number]][])(
+    'refuses the mapped, compatible, NAT64 and 6to4 forms of %j',
+    (v4) => {
+      for (const forms of Object.values(embeds(v4))) for (const text of forms) expect(judge(text), text).toBe(false);
+    },
+  );
 
   it('judges the embedded IPv4 address, so a public one passes in every form', () => {
     for (const forms of Object.values(embeds([93, 184, 216, 34]))) for (const text of forms) expect(judge(text), text).toBe(true);
@@ -115,7 +146,8 @@ describe('parseAddress', () => {
   });
 
   it('refuses what is not an address', () => {
-    for (const text of ['', 'localhost', '127.1', '0x7f.0.0.1', '1.2.3.256', 'fe80::1%eth0', '1:2:3', '::1::2']) expect(parseAddress(text), text).toBeUndefined();
+    for (const text of ['', 'localhost', '127.1', '0x7f.0.0.1', '1.2.3.256', 'fe80::1%eth0', '1:2:3', '::1::2'])
+      expect(parseAddress(text), text).toBeUndefined();
   });
 });
 
@@ -126,9 +158,12 @@ describe('parseRange', () => {
     expect(parseRange('0.0.0.0/0').prefix).toBe(0);
   });
 
-  it.each(['10.0.0.0', '10.0.0.0/', '10.0.0.0/33', '10.0.0.0/-1', '10.0.0.0/08', '::/129', 'localhost/8', '/8', '10.0.0.0/8/8'])('refuses %j with the exact message', (text) => {
-    expect(() => parseRange(text)).toThrow(
-      `"${text}" is not an address range. Write an IP address, a slash and a prefix length, for example "10.0.0.0/8" or "2001:db8::/32".`,
-    );
-  });
+  it.each(['10.0.0.0', '10.0.0.0/', '10.0.0.0/33', '10.0.0.0/-1', '10.0.0.0/08', '::/129', 'localhost/8', '/8', '10.0.0.0/8/8'])(
+    'refuses %j with the exact message',
+    (text) => {
+      expect(() => parseRange(text)).toThrow(
+        `"${text}" is not an address range. Write an IP address, a slash and a prefix length, for example "10.0.0.0/8" or "2001:db8::/32".`,
+      );
+    },
+  );
 });

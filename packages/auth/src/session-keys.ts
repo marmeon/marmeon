@@ -30,7 +30,6 @@ export const AUTH_SESSION_KEYS = {
   typedPassword: '_auth_typed_password',
 } as const;
 
-
 /**
  * What the session keeps between the password and the second factor. It names the account, but nothing in the session
  * signs anybody in until {@link COMPLETE_PENDING} has checked it again.
@@ -90,10 +89,17 @@ export function guardsThatActed(session: Session): ReadonlySet<string> {
 }
 
 /** Writes a sign-in key with the type {@link AuthSessionKeys} names for it; a key that completes something notes the guard as having acted, unless `completes` is false: a restore from the remember-me cookie signs nobody in on this request. */
-export function writeAuth<K extends keyof AuthSessionKeys>(session: Session, key: K, value: AuthSessionKeys[K], names?: Pick<GuardNames, 'session' | 'name'>, completes = true): void {
+export function writeAuth<K extends keyof AuthSessionKeys>(
+  session: Session,
+  key: K,
+  value: AuthSessionKeys[K],
+  names?: Pick<GuardNames, 'session' | 'name'>,
+  completes = true,
+): void {
   session.put<string>((names?.session ?? AUTH_SESSION_KEYS)[key], value);
   if (completes && COMPLETING.has(key)) {
     const acted = ACTED.get(session) ?? new Set<string>();
+
     acted.add(names?.name ?? 'web');
     ACTED.set(session, acted);
   }

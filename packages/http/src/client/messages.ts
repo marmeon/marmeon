@@ -24,5 +24,6 @@ export function pageLocale(page: PageObject, messages: PageMessages): string {
 export function loadPageMessages<C>(page: PageObject, messages: PageMessages<C> | undefined): Promise<C | undefined> {
   if (!messages) return Promise.resolve(undefined);
   const locale = pageLocale(page, messages);
+
   return page.fallbackLocale === undefined ? messages.load(locale) : messages.load(locale, { fallback: page.fallbackLocale });
 }

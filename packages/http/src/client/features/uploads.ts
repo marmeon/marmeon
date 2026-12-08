@@ -71,6 +71,7 @@ const sameOrigin = (url: string, href: string) => new URL(url, href).origin === 
 async function failure(response: Response, field: string): Promise<string> {
   try {
     const body = (await response.json()) as { message?: string; errors?: Record<string, string[]> };
+
     return body.errors?.[field]?.[0] ?? body.message ?? `${response.status}`;
   } catch {
     return response.statusText || `${response.status}`;
@@ -94,6 +95,7 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
       token: undefined,
       pending: undefined,
     };
+
     all().set(id, running);
     const signal = running.controller.signal;
     const live = () => !host.left && !signal.aborted && all().get(id) === running;
@@ -108,6 +110,7 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
     // form sends — is the token, read from the slot at that moment. The token itself is never a property of it.
     const view = (): Upload => {
       const state = (() => {}) as unknown as Record<string, unknown>;
+
       Object.defineProperty(state, 'name', { value: file.name, enumerable: true });
       Object.assign(state, {
         '~upload': true,
@@ -121,9 +124,11 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
         cancel,
         toJSON: () => {
           const held = host.document(UPLOADS).get(id);
+
           return held === running && running.status === 'uploaded' ? (running.token ?? '') : '';
         },
       });
+
       return Object.freeze(state) as unknown as Upload;
     };
     const changed = () => live() && onChange(view());
@@ -140,6 +145,7 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
       response.status === 409 && response.headers.has(LOCATION_HEADER)
         ? host.documentChange.change(response, 'assign').then((left) => {
             if (!left) fail('The app has a new version. Load it to upload.');
+
             return true;
           })
         : false;
@@ -148,12 +154,15 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
       const href = host.window.location.href;
       const ownHeaders = (): Record<string, string> => {
         const token = xsrfToken();
+
         return token ? { ...protocolHeaders(), 'x-xsrf-token': token } : protocolHeaders();
       };
+
       try {
         // 1. The target, from the form's own route (its middleware and authorize decide).
         // The form's own route: a path of this site, fetched at this origin.
         const own = new URL(url, href);
+
         if (own.origin !== host.window.location.origin) return fail(`An upload goes to this site, not to ${own.origin}.`);
         const target = await host.window.fetch(atOrigin(own.pathname + own.search, host.window), {
           method: method.toUpperCase(),
@@ -162,25 +171,34 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
           signal,
           credentials: 'same-origin',
         });
+
         if (await away(target)) return;
         if (!live()) return void (await target.body?.cancel());
         if (!target.ok) return fail(await failure(target, field));
-        const { token, upload } = (await target.json()) as { token: string; upload: { method: string; url: string; fields?: Record<string, string> } };
+        const { token, upload } = (await target.json()) as {
+          token: string;
+          upload: { method: string; url: string; fields?: Record<string, string> };
+        };
+
         if (!live()) return;
         running.pending = token;
 
         // 2. The bytes, with progress — to the app (a signed URL) or straight to S3 (a presigned POST: its fields, then the file).
         let body: BodyInit = file;
         const headers: Record<string, string> = {};
+
         if (upload.fields) {
           const form = new FormData();
+
           for (const [key, value] of Object.entries(upload.fields)) form.append(key, value);
           form.append('file', file);
           body = form;
         } else {
           headers['content-type'] = 'application/octet-stream';
         }
-        if (sameOrigin(upload.url, href)) Object.assign(headers, ownHeaders(), { [UPLOAD_HEADER]: 'bytes', accept: 'application/json' });
+
+        if (sameOrigin(upload.url, href))
+          Object.assign(headers, ownHeaders(), { [UPLOAD_HEADER]: 'bytes', accept: 'application/json' });
         const init = { method: upload.method, headers, body, signal };
         const Xhr = host.window.XMLHttpRequest;
         const sent = await (Xhr
@@ -190,6 +208,7 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
               changed();
             })
           : host.window.fetch(upload.url, init));
+
         if (await away(sent)) return;
         if (!live()) return;
         if (!sent.ok) return fail(await failure(sent, field));
@@ -204,6 +223,7 @@ export const uploads = /* @__PURE__ */ defineFeature('uploads', (host): UploadsF
         fail(error instanceof Error ? error.message : String(error));
       }
     })();
+
     return view();
   };
 

@@ -1,7 +1,45 @@
-import { FORM_METHOD_FIELD, FORM_TOKEN_FIELD, HOVER_PREFETCH_DELAY_MS, isCurrentLink, linkQuery, loadInstant, observeWith, prefetchTriggers, prefetchUrlOf, visitUrlOf } from '@marmeon/http/client/adapter';
-import { resolveRoute, type Confirm, type PrefetchTrigger, type ViewTransitionOption, type VisitMethod, type VisitOptions } from '@marmeon/http/client';
-import type { BrowserParamsOf, BrowserRouteName, BrowserRouteNameInput, CheckLayerRouteName, CheckPageRouteName, ControllerOf, InstantProp, MethodOf, Query, QueryParams } from '@marmeon/http/page';
-import { useContext, useEffect, useRef, useSyncExternalStore, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type MouseEvent, type TouchEvent } from 'react';
+import {
+  FORM_METHOD_FIELD,
+  FORM_TOKEN_FIELD,
+  HOVER_PREFETCH_DELAY_MS,
+  isCurrentLink,
+  linkQuery,
+  loadInstant,
+  observeWith,
+  prefetchTriggers,
+  prefetchUrlOf,
+  visitUrlOf,
+} from '@marmeon/http/client/adapter';
+import {
+  resolveRoute,
+  type Confirm,
+  type PrefetchTrigger,
+  type ViewTransitionOption,
+  type VisitMethod,
+  type VisitOptions,
+} from '@marmeon/http/client';
+import type {
+  BrowserParamsOf,
+  BrowserRouteName,
+  BrowserRouteNameInput,
+  CheckLayerRouteName,
+  CheckPageRouteName,
+  ControllerOf,
+  InstantProp,
+  MethodOf,
+  Query,
+  QueryParams,
+} from '@marmeon/http/page';
+import {
+  useContext,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type AnchorHTMLAttributes,
+  type ButtonHTMLAttributes,
+  type MouseEvent,
+  type TouchEvent,
+} from 'react';
 import { loadLayers, useRouterContext, type PartialReloadOptions } from './app.tsx';
 import { pageUrlOptions, RoutesContext } from './routes.ts';
 
@@ -29,7 +67,9 @@ interface LinkOptions {
 }
 
 /** `user-profile.*` for every name `user-profile.…` (and deeper prefixes) — the patterns of `activeMatch`. */
-type NamePrefixes<N extends string> = N extends `${infer Head}.${infer Tail}` ? `${Head}.*` | `${Head}.${NamePrefixes<Tail>}` : never;
+type NamePrefixes<N extends string> = N extends `${infer Head}.${infer Tail}`
+  ? `${Head}.*` | `${Head}.${NamePrefixes<Tail>}`
+  : never;
 
 /** What `activeMatch` takes: a route name the browser knows, a prefix of names (`user-profile.*`), or `*`. */
 export type ActiveMatch = '*' | BrowserRouteName | NamePrefixes<BrowserRouteName>;
@@ -72,7 +112,11 @@ type ButtonAttributes = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type'>;
 
 /** `<Link href="/somewhere">` — any URL, external ones included. Partial reloads (`only`) are not checked. */
 type HrefLinkProps =
-  | (LinkOptions & PartialReloadOptions & PrefetchProps & CurrentProps & AnchorAttributes & { href: string; method?: 'get'; route?: never })
+  | (LinkOptions &
+      PartialReloadOptions &
+      PrefetchProps &
+      CurrentProps &
+      AnchorAttributes & { href: string; method?: 'get'; route?: never })
   | (LinkOptions &
       PartialReloadOptions &
       NoPrefetch &
@@ -85,7 +129,8 @@ type HrefLinkProps =
       });
 
 /** The path parameters of the route: required when its path has required ones — the `locale` of a localized route excepted. */
-type ParamsProp<N extends string> = {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
+type ParamsProp<N extends string> =
+  {} extends BrowserParamsOf<N> ? { params?: BrowserParamsOf<N> } : { params: BrowserParamsOf<N> };
 
 /** A GET route is a link; any other method is a `<button>` in a `<form>` with that method — written out or left to the route. */
 type MethodProps<N extends string> = [MethodOf<N>] extends ['get']
@@ -100,25 +145,25 @@ type Instance<C> = C extends abstract new (...args: never) => infer I ? I : neve
  */
 type RouteLinkProps<N extends string> = LinkOptions &
   PartialReloadOptions<Instance<ControllerOf<N>>> & {
-  /** A page or an action — an island route is a compile error (embed it with `<Island route>`). */
-  route: CheckPageRouteName<N>;
-  /**
-   * The query, typed by the route's query schema — a wrong key or value is a compile error. For the page on
-   * screen, fields that are just its defaults are left out of the URL.
-   */
-  query?: QueryParams<N>;
-  /**
-   * Open it as a layer over the page on screen — a modal, a slide-over, with a history entry of its own (Back closes
-   * it). Only for routes whose controller answers `this.view(…).layer({ base })`; anything else is a compile error.
-   */
-  layer?: CheckLayerRouteName<N> extends N ? boolean : CheckLayerRouteName<N>;
-  /**
-   * An instant visit: the target view's placeholder shows at once (inside the layout), then the page — `instant` is what the
-   * placeholder gets, typed by the target's controller (`declare readonly instant: { name: string }`): `instant={{ name }}`.
-   */
-  instant?: InstantProp<N>;
-  href?: never;
-} & ParamsProp<N> &
+    /** A page or an action — an island route is a compile error (embed it with `<Island route>`). */
+    route: CheckPageRouteName<N>;
+    /**
+     * The query, typed by the route's query schema — a wrong key or value is a compile error. For the page on
+     * screen, fields that are just its defaults are left out of the URL.
+     */
+    query?: QueryParams<N>;
+    /**
+     * Open it as a layer over the page on screen — a modal, a slide-over, with a history entry of its own (Back closes
+     * it). Only for routes whose controller answers `this.view(…).layer({ base })`; anything else is a compile error.
+     */
+    layer?: CheckLayerRouteName<N> extends N ? boolean : CheckLayerRouteName<N>;
+    /**
+     * An instant visit: the target view's placeholder shows at once (inside the layout), then the page — `instant` is what the
+     * placeholder gets, typed by the target's controller (`declare readonly instant: { name: string }`): `instant={{ name }}`.
+     */
+    instant?: InstantProp<N>;
+    href?: never;
+  } & ParamsProp<N> &
   MethodProps<N>;
 
 /**
@@ -131,7 +176,10 @@ type AnyLinkProps = LinkOptions &
   PartialReloadOptions &
   PrefetchProps &
   CurrentProps &
-  Omit<AnchorHTMLAttributes<HTMLAnchorElement> & ButtonAttributes, 'href' | 'onClick' | 'onMouseEnter' | 'onMouseLeave' | 'onMouseDown' | 'onTouchStart'> & {
+  Omit<
+    AnchorHTMLAttributes<HTMLAnchorElement> & ButtonAttributes,
+    'href' | 'onClick' | 'onMouseEnter' | 'onMouseLeave' | 'onMouseDown' | 'onTouchStart'
+  > & {
     href?: string;
     route?: string;
     params?: Record<string, string | number>;
@@ -211,23 +259,41 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
   const target =
     route === undefined
       ? undefined
-      : resolveRoute(manifest, route, { params, query: query && linkQuery(page, resolveRoute(manifest, route, { params, ...pageUrlOptions(page) }).url, query), ...pageUrlOptions(page) });
+      : resolveRoute(manifest, route, {
+          params,
+          query: query && linkQuery(page, resolveRoute(manifest, route, { params, ...pageUrlOptions(page) }).url, query),
+          ...pageUrlOptions(page),
+        });
   const href = target?.url ?? givenHref ?? '';
   const method = (givenMethod ?? target?.method ?? 'get') as VisitMethod;
   // Its visit is under way: `data-pending` — whichever component started a visit of the same URL and method.
-  const visiting = useSyncExternalStore(navigator ? (listener) => navigator.subscribeVisiting(listener) : noSubscription, () => navigator?.visiting, () => undefined);
-  const pending = visiting !== undefined && !visiting.async && visiting.method === method && visiting.url === withoutHash(href) ? { 'data-pending': '' } : {};
+  const visiting = useSyncExternalStore(
+    navigator ? (listener) => navigator.subscribeVisiting(listener) : noSubscription,
+    () => navigator?.visiting,
+    () => undefined,
+  );
+  const pending =
+    visiting !== undefined && !visiting.async && visiting.method === method && visiting.url === withoutHash(href)
+      ? { 'data-pending': '' }
+      : {};
 
   // Prefetching: GET links to pages of this site only — and not partial reloads (they are about the page on screen).
-  const triggers = method === 'get' && only === undefined && except === undefined ? prefetchTriggers(prefetch) : prefetchTriggers(false);
+  const triggers =
+    method === 'get' && only === undefined && except === undefined ? prefetchTriggers(prefetch) : prefetchTriggers(false);
   // Preloading: the code of the target's view, from the manifest — a link by `href` has none, and asks the server nothing either way.
   const view = route === undefined ? undefined : manifest?.[route]?.view;
-  const preloads = method === 'get' && only === undefined && except === undefined && view !== undefined ? prefetchTriggers(preload) : prefetchTriggers(false);
+  const preloads =
+    method === 'get' && only === undefined && except === undefined && view !== undefined
+      ? prefetchTriggers(preload)
+      : prefetchTriggers(false);
   const unused = prefetchTriggers(preload).size > 0 && preloads.size === 0;
+
   useEffect(() => {
     if (unused && !warnedPreload && (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')) {
       warnedPreload = true;
-      console.warn(`[marmeon] <Link preload> does nothing on ${route === undefined ? `href="${href}"` : `route "${route}"`}: it needs a route whose view the manifest names, and a plain GET link — use prefetch for a page's data.`);
+      console.warn(
+        `[marmeon] <Link preload> does nothing on ${route === undefined ? `href="${href}"` : `route "${route}"`}: it needs a route whose view the manifest names, and a plain GET link — use prefetch for a page's data.`,
+      );
     }
   }, [unused]);
   const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -237,16 +303,20 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
   const fetchAhead = () => {
     clearTimeout(hover.current);
     const url = prefetchUrlOf(href);
-    if (url !== undefined) void prefetchPage(url, { ...(cacheForMs === undefined ? {} : { cacheForMs }), ...(layer ? { layer: true } : {}) });
+
+    if (url !== undefined)
+      void prefetchPage(url, { ...(cacheForMs === undefined ? {} : { cacheForMs }), ...(layer ? { layer: true } : {}) });
   };
   // An instant link and a layer's link: their code loads when it renders — it is there before anyone clicks.
   const instantly = options.instant !== undefined;
+
   useEffect(() => {
     if (instantly && navigator) navigator.load(loadInstant).catch(() => undefined);
     if (layer && navigator) navigator.load(loadLayers).catch(() => undefined);
   }, [instantly, layer, navigator]);
   const onMount = triggers.has('mount');
   const preloadOnMount = preloads.has('mount');
+
   useEffect(() => {
     if (onMount) fetchAhead();
     // `href`, not `fetchAhead`: a link that goes elsewhere prefetches again, a re-render does not.
@@ -259,11 +329,20 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
   const anchor = useRef<HTMLAnchorElement | null>(null);
   const inView = triggers.has('viewport');
   const preloadInView = preloads.has('viewport');
+
   useEffect(() => {
     const element = anchor.current;
     const url = inView ? prefetchUrlOf(href) : undefined;
+
     if (!navigator || !element || (url === undefined && !preloadInView)) return undefined;
-    return observeWith(navigator, element, url, { ...(cacheForMs === undefined ? {} : { cacheForMs }), ...(layer ? { layer: true } : {}) }, preloadInView ? () => resolve(view!) : undefined);
+
+    return observeWith(
+      navigator,
+      element,
+      url,
+      { ...(cacheForMs === undefined ? {} : { cacheForMs }), ...(layer ? { layer: true } : {}) },
+      preloadInView ? () => resolve(view!) : undefined,
+    );
   }, [inView, preloadInView, navigator, href, cacheForMs, layer, view, resolve]);
 
   if (method !== 'get') {
@@ -277,7 +356,11 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
       void visit(href, { method, data, ...options });
     };
     // Never prefetched — whatever `prefetch` says (an action is no page to fetch ahead).
-    const handlers = { onMouseEnter, onMouseLeave, onMouseDown, onTouchStart } as Pick<ButtonAttributes, 'onMouseEnter' | 'onMouseLeave' | 'onMouseDown' | 'onTouchStart'>;
+    const handlers = { onMouseEnter, onMouseLeave, onMouseDown, onTouchStart } as Pick<
+      ButtonAttributes,
+      'onMouseEnter' | 'onMouseLeave' | 'onMouseDown' | 'onTouchStart'
+    >;
+
     // Without JavaScript: a plain POST form — `_method` first (the server reads it at the start of the body only). A confirmation
     // needs the app: without it the button does nothing.
     return (
@@ -288,9 +371,17 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
         {data &&
           !(data instanceof FormData) &&
           Object.entries(data).map(([name, value]) =>
-            typeof value === 'string' || typeof value === 'number' ? <input key={name} type="hidden" name={name} value={value} /> : null,
+            typeof value === 'string' || typeof value === 'number' ? (
+              <input key={name} type="hidden" name={name} value={value} />
+            ) : null,
           )}
-        <button type={confirm === undefined && loadable ? 'submit' : 'button'} onClick={handleClick} {...pending} {...handlers} {...(rest as ButtonAttributes)} />
+        <button
+          type={confirm === undefined && loadable ? 'submit' : 'button'}
+          onClick={handleClick}
+          {...pending}
+          {...handlers}
+          {...(rest as ButtonAttributes)}
+        />
       </form>
     );
   }
@@ -299,6 +390,7 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
     onClick?.(event as MouseEvent<HTMLAnchorElement & HTMLButtonElement>);
     // Plain left clicks on links to this site only — the browser handles the rest (new tabs, other sites).
     const url = visitUrlOf(event, href, rest.target);
+
     if (url === undefined) return;
     event.preventDefault();
     // WebKit does not focus a link on click, and a layer takes `document.activeElement` as its opener to give the focus back.
@@ -318,6 +410,7 @@ export function Link<const N extends BrowserRouteNameInput = never>(props: LinkP
   const as = (event: MouseEvent<HTMLAnchorElement>) => event as MouseEvent<HTMLAnchorElement & HTMLButtonElement>;
   // The page on screen: `aria-current="page"` for assistive technology, `data-current` for styles — the app's own wins.
   const current = isCurrentLink(page, href, activeMatch) ? { 'aria-current': 'page' as const, 'data-current': '' } : {};
+
   return (
     <a
       ref={anchor}
@@ -362,6 +455,7 @@ function sameOrigin(href: string): boolean {
   try {
     return ['http:', 'https:'].every((protocol) => {
       const url = new URL(href, `${protocol}//local.invalid`);
+
       return url.host === 'local.invalid' && url.protocol === protocol;
     });
   } catch {
@@ -373,6 +467,7 @@ function sameOrigin(href: string): boolean {
 function isLoadable(href: string): boolean {
   try {
     const { protocol } = new URL(href, 'http://local.invalid');
+
     return protocol === 'http:' || protocol === 'https:';
   } catch {
     return false;
@@ -382,5 +477,6 @@ function isLoadable(href: string): boolean {
 /** Path and query — what a visit's URL is. */
 function withoutHash(href: string): string {
   const index = href.indexOf('#');
+
   return index < 0 ? href : href.slice(0, index);
 }

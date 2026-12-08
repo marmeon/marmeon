@@ -91,7 +91,10 @@ export class SearchIndex {
       lowerHeading: section.heading.toLowerCase(),
       lowerText: section.text.toLowerCase(),
       lowerCode: section.code.toLowerCase(),
-      headingWords: section.heading.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean),
+      headingWords: section.heading
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(Boolean),
       order,
     }));
   }
@@ -113,13 +116,21 @@ export class SearchIndex {
     for (const entry of this.#entries) {
       if (seen.has(entry.path)) continue;
       seen.add(entry.path);
-      if (words.every((word) => entry.lowerPage.includes(word))) found.push({ page: { href: entry.path, page: entry.page, section: entry.section }, late: entry.late ?? false });
+      if (words.every((word) => entry.lowerPage.includes(word)))
+        found.push({ page: { href: entry.path, page: entry.page, section: entry.section }, late: entry.late ?? false });
     }
     return [...found.filter(({ late }) => !late), ...found.filter(({ late }) => late)].slice(0, limit).map(({ page }) => page);
   }
 
   search(query: string, { limit = 20 }: { limit?: number } = {}): SearchResult[] {
-    const typed = [...new Map(query.split(/\s+/).filter(Boolean).map((word) => [word.toLowerCase(), word])).values()].slice(0, MAX_TERMS);
+    const typed = [
+      ...new Map(
+        query
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((word) => [word.toLowerCase(), word]),
+      ).values(),
+    ].slice(0, MAX_TERMS);
     if (typed.length === 0) return [];
     const terms: Term[] = typed.map((word) => ({ lower: word.toLowerCase(), words: wordsOf(word) }));
     const hits: { entry: Entry; score: number }[] = [];
@@ -132,7 +143,10 @@ export class SearchIndex {
         const inCode = entry.lowerCode.includes(term);
         // A section that uses a name under a heading of its words — each word begins one of the heading's: `onOneServer` under
         // "One server only". The heading alone finds nothing: "One server with Compose" without the name is no hit.
-        const named = (inText > 0 || inCode) && words.length > 1 && words.every((word) => entry.headingWords.some((heading) => heading.startsWith(word)));
+        const named =
+          (inText > 0 || inCode) &&
+          words.length > 1 &&
+          words.every((word) => entry.headingWords.some((heading) => heading.startsWith(word)));
         const inHeading = entry.lowerHeading.includes(term) || named;
         if (!inPage && !inHeading && inText === 0 && !inCode) {
           all = false;
@@ -144,14 +158,20 @@ export class SearchIndex {
       if (all) hits.push({ entry, score });
     }
     const lowers = terms.map((term) => term.lower);
-    hits.sort((a, b) => Number(a.entry.late ?? false) - Number(b.entry.late ?? false) || b.score - a.score || a.entry.order - b.entry.order);
+    hits.sort(
+      (a, b) =>
+        Number(a.entry.late ?? false) - Number(b.entry.late ?? false) || b.score - a.score || a.entry.order - b.entry.order,
+    );
     return hits.slice(0, limit).map(({ entry }) => ({
       href: entry.anchor ? `${entry.path}#${entry.anchor}` : entry.path,
       page: entry.page,
       section: entry.section,
       heading: entry.heading,
       // From the prose when it has a word of the query; from the code when only the code has one.
-      excerpt: lowers.some((term) => entry.lowerText.includes(term)) || !entry.code ? excerpt(entry.text, entry.lowerText, lowers) : excerpt(entry.code, entry.lowerCode, lowers),
+      excerpt:
+        lowers.some((term) => entry.lowerText.includes(term)) || !entry.code
+          ? excerpt(entry.text, entry.lowerText, lowers)
+          : excerpt(entry.code, entry.lowerCode, lowers),
     }));
   }
 }
