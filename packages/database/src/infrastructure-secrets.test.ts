@@ -4,6 +4,7 @@ import { channels, type DbQueryMessage } from '@marmeon/core/diagnostics';
 import { describe, expect, it, vi } from 'vitest';
 import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections, Migrator, sql } from './index.ts';
+import { MigrationLock, type HeldLock } from './migrations/lock.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
 // A statement can run while a connection does not know all its tables with secret columns: on the infrastructure pool before any
@@ -37,6 +38,42 @@ async function messagesOf(app: ReturnType<typeof appOf>, work: () => Promise<unk
   }
 
   return seen;
+}
+
+/** Runs `gate` at every heartbeat of the migration lock, and the run waits for what it returns. `on` is the transaction of a record row. */
+function gatedHeartbeats(gate: (on: Parameters<HeldLock['heartbeat']>[0]) => Promise<unknown> | undefined) {
+  const acquire = MigrationLock.acquire;
+
+  return vi.spyOn(MigrationLock, 'acquire').mockImplementation(async (db, options) => {
+    const lock = await acquire.call(MigrationLock, db, options);
+    const heartbeat = lock.heartbeat;
+
+    lock.heartbeat = async (on) => {
+      await gate(on);
+
+      return heartbeat(on);
+    };
+
+    return lock;
+  });
+}
+
+/** Runs `gate` when the migration lock is let go, and the run waits for what it returns. */
+function gatedRelease(gate: () => Promise<unknown> | undefined) {
+  const acquire = MigrationLock.acquire;
+
+  return vi.spyOn(MigrationLock, 'acquire').mockImplementation(async (db, options) => {
+    const lock = await acquire.call(MigrationLock, db, options);
+    const release = lock.release;
+
+    lock.release = async () => {
+      await gate();
+
+      return release();
+    };
+
+    return lock;
+  });
 }
 
 // SQLite's infrastructure connection runs on the main driver, which loads the schema before the statement: only the servers have a
@@ -153,30 +190,35 @@ describe.each(drivers)('the secret mark of a migration run on %s', (driver) => {
       });
 
       try {
-        // Fired once the record of the migration is written on `default`: the table on `other` has committed, the run goes on.
-        let written: Promise<unknown> | undefined;
-        let running = true;
-        let loggedWhileRunning: boolean | undefined;
+        let created = false;
+        let knownWhenLogged: boolean | undefined;
+        let insert: Promise<unknown> | undefined;
+        let fired = 0;
         const off = channels.subscribe(app, 'db.query', {
           end: (message) => {
-            if (message.parameters.includes('other-marker')) loggedWhileRunning = running;
-            if (written || message.connection !== 'default' || !/insert into [`"]?migrations[`"]?/i.test(message.sql)) return;
-            written = connections.get<any>('other').insertInto('api_keys').values({ token_hash: 'other-marker' }).execute();
+            if (message.connection === 'other' && /create table [`"]?api_keys/i.test(message.sql)) created = true;
+            if (message.parameters.includes('other-marker'))
+              knownWhenLogged = connections.metadata('other').secrets.has('api_keys');
           },
         });
-        const seen = await messagesOf(app, async () => {
-          await new Migrator(app, connections).migrate();
-          running = false;
-          await written;
-        }).finally(off);
+        // The heartbeat right before the record row on `default`: the table on `other` has committed, and the run hands its schema
+        // on only after the record. The run waits here until the insert has ended, so the insert is logged inside the run.
+        const spy = gatedHeartbeats((on) => {
+          if (!created || on === undefined || insert) return undefined;
+          fired++;
 
-        expect(written).toBeDefined();
-        // Logged before the run ended: otherwise it is judged by the final schema, and the case proves nothing.
-        expect(loggedWhileRunning, 'the insert was logged after the run ended').toBe(true);
-        const insert = seen.filter((message) => message.parameters.includes('other-marker'));
+          return (insert = connections.get<any>('other').insertInto('api_keys').values({ token_hash: 'other-marker' }).execute());
+        });
+        const seen = await messagesOf(app, () => new Migrator(app, connections).migrate()).finally(
+          () => (spy.mockRestore(), off()),
+        );
 
-        expect(insert.map((message) => message.secret)).toEqual([true]);
-        expect(JSON.stringify(new Redactor().query(insert[0]!))).not.toContain('other-marker');
+        expect(fired).toBe(1);
+        expect(knownWhenLogged, "the schema of 'other' knew the table when the insert was logged").toBe(false);
+        const insertLogs = seen.filter((message) => message.parameters.includes('other-marker'));
+
+        expect(insertLogs.map((message) => message.secret)).toEqual([true]);
+        expect(JSON.stringify(new Redactor().query(insertLogs[0]!))).not.toContain('other-marker');
       } finally {
         await connections.destroy();
       }
@@ -186,7 +228,64 @@ describe.each(drivers)('the secret mark of a migration run on %s', (driver) => {
     }
   }, 60_000);
 
-  it('marks every statement of the process from the start of a run, before any migration has run', async () => {
+  it('marks a statement on a new secret table of another connection that runs while the lock is let go, after the last schema was handed on', async () => {
+    const root = workspaceTempDir('marmeon-migration-release-secrets-');
+    const app = appOf([{ name: 'keys', migrations: fixtures('secret-other') }], root);
+    const main = await sharedDatabase(driver, root);
+    const other = await sharedDatabase(driver, root, 'other.sqlite');
+
+    try {
+      const connections = new Connections({
+        connections: { default: main.options, other: other.options },
+        root,
+        logger: silent,
+        app,
+      });
+
+      try {
+        let knownWhenLogged: boolean | undefined;
+        let fired = 0;
+        const off = channels.subscribe(app, 'db.query', {
+          end: (message) => {
+            if (message.parameters.includes('release-marker'))
+              knownWhenLogged = connections.metadata('other').secrets.has('api_keys');
+          },
+        });
+        // The lock is let go after the run's last schema is handed on and the run's own mark is dropped: only that schema marks the insert.
+        const spy = gatedRelease(async () => {
+          fired++;
+          await connections.get<any>('other').insertInto('api_keys').values({ token_hash: 'release-marker' }).execute();
+          // A control on a table without secret columns: it is unmarked only once the run's own mark is down.
+          await connections
+            .get<any>()
+            .selectFrom('migrations')
+            .select('name')
+            .where('name', '=', 'plain-release-marker')
+            .execute();
+        });
+        const seen = await messagesOf(app, () => new Migrator(app, connections).migrate()).finally(
+          () => (spy.mockRestore(), off()),
+        );
+
+        expect(fired).toBe(1);
+        expect(knownWhenLogged, "the schema of 'other' lacked the table when the insert was logged").toBe(true);
+        const insertLogs = seen.filter((message) => message.parameters.includes('release-marker'));
+
+        expect(insertLogs.map((message) => message.secret)).toEqual([true]);
+        expect(JSON.stringify(new Redactor().query(insertLogs[0]!))).not.toContain('release-marker');
+        const plain = seen.filter((message) => message.parameters.includes('plain-release-marker'));
+
+        expect(plain.map((message) => message.secret)).toEqual([false]);
+      } finally {
+        await connections.destroy();
+      }
+    } finally {
+      await other.drop();
+      await main.drop();
+    }
+  }, 60_000);
+
+  it('marks every statement of the process from the first schema the run hands on, before any migration has run', async () => {
     const root = workspaceTempDir('marmeon-migration-start-secrets-');
     const app = appOf([{ name: 'keys', migrations: fixtures('secret-data-step') }], root);
     const fresh = await sharedDatabase(driver, root);
@@ -195,29 +294,30 @@ describe.each(drivers)('the secret mark of a migration run on %s', (driver) => {
       const connections = new Connections({ connections: { default: fresh.options }, root, logger: silent, app });
 
       try {
-        // Fired right after the run hands the connections the schema of the migrations that ran: it lacks the tables still pending.
+        // The first heartbeat after the first `publish` (the schema of the migrations that ran, which lacks the tables still pending)
+        // waits for the probe, so the probe is logged before the first migration runs.
         let probe: Promise<unknown> | undefined;
-        let running = true;
-        let loggedWhileRunning: boolean | undefined;
-
-        // A warm pool: the probe must not wait for a connection while the run goes on to its end.
-        await sql`select 1`.execute(connections.infrastructure()).catch(() => undefined);
+        let createdBeforeProbe: boolean | undefined;
+        let created = false;
         const off = channels.subscribe(app, 'db.query', {
-          end: (message) => void (message.parameters.includes('start-marker') && (loggedWhileRunning = running)),
+          end: (message) => {
+            if (/create table [`"]?api_keys/i.test(message.sql)) created = true;
+            if (message.parameters.includes('start-marker')) createdBeforeProbe = created;
+          },
         });
         const publish = connections.publish.bind(connections);
-        const spy = vi.spyOn(connections, 'publish').mockImplementation((projection) => {
+        const publishSpy = vi.spyOn(connections, 'publish').mockImplementation((projection) => {
           publish(projection);
           probe ??= sql`select ${'start-marker'} as probe`.execute(connections.infrastructure());
         });
-        const seen = await messagesOf(app, async () => {
-          await new Migrator(app, connections).migrate();
-          running = false;
-          await probe;
-        }).finally(() => (spy.mockRestore(), off()));
+        const lockSpy = gatedHeartbeats(() => probe);
+        const seen = await messagesOf(app, () => new Migrator(app, connections).migrate()).finally(
+          () => (lockSpy.mockRestore(), publishSpy.mockRestore(), off()),
+        );
 
         expect(probe).toBeDefined();
-        expect(loggedWhileRunning, 'the probe was logged after the run ended').toBe(true);
+        expect(created, 'the migration never created its table').toBe(true);
+        expect(createdBeforeProbe, 'the probe was logged after the first migration had started').toBe(false);
         const probed = seen.filter((message) => message.parameters.includes('start-marker'));
 
         expect(probed.map((message) => message.secret)).toEqual([true]);
