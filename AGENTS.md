@@ -14,7 +14,7 @@ rulebook — read only the section a task touches, not the whole file.
 ```sh
 pnpm test packages/<name>             # one package — the default while working
 pnpm test path/to/file.test.ts        # one file
-pnpm format                           # write the format (oxfmt, then the blank lines from oxlint --fix); `format:check` is what CI runs
+pnpm format                           # write the format (oxfmt, oxlint --fix for the blank lines, oxfmt again); CI runs `format:check` and `lint`
 pnpm run ci --only typecheck,lint,format   # before handing work back
 pnpm check:source                     # the repository rules below
 pnpm run ci                           # everything CI runs; `pnpm ci` without `run` is a clean install, not a check

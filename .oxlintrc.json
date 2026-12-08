@@ -8,7 +8,8 @@
   "jsPlugins": ["eslint-plugin-regexp", "@stylistic/eslint-plugin", "./scripts/lint-rules.ts"],
   "categories": { "correctness": "error" },
   "rules": {
-    // Blank lines, which the formatter (oxfmt) never adds (it only drops one after an opening brace and folds several into one): `pnpm format` runs `oxlint --fix` after it. Before a `return`;
+    // Blank lines, which the formatter (oxfmt) never adds (it only drops one after an opening brace and folds several into
+    // one): `pnpm format` runs `oxlint --fix` after it. Before a `return`;
     // after a block (`if`, `for`, a function, a class …), after a run of `const`/`let`/`var` and after a directive. A blank line
     // may stay or go between two declarations and between statements that are not named here.
     "@stylistic/padding-line-between-statements": [

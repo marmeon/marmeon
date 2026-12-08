@@ -272,6 +272,17 @@ describe('lint — the blank lines that oxfmt leaves to lint', () => {
       'packages/demo/src/spaced.ts': lines('export function f(a: number) {', '  const b = a + 1;', '', '  return b;', '}'),
       // A return after a statement that is no declaration (only the return rule can refuse it).
       'packages/demo/src/ret.ts': lines('export function h(a: number) {', '  a++;', '  return a;', '}'),
+      // A declaration followed by a statement that is no return (only the declaration rule can refuse it); two declarations
+      // in a row need no blank line between them.
+      'packages/demo/src/decl.ts': lines('export function k(a: number) {', '  const b = a + 1;', '  console.log(b);', '}'),
+      'packages/demo/src/decl-spaced.ts': lines(
+        'export function k(a: number) {',
+        '  const b = a + 1;',
+        '  const c = b + 1;',
+        '',
+        '  console.log(c);',
+        '}',
+      ),
       // A block followed by a statement; the same with a blank line.
       'packages/demo/src/block.ts': lines('export function g(a: number) {', '  if (a) {', '    a++;', '  }', '  a--;', '}'),
       'packages/demo/src/block-spaced.ts': lines(
@@ -314,11 +325,12 @@ describe('lint — the blank lines that oxfmt leaves to lint', () => {
     { blankLines: true },
   );
 
-  it('refuses a return after a declaration, a statement after a block and one after a directive', () => {
+  it('refuses a return after a declaration, a statement after a declaration, a block or a directive', () => {
     const own = (file: string) => [...flagged.hits].filter((hit) => hit.startsWith(`packages/demo/src/${file}:`));
 
     expect(own('tight.ts')).toEqual([`packages/demo/src/tight.ts:3:${PADDING}`]);
     expect(own('ret.ts')).toEqual([`packages/demo/src/ret.ts:3:${PADDING}`]);
+    expect(own('decl.ts')).toEqual([`packages/demo/src/decl.ts:3:${PADDING}`]);
     expect(own('block.ts')).toEqual([`packages/demo/src/block.ts:5:${PADDING}`]);
     expect(own('directive.ts')).toEqual([`packages/demo/src/directive.ts:2:${PADDING}`]);
   });
@@ -340,6 +352,7 @@ describe('lint — the blank lines that oxfmt leaves to lint', () => {
       [
         `packages/demo/src/tight.ts:3:${PADDING}`,
         `packages/demo/src/ret.ts:3:${PADDING}`,
+        `packages/demo/src/decl.ts:3:${PADDING}`,
         `packages/demo/src/block.ts:5:${PADDING}`,
         `packages/demo/src/directive.ts:2:${PADDING}`,
         `packages/demo/src/members.ts:5:${CLASS}`,

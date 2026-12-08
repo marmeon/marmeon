@@ -1048,7 +1048,7 @@ which oxlint takes for their files instead: nested configs replace, they do not 
 
 Two plugins load as oxlint JS plugins. `@stylistic/eslint-plugin` brings `padding-line-between-statements` and
 `lines-between-class-members` (see [Formatting](#formatting)); they are switched off for the files that stay byte for byte, the same
-set as `.oxfmtrc.json`'s `ignorePatterns` (apart from the files of other types and `dist/`, which oxlint does not read), and the
+set as `.oxfmtrc.json`'s `ignorePatterns` (apart from the files of other types, `dist/` and `.tmp/`, which oxlint does not read, and the files of an app, which oxlint reads with the app's own config), and the
 `apps/*` preset does not carry them.
 
 Two rules of `eslint-plugin-regexp` (the other plugin) refuse regular expressions that run in super-linear time:
