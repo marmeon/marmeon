@@ -20,7 +20,7 @@ import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
 
 const mysql = 'mysql' as Driver;
 const unknown = 'oracle' as Driver;
-const notKnown = '[marmeon:D29] The database driver "oracle" is not one Marmeon knows; use sqlite or pgsql.';
+const notKnown = '[marmeon:D29] The database driver "oracle" is not one Marmeon knows; use sqlite, pgsql or mysql.';
 
 /** A Kysely that compiles for MySQL and runs nothing. */
 const dummy = new Kysely<any>({

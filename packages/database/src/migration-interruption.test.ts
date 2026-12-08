@@ -5,7 +5,7 @@ import { printable } from '@marmeon/core/internal';
 
 import { sql } from 'kysely';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { appOf as fakeApp, drivers, freshConnections, freshDatabase, silent, withMysql } from './__fixtures__/databases.ts';
+import { appOf as fakeApp, freshConnections, freshDatabase, silent, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
 import type { ConnectionOptions } from './config.ts';
 import { Connections, DatabaseHealthCheck, MigrationLockLostError, MigrationLockTimeoutError, MigrationStateError, Migrator } from './index.ts';
 import { tableColumns } from './introspection.ts';
@@ -46,7 +46,7 @@ const MARKER = { name: ACCOUNTS, module: 'accounts', connection_name: 'default',
 /** The row a migration that stopped halfway would leave, written through the migrator's connection. */
 const mark = (connections: Connections, values: Partial<typeof MARKER> = {}) => migratorConnection(connections).insertInto('migration_interruption').values({ ...MARKER, ...values }).execute();
 
-describe.each(drivers)('a table of the app named migration_interruption on %s', (driver) => {
+describe.each(otherDrivers)('a table of the app named migration_interruption on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeAll(() => {
@@ -117,7 +117,7 @@ describe.each(drivers)('a table of the app named migration_interruption on %s', 
   });
 });
 
-withMysql('a migration that did not finish, on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('a migration that did not finish, on MySQL', () => {
   let options: ConnectionOptions;
   let drop: () => Promise<void>;
   const opened: Connections[] = [];

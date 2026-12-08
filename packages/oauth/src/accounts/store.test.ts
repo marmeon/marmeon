@@ -2,7 +2,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { secret, sql, type Connections } from '@marmeon/database';
 import { AesGcmEncrypter, DecryptError, generateKey } from '@marmeon/encryption';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
+import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import type { SocialUser } from '../definition.ts';
 import { removeLinkById, SOCIAL_ACCOUNT_COLUMNS, SocialAccountStore, type SocialAccountTable } from './store.ts';
 
@@ -31,7 +31,7 @@ function socialUser(overrides: Partial<SocialUser> = {}): SocialUser {
 }
 
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
-describe.each(driversWithMysql)('SocialAccountStore on %s', (driver) => {
+describe.each(drivers)('SocialAccountStore on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const encrypter = new AesGcmEncrypter(Buffer.from(generateKey().replace('base64:', ''), 'base64'));

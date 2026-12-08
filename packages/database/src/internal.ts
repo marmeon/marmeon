@@ -6,7 +6,7 @@ export { DatabaseConfig } from './config.ts';
 export { declareDerivedSchema, type DerivedSchemaEntry } from './derived-schema.ts';
 export { publishOwnMigrations } from './commands/publish.ts';
 export { Seeding } from './seeders.ts';
-export { leaveOutSelections, selectionsOf } from './selections.ts';
+export { leaveOutSelections, selectedExpression, selectionsOf } from './selections.ts';
 export { TypeGenerator } from './types-gen/generator.ts';
 export { runMigration } from './migrations/run.ts';
 export { projectApp } from './schema/project-app.ts';

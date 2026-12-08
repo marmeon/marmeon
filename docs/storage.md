@@ -614,7 +614,7 @@ a server counts the files of the others as deleted: the first prune takes their 
 
 #### MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the uploads table works once it can. A target counts and inserts in one
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the uploads table works on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). A target counts and inserts in one
 statement outside any transaction. At the server's default isolation level (REPEATABLE READ) InnoDB locks the rows it counts, so several
 targets at once can deadlock, and InnoDB rolls one back and writes nothing of it; at READ COMMITTED it does not lock them, and the count after
 the insert settles the race. The target treats that like a limit that passed meanwhile: it waits a moment and tries again, a few times, and

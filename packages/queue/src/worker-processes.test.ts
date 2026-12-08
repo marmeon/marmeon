@@ -7,6 +7,7 @@ import {
   freshTarget,
   kill,
   openDriver,
+  MYSQL_URL,
   PGSQL_URL,
   processKinds,
   redisConnections,
@@ -114,7 +115,7 @@ async function withFixture(kind: SharedTarget['kind'], test: (fixture: Fixture) 
   }
 }
 
-// The queue core with real `marmeon queue:work` processes on a shared database.
+// The queue core with real `marmeon queue:work` processes on a shared database: SQLite, Postgres, MySQL (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`) and Redis.
 describe.each(processKinds)('queue:work processes on %s', (kind) => {
   it(
     'runs each of 200 jobs exactly once with two workers taking from one queue',
@@ -513,4 +514,5 @@ describe.runIf(Boolean(REDIS_URL))('queue:work --block on redis', () => {
 });
 
 if (!PGSQL_URL) describe.skip('queue:work processes on pgsql (set MARMEON_TEST_PGSQL_URL: pnpm test:pgsql)', () => it('runs', () => {}));
+if (!MYSQL_URL) describe.skip('queue:work processes on mysql (set MARMEON_TEST_MYSQL_URL: pnpm test:mysql)', () => it('runs', () => {}));
 if (!REDIS_URL) describe.skip('queue:work processes on redis (set MARMEON_TEST_REDIS_URL: pnpm test:redis)', () => it('runs', () => {}));

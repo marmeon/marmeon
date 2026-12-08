@@ -9,12 +9,14 @@ import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DbQueryCommand } from './commands/db-query.ts';
 import { Connections } from './connections.ts';
-import { freshDatabase, drivers, silent, type TestDriver } from './__fixtures__/databases.ts';
+import { freshDatabase, drivers, silent, type TestDriver, otherDrivers } from './__fixtures__/databases.ts';
 import { inspectionConnection } from './migrator-connection.ts';
 import { MYSQL_QUERY_REFUSAL, readOnlyQuery } from './read-only-query.ts';
 import { Migrator } from './migrations/migrator.ts';
 import type { ProjectedColumn, SchemaProjection } from './schema/projection.ts';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
 function fixture(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(new URL(`./__fixtures__/formats/cli-db-query/${name}.json`, import.meta.url), 'utf8'));
@@ -99,7 +101,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe.each(drivers)('db:query on %s', (driver) => {
+describe.each(otherDrivers)('db:query on %s', (driver) => {
   let db: Setup;
   const query = (sqlText: string, options: Record<string, string | boolean> = {}) => run(db.connections, [sqlText], { json: true, ...options });
 

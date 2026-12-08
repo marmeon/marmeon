@@ -1,7 +1,7 @@
 import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
-import { leaveOutSelections, selectionsOf } from './selections.ts';
+import { leaveOutSelections, selectedExpression, selectionsOf } from './selections.ts';
 
 interface Tables {
   accounts: { id: number; email: string; password: Secret<string> };
@@ -33,6 +33,31 @@ describe('selectionsOf', () => {
   it('knows nothing of a plain column', () => {
     const { selected, secret: secrets } = selectionsOf(db.selectFrom('accounts').select(['id', 'email']));
     expect(selected.size + secrets.size).toBe(0);
+  });
+});
+
+describe('selectedExpression', () => {
+  /** What the query's expression compiles to inside another select, so the text says which node it is. */
+  const compiled = (query: ReturnType<typeof base>, name: string) => {
+    const found = selectedExpression(query, name);
+    return found === undefined ? undefined : db.selectFrom('accounts').select(db.fn.count('id').as('c')).orderBy(found).compile().sql;
+  };
+
+  it('gives the expression a query selects under an alias once, without the alias', () => {
+    expect(compiled(base(), 'label')).toBe('select count("id") as "c" from "accounts" order by upper("accounts"."email")');
+    expect(compiled(base(), 'posts')).toBe('select count("id") as "c" from "accounts" order by (select count(*) as "n" from "posts" where "posts"."account_id" = "accounts"."id")');
+  });
+
+  it('knows nothing of a name selected twice under an alias', () => {
+    const twice = db.selectFrom('accounts').select((eb) => [eb.fn('upper', ['accounts.email']).as('label'), eb.fn('lower', ['accounts.email']).as('label')]);
+    expect(selectedExpression(twice, 'label')).toBeUndefined();
+  });
+
+  it('knows nothing of a name that is no alias: a plain column, a secret() or a name the query does not select', () => {
+    expect(selectedExpression(base(), 'id')).toBeUndefined();
+    expect(selectedExpression(base(), 'password')).toBeUndefined();
+    expect(selectedExpression(base(), 'missing')).toBeUndefined();
+    expect(selectedExpression(db.selectFrom('accounts').select(['id', 'email']), 'email')).toBeUndefined();
   });
 });
 

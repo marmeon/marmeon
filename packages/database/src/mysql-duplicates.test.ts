@@ -2,7 +2,7 @@ import type { Application, ModuleDefinition } from '@marmeon/core';
 import { ValidationError } from '@marmeon/router';
 import { sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freshConnections, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { failOnDuplicate, isUniqueViolation, Migrator, missingTable, Repository, uniqueViolationColumns, type Connections } from './index.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { isMysqlDuplicate, mysqlDuplicateKey, uniqueIndexColumns } from './mysql-duplicates.ts';
@@ -106,7 +106,7 @@ class Coupons extends Repository<'coupons', CouponTables> {
 const root = workspaceTempDir('marmeon-mysql-duplicates-app-');
 const modules: ModuleDefinition[] = [{ name: 'mysql-writes', migrations: new URL('./__fixtures__/migrations/mysql-writes/', import.meta.url) }];
 
-withMysql('duplicate keys on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('duplicate keys on MySQL', () => {
   let connections: Connections;
   let close: () => Promise<void>;
 

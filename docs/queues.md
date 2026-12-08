@@ -632,7 +632,7 @@ The driver offers batches and results once every column of the three tables exis
 
 ### MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)). The database queue's whole driver runs on it: the claims with and without the [column `priority`](#priorities), the heartbeat, the counts, the failed jobs, and [batches, flows and stored results](#batches-flows-and-results-on-mysql).
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); MariaDB is not supported ([D28](errors.md#server-error-codes)). The database queue's whole driver runs on it: the claims with and without the [column `priority`](#priorities), the heartbeat, the counts, the failed jobs, and [batches, flows and stored results](#batches-flows-and-results-on-mysql).
 
 A worker claims a job in a transaction of its own, at `READ COMMITTED`. A locking read picks the job (`for update skip locked`, so a row another worker holds is neither waited for nor taken). A worker on named queues takes the due or expired job with the lowest id; a worker on every queue takes an expired claim first, then the job that became due first ([order within a queue](#order-within-a-queue)). A write by its id then takes the job, counting the attempt. InnoDB's default level, `REPEATABLE READ`, would lock the range of the index the read walked, and every dispatch into that range would wait for as long as the claim is open. A claim inside a transaction of your app opens none: it joins that transaction, reads with locks and takes that transaction's locks, so at `REPEATABLE READ` a dispatch into the range it scanned waits until your transaction ends; a rollback gives the job back.
 

@@ -2,7 +2,7 @@ import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { drivers, freshConnections } from '../__fixtures__/databases.ts';
+import { freshConnections, otherDrivers } from '../__fixtures__/databases.ts';
 import { Migrator, Repository, type Connections } from '../index.ts';
 import { planOf } from './plan.ts';
 import { Blueprint } from './blueprint.ts';
@@ -18,7 +18,7 @@ class PageRepository extends Repository<'ddl_pages', Tables> {
 const root = workspaceTempDir('marmeon-partial-indexes-');
 const modules: ModuleDefinition[] = [{ name: 'ddl', migrations: new URL('../__fixtures__/migrations/ddl/partial-indexes/', import.meta.url) }];
 
-describe.each(drivers)('a partial unique index on %s', (driver) => {
+describe.each(otherDrivers)('a partial unique index on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 

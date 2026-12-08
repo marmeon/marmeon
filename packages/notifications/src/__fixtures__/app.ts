@@ -19,11 +19,14 @@ import { tempDir, workspaceTempDir } from '../../../../scripts/test/temp-dir.js'
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
-export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
-/** MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test — the suites that use `driversWithMysql` name it themselves. */
+/**
+ * MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. The
+ * test files that use `drivers` name the variable themselves, which is what selects them for the MySQL project.
+ */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
-export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
-export type TestDriver = (typeof driversWithMysql)[number];
+/** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export type TestDriver = (typeof drivers)[number];
 
 export const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 export const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
@@ -134,7 +137,7 @@ export interface TestApp extends Application {
 }
 
 /** A fresh database per app: SQLite in memory, or a new Postgres database (dropped by `close()`). */
-async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void>; connections?: Connections }> {
+async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
   if (driver === 'mysql') return mysqlDatabase();
   if (driver === 'sqlite') return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
@@ -151,21 +154,13 @@ async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, 
   };
 }
 
-/**
- * An app cannot select MySQL yet (`DB_DRIVER` refuses it), so its own settings stay on SQLite and the container gets the `Connections` of a fresh
- * MySQL database instead: the store, the inbox, the queue and the transactions of the app all run on it.
- */
-async function mysqlDatabase(): Promise<{ env: Record<string, string>; connections: Connections; drop: () => Promise<void> }> {
+/** An app on `DB_DRIVER=mysql` on a fresh MySQL database: the store, the inbox and the transactions of the app all run on it. */
+async function mysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
   const fresh = await freshMysql();
-  const connections = new Connections({ connections: { default: { driver: 'mysql', url: fresh.url, poolMax: 4, managed: false } }, root: '/', logger: silent });
   return {
-    // The queue of an app cannot run on MySQL yet either: the tests that need a database queue are for the other drivers.
-    env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', QUEUE_DRIVER: 'sync' },
-    connections,
-    drop: async () => {
-      await connections.destroy();
-      await fresh.drop();
-    },
+    // The database of the test has no `jobs` table (the queue's stub migration is not run on it): the tests that need a database queue are for the other drivers.
+    env: { DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url, DB_POOL_MAX: '4', QUEUE_DRIVER: 'sync' },
+    drop: fresh.drop,
   };
 }
 
@@ -217,7 +212,7 @@ export async function freshMysql({ collation = 'utf8mb4_0900_bin', record = fals
 
 /**
  * An app with notifications, mail (faked), a queue (faked unless `queue: 'database'`) and the members resolver, migrated:
- * `notifications`, `jobs` (MySQL has no `jobs` table here: an app cannot select the database queue on it yet, and `queue: 'database'` is refused).
+ * `notifications`, `jobs` (MySQL has no `jobs` table here, and `queue: 'database'` is refused).
  */
 export async function notificationApp(
   driver: TestDriver,
@@ -237,7 +232,6 @@ export async function notificationApp(
     env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test' },
     override: (container) => {
       container.instance(Clock, clock);
-      if (database.connections) container.instance(Connections, database.connections);
       container.instance(Logger, options.logger ?? silent);
       container.instance(Mailer, mail);
       if (options.queue !== 'database') {

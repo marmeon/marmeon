@@ -13,6 +13,8 @@ import { watchMigrations } from './migrations/watch.ts';
 import { inspectionConnection } from './migrator-connection.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const USERS = '2026_01_01_000000_create_users_table.ts';
 const ACCOUNTS = '2026_01_05_000000_create_accounts_table.ts';
 /** Latency of the operating system's file events: the wait ends as soon as the event is handled. */

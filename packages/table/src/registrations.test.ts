@@ -15,6 +15,8 @@ import { pageOf } from './test-helpers/attached-page.ts';
 import type { TableData } from './client/index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const ADA = 1; // admin of team 1
 const EDSGER = 4; // exports, but is no admin
 

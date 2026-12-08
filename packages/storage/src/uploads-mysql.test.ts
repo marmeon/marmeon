@@ -316,23 +316,22 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('temporary uplo
     expect(await tables()).toEqual([UPLOADS_TABLE]);
   });
 
-  // An app cannot select MySQL yet (`DB_DRIVER` refuses it): its settings stay on SQLite and the container gets the `Connections` of the MySQL database.
+  // The app selects MySQL itself: `DB_DRIVER=mysql` on the database of the test, and the provider builds the uploads store on the connection it makes.
   async function app() {
     const database = await freshMysql();
     drops.push(database.drop);
-    const connections = mysqlConnections(database.url);
-    onTestFinished(() => connections.destroy());
     const silent = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
     const application = await createApplication(
       { root: freshDirectory(), discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider, HttpServiceProvider, StorageServiceProvider] },
       {
-        env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', UPLOADS_CONNECTION: 'default' },
+        env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: database.url, UPLOADS_CONNECTION: 'default' },
         override: (container) => {
           container.instance(Logger, silent);
-          container.instance(Connections, connections);
         },
       },
     );
+    const connections = application.container.make(Connections);
+    expect(connections.options().driver).toBe('mysql');
     return { application, connections };
   }
 

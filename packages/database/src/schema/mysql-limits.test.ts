@@ -2,7 +2,7 @@ import type { Application } from '@marmeon/core';
 import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { freshConnections, withMysql } from '../__fixtures__/databases.ts';
+import { freshConnections, MYSQL_URL } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
 import { runMigration } from '../migrations/run.ts';
 import { Migrator } from '../migrations/migrator.ts';
@@ -246,7 +246,7 @@ async function catalog(connections: Connections): Promise<string[]> {
   return rows.map((row) => row.line).sort();
 }
 
-withMysql('what MySQL refuses before the first statement of a plan, on the server', () => {
+describe.runIf(MYSQL_URL !== undefined)('what MySQL refuses before the first statement of a plan, on the server', () => {
   describe('refusals, a database for each', { timeout: 30_000 }, () => {
     // One database a case: what the setup makes is not seen by the next.
     it.each([...planRefusals, ...databaseRefusals].map(([name, setup, up, code, message]) => ({ name, setup, up, code, message })))('refuses $name with nothing sent and the database as it was', async ({ setup, up, code, message }) => {
@@ -664,7 +664,7 @@ withMysql('what MySQL refuses before the first statement of a plan, on the serve
   });
 });
 
-withMysql('a run of the migrator on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('a run of the migrator on MySQL', () => {
   describe('migrations', { timeout: 30_000 }, () => {
     // Made once the MySQL tests run: a file whose tests are all skipped does not remove what its top level made.
     let root = '';

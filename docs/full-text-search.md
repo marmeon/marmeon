@@ -224,7 +224,7 @@ To take a row out that stays, let `includes()` refuse it and call `index()`.
 With a provider driver that writes in the transaction, `search.index()` and `search.remove()` take no lock on MySQL, where they take
 one on Postgres. Drivers that write through the queue or after the commit are not affected: they read the rows again after they
 wrote, for `index()` and for `remove()`, and write once more while the rows changed.
-The `database` driver does not run on MySQL, and MySQL cannot be selected yet ([MySQL](database.md#mysql)).
+The `database` driver does not run on MySQL: a start with `SEARCH_DRIVER=database` on a MySQL default connection stops with [Q9](errors.md#server-error-codes) ([MySQL](database.md#mysql); MariaDB is not supported).
 
 Without a lock, two writes of one document can interleave. A write that read the row earlier can land after a newer write and
 overwrite it. A row that `includes()` now refuses can come back, and a removed document can return.
@@ -417,9 +417,9 @@ other query of your app; the `unavailable` failure is for search services outsid
 
 The `database` driver does not run on MySQL: MySQL's full-text search has no per-document language configuration and no weights that
 match the other drivers. A start with `SEARCH_DRIVER=database` on a MySQL default connection stops with
-[Q9](errors.md#server-error-codes). Use [Meilisearch](#meilisearch) there. MySQL cannot be selected yet
-([MySQL](database.md#mysql)). Once it can, the migration of the package makes `search_documents` and `search_rebuilds` on it, without
-the unique index and the text-search objects that only SQLite and Postgres use.
+[Q9](errors.md#server-error-codes). Use [Meilisearch](#meilisearch) there. The migration of the package
+makes `search_documents` and `search_rebuilds` on MySQL too, without the unique index and the text-search objects that only SQLite and
+Postgres use ([MySQL](database.md#mysql)).
 
 ### SQLite
 

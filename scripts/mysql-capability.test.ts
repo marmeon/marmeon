@@ -406,8 +406,8 @@ describe('the capability matrix: the drivers each feature runs on', () => {
       'packages/testing/src/database.ts': ["['sqlite' , 'pgsql' , 'mysql']"],
       // What the migrator and the schema builder write for each driver.
       'packages/database/src/schema/schema.ts': ["['sqlite' , 'pgsql' , 'mysql']"],
-      // `DB_DRIVER`: the door of an app, which takes no MySQL.
-      'packages/database/src/config.ts': ["['sqlite' , 'pgsql']"],
+      // `DB_DRIVER`: the door of an app, which takes all three.
+      'packages/database/src/config.ts': ["['sqlite' , 'pgsql' , 'mysql']"],
     });
   });
 
@@ -472,7 +472,8 @@ describe('the capability matrix: the proof of each feature on MySQL', () => {
     if (feature.shape) expect(scans.get(feature.shape.source)?.words, `${feature.shape.source} calls requireMysqlTables`).toContain('requireMysqlTables');
     const paragraph = section(feature.docs.page, feature.docs.anchor);
     expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
-    expect(/cannot be selected yet/.test(paragraph!), `${feature.docs.page}#${feature.docs.anchor} says that MySQL cannot be selected yet`).toBe(true);
+    expect(/cannot be selected yet/.test(paragraph!), `${feature.docs.page}#${feature.docs.anchor} still says that MySQL cannot be selected`).toBe(false);
+    expect(paragraph!.includes('Select MySQL with `DB_DRIVER=mysql`'), `${feature.docs.page}#${feature.docs.anchor} says how to select MySQL`).toBe(true);
     expect(paragraph!.includes('database.md#mysql'), `${feature.docs.page}#${feature.docs.anchor} links database.md#mysql`).toBe(true);
   });
 
@@ -483,7 +484,7 @@ describe('the capability matrix: the proof of each feature on MySQL', () => {
     }
     const paragraph = section(feature.docs.page, feature.docs.anchor);
     expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
-    expect(/cannot be selected yet/.test(paragraph!), `${feature.docs.page}#${feature.docs.anchor} says that MySQL cannot be selected yet`).toBe(true);
+    expect(/cannot be selected yet/.test(paragraph!), `${feature.docs.page}#${feature.docs.anchor} still says that MySQL cannot be selected`).toBe(false);
     expect(paragraph!.includes('database.md#mysql'), `${feature.docs.page}#${feature.docs.anchor} links database.md#mysql`).toBe(true);
   });
 
@@ -507,10 +508,9 @@ describe('the capability matrix: the places that refuse a driver', () => {
 
   it('names every `new UnsupportedDriverError(` and every D29 and Q9 code of the source, by file', () => {
     const sites = where((found) => found.refusals, (refusals) => refusals.unsupported + refusals.d29 + refusals.q9 > 0);
-    // Refusals of the whole driver: the door, the feature checks, the one-statement tools.
+    // Refusals of a whole driver: an unknown one at the door, the feature checks, the one-statement tools.
     const driver = {
-      'packages/database/src/config.ts': { unsupported: 1, d29: 1, q9: 0 }, // defineConnection: any driver but sqlite and pgsql, mysql included
-      'packages/database/src/mysql-pending.ts': { unsupported: 1, d29: 1, q9: 0 }, // the door of an app
+      'packages/database/src/config.ts': { unsupported: 1, d29: 1, q9: 0 }, // defineConnection: a driver that is none of sqlite, pgsql and mysql
       'packages/database/src/read-only-query.ts': { unsupported: 0, d29: 1, q9: 0 }, // db:query and the MCP query
       'packages/database/src/supported-driver.ts': { unsupported: 2, d29: 2, q9: 0 }, // requireDriver() and unknownDriver()
       'packages/cli/src/tinker/session.ts': { unsupported: 0, d29: 1, q9: 0 }, // a driver tinker does not know
@@ -576,24 +576,36 @@ describe('the capability matrix: the places that refuse a driver', () => {
     expect(result.ok ? undefined : result.error).toEqual({ kind: 'refused', message: MYSQL_QUERY_REFUSAL });
   });
 
-  it('keeps the door of an app shut: DB_DRIVER=mysql, a definition that names mysql and an overridden default are refused', async () => {
-    const boot = (config: unknown[], override?: (container: never) => void) =>
-      createApplication({ root: tempDir('marmeon-mysql-capability-'), discover: false, providers: [DatabaseServiceProvider], config: config as never }, { env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, override: (container) => override?.(container as never) });
+  it('opens the door of an app: DB_DRIVER=mysql with a database, a definition that names mysql and an overridden default boot', async () => {
+    const boot = (config: unknown[], environment: Record<string, string>, override?: (container: never) => void) =>
+      createApplication({ root: tempDir('marmeon-mysql-capability-'), discover: false, providers: [DatabaseServiceProvider], config: config as never }, { env: environment, override: (container) => { container.instance(Logger, silent); override?.(container as never); } });
+    const sqlite = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
 
-    const envError = await resolveConfig([DatabaseConfig], { DB_DRIVER: 'mysql' }).then(() => undefined, (caught: unknown) => caught);
-    expect(envError).toBeInstanceOf(ConfigError);
-    expect((envError as Error).message).toContain('DB_DRIVER');
+    const resolved = await resolveConfig([DatabaseConfig], { DB_DRIVER: 'mysql', DB_DATABASE: 'app' });
+    expect(resolved.get(DatabaseConfig)).toMatchObject({ default: { driver: 'mysql', url: 'mysql://root@127.0.0.1:3306/app' } });
+    const byEnv = await boot([], { DB_DRIVER: 'mysql', DB_DATABASE: 'app', DB_USERNAME: 'app' });
+    expect(byEnv.container.make(Connections).options('default')).toMatchObject({ driver: 'mysql', url: 'mysql://app@127.0.0.1:3306/app' });
+    await byEnv.shutdown?.();
 
-    const definition = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'mysql' as never, url }) });
-    expect(() => definition.resolve({})).toThrow(new UnsupportedDriverError('[marmeon:D29] The connection "reporting" names the driver "mysql"; use sqlite or pgsql.'));
+    // Without a database name the start fails, and it names the variable.
+    const noDatabase = await resolveConfig([DatabaseConfig], { DB_DRIVER: 'mysql' }).then(() => undefined, (caught: unknown) => caught);
+    expect(noDatabase).toBeInstanceOf(ConfigError);
+    expect((noDatabase as Error).message).toContain('DB_DATABASE');
 
-    const byDefault = await boot([], (container: any) => container.instance(DatabaseConfig, { default: { driver: 'mysql', url } })).then(() => undefined, (caught: unknown) => caught);
-    expect(byDefault).toBeInstanceOf(UnsupportedDriverError);
-    expect((byDefault as Error).message).toBe('[marmeon:D29] The connection "default" names the driver "mysql"; use sqlite or pgsql.');
+    const definition = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'mysql', url }) });
+    expect(definition.resolve({})).toEqual({ driver: 'mysql', url });
+    const named = await boot([{ ...defineConfig('database.analytics', { env: env({}), resolve: () => ({ driver: 'mysql', url }) }), connection: 'analytics' }], sqlite);
+    expect(named.container.make(Connections).options('analytics')).toEqual({ driver: 'mysql', url });
+    await named.shutdown?.();
 
-    const byHand = { ...defineConfig('database.analytics', { env: env({}), resolve: () => ({ driver: 'mysql', url }) }), connection: 'analytics' };
-    const named = await boot([byHand]).then(() => undefined, (caught: unknown) => caught);
-    expect((named as Error).message).toBe('[marmeon:D29] The connection "analytics" names the driver "mysql"; use sqlite or pgsql.');
+    const byDefault = await boot([], sqlite, (container: any) => container.instance(DatabaseConfig, { default: { driver: 'mysql', url } }));
+    expect(byDefault.container.make(Connections).options('default')).toEqual({ driver: 'mysql', url });
+    await byDefault.shutdown?.();
+
+    // A driver that is none of the three is still refused, with D29.
+    const unknown = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'mariadb' as never, url }) });
+    expect(() => unknown.resolve({})).toThrow(UnsupportedDriverError);
+    expect(() => unknown.resolve({})).toThrow(/^\[marmeon:D29\] The connection "reporting" names the driver "mariadb"; use sqlite, pgsql or mysql\./);
   });
 
   it('takes a MySQL connection in a Connections built directly: that is the way the tests reach it', async () => {

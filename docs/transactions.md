@@ -145,7 +145,7 @@ A savepoint has no isolation level of its own, so `isolationLevel` on a nested `
 
 ## On MySQL
 
-MySQL cannot be selected yet (see [MySQL](database.md#mysql)); this is how a transaction behaves on it. The server ends a transaction on its
+Select MySQL with `DB_DRIVER=mysql` (see [MySQL](database.md#mysql)); this is how a transaction behaves on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). The server ends a transaction on its
 own in several cases, and Marmeon turns every case it can see into an error, so that no statement runs outside a transaction by accident:
 
 - **A deadlock rolls the whole transaction back**, not the statement. After the error, MySQL runs the next statement of your callback

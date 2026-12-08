@@ -2,7 +2,7 @@ import type { Application } from '@marmeon/core';
 import { Output } from 'marmeon';
 import { Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { freshConnections, freshDatabase, MYSQL_URL, silent, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, freshDatabase, MYSQL_URL, silent } from './__fixtures__/databases.ts';
 import { DbShowCommand } from './commands/db-show.ts';
 import type { ConnectionOptions } from './config.ts';
 import { Connections } from './connections.ts';
@@ -41,7 +41,7 @@ const RELATION_TABLES = [
   'create table categories (id bigint primary key auto_increment, parent_id bigint null, constraint foreign key (parent_id) references categories (id) on delete set null)',
 ];
 
-withMysql('the catalog of MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('the catalog of MySQL', () => {
   beforeAll(() => {
     root = workspaceTempDir('marmeon-mysql-catalog-app-');
   });

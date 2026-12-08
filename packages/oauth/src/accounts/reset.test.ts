@@ -14,6 +14,8 @@ import { marked } from '../test-helpers/social-accounts.ts';
 import { SocialAccountsServiceProvider } from './provider.ts';
 import { SocialAccountStore } from './store.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 // The migrations of the auth package's own tests (its tables) and the stub of this one.
 const AUTH_TABLES = new URL('../../../auth/src/__fixtures__/migrations/', import.meta.url);
 const STUB = new URL('../../stubs/migrations/', import.meta.url);
@@ -73,7 +75,6 @@ class TestAppProvider implements ServiceProvider {
   }
 }
 
-// Not run on MySQL yet: a booted app needs the stores of the auth package, which wait for MySQL themselves.
 describe.each(drivers)('a password reset on a booted app on %s removes the linked provider accounts of an unconfirmed account', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};

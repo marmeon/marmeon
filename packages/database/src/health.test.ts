@@ -12,7 +12,7 @@ import { DatabaseServiceProvider } from './provider.ts';
 import { sql } from 'kysely';
 import { SchemaRequirements } from './schema-requirements.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { freshConnections, silent as quiet, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, silent as quiet, MYSQL_URL } from './__fixtures__/databases.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const root = tempDir('marmeon-db-health-');
@@ -53,7 +53,7 @@ describe('the database health check', () => {
 });
 
 // On MySQL (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`): a pooled connection answers readiness, and one that cannot be reached is named.
-withMysql('the database health check on a mysql connection', () => {
+describe.runIf(MYSQL_URL !== undefined)('the database health check on a mysql connection', () => {
   it('answers `select 1` on the connection, and fails naming a connection that is unreachable', { timeout: 30_000 }, async () => {
     const { connections, close } = await freshConnections('mysql');
     try {
@@ -73,7 +73,7 @@ withMysql('the database health check on a mysql connection', () => {
 });
 
 // A migration that did not finish keeps the code of its refusal on readiness: D32, not the D1 of the other states.
-withMysql('the database health check after a MySQL migration stopped halfway', () => {
+describe.runIf(MYSQL_URL !== undefined)('the database health check after a MySQL migration stopped halfway', () => {
   it('fails with D32 and names the migration', async () => {
     const { connections, close } = await freshConnections('mysql');
     try {

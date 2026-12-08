@@ -2,7 +2,7 @@ import { ConsoleLogger, ok, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, isUniqueViolation, sql } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { freshMysqlDatabase, hashShapeMigrations, migratedConnections, withMysql } from './__fixtures__/databases.ts';
+import { freshMysqlDatabase, hashShapeMigrations, migratedConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
 import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, VERIFIED_SESSION_KEY } from './auth.ts';
@@ -27,7 +27,7 @@ const HOUR = 3_600_000;
 const KEY = 'k'.repeat(40);
 
 // The cases that need a MySQL server: they run when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`). The contract the stores share is in the suites that run on every driver.
-withMysql('the auth stores on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
   let connections: Connections;
   let other: Connections;
   let close: () => Promise<void>;

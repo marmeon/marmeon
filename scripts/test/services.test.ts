@@ -229,17 +229,23 @@ describe('this repository', () => {
 
   it('runs every test file that uses the MySQL helpers on MySQL: such a file names the variable itself, since the helper spells it in pieces', () => {
     // In pieces: this file would be one of the files it looks for.
-    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'}|queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'}|mysql${'Uploads'}|fresh${'Mysql'}|uploads${'Migrator'}|notifications${'Migrator'}|upload${'Drivers'}|uploads${'Database'})\\b`);
+    const helpers = new RegExp(`\\b(?:queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'}|mysql${'Uploads'}|fresh${'Mysql'}|uploads${'Migrator'}|notifications${'Migrator'}|upload${'Drivers'}|uploads${'Database'})\\b`);
     const using = candidates.filter((file) => file !== 'scripts/test/services.test.ts' && helpers.test(readFileSync(join(repo, file), 'utf8')));
     expect(using.length).toBeGreaterThan(5);
     expect(using.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
+  });
+
+  it('runs every test file that takes `drivers` from a fixture on MySQL: with the variable set, the list has mysql in it, and the other projects hold a tripwire there', () => {
+    const importing = candidates.filter((file) => /import \{[^}]*\bdrivers\b[^}]*\} from '[^']*__fixtures__\//.test(readFileSync(join(repo, file), 'utf8')));
+    expect(importing.length).toBeGreaterThan(30);
+    expect(importing.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
   });
 
   it('runs the table suite that has MySQL cases on MySQL: its fixture spells the variable in pieces, the test names it', () => {
     expect(selection.get('packages/table/src/search-drivers.test.ts')!.has('mysql')).toBe(true);
     // The fixture's helper is one of the names the check above looks for, so every table test that uses it is checked there.
     const fixture = readFileSync(join(repo, 'packages/table/src/__fixtures__/app.ts'), 'utf8');
-    expect(fixture).toContain(`export const drivers${'With'}Mysql`);
+    expect(fixture).toContain('export const drivers:');
     expect(fixture).not.toContain(SERVICE_VARIABLES.mysql);
   });
 

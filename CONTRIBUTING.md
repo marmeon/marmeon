@@ -152,7 +152,7 @@ pnpm test:pgsql   # MARMEON_TEST_PGSQL_URL, DB_DRIVER=pgsql and DB_URL → postg
 pnpm test:redis   # MARMEON_TEST_REDIS_URL=redis://127.0.0.1:56379
 pnpm test:s3      # MARMEON_TEST_S3_ENDPOINT=http://127.0.0.1:56333
                   # (MARMEON_TEST_S3_KEY / MARMEON_TEST_S3_SECRET default to the compose identity)
-pnpm test:mysql   # MARMEON_TEST_MYSQL_URL=mysql://root:secret@127.0.0.1:53306/marmeon (MySQL 8.4)
+pnpm test:mysql   # MARMEON_TEST_MYSQL_URL=mysql://root:secret@127.0.0.1:53306/marmeon (MySQL 8.4; CI also runs 9)
 ```
 
 Each of them runs only the test files that use its service, not the whole suite again. `scripts/test/services.ts` derives the
@@ -166,6 +166,10 @@ specifier, so import a `__fixtures__` file relatively; the selection throws on a
   `@marmeon/database` (`DB_DRIVER` from the environment wins over the app's `.env`); a test or helper starts a nested Vitest
   (its refresh tests inherit `DB_DRIVER`).
 - **Redis**, **S3** and **MySQL**: a file reads `MARMEON_TEST_REDIS_URL`, `MARMEON_TEST_S3_ENDPOINT` or `MARMEON_TEST_MYSQL_URL`.
+
+A suite that loops over `drivers` of a fixture runs on every server whose variable is set. The fixture spells the MySQL variable in pieces, so such a file
+names `MARMEON_TEST_MYSQL_URL` itself (a comment is enough); `scripts/test/services.test.ts` checks it. A suite whose statements are SQLite's and Postgres's
+SQL loops over `otherDrivers` instead, and MySQL has its own cases in the `mysql-*.test.ts` files.
 
 Each project gets tripwire values for the services its files were not selected for: `DB_DRIVER=pgsql` with a Postgres URL, a Redis URL, an S3
 endpoint and a MySQL URL on `not-selected-for-test-….invalid` hosts (which never resolve), so a file that reaches a service the rules do not

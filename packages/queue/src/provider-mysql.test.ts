@@ -3,7 +3,7 @@ import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { CliServiceProvider } from 'marmeon';
 import * as v from 'valibot';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { QueueWorkCommand } from './commands/work.ts';
 import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from './commands/failed.ts';
@@ -30,20 +30,14 @@ class BrokenJob {
   }
 }
 
-// An app cannot select MySQL yet: the default connection is made to answer as one, and everything else is the real thing.
+// An app that selects MySQL with `DB_DRIVER=mysql`: the store the provider makes runs on it.
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('QUEUE_DRIVER=database on MySQL, with the driver and the failed-job store the provider makes', () => {
   let app: Application;
   let drop: () => Promise<void>;
-  let restore: () => void;
 
   beforeAll(async () => {
     const fresh = await freshMysql([QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION, QUEUE_BATCHES_MIGRATION]);
     drop = fresh.close;
-    const options = Connections.prototype.options;
-    const spy = vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url: fresh.url, managed: false, poolMax: 10 } as never) : options.call(this, name);
-    });
-    restore = () => spy.mockRestore();
     app = await createApplication(
       {
         root: workspaceTempDir('marmeon-queue-provider-mysql-'),
@@ -52,7 +46,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('QUEUE_DRIVER=d
         modules: [{ name: 'test', jobs: [OkJob, BrokenJob] }],
       },
       {
-        env: { APP_KEY: generateKey(), QUEUE_DRIVER: 'database', QUEUE_FAILED_DRIVER: 'database', DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' },
+        env: { APP_KEY: generateKey(), QUEUE_DRIVER: 'database', QUEUE_FAILED_DRIVER: 'database', DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url, NODE_ENV: 'test' },
         override: (container) => container.instance(Logger, silent),
       },
     );
@@ -62,7 +56,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('QUEUE_DRIVER=d
     try {
       await app?.shutdown();
     } finally {
-      restore?.();
       await drop?.();
     }
   });

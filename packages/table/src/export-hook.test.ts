@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { AuditedTable, drivers, endpoint, tableApp, type TableTestApp } from './__fixtures__/app.ts';
 import { exportCsv } from './index.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const ADA = 1; // admin of team 1: sees e-mails, exports
 const ALAN = 2; // sees the table, may not export
 const EDSGER = 4; // exports, sees no e-mails

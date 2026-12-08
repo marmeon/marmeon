@@ -75,7 +75,7 @@ export const FAILED_DATABASE_DRIVER = {
 };
 
 /**
- * The drivers the SQL of the database queue is written for: the gate ({@link DATABASE_QUEUE_DRIVERS}). An app cannot select MySQL yet; see `docs/database.md#mysql`.
+ * The drivers the SQL of the database queue is written for: the gate ({@link DATABASE_QUEUE_DRIVERS}). See `docs/database.md#mysql`.
  */
 export type QueueSqlDriver = 'sqlite' | 'pgsql' | 'mysql';
 

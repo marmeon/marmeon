@@ -65,7 +65,7 @@ export async function importMysql2(load: () => Promise<Mysql2> = () => import('m
 }
 
 /** The query parameters of a MySQL URL that Marmeon passes on; any other is refused, so a URL cannot switch on `multipleStatements` or the client's flags. */
-const PARAMETERS = ['ssl-mode', 'ssl-ca', 'ssl-cert', 'ssl-key', 'connect_timeout', 'socket'] as const;
+export const MYSQL_URL_PARAMETERS = ['ssl-mode', 'ssl-ca', 'ssl-cert', 'ssl-key', 'connect_timeout', 'socket'] as const;
 
 /** The options of `mysql2` a URL could try to set, the ones a refusal may name. */
 const MYSQL2_OPTIONS = [
@@ -82,24 +82,38 @@ const FILES = { 'ssl-ca': 'ca', 'ssl-cert': 'cert', 'ssl-key': 'key' } as const;
 /** Largest `connect_timeout` in seconds a timer can wait (2^31 - 1 milliseconds). */
 const MAX_CONNECT_TIMEOUT_SECONDS = 2_147_483;
 
+/** What a MySQL URL says once it passed {@link parseMysqlUrl}: its parts as `mysql2` takes them, the parameters it carries and the TLS mode it asks for. */
+export interface ParsedMysqlUrl {
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly password: string;
+  readonly database: string;
+  /** The URL's query parameters, each given once. */
+  readonly given: ReadonlyMap<string, string>;
+  /** `ssl-mode` in upper case, when the URL has one. */
+  readonly mode: string | undefined;
+  /** `connect_timeout` as written, in seconds. */
+  readonly seconds: string | undefined;
+}
+
 /**
- * What `mysql2` is given for `url`, spelled out: the URL's parts, the TLS it asks for, and none of what a URL could otherwise switch on
- * (`mysql2` takes every query parameter as an option, `multipleStatements` and `flags` among them). `ssl-mode` is one of DISABLED,
- * REQUIRED (encrypted, not verified), VERIFY_CA and VERIFY_IDENTITY, with `ssl-ca`, `ssl-cert` and `ssl-key` as file paths; without it the
- * connection is not encrypted. Throws a `TypeError` for any other parameter, never quoting a value (it may be a password). The
- * connect timeout is `override`, else `connect_timeout` (seconds) of the URL, else {@link CONNECT_TIMEOUT_MS}.
- *
- * Values come back as on the other drivers: `bigint` columns as numbers (see `typeCast`), dates and times as text.
+ * Reads and checks a MySQL URL without touching a file or the network: what opening a connection refuses, and so what a start refuses
+ * ({@link mysqlConnection} calls it, so does the configuration). Throws a `TypeError` for a URL that is none, a missing host, any
+ * parameter Marmeon does not pass on (`mysql2` takes every query parameter as an option, `multipleStatements` and `flags` among them),
+ * a parameter given twice, a `connect_timeout` that is not whole seconds, an unknown `ssl-mode`, `ssl-ca`, `ssl-cert` or `ssl-key`
+ * without a mode that uses them, and `VERIFY_IDENTITY` with an IP address as the host. A message never quotes the URL or a value (it
+ * may be a password).
  */
-export function mysqlConnection(url: string, override?: number): import('mysql2').PoolOptions & { connectTimeout: number } {
+export function parseMysqlUrl(url: string): ParsedMysqlUrl {
   const parsed = URL.parse(url);
   if (parsed === null || parsed.protocol !== 'mysql:' || parsed.hostname === '') throw new TypeError('The MySQL connection needs a mysql:// URL with a host.');
   const given = new Map<string, string>();
   for (const key of new Set(parsed.searchParams.keys())) {
-    if (!(PARAMETERS as readonly string[]).includes(key)) {
+    if (!(MYSQL_URL_PARAMETERS as readonly string[]).includes(key)) {
       // A name is only quoted when it is one of mysql2's options: a URL whose `?` begins a password has no parameter names to quote.
       const named = MYSQL2_OPTIONS.includes(key) ? ` ${JSON.stringify(key)}` : '';
-      throw new TypeError(`The URL of a MySQL connection has a query parameter${named} that Marmeon does not pass on; it takes ${PARAMETERS.join(', ')}.`);
+      throw new TypeError(`The URL of a MySQL connection has a query parameter${named} that Marmeon does not pass on; it takes ${MYSQL_URL_PARAMETERS.join(', ')}.`);
     }
     const values = parsed.searchParams.getAll(key);
     if (values.length > 1) throw new TypeError(`The URL of a MySQL connection names ${key} more than once.`);
@@ -114,22 +128,43 @@ export function mysqlConnection(url: string, override?: number): import('mysql2'
     throw new TypeError(`The ssl-mode in the URL of a MySQL connection is one of ${SSL_MODES.join(', ')}.`);
   }
   // The host as mysql2 gets it: decoded (`127%2E0%2E0%2E1` is an address).
-  const named = decodeURIComponent(parsed.hostname.startsWith('[') ? parsed.hostname.slice(1, -1) : parsed.hostname);
+  const host = decodeURIComponent(parsed.hostname.startsWith('[') ? parsed.hostname.slice(1, -1) : parsed.hostname);
   // `mysql2` looks no name up for an address, so there is nothing to check a certificate's name against.
-  if (mode === 'VERIFY_IDENTITY' && isIP(named) !== 0) {
+  if (mode === 'VERIFY_IDENTITY' && isIP(host) !== 0) {
     throw new TypeError("The URL of a MySQL connection has ssl-mode=VERIFY_IDENTITY with an IP address as its host: use the server's name, or VERIFY_CA.");
   }
   const files = Object.keys(FILES).filter((key) => given.has(key));
   if (files.length > 0 && (mode === undefined || mode === 'DISABLED')) {
     throw new TypeError(`The URL of a MySQL connection has ${files.join(', ')} but no ssl-mode that uses it: set ssl-mode to REQUIRED, VERIFY_CA or VERIFY_IDENTITY.`);
   }
-  const host = parsed.hostname.startsWith('[') ? parsed.hostname.slice(1, -1) : parsed.hostname;
   return {
-    host: decodeURIComponent(host),
+    host,
     port: parsed.port === '' ? 3306 : Number(parsed.port),
     user: decodeURIComponent(parsed.username),
     password: decodeURIComponent(parsed.password),
     database: decodeURIComponent(parsed.pathname.slice(1)),
+    given,
+    mode,
+    seconds,
+  };
+}
+
+/**
+ * What `mysql2` is given for `url`, spelled out: the URL's parts ({@link parseMysqlUrl}, which throws a `TypeError` for what it refuses),
+ * the TLS it asks for, and none of what a URL could otherwise switch on. `ssl-mode` is one of DISABLED, REQUIRED (encrypted, not
+ * verified), VERIFY_CA and VERIFY_IDENTITY, with `ssl-ca`, `ssl-cert` and `ssl-key` as file paths, read here; without a mode the
+ * connection is not encrypted. The connect timeout is `override`, else `connect_timeout` (seconds) of the URL, else {@link CONNECT_TIMEOUT_MS}.
+ *
+ * Values come back as on the other drivers: `bigint` columns as numbers (see `typeCast`), dates and times as text.
+ */
+export function mysqlConnection(url: string, override?: number): import('mysql2').PoolOptions & { connectTimeout: number } {
+  const { host, port, user, password, database, given, mode, seconds } = parseMysqlUrl(url);
+  return {
+    host,
+    port,
+    user,
+    password,
+    database,
     ...(given.has('socket') ? { socketPath: given.get('socket')! } : {}),
     ...(mode === undefined || mode === 'DISABLED' ? {} : { ssl: tls(mode, given) }),
     connectTimeout: override ?? (seconds === undefined ? CONNECT_TIMEOUT_MS : Number(seconds) * 1000),

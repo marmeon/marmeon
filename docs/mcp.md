@@ -189,7 +189,7 @@ A database connection of the app: the document of [`marmeon db:show --json`](dat
 The command is fixed apart from one token, `--database=<connection>`, which is checked against the pattern first.
 
 The document: `{ "format": 1, "database": true, "connection": "default", "driver": "sqlite", "server": "SQLite 3.50.4", "tables": [{ "name": "users", "schema": null, "columns": 4, "rows": 3 }], "total": 1, "truncated": false, "warnings": [] }`.
-`driver` is `sqlite` or `pgsql`; `schema` is `null` on SQLite. `total` counts the tables that matched `table`, `truncated` says that `limit` cut the list. The tool copies the fields it knows and leaves out `target`, the text that says where the connection points, so the
+`driver` is `sqlite`, `pgsql` or `mysql`; `schema` is `null` on SQLite and MySQL. `total` counts the tables that matched `table`, `truncated` says that `limit` cut the list. The tool copies the fields it knows and leaves out `target`, the text that says where the connection points, so the
 configuration stays out of the answer; `marmeon db:show` in a terminal shows it. A document of another `format` is an error that says to update `marmeon`. When the command fails, for example because the database is unreachable
 or the connection is not defined, the error says only that it failed with its exit code and to run `marmeon db:show` in a terminal, because its message can name the host, the user, the database or the path of the file, which is what `target` withholds. The call is stopped after 120 seconds.
 
@@ -255,7 +255,7 @@ the message of the command. The call is stopped after 120 seconds. Like `routes`
 
 ### `query`
 
-One read-only SQL query on a connection of the app: [`marmeon db:query --json`](database.md#querying-a-connection) run in a child process, its rows returned. The database keeps the query read-only (SQLite opens the file read-only, Postgres runs it in a read-only transaction), which is why the tool is announced as read-only. The command runs in development and test only, and the tool starts the app once.
+One read-only SQL query on a connection of the app: [`marmeon db:query --json`](database.md#querying-a-connection) run in a child process, its rows returned. The database keeps the query read-only (SQLite opens the file read-only, Postgres runs it in a read-only transaction), which is why the tool is announced as read-only. A MySQL connection is refused with [D29](errors.md#server-error-codes): the check that keeps a query read-only is not written for it. The command runs in development and test only, and the tool starts the app once.
 
 | Input | |
 | --- | --- |

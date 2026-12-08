@@ -1,6 +1,6 @@
 import { Application, Container, type ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import { ApiKeyFactory, ArticleFactory, define, SluggedArticleFactory, UserFactory } from './__fixtures__/factories.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Connections, Factories, Migrator, PendingFactory, Repository, secret, type SeedContext } from './index.ts';
@@ -49,7 +49,7 @@ const modules: ModuleDefinition[] = [
 ];
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('factories and seeders on %s', (driver) => {
+describe.each(drivers)('factories and seeders on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let factories: Factories;

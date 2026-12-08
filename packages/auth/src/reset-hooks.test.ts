@@ -1,7 +1,7 @@
 import { Container, inTransaction, SystemClock } from '@marmeon/core';
 import { sql, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { NewPassword } from './new-password.ts';
 import { DatabasePasswordResetTokens } from './password-reset.ts';
 import { onPasswordReset, sealPasswordResetHooks, type PasswordResetHook } from './reset-hooks.ts';
@@ -30,7 +30,7 @@ describe('claiming a password reset hook', () => {
   });
 });
 
-describe.each(driversWithMysql)('a password reset runs the claimed hooks in its transaction on %s', (driver) => {
+describe.each(drivers)('a password reset runs the claimed hooks in its transaction on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const own = setsOf('app').own;

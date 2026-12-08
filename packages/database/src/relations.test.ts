@@ -1,6 +1,6 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, paginate, type Connections, type Json, type QueryEvent } from './index.ts';
 import { joinKeys, relationCondition, relationSelection, RelationsPlugin, textOf, unionsOf } from './relations.ts';
@@ -14,7 +14,7 @@ const modules: ModuleDefinition[] = [
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('relations on %s', (driver) => {
+describe.each(drivers)('relations on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<FixtureTables>;
@@ -407,7 +407,7 @@ describe.each(driversWithMysql)('relations on %s', (driver) => {
 });
 
 // SQLite stores bytes as a blob and has no JSON form of them; the two servers write them into JSON, each in its own way.
-describe.each(driversWithMysql.filter((driver) => driver !== 'sqlite'))('bytes in a relation on %s', (driver) => {
+describe.each(drivers.filter((driver) => driver !== 'sqlite'))('bytes in a relation on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<any>;
@@ -441,7 +441,7 @@ describe.each(driversWithMysql.filter((driver) => driver !== 'sqlite'))('bytes i
   });
 });
 
-describe.runIf(driversWithMysql.includes('mysql' as never))('the keys a relation joins on MySQL', () => {
+describe.runIf(drivers.includes('mysql' as never))('the keys a relation joins on MySQL', () => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<any>;

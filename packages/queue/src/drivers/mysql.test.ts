@@ -9,7 +9,7 @@ import { DEADLOCK_ATTEMPTS } from '@marmeon/database/internal';
 import { COMPOSITION_TABLE_SHAPES, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
-// (a `jobs` table with or without the priority column; an app cannot select MySQL for the queue yet, so these suites drive the driver and the failed store directly).
+// (a `jobs` table with or without the priority column; these suites drive the driver and the failed store directly).
 const MYSQL = process.env.MARMEON_TEST_MYSQL_URL !== undefined;
 
 type MysqlQueue = QueueUnderTest<MysqlTarget | QueueUnderTest['target']>;

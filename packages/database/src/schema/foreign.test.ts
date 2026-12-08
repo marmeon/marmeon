@@ -8,6 +8,8 @@ import { planOf } from './plan.ts';
 import { applyPlan, emptyProjection, factsOf, type SchemaProjection } from './projection.ts';
 import type { Schema } from './schema.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 type Up = (schema: Schema) => void;
 
 const project = (...ups: Up[]): SchemaProjection =>

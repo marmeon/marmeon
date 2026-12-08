@@ -6,6 +6,8 @@ import { Connections } from './connections.ts';
 import { isServerError, LATE_FAILURE, releasedOpen, UNCLOSED_LEVEL } from './driver.ts';
 import { Repository } from './index.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 class NoteRepository extends Repository<'notes', any> {
   static table = 'notes' as const;
 }
@@ -217,7 +219,8 @@ describe.each(drivers)('a statement that fails inside a transaction and is caugh
     expect(await labels()).toEqual(['taken', 'after']);
   });
 
-  it('a commit that fails (a deferred constraint) rejects with its own error and leaves the connection usable', async () => {
+  // MySQL has no deferred constraints: its foreign keys are checked at the statement.
+  it.skipIf(driver === 'mysql')('a commit that fails (a deferred constraint) rejects with its own error and leaves the connection usable', async () => {
     await sql`create table if not exists parents (id integer primary key)`.execute(connections.get());
     await sql`create table if not exists children (id integer primary key, parent integer references parents (id) deferrable initially deferred)`.execute(connections.get());
     const outcome = await settle(

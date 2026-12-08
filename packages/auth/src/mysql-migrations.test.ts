@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ConsoleLogger, type Application, type Logger } from '@marmeon/core';
 import { Connections, Migrator, sql } from '@marmeon/database';
-import { beforeAll, expect, it } from 'vitest';
-import { freshMysqlDatabase, withMysql } from './__fixtures__/databases.ts';
+import { describe, beforeAll, expect, it } from 'vitest';
+import { freshMysqlDatabase, MYSQL_URL } from './__fixtures__/databases.ts';
 import { existingAppKit, newAppKit } from './__fixtures__/kit.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -45,7 +45,7 @@ const SETS = [
   { name: 'the stub migrations of the package', modules: ['../../stubs/migrations'], tables: ['sign_ins', 'users'], before: ['create table users (id bigint not null auto_increment primary key)'] },
 ] as const;
 
-withMysql('the auth migrations on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('the auth migrations on MySQL', () => {
   let newKit: URL;
   let existingKit: URL;
   beforeAll(() => {

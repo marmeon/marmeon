@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { drivers, inputFactories, tableApp, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
 import { action, bulk } from './define.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 let open: TableTestApp | undefined;
 afterEach(async () => {
   await open?.close();

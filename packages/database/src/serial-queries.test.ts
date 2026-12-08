@@ -10,6 +10,8 @@ import { InfrastructureDriver } from './infrastructure.ts';
 import { controlOf } from './mysql-transaction-control.ts';
 import type { Connections } from './index.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 // One query at a time per connection: a transaction's connection and a test's isolated one are shared by everything
 // running inside them — `Promise.all` over a page's props, two requests of a test. `pg` warns about a query sent while another is
 // under way ("client.query() when the client is already executing a query") and pg 9 refuses it.

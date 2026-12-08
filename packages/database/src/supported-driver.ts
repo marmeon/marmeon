@@ -20,7 +20,7 @@ export function requireDriver<const S extends readonly ConnectionOptions['driver
 
 /** The message for a driver that the types do not name: a connection built around `defineConnection`, or a cast, can carry one. */
 export function unknownDriverMessage(driver: unknown): string {
-  return withCode('D29', `The database driver ${JSON.stringify(driver)} is not one Marmeon knows; use sqlite or pgsql.`);
+  return withCode('D29', `The database driver ${JSON.stringify(driver)} is not one Marmeon knows; use sqlite, pgsql or mysql.`);
 }
 
 /**

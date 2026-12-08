@@ -893,10 +893,8 @@ read (a table without the (`provider`, `provider_id`) unique index, or a column 
 
 ## MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)), so no app runs social accounts on it today. The tests run the store on a MySQL
-connection already: the accounts store, linking and unlinking, signing in and the stub migration of the `social_accounts` table, up and
-down. The flows through a booted app's authentication (the claim of a session, a password reset, a confirmation) run in the tests on SQLite
-and Postgres only, because a booted app cannot select MySQL yet.
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); social accounts run on it: the accounts store, linking and unlinking,
+signing in and the stub migration of the `social_accounts` table, up and down. MariaDB is not supported ([D28](errors.md#server-error-codes)).
 
 The store compares `provider` and the provider's ID exactly, whatever the collation of the column: a row the database hands back for another
 spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).

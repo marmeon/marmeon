@@ -2,6 +2,7 @@ import { printable, withCode } from '@marmeon/core/internal';
 import { sql, type ColumnDefinitionBuilder, type Kysely } from 'kysely';
 import { tableColumns, type CatalogQuery } from './introspection.ts';
 import type { Driver } from './schema/blueprint.ts';
+import { refusalFold } from './mysql-names.ts';
 import { unknownDriver } from './supported-driver.ts';
 
 // Whether the database has the migrations the code knows. The schema itself comes from the migrations (the projection), so this is
@@ -51,7 +52,7 @@ const UNRELEASED_TABLE = 'marmeon_migrations';
  * {@link INTERRUPTION_TABLE}, which is the app's own name on SQLite and Postgres.
  */
 export function isMigratorTable(name: string, driver: Driver | undefined): boolean {
-  const lower = name.toLowerCase();
+  const lower = driver === 'mysql' ? refusalFold(name) : name.toLowerCase();
   return lower === MIGRATIONS_TABLE || lower === LOCK_TABLE || (driver === 'mysql' && lower === INTERRUPTION_TABLE);
 }
 

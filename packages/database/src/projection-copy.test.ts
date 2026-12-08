@@ -7,6 +7,8 @@ import { Connections, MigrationStateError, Migrator, Repository } from './index.
 import type { ProjectedTable, SchemaProjection } from './schema/projection.ts';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const fixtures = (name: string) => new URL(`./__fixtures__/migrations/${name}/`, import.meta.url);
 const modules: ModuleDefinition[] = [
   { name: 'accounts', migrations: fixtures('accounts') },

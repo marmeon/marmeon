@@ -6,6 +6,8 @@ import { endpointOf } from './tables.ts';
 import { MemberPolicy } from './__fixtures__/policies.ts';
 import { action, column, defineTable, exportCsv, type DataTable } from './index.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const table = (options: { authorized: boolean }): DataTable =>
   defineTable({
     name: 'rows',

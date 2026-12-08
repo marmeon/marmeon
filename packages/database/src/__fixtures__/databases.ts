@@ -1,6 +1,5 @@
 import { ConsoleLogger, type Application, type Logger, type ModuleDefinition } from '@marmeon/core';
 import { Kysely, sql } from 'kysely';
-import { describe } from 'vitest';
 import { Connections } from '../connections.ts';
 import type { ConnectionOptions } from '../config.ts';
 import { createMigrationsTable } from '../migration-state.ts';
@@ -11,20 +10,16 @@ import { TypeGenerator } from '../types-gen/generator.ts';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`docker compose up -d`, then `pnpm test:pgsql`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
-export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
-export type TestDriver = (typeof drivers)[number];
-
 /**
- * MySQL runs when the variable named in `test:mysql` is set (`docker compose up -d --wait mysql`, then `pnpm test:mysql`). Spelled in
- * parts: a file that only imports this module is not a MySQL test. The file that runs on MySQL names the variable itself.
+ * MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. The
+ * test files that use `drivers` name the variable themselves, which is what selects them for the MySQL project.
  */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
-
-/** The drivers of a suite that also runs on MySQL. A file that uses it names the variable of `test:mysql` itself: its own mention is what selects it for that project. */
-export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
-
-/** `describe` for the cases that need the MySQL server: skipped when none is configured. */
-export const withMysql = (name: string, body: () => void): void => void describe.runIf(MYSQL_URL !== undefined)(name, body);
+/** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export type TestDriver = (typeof drivers)[number];
+/** {@link drivers} without MySQL: for a suite whose statements are written in SQLite's and Postgres's SQL. MySQL has its own suites (`mysql-*.test.ts`) and cases. */
+export const otherDrivers = drivers.filter((driver): driver is 'sqlite' | 'pgsql' => driver !== 'mysql');
 
 export const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 
@@ -127,7 +122,7 @@ export function unfresh(connections: Connections): () => void {
 }
 
 /** A `TypeGenerator` for the modules of `app`: it reads migration files and the driver, so no database is opened. */
-export function typeGenerator(app: Application, driver: 'sqlite' | 'pgsql' = 'sqlite'): TypeGenerator {
+export function typeGenerator(app: Application, driver: 'sqlite' | 'pgsql' | 'mysql' = 'sqlite'): TypeGenerator {
   const connections = { options: () => ({ driver }) } as unknown as Connections;
   return new TypeGenerator(app, connections, new Migrator(app, connections));
 }

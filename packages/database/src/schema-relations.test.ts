@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import { catalogRunner } from './catalog-path.ts';
 import { deriveRelations, introspect, type CatalogQuery, type ForeignKey, type SchemaFacts } from './introspection.ts';
 import { factsOf, projectMigrations } from './schema/projection.ts';
@@ -164,7 +164,7 @@ describe('deriving relations from foreign keys', () => {
 });
 
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
-describe.each(driversWithMysql)('introspecting foreign keys and unique indexes on %s', (driver) => {
+describe.each(drivers)('introspecting foreign keys and unique indexes on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeAll(async () => {

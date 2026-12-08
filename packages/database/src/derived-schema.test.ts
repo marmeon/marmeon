@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DbQueryCommand } from './commands/db-query.ts';
 import { Connections } from './connections.ts';
 import { declareDerivedSchema, derivedSchemaOf } from './derived-schema.ts';
-import { drivers, freshDatabase, silent, type TestDriver } from './__fixtures__/databases.ts';
+import { freshDatabase, silent, type TestDriver, otherDrivers } from './__fixtures__/databases.ts';
 import { inspectionConnection } from './migrator-connection.ts';
 import { Migrator, type UnknownSchema } from './migrations/migrator.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -94,7 +94,7 @@ export default defineMigration({
 
 const SHADOWS = ['search_documents_fts', 'search_documents_fts_config', 'search_documents_fts_data', 'search_documents_fts_docsize', 'search_documents_fts_idx'];
 
-describe.each(drivers)('the derived schema of a framework package on %s', (driver: TestDriver) => {
+describe.each(otherDrivers)('the derived schema of a framework package on %s', (driver: TestDriver) => {
   let connections: Connections;
   let modules: unknown[];
   let directory: string;

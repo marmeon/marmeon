@@ -346,8 +346,7 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
 - **`exists(Repository, column, { where?, message? })`** passes when a row holds the value. Soft-deleted rows do not count. It checks
   that the row exists, not that it belongs to the user: scope it with `where`, as above, or one user can point a record at another's.
 - `column` is typed from the repository's rows.
-- **On MySQL**, `exists` compares exactly. MySQL compares a number with text as numbers, so `'5abc'` would equal `5`. MySQL cannot
-  be selected yet, see [MySQL](database.md#mysql).
+- **On MySQL** ([MySQL](database.md#mysql); MariaDB is not supported), `exists` compares exactly. MySQL compares a number with text as numbers, so `'5abc'` would equal `5`.
   - On an integer column the value must be a whole number, or text of digits without a leading zero. On a text column it must be a
     string, or a number, which counts as its canonical string. Any other value does not exist.
   - In an app with migrations, a column of a table made by raw SQL has no kind, and `exists` compares it strictly. It can then fail
@@ -402,7 +401,7 @@ The error speaks with the rule's message, in the request's language, with the re
 another index stays a 500: a bug, not the user's input. In a transaction, the 422 rolls it back. `unique` gives the friendly
 message before the insert, and the index is what holds.
 
-MySQL cannot be selected yet. When it can, its duplicate-key error names only the index, so `failOnDuplicate()` finds the field of the
+On MySQL the duplicate-key error names only the index, so `failOnDuplicate()` finds the field of the
 primary key and of a unique index a migration describes. A duplicate in an index you made with raw SQL stays a 500.
 
 A [partial unique index](migrations.md#partial-indexes) holds for some rows only. The rule always checks the value that is submitted, so

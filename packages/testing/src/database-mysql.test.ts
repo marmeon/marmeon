@@ -1,16 +1,11 @@
-import { defineConfig, env as envOf, type Application } from '@marmeon/core';
+import { Logger, type Application } from '@marmeon/core';
 import * as database from '@marmeon/database';
 import * as internal from '@marmeon/database/internal';
 import { Connections, sql } from '@marmeon/database';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { assertWorkerConnection, emptyWorkerDatabase, recreateMysqlDatabase, workerDatabase, type WorkerDatabase } from './database.ts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { assertWorkerConnection, emptyWorkerDatabase, prepareWorkerDatabase, recreateMysqlDatabase, workerDatabase, type WorkerDatabase } from './database.ts';
 
-// The helpers of the MySQL worker database on hand-built connections: a test app cannot select MySQL yet, so the configuration
-// that `workerDatabase` reads is stood in for with one that names the server.
-vi.mock('@marmeon/database/internal', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@marmeon/database/internal')>()),
-  DatabaseConfig: defineConfig('database', { env: envOf({}), resolve: () => ({ default: { driver: 'mysql', url: process.env.MARMEON_TEST_MYSQL_URL } }) }),
-}));
+// The helpers of the MySQL worker database on a MySQL server (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`): the worker is read from the real configuration of an app on DB_DRIVER=mysql.
 
 const MYSQL_URL = process.env.MARMEON_TEST_MYSQL_URL;
 const module_ = { ...database, ...internal } as never;
@@ -37,7 +32,7 @@ describe.runIf(MYSQL_URL !== undefined)('the worker database on MySQL', () => {
 
   /** A worker database name of a root of its own: named as the run names it, not yet created. */
   const worker = async (root: string): Promise<{ worker: WorkerDatabase; name: string }> => {
-    const found = await workerDatabase(`${root}-${crypto.randomUUID()}`, {});
+    const found = await workerDatabase(`${root}-${crypto.randomUUID()}`, { DB_DRIVER: 'mysql', DB_URL: MYSQL_URL });
     const name = decodeURIComponent(new URL(found.key).pathname.slice(1));
     made.push(name);
     return { worker: found, name };
@@ -83,6 +78,26 @@ describe.runIf(MYSQL_URL !== undefined)('the worker database on MySQL', () => {
     expect(tables.rows).toEqual([]);
     const collation = await sql<{ name: string }>`select default_collation_name as name from information_schema.schemata where schema_name = ${name}`.execute(admin.get());
     expect(collation.rows).toEqual([{ name: 'utf8mb4_0900_bin' }]);
+  });
+
+  it('prepares the worker database of an app: drops a stale one, creates it fresh, runs the migrator on it once, and caches it per worker', async () => {
+    const { worker: found, name } = await worker('/mysql-prepare');
+    await create(name);
+    await sql`create table ${sql.id(name)}.leftover (id int)`.execute(admin.get());
+    const connections = connect(found.key);
+    let migrated = 0;
+    const make = (token: unknown) => (token === database.Connections ? connections : token === Logger ? quiet : { migrate: async () => void (migrated += 1) });
+    const app = { root: '/', container: { make } } as unknown as Application;
+    try {
+      await prepareWorkerDatabase(module_, app, found);
+      await prepareWorkerDatabase(module_, app, found);
+      expect(migrated).toBe(1);
+      expect(await schemata()).toContain(name);
+      const tables = await sql`select table_name from information_schema.tables where table_schema = ${name}`.execute(admin.get());
+      expect(tables.rows).toEqual([]);
+    } finally {
+      await connections.destroy();
+    }
   });
 
   it('refuses to create the configured database or a name that is no worker database', async () => {

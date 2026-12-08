@@ -130,7 +130,7 @@ says `created_at`.
 | Method | What it does |
 | --- | --- |
 | `.sortable()` | The table may sort by it. |
-| `.searchable()` | The search looks into it while the user can see it: case-insensitive (SQLite folds ASCII letters only), with `LIKE`'s wildcards taken literally on every driver (MySQL cannot be selected yet, see [MySQL](database.md#mysql)). |
+| `.searchable()` | The search looks into it while the user can see it: case-insensitive (SQLite folds ASCII letters only), with `LIKE`'s wildcards taken literally on every driver, MySQL included ([MySQL](database.md#mysql); MariaDB is not supported). |
 | `.label(text)` | Its heading in the props and in the CSV. Without it, the props carry `label: null`, the page labels the column through `useTable()`'s `labels`, and the CSV heading is the alias. |
 | `.label((t) => t('members.column.name'))` | The heading in the request's language: the function runs once per request with `t(key, params?)` of the request's translator (`@marmeon/i18n`), and `t` gives the key itself where none is bound. The props and the CSV carry the same text. |
 | `.exportOnly()` | A column for the files only, see [Exports](#exports): not in the props, the rows or the row's type, and neither sortable nor searchable. |

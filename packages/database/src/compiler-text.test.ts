@@ -27,7 +27,7 @@ import {
   type QueryCompiler,
 } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import { LineCommentTracker, refuseExplainFormat, refuseFunctionName } from './compiler-text.ts';
 import type { Connections } from './connections.ts';
 import { rawText } from './migrator-connection.ts';
@@ -48,7 +48,7 @@ interface Tables {
 const offline = (adapter: () => DialectAdapter, introspector: (db: Kysely<any>) => any, compiler: () => QueryCompiler): Kysely<Tables> =>
   new Kysely<Tables>({ dialect: { createAdapter: adapter, createDriver: () => new DummyDriver(), createIntrospector: introspector, createQueryCompiler: compiler } });
 
-const drivers = {
+const compilers = {
   sqlite: offline(() => new SqliteAdapter(), (db) => new SqliteIntrospector(db), () => new RowLockFreeCompiler()),
   pgsql: offline(() => new PostgresAdapter(), (db) => new PostgresIntrospector(db), () => new MarmeonPostgresCompiler()),
   mysql: offline(() => new MysqlAdapter(), (db) => new MysqlIntrospector(db), () => new MarmeonMysqlCompiler()),
@@ -56,7 +56,7 @@ const drivers = {
 
 const D10 = /^\[marmeon:D10\] /;
 
-describe.each(Object.entries(drivers))('the text Kysely writes as it is, on %s', (_, db) => {
+describe.each(Object.entries(compilers))('the text Kysely writes as it is, on %s', (_, db) => {
   const select = (column: (eb: any) => any) => db.selectFrom('items').select((eb) => column(eb).as('n'));
 
   it('writes a minus before an operand that starts with a minus with a space, never as the start of a comment', () => {
@@ -134,7 +134,7 @@ describe.each(Object.entries(drivers))('the text Kysely writes as it is, on %s',
 
 // Kysely accepts `#` as an operator (XOR on Postgres) and writes a statement on one line: on MySQL `#` starts a comment to its end.
 describe('the operator # on MySQL', () => {
-  const mysql = drivers.mysql;
+  const mysql = compilers.mysql;
   const forms = {
     'a delete whose other conditions would be a comment': () => mysql.deleteFrom('t').where((eb) => eb(eb('flags', '#', 4), '=', 0)).where('tenant_id', '=', 7),
     'an update that sets a column with it': () => mysql.updateTable('t').set((eb) => ({ flags: eb('flags', '#', 1) })).where('tenant_id', '=', 7),
@@ -146,14 +146,14 @@ describe('the operator # on MySQL', () => {
   });
 
   it('is refused on MySQL only, and in a hand-built operator that contains it', () => {
-    expect(drivers.pgsql.selectFrom('t').selectAll().where('flags', '#' as never, 4).compile().sql).toContain('"flags" # $1');
-    expect(drivers.sqlite.selectFrom('t').selectAll().where('flags', '#' as never, 4).compile().sql).toContain('"flags" # ?');
+    expect(compilers.pgsql.selectFrom('t').selectAll().where('flags', '#' as never, 4).compile().sql).toContain('"flags" # $1');
+    expect(compilers.sqlite.selectFrom('t').selectAll().where('flags', '#' as never, 4).compile().sql).toContain('"flags" # ?');
     const hand = mysql.selectFrom('t').selectAll().where(() => new ExpressionWrapper(BinaryOperationNode.create(ValueNode.createImmediate(1), OperatorNode.create('= 1 #' as never), ValueNode.createImmediate(1))) as never);
     expect(() => hand.compile()).toThrow(D10);
   });
 });
 
-describe.each(Object.entries(drivers))('a raw fragment that ends in a line comment, on %s', (name, db) => {
+describe.each(Object.entries(compilers))('a raw fragment that ends in a line comment, on %s', (name, db) => {
   const q = name === 'mysql' ? '`' : '"';
   const p = name === 'pgsql' ? '$1' : '?';
   const items = () => db.selectFrom('items').select('x');
@@ -281,8 +281,8 @@ describe.each(Object.entries(drivers))('a raw fragment that ends in a line comme
 
   it.runIf(name === 'mysql')('breaks after # on MySQL only', () => {
     expect(items().where(sql<boolean>`x > 1 # c`).limit(5).compile().sql).toBe(`${from} where x > 1 # c\n limit ?`);
-    expect(drivers.sqlite.selectFrom('items').select('x').where(sql<boolean>`x > 1 # c`).limit(5).compile().sql).toBe('select "x" from "items" where x > 1 # c limit ?');
-    expect(drivers.pgsql.selectFrom('items').select('x').where(sql<boolean>`x > 1 # c`).limit(5).compile().sql).toBe('select "x" from "items" where x > 1 # c limit $1');
+    expect(compilers.sqlite.selectFrom('items').select('x').where(sql<boolean>`x > 1 # c`).limit(5).compile().sql).toBe('select "x" from "items" where x > 1 # c limit ?');
+    expect(compilers.pgsql.selectFrom('items').select('x').where(sql<boolean>`x > 1 # c`).limit(5).compile().sql).toBe('select "x" from "items" where x > 1 # c limit $1');
   });
 });
 
@@ -305,7 +305,7 @@ describe('the checks of the text Kysely writes as it is', () => {
 });
 
 // The MySQL case runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('the text Kysely writes as it is, on a %s connection', (driver) => {
+describe.each(drivers)('the text Kysely writes as it is, on a %s connection', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const sent: string[] = [];

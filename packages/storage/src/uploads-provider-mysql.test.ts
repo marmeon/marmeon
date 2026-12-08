@@ -2,7 +2,7 @@ import { createApplication, type Application } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDirectory, removeDirectories } from './__fixtures__/disks.ts';
 import { freshMysql } from './__fixtures__/mysql.ts';
 import { StorageServiceProvider, UPLOADS_TABLE } from './index.ts';
@@ -10,23 +10,17 @@ import { TemporaryUploads } from './uploads/service.ts';
 
 class Rollback extends Error {}
 
-// An app cannot select MySQL yet: the default connection is made to answer as one, and everything else is the real thing.
+// An app that selects MySQL with `DB_DRIVER=mysql`: the store the provider makes runs on it.
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('temporary uploads on MySQL, with the service the provider makes', () => {
   let app: Application;
   let drop: () => Promise<void>;
-  let restore: () => void;
 
   beforeAll(async () => {
     const fresh = await freshMysql();
     drop = fresh.drop;
-    const options = Connections.prototype.options;
-    const spy = vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url: fresh.url, managed: false, poolMax: 10 } as never) : options.call(this, name);
-    });
-    restore = () => spy.mockRestore();
     app = await createApplication(
       { root: freshDirectory(), discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider, HttpServiceProvider, StorageServiceProvider] },
-      { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', UPLOADS_CONNECTION: 'default' } },
+      { env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url, UPLOADS_CONNECTION: 'default' } },
     );
   }, 60_000);
 
@@ -34,7 +28,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('temporary uplo
     try {
       await app?.shutdown();
     } finally {
-      restore?.();
       await drop?.();
       removeDirectories();
     }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Kysely, MysqlDialect, sql, type MysqlPool } from 'kysely';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { freshConnections, freshDatabase, MYSQL_URL, silent, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, freshDatabase, MYSQL_URL, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
 import { tableColumns } from './introspection.ts';
 import { connectionError, DatabaseConnectionError } from './driver.ts';
@@ -267,7 +267,7 @@ afterEach(async () => {
   for (const drop of drops.splice(0)) await drop();
 });
 
-withMysql('values on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('values on MySQL', () => {
   it('come back as the same JavaScript types as on SQLite and Postgres, from the text protocol and from a prepared statement alike', { timeout: 30_000 }, async () => {
     const { db } = await open();
     await sql`create table kinds (id bigint auto_increment primary key, flag boolean not null, big bigint, huge bigint unsigned, price decimal(10, 2), doc json, born date, at datetime(3), stamp timestamp(3) null, whole datetime(3), ratio float, took time(3), bytes blob, label varchar(40))`.execute(db);
@@ -398,7 +398,7 @@ withMysql('values on MySQL', () => {
   });
 });
 
-withMysql('the session of a MySQL connection', () => {
+describe.runIf(MYSQL_URL !== undefined)('the session of a MySQL connection', () => {
   it('runs in UTF-8, the binary collation, UTC and the strict, ANSI-flavoured mode — on every connection of the pool', { timeout: 30_000 }, async () => {
     const { db } = await open({ poolMax: 2 });
     const read = (on: Kysely<any>) => sql<Record<string, string>>`select @@session.session_track_schema as track_schema, @@session.sql_mode as sql_mode, @@session.time_zone as time_zone, @@collation_connection as collation, @@character_set_client as client, @@autocommit as autocommit, connection_id() as id`.execute(on);
@@ -774,7 +774,7 @@ withMysql('the session of a MySQL connection', () => {
   });
 });
 
-withMysql('reading the catalog of MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('reading the catalog of MySQL', () => {
   it('lists the columns of the base tables of the database in order, with their types and nullability, and leaves a view out', { timeout: 30_000 }, async () => {
     const { db } = await open();
     await sql`create table accounts (id bigint auto_increment primary key, email varchar(190) not null, nickname varchar(40), price decimal(10, 2) not null, doc json, at datetime(3) not null)`.execute(db);
@@ -796,7 +796,7 @@ withMysql('reading the catalog of MySQL', () => {
   });
 });
 
-withMysql('a Connections with a MySQL connection', () => {
+describe.runIf(MYSQL_URL !== undefined)('a Connections with a MySQL connection', () => {
   it('opens, runs queries, commits and rolls back, and reports the queries', { timeout: 30_000 }, async () => {
     const { connections, close } = await freshConnections('mysql');
     try {

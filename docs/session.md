@@ -213,7 +213,7 @@ The store writes through a connection of its own, never inside your app's transa
 is open survives its rollback. On Postgres it opens a small pool of its own. On SQLite, give the sessions a file of their own: the
 app's own file has a single connection, and a session written inside a transaction there fails with an error that says so.
 
-On MySQL, which cannot be selected yet ([MySQL](database.md#mysql)), the `sessions` table must be exactly what the migration of
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); MariaDB is not supported. The `sessions` table must be exactly what the migration of
 `marmeon make:session-table` creates, so that ending the sessions of one user never ends those of another whose id differs in case. On
 first use the store compares it and refuses a table that differs with error [D6](errors.md#server-error-codes), which names the first
 difference and the statement that fixes it (a trigger is only visible to a role with the `TRIGGER` privilege on the table, see

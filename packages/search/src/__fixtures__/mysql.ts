@@ -16,7 +16,7 @@ export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 const STUBS = new URL('../../stubs/migrations/', import.meta.url);
 
-/** A hand-built MySQL connection to `url` (an app cannot select MySQL yet), with the record of migrations the `Migrator` needs. */
+/** A hand-built MySQL connection to `url`, with the record of migrations the `Migrator` needs. */
 export function mysqlConnections(url: string): Connections {
   return new Connections({ connections: { default: { driver: 'mysql', url, poolMax: 4 } }, root: '/', logger: silent });
 }
