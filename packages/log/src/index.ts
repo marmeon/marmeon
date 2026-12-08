@@ -215,12 +215,14 @@ function terminalSafeEntry(object: Readonly<Record<string, unknown>>): Record<st
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 
 /**
- * How often in a row the exit flush waits 100 ms for a full pipe before it drops the rest (the pipe takes no byte for that
- * long), and how long in all it waits (a reader that takes a small burst now and then must not hold the exit). Both bound pipes
- * only: a terminal that stops reading (Ctrl-S, a stalled ssh session) is a blocking descriptor, whose `write` no Node API
- * can limit.
+ * What bounds the exit flush on a full pipe: it drops the rest once the pipe took no byte for `EXIT_STALL_MILLISECONDS`, and
+ * after `MAX_EXIT_MILLISECONDS` in all (a reader that takes a small burst now and then must not hold the exit). One wait lasts
+ * `EXIT_RETRY_MILLISECONDS`: a pipe of 64 KiB per 5 ms empties 4 MiB well inside the total, where a wait of 100 ms would cap
+ * the flush near 3 MB. All of it bounds pipes only: a terminal that stops reading (Ctrl-S, a stalled ssh session) is a blocking
+ * descriptor, whose `write` no Node API can limit.
  */
-const MAX_EXIT_WAITS = 20;
+const EXIT_STALL_MILLISECONDS = 2_000;
+const EXIT_RETRY_MILLISECONDS = 5;
 const MAX_EXIT_MILLISECONDS = 5_000;
 
 /**
@@ -258,10 +260,12 @@ function sleepSync(milliseconds: number): void {
 
 /**
  * `flushSync` of sonic-boom for the exit hook, whose own loop retries a write that fails with any code for ever (a process whose
- * stdout is gone, or whose reader never reads, would never end). Here `EAGAIN` and `EBUSY` (a full pipe) are waited out up to
- * `MAX_EXIT_WAITS` times in a row (a write that takes bytes starts the count again) and `MAX_EXIT_MILLISECONDS` in all; any other
- * error, or the last of those, is returned and the rest is dropped. `FLUSH_FAILED` is this logger's own result for a flush that
- * failed without an OS error (an unexpected sonic-boom shape, or a throw): it has no errno.
+ * stdout is gone, or whose reader never reads, would never end). Here `EAGAIN` and `EBUSY` (a full pipe), like a write of no byte,
+ * are waited out in steps of `EXIT_RETRY_MILLISECONDS` until the pipe took no byte for `EXIT_STALL_MILLISECONDS` (a write that
+ * takes bytes starts the clock again) or `MAX_EXIT_MILLISECONDS` have passed in all; any other error, or the last of those, is
+ * returned and the rest is dropped. Each bound is also counted in waits, because an app may stand the clock still (fake timers
+ * replace `performance`) while `sleepSync` really waits. `FLUSH_FAILED` is this logger's own result for a flush that failed
+ * without an OS error (an unexpected sonic-boom shape, or a throw): it has no errno.
  */
 function drainSync(sonic: Sonic, fd: number, retrying: boolean): NodeJS.ErrnoException | typeof FLUSH_FAILED | undefined {
   if (!hasSonicState(sonic)) return FLUSH_FAILED;
@@ -275,20 +279,41 @@ function drainSync(sonic: Sonic, fd: number, retrying: boolean): NodeJS.ErrnoExc
   sonic._writingBuf = inFlight ? sonic._writingBuf : '';
   sonic._len = inFlight ? Buffer.byteLength(sonic._writingBuf) : 0;
   const deadline = performance.now() + MAX_EXIT_MILLISECONDS;
-  let waits = 0;
+  let progressAt = performance.now();
+  let stalledWaits = 0;
+  let totalWaits = 0;
 
   while (rest.length > 0) {
-    try {
-      rest = rest.subarray(writeSync(fd, rest));
-      waits = 0;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
+    let failure: NodeJS.ErrnoException;
 
-      if ((code !== 'EAGAIN' && code !== 'EBUSY') || waits === MAX_EXIT_WAITS || performance.now() >= deadline)
-        return error as NodeJS.ErrnoException;
-      waits += 1;
-      sleepSync(100);
+    try {
+      const written = writeSync(fd, rest);
+
+      if (written > 0) {
+        rest = rest.subarray(written);
+        progressAt = performance.now();
+        stalledWaits = 0;
+        continue;
+      }
+
+      failure = Object.assign(new Error('write took no byte'), { code: 'EAGAIN' });
+    } catch (error) {
+      failure = error as NodeJS.ErrnoException;
+      if (failure.code !== 'EAGAIN' && failure.code !== 'EBUSY') return failure;
     }
+
+    const now = performance.now();
+
+    if (
+      now - progressAt >= EXIT_STALL_MILLISECONDS ||
+      now >= deadline ||
+      stalledWaits >= EXIT_STALL_MILLISECONDS / EXIT_RETRY_MILLISECONDS ||
+      totalWaits >= MAX_EXIT_MILLISECONDS / EXIT_RETRY_MILLISECONDS
+    )
+      return failure;
+    stalledWaits += 1;
+    totalWaits += 1;
+    sleepSync(EXIT_RETRY_MILLISECONDS);
   }
 
   return undefined;

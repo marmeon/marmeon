@@ -827,6 +827,18 @@ describe('a log write that fails', () => {
     return fd;
   }
 
+  /** A writable descriptor on a file (a write to it never answers EAGAIN) and what reached it. */
+  function fileFd(): { fd: number; text: () => string } {
+    const file = join(tempDir('marmeon-log-'), 'out');
+
+    writeFileSync(file, '');
+    const fd = openSync(file, 'w');
+
+    onTestFinished(() => closeSync(fd));
+
+    return { fd, text: () => readFileSync(file, 'utf8') };
+  }
+
   /** A child's report line (JSON) and the notices among its lines (the notice may come before the report, or after). */
   function split(text: string): { threw: unknown; notices: string[] } {
     const lines = text.trim().split('\n');
@@ -1200,6 +1212,195 @@ describe('a log write that fails', () => {
     expect(ended.stderr.trim()).toBe('EXITING');
   }, 30_000);
 
+  it('a reader that keeps taking bytes restarts the stall clock at exit: every line of a backlog arrives, past the 2 s stall bound', async () => {
+    // The clock is fake and moves 7 ms with every write to stdout, and stdout is a file, so neither real load nor a slow reader
+    // changes the result. stdout answers EAGAIN once before each take of 12 000 bytes: 3000 lines of 1043 bytes (3 129 000 in all,
+    // well under the 4 MiB the destination keeps) need about 260 takes and 520 writes, so the clock ends near 3.7 s: past the 2 s
+    // stall bound, clearly under the 5 s total. Only a take that restarts the stall clock lets every line through.
+    const out = fileFd();
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let now = 0;
+      let turn = 0;
+      fs.writeSync = (fd, buffer, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, buffer, ...rest);
+        now += 7;
+        if (turn++ % 2 === 0) throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+        return realWriteSync(fd, buffer.subarray(0, 12_000));
+      };
+      syncBuiltinESMExports();
+      for (let i = 0; i < 3000; i++) logger.info(String(i).padStart(5, '0') + 'x'.repeat(995));
+      process.on('exit', () => writeSync(2, 'CLOCK ' + now + '\\n'));
+      globalThis.performance = { now: () => now };
+      process.exit(7);`,
+      ['ignore', out.fd, 'pipe'],
+    );
+
+    expect(ended.code).toBe(7);
+    const lines = out.text().trim().split('\n');
+
+    expect(lines.map((line) => Number(/"msg":"(\d{5})/.exec(line)?.[1]))).toEqual(Array.from({ length: 3000 }, (_, i) => i));
+    expect(lines.every((line) => line.endsWith('}'))).toBe(true);
+    const clock = Number(/^CLOCK (\d+)$/.exec(ended.stderr.trim())?.[1]);
+
+    expect(clock).toBeGreaterThan(3_000);
+    expect(clock).toBeLessThan(4_500);
+  }, 30_000);
+
+  it('a reader that keeps taking bytes restarts the count of waits without a byte at exit: every line arrives after more than 400 waits in all', async () => {
+    // The clock stands still and stdout is a file, so only the counts of waits can end the flush, and neither real load nor a slow
+    // reader changes the result. stdout answers EAGAIN twice before each take of 10 000 bytes: about 3.1 MB need about 315 takes
+    // and 630 waits, well past the 400 waits without a byte that end a stall and well under the 1000 waits in all. Only a take that
+    // restarts the stall count lets every line through.
+    const out = fileFd();
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let waits = 0;
+      let turn = 0;
+      fs.writeSync = (fd, buffer, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, buffer, ...rest);
+        if (turn++ % 3 !== 2) {
+          waits++;
+          throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+        }
+        return realWriteSync(fd, buffer.subarray(0, 10_000));
+      };
+      syncBuiltinESMExports();
+      for (let i = 0; i < 3000; i++) logger.info(String(i).padStart(5, '0') + 'x'.repeat(995));
+      process.on('exit', () => writeSync(2, 'WAITS ' + waits + '\\n'));
+      globalThis.performance = { now: () => 0 };
+      process.exit(7);`,
+      ['ignore', out.fd, 'pipe'],
+    );
+
+    expect(ended.code).toBe(7);
+    const lines = out.text().trim().split('\n');
+
+    expect(lines.map((line) => Number(/"msg":"(\d{5})/.exec(line)?.[1]))).toEqual(Array.from({ length: 3000 }, (_, i) => i));
+    expect(lines.every((line) => line.endsWith('}'))).toBe(true);
+    const waits = Number(/^WAITS (\d+)$/.exec(ended.stderr.trim())?.[1]);
+
+    expect(waits).toBeGreaterThan(500);
+    expect(waits).toBeLessThan(800);
+  }, 30_000);
+
+  it('a stdout that answers an error other than EAGAIN or EBUSY is not retried at exit: one notice with its code', async () => {
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let attempts = 0;
+      fs.writeSync = (fd, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, ...rest);
+        attempts++;
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      };
+      syncBuiltinESMExports();
+      ${flood}
+      process.on('exit', () => writeSync(2, 'ATTEMPTS ' + attempts + '\\n'));
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+      { stdoutReader: 'none' },
+    );
+
+    expect(ended.code).toBe(7);
+    const lines = ended.stderr.trim().split('\n');
+
+    expect(lines.filter((line) => !line.startsWith('ATTEMPTS')).map((line) => NOTICE.exec(line)?.[1])).toEqual(['EIO']);
+    expect(Number(/^ATTEMPTS (\d+)$/m.exec(ended.stderr)?.[1])).toBeLessThan(5);
+  }, 30_000);
+
+  it('a stdout that answers EBUSY a few times is retried at exit: every line arrives, whole, and nothing is told', async () => {
+    // The clock stands still and stdout is a file: about 80 takes after 3 waits each stay inside every bound whatever the load.
+    const out = fileFd();
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let turn = 0;
+      fs.writeSync = (fd, buffer, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, buffer, ...rest);
+        if (turn++ % 4 !== 3) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        return realWriteSync(fd, buffer.subarray(0, 40_000));
+      };
+      syncBuiltinESMExports();
+      for (let i = 0; i < 3000; i++) logger.info(String(i).padStart(5, '0') + 'x'.repeat(995));
+      globalThis.performance = { now: () => 0 };
+      process.exit(7);`,
+      ['ignore', out.fd, 'pipe'],
+    );
+
+    expect(ended.code).toBe(7);
+    const lines = out.text().trim().split('\n');
+
+    expect(lines.map((line) => Number(/"msg":"(\d{5})/.exec(line)?.[1]))).toEqual(Array.from({ length: 3000 }, (_, i) => i));
+    expect(lines.every((line) => line.endsWith('}'))).toBe(true);
+    expect(ended.stderr).toBe('');
+  }, 30_000);
+
+  it('a clock that jumps past the stall bound ends the exit flush for a reader that takes nothing: one attempt, one notice', async () => {
+    // Each reading of the clock moves it by 2.2 s: past the 2 s stall bound, but the 5 s total bound is still ahead.
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let attempts = 0;
+      fs.writeSync = (fd, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, ...rest);
+        attempts++;
+        throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+      };
+      syncBuiltinESMExports();
+      ${flood}
+      process.on('exit', () => writeSync(2, 'ATTEMPTS ' + attempts + '\\n'));
+      let now = 0;
+      globalThis.performance = { now: () => (now += 2200) };
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+      { stdoutReader: 'none' },
+    );
+
+    expect(ended.code).toBe(7);
+    const lines = ended.stderr.trim().split('\n');
+
+    expect(lines.filter((line) => !line.startsWith('ATTEMPTS')).map((line) => NOTICE.exec(line)?.[1])).toEqual(['EAGAIN']);
+    expect(Number(/^ATTEMPTS (\d+)$/m.exec(ended.stderr)?.[1])).toBe(1);
+  }, 30_000);
+
+  it('a clock that jumps past the total bound ends the exit flush for a reader that trickles bytes: a few attempts, one notice', async () => {
+    // Each reading of the clock moves it by 1 s and every other write takes a byte, so the stall never reaches 2 s: only the 5 s
+    // total bound ends it.
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let attempts = 0;
+      fs.writeSync = (fd, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, ...rest);
+        if (attempts++ % 2 === 0) throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+        return 1;
+      };
+      syncBuiltinESMExports();
+      ${flood}
+      process.on('exit', () => writeSync(2, 'ATTEMPTS ' + attempts + '\\n'));
+      let now = 0;
+      globalThis.performance = { now: () => (now += 1000) };
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+      { stdoutReader: 'none' },
+    );
+
+    expect(ended.code).toBe(7);
+    const lines = ended.stderr.trim().split('\n');
+
+    expect(lines.filter((line) => !line.startsWith('ATTEMPTS')).map((line) => NOTICE.exec(line)?.[1])).toEqual(['EAGAIN']);
+    expect(Number(/^ATTEMPTS (\d+)$/m.exec(ended.stderr)?.[1])).toBeLessThan(20);
+  }, 30_000);
+
   it('a reader that takes only a small burst now and then does not keep the process from ending: its own code, one notice', async () => {
     let reading = false;
     const ended = await child(`${flood} writeSync(2, 'EXITING\\n'); process.exit(7);`, ['ignore', 'pipe', 'pipe'], {
@@ -1219,6 +1420,111 @@ describe('a log write that fails', () => {
       .filter((line) => line !== 'EXITING');
 
     expect(notices.map((line) => NOTICE.exec(line)?.[1])).toEqual(['EAGAIN']);
+  }, 30_000);
+
+  it('a reader that never reads does not keep the process from ending when the clock stands still: the stall is counted in waits', async () => {
+    // With the clock standing, only the count of waits without a byte ends the flush within the stall bound (about 400 writes).
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let attempts = 0;
+      fs.writeSync = (fd, ...rest) => { if (fd === 1) attempts++; return realWriteSync(fd, ...rest); };
+      syncBuiltinESMExports();
+      ${flood}
+      process.on('exit', () => writeSync(2, 'ATTEMPTS ' + attempts + '\\n'));
+      globalThis.performance = { now: () => 0 };
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+      { stdoutReader: 'none' },
+    );
+
+    expect(ended.signal).toBeNull();
+    expect(ended.code).toBe(7);
+    const lines = ended.stderr.trim().split('\n');
+
+    expect(lines.filter((line) => !line.startsWith('ATTEMPTS')).map((line) => NOTICE.exec(line)?.[1])).toEqual(['EAGAIN']);
+    const attempts = Number(/^ATTEMPTS (\d+)$/m.exec(ended.stderr)?.[1]);
+
+    expect(attempts).toBeGreaterThan(20);
+    expect(attempts).toBeLessThan(500);
+  }, 30_000);
+
+  it('a reader that trickles one byte at a time does not keep the process from ending when the clock stands still: the total is counted in waits', async () => {
+    // Every other write takes one byte, so the stall count restarts all the time: only the count of all waits ends the flush.
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let turn = 0;
+      fs.writeSync = (fd, ...rest) => {
+        if (fd !== 1) return realWriteSync(fd, ...rest);
+        if (turn++ % 2 === 0) throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+        return 1;
+      };
+      syncBuiltinESMExports();
+      ${flood}
+      globalThis.performance = { now: () => 0 };
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+      { stdoutReader: 'none' },
+    );
+
+    expect(ended.signal).toBeNull();
+    expect(ended.code).toBe(7);
+    expect(
+      ended.stderr
+        .trim()
+        .split('\n')
+        .map((line) => NOTICE.exec(line)?.[1]),
+    ).toEqual(['EAGAIN']);
+  }, 30_000);
+
+  it('a stdout that answers every write with no byte does not keep the process from ending: it counts as no progress, one notice', async () => {
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      fs.writeSync = (fd, ...rest) => (fd === 1 ? 0 : realWriteSync(fd, ...rest));
+      syncBuiltinESMExports();
+      logger.info('first');
+      logger.info('second');
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+    );
+
+    expect(ended.signal).toBeNull();
+    expect(ended.code).toBe(7);
+    expect(
+      ended.stderr
+        .trim()
+        .split('\n')
+        .map((line) => NOTICE.exec(line)?.[1]),
+    ).toEqual(['EAGAIN']);
+  }, 30_000);
+
+  it('a reader that never reads is waited for until a stall bound, not the total bound: fewer than 500 writes are tried', async () => {
+    // Every wait is 5 ms: the 2 s stall bound allows about 400 writes, the 5 s total bound about 1000. The clock is real, so only
+    // the upper bound is asserted; the frozen-clock test pins the count of stalled waits.
+    const ended = await child(
+      `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const realWriteSync = fs.writeSync;
+      let attempts = 0;
+      fs.writeSync = (fd, ...rest) => { if (fd === 1) attempts++; return realWriteSync(fd, ...rest); };
+      syncBuiltinESMExports();
+      ${flood}
+      process.on('exit', () => writeSync(2, 'ATTEMPTS ' + attempts + '\\n'));
+      process.exit(7);`,
+      ['ignore', 'pipe', 'pipe'],
+      { stdoutReader: 'none' },
+    );
+
+    expect(ended.code).toBe(7);
+    const attempts = Number(/^ATTEMPTS (\d+)$/m.exec(ended.stderr)?.[1]);
+
+    expect(attempts).toBeGreaterThan(0);
+    expect(attempts).toBeLessThan(500);
   }, 30_000);
 
   it('a reader that never reads does not keep the process from ending: it exits with its own code after a bounded wait, with one notice', async () => {
