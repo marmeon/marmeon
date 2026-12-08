@@ -292,13 +292,15 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
 
   /**
    * Makes the claim insert fail as InnoDB's deadlock victim (errno 1213, SQLSTATE 40001) while fewer than `failures` attempts were made.
-   * The attempts are counted in a MEMORY table, which keeps its rows when the failed statement rolls back.
+   * The attempts are counted by the AUTO_INCREMENT of an InnoDB table: the failed statement rolls back the row the trigger inserted,
+   * but never the number it took. A non-transactional table would do the same, but a server with enforce_gtid_consistency (MySQL 9's
+   * default) refuses to write one inside a transaction.
    */
   const withDeadlockingClaims = async (failures: number, body: () => Promise<void>) => {
-    await sql`create table claim_attempts (n int not null) engine = memory`.execute(db());
+    await sql`create table claim_attempts (n int not null auto_increment primary key) engine = innodb`.execute(db());
     await sql`create trigger search_rebuilds_deadlock before insert on search_rebuilds for each row begin
-      insert into claim_attempts (n) values (1);
-      if (select count(*) from claim_attempts) <= ${sql.raw(String(failures))} then
+      insert into claim_attempts () values ();
+      if last_insert_id() <= ${sql.raw(String(failures))} then
         signal sqlstate '40001' set mysql_errno = 1213, message_text = 'Deadlock found when trying to get lock; try restarting transaction';
       end if;
     end`.execute(db());
@@ -309,7 +311,17 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
       await sql`drop table claim_attempts`.execute(db());
     }
   };
-  const attempts = async () => Number((await sql<{ n: unknown }>`select count(*) as n from claim_attempts`.execute(db())).rows[0]!.n);
+  /**
+   * The attempts so far: one less than the next number the table hands out (taking it makes no attempt, the table has no trigger).
+   * Taking the number uses it up, so a test reads this once, after the claims.
+   */
+  const attempts = () =>
+    db()
+      .connection()
+      .execute(async (connection) => {
+        await sql`insert into claim_attempts () values ()`.execute(connection);
+        return Number((await sql<{ n: unknown }>`select last_insert_id() as n`.execute(connection)).rows[0]!.n) - 1;
+      });
 
   it('runs the claim insert again when InnoDB picks it as a deadlock victim, and the run goes through', async () => {
     await insertPages(2);
