@@ -3,7 +3,7 @@ import type { Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SocialUser } from '../definition.ts';
 import { markVerified } from '../verified.ts';
-import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
+import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import { marked, UnboundFactors, world, type World, type WorldOptions } from '../test-helpers/social-accounts.ts';
 import { SocialAccountLinked, SocialAccountUnlinked } from './events.ts';
 import { removeLinkById } from './store.ts';
@@ -16,7 +16,7 @@ vi.mock('./store.ts', async (importOriginal) => {
   return { ...actual, removeLinkById: vi.fn(actual.removeLinkById) };
 });
 
-describe.each(driversWithMysql)('SocialAccounts link and unlink on %s', (driver) => {
+describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let w: World;

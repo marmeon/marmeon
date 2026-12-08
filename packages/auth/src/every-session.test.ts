@@ -12,7 +12,7 @@ import { RedisServiceProvider } from '@marmeon/redis';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionConfig, SessionServiceProvider, SessionStore } from '@marmeon/session';
 import { afterAll, describe, expect, it } from 'vitest';
-import { driversWithMysql as databaseDrivers, freshPgsqlDatabase, migratedConnections, PGSQL_URL } from './__fixtures__/databases.ts';
+import { drivers as databaseDrivers, freshPgsqlDatabase, migratedConnections, PGSQL_URL } from './__fixtures__/databases.ts';
 import { READ_PENDING } from './auth.ts';
 import {
   AccessTokenStore,

@@ -893,10 +893,8 @@ read (a table without the (`provider`, `provider_id`) unique index, or a column 
 
 ## MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)), so no app runs social accounts on it today. The tests run the store on a MySQL
-connection already: the accounts store, linking and unlinking, signing in and the stub migration of the `social_accounts` table, up and
-down. The flows through a booted app's authentication (the claim of a session, a password reset, a confirmation) run in the tests on SQLite
-and Postgres only, because a booted app cannot select MySQL yet.
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); social accounts run on it: the accounts store, linking and unlinking,
+signing in and the stub migration of the `social_accounts` table, up and down. MariaDB is not supported ([D28](errors.md#server-error-codes)).
 
 The store compares `provider` and the provider's ID exactly, whatever the collation of the column: a row the database hands back for another
 spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).
@@ -905,9 +903,12 @@ Inside a transaction of your own, `find()` (which the sign-in and the confirmati
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
 repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What your `UserProvider` and
 `SocialUserProvider` read there is the snapshot of that transaction, so call `signIn()` and `confirm()` outside one. `link()` refuses to run inside one.
-On MySQL, when a unique
-violation does not name `provider_id`, `create()` reads the account under a lock that can meet an unlink of the same account in a deadlock error
-(it fails closed). That happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
+On MySQL, two parallel `create()` of an account whose row was deleted, or whose insert was rolled back, a moment ago can meet in a deadlock error, and so can
+`create()` and an unlink of the same account (when a unique violation does not name `provider_id`, `create()` reads the account under a lock). The claim of
+`link()` and a `create()` outside any transaction run again, up to three times in all, when InnoDB picks them as the victim: they write only the database. The sign-in's own
+transactions (rule 2 links by address, rule 3 registers) run once, because they run your code: `SocialUserProvider.findByEmail()` and `create()`, and the listeners of
+`Registered`. A deadlock there reaches you as an error, and the transaction is rolled back with the user it made. Treat it as an error to retry: a new sign-in finds the
+account as the other side left it, and when a parallel sign-in linked it, it signs its owner in. Inside a transaction of yours the deadlock goes to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
 The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
 unconfirmed after that read keeps the link, with or without a session key.
 

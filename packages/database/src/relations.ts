@@ -56,6 +56,7 @@ import { isoTimestamp } from './iso-timestamp.ts';
 import { rawText } from './migrator-connection.ts';
 import { withCode } from '@marmeon/core/internal';
 import { keyClassOf } from './mysql-key-class.ts';
+import { refusalFold } from './mysql-names.ts';
 import { foldIdentifier } from './mysql-table-shape.ts';
 import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
 
@@ -256,7 +257,7 @@ export function selfAlias(table: string, count: number, driver: Driver, encoding
 /** Whether two table names are one name for the driver: Postgres compares the names it keeps, in its encoding; SQLite folds ASCII letters only, MySQL may fold every letter. */
 function sameName(a: string, b: string, driver: Driver, encoding: string | undefined): boolean {
   if (driver === 'pgsql') return samePgName(a, b, encoding);
-  return driver === 'sqlite' ? fold(a) === fold(b) : a.toLowerCase() === b.toLowerCase();
+  return driver === 'sqlite' ? fold(a) === fold(b) : refusalFold(a) === refusalFold(b);
 }
 
 /** The text of each raw SQL node inside a node (not of its other parts), for {@link refuseShadowing}. */

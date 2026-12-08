@@ -2,7 +2,7 @@ import type { InferOutput, ModuleDefinition } from '@marmeon/core';
 import { sql, type Generated, type Kysely } from 'kysely';
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { appOf, drivers, driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshConnections, otherDrivers } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { rules as r } from '@marmeon/validation';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
@@ -15,7 +15,7 @@ const modules: ModuleDefinition[] = [
   { name: 'blog', migrations: new URL('./__fixtures__/migrations/blog/', import.meta.url) },
 ];
 
-describe.each(drivers)('pagination on %s', (driver) => {
+describe.each(otherDrivers)('pagination on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<FixtureTables>;
@@ -224,7 +224,7 @@ describe.each(drivers)('pagination on %s', (driver) => {
 });
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the rows are written without `returning`, which MySQL has not.
-describe.each(driversWithMysql)('cursor pages with NULLs last on %s', (driver) => {
+describe.each(drivers)('cursor pages with NULLs last on %s', (driver) => {
   interface Tables {
     tasks: { id: number; label: string | null };
   }
@@ -297,7 +297,7 @@ describe.each(driversWithMysql)('cursor pages with NULLs last on %s', (driver) =
 });
 
 // The fixture's tables are made for Postgres and MySQL (SQLite cannot add the foreign keys it holds).
-describe.each(driversWithMysql.filter((driver) => driver !== 'sqlite'))('cursor pages by a timestamp on %s', (driver) => {
+describe.each(drivers.filter((driver) => driver !== 'sqlite'))('cursor pages by a timestamp on %s', (driver) => {
   interface Ledger {
     ledger: { id: Generated<number>; body: string; seen_at: Timestamp | null };
   }
@@ -336,7 +336,7 @@ describe.each(driversWithMysql.filter((driver) => driver !== 'sqlite'))('cursor 
   });
 });
 
-describe.each(driversWithMysql)('a page ordered by a secret column on %s', (driver) => {
+describe.each(drivers)('a page ordered by a secret column on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 

@@ -4,6 +4,7 @@ import { withCode } from '@marmeon/core/internal';
 import type { Connection } from './builder.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { mysqlDuplicateKey } from './mysql-duplicates.ts';
+import { hasNonAscii } from './mysql-names.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 
 // MySQL has no RETURNING. A write returns its row by reading it back by the primary key, in the transaction (or savepoint) the write ran
@@ -64,12 +65,12 @@ function isPlainKeyValue(value: unknown): boolean {
 
 /**
  * @internal Refuses (D29) a property name that MySQL could take for a key column of another spelling. MySQL names columns without
- * regard to case, and its folding is not JavaScript's (`İd` is `id` to it), so the rule is not to imitate it: an ASCII name is compared
- * without case, and a name with any other character must be exactly a column of the table.
+ * regard to case, and its folding is not JavaScript's (`İd` is `id` to it), so the rule is not to imitate it (see mysql-names.ts): an ASCII name is
+ * compared without case, and a name with any other character must be exactly a column of the table.
  */
 export function checkNames(key: ReadBackKey, names: readonly string[], method: string): void {
   for (const name of names) {
-    if ([...name].some((character) => character.charCodeAt(0) > 0x7f)) {
+    if (hasNonAscii(name)) {
       if (!key.known.has(name)) refuse(`${method}() on MySQL reads the row back by its primary key, and ${key.table} has no column named ${JSON.stringify(name)}: MySQL may take it for another spelling of a key column.`);
       continue;
     }

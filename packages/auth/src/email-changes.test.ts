@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { TestClock } from '@marmeon/core/testing';
 import { secret, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { AccountSessions } from './account-sessions.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE, EmailChangeStore, type EmailChangeTable } from './email-changes.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -21,7 +21,7 @@ const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 const grace: AuthUser = { id: 2, name: 'Grace', email: 'grace@example.com' };
 const HOUR = 3_600_000;
 
-describe.each(driversWithMysql)('changes of address on %s', (driver) => {
+describe.each(drivers)('changes of address on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let clock: TestClock;

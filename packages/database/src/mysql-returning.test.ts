@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { freshConnections, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { ArticleFactory, define } from './__fixtures__/factories.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Factories, Migrator, Repository, type Connections, type Timestamp } from './index.ts';
@@ -102,7 +102,7 @@ async function attempt(connections: Connections, work: () => Promise<unknown>): 
 const isWrite = (query: string) => /^\s*(insert|update|delete|begin|savepoint|start)/i.test(query);
 const count = async (connections: Connections, table: string) => Number((await sql<{ n: string }>`select count(*) as n from ${sql.id(table)}`.execute(connections.get<any>())).rows[0]!.n);
 
-withMysql('writing on MySQL without RETURNING', () => {
+describe.runIf(MYSQL_URL !== undefined)('writing on MySQL without RETURNING', () => {
   let connections: Connections;
   let close: () => Promise<void>;
   let coupons: Coupons;
@@ -721,7 +721,7 @@ class Shelves extends Repository<'shelves', any> {
   static table = 'shelves' as const;
 }
 
-withMysql('creating rows through factories and relations on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('creating rows through factories and relations on MySQL', () => {
   let connections: Connections;
   let close: () => Promise<void>;
   let plain: { connections: Connections; close: () => Promise<void> };

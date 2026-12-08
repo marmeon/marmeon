@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, RecordNotFoundError, Repository, secret, type Connections, type Connection, type QueryEvent, type RowOf } from './index.ts';
@@ -29,7 +29,7 @@ class UserRepository extends Repository<'users', FixtureTables> {
 }
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('writing through relations on %s', (driver) => {
+describe.each(drivers)('writing through relations on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Connection<FixtureTables>;

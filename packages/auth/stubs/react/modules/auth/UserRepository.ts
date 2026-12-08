@@ -41,7 +41,7 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
     // The first confirmation is kept for good: a later unconfirmed change of address never makes the account prunable.
     await this.db
       .updateTable('users')
-      .set({ email_verified_at: at, first_verified_at: sql<Date>`coalesce(first_verified_at, ${at.toISOString()})`, updated_at: at })
+      .set({ email_verified_at: at, first_verified_at: sql<Date>`coalesce(first_verified_at, ${at})`, updated_at: at })
       .where('id', '=', id)
       .execute();
   }
@@ -69,8 +69,8 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
    * (the ones a module refused to lose).
    */
   async unconfirmedSince(since: Date, limit: number, except: readonly number[] = []): Promise<number[]> {
-    const at = since.toISOString();
-    let query = this.query().select('id').where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', at);
+    // The date is bound as a Date (`sql`), not as ISO text: MySQL refuses the `T…Z` form as a datetime.
+    let query = this.query().select('id').where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', sql<string>`${since}`);
     if (except.length > 0) query = query.where('id', 'not in', [...except]);
     const rows = await query
       .orderBy('id')
@@ -86,24 +86,29 @@ export class UserRepository extends Repository<'users'> implements UserProvider<
   async lockAccounts(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<User[]> {
     let query = this.db.selectFrom('users').selectAll().where('id', 'in', [...ids]).orderBy('id');
     if (only) {
-      const at = only.unconfirmedSince.toISOString();
-      query = query.where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', at);
+      query = query.where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', sql<string>`${only.unconfirmedSince}`);
     }
     return (await query.forUpdate().execute()) as User[];
   }
 
   /**
    * Deletes the accounts `ids` — through `AccountDeletion`, which clears what belongs to them. With `unconfirmedSince`, only
-   * those never confirmed and made before then — decided by this statement, so one confirmed meanwhile stays. Their remember-me
+   * those never confirmed and made before then: the rows are read with a lock in a transaction of its own (a savepoint inside
+   * `AccountDeletion`'s), and the delete repeats the conditions, so one confirmed meanwhile stays. Their remember-me
    * and API tokens go with them (the foreign keys cascade). The deleted accounts come back.
    */
-  async deleteAccounts(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<User[]> {
-    let query = this.db.deleteFrom('users').where('id', 'in', [...ids]);
-    if (only) {
-      const at = only.unconfirmedSince.toISOString();
-      query = query.where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', at);
-    }
-    return (await query.returningAll().execute()) as User[];
+  deleteAccounts(ids: readonly number[], only?: { unconfirmedSince: Date }): Promise<User[]> {
+    // MySQL has no RETURNING: the rows are read first, then exactly those ids go.
+    return this.transaction(async (users) => {
+      const accounts = await users.lockAccounts(ids, only);
+      if (accounts.length === 0) return accounts;
+      let query = users.db.deleteFrom('users').where('id', 'in', accounts.map((account) => account.id));
+      if (only) {
+        query = query.where('email_verified_at', 'is', null).where('first_verified_at', 'is', null).where('created_at', '<=', sql<string>`${only.unconfirmedSince}`);
+      }
+      await query.execute();
+      return accounts;
+    });
   }
 
   /**

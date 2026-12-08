@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import type { ModuleDefinition } from '@marmeon/core';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { appOf as fakeApp, driversWithMysql, freshConnections, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf as fakeApp, drivers, freshConnections, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { inspectionConnection } from './migrator-connection.ts';
 import type { ConnectionOptions } from './config.ts';
 import { Connections, Migrator, Repository } from './index.ts';
@@ -22,7 +22,7 @@ class Lockers extends Repository<'lockers', any> {
 // The release that added `recovery_secret` (a secret column) runs `migrate`; a process of the release before it keeps serving until
 // it is replaced. It has never heard of the column, so it must not hand it out.
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
-describe.each(driversWithMysql)('selectAll() and returningAll() spell out the columns the migrations know, on %s', (driver) => {
+describe.each(drivers)('selectAll() and returningAll() spell out the columns the migrations know, on %s', (driver) => {
   let options: ConnectionOptions;
   let drop: () => Promise<void>;
   const opened: Connections[] = [];

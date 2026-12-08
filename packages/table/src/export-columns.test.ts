@@ -3,6 +3,8 @@ import { column, defineTable, exportCsv, type TableContext } from './index.ts';
 import { drivers, endpoint, FileColumnsTable, MEMBERS, tableApp, type TableTestApp } from './__fixtures__/app.ts';
 import { CSV_BOM } from './csv.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const ADA = 1; // an admin: sees e-mails and the last-seen column
 const ALAN = 2; // sees neither
 

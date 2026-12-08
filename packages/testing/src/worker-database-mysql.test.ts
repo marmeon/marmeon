@@ -1,13 +1,11 @@
-import { defineConfig, env } from '@marmeon/core';
+import { resolveConfig } from '@marmeon/core';
+import { DatabaseConfig } from '@marmeon/database/internal';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { workerDatabase } from './database.ts';
+import { workerDatabase as workerOf } from './database.ts';
 
-// The name of a MySQL worker database, read from the configuration a test app cannot select yet (no server is needed).
-const named = vi.hoisted(() => ({ url: 'mysql://u:p@localhost:3306/shop' }));
-vi.mock('@marmeon/database/internal', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@marmeon/database/internal')>()),
-  DatabaseConfig: defineConfig('database', { env: env({}), resolve: () => ({ default: { driver: 'mysql', url: named.url } }) }),
-}));
+// The name of a MySQL worker database, read from the real configuration of an app on DB_DRIVER=mysql (no server is needed).
+const named = { url: 'mysql://u:p@localhost:3306/shop' };
+const workerDatabase = (root: string, env: Record<string, string | undefined>) => workerOf(root, { DB_DRIVER: 'mysql', DB_URL: named.url, ...env });
 
 describe('workerDatabase() on MySQL', () => {
   afterEach(() => {
@@ -22,6 +20,12 @@ describe('workerDatabase() on MySQL', () => {
     expect(nameOf(worker.key)).toMatch(/^shop_test_abcd1234_[0-9a-z]+_\d+_\d+$/);
     expect(worker.env).toEqual({ DB_DRIVER: 'mysql', DB_URL: worker.key });
     expect(worker.adminUrl).toBe('mysql://u:p@localhost:3306/shop');
+  });
+
+  it('gives the app an environment that the real DatabaseConfig reads back as the worker database on MySQL', async () => {
+    const worker = await workerDatabase('/some/app', { DB_DATABASE: 'ignored', DB_POOL_MAX: '3' });
+    const resolved = (await resolveConfig([DatabaseConfig], { ...worker.env, DB_POOL_MAX: '3' })).get(DatabaseConfig);
+    expect(resolved).toMatchObject({ default: { driver: 'mysql', url: worker.key, poolMax: 3 } });
   });
 
   it('keeps the name within 64 characters, whatever the database is called and however long the ids', async () => {

@@ -8,7 +8,7 @@ import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, Session, SessionServiceProvider } from '@marmeon/session';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Auth, AUTH_SESSION_KEYS } from './auth.ts';
-import { migratedConnections, withMysql } from './__fixtures__/databases.ts';
+import { migratedConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { AuthServiceProvider, combineFactors, DatabaseEmailChanges, EMAIL_CHANGES_TABLE, EmailChange, EmailChangeStore, Hasher, TwoFactorState, TwoFactorStore, UserProvider, type Credentials, type PasswordHash } from './index.ts';
 import { PASSKEYS_TABLE, PasskeyStore } from './passkeys/store.ts';
 import { Passkeys } from './passkeys/passkeys.ts';
@@ -175,7 +175,7 @@ const routes = openRoutes((Route) => {
 });
 
 // The cases that need a MySQL server: they run when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
-withMysql('the claims of the services on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('the claims of the services on MySQL', () => {
   vi.setConfig({ testTimeout: 60_000 }); // a signed-in browser takes a password hash and several round trips; the server is shared
   let drop: () => Promise<void>;
   let other: Connections;
@@ -190,7 +190,7 @@ withMysql('the claims of the services on MySQL', () => {
   const ending = async () => void (await other.get<any>().updateTable('users').set({ session_key: ENDED_KEY }).where('id', '=', ada.id).execute());
 
   async function boot(privateRegistration: boolean, throttleSeconds = 0) {
-    // The application's own configuration cannot select MySQL yet: its connections are the ones of the test, on a migrated database.
+    // The application selects MySQL itself (`DB_DRIVER=mysql`) on a migrated database: the stores of the auth provider are the ones it makes.
     const migrated = await migratedConnections('mysql');
     drop = migrated.close;
     const url = (migrated.connections.options() as { url: string }).url;
@@ -203,22 +203,22 @@ withMysql('the claims of the services on MySQL', () => {
       modules: [defineModule({ name: 'mysql-claims-test', routes, migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
     }, {
       env: {
-        NODE_ENV: 'test', APP_KEY: generateKey(), APP_NAME: 'Acme', APP_URL: ORIGIN, SESSION_DRIVER: 'memory', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', DB_DATABASE: ':memory:', CACHE_DRIVER: 'memory',
+        NODE_ENV: 'test', APP_KEY: generateKey(), APP_NAME: 'Acme', APP_URL: ORIGIN, SESSION_DRIVER: 'memory', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', DB_DRIVER: 'mysql', DB_URL: url, CACHE_DRIVER: 'memory',
         HASH_ARGON_MEMORY_KB: '1024', HASH_ARGON_TIME: '1', AUTH_PRIVATE_REGISTRATION: privateRegistration ? 'true' : 'false', AUTH_EMAIL_CHANGE_THROTTLE_SECONDS: String(throttleSeconds),
       },
+      // Only what an app binds itself: the provider binds no UserProvider, no EmailChangeStore and no TwoFactor, and `TwoFactorState` is the opt-in that
+      // counts passkeys. The stores the provider makes (sign-ins, tokens, passkeys) are not replaced; `mysql-boot.test.ts` runs them on their own.
       override: (container: Container) => {
         container.make(CsrfProtection).disable();
-        container.instance(Connections, migrated.connections);
         container.instance(UserProvider, users as UserProvider);
         container.singleton(EmailChangeStore, DatabaseEmailChanges);
         container.singleton(TwoFactorState, (c) => combineFactors(c.make(TwoFactorStore), c.make(PasskeyStore)));
         container.scoped(TwoFactor);
-        container.scoped(Passkeys);
       },
     });
     connections = application.container.make(Connections);
     connectionsOfTest = connections;
-    expect(connections).toBe(migrated.connections);
+    expect(connections.options()).toMatchObject({ driver: 'mysql', url });
     users.connections = connections;
     users.hash = await application.container.make(Hasher).make('secret');
     // After the first read the transaction makes, whatever it is: the account ends. Only the outermost transaction counts.
@@ -235,6 +235,7 @@ withMysql('the claims of the services on MySQL', () => {
       }, options);
     kernel = createHttpKernel(application);
     stopApplication = async () => {
+      await application.shutdown();
       await other.destroy();
       await drop();
     };

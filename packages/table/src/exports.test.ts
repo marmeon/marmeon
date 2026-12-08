@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { drivers, endpoint, ExportsOnlyTable, guardedOverride, NamedTable, tableApp, type TableTestApp } from './__fixtures__/app.ts';
 import type { TableExportEntry } from './index.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 let open: TableTestApp | undefined;
 afterEach(async () => {
   guardedOverride.check = undefined;

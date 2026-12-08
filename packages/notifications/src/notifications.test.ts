@@ -5,7 +5,7 @@ import { Encrypter } from '@marmeon/encryption';
 import { Queue } from '@marmeon/queue';
 import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { drivers, driversWithMysql, Faxed, KEY, Members, notificationApp, OrderShipped, ShippedMail, silent, Welcome, type TestApp } from './__fixtures__/app.ts';
+import { drivers, Faxed, KEY, Members, notificationApp, OrderShipped, ShippedMail, silent, Welcome, type TestApp } from './__fixtures__/app.ts';
 import { Inbox, notificationData } from './inbox.ts';
 import { NotificationChannels } from './channels.ts';
 import { NotificationFake } from './fake.ts';
@@ -48,7 +48,13 @@ const output = () => {
 };
 
 // Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
-describe.each(driversWithMysql)('notifications on %s', (driver) => {
+describe.each(drivers)('notifications on %s', (driver) => {
+  it('boots on the driver the app selects, with the notifications table of its default connection', async () => {
+    const application = await app(driver);
+    expect(application.container.make(Connections).options().driver).toBe(driver);
+    expect(await rows(application)).toEqual([]);
+  });
+
   describe('send → marmeon.notification → channels', () => {
     it('queues one encrypted job per recipient, then a worker writes the row and queues the mail in the recipient\'s language', async () => {
       const application = await app(driver);
@@ -198,7 +204,7 @@ describe.each(driversWithMysql)('notifications on %s', (driver) => {
       application.mail.assertQueuedCount(ShippedMail, 1);
     });
 
-    // A database queue is not selectable on MySQL by an app yet: the queue's own suites cover it there.
+    // The database of the app on MySQL has no `jobs` table here: the queue's own suites cover the database queue there.
     it.skipIf(driver === 'mysql')('is queued with the transaction around it — gone after a rollback', async () => {
       const application = await app(driver, { queue: 'database' });
       const connections = application.container.make(Connections);

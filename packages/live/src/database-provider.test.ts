@@ -426,7 +426,7 @@ describe.runIf(PGSQL_URL !== undefined)('LIVE_DRIVER=database on Postgres', () =
   });
 });
 
-// An app cannot select MySQL yet, so the readiness check runs on a connection of its own, the way the provider hands it one.
+// The readiness check runs on a connection of its own, the way the provider hands it one.
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the live table check on MySQL', () => {
   async function check() {
     const { target, drop } = await freshMysql();

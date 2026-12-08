@@ -3,15 +3,14 @@ import { Connections, Migrator, sql } from '@marmeon/database';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), like the database package's own tests. */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
-export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
-
 /**
- * MySQL runs when the variable named in `test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL
- * test; the file that runs on MySQL names the variable itself.
+ * MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. The
+ * test files that use `drivers` name the variable themselves, which is what selects them for the MySQL project.
  */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
-/** The drivers of a suite that also runs on MySQL; a file that uses it names the variable of `test:mysql` itself. */
-export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
+/** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+
 
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 

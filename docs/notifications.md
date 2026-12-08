@@ -369,7 +369,7 @@ export const schedule = defineSchedule((s) => {
 
 ### MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` channel and the inbox work once it can. A notification's
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the `database` channel and the inbox work on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). A notification's
 `id` is the table's primary key, so a delivery that runs twice stores no second row: the second run finds the row and stops, and when two runs
 race, the second insert fails on the duplicate key and the job runs again. The inbox pages by `created_at` and `id`, so notifications that came in
 the same millisecond keep one order from page to page.

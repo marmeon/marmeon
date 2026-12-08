@@ -24,7 +24,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** Whether a driver offers `composition()` — the flag a driver's step turns on. */
 const COMPOSES: Record<QueueKind | 'mysql', boolean> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: true };
-// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver of the database queue: an app cannot select MySQL yet.
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver of the database queue.
 const kinds = queueKindsAndMysql.filter((kind) => COMPOSES[kind]);
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';

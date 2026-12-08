@@ -4,7 +4,7 @@ import { AliasNode, CamelCasePlugin, ColumnNode, FunctionNode, IdentifierNode, P
 import { MANY } from './placeholders.ts';
 import { guardSecrets, outputName } from './secret-guard.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { drivers, driversWithMysql, freshConnections, unfresh } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, unfresh, otherDrivers } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, Repository, secret, secretEquals, sql, type Connections, type Generated, type Secret, type RowOf, type Timestamp } from './index.ts';
 import { projectMigrations } from './schema/projection.ts';
@@ -47,7 +47,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const migrator = (connections: Connections) => new Migrator({ modules, root } as unknown as Application, connections);
 const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA';
 
-describe.each(drivers)('secret columns on %s', (driver) => {
+describe.each(otherDrivers)('secret columns on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<AccountTables>;
@@ -248,7 +248,7 @@ describe.each(drivers)('statements the guard reads through on %s', (driver) => {
   });
 });
 
-describe.each(drivers)('a plugin added to a single query on %s', (driver) => {
+describe.each(otherDrivers)('a plugin added to a single query on %s', (driver) => {
   /** Renames a column in whatever the query reads — runs after the connection's own plugins. */
   const rename = (from: string, to: string): KyselyPlugin => ({
     transformQuery: ({ node }) => new (class extends OperationNodeTransformer {
@@ -411,6 +411,7 @@ describe.each(drivers)('schema metadata inside transactions on %s', (driver) => 
   });
 });
 
+// On MySQL the SQL text is written with backticks (`quote`), and a statement that reads back with RETURNING or ON CONFLICT is asserted only as far as the check refuses it: MySQL has neither.
 describe.each(drivers)('the check for secret columns on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
@@ -432,6 +433,7 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
   });
 
   const counting = () => db.withPlugin(counted);
+  const quote = (name: string) => (driver === 'mysql' ? `\`${name}\`` : `"${name}"`);
   const outcome = (run: () => { execute(): Promise<unknown> }) => (async () => run().execute())().then(() => undefined, (error: Error) => error);
   const refused = async (run: () => { execute(): Promise<unknown> }, what = 'accounts.password') => {
     const message = (await outcome(run))?.message;
@@ -470,6 +472,8 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     const update = () => counting().updateTable('users').set({ name: 'Ada' }).from('accounts').whereRef('accounts.email', '=', 'users.email').where('users.id', '=', -1);
     await refused(() => update().returning(['users.id', 'accounts.password']));
     await refused(() => counting().updateTable('users').set({ name: 'Ada' }).innerJoin('accounts', 'accounts.email', 'users.email').where('users.id', '=', -1).returning('accounts.password'));
+    // MySQL has no returning to spell out, and no UPDATE … FROM.
+    if (driver === 'mysql') return;
     const all = update().returningAll('accounts');
     expect(all.compile().sql).toContain('"accounts"."email"');
     expect(all.compile().sql).not.toContain('password');
@@ -514,13 +518,13 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
 
   it('spells out a selectAll() that names its own source in another letter case, under the source\'s own name', async () => {
     const table = counting().selectFrom('accounts as a').selectAll('A' as never);
-    expect(table.compile().sql).toContain('"a"."email"');
+    expect(table.compile().sql).toContain(`${quote('a')}.${quote('email')}`);
     expect(table.compile().sql).not.toContain('password');
     const [row] = await table.execute();
     expect(row).toEqual(expect.objectContaining({ email: 'ada@example.com' }));
     expect(row).not.toHaveProperty('password');
     const derived = counting().selectFrom(db.selectFrom('users').select('name').as('d')).selectAll('D' as never);
-    expect(derived.compile().sql).toContain('"d".*');
+    expect(derived.compile().sql).toContain(`${quote('d')}.*`);
     expect(await derived.execute()).toEqual([{ name: 'Ada' }]);
     // Refused where an outer table has the name exactly: a write's own tables count, with or without a returning.
     statements = 0;
@@ -547,8 +551,8 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     const joined = () => counting().selectFrom('users').innerJoin((eb: any) => eb.ref('accounts').as('a'), (join: any) => join.onTrue());
     for (const query of [joined().selectAll(), joined().selectAll('a' as never)]) {
       const sent = query.compile().sql;
-      expect(sent).toContain('"a"."email"');
-      expect(sent).not.toContain('"a".*');
+      expect(sent).toContain(`${quote('a')}.${quote('email')}`);
+      expect(sent).not.toContain(`${quote('a')}.*`);
       const rows = await query.execute();
       expect(rows).toEqual([expect.objectContaining({ email: 'ada@example.com' })]);
       expect(JSON.stringify(rows)).not.toContain(HASH);
@@ -566,7 +570,7 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     if (driver === 'pgsql') items.push(sql.id('public', 'accounts').as('a'));
     for (const item of items) {
       for (const query of [counting().selectFrom(item as never).selectAll(), (counting().selectFrom('users') as any).innerJoin(item, (join: any) => join.onTrue()).selectAll('a')]) {
-        expect(query.compile().sql).toContain('"a"."email"');
+        expect(query.compile().sql).toContain(`${quote('a')}.${quote('email')}`);
         expect(JSON.stringify(await query.execute())).not.toContain(HASH);
       }
     }
@@ -594,8 +598,10 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     try {
       // Without a plugin of its own the query is deferred to the connection, which checks it once the schema is loaded.
       await expect(db.selectFrom('accounts').select('password').execute()).rejects.toThrow(/^\[marmeon:D9\] This query selects accounts\.password/);
-      const taken = db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).onConflict((oc: any) => oc.column('email').doNothing());
-      await expect(taken.returning('password').execute()).rejects.toThrow(/^\[marmeon:D9\] /);
+      if (driver !== 'mysql') {
+        const taken = db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).onConflict((oc: any) => oc.column('email').doNothing());
+        await expect(taken.returning('password').execute()).rejects.toThrow(/^\[marmeon:D9\] /);
+      }
       await refused(() => counting().selectFrom('users').select('name').where('email', 'in', (eb: any) => eb.selectFrom('accounts').select('password')));
     } finally {
       fresh();
@@ -709,8 +715,8 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     it('spells out a table next to a derived table as its columns and the derived table as d.*', async () => {
       const query = counting().selectFrom(['accounts', db.selectFrom('users').select('name').as('d')] as never).selectAll();
       const sent = query.compile().sql;
-      expect(sent).toContain('"accounts"."email"');
-      expect(sent).toContain('"d".*');
+      expect(sent).toContain(`${quote('accounts')}.${quote('email')}`);
+      expect(sent).toContain(`${quote('d')}.*`);
       expect(sent).not.toContain('password');
       expect(await query.execute()).toEqual([expect.objectContaining({ email: 'ada@example.com', name: 'Ada' })]);
       expect((await query.execute())[0]).not.toHaveProperty('password');
@@ -718,10 +724,10 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
 
     it('spells out a common table expression named like a table as the table: the query fails at the database, and no row holds the secret', async () => {
       const query = counting().with('users', (q: any) => q.selectFrom('accounts').select((e: any) => ['id', secret(e, 'password' as never)])).selectFrom('users').selectAll();
-      expect(query.compile().sql).toContain('"users"."name"');
+      expect(query.compile().sql).toContain(`${quote('users')}.${quote('name')}`);
       const error = await outcome(() => query);
       // The database's own error: the expression has no column "name".
-      expect(error?.message).toMatch(/no such column|does not exist/);
+      expect(error?.message).toMatch(/no such column|does not exist|Unknown column/);
       expect(error!.message).not.toContain(HASH);
     });
   });
@@ -752,7 +758,9 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     });
 
     it('a set() that copies it into another column', async () => {
-      const { id } = await db.insertInto('accounts').values({ email: 'copy@example.com', password: `${HASH}copy` }).returning('id').executeTakeFirstOrThrow();
+      const copy = db.insertInto('accounts').values({ email: 'copy@example.com', password: `${HASH}copy` });
+      // MySQL has no RETURNING: the id is the insert id.
+      const id = driver === 'mysql' ? Number((await copy.executeTakeFirstOrThrow()).insertId) : (await copy.returning('id').executeTakeFirstOrThrow()).id;
       try {
         await db.updateTable('accounts').set((eb: any) => ({ email: eb.ref('password') })).where('id', '=', id).execute();
         expect(await db.selectFrom('accounts').select('email').where('id', '=', id).execute()).toEqual([{ email: `${HASH}copy` }]);
@@ -786,7 +794,7 @@ describe('the check for secret columns, on a node built by hand', () => {
 });
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('secret columns in a relation on %s', (driver) => {
+describe.each(drivers)('secret columns in a relation on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<AccountTables>;

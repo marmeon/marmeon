@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, freshConnections, freshDatabase, MYSQL_URL, PGSQL_URL, silent, withMysql } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, freshDatabase, MYSQL_URL, PGSQL_URL, silent, otherDrivers } from './__fixtures__/databases.ts';
 import { Connections, Migrator } from './index.ts';
 import { inspectionConnection } from './migrator-connection.ts';
 import { runMigration } from './migrations/run.ts';
@@ -27,7 +27,7 @@ const owners = (projection: Awaited<ReturnType<typeof projectMigrations>>) => Ob
 
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
-describe.each(drivers)('migrations on %s', (driver) => {
+describe.each(otherDrivers)('migrations on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const db = () => connections.get<any>();
@@ -342,7 +342,7 @@ describe.each(drivers)('migrations on %s', (driver) => {
   });
 });
 
-describe.each(drivers)('migrations on another connection (%s)', (driver) => {
+describe.each(otherDrivers)('migrations on another connection (%s)', (driver) => {
   const system: ModuleDefinition = { name: 'system', migrations: fixtures('system') };
   let connections: Connections;
   let drops: (() => Promise<void>)[];
@@ -407,7 +407,7 @@ describe.each(drivers)('migrations on another connection (%s)', (driver) => {
 
 // MySQL runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL. A migration there has no transaction (DDL commits as it runs), so what a
 // failure leaves is the DDL that ran; the rows of a data step go with the transaction it has to itself.
-withMysql('migrations on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('migrations on MySQL', () => {
   const mysqlModule = (name: string): ModuleDefinition => ({ name, migrations: fixtures(name) });
   let connections: Connections;
   let close: () => Promise<void>;
@@ -981,7 +981,7 @@ describe('a table name with a dot in create() and rename()', () => {
     }
   });
 
-  withMysql('on MySQL', () => {
+  describe.runIf(MYSQL_URL !== undefined)('on MySQL', () => {
     it('refuses a table of another database and leaves that database alone', async () => {
       const other = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_dotted_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
       const own = await freshConnections('mysql');

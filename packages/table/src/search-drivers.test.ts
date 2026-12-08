@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Database } from '@marmeon/database';
-import { driversWithMysql, tableApp, USERS, type TableTestApp } from './__fixtures__/app.ts';
+import { drivers, tableApp, USERS, type TableTestApp } from './__fixtures__/app.ts';
 import type { TableData } from './client/index.ts';
 import { column, defineTable, type DataTable } from './define.ts';
 import { pageOf } from './test-helpers/attached-page.ts';
@@ -18,7 +18,7 @@ afterEach(async () => {
 
 type Rows = TableData<{ id: number; name: string }>;
 
-describe.each(driversWithMysql)('search and cursor pages on %s', (driver) => {
+describe.each(drivers)('search and cursor pages on %s', (driver) => {
   const found = async (application: TableTestApp, path: string, key: string, query: string): Promise<{ status: number; names: string[]; next?: string }> => {
     const response = await application.request(`${path}?${query}`, { user: ALAN });
     if (response.status !== 200) return { status: response.status, names: [] };

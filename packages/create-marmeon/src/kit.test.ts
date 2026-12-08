@@ -16,7 +16,7 @@ const blank = join(repo, 'apps', 'blank-app');
  * The starter kit as a user gets it, run end to end once: the template and the home module, then the app's own `make:auth`,
  * `migrate`, the type check, the lint preset (with module boundaries too), its tests (auth, home, system) and `build`. The
  * framework comes from the workspace (the blank app's node_modules); `pnpm pack:smoke` does the same from the tarballs, outside
- * the monorepo. On Postgres too when `pnpm test:pgsql` runs: only the nested Vitest sees the `DB_*` variables.
+ * the monorepo. On Postgres and MySQL too when `pnpm test:pgsql` and `pnpm test:mysql` run: only the nested Vitest sees the `DB_*` variables.
  */
 it(
   'the starter kit works: make:auth, migrate, typecheck, lint, build and its tests pass',
@@ -46,7 +46,7 @@ it(
       const result = spawnSync(command, args, { cwd: root, env: { ...base, NO_COLOR: '1', FORCE_COLOR: '0', ...extra }, encoding: 'utf8', timeout: 240_000 });
       return { code: result.status, out: stripVTControlCharacters(`${result.stdout}${result.stderr}`) };
     };
-    // The CLI steps stay on the app's SQLite file; under `pnpm test:pgsql` only the generated tests use Postgres
+    // The CLI steps stay on the app's SQLite file; under `pnpm test:pgsql` and `pnpm test:mysql` only the generated tests use Postgres or MySQL
     // (their own worker databases) — never the shared one.
     const { DB_DRIVER: _connection, DB_URL: _url, ...sqliteEnv } = env;
     // As the scaffolder runs them after the install: NODE_ENV from the app's .env (development).
@@ -163,7 +163,7 @@ it(
     expect(ran('email-change', 'changing the address with AUTH_PRIVATE_REGISTRATION=false')).toBe(3);
     // Unconfirmed accounts are deleted after AUTH_UNVERIFIED_DAYS by the command, in both behaviours — the module schedules no
     // deletion (the app turns it on).
-    expect(ran('prune-unverified', 'pruning accounts whose address was never confirmed — the default')).toBe(10);
+    expect(ran('prune-unverified', 'pruning accounts whose address was never confirmed — the default')).toBe(11);
     // … and never one that was confirmed — by its link or by `email_verified_at` alone — whatever its address became.
     expect(ran('prune-unverified', 'pruning accounts whose address was never confirmed with AUTH_PRIVATE_REGISTRATION=false')).toBe(4);
     // AccountDeletion asks about one account after the earlier ones of the call are gone.

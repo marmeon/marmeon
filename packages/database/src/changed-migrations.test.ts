@@ -11,6 +11,8 @@ import { Migrator, type ChangedMigration, type Connections } from './index.ts';
 import { migratorConnection } from './migrator-connection.ts';
 import type { TypeGenerator } from './types-gen/generator.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const fixtures = new URL('./__fixtures__/migrations/accounts/', import.meta.url);
 const created = '2026_01_05_000000_create_accounts_table';
 const added = '2026_01_06_000000_add_recovery_code_to_accounts_table';

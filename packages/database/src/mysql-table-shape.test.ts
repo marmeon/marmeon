@@ -1,6 +1,6 @@
 import { Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freshDatabase, withMysql } from './__fixtures__/databases.ts';
+import { freshDatabase, MYSQL_URL } from './__fixtures__/databases.ts';
 import { createMysqlDialect } from './mysql.ts';
 import { foldIdentifier, requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
 
@@ -21,7 +21,7 @@ const SHAPE: MysqlTableShape = {
 };
 const BASE = 'create table things (id bigint not null auto_increment primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))';
 
-withMysql('requireMysqlTables, for a table with a generated id and a later migration', () => {
+describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a generated id and a later migration', () => {
   let drop: () => Promise<void>;
   let db: Kysely<any>;
   beforeAll(async () => {

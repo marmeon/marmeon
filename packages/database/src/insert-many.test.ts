@@ -1,6 +1,6 @@
 import type { Application, ModuleDefinition, Result } from '@marmeon/core';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { isUniqueViolation, Migrator, Repository, type Connections, type DuplicateError } from './index.ts';
 
@@ -14,7 +14,7 @@ const modules: ModuleDefinition[] = [{ name: 'auth', migrations: new URL('./__fi
 // Two columns per row: 70 000 rows are 140 000 parameters, more than one statement takes on any driver.
 const people = (count: number, prefix = 'person') => Array.from({ length: count }, (_, index) => ({ name: `Person ${index}`, email: `${prefix}-${index}@example.com` }));
 
-describe.each(driversWithMysql)('Repository.tryInsertMany() on %s', (driver) => {
+describe.each(drivers)('Repository.tryInsertMany() on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let users: UserRepository;
@@ -115,7 +115,7 @@ describe.each(driversWithMysql)('Repository.tryInsertMany() on %s', (driver) => 
   });
 });
 
-describe.each(driversWithMysql)('Repository.insertMany() on %s', (driver) => {
+describe.each(drivers)('Repository.insertMany() on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let users: UserRepository;

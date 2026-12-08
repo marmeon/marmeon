@@ -36,8 +36,8 @@ it('types connections, configuration and the query log', () => {
   });
   // @ts-expect-error — a port is a number (env.port() parses it)
   defineConnection('d', { env: env({}), resolve: () => ({ driver: 'pgsql', host: 'db', port: '5432', database: 'app' }) });
-  // @ts-expect-error — unknown driver
-  defineConnection('a', { env: env({}), resolve: () => ({ driver: 'mysql', url: 'x' }) });
+  // @ts-expect-error — unknown driver (MariaDB is not one)
+  defineConnection('a', { env: env({}), resolve: () => ({ driver: 'mariadb', url: 'x' }) });
   // @ts-expect-error — SQLite needs a database file
   defineConnection('b', { env: env({}), resolve: () => ({ driver: 'sqlite' }) });
   // @ts-expect-error — env is typed by the schema

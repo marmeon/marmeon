@@ -1,6 +1,6 @@
 import type { ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { appOf, driversWithMysql, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Connections, Migrator } from './index.ts';
@@ -18,7 +18,7 @@ const modules: ModuleDefinition[] = [
 ];
 const app = appOf(modules, workspaceTempDir('marmeon-shadowing-app-'));
 
-describe.each(driversWithMysql)('a relation callback that joins the table it is loaded for on %s', (driver) => {
+describe.each(drivers)('a relation callback that joins the table it is loaded for on %s', (driver) => {
   let connections: Connections;
   let drop: () => Promise<void>;
   let db: Kysely<FixtureTables>;

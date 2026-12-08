@@ -3,7 +3,7 @@ import { TestClock } from '@marmeon/core/testing';
 import type { Connections } from '@marmeon/database';
 import { AesGcmEncrypter, generateKey } from '@marmeon/encryption';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
+import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import { marked } from '../test-helpers/social-accounts.ts';
 import { OAuthSetupError } from '../config.ts';
 import { removeLinkById, SocialAccountStore } from './store.ts';
@@ -11,7 +11,7 @@ import { removeLinkById, SocialAccountStore } from './store.ts';
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
 // A database matches `'05'` to user 5 in a number column. The store does not take that for an answer: the id is not in the form the column
 // stores it, which is the app's setup error (A10), and nothing is read as empty or deleted.
-describe.each(driversWithMysql)('a user id in another form than the users table stores it, on %s', (driver) => {
+describe.each(drivers)('a user id in another form than the users table stores it, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let store: SocialAccountStore;

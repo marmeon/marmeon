@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql, type DatabaseConnection, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { drivers, freshConnections, freshDatabase, PGSQL_URL, silent, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, freshDatabase, PGSQL_URL, silent, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
 import { migratorConnection } from './migrator-connection.ts';
 import { InfrastructureDriver } from './infrastructure.ts';
 import type { MarmeonDriver } from './driver.ts';
@@ -37,7 +37,7 @@ async function count(db: Kysely<any>, key = 'login'): Promise<number> {
   return Number(rows[0]?.n ?? 0);
 }
 
-describe.each(drivers)('connections.infrastructure() on %s — outside of transactions', (driver) => {
+describe.each(otherDrivers)('connections.infrastructure() on %s — outside of transactions', (driver) => {
   let connections: Connections;
   let drop: () => Promise<void>;
 
@@ -333,7 +333,7 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
 
 // MySQL has its own pool for the infrastructure, as Postgres does. A MySQL connection is managed (its catalog is not read yet), so the table
 // is made through the migrator's way to the connection. MARMEON_TEST_MYSQL_URL selects this file for `pnpm test:mysql`.
-withMysql('connections.infrastructure() on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('connections.infrastructure() on MySQL', () => {
   let connections: Connections;
   let close: () => Promise<void>;
 

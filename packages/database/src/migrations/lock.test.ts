@@ -5,7 +5,7 @@ import type { Application, ModuleDefinition } from '@marmeon/core';
 import type { CommandInput } from 'marmeon';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { drivers, freshConnections, freshDatabase, PGSQL_URL, silent, withMysql } from '../__fixtures__/databases.ts';
+import { freshConnections, freshDatabase, PGSQL_URL, silent, MYSQL_URL, otherDrivers } from '../__fixtures__/databases.ts';
 import { MigrateCommand, MigrateFreshCommand, MigrateResetCommand, MigrateRollbackCommand } from '../commands/migrate.ts';
 import { Connections, MigrationLockLostError, MigrationLockTimeoutError, Migrator } from '../index.ts';
 import type { TypeGenerator } from '../types-gen/generator.ts';
@@ -44,7 +44,7 @@ describe('--wait of migrate', () => {
   });
 });
 
-describe.each(drivers)('the migration lock on %s', (driver) => {
+describe.each(otherDrivers)('the migration lock on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const db = () => connections.get<any>();
@@ -428,7 +428,7 @@ describe.skipIf(PGSQL_URL === undefined)('the Postgres lock', () => {
 });
 
 /** A migration that loses the lock while it runs commits nothing and records nothing — on its own connection or another. */
-describe.each(drivers)('a migration that loses the lock on %s', (driver) => {
+describe.each(otherDrivers)('a migration that loses the lock on %s', (driver) => {
   const lockLost: ModuleDefinition = { name: 'lock-lost', migrations: fixtures('lock-lost') };
   const elsewhere: ModuleDefinition = { name: 'lock-lost-elsewhere', migrations: fixtures('lock-lost-elsewhere') };
   let connections: Connections;
@@ -490,7 +490,7 @@ describe.each(drivers)('a migration that loses the lock on %s', (driver) => {
 });
 
 // MySQL runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-withMysql('the MySQL lock', () => {
+describe.runIf(MYSQL_URL !== undefined)('the MySQL lock', () => {
   let connections: Connections;
   let close: () => Promise<void>;
   const db = () => connections.get<any>();

@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { freshConnections, unfresh, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, unfresh, MYSQL_URL } from './__fixtures__/databases.ts';
 import { Migrator, RecordNotFoundError, Repository, type Connections, type Timestamp } from './index.ts';
 import { kindOf, SchemaMetadata } from './metadata.ts';
 import { RelationsPlugin } from './relations.ts';
@@ -150,7 +150,7 @@ async function attempt<T>(connections: Connections, work: () => Promise<T>): Pro
   return { result, error, sent };
 }
 
-withMysql('keys and timestamps on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('keys and timestamps on MySQL', () => {
   let connections: Connections;
   let close: () => Promise<void>;
   let tags: Loose;
@@ -593,7 +593,7 @@ withMysql('keys and timestamps on MySQL', () => {
   });
 });
 
-withMysql('keys of other types on MySQL, read from the catalog', () => {
+describe.runIf(MYSQL_URL !== undefined)('keys of other types on MySQL, read from the catalog', () => {
   let connections: Connections;
   let close: () => Promise<void>;
 

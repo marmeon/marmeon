@@ -1,11 +1,11 @@
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './index.ts';
 
 // What `isolate().rollback()` says of the transaction it undoes. The MySQL cases run with MARMEON_TEST_MYSQL_URL (`pnpm test:mysql`).
 
-describe.each(driversWithMysql)('the rollback of an isolated connection on %s', (driver) => {
+describe.each(drivers)('the rollback of an isolated connection on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 
@@ -118,7 +118,7 @@ describe.each(driversWithMysql)('the rollback of an isolated connection on %s', 
   });
 });
 
-describe.each(driversWithMysql)('the rollback of an isolated connection that was closed first, on %s', (driver) => {
+describe.each(drivers)('the rollback of an isolated connection that was closed first, on %s', (driver) => {
   it(driver === 'mysql' ? 'still reports a transaction that raw schema SQL committed before the connections were closed' : 'reports not ended', async () => {
     const { connections, close } = await freshConnections(driver, { managed: false });
     try {
@@ -150,7 +150,7 @@ describe('the rollback of an isolated connection on sqlite that was closed after
   });
 });
 
-describe.runIf(driversWithMysql.includes('pgsql' as never))('the rollback of an isolated connection that was closed after a raw commit, on pgsql', () => {
+describe.runIf(drivers.includes('pgsql' as never))('the rollback of an isolated connection that was closed after a raw commit, on pgsql', () => {
   it('still reports the transaction as ended', async () => {
     const { connections, close } = await freshConnections('pgsql', { managed: false });
     try {
@@ -166,7 +166,7 @@ describe.runIf(driversWithMysql.includes('pgsql' as never))('the rollback of an 
   });
 });
 
-describe.runIf(driversWithMysql.includes('pgsql' as never))('the rollback of an isolated connection while the connections are still closing, on pgsql', () => {
+describe.runIf(drivers.includes('pgsql' as never))('the rollback of an isolated connection while the connections are still closing, on pgsql', () => {
   it('reports a transaction that a raw commit ended when destroy() was not awaited before the rollback', async () => {
     const { connections, close } = await freshConnections('pgsql', { managed: false });
     try {
@@ -184,7 +184,7 @@ describe.runIf(driversWithMysql.includes('pgsql' as never))('the rollback of an 
   });
 });
 
-describe.runIf(driversWithMysql.includes('mysql' as never))('the rollback of an isolated connection while the connections are still closing', () => {
+describe.runIf(drivers.includes('mysql' as never))('the rollback of an isolated connection while the connections are still closing', () => {
   it('reports a transaction that MySQL committed when destroy() was not awaited before the rollback, and the state was still unknown', async () => {
     const { connections, close } = await freshConnections('mysql', { managed: false });
     try {

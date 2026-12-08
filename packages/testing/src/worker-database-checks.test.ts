@@ -265,3 +265,33 @@ describe.skipIf(!process.env.MARMEON_TEST_PGSQL_URL)('emptyWorkerDatabase() on P
     }
   });
 });
+
+describe.skipIf(!process.env.MARMEON_TEST_PGSQL_URL)('emptyWorkerDatabase() on Postgres, with a quoted "MIGRATIONS" table', () => {
+  it('empties it, as a table of the app apart from the migrator’s migrations', async () => {
+    const logger = { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } };
+    const url = new URL(process.env.MARMEON_TEST_PGSQL_URL!);
+    const admin = new RealConnections({ connections: { default: { driver: 'pgsql', url: url.href, poolMax: 1 } }, root: '/', logger });
+    const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_upper_${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    let connections: InstanceType<typeof RealConnections> | undefined;
+    try {
+      await realSql`create database ${realSql.id(name)}`.execute(admin.get());
+      url.pathname = `/${name}`;
+      const options = { driver: 'pgsql' as const, url: url.href, poolMax: 2, managed: false };
+      connections = new RealConnections({ connections: { default: options }, root: '/', logger });
+      const held = connections;
+      for (const table of ['migrations', 'MIGRATIONS']) {
+        await realSql`create table ${realSql.id(table)} (id integer primary key)`.execute(held.get());
+        await realSql`insert into ${realSql.id(table)} values (1)`.execute(held.get());
+      }
+      const app = { container: { make: () => held } } as unknown as Application;
+      await emptyWorkerDatabase({ ...databaseModule, ...internalModule } as never, app, { key: url.href, env: {} });
+      const count = async (table: string) => (await realSql<{ n: string }>`select count(*)::text as n from ${realSql.id(table)}`.execute(held.get())).rows[0]!.n;
+      expect(await count('MIGRATIONS')).toBe('0');
+      expect(await count('migrations')).toBe('1');
+    } finally {
+      await connections?.destroy();
+      await realSql`drop database if exists ${realSql.id(name)} with (force)`.execute(admin.get());
+      await admin.destroy();
+    }
+  });
+});

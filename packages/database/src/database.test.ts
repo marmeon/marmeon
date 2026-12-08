@@ -5,7 +5,7 @@ import { jsonArrayFrom as mysqlJsonArrayFrom } from 'kysely/helpers/mysql';
 import { jsonArrayFrom as pgJsonArrayFrom } from 'kysely/helpers/postgres';
 import { jsonArrayFrom as sqliteJsonArrayFrom } from 'kysely/helpers/sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { drivers, freshConnections, freshDatabase, silent, withMysql } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, freshDatabase, silent, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
 import { migratorConnection } from './migrator-connection.ts';
 import { Connections, Database, DatabaseConnectionError, DatabaseServiceProvider, defineConnection, type QueryEvent } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -38,7 +38,7 @@ async function createTables(db: Kysely<any>, driver: 'sqlite' | 'pgsql') {
 
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
-describe.each(drivers)('a %s connection', (driver) => {
+describe.each(otherDrivers)('a %s connection', (driver) => {
   let connections: Connections;
   let db: Kysely<TestTables>;
   let drop: () => Promise<void>;
@@ -148,7 +148,7 @@ describe.each(drivers)('a %s connection', (driver) => {
 
 // The cases of the loop above, on MySQL: it runs where the server is (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`). A MySQL connection is managed — what
 // reads its tables from the catalog is not there yet — so the tables are made through the migrator's own way to the connection.
-withMysql('a mysql connection', () => {
+describe.runIf(MYSQL_URL !== undefined)('a mysql connection', () => {
   let connections: Connections;
   let db: Kysely<TestTables>;
   let close: () => Promise<void>;

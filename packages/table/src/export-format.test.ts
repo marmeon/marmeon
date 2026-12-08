@@ -4,6 +4,8 @@ import { CSV_BOM, csvLine, unescapeCsvCell, writeCsv } from './csv.ts';
 import { readCsv } from './csv-read.ts';
 import { exportCsv, type DataTable } from './index.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const ADA = 1; // an administrator
 const ALAN = 2;
 
@@ -84,7 +86,7 @@ describe.each(drivers)('a delimiter and headings per request (%s)', (driver) => 
 
   it('writes the export with the separator of the table — default, semicolon or tab', async () => {
     open = await tableApp(driver);
-    await open.connections.get().insertInto('ledger').values({ id: 1, note: 'a;b\tc,d', qty: 1, amount: '1.00', paid: true, booked_at: '2026-10-06T12:00:00.000Z', meta: '{}', formula: '=1+1' } as never).execute();
+    await open.connections.get().insertInto('ledger').values({ id: 1, note: 'a;b\tc,d', qty: 1, amount: '1.00', paid: true, booked_at: new Date('2026-10-06T12:00:00.000Z'), meta: '{}', formula: '=1+1' } as never).execute();
     for (const [name, delimiter] of [['csv', ','], ['semicolon', ';'], ['tab', '\t']] as const) {
       const response = await download(open, name, ADA, {}, LedgerTable);
       expect(response.status, name).toBe(200);
@@ -101,8 +103,8 @@ describe.each(drivers)('a delimiter and headings per request (%s)', (driver) => 
   it('writes the same bytes as writeCsv() for the same rows — header, escape and byte order mark included', async () => {
     open = await tableApp(driver);
     const db = open.connections.get();
-    await db.insertInto('ledger').values({ id: 1, note: 'a;b\tc,d', qty: 1, amount: '1.00', paid: true, booked_at: '2026-10-06T12:00:00.000Z', meta: '{}', formula: '=1+1' } as never).execute();
-    await db.insertInto('ledger').values({ id: 2, note: '@SUM(1)', qty: 2, amount: '-2.50', paid: false, booked_at: '2026-10-07T12:00:00.000Z', meta: '{}', formula: "'-2E3" } as never).execute();
+    await db.insertInto('ledger').values({ id: 1, note: 'a;b\tc,d', qty: 1, amount: '1.00', paid: true, booked_at: new Date('2026-10-06T12:00:00.000Z'), meta: '{}', formula: '=1+1' } as never).execute();
+    await db.insertInto('ledger').values({ id: 2, note: '@SUM(1)', qty: 2, amount: '-2.50', paid: false, booked_at: new Date('2026-10-07T12:00:00.000Z'), meta: '{}', formula: "'-2E3" } as never).execute();
     for (const [name, delimiter] of [['csv', ','], ['semicolon', ';'], ['tab', '\t']] as const) {
       const file = await (await download(open, name, ADA, {}, LedgerTable)).text();
       const read = readCsv(Buffer.from(file), { unescape: true, delimiter });

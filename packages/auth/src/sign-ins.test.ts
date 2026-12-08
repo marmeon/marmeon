@@ -1,7 +1,7 @@
 import { TestClock } from '@marmeon/core/testing';
 import type { Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from './__fixtures__/table-sets.ts';
 import { DatabaseSignIns, SEEN_GRANULARITY_SECONDS, SIGN_INS_TABLE, type SignInsTable, type SignInWindow } from './sign-ins.ts';
 
@@ -201,7 +201,7 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
   });
 });
 
-describe.each(driversWithMysql)('DatabaseSignIns on tables of its own on %s', (driver) => {
+describe.each(drivers)('DatabaseSignIns on tables of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const count = async (table: string) => (await connections.get<any>().selectFrom(table).selectAll().execute()).length;

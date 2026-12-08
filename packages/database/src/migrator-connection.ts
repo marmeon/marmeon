@@ -8,7 +8,7 @@ import { hasExecutableComment, mysqlCommits, mysqlWords } from './schema/mysql-w
 import { sqlChangesSchema, sqlWords } from './schema/sql-words.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { unknownDriver } from './supported-driver.ts';
-import { isMigratorTable } from './migration-state.ts';
+import { isMigratorTable, mayBeMigratorTable } from './migration-state.ts';
 import { SchemaError } from './schema/schema-error.ts';
 
 // How the migrator and `db:show` reach a database the app's connection refuses (migrations pending, a record of migrations of a newer
@@ -182,12 +182,12 @@ export function noMigratorWrites(driver: Driver): KyselyPlugin {
     transformQuery({ node }: PluginTransformQueryArgs): RootOperationNode {
       const visit = new WriteVisit((table) => {
         const name = lastSegment(table.table.identifier.name);
-        if (isMigratorTable(name, driver)) refuse(name);
+        if (mayBeMigratorTable(name, driver)) refuse(name);
       });
       visit.transformNode(node);
       // Raw SQL anywhere in the query: the whole text that is sent is read by its words (a read of the tables counts too, fail closed).
       if (visit.sawRaw) {
-        const named = statementWords(compilerOf(driver).compileQuery(node, createQueryId()).sql, driver).find((word) => isMigratorTable(word, driver));
+        const named = statementWords(compilerOf(driver).compileQuery(node, createQueryId()).sql, driver).find((word) => mayBeMigratorTable(word, driver));
         if (named !== undefined) refuseRaw(named);
       }
       return node;

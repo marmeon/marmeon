@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { Connections } from './index.ts';
 
 // A stream that is read no further must not keep its connection from the queries that need it. Each case has a short timeout: a
@@ -9,7 +9,7 @@ import type { Connections } from './index.ts';
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
 // Marmeon's Postgres dialect has no cursor, so `.stream()` is not available there: the turns of a stream are covered with a fake connection in serial-queries.test.ts.
-const streaming = driversWithMysql.filter((driver) => driver !== 'pgsql');
+const streaming = drivers.filter((driver) => driver !== 'pgsql');
 /** A hang is a failure, not a stuck suite. */
 function within<T>(promise: Promise<T>, ms = 3000): Promise<T> {
   return Promise.race([promise, sleep(ms).then(() => Promise.reject(new Error(`hung for ${ms} ms`)))]);

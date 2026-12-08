@@ -1,6 +1,7 @@
 import { withCode } from '@marmeon/core/internal';
 import { ColumnNode, RawNode, ReferenceNode, SelectionNode, TableNode, type OperationNode, type RootOperationNode } from 'kysely';
 import type { SchemaMetadata } from './metadata.ts';
+import { hasNonAscii, isUnknownNonAscii, refusalFold } from './mysql-names.ts';
 import { MANY, ONE, SECRET } from './placeholders.ts';
 
 // What the secret marker of a column does to the statements of the query builder. A `selectAll()` or `returningAll()` of a table the
@@ -252,11 +253,29 @@ class Guard {
     }
     const parts = tableParts(node) ?? referenceParts(node) ?? idParts(node);
     if (parts === undefined) return { ref: alias, secret: NONE };
+    this.#refuseOtherSpelling(parts.name);
     const table = parts.schema !== undefined && CATALOG_SCHEMAS.has(fold(parts.schema)) ? undefined : this.#tables.get(fold(parts.name));
     if (table === undefined) return { ref: alias ?? parts.name, secret: NONE };
     const exact = this.#metadata.kinds.get(parts.name);
     const names = exact ? namesOf(exact) : table.names;
     return { ref: alias ?? parts.name, table: parts.name, ...(names ? { names } : {}), secret: table.secret };
+  }
+
+  /**
+   * On MySQL a table name with a character outside ASCII that is no table of the schema exactly, but one it would be if folded
+   * further than MySQL does, is refused: a server with `lower_case_table_names` 1 or 2 reads `Keys` as `keys`, and the guard does not
+   * imitate MySQL's folding (see mysql-names.ts), so the name would pass as a table with no secret columns.
+   */
+  #refuseOtherSpelling(name: string): void {
+    if (this.#metadata.driver !== 'mysql' || !hasNonAscii(name) || this.#metadata.kinds.has(name)) return;
+    const folded = refusalFold(name);
+    for (const known of [...this.#metadata.kinds.keys(), ...this.#metadata.secrets.keys()]) {
+      if (refusalFold(known) !== folded) continue;
+      throw new Error(
+        withCode('D9', `${this.#relation ?? 'This query'} reads the table ${JSON.stringify(name)}, which MySQL may read as the table ${JSON.stringify(known)} — a name with a character outside ASCII must be exactly a table of the schema. ` +
+          'See docs/migrations.md#secret-columns.'),
+      );
+    }
   }
 
   /** Checks the selections of a select (or a returning), and records them spelled out where they must be. */
@@ -390,11 +409,30 @@ class Guard {
     } else column = columnName(node);
     if (column === undefined) return undefined;
     const folded = fold(column);
-    for (const source of sources) {
-      if (source.table === undefined || !source.secret.has(folded)) continue;
-      if (qualifier === undefined || (source.ref !== undefined && fold(source.ref) === fold(qualifier))) return { table: source.table, column };
+    const mysql = this.#metadata.driver === 'mysql';
+    // A source the name may refer to. On MySQL an alias or qualifier with a character outside ASCII may be this source in another spelling.
+    const named = sources.filter(
+      (source) =>
+        source.table !== undefined &&
+        (qualifier === undefined || (source.ref !== undefined && (fold(source.ref) === fold(qualifier) || (mysql && (hasNonAscii(source.ref) || hasNonAscii(qualifier)))))),
+    );
+    // MySQL folds names with Unicode rules the guard does not imitate (see mysql-names.ts): a name with a character outside ASCII is
+    // read as a secret column unless it is exactly a column of one of these sources.
+    if (mysql && named.some((source) => source.secret.size > 0) && isUnknownNonAscii(column, { has: (name) => named.some((source) => source.names?.includes(name)) })) {
+      throw this.#unreadable(named.find((source) => source.secret.size > 0)!.table!, column);
+    }
+    for (const source of named) {
+      if (source.secret.has(folded)) return { table: source.table!, column };
     }
     return undefined;
+  }
+
+  /** The refusal of a name MySQL may read as a secret column of `table`, though it is none of the table's columns exactly. */
+  #unreadable(table: string, column: string): Error {
+    return new Error(
+      withCode('D9', `${this.#relation ?? 'This query'} selects ${JSON.stringify(column)} of ${table}, a name MySQL may read as another spelling of a secret column — ` +
+        'a name with a character outside ASCII must be exactly a column of the table. See docs/migrations.md#secret-columns.'),
+    );
   }
 
   #refusal({ table, column }: { readonly table: string; readonly column: string }): Error {

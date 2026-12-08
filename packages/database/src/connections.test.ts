@@ -55,6 +55,6 @@ describe('a connection of a driver the types do not name', () => {
   );
 
   it.each(['oracle', 'pgsql ', ''])('refuses the driver %j of a connection built without defineConnection with D29, and gives it no Postgres dialect', (driver) => {
-    expect(build(driver, 'postgres://app@127.0.0.1/app')).toThrow(new UnsupportedDriverError(`[marmeon:D29] The database driver ${JSON.stringify(driver)} is not one Marmeon knows; use sqlite or pgsql.`));
+    expect(build(driver, 'postgres://app@127.0.0.1/app')).toThrow(new UnsupportedDriverError(`[marmeon:D29] The database driver ${JSON.stringify(driver)} is not one Marmeon knows; use sqlite, pgsql or mysql.`));
   });
 });

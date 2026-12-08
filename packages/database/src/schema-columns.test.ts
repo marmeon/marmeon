@@ -8,6 +8,8 @@ import { tableHasColumn } from './schema-columns.ts';
 import { drivers, freshConnections, silent } from './__fixtures__/databases.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 describe.each(drivers)('tableHasColumn on %s', (driver) => {
   it('answers from the migrations of a managed connection, and says no to a column or a table they do not have', async () => {
     const { connections, close } = await freshConnections(driver);
@@ -31,7 +33,8 @@ describe.each(drivers)('tableHasColumn on %s', (driver) => {
     }
   });
 
-  it('does not let its answer be kept while a transaction of this process changes the schema, and says no again after the rollback', async () => {
+  // MySQL commits at a schema change, and the DDL these cases run is SQLite's and Postgres's text.
+  it.skipIf(driver === 'mysql')('does not let its answer be kept while a transaction of this process changes the schema, and says no again after the rollback', async () => {
     const { connections, close } = await freshConnections(driver, { managed: false });
     try {
       await sql`create table things (id integer primary key)`.execute(connections.get());
@@ -52,7 +55,7 @@ describe.each(drivers)('tableHasColumn on %s', (driver) => {
     }
   });
 
-  it('reads the catalog of a connection another tool manages, loading it on the first question', async () => {
+  it.skipIf(driver === 'mysql')('reads the catalog of a connection another tool manages, loading it on the first question', async () => {
     const { connections, close } = await freshConnections(driver, { managed: false });
     try {
       await sql`create table things (id integer primary key, rank integer not null default 0, label varchar(20))`.execute(connections.get());

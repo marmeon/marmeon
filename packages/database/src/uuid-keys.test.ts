@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { drivers, driversWithMysql, freshConnections, withMysql } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { Migrator, RecordNotFoundError, Repository, type Connections } from './index.ts';
 import { runMigration } from './migrations/run.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -29,7 +29,7 @@ const modules: ModuleDefinition[] = [{ name: 'uuids', migrations: new URL('./__f
 const ctx = {} as never;
 const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-describe.each(driversWithMysql)('Repositories with UUID keys on %s', (driver) => {
+describe.each(drivers)('Repositories with UUID keys on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let teams: Teams;
@@ -141,7 +141,8 @@ describe.each(drivers)('Adding a UUIDv7 column to an existing table on %s', (dri
       expect(await columnsOf()).toEqual(before);
     });
   } else {
-    it('gives every existing row its own UUIDv7, and new rows too', async () => {
+    // MySQL refuses to add a column with a default computed from the time and random bytes (D18).
+    it.skipIf(driver === 'mysql')('gives every existing row its own UUIDv7, and new rows too', async () => {
       const db = connections.get<any>();
       await runMigration(connections, {
         up: (schema) =>
@@ -160,7 +161,7 @@ describe.each(drivers)('Adding a UUIDv7 column to an existing table on %s', (dri
 });
 
 // MySQL runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-withMysql('UUID keys on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('UUID keys on MySQL', () => {
   let connections: Connections;
   let close: () => Promise<void>;
 

@@ -6,7 +6,7 @@ import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { composingQueue, databaseKinds, freshTarget, MYSQL_DRIVER, mysqlApp, openDriver, queueKindsAndMysql, silent, targetEnv, type MysqlTarget, type QueueKind, type QueueUnderTest, type SharedTarget } from './__fixtures__/targets.ts';
+import { composingQueue, databaseKinds, freshTarget, openDriver, queueKindsAndMysql, silent, targetEnv, type MysqlTarget, type QueueKind, type QueueUnderTest, type SharedTarget } from './__fixtures__/targets.ts';
 import { toBatch } from './batches.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { QueuePruneBatchesCommand } from './commands/prune-batches.ts';
@@ -26,7 +26,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** Whether a driver offers `composition()` — the flag a driver's step turns on. */
 const COMPOSES: Record<QueueKind | 'mysql', boolean> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: true };
-// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver of the database queue: an app cannot select MySQL yet.
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver of the database queue.
 const kinds = queueKindsAndMysql.filter((kind) => COMPOSES[kind]);
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
@@ -2700,21 +2700,18 @@ describe('a batch as an app sees it', () => {
 });
 
 // The database driver of the app itself: with `QUEUE_DRIVER=database` it joins the transaction of `connections.transaction()`, so the batch is part of it.
-// On MySQL (when MARMEON_TEST_MYSQL_URL is set) the queue comes from a provider on connections of its own, since an app cannot select MySQL yet; what needs the app's own
-// `connections.transaction()` to be on the queue's database is left out there (`needsAppTransaction`), as in reliability.test.ts.
-const needsAppTransaction = (kind: string) => kind === 'mysql';
+// On MySQL (when MARMEON_TEST_MYSQL_URL is set) the app selects it with `DB_DRIVER=mysql`, as in reliability.test.ts.
 describe.each([...databaseKinds, ...(process.env.MARMEON_TEST_MYSQL_URL === undefined ? [] : (['mysql'] as const))])('batches on the app\'s own %s database queue', (kind) => {
   async function setup(batches: boolean) {
     calls.length = 0;
     queuedEvents.length = 0;
     const { target, drop } = await freshTarget(kind, { batches, priorities: true });
-    const mysql = target.kind === 'mysql' ? mysqlApp(target) : undefined;
-    const name = mysql ? MYSQL_DRIVER : 'database';
+    const name = 'database';
     const { logger, lines } = recorder();
     const application = await createApplication(
-      { root: tempDir('marmeon-queue-batches-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ...(mysql ? [mysql.provider] : [])], modules: [{ name: 'test', jobs: JOBS }] },
+      { root: tempDir('marmeon-queue-batches-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: JOBS }] },
       {
-        env: { APP_KEY: KEY, NODE_ENV: 'test', ...(mysql ? mysql.env : targetEnv(target as SharedTarget)) },
+        env: { APP_KEY: KEY, NODE_ENV: 'test', ...targetEnv(target as SharedTarget) },
         override: (container) => container.instance(Logger, logger),
       },
     );
@@ -2727,13 +2724,12 @@ describe.each([...databaseKinds, ...(process.env.MARMEON_TEST_MYSQL_URL === unde
       work: () => connections.worker(name, 10).run({ queues: ['default'], stopWhenEmpty: true }),
       [Symbol.asyncDispose]: async () => {
         await application[Symbol.asyncDispose]();
-        await mysql?.close();
         await drop();
       },
     };
   }
 
-  it.skipIf(needsAppTransaction(kind))('creates the batch and its jobs with the commit of the transaction, and keeps nothing after a rollback', async () => {
+  it('creates the batch and its jobs with the commit of the transaction, and keeps nothing after a rollback', async () => {
     await using ctx = await setup(true);
     const connections = ctx.application.container.make(Connections);
     class Rollback extends Error {}
@@ -2758,7 +2754,7 @@ describe.each([...databaseKinds, ...(process.env.MARMEON_TEST_MYSQL_URL === unde
     expect(calls).toEqual(['member:0', 'member:1', 'then:a']);
   });
 
-  it.skipIf(needsAppTransaction(kind))('creates a batch through a transaction the app began itself: visible inside, gone after a rollback, there after the commit, and no JobQueued', async () => {
+  it('creates a batch through a transaction the app began itself: visible inside, gone after a rollback, there after the commit, and no JobQueued', async () => {
     await using ctx = await setup(true);
     const db = ctx.application.container.make(Connections).get();
     class Rollback extends Error {}
@@ -2784,7 +2780,7 @@ describe.each([...databaseKinds, ...(process.env.MARMEON_TEST_MYSQL_URL === unde
     expect(queuedEvents).toEqual([]);
   });
 
-  it.skipIf(needsAppTransaction(kind))('refuses cancelBatch() inside a transaction, with the savepoint of connections.transaction() and with using(trx), and the batch stays uncancelled', async () => {
+  it('refuses cancelBatch() inside a transaction, with the savepoint of connections.transaction() and with using(trx), and the batch stays uncancelled', async () => {
     await using ctx = await setup(true);
     const connections = ctx.application.container.make(Connections);
     const db = connections.get();
@@ -2795,8 +2791,7 @@ describe.each([...databaseKinds, ...(process.env.MARMEON_TEST_MYSQL_URL === unde
     expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(true);
   });
 
-  // The registry words the refusal for the configured driver `database`; the provider that stands in for MySQL here is named otherwise, so its refusal is the one of a driver without a store. The worker's hold message is the same on both.
-  const noStore = (what: 'batches' | 'flows', rest = '') => (kind === 'mysql' ? new RegExp(`does not keep ${what}${rest}`, 's') : new RegExp(`cannot keep ${what} yet: the tables .*make:queue-table${rest}`, 's'));
+  const noStore = (what: 'batches' | 'flows', rest = '') => new RegExp(`cannot keep ${what} yet: the tables .*make:queue-table${rest}`, 's');
 
   it('says which migration to run when the tables are missing, for batch(), findBatch() and a worker that finds a member', async () => {
     await using ctx = await setup(false);

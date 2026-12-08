@@ -4,7 +4,7 @@ import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
-import { drivers, freshConnections, type TestDriver } from '../__fixtures__/databases.ts';
+import { freshConnections, type TestDriver, otherDrivers } from '../__fixtures__/databases.ts';
 import { catalogRunner } from '../catalog-path.ts';
 import { deriveRelations, introspect, tableColumns, type CatalogQuery } from '../introspection.ts';
 import { Migrator, type Connections } from '../index.ts';
@@ -895,7 +895,7 @@ async function expectParity(driver: TestDriver, modules: ModuleDefinition[], der
   }
 }
 
-describe.each(drivers)('the projection against the catalog on %s', (driver) => {
+describe.each(otherDrivers)('the projection against the catalog on %s', (driver) => {
   const groupModules = (group: string) => [...GROUPS[group]!, ...(driver === 'pgsql' ? (PGSQL_ONLY[group] ?? []) : [])].map(fixtures);
 
   for (const group of Object.keys(GROUPS)) {

@@ -43,27 +43,35 @@ The default connection reads these variables, checked when the app starts like a
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `DB_DRIVER` | `sqlite` | The driver: `sqlite` or `pgsql`. |
-| `DB_DATABASE` | `storage/database.sqlite` for SQLite, none for Postgres | SQLite: the file, relative to the app's root, or `:memory:`. Postgres: the database's name, required unless `DB_URL` is set. |
-| `DB_HOST` | `127.0.0.1` | Postgres: the server: a name, an IPv4 or IPv6 address (`::1`), or the directory of a Unix socket (`/var/run/postgresql`). |
-| `DB_PORT` | `5432` | Postgres: its port. |
-| `DB_USERNAME` | `postgres` | Postgres: the user. |
-| `DB_PASSWORD` | empty | Postgres: the password. |
-| `DB_URL` | none | Postgres: the whole address instead, `postgres://user:secret@host:5432/app`. |
-| `DB_POOL_MAX` | `10` | Postgres: the most connections the app's pool opens. |
-| `DB_INFRA_POOL_MAX` | `4` | Postgres: the most connections of the small pool the cache, the sessions and uploads use. See [infrastructure connections](#infrastructure-connections). |
+| `DB_DRIVER` | `sqlite` | The driver: `sqlite`, `pgsql` or `mysql`. |
+| `DB_DATABASE` | `storage/database.sqlite` for SQLite, none for Postgres and MySQL | SQLite: the file, relative to the app's root, or `:memory:`. Postgres and MySQL: the database's name, required unless `DB_URL` is set. |
+| `DB_HOST` | `127.0.0.1` | Postgres and MySQL: the server: a name, an IPv4 or IPv6 address (`::1`), or a Unix socket (Postgres: its directory, `/var/run/postgresql`; MySQL: the socket file). |
+| `DB_PORT` | `5432` for Postgres, `3306` for MySQL | Postgres and MySQL: the port. |
+| `DB_USERNAME` | `postgres` for Postgres, `root` for MySQL | Postgres and MySQL: the user. |
+| `DB_PASSWORD` | empty | Postgres and MySQL: the password. |
+| `DB_URL` | none | Postgres and MySQL: the whole address instead, `postgres://user:secret@host:5432/app` or `mysql://user:secret@host:3306/app`. |
+| `DB_POOL_MAX` | `10` | Postgres and MySQL: the most connections the app's pool opens. |
+| `DB_INFRA_POOL_MAX` | `4` | Postgres and MySQL: the most connections of the small pool the cache, the sessions and uploads use. See [infrastructure connections](#infrastructure-connections). |
 | `DB_MANAGED` | `true` | `false` when another tool manages the database's tables. See [a database another tool manages](#a-database-another-tool-manages). |
 
-The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, the social accounts of OAuth, notifications, uploads and search) run on these two drivers only, except the cache, the sessions, live updates, the stores of authentication, the social accounts of OAuth, the queue, notifications and uploads, which also carry their SQL for MySQL ([the cache](cache.md#mysql), [the sessions](session.md#the-database-driver), [live updates](realtime.md#mysql), [authentication](authentication.md#mysql), [social accounts](oauth.md#mysql), [the queue](queues.md#mysql), [notifications](notifications.md#mysql), [uploads](storage.md#mysql)); MySQL cannot be selected yet. A connection of another driver is refused with `D29`, before the first statement; the `database` driver of search stops the start with [Q9](errors.md#server-error-codes) instead.
+The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, the social accounts of OAuth, notifications, uploads and search) run on all three drivers, except the `database` driver of search, which does not run on MySQL ([the cache](cache.md#mysql), [the sessions](session.md#the-database-driver), [live updates](realtime.md#mysql), [authentication](authentication.md#mysql), [social accounts](oauth.md#mysql), [the queue](queues.md#mysql), [notifications](notifications.md#mysql), [uploads](storage.md#mysql)). A connection with a driver Marmeon does not know is refused with `D29`, before the first statement; the `database` driver of search stops the start with [Q9](errors.md#server-error-codes) on MySQL instead.
 
 Opening a Postgres connection fails after ten seconds, instead of waiting for a host that does not answer; this holds for the app's pools and for the connection `marmeon migrate` takes its lock on. Set `?connect_timeout=<seconds>` in `DB_URL` for a server that needs longer: whole seconds from 0 to 2147483, anything else fails the start naming `DB_URL`; `0` waits without a limit, as before. The error is `D11` with the connection named. The same limit applies to the wait for a free connection of a full pool: that failure says that no connection was free within the timeout, and the cure is a larger `DB_POOL_MAX` or shorter transactions, not the network. A connection always runs in UTC: options in the URL (`?options=-c%20search_path%3Dapp`) are kept, and a `TimeZone` among them is replaced by UTC.
 
-A Postgres server is either the five variables `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or its
-whole address in `DB_URL`. When `DB_URL` is set, it wins: the five are not read. `DB_URL` must start with `postgres://` or
-`postgresql://`, and the start fails with every wrong value named at once.
+A Postgres or MySQL server is either the five variables `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or its
+whole address in `DB_URL`. When `DB_URL` is set, it wins: the five are not read. `DB_URL` must start with the scheme of `DB_DRIVER`: `postgres://` or
+`postgresql://` for `pgsql`, `mysql://` for `mysql`. A URL of the other driver fails the start, so a typo in `DB_DRIVER` never sends a password to the wrong
+kind of server. With `DB_DRIVER=sqlite`, `DB_URL` is not used (it is still checked as a URL). The start fails with every wrong value named at once.
 
-Postgres has no default database name: without `DB_DATABASE`, or a `DB_URL` with the database's name in its path, the start fails with
+`DB_HOST` is a host name (letters, digits, `-` and `_` in labels joined by dots, with one trailing dot allowed, as in `db.default.svc.cluster.local.`; a name with
+other characters is used in its ASCII form, `bücher.example` as `xn--bcher-kva.example`), an IPv4 address, an IPv6 address (with brackets or without), or the absolute path of a socket. Anything else (a `?`, `#`, `@`, `/` or a port in it) fails the start naming
+`DB_HOST`, since it would change another part of the address: the TLS mode, the socket, the user or the port. The `host` of a [connection definition](#more-connections) takes the same forms and
+fails with a `TypeError` that names the connection. A MySQL definition that returns a key Marmeon does not read (`user`, `ssl`, `socketPath`: use `username`, the URL's `ssl-mode`, a `host` that is a path) fails the same way.
+A MySQL URL is checked by the same parser that opens the connection, so a wrong parameter, `ssl-mode` or host fails the start; the files named by `ssl-ca`, `ssl-cert` and `ssl-key` are read at the first connection.
+
+Postgres and MySQL have no default database name: without `DB_DATABASE`, or a `DB_URL` with the database's name in its path, the start fails with
 `K6`, because two apps on one server that fell back to the same name would share every table, from users and sessions to the cache.
+`DB_DATABASE=:memory:` is SQLite's and fails the same way.
 An empty `DB_DATABASE=` counts as not set.
 
 ```text
@@ -136,8 +144,8 @@ the pool replaces it and the log says so with a warning.
 
 ### MySQL
 
-MySQL cannot be selected yet: `DB_DRIVER` takes `sqlite` or `pgsql`, and a connection definition cannot return `mysql`. What is
-described here is what the framework's own tests run against. What Marmeon reads of a MySQL database, and which privileges the role needs,
+Select MySQL with `DB_DRIVER=mysql`, or return `driver: 'mysql'` from a [connection definition](#more-connections). The server and the
+account are the variables of [Configuration](#configuration), with the port `3306` and the user `root` as defaults. What Marmeon reads of a MySQL database, and which privileges the role needs,
 is under [the catalog of MySQL](#the-catalog-of-mysql); how migrations run on it is under [Migrations on MySQL](migrations.md#mysql).
 How a repository writes a row without `RETURNING` is under [Writing on MySQL](queries.md#writing-on-mysql), and how it compares a key under [Reading on MySQL](queries.md#reading-on-mysql).
 
@@ -149,7 +157,12 @@ pnpm add mysql2@^3
 
 Version 3.x from 3.24.6 on: the first query refuses any other and names the command.
 
-Marmeon supports MySQL 8.4 (the long-term-support release) and newer. MariaDB is not supported, and neither are TiDB and Vitess:
+Two things do not run on MySQL. `marmeon db:query` and the database query of the MCP server refuse a MySQL connection with
+[D29](errors.md#server-error-codes), because their read-only check is written for the SQL of the other drivers. The `database` driver of
+search stops the start with [Q9](errors.md#server-error-codes); use [Meilisearch](full-text-search.md#meilisearch) there. A MariaDB server is refused with `D28`
+whichever way the app selects MySQL.
+
+Marmeon supports MySQL 8.4, the long-term-support release, and its tests run against it. A newer server is not refused, but MySQL 9 is not tested yet. MariaDB is not supported, and neither are TiDB and Vitess:
 they speak the protocol but are other databases. Every new connection reads the server's version and refuses one that is not
 supported with `D28`, and closes it:
 
@@ -266,9 +279,10 @@ export const SystemDatabase = defineConnection('system', {
 ```
 
 List the definition in `config` of `defineApplication()` in `bootstrap/app.ts`, or of the module that needs it. `resolve`
-returns `{ driver: 'sqlite', database }` or a Postgres server. Like the default connection, a Postgres server is its parts, `host`,
+returns `{ driver: 'sqlite', database }`, or a Postgres or MySQL server (`driver: 'pgsql'` or `driver: 'mysql'`). Like the default connection, a server is its parts, `host`,
 `port`, `database`, `username` and `password`, or the whole address in `url`, which wins when both are given. Without `url`, the
-parts default to `127.0.0.1`, `5432`, `postgres` and no password, and `database` is required. `poolMax` and
+parts default to `127.0.0.1`, `5432` (MySQL: `3306`), `postgres` (MySQL: `root`) and no password, and `database` is required. A MySQL `url` has the scheme `mysql://` and only the
+query parameters [listed below](#mysql); a Postgres `url` must not be a `mysql://` one. A definition that breaks a rule fails the start naming the connection. `poolMax` and
 `infrastructurePoolMax` size its pools, 10 and 4 by default. A reporting database that reads both ways:
 
 ```ts title="config/reporting.ts"
@@ -339,7 +353,7 @@ transaction:
 | Their connection | What they get | Inside an open transaction of the app |
 | --- | --- | --- |
 | Postgres | A small pool of its own to the same database, opened on first use: `DB_INFRA_POOL_MAX` connections, or `infrastructurePoolMax` of a `defineConnection()`. | Works. Their writes are committed at once and survive a rollback. |
-| MySQL (cannot be selected yet) | A pool of its own to the same database, as on Postgres. | Works for the cache, the sessions, live updates and uploads, the stores that carry MySQL SQL. Their writes survive a rollback. |
+| MySQL | A pool of its own to the same database, as on Postgres: `DB_INFRA_POOL_MAX` connections, or `infrastructurePoolMax`. | Works for the cache, the sessions, live updates and uploads. Their writes survive a rollback. |
 | SQLite, a file of its own | That file. | Works. |
 | SQLite, the app's own file | The file's one connection, shared. | Every statement throws an `InfrastructureTransactionError`, which says what to do. |
 
@@ -369,12 +383,12 @@ pnpm marmeon db:show --database=system
 
 The password in the address is masked. `--database` names a connection, `default` without it.
 
-The target shows the host, port and database, the user name, and of the query string only `host`, `port`, `sslmode` and
-`application_name`. The password, every other parameter (a key path, an `options` string) and the fragment never reach the output,
+The target shows the host, port and database, the user name, and of the query string only what says where the server is and how it is reached: on Postgres `host`, `port`, `sslmode` and
+`application_name`, on MySQL `ssl-mode` and `socket`. The password, every other parameter (a key path, an `options` string) and the fragment never reach the output,
 whether the address came from `DB_URL`, from `DB_PASSWORD` or from a connection's `password` option.
 
 `--json` prints a [machine-readable document](console.md#machine-readable-output): `format`, `connection`, `driver` (`sqlite`,
-`pgsql` or, for a test of the framework, `mysql`; see [the catalog of MySQL](#the-catalog-of-mysql)), `target` (as in the text, without the driver in front), `server`, `tables` (each with
+`pgsql` or `mysql`; see [the catalog of MySQL](#the-catalog-of-mysql)), `target` (as in the text, without the driver in front), `server`, `tables` (each with
 `name`, `schema` — `null` for SQLite and MySQL — `columns` and `rows`) and `warnings`.
 
 ## Querying a connection
@@ -522,7 +536,7 @@ What the role does not cover:
 - **A copy is readable.** A value copied into a column the role may read, by the app or by a trigger, comes back.
 - **Access to the app is access to its credentials.** Whoever can read `.env` or run commands in the app has the app's own role.
 
-MySQL grants `SELECT` on single columns the same way, once a connection can use it ([MySQL](#mysql)). A histogram on a column
+MySQL grants `SELECT` on single columns the same way ([MySQL](#mysql)). A histogram on a column
 (`analyze table … update histogram`) can show its values to a role with a privilege on another column of the table, so create none on a secret column.
 
 ## When a table is missing
@@ -585,8 +599,6 @@ declare module '@marmeon/database' {
 At run time the repository reads the key from the database's catalog. See [primary keys](queries.md#table-types).
 
 ### The catalog of MySQL
-
-MySQL cannot be selected yet (see [MySQL](#mysql)); what follows is what the framework's own tests run against.
 
 Marmeon reads the tables of the database the connection's URL names from `information_schema`: columns, single-column foreign keys,
 unique indexes and the primary key. It does so on a connection with `managed: false`, and in the check after a migration. What it
