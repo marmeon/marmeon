@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { STATUSES } from './comparisons.ts';
 
 /**
  * The headers' layout rules, read as text: the site tests render on the server and see no layout, and a browser test would need a
@@ -8,6 +9,7 @@ import { describe, expect, it } from 'vitest';
  * Also: every relative `url()` in the stylesheets names a file that exists.
  */
 const chrome = readFileSync(resolve(import.meta.dirname, '../../styles/chrome.css'), 'utf8');
+const compare = readFileSync(resolve(import.meta.dirname, '../../styles/compare.css'), 'utf8');
 
 /** The text of the `@media` block of `query` (the first one). */
 function media(text: string, query: string): string {
@@ -115,6 +117,17 @@ describe('the headers at their breakpoints', () => {
 });
 
 describe('the stylesheets', () => {
+  it('keeps the comparison matrix in its own scroll box and gives each status a shape', () => {
+    expect(rule(compare, '.compare-matrix').get('overflow-x')).toBe('auto');
+    expect(rule(compare, '.compare-matrix table').get('min-width')).toBe('56rem');
+    for (const status of Object.keys(STATUSES)) expect(() => rule(compare, `.compare-dot-${status}`), status).not.toThrow();
+    // The colours contrast.test.ts holds to 3:1 on the cell and on the Marmeon tint.
+    expect(rule(compare, '.compare-dot-built-in').get('background')).toBe('var(--accent)');
+    expect(rule(compare, '.compare-dot-partly').get('border')).toBe('1px solid var(--accent)');
+    expect(rule(compare, '.compare-dot-hosted').get('background')).toBe('var(--fg-2)');
+    expect(rule(compare, '.compare-dot-bring-your-own').get('border')).toBe('2px solid var(--muted)');
+  });
+
   it('only point at files that exist: every relative url() in styles/ resolves on disk', () => {
     const root = resolve(import.meta.dirname, '../../styles');
     const sheets = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.css'));

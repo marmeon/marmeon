@@ -16,6 +16,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import docsConfig from '../apps/website/docs.config.ts';
+import { COMPARISONS, comparisonPath } from '../apps/website/modules/site/comparisons.ts';
 import { firstPageOf, lineProblems } from './website-line-checks.ts';
 import { LINES_DIR, readPins, verifyLines } from './website-lines.ts';
 
@@ -28,6 +29,9 @@ const pages = docsConfig.sections.flatMap((section) =>
   section.pages.map((entry) => ({ slug: entry.slug, file: entry.file ?? `docs/${entry.slug}.md` })),
 );
 /** The docs' policy in production (apps/website SiteServiceProvider, SITE_CSP). */
+/** The text as React writes it into markup: `&`, `<`, `>`, `"` and `'` escaped. */
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
 const DOCS_POLICY = "script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'; frame-ancestors 'none'";
 
 if (mode === 'dev') await dev();
@@ -133,12 +137,16 @@ async function smoke(base: string, failures: string[]): Promise<number> {
     return response;
   };
 
-  // The landing, the docs' start page and the legal pages: all public, cacheable, revalidated with 304.
+  // The landing, the docs' start page, the legal pages and the comparisons: all public, cacheable, revalidated with 304.
   for (const [path, heading] of [
     ['/', '>for TypeScript.</span></h1>'],
     ['/docs', '>documentation</span></h1>'],
     ['/imprint', '>Site Notice</h1>'],
     ['/privacy', '>Privacy Policy</h1>'],
+    ['/compare', '>Marmeon compared</h1>'],
+    ...COMPARISONS.map(
+      (comparison) => [comparisonPath(comparison.slug), `>Marmeon vs ${escapeHtml(comparison.name)}</h1>`] as const,
+    ),
   ] as const) {
     const home = await publicPage(path, heading);
 
@@ -164,10 +172,7 @@ async function smoke(base: string, failures: string[]): Promise<number> {
   for (const page of pages) {
     const title = /^# (.+)$/m.exec(readFileSync(join(root, page.file), 'utf8'))?.[1] ?? page.slug;
 
-    await publicPage(
-      `/docs/${page.slug}`,
-      `${title.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#x27;')}</h1>`,
-    );
+    await publicPage(`/docs/${page.slug}`, `${escapeHtml(title)}</h1>`);
   }
 
   const markdown = await get('/docs/routing.md');

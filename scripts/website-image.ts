@@ -17,6 +17,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import docsConfig from '../apps/website/docs.config.ts';
+import { COMPARISONS, type Comparison } from '../apps/website/modules/site/comparisons.ts';
 import { cleanEnvironment, freePort, Offline, OFFLINE, SKIPPED, SmokeError } from './pack-smoke.ts';
 import { firstPageOf, lineProblems } from './website-line-checks.ts';
 import { LINES_DIR, PINS_FILE, readPins } from './website-lines.ts';
@@ -147,7 +148,11 @@ export async function assertReapsOrphans(run: (args: string[]) => { output: stri
 }
 
 /** The files the image must not have and the ones it must — `problems` empty when all is well. */
-export function inspectionProblems(found: Inspection, repository = root): string[] {
+export function inspectionProblems(
+  found: Inspection,
+  repository = root,
+  comparisons: readonly Comparison[] = COMPARISONS,
+): string[] {
   const problems: string[] = [];
   const expected = [
     '.marmeon',
@@ -190,18 +195,25 @@ export function inspectionProblems(found: Inspection, repository = root): string
   const pages = entries().map((entry) => `content/${entry.file ?? `docs/${entry.slug}.md`}`);
   // The imprint and the privacy policy come with the app's own files (`content/legal/`, "files" in package.json).
   const legal = ['imprint', 'privacy'].map((name) => `content/legal/${name}.md`);
+  // The comparison pages: the files the registry lists, one each (`content/compare/`, "files" in package.json).
+  const compare = comparisons.map((comparison) => `content/compare/${comparison.slug}.md`);
   // Exactly the files of each pinned snapshot — the image has the lines the pins name, byte for byte what `website:lines verify` checks in the repository.
   const lines = pinned.flatMap((line) =>
     readdirSync(join(repository, LINES_DIR, line), { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => `content/lines/${line}/${relative(join(repository, LINES_DIR, line), join(entry.parentPath, entry.name))}`),
   );
-  const absent = [...pages, ...legal, ...lines].filter((file) => !found.content.includes(file));
+  const absent = [...pages, ...legal, ...compare, ...lines].filter((file) => !found.content.includes(file));
 
   if (absent.length > 0) problems.push(`/app/content lacks ${absent.slice(0, 8).join(', ')}`);
-  // Only the pages: docs/*.md, the policies at the root and the two legal texts — no package's README or manifest (they are no pages).
+  // Only the pages: docs/*.md, the policies at the root, the two legal texts and the comparison files the registry lists — no package's README or manifest (they are no pages), and no other file under content/compare/.
   const others = found.content.filter(
-    (file) => !pages.includes(file) && !legal.includes(file) && !lines.includes(file) && !/^content\/docs\/[^/]+\.md$/.test(file),
+    (file) =>
+      !pages.includes(file) &&
+      !legal.includes(file) &&
+      !compare.includes(file) &&
+      !lines.includes(file) &&
+      !/^content\/docs\/[^/]+\.md$/.test(file),
   );
 
   if (others.length > 0)

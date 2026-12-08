@@ -268,9 +268,11 @@ checked over every file of the repository — tracked, or new and not ignored. E
    ([Writing documentation](#writing-documentation)) — every page is written. The pages, the packages' READMEs, the root
    `README.md`, the three policies the docs show (`UPGRADING.md`, `CONTRIBUTING.md`, `SECURITY.md`), what every new app copies
    (the starter's template `packages/create-marmeon/template/` and the packages' stubs `packages/<name>/stubs/`) and what a
-   reader of one of the apps sees first (its `README.md` and `.env` files), and the website's own pages
-   (`apps/website/modules/site/`) compare Marmeon with no other framework. Each part is
-   an entry of `DOC_TEXT_RULES` with its pattern and the files it reads.
+   reader of one of the apps sees first (its `README.md` and `.env` files), the examples (`examples/`) and the skills the CLI
+   ships (`packages/cli/skills/`) compare Marmeon with no other framework. Each part is an entry of `DOC_TEXT_RULES` with its
+   pattern and the files it reads; the names the pattern lists are the tools the website compares Marmeon with, so extend it when the
+   website compares a new one. A line is matched on its own, so a name broken across two lines is missed. The website's own pages (`apps/website/modules/site/`) and its comparison pages
+   (`apps/website/content/compare/`) are not read, because the site may name other tools.
 6. **The framework's messages speak to app developers**: no string of a package's code (`packages/<name>/src/`, tests and
    fixtures aside) or of its launchers (`packages/<name>/bin/*.js`) names a decision number, a wave or another framework —
    errors, warnings, solutions, command descriptions and output, the files the `make:*` generators write and the devtools'
@@ -1191,7 +1193,8 @@ other page.
   leaves out the imports the page has already shown.
 - **Tone.** Address the reader as "you", in the present tense and the active voice. One idea per sentence. No chains of
   parentheses, no strings of abbreviations, no marketing adjectives. No decision numbers and no wave numbers, and no comparisons
-  with other frameworks: a page stands on its own.
+  with other frameworks: a page stands on its own. The website's comparison pages (`apps/website/content/compare/`) are the one
+  place that compares, and they argue for Marmeon's combined set — see [Comparison pages](#comparison-pages).
 - **Callouts, sparingly** — at most about one per section: `> [!NOTE]` for extra knowledge, `> [!WARNING]` for security and data
   loss, `> [!TIP]` for a shortcut.
 - **Security defaults** get two to four sentences: what the default does, why, and how to change it on purpose.
@@ -1229,6 +1232,41 @@ other page.
 
 When the code and a README disagree, the code is right: describe what it does, and report the difference (or the bug) rather
 than writing around it.
+
+### Comparison pages
+
+The website compares Marmeon with other tools on `/compare`. The pages are Markdown files in `apps/website/content/compare/`,
+one per entry of `apps/website/modules/site/comparisons.ts`. Adding a page means a registry entry (slug, name, kind, summary, a
+description of 50 to 160 characters, the "as of" month and version, a `group` that is one of `GROUPS` and a claim per feature key in
+`features`; `label` and `plural` are optional) and its file. The start stops with one message that
+lists every problem it finds in the registry and the files, such as a missing or unlisted file, a wrong heading, a code block, a
+link that is no page, or a description outside 50 to 160 characters.
+
+- **Argue for the set, with facts.** Marmeon exists because other tools do not offer its pieces as one set, and a page may say so:
+  the lead and "How they differ" say plainly what Marmeon gives that the other tool does not. `When <Name> is the better choice`
+  lists only the cases Marmeon does not cover, in two to five bullets of one or two sentences each, without hedging. It never counts what Marmeon reaches
+  through an extension point (its own providers, OpenID Connect) or what comes from the platform underneath (Postgres
+  extensions, React itself), and that section names no tool but `<Name>`. The Tone rules apply, and no marketing adjectives. The other tool's official documentation sets what it ships: a piece its documentation does not include is one you bring yourself, and the page may say so. Any other claim about the other tool needs a source like any other fact, and the page never invents details of what is missing.
+- **Claims about features.** Each registry entry rates the other tool on every key of `FEATURES` with a status (built in, partly,
+  hosted service, bring your own). The content test checks each claim: a source that is an https URL, not on marmeon.com, and listed
+  under `## Sources`; a note of 1 to 120 characters, without a trailing period or a marketing word, for every status but built in.
+  The scope rule is the one claim without a source: `scope: true`, for bring-your-own only, with a note that starts "Not covered by".
+  The entries stand in `GROUPS` order. The page shows each status as a badge with its note; the source is never shown. Marmeon's own side comes from `MARMEON_FEATURES`.
+  `/compare` opens with a matrix of these statuses (a shape and a hidden word per cell, a legend under it, Marmeon first, then the rows in registry order), followed by the cards under a heading per group in `GROUPS` order.
+- **`When Marmeon is the better choice`** says what the set gives in a concrete situation, and each item links the docs that back it. It never invents a gap of the other tool: a claim that the other tool lacks something rests on a status other than built in or on a fact from its documentation.
+- **Facts about Marmeon** come only from `docs/` and the code, and each claim links its docs page with an anchor.
+- **Facts about the other tool** come only from its official documentation. List each source under `## Sources` in the file (it is listed there, not shown on the page), and
+  update the registry's `asOf` month and version whenever you re-check a fact.
+- **No code of the other tool.** A code block is refused when the app starts, so name its features in text. Inline code is for
+  Marmeon's own names. No logos.
+- **Sections**, in this order, under the heading `# Marmeon vs <Name>` and a short lead: `## What each is`, `## At a glance` (a
+  table; first column the row labels, second column Marmeon), `## How they differ`, `## When Marmeon is the better choice`, `## When <Name> is the better choice` (with a plural `name`: "are"), the optional `## Using Marmeon with <Name>`, `## Moving from <Name>` and `## Sources`. The page lays them out as cards, a status checklist and a table: under "At a glance" the checklist comes first (a badge per feature for Marmeon and for the other tool, with a legend), then the table under "In detail". "What each is" holds exactly two
+  paragraphs (Marmeon first, then the other tool), "How they differ" one `###` heading per topic and no text before the first.
+  The two "better choice" sections hold nothing but one list each, side by side: five to eight items for Marmeon, each with a link to a page of the docs, and two to five for the other tool. `Using Marmeon with <Name>` is prose or a list with at least one link to the docs, for a page where the two work together; it comes before `Moving from <Name>`.
+- **Links** are written as on GitHub, relative to the file (`../../../../docs/routing.md#route-model-binding`). The website's
+  links test (`apps/website/modules/docs/links.test.ts`) follows each one to its anchor.
+- **The content test** (`apps/website/modules/site/compare-content.test.ts`) also enforces the section order, those shapes, a table, https sources that are
+  not on marmeon.com, the shapes of the "as of" month and version, and a list of marketing words. Images render as their alt text, so no logo can show.
 
 ## Reporting a vulnerability
 

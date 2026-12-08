@@ -1,5 +1,5 @@
 import type { DocsDefinition } from '../../docs.config.ts';
-import { DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GET_STARTED_SLUG, GITHUB_URL, YOUTUBE_URL } from './links.ts';
+import { COMPARE_URL, DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GET_STARTED_SLUG, GITHUB_URL, YOUTUBE_URL } from './links.ts';
 import type { PackageEntry } from './packages.ts';
 
 export type MenuIcon =
@@ -93,6 +93,7 @@ export function buildMenu(docs: DocsDefinition, packages: readonly PackageEntry[
           title: 'Overview',
           items: [
             page('why-marmeon', 'One framework for the whole app, server first.', 'why'),
+            { title: 'Compare', text: 'Marmeon next to the tools you may know.', href: COMPARE_URL, icon: 'why' },
             page('first-app', 'Build a small app from the first command on.', 'rules'),
             page('structure', 'Where a module and its files live.', 'battery'),
             page('modules', 'How the app finds its modules.', 'pkg'),

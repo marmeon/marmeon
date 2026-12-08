@@ -1,7 +1,10 @@
+import { join } from 'node:path';
 import { createTestApp, startSsrServer, type SsrServer, type TestApp } from '@marmeon/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import { DocsRepository } from '../docs/DocsRepository.ts';
+import { ComparePages } from './ComparePages.ts';
+import { FEATURES, type Comparison } from './comparisons.ts';
 import { expectOriginFromAppUrl } from './origin.test-support.ts';
 
 let server: SsrServer;
@@ -10,6 +13,18 @@ beforeAll(async () => {
 });
 afterAll(() => server?.close());
 
+const entry = (slug: string, name: string): Comparison => ({
+  slug,
+  name,
+  kind: 'Test tool',
+  summary: `${name} is a made-up tool for the tests.`,
+  description: `How Marmeon compares with ${name}, a made-up tool that exists only to test the comparison pages of the website.`,
+  asOf: { month: 'December 2026', version: `${name} 1.0` },
+  group: 'React frameworks',
+  features: Object.fromEntries(
+    FEATURES.map(({ key }) => [key, { status: 'built-in', source: 'https://example.com/docs' }]),
+  ) as Comparison['features'],
+});
 const html = { headers: { accept: 'text/html' } };
 const named: Record<string, string> = { quot: '"', lt: '<', gt: '>', amp: '&' };
 /** Reads the numeric (`&#39;`, `&#x27;`) and named entities the head's attributes are written with. */
@@ -49,6 +64,7 @@ describe('the head of a page', () => {
     ['/docs', 'Documentation', 'website'],
     ['/imprint', 'Site Notice', 'website'],
     ['/privacy', 'Privacy Policy', 'website'],
+    ['/compare', 'Marmeon compared', 'website'],
   ] as const;
 
   it.each(fixed)('%s names its description, canonical URL and Open Graph data', async (path, title, type) => {
@@ -91,6 +107,44 @@ describe('the head of a page', () => {
     }
     expect(problems, problems.join('\n')).toEqual([]);
   }, 120_000); // renders every page of the docs and reads its head
+
+  it('gives every comparison page its title, description, canonical URL and an article type', async () => {
+    const pages = new ComparePages(join(import.meta.dirname, '__fixtures__/compare'), {
+      comparisons: [entry('example', 'Example'), entry('other', 'Other')],
+    });
+    const fixture = await createTestApp(application, {
+      ssr: true,
+      ssrServer: server,
+      override: (c) => c.instance(ComparePages, pages),
+    });
+    try {
+      const problems: string[] = [];
+      let checked = 0;
+      for (const page of fixture.make(ComparePages).all()) {
+        checked++;
+        const body = (await fixture.get(page.path, html).assertOk()).body;
+        const found = {
+          title: og(body, 'title'),
+          description: descriptionOf(body),
+          canonical: canonicalOf(body),
+          type: og(body, 'type'),
+          text: og(body, 'description'),
+        };
+        const expected = {
+          title: [page.title],
+          description: [page.description],
+          canonical: [`http://localhost${page.path}`],
+          type: ['article'],
+          text: [page.description],
+        };
+        if (JSON.stringify(found) !== JSON.stringify(expected)) problems.push(`${page.path}: ${JSON.stringify(found)}`);
+      }
+      expect(checked).toBe(2);
+      expect(problems, problems.join('\n')).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  }, 120_000); // renders every comparison page and reads its head
 
   it('leaves the query out of the canonical URL', async () => {
     const body = (await app.get('/docs/routing?utm_source=x', html).assertOk()).body;

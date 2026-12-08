@@ -307,8 +307,8 @@ export class DocsRepository {
   }
 }
 
-/** The file of a page: `docs/<slug>.md`, or the policy at the root it names. */
-const fileOf = (entry: DocsPageEntry): string => entry.file ?? `docs/${entry.slug}.md`;
+/** The file of a page of `docs.config.ts`: `docs/<slug>.md`, or its own `file` at the root. */
+export const fileOf = (entry: DocsPageEntry): string => entry.file ?? `docs/${entry.slug}.md`;
 
 /** What the sections and the repository must agree on: slugs of words with dashes, slugs and files once, every file there, every `docs/*.md` listed. */
 function checkPages(source: string, sections: readonly DocsSection[]): string[] {

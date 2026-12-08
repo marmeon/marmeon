@@ -425,8 +425,6 @@ const APP_TEXTS = /^apps\/[^/]+\/(?:README\.md|\.env\.[^/]+)$/;
 const EXAMPLES = /^examples\//;
 /** The skills the `marmeon` package ships: `agents:install` copies them into apps, where agents read them. */
 const SKILLS = /^packages\/cli\/skills\//;
-/** The website's own pages (landing, marketing text): they speak to readers like the docs do. */
-const SITE_TEXTS = /^apps\/website\/modules\/site\/.+\.tsx?$/;
 /** Every file. */
 const ALL_TRACKED = /^/;
 /** Every file but the lockfile: its integrity hashes are base64, which holds a decision number or a wave by chance. */
@@ -442,18 +440,18 @@ export const DOC_TEXT_RULES: readonly TextRule[] = [
   },
   {
     what: 'a comparison with another framework',
-    pattern: /\b(?:Laravel|Breeze|Inertia|Rails|Django|Symfony|AdonisJS|NestJS|Next\.js|Nuxt)\b/,
-    files: [DOCS_PAGES, PACKAGE_CARDS, ROOT_TEXTS, APP_COPIES, APP_TEXTS, SITE_TEXTS, EXAMPLES, SKILLS],
+    pattern:
+      /\b(?:Laravel|Breeze|Inertia|Rails|Django|Symfony|AdonisJS|NestJS|Next\.js|Nuxt|Supabase|React Router|Redwood(?:JS|SDK)?|Remix|SvelteKit|Firebase|Hono|Fastify|Express\.js|ExpressJS|Express(?= (?:app|apps|middleware|route|routes|router|server|servers)\b)|T3 Stack|create-t3-app)\b/,
+    files: [DOCS_PAGES, PACKAGE_CARDS, ROOT_TEXTS, APP_COPIES, APP_TEXTS, EXAMPLES, SKILLS],
     why: 'describe Marmeon as it is — a reader may know no other framework',
   },
 ];
 
-/** Where a hit of rule 5 (`path:line: text`, or a path) stands, for its message: the docs, what every new app copies, an app's texts, or the website's own pages. */
+/** Where a hit of rule 5 (`path:line: text`, or a path) stands, for its message: the docs, what every new app copies, an app's texts, the examples or the skills. */
 export function textRuleWhere(hit: string): string {
   const path = hit.replace(/:\d+: [\s\S]*$/, '');
 
   if (APP_COPIES.test(path)) return 'in what every new app copies';
-  if (SITE_TEXTS.test(path)) return 'on the website';
   if (EXAMPLES.test(path)) return 'in the examples';
   if (SKILLS.test(path)) return 'in the skills';
 

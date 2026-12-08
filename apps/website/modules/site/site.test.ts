@@ -815,6 +815,7 @@ describe('the shared chrome', () => {
     for (const href of [
       '/docs',
       '/docs/packages',
+      '/compare',
       '/docs/releases',
       '/docs/security-policy',
       '/imprint',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import docs, { type DocsDefinition } from '../../docs.config.ts';
+import { COMPARE_URL } from './links.ts';
 import { buildMenu } from './menu.ts';
 import { PACKAGES } from './packages.ts';
 
@@ -21,7 +22,7 @@ describe('the mega menu', () => {
       [
         'Framework',
         [
-          ['Overview', ['Why Marmeon', 'Your First App', 'Directory Structure', 'Modules & Discovery']],
+          ['Overview', ['Why Marmeon', 'Compare', 'Your First App', 'Directory Structure', 'Modules & Discovery']],
           ['Features', ['Security Overview', 'Testing', 'Deferred Props & Islands', 'Devtools', 'Coding Agents']],
         ],
       ],
@@ -62,7 +63,10 @@ describe('the mega menu', () => {
     ];
     for (const { href, external, title } of targets) {
       if (external) expect(new URL(href).origin, title).toBe(`https://${HOSTS[title] ?? 'no-host-listed-for-this-item'}`);
-      else expect(href === '/docs' || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(true);
+      else
+        expect(href === '/docs' || href === COMPARE_URL || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(
+          true,
+        );
     }
   });
 
