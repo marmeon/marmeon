@@ -215,7 +215,7 @@ function joinsTransaction(connection: DatabaseQueueConnection): boolean {
  * REPEATABLE READ, the scan of an index range sets gap locks that block every push into the range for as long as the claim is open), and
  * a read sees the latest committed data. A deadlock victim lost the whole transaction: it runs again (at most three times in all).
  * Inside a transaction of the app (or `using(trx)`) no transaction is opened — the level is the app's to choose, and a retry would run
- * on a transaction that is gone — and its locking reads see the latest data at any level. The picks of a claim with the column `priority` are plain reads of the snapshot of that transaction, so a pick that finds nothing is followed by the locking reads ({@link claimByPriority}).
+ * on a transaction that is gone — and its locking reads see the latest data at any level. The picks of a claim of a named queue, and of every claim with the column `priority`, are plain reads of the snapshot of that transaction, so a pick that finds nothing is followed by the locking reads ({@link claimPickedOnMysql}). At `SERIALIZABLE` InnoDB turns those picks into `for share`: they share-lock the rows they read until the app's transaction ends.
  */
 function ownTransaction<R>(connection: Used, work: (db: Connection<any>) => Promise<R>): Promise<R> {
   if (joinsTransaction(connection)) return work(connection.db);
@@ -549,7 +549,9 @@ async function claimPicked(
 }
 
 /**
- * The locking reads of {@link claimOnMysql}: for `reserve` the one of a queue, for `reserveAny` the expired claims, then the due jobs. Exported for the EXPLAIN test.
+ * The locking reads of {@link claimLocking}, each `for update skip locked`: the expired claims first, then the due jobs. Exported for the EXPLAIN test.
+ * For `reserve` they are the fallback after the picks: both walk {@link QUEUE_DUE_INDEX} in its order and filter only on its columns. A sort, or a filter outside the
+ * index, would make `for update skip locked` lock rows the claim does not take, and other workers would skip free jobs.
  * Both reads of `reserveAny` name {@link FAIR_CLAIM_INDEX}: on a small table whose rows are all due MySQL would plan a scan and a sort, and the sort makes `for update skip locked`
  * lock every row it matched until the claim ends, so every other claim in that time finds nothing.
  */
@@ -558,9 +560,15 @@ export function claimSelectStatements(sql: Sql, { now, expired, queue, except = 
 
   if (queue !== undefined) {
     return [
-      sql<Claimed & { reserved_at: number | string | null }>`select ${columns} from jobs
-      where queue = ${queue} and ((reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)}) or reserved_at <= ${asBigint(sql, 'mysql', expired)})
-      order by id limit 1 ${skipLocked(sql, 'mysql')}`,
+      sql<
+        Claimed & { reserved_at: number | string | null }
+      >`select ${columns} from jobs ${indexHint(sql, 'mysql', QUEUE_DUE_INDEX)} where queue = ${queue} and reserved_at <= ${asBigint(sql, 'mysql', expired)}
+      order by reserved_at, available_at limit 1 ${skipLocked(sql, 'mysql')}`,
+      // Ordered by `available_at` alone, the read walks the index without a sort (as {@link queueDueStatement}); ties follow the index, which ends in the id.
+      sql<
+        Claimed & { reserved_at: number | string | null }
+      >`select ${columns} from jobs ${indexHint(sql, 'mysql', QUEUE_DUE_INDEX)} where queue = ${queue} and reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)}
+      order by available_at limit 1 ${skipLocked(sql, 'mysql')}`,
     ];
   }
 
@@ -627,6 +635,25 @@ export function lockPickedStatement(
 }
 
 /**
+ * The pick of a named queue's job on MySQL without the column `priority`: the due or expired job with the lowest id, leaving out `excluded`. A plain read: MySQL may
+ * walk PRIMARY or read a range of {@link QUEUE_DUE_INDEX} and sort it, and both are harmless because it takes no lock (inside a `SERIALIZABLE` transaction of the
+ * app InnoDB makes it `for share`; see {@link ownTransaction}). A lock here would cover every row the read meets, or every row it sorted, so other workers would skip free
+ * jobs. Exported for the tests.
+ */
+export function queuePickStatement(
+  sql: Sql,
+  { queue, now, expired, excluded = [] }: { queue: string; now: number; expired: number; excluded?: readonly number[] },
+) {
+  const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
+
+  return sql<{
+    id: number | string;
+  }>`select id from jobs where queue = ${queue} ${out}
+    and ((reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)}) or reserved_at <= ${asBigint(sql, 'mysql', expired)})
+    order by id limit 1`;
+}
+
+/**
  * The bound of the pick by seeks on MySQL ({@link pickBySeeks}): `priorities`, how many priorities of one queue are walked without finding a due job. Beyond it the due head of the queue is one ordered
  * range read of {@link PRIORITY_HEAD_INDEX} ({@link beyondHeadsStatement}), which reads the not-due jobs of the better priorities once; `reserveAny` reads the queues that are open at the bound together, in chunks. The driver's
  * `pickBounds` option lowers it for the tests; there is no setting for an app.
@@ -687,7 +714,7 @@ export function expiredCandidateStatement(
     where b.available_at is not null`;
 }
 
-/** The expired claim `reserveAny` takes first: the oldest claim, then the job that became due first. It takes no locks, so it carries no index hint. Exported for the tests. */
+/** The expired claim `reserveAny` takes first: the oldest claim, then the job that became due first. In a claim's own transaction it takes no locks, so it carries no index hint (at `SERIALIZABLE` it would be a share-locking read, see {@link ownTransaction}). Exported for the tests. */
 export function expiredAnyStatement(
   sql: Sql,
   { expired, except, excluded = [] }: { expired: number; except: readonly string[]; excluded?: readonly number[] },
@@ -865,7 +892,7 @@ async function beyondHeads(
 }
 
 /**
- * The id a claim on MySQL with the column `priority` picks, without a lock, by the rule of Postgres. `reserve` (a queue): the due head ({@link dueHeadBySeeks}) and the expired claim of the queue compete,
+ * The id a claim on MySQL with the column `priority` picks, without a lock (at `SERIALIZABLE` a share-locking read, see {@link ownTransaction}), by the rule of Postgres. `reserve` (a queue): the due head ({@link dueHeadBySeeks}) and the expired claim of the queue compete,
  * the lower `(priority, available_at, id)` wins; beyond the bound of priorities the due head is {@link beyondHeadsStatement}'s. `reserveAny`: the oldest expired claim, else the due head of each queue
  * (but `except`) that became due first. The queues are walked one priority at a time, all of them together: {@link queueHeadsStatement} answers for the lowest priority of every queue with a due job, then
  * {@link queueLevelStatement} for the next priority of the queues that are still open (one statement for each {@link LEVEL_QUEUES} of them, at each priority up to the bound). The queues still open at the bound get their due head from {@link beyondHeadsStatement}, which reads only their own not-due jobs, once.
@@ -933,20 +960,22 @@ async function pickBySeeks(
 }
 
 /**
- * A claim on MySQL with the column `priority`, as {@link claimPicked} is on Postgres: {@link pickBySeeks} picks without a lock, the pick is locked by its id and written
- * ({@link writeClaim}); a pick another worker holds or took is left out of the next one, at most {@link PICK_ATTEMPTS} times. Then {@link claimWithoutPriority} takes what it can lock,
- * whatever its priority, also when the picks found only jobs this claim left out, so that a claim finds nothing only when no claimable job is free.
+ * A claim on MySQL by pick, as {@link claimPicked} is on Postgres: `pick` chooses without a lock (at `SERIALIZABLE` a share-locking read, see {@link ownTransaction}), the pick is locked by its id and written ({@link writeClaim}); a pick another
+ * worker holds or took is left out of the next one, at most {@link PICK_ATTEMPTS} times. Then {@link claimLocking} takes what it can lock in the order of its locking reads,
+ * not the pick's (with the column `priority`, whatever the priority), also when the picks found only jobs this claim left out, so that a claim finds nothing only when no
+ * claimable job is free.
  */
-async function claimByPriority(
+async function claimPickedOnMysql(
   sql: Sql,
   db: Connection<any>,
   args: MysqlClaim & { joined: boolean },
+  pick: (excluded: readonly number[]) => Promise<number | string | null>,
 ): Promise<Claimed | undefined> {
   const excluded: number[] = [];
   const { now, expired, queue } = args;
 
   for (let attempt = 0; attempt < PICK_ATTEMPTS; attempt += 1) {
-    const id = await pickBySeeks(sql, db, { ...args, excluded });
+    const id = await pick(excluded);
 
     if (id === null) {
       // Inside a transaction of the app the picks are plain reads of its snapshot (REPEATABLE READ): a job committed since is not in it, so a pick that found nothing asks the locking reads, which see the latest data.
@@ -968,11 +997,38 @@ async function claimByPriority(
     excluded.push(Number(id));
   }
 
-  return claimWithoutPriority(sql, db, args);
+  return claimLocking(sql, db, args);
 }
 
-/** The claim of a jobs table without priorities, and what a claim with them falls back on: see {@link claimOnMysql}. */
-async function claimWithoutPriority(sql: Sql, db: Connection<any>, args: MysqlClaim): Promise<Claimed | undefined> {
+/** A claim on MySQL with the column `priority`: {@link pickBySeeks} picks. */
+async function claimByPriority(
+  sql: Sql,
+  db: Connection<any>,
+  args: MysqlClaim & { joined: boolean },
+): Promise<Claimed | undefined> {
+  return claimPickedOnMysql(sql, db, args, (excluded) => pickBySeeks(sql, db, { ...args, excluded }));
+}
+
+/** A claim on MySQL without the column `priority`: of a named queue by {@link queuePickStatement}, of `reserveAny` by the locking reads alone. */
+async function claimWithoutPriority(
+  sql: Sql,
+  db: Connection<any>,
+  args: MysqlClaim & { joined: boolean },
+): Promise<Claimed | undefined> {
+  const { queue, now, expired } = args;
+
+  if (queue === undefined) return claimLocking(sql, db, args);
+
+  return claimPickedOnMysql(
+    sql,
+    db,
+    args,
+    async (excluded) => (await queuePickStatement(sql, { queue, now, expired, excluded }).execute(db)).rows[0]?.id ?? null,
+  );
+}
+
+/** The locking reads a claim falls back on after its picks ({@link claimSelectStatements}), and the whole claim of `reserveAny` without the column `priority`. */
+async function claimLocking(sql: Sql, db: Connection<any>, args: MysqlClaim): Promise<Claimed | undefined> {
   for (let pick = 0; pick < CLAIM_PICKS; pick += 1) {
     let picked: MysqlRow | undefined;
 
@@ -992,22 +1048,25 @@ async function claimWithoutPriority(sql: Sql, db: Connection<any>, args: MysqlCl
 }
 
 /**
- * The claim of one job on MySQL: a locking read picks the job (`for update skip locked`: a row another worker holds is not
- * waited for, and not taken), and the write by its id follows in the same transaction, which {@link ownTransaction} opens at READ COMMITTED. MySQL
+ * The claim of one job on MySQL: a read picks the job, and the write by its id follows in the same transaction, which {@link ownTransaction} opens at READ COMMITTED. The row
+ * the write takes was locked by a locking read (`for update skip locked`: a row another worker holds is not waited for, and not taken). MySQL
  * refuses `update … where id = (select … from jobs)` on the table it changes (errno 1093), and has no `returning`; the attempt count the write sets is the one
  * the locked row had plus one — a locking read is never served from a snapshot, so it is the latest committed value.
- * Without the column `priority`, `reserve` (a queue) takes the oldest claimable job by id, as the other databases do; `reserveAny` takes an expired claim first, then the job due first,
- * both through {@link FAIR_CLAIM_INDEX} in its order. With it, every claim follows the priority rules of Postgres: {@link claimByPriority}.
+ * Without the column `priority`, `reserve` (a queue) takes the oldest claimable job by id, as the other databases do: a plain read picks it ({@link queuePickStatement}), and it is
+ * locked by its id; after {@link PICK_ATTEMPTS} lost picks, or inside a transaction of the app when the picks found nothing, the locking reads of {@link QUEUE_DUE_INDEX}
+ * take what they can lock ({@link claimPickedOnMysql}). `reserveAny` takes an expired claim first, then the job due first, with locking reads through
+ * {@link FAIR_CLAIM_INDEX} in its order. With the column, every claim follows the priority rules of Postgres: {@link claimByPriority}.
  * A claim that deadlocks was rolled back whole and runs again (at most three times
  * when this code owns the transaction); a claim that found nothing answers `undefined`, and so does one whose write matched no row once the picks are used up — never a job it did not take.
  */
 async function claimOnMysql(connection: Used, args: MysqlClaim & { priority: boolean }): Promise<Claimed | undefined> {
   const { sql } = connection;
+  const joined = joinsTransaction(connection);
 
   return ownTransaction(connection, async (db) => {
-    if (!args.priority) return claimWithoutPriority(sql, db, args);
+    if (!args.priority) return claimWithoutPriority(sql, db, { ...args, joined });
 
-    return claimByPriority(sql, db, { ...args, joined: joinsTransaction(connection) });
+    return claimByPriority(sql, db, { ...args, joined });
   });
 }
 
@@ -1316,7 +1375,7 @@ export function pruneResultsStatement(sql: Sql, now: number, driver: QueueSqlDri
  * and {@link pickAnyStatement}. Without it every statement is the one of a table that never had priorities, and a priority is refused.
  *
  * **MySQL** claims in a transaction of its own at READ COMMITTED
- * ({@link claimOnMysql}; with the column `priority`: plain index seeks pick the job ({@link pickBySeeks}), which is then locked by its id and written by a compare-and-set, and after {@link PICK_ATTEMPTS} lost picks the claim takes what it can lock) and answers an InnoDB deadlock per path: a claim, and a single `ack`/`fail`/`release`/`extend` outside a transaction of the app, run again (at most
+ * ({@link claimOnMysql}; for a named queue, and for every claim with the column `priority`: a plain read picks the job ({@link queuePickStatement}, with the column {@link pickBySeeks}), which is then locked by its id and written by a compare-and-set, and after {@link PICK_ATTEMPTS} lost picks the claim takes what it can lock) and answers an InnoDB deadlock per path: a claim, and a single `ack`/`fail`/`release`/`extend` outside a transaction of the app, run again (at most
  * three times in all, nothing of a victim applied); a `push`, a `pushMany` and the hand-off of an `ack` without a settlement (the delete and the inserts are one transaction) run once and throw — the
  * caller is told that nothing was queued, never answered with success; inside a transaction of the app nothing is repeated, since InnoDB took the whole transaction back.
  * A settlement of batches, flows and results, and every other write of their store, runs in a transaction of its own at READ COMMITTED outside a transaction of the app, and again after a deadlock (its reads are locking reads, so they see what the settlement before it committed).
