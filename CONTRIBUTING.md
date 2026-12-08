@@ -136,8 +136,8 @@ in development mode before starting the built app in production mode. CI runs th
 `--only a,b`, `--skip a,b`, `--bail`, `--no-compose` (the databases already run) and `--list` choose; `--shard i/n` runs one n-th
 of the files of the selected test parts (Vitest's `--shard`; with no test part selected it is an error). `ci.yml` splits the parts
 into jobs that run side by side (the checks, the tests as three shards `test (1/3)` to `test (3/3)`, the tarballs, the image,
-Postgres as two shards `test:pgsql (1/2)` and `(2/2)`, Redis, MySQL, S3, zizmor); a shard builds for itself, and a job's name is what a required
-check of the repository would list. The job `test:pgsql` only waits for both Postgres shards and fails unless they passed, so the
+Postgres as two shards `test:pgsql (1/2)` and `(2/2)`, Redis, MySQL as two servers `test:mysql (8.4)` and `test:mysql (9.7)`, S3, zizmor); a shard builds for itself, and a job's name is what a required
+check of the repository would list. The jobs `test:pgsql` and `test:mysql` only wait for both Postgres shards and both MySQL servers and fail unless they passed, so the
 name a required check lists stays the same.
 
 ### The test suites against real services
@@ -152,7 +152,7 @@ pnpm test:pgsql   # MARMEON_TEST_PGSQL_URL, DB_DRIVER=pgsql and DB_URL → postg
 pnpm test:redis   # MARMEON_TEST_REDIS_URL=redis://127.0.0.1:56379
 pnpm test:s3      # MARMEON_TEST_S3_ENDPOINT=http://127.0.0.1:56333
                   # (MARMEON_TEST_S3_KEY / MARMEON_TEST_S3_SECRET default to the compose identity)
-pnpm test:mysql   # MARMEON_TEST_MYSQL_URL, DB_DRIVER=mysql and DB_URL → mysql://root:secret@127.0.0.1:53306/marmeon (MySQL 8.4)
+pnpm test:mysql   # MARMEON_TEST_MYSQL_URL, DB_DRIVER=mysql and DB_URL → mysql://root:secret@127.0.0.1:53306/marmeon (MySQL 8.4; CI also runs 9.7)
 ```
 
 Each of them runs only the test files that use its service, not the whole suite again. `scripts/test/services.ts` derives the

@@ -1095,7 +1095,7 @@ export const COMPOSITION_TABLE_SHAPES: readonly MysqlTableShape[] = [
     ],
     unique: ['batch_id', 'member'],
     indexes: [['state', 'batch_id']],
-    // The migration declares no primary key: a server that generates one adds the invisible `my_row_id`.
+    // The migration declares no primary key: MySQL 8.4 with generated keys adds the invisible `my_row_id` to this table; MySQL 9 adds none for it (a unique key on NOT NULL columns). Both pass.
     generatedKey: true,
   },
   {

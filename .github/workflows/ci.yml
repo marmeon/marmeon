@@ -255,14 +255,23 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run ci --only build,test:redis --no-compose
 
-  mysql:
-    name: test:mysql
+  mysql-servers:
+    # One job per server version, each with a MySQL of its own. The aggregator below keeps the name "test:mysql" that a required check lists.
+    name: test:mysql (${{ matrix.server }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: '8.4'
+            image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378 # 8.4
+          - server: '9.7'
+            image: mysql:9.7@sha256:b0007ee20ed1ad58819dda860ec0c5959bb649f2bcfaf5f772ba568a7b950afb # 9.7
     services:
-      # As in compose.yaml (marmeon-mysql).
+      # As in compose.yaml (marmeon-mysql): the port and credentials test:mysql uses; compose.yaml keeps 8.4 for local runs.
       mysql:
-        image: mysql:8.4
+        image: ${{ matrix.image }}
         env:
           MYSQL_ROOT_PASSWORD: secret
           MYSQL_DATABASE: marmeon
@@ -293,6 +302,20 @@ jobs:
           restore-keys: pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm run ci --only build,test:mysql --no-compose
+
+  mysql:
+    # Fails unless both servers passed (a skipped or cancelled one counts as a failure); no checkout, no actions.
+    name: test:mysql
+    needs: mysql-servers
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.mysql-servers.result }}
+        run: |
+          echo "test:mysql servers: $RESULT"
+          test "$RESULT" = success
 
   s3:
     name: test:s3

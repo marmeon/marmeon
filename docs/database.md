@@ -162,7 +162,7 @@ Two things do not run on MySQL. `marmeon db:query` and the database query of the
 search stops the start with [Q9](errors.md#server-error-codes); use [Meilisearch](full-text-search.md#meilisearch) there. A MariaDB server is refused with `D28`
 whichever way the app selects MySQL.
 
-Marmeon supports MySQL 8.4, the long-term-support release, and its tests run against it. A newer server is not refused, but MySQL 9 is not tested yet. MariaDB is not supported, and neither are TiDB and Vitess:
+Marmeon supports MySQL 8.4, the long-term-support release, and MySQL 9 (9.7); its tests run against both. A newer server is not refused. MariaDB is not supported, and neither are TiDB and Vitess:
 they speak the protocol but are other databases. Every new connection reads the server's version and refuses one that is not
 supported with `D28`, and closes it:
 
@@ -216,7 +216,7 @@ consequences:
   comment, a string or a "name" is not one.` A `?` inside a string, a comment, a `/*+ */` hint or (with `ANSI_QUOTES`) a `"name"`
   is no placeholder; one inside `/*! … */` is, and it binds a value like any other.
 - MySQL cannot prepare some statements (`LOCK TABLES`, `BEGIN`, `SAVEPOINT`, `USE`, `XA`, `HANDLER`, `LOAD DATA`, `PREPARE`). They run
-  without parameters, as before. With one, MySQL answers `ER_UNSUPPORTED_PS`, and nothing is retried as text.
+  without parameters, as before. With one, MySQL refuses the prepare with an error (`ER_UNSUPPORTED_PS` on MySQL 8.4; MySQL 9 refuses a parameter it cannot prepare with its own error), and nothing is retried as text.
 - A connection holds at most 16 prepared statements; the least recently used is closed beyond that. The reset when the connection goes
   back closes them all, so none is left between leases. The server's `max_prepared_stmt_count` (16382 by default) counts the statements of
   all clients together, and a pool of many connections can reach it with a limit of 16 each.
