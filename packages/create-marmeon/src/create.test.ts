@@ -382,6 +382,7 @@ describe('create-marmeon — the app', () => {
 
   it('documents MySQL next to Postgres in the .env.example of a new app, as the blank app does', () => {
     const example = readFileSync(join(TEMPLATE, 'base/.env.example'), 'utf8');
+
     expect(example).toMatch(/^# Database: sqlite \(default\) \| pgsql .*\| mysql .*pnpm add mysql2@\^3/m);
     expect(example).toMatch(/^# DB_URL=mysql:\/\/user:secret@localhost:3306\/app$/m);
     expect(readFileSync(join(blank, '.env.example'), 'utf8')).toBe(example);
