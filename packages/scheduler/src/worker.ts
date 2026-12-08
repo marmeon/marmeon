@@ -11,7 +11,9 @@ const realSleep: Sleep = (ms, signal) => delay(ms, undefined, { signal }).catch(
 /**
  * The loop of `marmeon schedule:work`: a tick at the start of every minute, by the app's {@link Clock}. Runs started
  * by one tick do not hold up the next. A loop that wakes up late — the machine slept, the process was stopped — ticks
- * the minute it woke up in; what was missed meanwhile is caught up once by the tick (`catchUp('once')`).
+ * the minute it woke up in; what was missed meanwhile is caught up once by the tick (`catchUp('once')`). A tick that
+ * outlasts a minute is followed at once by the tick of the minute it ended in; the minutes in between are left to that
+ * catch-up.
  */
 export class ScheduleWorker {
   readonly #scheduler: Scheduler;
@@ -42,9 +44,17 @@ export class ScheduleWorker {
     while (!options.signal.aborted) {
       const now = this.#clock.now();
 
-      await sleep(minuteOf(now) + MINUTE - now, options.signal);
-      if (options.signal.aborted) break;
-      const minute = minuteOf(this.#clock.now());
+      // Wait only while no minute after `last` has begun. Otherwise (a tick that outlasted a minute, a start read just
+      // before a boundary) that minute is ticked at once instead of lost. Written so that a reading that is no number
+      // still waits. Without a wait the minute comes from this very read: a second read could fall back across the
+      // boundary and send the loop round again without ever yielding.
+      let minute = minuteOf(now);
+
+      if (!(minute > last)) {
+        await sleep(minute + MINUTE - now, options.signal);
+        if (options.signal.aborted) break;
+        minute = minuteOf(this.#clock.now());
+      }
 
       // A timer that fired a little early: the same minute again — wait on.
       if (minute <= last) continue;
@@ -60,7 +70,7 @@ export class ScheduleWorker {
 
         options.onTick?.(minute, runs);
       } catch (error) {
-        // The cache is down, say: this minute is lost, the next one is tried again.
+        // The cache is down, say: the last tick time was not moved on, so the next tick decides from the old one.
         this.#logger.error('The scheduler could not tick', {
           exception: this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error)),
         });

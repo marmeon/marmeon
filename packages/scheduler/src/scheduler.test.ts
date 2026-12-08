@@ -492,6 +492,145 @@ describe('missed runs (catchUp)', () => {
     await app.shutdown();
   });
 
+  it('a tick that ends after the next minute began does not skip that minute', async () => {
+    const { scheduler, clock, app, log } = await boot(tasks);
+
+    clock.freeze(at('2026-10-05T09:59:30Z'));
+    let first = true;
+    const slow = {
+      tick: async (minute: number) => {
+        if (first) clock.travel({ seconds: 70 });
+        first = false;
+
+        return scheduler.tick(minute);
+      },
+    } as unknown as Scheduler;
+    const worker = new ScheduleWorker(slow, clock, log, app.container.make(Redactor));
+    const stop = new AbortController();
+    const ticks: number[] = [];
+
+    await worker.run({
+      signal: stop.signal,
+      sleep: async (ms) => {
+        clock.travel({ milliseconds: ms });
+        await Promise.resolve();
+      },
+      onTick: (minute) => {
+        ticks.push(minute);
+        if (ticks.length === 3) stop.abort();
+      },
+    });
+    await worker.drain(1);
+    expect(ticks.map((minute) => new Date(minute).toISOString().slice(11, 16))).toEqual(['10:00', '10:01', '10:02']);
+    await app.shutdown();
+  });
+
+  it('the minute that begins between the start read and the first wait is ticked', async () => {
+    const { scheduler, clock, app, log } = await boot(tasks);
+
+    clock.freeze(at('2026-10-05T09:59:59.999Z'));
+    // Every read of the loop's clock moves it on by 1 ms, so the boundary passes between the start read and the next.
+    const stepping = {
+      now: () => {
+        const read = clock.now();
+
+        clock.travel({ milliseconds: 1 });
+
+        return read;
+      },
+    };
+    const worker = new ScheduleWorker(scheduler, stepping, log, app.container.make(Redactor));
+    const stop = new AbortController();
+    const ticks: number[] = [];
+
+    await worker.run({
+      signal: stop.signal,
+      sleep: async (ms) => {
+        clock.travel({ milliseconds: ms });
+        await Promise.resolve();
+      },
+      onTick: (minute) => {
+        ticks.push(minute);
+        stop.abort();
+      },
+    });
+    await worker.drain(1);
+    expect(ticks.map((minute) => new Date(minute).toISOString().slice(11, 16))).toEqual(['10:00']);
+    await app.shutdown();
+  });
+
+  it('a clock that reads no number still makes the loop wait before every tick', async () => {
+    const { app, log } = await boot(tasks);
+    const stop = new AbortController();
+    let ticks = 0;
+    let sleeps = 0;
+    // Stops itself after a few passes, so a loop that never waits ends the test with a count instead of hanging it.
+    const counting = {
+      tick: async () => {
+        if (++ticks === 5) stop.abort();
+
+        return [];
+      },
+    } as unknown as Scheduler;
+    const worker = new ScheduleWorker(counting, { now: () => Number.NaN }, log, app.container.make(Redactor));
+
+    await worker.run({
+      signal: stop.signal,
+      sleep: async () => {
+        sleeps++;
+        await Promise.resolve();
+      },
+    });
+    expect({ ticks, sleeps }).toEqual({ ticks: 5, sleeps: 5 });
+    await app.shutdown();
+  });
+
+  it('a clock that steps back across a minute boundary between two reads does not spin the loop without waiting', async () => {
+    const { app, log } = await boot(tasks);
+    const stop = new AbortController();
+    const ticks: number[] = [];
+    // The start read, then the read that sees 10:01, then a read that falls back to 10:00, then forward again.
+    const script = ['2026-10-05T10:00:30Z', '2026-10-05T10:01:00.001Z', '2026-10-05T10:00:59.999Z'].map((time) => at(time));
+    let reads = 0;
+    let sinceSleep = 0;
+    let mostSinceSleep = 0;
+    const stepping = {
+      now: () => {
+        const read = reads < script.length ? script[reads]! : script.at(-1)! + (reads - script.length + 1) * 1000;
+
+        reads++;
+        mostSinceSleep = Math.max(mostSinceSleep, ++sinceSleep);
+        // A loop that spins without waiting ends the test with a count instead of hanging it.
+        if (sinceSleep > 20) stop.abort();
+
+        return read;
+      },
+    };
+    const worker = new ScheduleWorker(
+      { tick: async () => [] } as unknown as Scheduler,
+      stepping,
+      log,
+      app.container.make(Redactor),
+    );
+
+    await worker.run({
+      signal: stop.signal,
+      sleep: async () => {
+        sinceSleep = 0;
+        await Promise.resolve();
+      },
+      onTick: (minute) => {
+        ticks.push(minute);
+        stop.abort();
+      },
+    });
+    expect({ mostSinceSleep, ticks: ticks.map((minute) => new Date(minute).toISOString().slice(11, 16)) }).toEqual({
+      mostSinceSleep: 2,
+      ticks: ['10:01'],
+    });
+    await app.shutdown();
+  });
+
   it('drain cancels its timer once the runs ended: no timer outlives the wait', async () => {
     const { scheduler, clock, gate, app, log } = await boot(
       defineSchedule((s) => void s.call(SlowTask).everyMinute().name('slow')),
