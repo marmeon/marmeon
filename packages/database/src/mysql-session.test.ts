@@ -3,7 +3,8 @@ import { TransactionError } from '@marmeon/core';
 import { CompiledQuery, type DatabaseConnection, type MysqlPool, type MysqlPoolConnection } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseConnectionError } from './driver.ts';
-import { bind, CastFailure, COLLATION, guardedPool, NO_FREE_CONNECTION, SQL_MODE, TRACKED_VARIABLES } from './mysql-session.ts';
+import { bind, CastFailure, COLLATION, SQL_MODE, TRACKED_VARIABLES } from './mysql-lease.ts';
+import { guardedPool, NO_FREE_CONNECTION } from './mysql-session.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
 
 /** What `mysql2` answers an insert, a `set` or a `begin` with: it is told from a row by its class. */
@@ -596,9 +597,16 @@ describe('waiting for a slot', () => {
     return pool;
   };
   const request = (guarded: MysqlPool) => {
-    const outcome = { connection: undefined as MysqlPoolConnection | undefined, error: undefined as unknown, done: false };
+    const outcome = {
+      connection: undefined as MysqlPoolConnection | undefined,
+      error: undefined as unknown,
+      done: false,
+      answers: 0,
+    };
 
-    guarded.getConnection((error, connection) => Object.assign(outcome, { error, connection, done: true }));
+    guarded.getConnection((error, connection) =>
+      Object.assign(outcome, { error, connection, done: true, answers: outcome.answers + 1 }),
+    );
 
     return outcome;
   };
@@ -620,6 +628,40 @@ describe('waiting for a slot', () => {
     await settle();
     expect(pool.asked).toBe(2);
     expect(two.connection).toBe(second);
+  });
+
+  it('gives the slot of a connection lent again back when it returns, so the caller behind it is served', async () => {
+    const raw = stubConnection();
+    const queue = [raw];
+
+    // `mysql2` takes a released connection back and lends it again.
+    raw.release = vi.fn(() => void queue.push(raw));
+    const pool = Object.assign(stubPool(), {
+      asked: 0,
+      getConnection: (callback: (error: unknown, connection: MysqlPoolConnection) => void) => {
+        pool.asked += 1;
+        callback(null, queue.shift() as unknown as MysqlPoolConnection);
+      },
+    });
+    const guarded = guardedPool(pool, { integer, poolMax: 1 });
+    const one = request(guarded);
+    const two = request(guarded);
+    const three = request(guarded);
+
+    await settle();
+    expect(one.connection).toBe(raw);
+    expect(two.done).toBe(false);
+    one.connection!.release();
+    await settle();
+    expect(two.connection).toBe(raw);
+    expect(three.done).toBe(false);
+    two.connection!.release();
+    await settle();
+    expect(three.connection).toBe(raw);
+    expect(pool.asked).toBe(3);
+    expect(
+      raw.sent.filter((statement) => statement === 'select @@version as version, @@version_comment as version_comment'),
+    ).toHaveLength(1);
   });
 
   it('serves the callers in the order they came', async () => {
@@ -691,6 +733,7 @@ describe('waiting for a slot', () => {
       expect(holder.done).toBe(true);
       expect(waiting.done).toBe(false);
       await new Promise<void>((resolve) => guarded.end(() => resolve()));
+      expect(vi.getTimerCount()).toBe(0);
       expect(waiting.error).toBeInstanceOf(DatabaseConnectionError);
       expect((waiting.error as Error).message).toBe('[marmeon:D11] The MySQL connection "reporting" is closed.');
       const later = request(guarded);
@@ -702,7 +745,29 @@ describe('waiting for a slot', () => {
       holder.connection!.release();
       await vi.advanceTimersByTimeAsync(1000);
       expect(pool.asked).toBe(asked); // no one is served from the abandoned queue, and no timer fires for the waiter
+      expect(waiting.answers).toBe(1);
     }
+  });
+
+  it('frees the slot of a lease whose session changed, once it is given back: the caller behind it is served', async () => {
+    const changed = stubConnection();
+
+    changed.answers.set(/^set session/, { result: ok(0x202) });
+    const good = stubConnection();
+    const pool = countingPool(changed, good);
+    const guarded = guardedPool(pool, { integer, poolMax: 1 });
+    const one = request(guarded);
+    const two = request(guarded);
+
+    await settle();
+    await new Promise((resolve) => one.connection!.query('set session sql_mode = x', [], resolve));
+    // The statement behind it is refused, which destroys the connection.
+    await new Promise((resolve) => one.connection!.query('select 1', [], resolve));
+    expect(two.done).toBe(false);
+    one.connection!.release();
+    await settle();
+    expect(changed.destroy).toHaveBeenCalledTimes(1);
+    expect(two.connection).toBe(good);
   });
 
   it('frees the slot of a connection refused with D28, and of one that failed to open', async () => {
@@ -784,6 +849,20 @@ describe('an idle connection', () => {
     raw.emit('error', new Error('idle'));
     expect(idle.map((error) => error.message)).toEqual(['idle']);
     expect(released).toHaveBeenCalledTimes(1);
+  });
+
+  it('is in use on every lease, not only the first: an error during a later lease is not reported as idle', async () => {
+    const raw = stubConnection();
+    const idle: Error[] = [];
+    const guarded = guardedPool(stubPool(raw, raw), { integer, poolMax: 10, onIdleError: (error) => idle.push(error) });
+    const get = () =>
+      new Promise<MysqlPoolConnection>((resolve) => guarded.getConnection((_error, connection) => resolve(connection)));
+
+    (await get()).release();
+    await new Promise((resolve) => setImmediate(resolve));
+    await get();
+    raw.emit('error', new Error('in use'));
+    expect(idle).toEqual([]);
   });
 
   it('has an error listener of ours: a second error would end the process, the pool listens for the first only', async () => {
@@ -1176,6 +1255,37 @@ describe('the way back into the pool', () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(raw.destroy).toHaveBeenCalledTimes(1);
     expect(released).not.toHaveBeenCalled();
+  });
+
+  it('gives its slot back when the limit ends it: the caller behind it is served a new connection', async () => {
+    vi.useFakeTimers();
+    const hung = stubConnection();
+
+    hung.reset = () => {};
+
+    const good = stubConnection();
+    const guarded = guardedPool(stubPool(hung, good), { integer, poolMax: 1, connectTimeoutMs: 500 });
+    const request = () => {
+      const outcome = { connection: undefined as MysqlPoolConnection | undefined, done: false };
+
+      guarded.getConnection((_error, connection) => Object.assign(outcome, { connection, done: true }));
+
+      return outcome;
+    };
+    const first = request();
+
+    await vi.advanceTimersByTimeAsync(1);
+    first.connection!.release();
+    // The waiter's own limit starts later than the one of the way back, so it is the way back that frees the slot.
+    await vi.advanceTimersByTimeAsync(300);
+    const second = request();
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(hung.destroy).not.toHaveBeenCalled();
+    expect(second.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(hung.destroy).toHaveBeenCalledTimes(1);
+    expect(second.connection).toBe(good);
   });
 
   it('is not cut short when the chain finishes in time: the timer is gone and the connection goes back once', async () => {
@@ -1862,6 +1972,24 @@ describe('a transaction that MySQL ended', () => {
     }
   });
 
+  it('reads a version comment as the server does on a lease that is not the first: the server version outlives the lease', async () => {
+    for (const [sql, ended] of [
+      ['/*!99999 COMMIT */ SELECT 1', false],
+      ['/*!80403 begin */', true],
+    ] as const) {
+      const { raw, connection, get } = await lease();
+
+      raw.answers.set(/^\/\*!/, { result: ok(IN_TRANS) });
+      connection.release();
+      await new Promise((resolve) => setImmediate(resolve));
+      const next = await get();
+
+      await control(next, 'begin');
+      await run(next, sql);
+      expect((await run(next, 'insert into t values (1)')).error instanceof TransactionError, sql).toBe(ended);
+    }
+  });
+
   it('does not take a version comment for a transaction statement when no reading of it is one', async () => {
     for (const sql of [
       '/*!80000 select 1 */',
@@ -1920,6 +2048,19 @@ describe('a transaction that MySQL ended', () => {
     expect((await run(next, 'update t set a = 1')).error).toBeNull();
     await control(next, 'commit');
     expect(raw.sent).toEqual(['select 1', 'begin', 'update t set a = 1', 'commit']);
+  });
+
+  it('does not carry an open transaction into the next lease: a statement that autocommits there is not taken for the end of one', async () => {
+    const { raw, connection, get } = await lease();
+
+    raw.answers.set(/^update u /, { result: ok(AUTOCOMMIT) });
+    await control(connection, 'begin');
+    connection.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    const next = await get();
+
+    expect((await run(next, 'update u set a = 1')).error).toBeNull();
+    expect((await run(next, 'select 1')).error).toBeNull();
   });
 
   describe('the rollback that reports whether the server had ended the transaction', () => {

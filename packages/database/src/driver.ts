@@ -349,7 +349,7 @@ export class MarmeonDriver implements Driver {
       // A transaction still recorded at the final release was left open (an error that made Kysely skip its rollback, a path nobody
       // thought of): undo it here, so the pool never hands it to the next request. A failed rollback leaves the discarding to the
       // dialect: pg's driver marks the client for discard; on MySQL the guarded pool's release runs COM_RESET_CONNECTION and destroys
-      // the connection when that fails (mysql-session.ts); SQLite's rollback fails only on a closed handle. The connection is released either way.
+      // the connection when that fails (mysql-lease.ts); SQLite's rollback fails only on a closed handle. The connection is released either way.
       if (this.#depth.has(connection) && connection !== this.#pinned && !this.#retired.has(connection)) {
         this.#depth.delete(connection);
         this.#tainted.delete(connection);

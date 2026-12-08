@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { leadingReadings, leadingWords } from './metadata.ts';
-import { versionOf } from './mysql-session.ts';
+import { versionOf } from './mysql-lease.ts';
 
 const SERVER = 80413;
 const words = (sql: string, version: number | 'code' | 'comment' = SERVER) => leadingWords(sql, 3, version).words;
