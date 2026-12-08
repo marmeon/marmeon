@@ -107,7 +107,7 @@ export const COMPARISONS: readonly Comparison[] = [
     kind: 'React framework',
     summary: "A React framework for rendering and routing, next to a framework that also brings the server's pieces.",
     description: 'Marmeon and Next.js compared: routing, rendering, data, sign-in and deployment, and when Next.js is the better choice for your app.',
-    asOf: { month: 'December 2026', version: 'Next.js 16.5.0' },
+    asOf: { month: 'December 2026', version: 'Next.js 16.5.1' },
     group: 'React frameworks',
     features: {
       routing: { status: 'built-in', source: 'https://nextjs.org/docs/app/getting-started/installation' },
@@ -270,12 +270,12 @@ export const COMPARISONS: readonly Comparison[] = [
     kind: 'Web framework on Web Standards',
     summary: 'A small router on Web Standards that runs on many runtimes, next to a framework that ships sign-in, a database, jobs and mail.',
     description: 'Marmeon compared with Hono: a small web framework for many runtimes against one Node.js set with sign-in, policies, a database, jobs and mail.',
-    asOf: { month: 'December 2026', version: 'Hono 4.13.23' },
+    asOf: { month: 'December 2026', version: 'Hono 5.0.0' },
     group: 'JavaScript server frameworks',
     features: {
       routing: { status: 'built-in', source: 'https://hono.dev/docs/api/routing' },
       pages: { status: 'built-in', source: 'https://hono.dev/docs/guides/jsx', note: 'Server-rendered JSX through its own renderer, not React' },
-      validation: { status: 'partly', source: 'https://hono.dev/docs/guides/validation', note: 'A thin validator you fill yourself; rules come from a schema library such as Zod' },
+      validation: { status: 'partly', source: 'https://hono.dev/docs/helpers/handler', note: 'A thin validator, and experimental request checks in handlers; rules and messages come from a schema library' },
       authentication: { status: 'partly', source: 'https://hono.dev/docs/middleware/builtin/bearer-auth', note: 'Checks Basic, bearer and JWT credentials; sign-in and sessions come from third-party middleware' },
       authorization: { status: 'bring-your-own', source: 'https://hono.dev/docs/middleware/builtin/jwk', note: 'Access rules go into middleware you write after the token check' },
       database: { status: 'bring-your-own', scope: true, note: 'Not covered by the Hono documentation' },
@@ -284,7 +284,7 @@ export const COMPARISONS: readonly Comparison[] = [
       mail: { status: 'bring-your-own', scope: true, note: 'Not covered by the Hono documentation' },
       realtime: { status: 'built-in', source: 'https://hono.dev/docs/helpers/streaming', note: 'A helper for Server-Sent Events, and one for WebSockets' },
       storage: { status: 'bring-your-own', scope: true, note: 'Not covered by the Hono documentation' },
-      testing: { status: 'bring-your-own', source: 'https://hono.dev/docs/guides/testing', note: 'Tests send requests to the app and a typed client; platform bindings you mock yourself' },
+      testing: { status: 'bring-your-own', source: 'https://hono.dev/docs/guides/testing', note: 'Tests send requests to the app, by code or with the Hono CLI, and a typed client; platform bindings you mock yourself' },
     },
   },
   {
@@ -317,7 +317,7 @@ export const COMPARISONS: readonly Comparison[] = [
     kind: 'Backend as a service',
     summary: "Google's hosted platform with a document database, sign-in, files and functions, next to a backend you write in TypeScript with SQL.",
     description: 'Marmeon and Firebase compared: a backend you write and run in TypeScript with SQL, or hosted Firestore, Auth and Functions. When each fits.',
-    asOf: { month: 'December 2026', version: 'the hosted platform and Firebase CLI 15.37' },
+    asOf: { month: 'December 2026', version: 'the hosted platform and Firebase CLI 15.38' },
     group: 'Backend platforms',
     features: {
       routing: { status: 'partly', source: 'https://firebase.google.com/docs/functions/http-events', note: 'Each function answers at its own URL; routes inside one come from Express or Flask' },
@@ -387,7 +387,7 @@ export const COMPARISONS: readonly Comparison[] = [
     kind: 'PHP framework',
     summary: 'The PHP framework with its own set of pieces and Inertia for JavaScript front ends, next to one TypeScript codebase with pages typed from the controller.',
     description: 'Marmeon and Laravel compared: PHP with Inertia against one TypeScript codebase, sign-in, jobs, real-time, and when Laravel is the better choice.',
-    asOf: { month: 'December 2026', version: 'Laravel 13.45.0' },
+    asOf: { month: 'December 2026', version: 'Laravel 13.46.0' },
     group: 'Other languages',
     features: {
       routing: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/routing' },

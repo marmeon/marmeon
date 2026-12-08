@@ -6,7 +6,7 @@ Marmeon is a TypeScript framework with [React pages](../../../../docs/pages.md#i
 
 Marmeon is a framework for web apps and APIs. Your routes, controllers, policies and views are TypeScript that runs [directly on Node.js 26.10 or newer](../../../../docs/installation.md#requirements), and [types run from the database column to the form error](../../../../docs/why-marmeon.md#what-it-stands-for). A module keeps its [routes in a routes file](../../../../docs/routing.md#route-files), and the web server, the queue worker and the scheduler [run as Node processes](../../../../docs/deployment.md#roles-and-processes).
 
-Laravel PHP is a web framework written in PHP, and Laravel 13 supports PHP 8.3 to 8.5, with the current release being 13.45.0. Its docs call it a backend framework that provides the features you need to build modern web applications, and they offer two ways to build the front end: with PHP, or with JavaScript frameworks such as React, Svelte and Vue. Laravel's makers now also offer Laravel Rust and Laravel Go, two separate full-stack frameworks whose first betas came out in December 2026, and this page compares Laravel PHP.
+Laravel PHP is a web framework written in PHP, and Laravel 13 supports PHP 8.3 to 8.5, with the current release being 13.46.0. Its docs call it a backend framework that provides the features you need to build modern web applications, and they offer two ways to build the front end: with PHP, or with JavaScript frameworks such as React, Svelte and Vue. Laravel's makers now also offer Laravel Rust and Laravel Go, two separate full-stack frameworks whose first betas came out in December 2026, and this page compares Laravel PHP.
 
 ## At a glance
 
@@ -77,7 +77,7 @@ Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#intr
 
 ## Sources
 
-- [Laravel Framework v13.45.0](https://github.com/laravel/framework/releases/tag/v13.45.0)
+- [Laravel Framework v13.46.0](https://github.com/laravel/framework/releases/tag/v13.46.0)
 - [Laravel](https://laravel.com/)
 - [Release Notes](https://laravel.com/php/docs/13.x/releases)
 - [Routing](https://laravel.com/php/docs/13.x/routing)

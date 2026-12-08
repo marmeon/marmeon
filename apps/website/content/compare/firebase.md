@@ -6,7 +6,7 @@ Marmeon is a TypeScript framework that brings the pieces of a backend as one set
 
 Marmeon is a framework for web apps and APIs. Your routes, policies, jobs and views are TypeScript that you write, and the app runs as [a Node process](../../../../docs/deployment.md#roles-and-processes) on [Node.js 26.10 or newer](../../../../docs/installation.md#requirements), on Linux and macOS. It keeps its data through [Kysely](../../../../docs/database.md#introduction), and the types of your tables come from your migrations.
 
-Firebase groups its products under "Store data and set up server-side logic". [Cloud Firestore](https://firebase.google.com/docs/firestore) is a cloud-hosted NoSQL database that Apple, Android and web apps can access directly through native SDKs. Alongside it come Firebase Authentication, Cloud Storage for Firebase, Cloud Functions in JavaScript, TypeScript or Python, Firebase Security Rules, Hosting and App Hosting, and SQL Connect, which was called Data Connect until recently. This page compares Marmeon with the hosted platform and with version 15.37 of the Firebase CLI.
+Firebase groups its products under "Store data and set up server-side logic". [Cloud Firestore](https://firebase.google.com/docs/firestore) is a cloud-hosted NoSQL database that Apple, Android and web apps can access directly through native SDKs. Alongside it come Firebase Authentication, Cloud Storage for Firebase, Cloud Functions in JavaScript, TypeScript or Python, Firebase Security Rules, Hosting and App Hosting, and SQL Connect, which was called Data Connect until recently. This page compares Marmeon with the hosted platform and with version 15.38 of the Firebase CLI.
 
 ## At a glance
 

@@ -6,7 +6,7 @@ Marmeon is a TypeScript framework with [React pages](../../../../docs/pages.md#i
 
 Marmeon is a framework for web apps and APIs. Your routes, controllers, policies and views are TypeScript that runs [directly on Node.js 26.10 or newer](../../../../docs/installation.md#requirements), and [types run from the database column to the form error](../../../../docs/why-marmeon.md#what-it-stands-for). A module keeps its [routes in a routes file](../../../../docs/routing.md#route-files), and the app runs as [a Node process](../../../../docs/deployment.md#roles-and-processes). Marmeon's own server uses Hono internally as its HTTP layer, but in a Marmeon app you write Marmeon's routes, controllers and middleware, never Hono code.
 
-Hono calls itself a small, simple web framework built on Web Standards, and says it works on any JavaScript runtime: Cloudflare Workers, Fastly Compute, Deno, Bun, Vercel, Netlify, AWS Lambda, Lambda@Edge and Node.js. It describes itself as similar to Express, without a frontend, and its documentation lists built-in middleware, third-party middleware and helpers. A major version, 5.0, is in release candidate; this page compares Hono 4.13.23.
+Hono calls itself a small, simple web framework built on Web Standards, and says it works on any JavaScript runtime: Cloudflare Workers, Fastly Compute, Deno, Bun, Vercel, Netlify, AWS Lambda, Lambda@Edge and Node.js. It describes itself as similar to Express, without a frontend, and its documentation lists built-in middleware, third-party middleware and helpers. This page compares Hono 5.0.0, released in December 2026.
 
 ## At a glance
 
@@ -16,7 +16,7 @@ Hono calls itself a small, simple web framework built on Web Standards, and says
 | Runtime | [Node.js 26.10 or newer](../../../../docs/installation.md#requirements), as [a Node process](../../../../docs/deployment.md#roles-and-processes) | Cloudflare Workers, Fastly Compute, Deno, Bun, Vercel, Netlify, AWS Lambda, Lambda@Edge and Node.js |
 | Routing | [Routes declared in each module's routes file](../../../../docs/routing.md#route-files) | Routing on the app, built in |
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | Server-side JSX through its own renderer, not React |
-| Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | A thin validator, with rules from a schema library you choose |
+| Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | A thin validator, and experimental request checks in handlers; rules come from a schema library you choose |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#introduction) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | Middleware that checks Basic, bearer and JWT credentials; sessions are third-party |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Middleware you write after the token check |
 | Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql), and [migrations](../../../../docs/migrations.md#introduction) | Not covered by the Hono documentation |
@@ -41,7 +41,7 @@ Marmeon's pages are [React components in a module's views folder](../../../../do
 
 ### Validation
 
-Hono's documentation says Hono provides only a very thin validator, and points to combining it with a third-party validator. The validator returns whatever your callback returns, and the documentation shows no format for field errors.
+Hono's validation guide says Hono provides only a very thin validator, and points to combining it with a third-party validator. Hono 5 adds the Handler helper `defineHandler()`, which is experimental. It checks a request against a Standard Schema such as Zod and answers a failed check with 400 and a list of the issues of each failed part. The rules and messages come from that schema library.
 
 Marmeon [validates a route's request](../../../../docs/validation.md#introduction), with [messages](../../../../docs/validation.md#messages), and [forms take their fields from the route's validation schema](../../../../docs/forms.md#fields-and-errors). A schema from another library works wherever a rule does, and [the messages are that library's own](../../../../docs/validation.md#other-libraries).
 
@@ -63,17 +63,17 @@ Hono's RPC feature shares the API specifications between the server and the clie
 
 ### Real-time and tests
 
-Hono has a helper that streams Server-Sent Events and a WebSocket helper for server-side WebSockets. Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#introduction) to followers of a channel. Hono's testing guide sends requests to the app and passes platform bindings as a parameter, and its testing helper offers a typed client. Marmeon has [fakes for mail, jobs and files](../../../../docs/fakes.md#introduction), [a clock you can move](../../../../docs/time.md#moving-the-clock) and [HTTP tests](../../../../docs/http-tests.md#introduction).
+Hono has a helper that streams Server-Sent Events and a WebSocket helper for server-side WebSockets. Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#introduction) to followers of a channel. Hono's testing guide sends requests to the app and passes platform bindings as a parameter, its testing helper offers a typed client, and the Hono CLI can run a batch of requests against the app with expected results. Marmeon has [fakes for mail, jobs and files](../../../../docs/fakes.md#introduction), [a clock you can move](../../../../docs/time.md#moving-the-clock) and [HTTP tests](../../../../docs/http-tests.md#introduction).
 
 ## When Marmeon is the better choice
 
 - You want sign-in in the framework. Hono's middleware checks Basic, bearer and JWT credentials, its session middleware is third-party, and Marmeon documents [sign-in](../../../../docs/authentication.md#introduction), [sessions](../../../../docs/session.md#introduction), [passkeys](../../../../docs/passkeys.md#introduction) and [two-factor authentication](../../../../docs/two-factor-authentication.md#introduction).
 - You want access rules in one place. Hono's documentation sends you to middleware you write, and Marmeon has [policies](../../../../docs/authorization.md#writing-policies) and [a check that every route decides](../../../../docs/authorization.md#every-route-decides).
-- You want validation rules with messages on a route. Hono's documentation calls its own validator very thin, and Marmeon has [validation](../../../../docs/validation.md#introduction) with [messages](../../../../docs/validation.md#messages).
+- You want validation rules with messages on a route, and forms that take their fields from them. Hono's handler checks use the rules and messages of a schema library, and Marmeon has [validation](../../../../docs/validation.md#introduction) with [messages](../../../../docs/validation.md#messages) and [forms that take their fields from the route's validation schema](../../../../docs/forms.md#fields-and-errors).
 - You want a database layer with migrations in the framework. The Hono documentation has no database or migrations guide, and Marmeon has [a database layer](../../../../docs/database.md#introduction) with [migrations](../../../../docs/migrations.md#introduction).
 - You want jobs, schedules and mail in the framework. The Hono documentation has no queue, scheduler or mail guide, and Marmeon has [queues](../../../../docs/queues.md#introduction) that retry a job that sets `tries`, [a scheduler](../../../../docs/scheduling.md#introduction) and [mail](../../../../docs/mail.md#introduction) with [previews](../../../../docs/mail.md#previews).
 - You want uploads checked and stored in the framework. Hono hands you a File object, and Marmeon has [upload validation](../../../../docs/validation.md#uploads) and [storage on disks](../../../../docs/storage.md#uploads).
-- You want tests that assert on mail, jobs, files and the clock. Hono's testing pages cover requests and a typed client, and Marmeon has [fakes](../../../../docs/fakes.md#introduction) and [a clock you can move](../../../../docs/time.md#moving-the-clock).
+- You want tests that assert on mail, jobs, files and the clock. Hono's testing pages and its CLI cover requests and a typed client, and Marmeon has [fakes](../../../../docs/fakes.md#introduction) and [a clock you can move](../../../../docs/time.md#moving-the-clock).
 - You want React pages rendered on the server. Hono renders its own JSX, and Marmeon has [React pages rendered on the server](../../../../docs/pages.md#server-rendering).
 
 ## When Hono is the better choice
@@ -105,6 +105,7 @@ A Hono app can sit in front of a Marmeon backend. Hono's documentation lists a p
 - [Hono: JSX](https://hono.dev/docs/guides/jsx)
 - [Hono: JSX Renderer middleware](https://hono.dev/docs/middleware/builtin/jsx-renderer)
 - [Hono: Validation](https://hono.dev/docs/guides/validation)
+- [Hono: Handler helper](https://hono.dev/docs/helpers/handler)
 - [Hono: RPC](https://hono.dev/docs/guides/rpc)
 - [Hono: Middleware](https://hono.dev/docs/guides/middleware)
 - [Hono: Third-party middleware](https://hono.dev/docs/middleware/third-party)
@@ -121,8 +122,9 @@ A Hono app can sit in front of a Marmeon backend. Hono's documentation lists a p
 - [Hono: WebSocket helper](https://hono.dev/docs/helpers/websocket)
 - [Hono: Testing](https://hono.dev/docs/guides/testing)
 - [Hono: Testing helper](https://hono.dev/docs/helpers/testing)
+- [Hono: CLI](https://hono.dev/docs/agents/cli)
 - [Hono: Proxy helper](https://hono.dev/docs/helpers/proxy)
 - [Hono: SSG helper](https://hono.dev/docs/helpers/ssg)
 - [Hono: Migrating to v5](https://hono.dev/docs/guides/migrating-to-v5)
 - [Hono on npm](https://www.npmjs.com/package/hono)
-- [Hono 4.13.23 release](https://github.com/honojs/hono/releases/tag/v4.13.23)
+- [Hono 5.0.0 release](https://github.com/honojs/hono/releases/tag/v5.0.0)
