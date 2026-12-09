@@ -26,7 +26,7 @@ export const syncPayloadSchema = v.strictObject({
 /**
  * The framework job behind `search.index()` and `search.remove()` on a driver that writes through the queue: reads the rows of its
  * keys through the index's `source()` when it runs and writes their documents or removes them, then reads them again and writes
- * again while they changed (at most three writes), so the index ends with the rows' state, also when two jobs overlap. While a
+ * again while they changed (at most three writes, then a delete of the documents it cannot vouch for), so the index ends with the rows' state, also when two jobs overlap. While a
  * rebuild fills a target of its own (a driver with `swap()`), every write goes to that target first, so the swap loses no change.
  * Carries only keys, never text. A driver error retries the job. See `docs/full-text-search.md#keeping-the-index-current`.
  */
@@ -118,9 +118,11 @@ export class SyncSearchDocuments {
       // Another job of the same rows may have read an older state and written it after this one: reading again after the write, and
       // writing again while the rows changed, leaves the state of the last write in the index.
       read: () => this.#reader.read(Index, payload.keys, { tolerant: true }),
-      // Another round that would outlast the timeout is not started: a worker ends a job that runs well past it, and every job it holds.
+      // No further write that would outlast the timeout is started, the delete of a last round included: a worker ends a job that runs
+      // well past it, and every job it holds. The next attempt reads the rows anew and removes what this one left; after the last attempt the document stays until the next
+      // index() of the row or a rebuild.
       beforeRewrite: () => {
-        if (now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
+        if (job.signal.aborted || now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
       },
       exhausted: () =>
         new Error(

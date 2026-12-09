@@ -1504,7 +1504,7 @@ describe('Rebuilder: the lock, the transaction of a batch and the resume of a sw
 });
 
 describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild', () => {
-  it('fails a batch whose rows change at each of its three writes, and keeps the checkpoint before it, with its last write in the target', async () => {
+  it('fails a batch whose rows change at each of its three writes, and keeps the checkpoint before it, with no document of the row that changed again in the target', async () => {
     const { app, db } = await start('sqlite');
 
     await insertPages(db, 1, 2);
@@ -1528,7 +1528,8 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     const [row] = await rebuildRows(db);
 
     expect(row).toMatchObject({ phase: 'copy', after: null, holder: null });
-    expect(meili.titles(row!.target!)).toContain('Changed 2');
+    // Row 1 changed after its last write, so its document is deleted; row 2 never changed.
+    expect(meili.titles(row!.target!)).toEqual(['Title 2']);
   });
 
   async function jobApp() {
@@ -1647,7 +1648,8 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
       'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
     );
     expect(live).toBe(3);
-    expect(meili.titles('pages')).toEqual(['Live 2']);
+    // The job deletes the document of the row that changed again, from the target as from the index; the next attempt reads it anew.
+    expect(meili.titles('pages')).toEqual([]);
   });
 
   it('keeps a change live when the swap lands between its two writes', async () => {
