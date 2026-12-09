@@ -51,7 +51,7 @@ export interface ReconcileSteps {
  * @internal Writes `first`, reads again, writes again while the read differs (MAX_WRITES writes at most); returns the read written last.
  * When the read after the last write still differs, it deletes the documents it cannot vouch for (see `ReconcileSteps.exhausted`), then
  * throws. `beforeRewrite` runs before every further write, that delete included (when there is one): when it throws, nothing more is written and its error
- * is thrown. A failing `read()` or `afterWrite` knows nothing new and passes its error on.
+ * is thrown. A failing `read()` or `afterWrite` passes its error on and deletes nothing: what was written last stays.
  */
 export async function reconcile(first: ReadResult, steps: ReconcileSteps): Promise<ReadResult> {
   let found = first;

@@ -92,7 +92,12 @@ export class SyncSearchDocuments {
     // Read once per attempt. Only a driver with swap() fills a target of its own.
     const target = this.#driver.swap === undefined ? undefined : await this.#target(payload.index);
     const targetInfo: IndexInfo | undefined = target === undefined ? undefined : { ...info, name: target };
-    const ranOut = () => new Error(`The job for "${payload.index}" ran out of time after writing its rows; it tries again.`);
+    // The last attempt has no next one to read the rows anew: what it could not delete stays until the next index() of the keys.
+    const next =
+      job.attempt < job.tries
+        ? 'it tries again'
+        : 'no attempt follows, so a document of its keys can stay until their next search.index(), or a rebuild (for a deleted row only with a driver that has swap())';
+    const ranOut = () => new Error(`The job for "${payload.index}" ran out of time after writing its rows; ${next}.`);
     const started = this.#clock.now();
     let roundStarted = started;
     // The first failed write to the target: kept until the rounds are done, so the index still ends with the newest state.
@@ -120,13 +125,13 @@ export class SyncSearchDocuments {
       read: () => this.#reader.read(Index, payload.keys, { tolerant: true }),
       // No further write that would outlast the timeout is started, the delete of a last round included: a worker ends a job that runs
       // well past it, and every job it holds. The next attempt reads the rows anew and removes what this one left; after the last attempt the document stays until the next
-      // index() of the row or a rebuild.
+      // index() of the row, or a rebuild (for a deleted row only with a driver that has swap()).
       beforeRewrite: () => {
-        if (job.signal.aborted || now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
+        if (now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
       },
       exhausted: () =>
         new Error(
-          `The rows of "${payload.index}" changed each of the ${MAX_WRITES} times this job wrote them; the attempt fails, and the job tries again.`,
+          `The rows of "${payload.index}" changed each of the ${MAX_WRITES} times this job wrote them; the attempt fails, and ${job.attempt < job.tries ? 'the job tries again' : 'no attempt follows, so a document of its keys can stay until their next search.index(), or a rebuild (for a deleted row only with a driver that has swap())'}.`,
         ),
     });
 

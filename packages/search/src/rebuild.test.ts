@@ -1107,6 +1107,8 @@ function fakeMeilisearch() {
 const jobContext = (): JobContext =>
   ({
     signal: new AbortController().signal,
+    attempt: 1,
+    tries: 5,
     fail: (reason: string) => Promise.reject(new Error(reason)),
   }) as unknown as JobContext;
 

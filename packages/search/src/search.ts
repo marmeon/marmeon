@@ -630,6 +630,8 @@ export class Search {
       return;
     }
 
+    // Asked once: after a failure the frame may be finished, and asking again would throw in place of the error.
+    const inside = inTransaction();
     // Outside a transaction a batch that fails must not keep the later batches from being written, as in remove(); in one, the error
     // of a read is thrown at once and the writes come after the commit.
     const failures: unknown[] = [];
@@ -654,7 +656,7 @@ export class Search {
           });
         } catch (error) {
           // In the transaction of the app the read of a batch runs now: its error ends the call, as it always did.
-          if (inTransaction()) throw error;
+          if (inside) throw error;
           failures.push(error);
         }
       }
