@@ -37,7 +37,15 @@ import {
   packageSurfaces,
   writeManifest,
 } from './discover.ts';
-import { findPackage, printable, resolveExports, runtimeConditions, splitSpecifier, type PackageInfo } from './resolve.ts';
+import {
+  findFoundPackage,
+  findPackage,
+  printable,
+  resolveExports,
+  runtimeConditions,
+  splitSpecifier,
+  type PackageInfo,
+} from './resolve.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = join(here, '../../fixtures/discovery');
@@ -2372,6 +2380,94 @@ describe("what a package's class may inject", () => {
 
     expect(manifest.modules).toContain('node_modules/@acme/svc/index.js');
     expect(manifest.providers).toEqual([[manifest.modules.indexOf('node_modules/@acme/svc/index.js'), 'SvcProvider']]);
+  });
+
+  describe('reads "exports" from package.json the way Node does', () => {
+    const BS = String.fromCharCode(92);
+    const CLASS = 'export class SvcProvider {}\n';
+    const HEAD = '"name":"@acme/svc","version":"1.0.0","type":"module","main":"index.js","types":"index.d.ts"';
+
+    /** An app with `@acme/svc`, whose package.json is the text `members` (raw JSON members, so a key can repeat), and the files `index.js`, `a.js`, `b.js`. */
+    const appWithRaw = (members: string, providers = false) => {
+      const root = realpathSync(tempDir('marmeon-repeat-exports-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'package.json'),
+        `{${HEAD}${providers ? ',"marmeon":{"providers":["SvcProvider"]}' : ''},${members}}`,
+      );
+      for (const file of ['index', 'a', 'b']) {
+        writeFileSync(join(dir, `${file}.js`), CLASS);
+        writeFileSync(join(dir, `${file}.d.ts`), 'export declare class SvcProvider {}\n');
+      }
+
+      return { root, dir };
+    };
+    /** The file `resolveExports` takes for `.` from the package.json text, relative to the package. */
+    const entryOf = (members: string) => {
+      const { root, dir } = appWithRaw(members);
+      const found = findFoundPackage('@acme/svc', root);
+
+      return found && (resolveExports(found, '.', PROD)?.slice(dir.length + 1) ?? 'none');
+    };
+
+    it.each([
+      ['a string, then null', '"exports":"./a.js","exports":null', 'a.js'],
+      ['null, then a string', '"exports":null,"exports":"./b.js"', 'b.js'],
+      ['two strings', '"exports":"./a.js","exports":"./b.js"', 'b.js'],
+      ['an object, then a number, then a string', '"exports":{".":"./a.js"},"exports":0,"exports":"./b.js"', 'b.js'],
+      ['an object, then false', '"exports":{".":"./a.js"},"exports":false', 'a.js'],
+      ['an array, then null', '"exports":["./a.js"],"exports":null', 'a.js'],
+      ['the same key twice, split over lines', '"exports": "./a.js",\n  "exports": null', 'a.js'],
+      [
+        'a string with a quote and a list before them',
+        '"description":"a ' + BS + '" b","files":["a"],"exports":"./a.js","exports":null',
+        'a.js',
+      ],
+      ['whitespace before the colon of the key', '"exports" :\n "./a.js","exports":null', 'a.js'],
+      ['an escaped key after the plain one', `"exports":"./a.js","${BS}u0065xports":"./b.js"`, 'a.js'],
+      ['an escaped key alone: Node does not decode it', `"${BS}u0065xports":"./a.js"`, 'index.js'],
+      ['an escaped key, then the plain one as null', `"${BS}u0065xports":"./a.js","exports":null`, 'index.js'],
+      ['an "exports" nested in an object of a list', '"files":[{"exports":"./a.js"}],"exports":null', 'index.js'],
+      ['an "exports" nested in another field', '"publishConfig":{"exports":"./a.js"},"exports":null', 'index.js'],
+      ['null alone', '"exports":null', 'index.js'],
+      ['false alone', '"exports":false', 'index.js'],
+    ])('takes %s', (_name, members, file) => {
+      expect(entryOf(members)).toBe(file);
+    });
+
+    it.each(['"exports":null', '"name":"@acme/svc"'])(
+      'does not read "exports" from a polluted Object.prototype for a package with %s',
+      (members) => {
+        const prototype = Object.prototype as Record<string, unknown>;
+
+        prototype.exports = './a.js';
+        try {
+          expect(entryOf(members)).toBe('index.js');
+        } finally {
+          delete prototype.exports;
+        }
+      },
+    );
+
+    it('takes an empty string as the last used value: it is a string, so no entry', () => {
+      expect(entryOf('"exports":"./a.js","exports":""')).toBe('none');
+    });
+
+    it('takes an empty array as the last used value: it exports nothing', () => {
+      expect(entryOf('"exports":"./a.js","exports":[]')).toBe('none');
+    });
+
+    it('finds the provider of a package whose last "exports" is null, through the first one', () => {
+      const { root } = appWithRaw('"exports":"./a.js","exports":null', true);
+      const { manifest } = generateManifest({ root, conditions: PROD });
+
+      expect(manifest.modules.filter((path) => path.startsWith('node_modules/@acme/svc/'))).toEqual([
+        'node_modules/@acme/svc/a.js',
+      ]);
+    });
   });
 
   it('reads only own properties of the dependency lists: a polluted Object.prototype lists nothing', async () => {

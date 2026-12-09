@@ -118,6 +118,50 @@ function installedFrom(name: string, dir: string): boolean {
   }
 }
 
+/**
+ * The `exports` of a package.json text (already valid JSON) the way Node reads it, or `undefined` when Node has none. Node compares the
+ * top-level keys as written, without decoding them, and takes the last `exports` whose value starts with `"`, `{` or `[`: it skips a
+ * repeat that is `null`, a boolean or a number, which `JSON.parse` would take instead.
+ */
+function exportsAsNodeReads(text: string): unknown {
+  let depth = 0;
+  let found: string | undefined;
+  let open: { start: number } | undefined;
+
+  const close = (end: number) => {
+    if (open) found = text.slice(open.start, end).trim();
+    open = undefined;
+  };
+
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+
+    if (char === '"') {
+      let end = at + 1;
+
+      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      const after = text.slice(end + 1).trimStart();
+
+      if (
+        depth === 1 &&
+        after.startsWith(':') &&
+        text.slice(at + 1, end) === 'exports' &&
+        /^["{[]/.test(after.slice(1).trimStart())
+      ) {
+        open = { start: text.length - after.length + 1 };
+      }
+
+      at = end;
+    } else if (char === '{' || char === '[') depth++;
+    else if (char === '}' || char === ']') {
+      if (depth === 1) close(at);
+      depth--;
+    } else if (char === ',' && depth === 1) close(at);
+  }
+
+  return found === undefined ? undefined : JSON.parse(found);
+}
+
 function readPackage(name: string, candidate: string): FoundPackage {
   let found: string;
   let json: unknown;
@@ -141,7 +185,12 @@ function readPackage(name: string, candidate: string): FoundPackage {
     throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) is not a JSON object.`));
   }
 
-  return { name, dir: found, json: json as PackageInfo['json'], digest: createHash('sha256').update(bytes).digest('hex') };
+  // Not `json.exports` itself: a repeated key lets `JSON.parse` keep a value Node ignores. The `exports` is always an own property
+  // (`undefined` when Node has none), so a polluted `Object.prototype.exports` is never read through the prototype chain.
+  const { exports: _parsed, ...rest } = json as Record<string, unknown>;
+  const seen = { ...rest, exports: exportsAsNodeReads(bytes.toString('utf8')) };
+
+  return { name, dir: found, json: seen as PackageInfo['json'], digest: createHash('sha256').update(bytes).digest('hex') };
 }
 
 /** Where discovery looks: the app, and the workspace root above it that no lookup passes. */
