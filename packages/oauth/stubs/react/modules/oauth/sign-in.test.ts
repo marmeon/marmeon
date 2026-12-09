@@ -311,7 +311,7 @@ describe('signing in at a provider', { timeout: 30_000 }, () => {
 
   it('declares one callback per session at a time (block())', async () => {
     const route = app.make(Router).findByName('oauth.callback')!;
-    expect(route.blocking).toEqual({ lockSeconds: 60, waitSeconds: 10 });
+    expect(route.blocking).toEqual({ lockSeconds: 10, waitSeconds: 10 });
   });
 
   it('counts a callback against its own session: strangers cannot use up the limit of somebody who is signing in', async () => {

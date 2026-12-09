@@ -329,6 +329,7 @@ A write can still land after the lock ended in these cases. The version check th
 - The event loop is blocked for longer than the lock lasts.
 - A write takes longer than what is left of the lock: a slow session store, or a cache that fails while the write runs.
 - The lock is taken away in the moment between the check and the write.
+- The lock is taken away while a renewal runs (force-released, evicted, or lost in a cache restart), and another request takes and frees it before the renewal arrives: the renewal takes it back without noticing.
 - The servers' clocks differ and the cache is the `file` or `database` cache.
 
 The lock also lives as long as the request does, while the request is still reading its body. Someone who holds a session cookie can keep that session's blocked routes busy by sending a body slowly, until the server's request timeout (about 300 seconds) ends the request. The other blocked requests of that session answer 423 meanwhile.

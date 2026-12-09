@@ -28,12 +28,13 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
  * the lock stayed held by another owner. The holder has to `release()` the lease.
  *
  * A renewal first asks `owned()` and only then `get()`: `get()` takes a free lock too, so a lock that was force-released, evicted
- * or lost in a restart would be taken again silently after another owner had it. The two calls are not atomic — a release between
- * them stays invisible until the next renewal.
+ * or lost in a restart would be taken again silently after another owner had it. The two calls are not atomic: a lock lost between
+ * them (force-released, evicted, dropped by a restart), taken by another owner and freed again before `get()` arrives, is taken
+ * back without the lease noticing.
  *
  * Not covered, and the reason a write can still land after the lock ended: an event loop blocked for longer than the lease's span
  * (no timer fires, though `held()` still reads the clock); a write that takes longer than what is left of the lock (a slow session
- * store, or a lock store that is down while it runs); the window between `confirm()` and the write; and clocks that differ between
+ * store, or a lock store that is down while it runs); the window between `confirm()` and the write; a lock lost and freed again between a renewal's `owned()` and `get()`; and clocks that differ between
  * hosts for a store that counts expiry in the app's epoch time (file, database). The lock also lives as long as the request: a request
  * whose body arrives slowly keeps it, up to the server's request timeout, and the other blocked requests of that session wait.
  */
