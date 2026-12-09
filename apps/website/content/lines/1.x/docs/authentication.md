@@ -464,6 +464,8 @@ export class LogoutController extends Controller {
 
 The language the visitor chose outlives the session it was stored in, because the controller puts it into the new one.
 
+A sign-out whose session cannot be saved answers with the error (on a client-side visit or action, the `409` that reloads the page) and still expires the session and remember-me cookies (see [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
+
 The response also tells the browser to forget the site's storage with `Clear-Site-Data: "storage"`, and
 the next page loads in full. A sign-out from the client side answers `409` with `x-marmeon-location` and `x-marmeon-reload: history`:
 that is the full reload, not an error. The browser still logs that `409` in the console, as it does every `409`; see [navigation](navigation.md#a-new-version-of-the-app). The other tabs of the same browser follow by themselves. The
@@ -510,6 +512,8 @@ to stay signed in after a browser restart: the session cookie ends when the brow
 gets a cookie, `marmeon_remember`, that is encrypted, `HttpOnly`, and `Secure` and `SameSite` like the session cookie. When cookies are `Secure` both cookies carry the `__Host-` prefix, which makes a browser refuse them unless they are `Secure`, have `Path=/` and no `Domain`. `rememberCookieName(authConfig, sessionConfig)` returns the name; only that name is read, never the bare one beside it. It is valid for
 `AUTH_REMEMBER_DAYS` days from the sign-in (30 at most) and using it never extends it.
 
+If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error (a `409` reload on a client-side visit or action) and the browser gets no remember-me cookie. A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
+
 `AUTH_REMEMBER_DAYS=0` turns remember me off: `remember: true` still signs in, without a token or cookie, and the starter kit
 hides the checkbox. No cookie signs in any more, and a cookie that is presented has its token deleted. The bound also holds for
 tokens issued under a higher value: a token older than `AUTH_REMEMBER_DAYS` days is refused and deleted, even if its row says it
@@ -532,7 +536,7 @@ an invalid one. A token without a fingerprint is refused. The device that stays 
 say) changes the password hash and nothing the fingerprint is made of: no session and no remember-me cookie of the user's other
 devices ends by it. A token made before the fingerprint left out the hash is refused once, like a token without a fingerprint.
 
-- **Every use rotates the validator.** The cookie gets a new value, and the old one stops working. A second tab that sends the old
+- **Every use rotates the validator.** The cookie gets a new value, and the old one stops working. That cookie is set even if the session store then fails to save the sign-in: it is the only one that still works. A second tab that sends the old
   value within 10 seconds of the rotation still passes.
 - **A copied cookie ends every remember-me token and every session of the user.** An old validator that comes back later, even after
   the owner's browser has rotated several times since, means two browsers hold the same cookie, and the one that used it first already has a session. All of the user's sign-ins are
@@ -719,8 +723,8 @@ export default defineMigration({
 });
 ```
 
-Your provider stores the key and hands it back as `sessionKey` from `findById()` and `findForSignIn()`. A secret column is read
-only with `secret()`, as the starter kit's `UserRepository` reads the password hash. Its parts that signing in needs, with the
+Your provider stores the key and hands it back as `sessionKey` from `findById()` and `findForSignIn()`. Read a secret column
+with `secret()`, as the starter kit's `UserRepository` reads the password hash: a select list that names it without `secret()` is refused. Its parts that signing in needs, with the
 session key added:
 
 ```ts title="modules/auth/UserRepository.ts"
@@ -873,6 +877,8 @@ What `EmailChange` decides, so that your controllers do not have to:
   `static readonly encrypted = true` (see [queues](queues.md#secrets-in-payloads)), and keep the token out of logs.
 - **Your own transaction.** `confirm()` runs in a transaction of its own. Called inside one of yours, a `taken` answer rolls the spent link
   back with it, so the link works again; return the `err` after your transaction has committed.
+  On MySQL `request()` throws inside a transaction: see [MySQL](#mysql).
+- **The claim's isolation level.** `EmailChange.request()`, `TwoFactor.confirm()`, `Passkeys.register()` and [`SocialAccounts.link()`](oauth.md#linking-and-unlinking) claim the account in a transaction of their own. On Postgres and MySQL it runs at `READ COMMITTED`, whatever the server's default level (SQLite has one writer and no levels). The email-change handlers (`apply` and `deliver`) run inside it, so a uniqueness they depend on needs a unique index, not a stricter isolation level. `SocialAccounts.link()` throws inside a transaction of yours on every driver. The other three throw there on MySQL; on Postgres and SQLite they join it and read at its level, and on Postgres, for an account without a session key, a session that ends before your commit can keep what they wrote: call them outside a transaction of yours.
 
 The old address should be told. `EmailChanged` (`userId`, `previousEmail`, `email`) is dispatched once the address is written, by
 `confirm()` and by `request()` without private registration; a listener sends the note:
@@ -1818,8 +1824,8 @@ anything when a store lacks its method.
 password (a change or a reset), `AccountSessions.end()` and `AccountSessions.endEveryone()` drop the pending changes of the account (of
 every account), so that a link a thief asked for does not outlive them; they need `forget()` and `forgetEveryone()` for it and refuse with
 error A6 when the store lacks one. `create()` takes the session key the asking session was checked against and stores the change only while that key is still the account's,
-in one statement, so a request that runs next to a new password cannot leave a change behind; it answers `undefined` when the key has
-changed. The key is kept in the row, and `claim()` uses the change only while the account still holds it, so a link ends when the key is replaced by anything, such as signing out the other devices. `DatabaseEmailChanges` depends on the `id` and `session_key` columns of the `users` table: it reads the key there when it stores a change and again when it uses one up, and a change of an account that is gone cannot be used. For another table pass `{ usersTable }` (a plain lower-case name), which needs a factory binding: `container.singleton(EmailChangeStore, (c) => new DatabaseEmailChanges(c.make(Connections), c.make(Clock), { usersTable: 'accounts' }))`. `claim()` uses a change up in one statement and answers `undefined` for a token that is malformed,
+in one statement (on MySQL, one transaction), so a request that runs next to a new password cannot leave a change behind; it answers `undefined` when the key has
+changed. The key is kept in the row, and `claim()` uses the change only while the account still holds it, so a link ends when the key is replaced by anything, such as signing out the other devices. `DatabaseEmailChanges` depends on the `id` and `session_key` columns of the `users` table: it reads the key there when it stores a change and again when it uses one up, and a change of an account that is gone cannot be used. For another table pass `{ usersTable }` (a plain lower-case name), which needs a factory binding: `container.singleton(EmailChangeStore, (c) => new DatabaseEmailChanges(c.make(Connections), c.make(Clock), { usersTable: 'accounts' }))`. `claim()` uses a change up in one statement (on MySQL, one transaction) and answers `undefined` for a token that is malformed,
 unknown, used, expired or another account's. `marmeon auth:prune-tokens` also deletes the expired changes.
 
 A `SessionStore` follows the same rules; see [a store of your own](session.md#a-store-of-your-own).
@@ -1867,6 +1873,19 @@ readiness waits for none of ours: an app that wants no reset links or no API tok
 while a column that holds a secret (`token_hash`, `validator_hash`, `secret`, `code_hash`) lacks its `secret()` mark, as in a table made by hand.
 
 From 0.3 there is no automatic way to the tables of the starter kit and to `sign_ins`; see the [upgrade guide](../UPGRADING.md).
+
+### MySQL
+
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the stores work on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). Every store of this page runs on it, with the same guarantees as on Postgres: a link, a code or a sign-in is used once, however many requests present it, and a session that ended stores nothing.
+
+- MySQL has no `RETURNING`. Ending the sign-ins of an account after a copied remember-me cookie locks the account's rows, then deletes exactly those, in one transaction: of several requests that replay the cookie, the one that deleted the row the cookie belongs to reports the theft. A new API token is read back by the id the insert generated.
+- A change of address locks the account's row of `email_changes` first (`SELECT … FOR UPDATE`), then inserts the change, or updates the row it found. The check of the session key is part of the statement that writes, so a key that has changed writes nothing and the call answers `undefined`. Two requests of an account that has no change yet both insert, and the second one runs again after the first has committed. The store reads the change back by the account and the hash of the token it just made, and never decides on the number of rows a statement reports.
+- Reads that decide after a lock are locking reads. A transaction that read before it called a store keeps its snapshot, and a plain read would miss a passkey or an authenticator added since. The stores and services that open a transaction of their own (the claims below, a new password, and the stores' own writes) run it at `READ COMMITTED`, so that a check of the account reads what is committed now. Inside a transaction of yours they join it at its isolation level, `REPEATABLE READ` by default on MySQL: a new password's re-read of the factors that are left can then see your transaction's older snapshot. For a claim, only an account without a session key depends on it: with a key, the compare-and-set on the key decides. The stores' own transactions also run again, up to three times in all, when InnoDB picks them as a deadlock victim. The claims of `TwoFactor.confirm()`, `Passkeys.register()` and `SocialAccounts.link()` run again the same way, because they write nothing but the database (your `UserProvider`, and for `link()` your `SocialUserProvider`, is asked again); the claim of `EmailChange.request()` does not run again, because its handlers (`apply` and `deliver`) are your code and run once, and the deadlock error reaches you. The sign-in of a social account runs once for the same reason ([OAuth](oauth.md#mysql)). A deadlock in a transaction of your own is not retried; it goes to the caller. A new password and a request for a new address of the same account take the account's two rows in opposite order, so the two at once can end in a deadlock that neither side retries (on Postgres too): the reset link is then spent, and the owner asks for a new one.
+- `EmailChange.request()`, `TwoFactor.confirm()` and `Passkeys.register()` store something for the signed-in account under a claim, and throw inside a transaction of your own on MySQL, before they do anything: their check of the account would read the snapshot of that transaction, where a session that ended since is still valid. Call them outside a transaction. `EmailChange.confirm()` takes no claim and joins your transaction.
+- A remember-me cookie's checks (`consume()`, `rebind()`, `remembered()` and `forgetToken()`) lock the sign-in's row by its primary key, the order in which ending the sign-ins of an account locks, so the two do not deadlock at `READ COMMITTED` or `REPEATABLE READ`, except for a token written after your transaction's first read. Inside a `SERIALIZABLE` transaction of yours MySQL share-locks the cookie's index record for the lookup, so there the two can deadlock as well. Where they do, InnoDB rolls one side back. The revocation after a copied cookie runs again where it owns its transaction; ending sign-ins with `endAll()` (`AccountSessions.end()`, a new password, signing out other devices) is one statement that is not run again, and fails with the deadlock error. When the side InnoDB picks runs inside a transaction of yours, that whole transaction is rolled back.
+- Inside a transaction of yours, the request's sign-in row stays locked until the transaction ends, so parallel requests of one browser that resolve the user inside transactions wait for each other.
+- A text key (an address, a credential id) must be a string: MySQL compares a number with text as a number, and `'05'` would match `5`. The stores throw a `TypeError` for anything else.
+- The kit's passkeys migration of a new app is unique by `credential_id_hash`, the SHA-256 of the credential id, and migrates on MySQL. The older `create_passkeys_table`, with a unique `credential_id` of 1400 characters (longer than the 3072 bytes an index may span), is refused there with error D18; [Passkeys](passkeys.md#the-credential-id-hash) says how to replace it. A table you made yourself needs `credential_id_hash` on MySQL, because no unique index spans the full credential id there. On SQLite and Postgres a table without the column is used as it is and needs a unique index on `credential_id`.
 
 ## Signed-in pages are never cached
 

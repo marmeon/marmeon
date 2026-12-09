@@ -231,7 +231,7 @@ export class NotePublished {
 - **`static listener`** on the listener is its stable name, like `'auth.send-email-verification'` (lowercase words, a `.` after
   the module). The queued job carries this name and a worker finds the listener by it within the event. Never the class name:
   renaming the class, or a minifier, must not break the jobs that wait. Two listeners of one event cannot share a name.
-- **`static queue`** takes `queue`, `connection`, `delay`, `tries` and `backoff`. `delay` and `backoff` are seconds or a [`Duration`](time.md#spans-of-time); `backoff` is one value or a list with one per retry (`[10, { minutes: 1 }]`). On the `sync` queue connection a listener runs without its `delay`, and a warning says so. Without `tries` a queued listener runs once. A queued listener has 60 seconds; for longer work, dispatch a job of its own with a `timeout`.
+- **`static queue`** takes `queue`, `connection`, `delay`, `tries` and `backoff`. `delay` and `backoff` are seconds or a [`Duration`](time.md#spans-of-time), at most 2,147,483,647 seconds, and a `delay` or `backoff` outside that stops the start with Q4; `backoff` is one value or a list with one per retry (`[10, { minutes: 1 }]`). On the `sync` queue connection a listener runs without its `delay`, and a warning says so. Without `tries` a queued listener runs once. A queued listener has 60 seconds; for longer work, dispatch a job of its own with a `timeout`.
 
 `listen()` checks all of this when it compiles: an event without `static event` and `static schema`, a schema that is no JSON, a
 schema that wants a field the event lacks, and a `handle()` that takes the event instead of `EventPayload<typeof Event>` are type
@@ -242,7 +242,7 @@ transaction commits, and never after a rollback: a registration that rolls back 
 `@marmeon/queue`, which every new app has. An app without it fails at the start and names the package to install.
 
 The start also checks the queued listeners: two events with one name, a listener without `static listener` or `handle()`, two
-listeners of an event with one name or an unknown setting in `static queue` stop it. A worker finds a queued listener only by
+listeners of an event with one name or an unknown or out-of-range setting in `static queue` stop it. A worker finds a queued listener only by
 its `static listener` within its event. A job that names a listener this app does not have is not run and no other listener
 takes its place: it waits like any job this worker does not know, and lands in the failed jobs after six hours. Renaming the
 string while jobs of it wait leaves them unrun, so keep it. A deploy that changes an event's schema holds the waiting jobs
@@ -413,6 +413,7 @@ The framework's packages dispatch events of their own, classes like any other:
 | Package | Events |
 | --- | --- |
 | `@marmeon/auth` | The 19 events in the table below |
+| `@marmeon/mail` | `MailSent`, when a transport took a mail ([mail](mail.md#knowing-when-a-mail-went-out)) |
 | `@marmeon/queue` | `JobQueued`, `JobProcessing`, `JobProcessed`, `JobReleased`, `JobFailed`, all extending `JobEvent` |
 | `@marmeon/scheduler` | `ScheduledTaskStarting`, `ScheduledTaskFinished`, `ScheduledTaskFailed`, `ScheduledTaskSkipped`, all extending `ScheduledTaskEvent` |
 

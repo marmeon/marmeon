@@ -74,7 +74,7 @@ two migrations with the same name and a module whose `migrations` folder does no
 
 A migration file exports `defineMigration({ up, down })`. `up` makes the change, and `down` undoes it. Both receive a `Schema` and
 **build a plan** with it: each call adds a step and runs nothing. When the migration runs, `migrate` carries out the steps in the
-order they were added, all inside the migration's transaction (not on MySQL, see [MySQL](#mysql)).
+order they were added, all inside the migration's transaction (not on MySQL, except for a migration of row-only steps on `default`, see [MySQL](#mysql)).
 
 | Method | What it adds |
 | --- | --- |
@@ -174,13 +174,13 @@ schema.alter('notes', (table) => table.notNull('slug'));
 column stops the migration with the database's error, and the migration is rolled back (not on MySQL, see [MySQL](#mysql)). SQLite changes no column in place, so `migrate`
 refuses a plan with either call on SQLite before running any step, with error D18; use the form with the default there. MySQL refuses both calls before the migration runs too (D18): its `ALTER TABLE` takes the whole column again, so use `schema.raw()` with a `modify column` statement ([what MySQL refuses](#what-mysql-refuses-before-a-migration-runs)).
 
-`db` is a Kysely connection inside the migration's transaction, so a step that throws rolls back the schema steps before it too (not on MySQL, see [MySQL](#mysql)): there `db` is a transaction of the step alone, and only its rows are undone.
+`db` is a Kysely connection inside the migration's transaction, so a step that throws rolls back the schema steps before it too (not on MySQL, see [MySQL](#mysql)): there `db` is a transaction of the step alone, and only its rows are undone, unless the migration has row-only steps on `default`, which share one transaction with their record.
 Its tables are typed loosely, because a migration runs against the schema of its own time, not the one `bootstrap/database.d.ts`
 describes today. The second argument tells the driver, `'sqlite'`, `'pgsql'` or `'mysql'`, for the rare statement that differs.
 
 A data step changes data only. A schema change in it, through the query builder (`db.schema.createTable(…)`) or as raw SQL that
 begins with `create`, `alter`, `drop` or `do`, stops with error D4: add it as a step of its own with `schema.create()`,
-`schema.alter()` or `schema.raw()`. So does a write to the migrator's own tables through the query builder, wherever it stands in the query (a CTE, a subquery, an `insert … select`), and raw SQL appended to a query that changes the schema. Raw SQL that names `migrations` or `migration_lock` (also through `sql.id()`, `sql.table()` or an alias), alone or inside a write, stops with D4 as well, and so does a read of them in raw SQL: every word outside a string counts. The query builder may read them. The statement is read as it is sent: compiled by the connection's dialect, with names quoted and escaped, and (on Postgres) a name spelled with `U&"…"` escapes read as the name it is. A `U&"…"` name with a `UESCAPE` clause, or with an escape that cannot be read, counts as naming the migrator's tables.
+`schema.alter()` or `schema.raw()`. So does a write to the migrator's own tables through the query builder, wherever it stands in the query (a CTE, a subquery, an `insert … select`), and raw SQL appended to a query that changes the schema. On MySQL the same holds for `migration_interruption`. Raw SQL that names `migrations` or `migration_lock` (also through `sql.id()`, `sql.table()` or an alias), alone or inside a write, stops with D4 as well, and so does a read of them in raw SQL: every word outside a string counts. The query builder may read them. The statement is read as it is sent: compiled by the connection's dialect, with names quoted and escaped, and (on Postgres) a name spelled with `U&"…"` escapes read as the name it is. A `U&"…"` name with a `UESCAPE` clause, or with an escape that cannot be read, counts as naming the migrator's tables.
 
 This is a guard against mistakes, not a sandbox. A connection taken from `db` without its plugins or a query compiled by hand
 is not looked into, and a raw statement is read by its words, not parsed. Keep to the query
@@ -227,8 +227,8 @@ export default defineMigration({
   dropped; `JSON.parse` keeps it as a key of its own. Build `data` in the generator with `JSON.parse` or `Object.fromEntries` too: data built
   with an object literal has lost the key before `JSON.stringify` runs. This matters most for content people typed, where a key or a
   field named `__proto__` is a value like any other.
-- **It runs on SQLite and Postgres, and on MySQL once it can be selected.** The callback gets the connection and, as its second
-  argument, `{ driver }` (`'sqlite'`, `'pgsql'` or `'mysql'`), for a statement that differs. On MySQL the step is a transaction of its own, see [MySQL](#mysql).
+- **It runs on SQLite and Postgres, and on MySQL.** The callback gets the connection and, as its second
+  argument, `{ driver }` (`'sqlite'`, `'pgsql'` or `'mysql'`), for a statement that differs. On MySQL the step is a transaction of its own, or shares the transaction of a migration of row-only steps on `default`, see [MySQL](#mysql).
 - **D20 looks at the directory, not at the imports.** A file in a module's `migrations` folder and everything below it has to lie in
   your app or its workspace ([migrations from a package](#migrations-from-a-package)). An `import` of a helper that lies somewhere
   else is not followed, so a migration that imports its content passes the check and still changes with the package. Put the content into the file.
@@ -256,7 +256,7 @@ adds a column to leaves that column out (name it in the query), and `selectAll()
 `schema.create()`, `schema.alter()` and `schema.rename()`, for everything it can do: only what it describes is known. Changing a table or
 column that raw SQL made with `schema.alter()` or `schema.rename()` stops with error D19, because Marmeon would not know the change.
 
-Every migration runs in a transaction (not on MySQL), so `create index concurrently` of Postgres does not work in one. A plain `create index` on a large table blocks writes to it until the index is built.
+Every migration runs in a transaction (not on MySQL, except a migration of row-only steps on `default`), so `create index concurrently` of Postgres does not work in one. A plain `create index` on a large table blocks writes to it until the index is built.
 
 ### What the migrations describe
 
@@ -268,6 +268,8 @@ and `nullable()` changes (by the column's name after the renames), new checks, n
 `schema.data()` steps change nothing in it. `migrate` computes it before it runs the first pending migration, so a plan it cannot hold stops the run
 at once. Error D19 stops a table name that two migrations create without a `drop` between them, a column added twice, and a change of a table or column
 no migration created with the blueprint (`alter`, `rename`, `renameColumn()`, `notNull()`, `nullable()`, or an index on it, or a column in the `where` of an index); dropping such a table is allowed.
+
+`projection()` returns a copy: changing it changes nothing for the app's connections, which keep working with their own.
 
 A table name with a dot names a table together with its schema or database, and the migrations do not describe such a table. In an `up()`, `schema.create()` and the new name of `schema.rename()` refuse it with error D31 before any statement runs: use a name without a dot. `drop()` and `dropIfExists()` still accept one, for a table of another tool; `alter()` and the old name of `rename()` of such a table end in error D19, since the migrations do not know it. A `down()` is not checked against the migrations, so `create()`, `alter()` and `rename()` accept a name with a dot there, except a `oneOf()` change of such a table, which ends in error D19 as it does for any table the migrations do not know.
 
@@ -293,7 +295,7 @@ the query builder as it is: no secret column, soft delete or timestamp mark appl
 The migrations are the one source, and the database holds none of what they say. The app computes a
 [projection](#what-the-migrations-describe) from the migration files and keeps it in `.marmeon/schema.json`, a cache that `marmeon build`
 writes fresh. [Table types](queries.md#table-types) shows the same schema as the committed `bootstrap/database.d.ts`, the one place that
-lists the current definition of every table. The database holds only `migrations` and, on SQLite, `migration_lock`; the framework's
+lists the current definition of every table. The database holds only `migrations` and, on SQLite, `migration_lock`. On MySQL it also holds `migration_interruption`. The framework's
 own tables (`jobs`, `sessions`, …) are ordinary tables that your migrations create. [How the migrator keeps track](#how-the-migrator-keeps-track)
 has the states the app can find the database in, [what `migrate` checks](#what-migrate-checks-after-each-migration) the checks around
 each migration, and [deploying new migrations](#deploying-new-migrations) what a release with new migrations does to a running app.
@@ -304,6 +306,7 @@ A table the projection does not know passes through the query builder unguarded,
 | Command | What it does |
 | --- | --- |
 | `marmeon migrate` | Runs every pending migration, in one new batch. |
+| `marmeon migrate --interrupted=retry\|done` | MySQL only. Ends the refusal of [a migration that stopped halfway](#a-migration-that-stopped-halfway) after you undid (`retry`) or finished (`done`) it by hand. |
 | `marmeon migrate:status [--json]` | Lists every migration, with its batch or `Pending`. See [status](#status). |
 | `marmeon migrate:rollback` | Undoes the last batch. `--step=3` undoes the last three migrations instead, whatever their batch. |
 | `marmeon migrate:reset` | Undoes every migration. |
@@ -311,7 +314,7 @@ A table the projection does not know passes through the query builder unguarded,
 
 **Each migration runs in a transaction of its own.** SQLite and Postgres both roll back a schema change, so a migration that fails
 leaves no half-changed table behind, and it is not recorded. The migrations before it in the same run stay done. [MySQL](#mysql) has
-no such transaction.
+no such transaction, except around a migration of row-only steps on `default`.
 
 `migrate` and `migrate:fresh` write the table types afterwards when migrations ran, with `NODE_ENV=development` only. `--no-types`
 skips that. `migrate:rollback` and `migrate:reset` do not write them: after a rollback, run `marmeon db:types` to bring the file
@@ -320,7 +323,7 @@ back in line. With `NODE_ENV=development`, `migrate` and `migrate:fresh` stop be
 Run migrations with these commands. `Migrator` is the class behind them: its `status()`, `changed()`, `missing()`, `projection()` and `files()` read and are public, but the methods that run migrations are internal and may change.
 To test a migration a generator wrote, run the commands in a test app: see [testing a generated migration](database-testing.md#testing-a-generated-migration).
 
-`migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` take `--wait=<seconds>` (default 60): how long to wait for another migration to end, see [one migration at a time](#one-migration-at-a-time).
+`migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` take `--wait=<seconds>` (default 60, a whole number; a blank `--wait=` is refused, not 0): how long to wait for another migration to end, see [one migration at a time](#one-migration-at-a-time).
 
 A rollback needs the file of every migration it undoes. One whose file is gone stops it before the first rollback, with an error that names the migration. Before the first rollback, `migrate:rollback` and `migrate:reset` also check the `down()` of every migration they undo for what the driver cannot do (such as a `notNull()` on SQLite), so a refused plan undoes nothing (on MySQL what depends on the tables is checked right before each `down()`, see [what MySQL refuses](#what-mysql-refuses-before-a-migration-runs)).
 
@@ -350,7 +353,7 @@ lock (`migrate:fresh` before it drops anything), `migrate:status` does not.
   stops before the next one. The table stays after a run, and `migrate:fresh` leaves it alone. Keep it out of your own table lists
   and dumps, like the `migrations` table.
 
-A connection pooler in transaction mode (pgbouncer, the pooled URLs of Supabase or Neon) works too, because the open transaction
+A connection pooler in transaction mode (pgbouncer, the pooled URLs that hosted Postgres services offer) works too, because the open transaction
 keeps the server connection. A server setting `idle_in_transaction_session_timeout` shorter than your longest migration ends that
 transaction: the lock is lost, and the run stops before the next migration. Raise it for the role that migrates.
 
@@ -361,24 +364,31 @@ not a migration's: raise `--wait` when one of yours takes longer than a minute. 
 
 ### MySQL
 
-MySQL cannot be selected yet (see [the database page](database.md#mysql)); this is how its migrations run once it can.
+Select MySQL with `DB_DRIVER=mysql` (see [the database page](database.md#mysql)); this is how its migrations run. MariaDB is not supported ([D28](errors.md#server-error-codes)).
 
 Where this page says a migration is rolled back, that holds for SQLite and Postgres. MySQL commits every schema change as it runs it, so
-a migration has no transaction around it and nothing to roll back: the steps that ran stay. What differs:
+a migration that changes the schema has no transaction around it and nothing to roll back: the steps that ran stay. A migration of row-only steps on `default` has one (below). What differs:
 
-- **A failed migration leaves what it did.** The steps before the one that failed stay in the database, and the migration is not
+- **A failed migration leaves what it did, and a marker.** The steps before the one that failed stay in the database, and the migration is not
   recorded. The migrations before it in the same run stay done. D3 (a table or column the migrations say is there is gone) reports the
-  difference but undoes nothing.
-- **A `schema.data()` step has a transaction of its own.** Its `db` is that transaction: the rows it changes are committed when the
+  difference but undoes nothing. The migration is marked as one that did not finish, and nothing runs on top of it until you resolve that
+  ([a migration that stopped halfway](#a-migration-that-stopped-halfway), error D32).
+- **A migration of `schema.data()` steps alone on `default` runs in one transaction with its record.** It has no statement that
+  commits, so its rows and its record are committed together or not at all: a failure, or a lost migration lock, leaves the rows as
+  they were and the migration pending, and the next run does it once. Row-only means `schema.data()` steps, and `schema.raw()` steps with `mysql: null`.
+  Its marker is the first statement of that transaction, so a rollback takes it along; a statement that commits on its own (a prepared `drop`,
+  a procedure that commits, which the guard of a data step cannot read) commits it with what ran, and the migration stays marked.
+- **A `schema.data()` step of a migration that also changes the schema has a transaction of its own.** Its `db` is that transaction: the rows it changes are committed when the
   step ends and undone when it throws, whatever the steps around it did to the schema. A schema change in a data step is refused with
   D4 (a statement that ends the transaction of the step, such as `create`, `alter`, `drop`, `rename`, `truncate`, `lock tables`, `commit` or `rollback`, in raw SQL too: the step does not steer its transaction).
-- **The record is made before the first migration.** `migrations` exists from the first run on, so a first migration that fails leaves
-  an empty `migrations` and the tables it made.
-- **Starting again after a failed run** means cleaning up by hand: drop what the failed migration made, then run `migrate`.
-  `migrate:fresh` does not run on MySQL yet. Until the half-made tables are gone, a run that creates one of them stops with error D3 (`already has the
-  table …`) before it changes anything, and a step that adds what is already there stops with the server's error. A migration that is run again starts at its first step, and a `schema.data()` step that was
-  committed before the failure runs a second time: write data steps so that running them twice is harmless (`where` the change has not
-  been made, or a value that is set, not added to).
+- **The record is made before the first migration.** `migrations` and `migration_interruption` exist from the first run on, so a first migration that fails leaves
+  empty tables of both and the tables it made.
+- **Starting again after a failed run** is described under [a migration that stopped halfway](#a-migration-that-stopped-halfway). What you
+  undo by hand matters: a migration that is run again starts at its first step, so a `schema.data()` step that was committed before the failure
+  runs a second time. Write data steps so that running them twice is harmless (`where` the change has not been made, or a value that is set,
+  not added to).
+- **A migration on a MySQL connection needs a MySQL `default`.** The marker lies beside the record of migrations, which only `default` holds. With
+  another driver on `default`, `migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` stop with D29 before they run or drop anything.
 - **A migration runs on one connection** of the pool, and the connection goes back when it ends, reset. A temporary table, a
   `@variable`, `foreign_key_checks` or `lock tables` that one migration sets is gone in the next. Write each migration so that it needs
   none of it from another.
@@ -393,6 +403,55 @@ a migration has no transaction around it and nothing to roll back: the steps tha
 - **The default of a `text()` column that stays `longtext`, and of a `json()` column, is an expression**, written in parentheses, because
   MySQL takes no literal there (a `text()` in a key becomes a `varchar(768)` and keeps the literal).
   `useCurrent()` is `(utc_timestamp(3))`: the column holds UTC.
+
+#### A migration that stopped halfway
+
+On MySQL, `migration_interruption` is a table that `migrate` creates beside `migrations`. A row in it means a migration started and has
+not finished. That includes a migration that is running now.
+
+`migrate`, `migrate:rollback` and `migrate:reset` write the row before the first statement of every migration or `down()` that sends a statement, except one whose steps
+only change rows (`schema.data()`, or `schema.raw()` with `mysql: null`) and that runs on `default`. They remove it in the transaction that records the
+migration or takes its record away. A migration of row-only steps writes the row inside its own transaction with its record, so a
+rollback leaves none and a statement that commits on its own leaves it. When a migration stops with its row in the table, the command says so with an error line
+that names the migration, and the error of the migration follows. The row names the migration, its module, whether it was an `up()` or a `down()`,
+the batch, the connection the migration runs on in `connection_name`, the time it started and the process that runs it. A statement the
+server refuses before it changes anything still leaves the row, because a marker cannot tell; a check that refuses the migration before its first
+statement leaves none. While the row is there, every query of a process that starts or is not ready yet fails with a `MigrationStateError` (D32).
+The message names the migration, its `up()` or `down()`, the connection, the time and the process (`owner`). `migrate` without `--interrupted`, `migrate:rollback` and `migrate:reset` run no migration.
+A process that was ready before the row appeared keeps answering until it restarts.
+
+Check first that the migration is not running, because the row exists while it runs. `migrate:status` shows only that the row exists, with the migration, the time and the direction: the process that wrote it is the `owner` in the D32 message.
+`marmeon migrate --wait=0 --force` (in a protected environment `--force` is needed) prints the holder of the migration lock (D8) while a migration holds it.
+With the lock free it stops at the row (D32) and runs nothing. A process that was killed frees the lock while the server may still run
+its last statement, so also look at `SHOW PROCESSLIST` on the server for a statement of that migration that is still running, and wait for it. Then two ways lead out, and neither runs a statement of the migration.
+Both look at the database first, except `retry` after an `up()`, which meets the checks of the `migrate` run it starts. After a `down()`, `retry` expects the migration to count as ran again and the schema of the migrations that ran to be there,
+including what the `down()` dropped, and `done` expects the schema without the migration. After an `up()`, `done` expects the schema with the migration. Anything missing stops the command with D3 and changes nothing.
+The migration's file has to exist and has to run on the connection the row names, or the command stops with D32 and changes nothing.
+
+- **`marmeon migrate --interrupted=retry`** after you undid by hand what the migration did. After an `up()` the migration is pending again, and
+  the command runs the pending migrations, this one among them, in the order of their names. The row stays until the migration starts again and replaces it,
+  so a check that refuses the run (a table the migration creates is still there, D3) leaves the row. A row of a `down()`, or of a migration that is not pending any more (its file is gone, or it is recorded), refuses the run (D32):
+  nothing runs then. If a migration that sorts before it starts and stops, its row joins the others, and the next `retry` takes all of them. After a `down()` its record stays, and the command stops after it deleted
+the row: run `migrate:rollback` to roll the migration back. Use `retry` when the process died before its first statement too: the schema is
+  unchanged then.
+- **`marmeon migrate --interrupted=done`** after you finished by hand what the migration did. After an `up()` the command records the
+  migration in the batch it belonged to, with the checksum of its file as it is now, and deletes the row in one transaction. After a
+  `down()` it deletes the migration's record and the row in one transaction. It stops there: run `marmeon migrate` for the migrations that are pending. Every `--interrupted` call needs the file of the migration, and refuses with D32 when no module has it.
+
+Both take the [migration lock](#one-migration-at-a-time) (`--wait=<seconds>`), and both ask for `--force` in a protected environment like the other
+commands that change the database. A `migrations` table with other columns than this release reads is refused with D1, as by the other commands, and so is a row with a direction this release does not know (a newer Marmeon wrote it).
+Nothing is changed then. Without a row, the command says that nothing is to resolve, migrates nothing and ends with exit code 1.
+`done` resolves the oldest row, one per call. `retry` after an `up()` covers every row of an `up()`: a `retry` run that starts a migration before the retried one and stops
+there leaves a row of its own, and the next `retry` takes both. So `retry` means you undid every migration the rows name. `migrate:status` shows the oldest row only: list all of them with
+`select name, direction, started_at from migration_interruption order by started_at`, or from the error lines each run printed. A row of a `down()`, or of a migration that is recorded or has no file,
+beside the rows of an `up()` refuses `retry` with D32, and nothing changes: resolve that row first: a row of a `down()` with `--interrupted=done` or `--interrupted=retry` when it is the oldest (its migration stays recorded until the `down()` ends, so that is the normal state after a rollback that stopped). Marmeon never leaves a row of an `up()` whose migration is recorded; such a row comes from a hand-edited table, so check the database and delete it by hand.
+
+On a development database, `migrate:fresh` drops every table, the one with the row included, and starts over: it deletes all data.
+It is the way out when you do not want to undo anything by hand. In a protected environment (production, or `NODE_ENV` unset) it needs `--force` ([where the app is protected](#where-the-app-is-protected)).
+
+The role your app uses has to see `migration_interruption`. MySQL hides a table a role has no privilege on, and a role that sees
+`migrations` and not `migration_interruption` cannot say whether a migration has not finished, so its queries and `migrate:status` fail with D32 as well.
+Grant it `select` on the table. If the table has other columns than the ones listed under [how the migrator keeps track](#how-the-migrator-keeps-track), the error is D1.
 
 #### What MySQL refuses before a migration runs
 
@@ -440,17 +499,19 @@ Not held before the migration runs, so the server refuses them with the earlier 
 
 ### How the migrator keeps track
 
-The database holds two tables for the migrator, and nothing else of what the migrations say:
+The migrator keeps the tables below, and the database holds nothing else of what the migrations say:
 
 | Table | Holds |
 | --- | --- |
 | `migrations` | The migrations that ran, with their batch and the checksum of their file: `id`, `name`, `module`, `batch`, `checksum`. On the `default` connection only. |
 | `migration_lock` | SQLite only: the row that [lets one migration run at a time](#one-migration-at-a-time). |
+| `migration_interruption` | MySQL only: the migration that started and has not finished, see [a migration that stopped halfway](#a-migration-that-stopped-halfway). Its columns are `batch`, `connection_name`, `direction`, `module`, `name`, `owner` and `started_at`. |
 
-The first `migrate` on a database creates `migrations`. The columns `batch, checksum, id, module, name` are its format: a table with any other
+The first `migrate` on a database creates `migrations`. On MySQL it creates `migration_interruption` first. The columns `batch, checksum, id, module, name` are its format: a table with any other
 columns (but see below for the form of 0.3) was written by a newer Marmeon (or is another tool's), and every command refuses it rather than guess what the columns mean. The
-same holds for the columns of `migration_lock`. A migration that creates, alters, drops or renames `migrations` or `migration_lock`
-stops with a `SchemaError` (D4) before anything runs, and so does a `schema.data()` step writing to them. Every other name is the app's,
+same holds for the columns of `migration_lock` and of `migration_interruption`. A migration that creates, alters, drops or renames `migrations` or `migration_lock`
+stops with a `SchemaError` (D4) before anything runs, and so does a `schema.data()` step writing to them. On MySQL `migration_interruption` is reserved the same way, when the migration is about to run.
+On SQLite and Postgres that name is yours. Every other name is the app's,
 the framework's own tables (`jobs`, `cache`, `sessions`, …) included. A connection with `managed: false` has neither table, and
 the migration commands leave it alone.
 
@@ -468,6 +529,7 @@ What the app does with the answer, per connection (`default` decides; the other 
 | ahead | The database also has migrations the code does not know: a process of an older release during a deploy. | Queries run, with the schema the code knows: its secret columns, soft deletes and relations. Logged once. See [migrating a running app](#migrating-a-running-app). |
 | pending | The database lacks a migration the code has: the app started before `migrate`, or after a rollback. The record in the form Marmeon 0.3 wrote, without `checksum`, counts as lacking too (see below). | **Every** query fails with a `MigrationStateError` (D2) that names the missing migrations, `/up/ready` is red. The database is asked again at most once a second, so the app answers a second after `marmeon migrate` ran, with no restart. A process that was ready before a rollback keeps its schema until it restarts. |
 | newer | `migrations` has other columns than this release reads: a newer Marmeon migrated the database. | Every query fails (D1); `migrate`, `migrate:rollback`, `migrate:reset`, `migrate:status` and `migrate:fresh` refuse as well and change nothing. Update `@marmeon/*`. |
+| interrupted | MySQL only: `migration_interruption` holds a row: a migration started and has not finished. | Every query of a new process fails (D32), and `migrate` without `--interrupted`, `migrate:rollback` and `migrate:reset` run no migration; `/up/ready` is red. See [a migration that stopped halfway](#a-migration-that-stopped-halfway). |
 | unmigrated | The database has tables and no `migrations`: a database that lost it, or another tool's. | Every query fails (D1). For your own database, run `marmeon migrate`: it writes `migrations` and runs every migration, and tables it did not make stay as they are, unknown (see below). For a database another tool manages, set [`managed: false`](database.md#a-database-another-tool-manages). |
 
 It never works as if no column were secret and no row deleted: a code with migrations the database lacks is refused rather than
@@ -501,7 +563,7 @@ is still running reads them, and 0.3 reads a table that is gone as "no column is
 The projection says which tables and columns the database has now. After every migration (and every `down()`), in its transaction (on MySQL directly after its steps),
 `migrate` reads the catalog of the connection the migration ran on and compares:
 
-- A table or column the projection puts on that connection and the database does not have **rolls the migration back** with error D3 (on MySQL it only reports: the steps that ran stay, see [MySQL](#mysql)).
+- A table or column the projection puts on that connection and the database does not have **rolls the migration back** with error D3 (on MySQL it only reports: the steps that ran stay and the migration stays marked, error D32, see [MySQL](#mysql)).
   This is what catches raw SQL that renames or drops a table or column (`` sql`alter table users rename column password_hash to pw` ``): the
   projection would go on to call `password_hash` secret and not know `pw`, which `select pw` would then return. Use `schema.alter()`
   (`renameColumn`, `dropColumn`) and `schema.rename()`, which the projection follows. The check cannot see a rename in raw SQL that
@@ -516,7 +578,9 @@ The projection says which tables and columns the database has now. After every m
   `returningAll()` of a table write out the columns the migrations know, so a column Marmeon does not know is never read by accident, and a
   table Marmeon did not create has no secret columns, soft deletes or timestamps: create what the app reads with `schema.create()`, or
   type a table of another tool with `withTables<…>()` ([queries](queries.md)). Tables of an extension (PostGIS's `spatial_ref_sys`), SQLite's
-  own and the leftovers of 0.3 are not named.
+  own and the leftovers of 0.3 are not named. A framework package can mark the tables and columns it makes on a connection with raw SQL (on
+  SQLite, an FTS5 table with its shadow tables), so `migrate` does not name them there either. Marmeon still does not know them, and `db:query` still
+  withholds them.
 
 Postgres cuts a table or column name at 63 bytes of the database's encoding without a word. A migration that leaves such a name usually
 ends in error D3, and the message names a name over 63 bytes of UTF-8 as the possible cause: use a shorter
@@ -581,8 +645,8 @@ A query of an old process that names a column a migration dropped fails at the d
 no longer uses the column itself: the old process fails rather than answering with a different set of columns. See
 [deploying new migrations](#deploying-new-migrations) for what to do.
 
-Reading the whole row of a table as one value (`to_jsonb(users)`, `eb.table('users')` in a function) is refused for the same reason:
-the row may hold a column this release does not know. Name the columns.
+Reading the whole row of a table as one value (`to_jsonb(users)`, `eb.table('users')` in a function) is not spelled out: the row holds
+every column the database has, a column this release does not know and the secret ones included. Name the columns.
 
 > [!WARNING]
 > `migrate:fresh` drops **every** table of the database, also tables that no migration created, and every table of the other
@@ -657,7 +721,7 @@ export default defineMigration({
 made, but the check after each migration still expects it in the database until `dropColumn()`, so do not drop it with raw SQL. The release that follows drops it with `table.dropColumn('legacy_slug')`, which runs the
 `ALTER TABLE`.
 
-- **A retired secret column stays secret** until it is dropped: a query that names it is still refused (error D9).
+- **A retired secret column stays secret** until it is dropped: a select list or `returning` that names it is still refused (error D9).
 - **A retired column cannot be changed.** `renameColumn()`, `notNull()`, `nullable()` and an index on it stop with error D19; only
   `dropColumn()` works. Nor can a primary key, the column of `timestamps()` or `softDeletes()`, or a column another table's foreign
   key references be retired. A foreign key on a retired column and the relation it gave are no longer known; the constraint stays in
@@ -697,7 +761,7 @@ runs is watched after the next restart. Nothing is watched with any other `NODE_
 ### Where the app is protected
 
 Outside development and tests the app is protected: in production, whatever `APP_ENV` names it, and when `NODE_ENV` is not set
-at all. There `migrate`, `migrate:rollback`, `migrate:reset`, `migrate:fresh` and `db:seed` refuse to run without `--force`. Each
+at all. There `migrate`, `migrate:rollback`, `migrate:reset`, `migrate:fresh` and `db:seed` refuse to run without `--force`, and so do [`queue:clear`](queues.md#clearing-a-queue) and [`search:flush`](full-text-search.md#rebuilding-and-flushing). Each
 command first names the environment it assumed, here on a staging server:
 
 ```text
@@ -722,11 +786,12 @@ A deployment runs `marmeon migrate --force` once, before the new version takes r
     { "name": "2026_01_01_000000_create_users_table", "module": "auth", "connection": "default", "batch": 1, "status": "ran" },
     { "name": "2026_01_05_000000_create_accounts_table", "module": "accounts", "connection": "default", "batch": null, "status": "pending" }
   ],
-  "warnings": []
+  "warnings": [],
+  "interrupted": null
 }
 ```
 
-`module` is the name of the module the migration belongs to. `connection` is the connection the migration [runs on](#migrations-on-another-connection); the record that it ran is always on `default`. It is `null` when that cannot be told (the file does not load, its connection function throws, or it names a connection that is not configured), with the warning `<name>: the connection it runs on is unknown — marmeon migrate says why`; the error itself is never part of the document. The text table shows a `CONNECTION` column only when a migration does not run on `default` or its connection is unknown (shown as `?`). `status` is `"ran"` or `"pending"`; `batch` is a number for a migration that ran and `null` for a pending one; `migrations` is `[]` when no module has any. `warnings` is always there: it names each migration the record says ran but no module has a file for (`<name> ran in batch <n> but no module has its file`), which the text output prints as a warning too, and each migration whose file [changed after it ran](#a-migration-that-changed-after-it-ran) (`<name> changed since it ran in batch <n>`). A record this
+`module` is the name of the module the migration belongs to. `connection` is the connection the migration [runs on](#migrations-on-another-connection); the record that it ran is always on `default`. It is `null` when that cannot be told (the file does not load, its connection function throws, or it names a connection that is not configured), with the warning `<name>: the connection it runs on is unknown — marmeon migrate says why`; the error itself is never part of the document. The text table shows a `CONNECTION` column only when a migration does not run on `default` or its connection is unknown (shown as `?`). `status` is `"ran"` or `"pending"`; `batch` is a number for a migration that ran and `null` for a pending one; `migrations` is `[]` when no module has any. `warnings` is always there: it names each migration the record says ran but no module has a file for (`<name> ran in batch <n> but no module has its file`), which the text output prints as a warning too, and each migration whose file [changed after it ran](#a-migration-that-changed-after-it-ran) (`<name> changed since it ran in batch <n>`). `interrupted` is `null`, or on MySQL the migration that [started and has not finished](#a-migration-that-stopped-halfway) (also while it runs) with its `name`, `module`, `direction` (`up` or `down`) and `startedAt`; the text output warns about it. On MySQL, `migrate:status` fails with D32 when the role sees `migrations` and not `migration_interruption`: it cannot tell whether a migration has not finished, and says so instead of printing a list. A record this
 release cannot read (other columns, see [how the migrator keeps track](#how-the-migrator-keeps-track)) fails the command: stdout stays empty, the
 message with its code is on stderr, the exit code is 1.
 
@@ -1151,38 +1216,56 @@ export default defineMigration({
 });
 ```
 
-A secret column is written like any other, but:
+A secret column is written like any other. What the marker does with it comes in three parts: what holds for the standard queries
+of the query builder, a check that helps against a mistake, and what stays the query's own.
 
-- `Row<'users'>` leaves it out, so it cannot reach a page's props by accident;
-- the connection leaves it out of every `selectAll()` and `returningAll()`, also inside a subquery or a common table expression;
-- those two name the columns the migrations know, for every table they created, not only for tables with a secret column: the
-  connection sends `select "users"."id", "users"."name", … from "users"` instead of `select *`. A column the database has and the
-  migrations do not describe, such as one a migration of a newer release added while an older process still runs, or one raw SQL or
-  another tool added, is not selected, so it can never be a secret column that went unnoticed. Name it in the query to read it. A
-  table no migration created (one raw SQL or another tool made) keeps `select *`, and so does every table of a connection with
-  `managed: false`;
-- a query reads it only with `secret(eb, 'password')`, in the one place that needs it. A query that names it otherwise, or reads the
-  table's whole row as one value (`eb.table('users')` in a function), is refused before it is sent;
-- a subquery or a common table expression that reads it with `secret()` passes it on as a secret column: the query around it asks
-  with `secret()` again. That holds through a union, which lines its parts up by position, and a common table expression that
-  refers to itself (with or without `RECURSIVE`), whose every column then counts as secret — the expressions of one `with` clause
-  are checked as a whole, whatever their order, and one named like a table or like an expression around it is refused (rename
-  it: which of the two a reference means differs between databases). A [relation](queries.md#relations-and-secret-columns)
-  never loads one;
-- names count without regard to case, as SQLite reads them: `TOKEN` is the secret column `token`. Two names of a query that
-  differ only in case — an alias `K` inside a query on `k`, a common table expression `USERS` — are refused, since Postgres tells
-  them apart;
-- the value of a `set()` (an update's, an upsert's `doUpdateSet`, a merge's) and the values of an insert are read like a selection,
-  so `set((eb) => ({ name: eb.ref('password') }))` is refused: the copy would sit in a readable column. A value may carry a secret
-  when a secret column receives it, even one read from another table. `excluded` in an upsert is the row that was to be inserted and
-  carries the table's secret columns, so `doUpdateSet({ email: eb.ref('excluded.password') })` is refused too. Rows an insert copies from a
-  select may carry a column read with `secret()` only into a secret column. Statements on a table with secret columns are marked
-  for observability whatever the case of its name, since SQLite reads `Users` as `users`;
-- a subquery that selects it in a `where()` is refused too, although its value stays in the database. Filter on a key instead:
-  `where('id', 'in', (eb) => eb.selectFrom('accounts').select('id').where(…))`;
-- a statement of a kind the check does not know is refused, never let through unchecked, and so is a function whose name is not a
-  plain identifier (`fn('…')` and `fn.agg('…')` send the name as written): a quoted name (`fn('"MyFunc"')`) is refused, a
-  schema-qualified one (`pg_catalog.lower`) still works.
+What the marker does:
+
+- `Row<'users'>` leaves it out, so code typed with it does not pass it on to a page's props. It is a type, not a check of a value: a
+  row from raw SQL that you type as `Row<'users'>` still carries the hash.
+- Every `selectAll()` and `returningAll()` of a table the migrations created names the columns the migrations know, without the
+  secret ones: the connection sends `select "users"."id", "users"."name", … from "users"` instead of `select *`. That holds in any
+  select or `returning` of the query builder, a subquery and a common table expression included, also for a table that `FROM` or a
+  join names through `eb.ref()`, `sql.table()` or `sql.id()`, and the columns a
+  [relation](queries.md#relations-and-secret-columns) loads by default include none. It holds for every table the migrations created, not only for
+  tables with a secret column: a column the database has and the migrations do not describe, such as one a migration of a newer
+  release added while an older process still runs, or one raw SQL or another tool added, is not selected, so it can never be a secret
+  column that went unnoticed. Name it in the query to read it.
+- A table no migration created (one raw SQL or another tool made) keeps `select *`, and so does every table of a connection with
+  `managed: false`. A connection without Marmeon's plugins, `connections.infrastructure()` or a connection after Kysely's
+  `withoutPlugins()`, keeps `select *` for every table and returns the secret columns with it.
+- `secret(eb, 'password')` reads it, in the one place that needs it. The value is an ordinary field of the row: pass it no further
+  than the code that needs it.
+
+Help, not a guarantee (error D9):
+
+- A select list or a `returning` that names a secret column of a table in its own `FROM`, joins or target is refused before the
+  query is sent, unless `secret()` reads it. That holds anywhere in the statement, in a subquery, a common table expression and a
+  derived table too: by name, qualified, through a table alias, under any alias of the selection, and in any letter case (`TOKEN` is
+  the secret column `token`, as SQLite reads it). On MySQL, which folds the letters of a name by Unicode rules, only ASCII letters are
+  compared without case: a name with any other character (a Kelvin sign, `İ`, `Ü`) must be exactly a column of the table, or it is refused
+  where the table has secret columns. The same holds for an unqualified name of that kind next to such a table, also when it comes from a derived
+  table or a common table expression: qualify it with that source's alias, or name it as the table has it. A table name of that kind that is
+  no table of the schema exactly, but would be one with its case and compatibility forms folded, is refused too.
+- A `selectAll()` or `returningAll()` that cannot be spelled out is refused: a `*` next to an item without a name (raw SQL in
+  `FROM`) and a table of the migrations, a `selectAll('t')` whose `t` is no table or alias of its own select, that two of them have in
+  different letter cases, or that an outer query's table has exactly while its own has it in another case (`selectAll('A')` over
+  `accounts as a` is spelled out as `a`), and a table whose columns are all secret.
+- A relation refuses a secret column by name and with `secret()`.
+- A retired secret column stays secret.
+
+Not covered, like raw SQL:
+
+- a condition, a join, a grouping or an order on a secret column, and the answer it gives;
+- a column of a derived table or a common table expression, also one its select read with `secret()`;
+- an expression or a function over it, and a whole row as one value (`eb.table('users')`);
+- a reference to a column of a table of an outer query (a `selectAll()` of one is refused);
+- the values of a `set()` and of an insert that copy it into another column;
+- raw SQL, `sql.ref()`, `sql.id()` and `sql.raw()` included, and views;
+- a node built by hand, or a value cast past the types of the query builder;
+- a query on a connection without Marmeon's plugins.
+
+A query that uses a secret column in one of these ways is yours to review, as raw SQL is.
 
 The starter kit's `UserRepository` is that place. It checks a password at sign-in, and the hash travels next to the user, never
 inside it:
@@ -1333,7 +1416,15 @@ export default defineMigration({
 - **One order.** The record of every migration stays on `default`, with one batch number for all of them.
 - **Two transactions.** The migration runs in a transaction of its own connection and is recorded afterwards. A migration that
   fails is not recorded. The lock is checked before the first transaction commits, but not atomically with it: if the lock is
-  lost right after that, the migration is applied on its connection and not recorded on `default`, and the next run starts it again.
+  lost right after that, or the record on `default` fails, the migration is applied on its connection and not recorded on `default`.
+  On SQLite and Postgres the next run starts it again. When it creates a table, that run stops with D3 before anything runs, because
+  the table is already there, so undo the migration by hand first; another schema change may fail on what it finds; a migration of
+  rows alone runs a second time without an error. Write its data steps so that running them twice is harmless, as
+  [on MySQL](#mysql). On MySQL the migration stays marked as [stopped halfway](#a-migration-that-stopped-halfway), the next run stops
+  with D32, and `--interrupted` resolves it.
+- **On MySQL, rows alone on another connection have no transaction around them.** A row-only migration on `default` runs in one
+  transaction with its record. On another connection each `schema.data()` step commits on its own, so a failure in the middle leaves
+  the earlier steps and the migration marked as stopped halfway.
 - **Its table's books stay with the table.** Which module owns it, which columns are secret and its marks are kept on the
   connection the table is on, so a `selectAll()` there leaves the secret columns out too.
 - `migrate:fresh` drops the tables of every connection a migration runs on.
@@ -1355,7 +1446,7 @@ pnpm marmeon migrate
 | --- | --- | --- |
 | `make:cache-table` | `publish @marmeon/cache` | `cache`, `cache_locks`, on the cache's connection |
 | `make:session-table` | `publish @marmeon/session` | `sessions`, on the sessions' connection |
-| `make:queue-table` | `publish @marmeon/queue` | `jobs`, `failed_jobs`, on the queue's connection |
+| `make:queue-table` | `publish @marmeon/queue` | `jobs` (and its `priority` column, a migration of its own), `failed_jobs`, and in a third migration `job_batches`, `job_batch_members`, `job_results`, on the queue's connection |
 | `make:notifications-table` | `publish @marmeon/notifications` | `notifications`, on the notifications' connection |
 | `make:uploads-table` | `publish @marmeon/storage` | `temporary_uploads`, on the uploads' connection |
 | `make:sign-ins-table` | `publish @marmeon/auth` | `sign_ins`, on the default connection |
@@ -1378,12 +1469,12 @@ reads its connection from the configuration when it runs: `CACHE_CONNECTION`, `S
 `NOTIFICATIONS_CONNECTION`, `UPLOADS_CONNECTION` and `LIVE_CONNECTION`. So its tables land on the
 [connection](database.md#infrastructure-connections) the driver reads and writes.
 
-The queue's migration creates `failed_jobs` next to `jobs`. With `QUEUE_FAILED_CONNECTION` set to another connection, it stops
+The queue's first migration creates `failed_jobs` next to `jobs`. With `QUEUE_FAILED_CONNECTION` set to another connection, it stops
 with a message instead of creating the table where nothing looks. Split it then: the written migration keeps `jobs` with
 `connection: '<the jobs' connection>'` in place of `queueTablesConnection`, and a migration of its own creates `failed_jobs` with
 the other `connection`, as in [migrations on another connection](#migrations-on-another-connection).
 
-`/up/ready` is red while a table of a driver you use lacks a column the code needs, and says which table and which command to run.
+`/up/ready` is red while a table of a driver you use lacks a column the code needs, and says which table and which command to run. The queue's `priority` column and its job batch tables are the exception: without them the queue stays ready, and without the `priority` column it claims without priorities and refuses a dispatch that has one.
 After an update of the packages, run `marmeon publish` at a terminal, or the table's `make:*-table` command: the framework's migrations are append-only, so a change of one of these tables arrives as a new file, never as a changed one.
 
 ### Publishing the migrations of a package

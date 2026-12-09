@@ -48,7 +48,7 @@ app's workspace can lead `@marmeon/source` to `src/views/*.tsx` while the publis
   entry. `lang` can stand alone, and so can `namespace`.
 - A package with a `namespace` is compiled by the app's Vite like the app's own source, in development, in the build and in server
   rendering, so the app's Vite plugins see its modules (see [Packages with pages or components](vite.md#packages-with-pages-or-components)).
-- Two installed packages cannot share a namespace, and neither can two installed copies of one package.
+- Two packages your app lists cannot share a namespace. A copy of a package below another package is not read.
 - A directory below `views` that is a link is not followed, so a link cannot lead the listing out of the package or into a loop.
 
 Everything the field names must lie in the package, also by its real path. A target with `..`, an absolute path, a `node_modules`

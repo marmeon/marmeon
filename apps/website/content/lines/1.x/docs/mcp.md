@@ -168,9 +168,9 @@ the record of what ran is in the `migrations` table of the `default` connection,
 
 The command and its arguments are fixed; the filters apply to its document, so no input ever reaches the command line.
 
-The document: `{ "format": 1, "database": true, "connections": [{ "name": "default", "ran": 2, "pending": 1 }], "migrations": […], "total": 3, "truncated": false, "warnings": [] }`.
+The document: `{ "format": 1, "database": true, "connections": [{ "name": "default", "ran": 2, "pending": 1 }], "migrations": […], "total": 3, "truncated": false, "warnings": [], "interrupted": null }`.
 Each migration has `name`, `module`, `connection` (the one it runs on, `null` when that is unknown, with a warning), `batch` (`null` while pending) and `status`. `connections` counts all
-migrations, whatever the filter, so what is pending on `default` is always visible; `total` counts those the filter kept, and `truncated` says that `limit` cut the list. A document of another `format` is an error that
+migrations, whatever the filter, so what is pending on `default` is always visible; `total` counts those the filter kept, and `truncated` says that `limit` cut the list. `interrupted` is `null`, or on MySQL the migration that [started and has not finished](migrations.md#a-migration-that-stopped-halfway) (also while it runs), with its `name`, `module`, `direction` and `startedAt`; an app without `@marmeon/database` has no such key. A document of another `format` is an error that
 says to update `marmeon`. When the command fails, for example because the database is unreachable, the error carries the end of its message (secrets masked) and says to run `marmeon migrate:status` in a terminal.
 The call is stopped after 120 seconds.
 
@@ -189,7 +189,7 @@ A database connection of the app: the document of [`marmeon db:show --json`](dat
 The command is fixed apart from one token, `--database=<connection>`, which is checked against the pattern first.
 
 The document: `{ "format": 1, "database": true, "connection": "default", "driver": "sqlite", "server": "SQLite 3.50.4", "tables": [{ "name": "users", "schema": null, "columns": 4, "rows": 3 }], "total": 1, "truncated": false, "warnings": [] }`.
-`driver` is `sqlite` or `pgsql`; `schema` is `null` on SQLite. `total` counts the tables that matched `table`, `truncated` says that `limit` cut the list. The tool copies the fields it knows and leaves out `target`, the text that says where the connection points, so the
+`driver` is `sqlite`, `pgsql` or `mysql`; `schema` is `null` on SQLite and MySQL. `total` counts the tables that matched `table`, `truncated` says that `limit` cut the list. The tool copies the fields it knows and leaves out `target`, the text that says where the connection points, so the
 configuration stays out of the answer; `marmeon db:show` in a terminal shows it. A document of another `format` is an error that says to update `marmeon`. When the command fails, for example because the database is unreachable
 or the connection is not defined, the error says only that it failed with its exit code and to run `marmeon db:show` in a terminal, because its message can name the host, the user, the database or the path of the file, which is what `target` withholds. The call is stopped after 120 seconds.
 
@@ -255,7 +255,7 @@ the message of the command. The call is stopped after 120 seconds. Like `routes`
 
 ### `query`
 
-One read-only SQL query on a connection of the app: [`marmeon db:query --json`](database.md#querying-a-connection) run in a child process, its rows returned. The database keeps the query read-only (SQLite opens the file read-only, Postgres runs it in a read-only transaction), which is why the tool is announced as read-only. The command runs in development and test only, and the tool starts the app once.
+One read-only SQL query on a connection of the app: [`marmeon db:query --json`](database.md#querying-a-connection) run in a child process, its rows returned. The database keeps the query read-only (SQLite opens the file read-only, Postgres runs it in a read-only transaction), which is why the tool is announced as read-only. A MySQL connection is refused with [D29](errors.md#server-error-codes): the check that keeps a query read-only is not written for it. The command runs in development and test only, and the tool starts the app once.
 
 | Input | |
 | --- | --- |
@@ -263,7 +263,17 @@ One read-only SQL query on a connection of the app: [`marmeon db:query --json`](
 | `database` | The connection to query, by its exact name: 1 to 200 characters, no line break, not starting with `-`. Default: the default connection. |
 | `limit` | At most this many rows, 1 to 500. Default 50. |
 
-The SQL is the standard input of the child and never part of a command line; the arguments are fixed tokens and the two checked values. The columns the migrations mark [`secret()`](migrations.md) are refused (name the columns you want instead of writing `*`), and so is a connection set to `managed: false`: no secret columns are known there, and the tool is meant to run without a question for each call. A person can still read such a connection with `marmeon db:query` in a terminal. String values pass through the app's `Redactor`; binary values come as `"[binary N bytes]"` and long strings are cut.
+The SQL is the standard input of the child and never part of a command line; the arguments are fixed tokens and the two checked values. The command refuses a query that reads a column the migrations mark [`secret()`](migrations.md#secret-columns) where its check sees it (name the columns you want instead of writing `*`). The tool also refuses a connection set to `managed: false`, since it passes `--managed-only`: no secret columns are known there, and the tool is meant to run without a question for each call. A person can still read a connection set to `managed: false` with `marmeon db:query` in a terminal. String values pass through the app's `Redactor`; binary values come as `"[binary N bytes]"` and long strings are cut.
+
+The check is help, not a guarantee: a function of the database, or a view that calls one, can return a secret value without naming its column ([querying a connection](database.md#querying-a-connection)). When the agent must not read the secret columns on Postgres, run the tool as a database role that cannot read them ([a role that cannot read secret columns](database.md#a-role-that-cannot-read-secret-columns)):
+
+- Set the role's address in `DB_URL` in the environment that starts the agent, and the variables of every other Postgres connection that the `database` input can name. The server and the query's child process inherit that environment, and so does every command the agent runs: `marmeon migrate` or the app then run as the role too and fail.
+- Do not put the address into the `env` of the `marmeon` entry of `.mcp.json`: `marmeon agents:install` writes that entry again without it, and the file is committed.
+- A missing or empty `DB_URL` falls back to `.env` without a message, and an agent may start its servers with only a few variables of its own. Then `db:query` queries as the app's role. So at the start of every agent session, before the first other query, run `select current_user` through the tool once for each connection, with `database` set to it (none for the default). Read the tool's answer yourself, not the agent's account of it: it must answer the role's name; when it does not, deny the tool.
+- The role holds only while the agent cannot read `.env` or run commands in the app, which give it the app's own credentials.
+- The `database` tool counts the rows of every table, so it fails once the role cannot read one.
+
+On SQLite there are no roles: deny the tool, as [results are data](#results-are-data) shows.
 
 The document: `{ "format": 1, "connection": "default", "driver": "sqlite", "columns": [{ "name": "id", "type": "INTEGER" }], "rows": [[1]], "truncated": false, "cut": 0, "warnings": [] }`. `truncated` says that `limit` left rows out, `cut` how many values were shortened. Neither the connection's target nor a file path is part of it. A statement the command refuses (exit code 3: a write, a secret column, a connection set to `managed: false`, a record of migrations that cannot say which columns are secret and says to run `marmeon migrate`) comes back as an error with the one line of the reason it marks with `db:query refused:`, at most 300 characters; whatever else the app prints while it boots is never passed on. For everything else the database fails with, an unknown connection or an app that is not in development, the error is one fixed sentence that says to run `marmeon db:query` in a terminal: the message of a database can name a file or an address, and it is never passed on. A document of another `format` is an error that says to update `marmeon`. The call is stopped after 30 seconds.
 
@@ -274,7 +284,7 @@ An app without `@marmeon/database` gets an error and nothing is started.
 - It opens no network connection and accepts none. Its only channel is the standard input and output of the process the agent started.
 - Standard output carries protocol messages and nothing else. Whatever your app or a library prints there, `console.log` included, goes
   to standard error.
-- It returns no `.env` value, no configuration value and no file you name. `last_error` reads one file, `routes` reports what the app registers, `schema` reads the projection of the migrations, `migrations` reports which of them ran, `database` reports the names and counts of a connection's tables (no row, no target), `commands` reports the commands and their options, `app_overview` reports the names of what the modules define and the names of the environment variables the app reads, whether each is set (no configuration, no values, no defaults), `devtools_entries` reports the entries the devtools masked, `query` returns the rows of a read-only query (never a secret column, and not from a connection set to `managed: false`), and
+- It returns no `.env` value, no configuration value and no file you name. `last_error` reads one file, `routes` reports what the app registers, `schema` reads the projection of the migrations, `migrations` reports which of them ran, `database` reports the names and counts of a connection's tables (no row, no target), `commands` reports the commands and their options, `app_overview` reports the names of what the modules define and the names of the environment variables the app reads, whether each is set (no configuration, no values, no defaults), `devtools_entries` reports the entries the devtools masked, `query` returns the rows of a read-only query (a secret column its check sees is refused, and a connection set to `managed: false` is not read), and
   the documentation tools read pages of the installed package that its index lists.
 - It does not run your app inside its own process. Each call that needs the app (`routes`, `check`, `schema`, `migrations`, `database`, `commands`, `app_overview`, `devtools_entries`, `query`) starts a fresh `marmeon` process for it, with a
   time limit of 120 seconds (`check`: 10 minutes, `query`: 30 seconds), no input except `query`, whose SQL is the child's standard input and never part of a command line, and an output of at most 16 MiB, and one at a time. A call that is cancelled, a call that runs
@@ -290,8 +300,8 @@ can put text of its choice into an error. The server and every tool say so to th
 instructions"), and `last_error` returns the report unchanged, with the lines that fence the error's text as data. Treat an agent's
 actions the way you would treat any change that came from text of an unknown author, and review them.
 
-The rows `query` returns are personal data of your development database: email addresses, names, whatever the tables hold. Only the
-secret columns are withheld and string values are masked the way the log is; the rest reaches the agent, and with it the provider that
+The rows `query` returns are personal data of your development database: email addresses, names, whatever the tables hold. The check of
+secret columns refuses what it sees, and string values are masked the way the log is; the rest reaches the agent, and with it the provider that
 runs the agent. If that is not acceptable, keep the tool from being used by denying it in the agent's permissions; for Claude Code,
 in `.claude/settings.json`:
 

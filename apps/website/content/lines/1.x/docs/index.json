@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "1.3.0",
+  "version": "1.4.0",
   "sections": [
     {
       "title": "Prologue",
@@ -388,6 +388,12 @@
           "label": "Data Tables",
           "title": "Data Tables",
           "file": "docs/tables.md"
+        },
+        {
+          "slug": "full-text-search",
+          "label": "Search",
+          "title": "Search",
+          "file": "docs/full-text-search.md"
         },
         {
           "slug": "drivers",

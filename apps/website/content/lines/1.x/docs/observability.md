@@ -40,7 +40,7 @@ channel, the framework builds no report for it at all, so the channels cost noth
 | --- | --- | --- |
 | `http.request` | Every request, also an island or a layer's base the server resolves for a page. | Method, path, URL, headers, route name and pattern, controller, status, a redirect's target, the page and the size of each prop, the input. |
 | `db.query` | Every statement, on every connection, once it ran. | Connection, driver, SQL, parameters, and `secret`. |
-| `queue.dispatch` | `dispatch()`, `bulk()` and `chain()`. | The jobs, their ids, connection, queue, delay, unique key, payloads. |
+| `queue.dispatch` | `dispatch()`, `bulk()`, `chain()`, `batch()` and `flow()`. | The `kind`, the jobs, their ids, connection, queue (empty for a `bulk()`, `batch()` or `flow()` whose jobs queued at once land on different queues), delay, unique key, payloads; for a `batch()` and a `flow()` also the `batchId`. A `batch()` and a `flow()` list the jobs that wait (the `then`, `catch` and `finally` jobs, the parents) after the others and give ids only for the jobs they queue at once. The jobs that wait get no `queue.dispatch` message of their own, like the later links of a chain: they show up as `queue.job` when they run. |
 | `queue.job` | Each attempt of a job, in a worker or in a test. | The job, its id, queue, attempt, the id of the request that dispatched it, payload, outcome. |
 | `schedule.task` | Each run of a scheduled task. | Task, due time, reason, outcome. |
 | `mail.send` | Each mail sent, queued, or sent later by a worker. | The mailable, the mode, the addresses, subject, text, HTML, attachments. |
@@ -90,13 +90,25 @@ that throws is reported as a process warning, and the operation goes on. A subsc
 ### Queries and secret columns
 
 `secret` is `true` when a statement touches a table with [secret columns](migrations.md#secret-columns). Its parameters may hold a
-password hash or a token, so whatever records queries shows none of them. The devtools record such a statement without parameters,
-and OpenTelemetry never records parameters at all.
+password hash or a token, so the subscribers of `db.query` that show queries leave them out: the devtools replace each of
+them, `Redactor.query()` masks each of them, and the error page hides them. OpenTelemetry never records parameters at
+all. Two kinds of statement are marked as well, because the process may not know all the tables with secret columns then: one
+before the connection's first query of the app or its readiness check has loaded them, such as a session written on the
+[infrastructure connection](database.md#infrastructure-connections) in a process's first request, and every statement of the
+process while a migration run of it holds the migration lock.
+
+The flag goes by the table's name: a table the query builder names, or, in raw SQL, the table's name as a word of the text. A
+statement that reads a value through a view, or reads or writes a copy in another table, is not marked, and a value written into the
+SQL text itself is part of the text.
+
+A process of an older release that runs during a deploy knows only the secret columns of its own migrations
+([migrating a running app](migrations.md#migrating-a-running-app)): a statement on a table or column with secret values that a newer
+migration added is marked as not secret until the process restarts.
 
 `Connections` of `@marmeon/database` has a plain listener for code that counts queries itself, such as a test:
 `connections.onQuery(listener)` hears every statement of every connection with its `connection`, `sql`, `parameters`,
-`durationMs` and `error`, and returns the function that stops it. It knows no `secret` flag and passes the parameters as they
-are, so keep it out of anything that records or ships them. The catalog queries a connection runs to learn its schema, its
+`durationMs` and `error`, and returns the function that stops it. It knows no `secret` flag and passes the raw parameters, password hashes and tokens included: what a listener does with them is
+your app's responsibility, so keep it out of anything that records or ships them. The catalog queries a connection runs to learn its schema, its
 relations and secret columns, are not statements of the app: no listener, log or devtools panel sees them.
 
 ### The log channel
@@ -205,7 +217,10 @@ OTEL_SERVICE_NAME=notes OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 NODE_O
   start warns.
 - **The propagator** reads a caller's `traceparent` header, which becomes a link, as [below](#a-callers-traceparent).
 - **No `SIGTERM` handler.** `marmeon` stops the server gracefully, and the provider flushes the SDK's spans when the app shuts
-  down, for at most two seconds. The spans of the last requests and jobs are exported.
+  down, for at most two seconds. The spans of the last requests and jobs are exported. If the SDK fails to flush or needs
+  longer, the provider writes a warning to the `otel` logger, and the app keeps shutting down. The provider calls only
+  `forceFlush()`, never `shutdown()`: if you want your tracer provider to close its exporters, call its `shutdown()`
+  yourself, after the app has stopped.
 - **Without an SDK** the provider subscribes to nothing: no span, no cost, no error.
 
 `@opentelemetry/sdk-node` starts in one line with `new NodeSDK({ traceExporter }).start()`, which registers the context manager
@@ -235,7 +250,7 @@ dashboards and alerts on these names:
 | --- | --- |
 | Request | `http.request.method` (`_OTHER` for a method outside the standard ones, with `http.request.method_original`), `http.route`, `http.response.status_code`, `url.scheme`, `url.path` with sensitive route parameters redacted, `url.query` (its keys only, unless `MARMEON_OTEL_RECORD_QUERY_VALUES=true`) and `user_agent.original` redacted, `server.address`, `server.port`, `http.request.header.<name>` for the headers you name, `marmeon.request.id`, `marmeon.region` (`island` or `layer`), `marmeon.route.name`, `marmeon.controller`. A request without a route is named after its method alone. |
 | Query | `db.system.name`, `db.query.text` (the statement, never its parameters), `db.operation.name`, `db.collection.name`, `marmeon.db.connection`. |
-| Dispatch | `messaging.system` (`marmeon`), `messaging.operation.type` (`send`), `messaging.operation.name` (`dispatch`, `bulk` or `chain`), `messaging.destination.name` (the queue), `messaging.message.id` for one job, `messaging.batch.message_count` for several, `marmeon.queue.connection`, `marmeon.queue.jobs`, `marmeon.queue.delay` in seconds, as asked: the `sync` connection ignores it. Several jobs make one span named `send <queue>`. |
+| Dispatch | `messaging.system` (`marmeon`), `messaging.operation.type` (`send`), `messaging.operation.name` (`dispatch`, `bulk`, `chain`, `batch` or `flow`), `messaging.destination.name` (the queue), `messaging.message.id` for a dispatch of one job, `messaging.batch.message_count` for the jobs a dispatch lists when there are several, `marmeon.queue.connection`, `marmeon.queue.jobs`, `marmeon.queue.delay` in seconds, as asked: the `sync` connection ignores it. `marmeon.queue.batch` carries the id of the batch or flow. Several jobs make one span named `send <queue>`; a `bulk()`, `batch()` or `flow()` across queues is named `send` and has no `messaging.destination.name`. |
 | Job | `messaging.system`, `messaging.operation.type` (`process`), `messaging.destination.name`, `messaging.message.id`, `marmeon.job`, `marmeon.job.attempt` (from 1), `marmeon.queue.connection`, `marmeon.request.origin_id` (the request that dispatched it), `marmeon.job.outcome` (`done`, `discarded`, `released` or `failed`). |
 | Scheduled task | `marmeon.schedule.task`, `marmeon.schedule.reason` (`due`, `catch-up` or `test`), `marmeon.schedule.outcome` (`ran`, `skipped` or `failed`), `marmeon.schedule.skipped` (`filter`, `other-server`, `overlapping` or `job-waiting`). |
 | Mail | `marmeon.mail.mailable`, `marmeon.mail.mode` (`send`, `queue` or `worker`), `marmeon.mail.recipients` (a count). |

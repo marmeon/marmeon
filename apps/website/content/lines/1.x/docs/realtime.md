@@ -289,8 +289,8 @@ first hint.
 
 The `database` driver needs its table. Without it the app starts, but `/up/ready` and `marmeon check` (readiness) are red and say
 `marmeon make:live-table && marmeon migrate`. They are red as well for a `live_hints` table whose `id` does not count up for good
-(`AUTOINCREMENT` on SQLite, an identity or serial column on Postgres): a table made by hand with a plain `integer primary key` would hand out
-the id of a deleted row again, and a process would skip the new hint. Create the table again from the migration of the command.
+(on SQLite the table's only primary key, declared `INTEGER` and `AUTOINCREMENT`; an identity or serial column on Postgres; `AUTO_INCREMENT` on MySQL): a table made by hand with a plain `integer primary key` would hand out
+the id of a deleted row again, and a process would skip the new hint. Give the table the shape of the migration of the command ([the database driver](#the-database-driver) says how).
 
 ### Limits
 
@@ -332,7 +332,7 @@ a row when it sends a hint, and polls the table every `LIVE_POLL_MILLISECONDS` f
 - **In the process that sends a hint** its streams hear it at once. **In every other process** a hint arrives within the poll
   interval (500 milliseconds by default), and so does the end of a session. Lower the interval for a faster reaction at the price of
   more queries. They are per process, not per stream: a poll reads the new rows, and one that finds none also reads the table's id
-  counter, which takes two small queries on SQLite and one on Postgres.
+  counter, which takes one or two small queries, according to the database.
 - **On SQLite**, every process of **one machine** shares the file: `marmeon start --workers`, `marmeon queue:work` and the
   scheduler. The file is written in WAL mode, and a poll only reads. Give the hints a SQLite file of their own with
   `LIVE_CONNECTION=system`, as [the database page](database.md#infrastructure-connections) describes for the other drivers.
@@ -344,10 +344,31 @@ a row when it sends a hint, and polls the table every `LIVE_POLL_MILLISECONDS` f
 - Each polling process deletes the rows nobody needs: those of ended sessions after five minutes, rows a newer hint of their
   channel replaced after five minutes, everything after a day. There is no command to run.
 
-While polls fail, such as when the database is down, the streams stay open, the failure is logged, and the process catches up when
-polling works again. The end of a session (signed out) or of an account's sign-ins, announced meanwhile, reaches the
-streams of a process whose polls failed for more than five minutes only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`)
-runs out and its browser is checked again, the same as during a Redis outage.
+While polls fail, such as when the database is down, the streams stay open, the failure is logged, and the process catches up when polling works again. Until it does, the streams of that process hear nothing of the other processes.
+
+A row that is deleted can no longer be read. A process deletes the rows of ended sessions, and the hints a newer one of their channel replaced, once they are five minutes old. So a process whose polls pause for four minutes or more may find rows gone that it never read. The pause can come from failed polls, a query that hangs, or a frozen process. A table made anew (`migrate:fresh`) loses its rows the same way. Once polling works again, the process tells every open stream to connect anew. The browser checks each stream and loads what has moved. A session that ended meanwhile is noticed at that check, not only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`) runs out. The four minutes leave one minute for the difference between the clocks of your processes and the time an insert takes. If the clocks differ by more, a shorter pause can cost rows without that signal.
+
+Two cases give no such signal. An id that never shows up (often a rolled-back insert) is waited for ten seconds and then given up. The next hint tells every prop to reload, but no stream connects anew, so a hint or an `end` behind that id may go unheard. A process also finds a table made anew only through the table's id counter. A role that cannot read the counter (on Postgres, one without `SELECT` on the id sequence) notices nothing, as [MySQL](#mysql) describes for that database. Your app must not depend on every `end` arriving: the stream's maximum time bounds one that went missing.
+
+On every database, readiness tells a table that is missing from a table that exists without its `id` column. Both say D6: the first
+tells you to run `marmeon make:live-table && marmeon migrate`. A table of another shape, and an `id` that does not count up (H7), need
+the shape the migration of `marmeon make:live-table` creates. Give the table that shape, for example in a new migration that drops
+`live_hints` and creates it as that migration's `up()` does (its rows are short-lived hints, nothing worth keeping). If that migration never
+ran, drop the table and run `marmeon migrate`. On SQLite, the `id` must be the table's only primary key, declared `INTEGER`, and
+`AUTOINCREMENT`. On Postgres, a role that lacks `SELECT` on the columns the driver reads, `INSERT` on the ones it writes (`channel`, `message`, `created_at`) or `DELETE` on the table gets D6 with the grants it lacks (a role without `USAGE` on the schema does not see the table at all and gets the message for a missing one). On MySQL, a table without `id` gets the difference and the statement that fixes it, like any other difference from the
+migration.
+
+### MySQL
+
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the `database` driver works on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). MySQL has no `RETURNING`,
+so a hint's id is the insert id of its statement, and the id column is `AUTO_INCREMENT`. A process finds a table made anew (`migrate:fresh`)
+by reading the table's counter, which is the next id, on one connection that turns off MySQL's cache of table statistics first. A counter it
+cannot read counts as "not made anew". The prune reads the ids of the rows it removes first (a read that locks nothing), then deletes them by id, and it runs a delete again when InnoDB picked it as a deadlock victim (three runs at most). InnoDB can make a lower id visible after a higher one, and the poller asks again for such an id, as it does on Postgres.
+
+The table must be exactly what the migration of `marmeon make:live-table` creates: the same columns and types, a `channel` that compares
+byte by byte, the same indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table) and the InnoDB engine. On first
+use the driver compares the table and refuses every difference, the `id` included, with [D6](errors.md#server-error-codes) before it writes anything. Readiness says
+[H7](errors.md#server-error-codes) for an `id` without `AUTO_INCREMENT`, and D6 for any other difference.
 
 ### The Redis driver
 
@@ -357,11 +378,13 @@ covers its connection.
 
 A server subscribes to the backend before its port accepts connections (for up to five seconds, then it starts anyway), so a stream never misses the end of its session. An app that serves through its own server built on `createHttpKernel`, not `startServer`, has its first streams connect once more after the start.
 
+If the subscription to Redis breaks while the server runs, Redis keeps nothing for it. Until it is back, the streams of that process hear nothing. After it, every one of those streams connects again after a random pause of 1 to 10 seconds and is checked again. The tab loads what moved meanwhile, and a session that ended meanwhile is noticed at that check. A proxy or firewall between the server and Redis that cuts idle connections makes every stream of that process connect again and be checked each time it does. A tab catches up instead of staying stale.
+
 ## Catching up
 
 Every hint carries its channel's sequence number. When a stream opens it says each channel's number, and the tab compares. A
-channel that moved while the tab was away reloads **once**, however many hints it missed: after a broken connection, a frozen tab
-or a restart of the server. Sequence numbers live a day after a channel's last hint, so a tab away longer reloads once anyway. With
+channel that moved while the tab was away reloads **once**, however many hints it missed: after a broken connection, a frozen tab,
+a broken subscription to Redis or a restart of the server. Sequence numbers live a day after a channel's last hint, so a tab away longer reloads once anyway. With
 the `database` driver a channel's number is the id of its last row in `live_hints`; it rises across channels and skips numbers,
 which is all a tab compares. The `memory` driver also forgets the channels hinted longest ago beyond 10 000, and counts on above every number it forgot.
 

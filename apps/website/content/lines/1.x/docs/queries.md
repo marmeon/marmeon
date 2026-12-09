@@ -141,12 +141,12 @@ export class NoteSearch {
   }
 
   search(userId: number, term: string) {
-    const pattern = `%${term.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const pattern = `%${term.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
     return this.#db
       .selectFrom('notes')
       .select(['id', 'title'])
       .where('user_id', '=', userId)
-      .where(sql<boolean>`lower(title) like ${pattern} escape '\\'`)
+      .where(sql<boolean>`lower(title) like ${pattern} escape '!'`)
       .orderBy('title')
       .orderBy('id')
       .execute();
@@ -154,9 +154,26 @@ export class NoteSearch {
 }
 ```
 
+The pattern escapes `!`, `%` and `_` with `!` and names it in `escape '!'`. Do not use a backslash there: MySQL reads a backslash in text as its own escape, so `escape '\'` is an unterminated string on it.
+
 `sql` is Kysely's template, so your app needs no import of Kysely itself. A value in the template, such as `${pattern}`, is sent
 as a parameter and never becomes part of the SQL text. `sql.raw()` is the exception: it puts a string into the SQL as it is, so
 never give it input. `marmeon check` warns about `sql.raw()` and `sql.lit()` with an argument that is not a literal ([raw SQL](check.md#raw-sql)).
+
+The name of a function (`eb.fn()`, `eb.fn.agg()`) and the format of an `explain()` are written into the SQL as they are too. One
+that is no plain identifier (ASCII letters, digits and `_`, with dots between the parts of a qualified function name, as in
+`pg_catalog.lower`) is refused with D10 before anything is sent, on every connection. A minus before an operand that is written with
+a leading minus, such as `eb.neg(eb.lit(-1))`, is written as `- -1`, never as `--`, which would start a comment. An operator that
+contains the start of a comment (`--` or `/*`, and on MySQL `#`) is refused with D10 on every connection; none of the operators the
+builder accepts contains one. So is a JSON operator other than `->` and `->>`, which is written against what follows it. Other text written as it is, is raw SQL like `sql.raw()`: the index type of `using()` in migration code
+(`createIndex().using()`, `createTable().addIndex().using()`, `alterTable().addIndex().using()`), and the text of a node built by hand,
+such as a raw node.
+
+A fragment of raw SQL (a `sql` template, `sql.raw()` or an item of `sql.join()`) whose last line contains `--` (on MySQL also `#`) is followed by a line break, so a comment at its end stops there and cannot swallow the `where`, `limit` or `returning` that comes after it. It holds for a fragment inside another fragment (``${sql`…`}``) and for every fragment Marmeon sends, in migrations and schema pieces too. A fragment without those characters is written as it is. On MySQL a `--` starts a comment only when a space or a control character follows it, as MySQL reads it: `2--1` is arithmetic and gets no break.
+
+A `--` or `#` inside a string literal gets the break after the fragment, which changes nothing (on MySQL a `--` counts only with a space or control character after it). Keep each string literal in one fragment: a literal that you split across fragments gets the break inside it, after the part whose last line contains the `--` or `#`.
+
+A `/*` that you never close still swallows the rest of the statement. Close it yourself.
 
 The builder's types are exported under Marmeon's names: `Connection<DB>` is a connection's builder, `Transaction<DB>` the builder inside a
 transaction and `SelectQuery<DB, TB, O>` a select that you go on with. `ColumnReference<DB, TB>` is a column as a query names it
@@ -167,9 +184,12 @@ instead: `RowOf<NoteTable>`, `NewRowOf<NoteTable>` and `RowUpdateOf<NoteTable>`.
 Kysely's own documentation covers the builder: joins, subqueries, `onConflict`, `returning` and the rest. What Marmeon adds is
 on this page.
 
+MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()`, merge and the operator `#` are refused with
+[D29](errors.md#server-error-codes) before the statement is sent, see [Writing on MySQL](#writing-on-mysql). Pages by cursor and row locks on MySQL are in [Pages and row locks on MySQL](#pages-and-row-locks-on-mysql).
+
 > [!WARNING]
 > Secret columns, such as the password hash, are left out of every `selectAll()` and `returningAll()` of the query builder, and
-> a query reads one only with `secret()`. For a table the migrations created, those two name the columns the migrations know, so a
+> a select list that names one is refused unless it uses `secret()`; other uses of a secret column are the query's own. For a table the migrations created, those two name the columns the migrations know, so a
 > column that raw SQL or a newer migration added is not in the result until the query names it. Raw SQL is not checked: `` sql`select * from users` `` returns the hash. The
 > [migrations](migrations.md#secret-columns) page explains secret columns.
 
@@ -236,7 +256,7 @@ text as it is, store UUIDs in lower case (an import of upper-case ones would not
 same holds for a `routeKey` that names a `uuid` column, `static routeKey = 'public_id'`.
 
 `findBy()` and `firstWhere()` do not check the format: on a `uuid` column they throw on Postgres (`22P02`) when given a value that is
-no UUID. For input that was not checked, a request's parameter say, use `findByRouteKey()`.
+no UUID. On MySQL they turn each value into the form of its column and compare the row they get, see [Reading on MySQL](#reading-on-mysql). For input that was not checked, a request's parameter say, use `findByRouteKey()`.
 
 `findOrFail(id, { with: ['author', 'tags'] })` loads the [relations](#relations) into the same query, as `with()` does, and the
 row's type has them: `RowWith<'notes', 'author' | 'tags'>` names it, for example as the prop type of a page. `chunk()` reads the rows by their primary key, each batch after the last one it read, one query per batch. Rows removed
@@ -257,6 +277,70 @@ batches go by `id`.
 
 `this.query()` and `this.db` are there for your own methods. `this.db` is the whole connection, for statements on another table or
 an `insertInto(…).onConflict(…)`.
+
+#### Reading on MySQL
+
+MySQL compares a number with text as numbers (`'05' = 5`, `'5abc' = 5`), and text with a decimal or a float as floats, so a loose key would find or change
+another row. Marmeon turns the key into the form its column holds before it asks, and compares the key of the row it gets with the one you passed, in
+JavaScript, before it returns, updates or deletes that row. A value that cannot be a key of the column finds no row, and no query is sent.
+
+| Column | A key is |
+| --- | --- |
+| integer | A whole number up to 9007199254740991, or its digits as text (`5`, `'5'`); text with a sign, a leading zero, a space or a fraction (`'05'`, `'5abc'`, `' 5'`) finds no row; a negative number is accepted. |
+| text (`varchar`, `char`, `text`, `enum`) | A string; a whole number counts as its digits (`5` is `'5'`, never `'05'` or `' 5'`). |
+| `uuid()` | A UUID, in either case; it is compared in lower case, as on the other drivers. |
+| `binary`, `varbinary`, `blob` | A `Uint8Array` or `Buffer` with exactly the stored bytes. |
+| `decimal` | A plain decimal literal (`'12.5'`, `12.5`), whatever the scale: `'12.5'` finds `12.50`. Not `'1e1'` or a number written with an exponent. It is compared as a decimal of the column's own precision and scale, so keys that differ past the digits of a float stay apart; a value with more digits than the column holds finds no row. |
+| `date` | Text in the form `2026-10-01`. |
+| `double`, `float`, `year` | A finite number, or plain decimal text. |
+| timestamp | A `Date`, or text in the form `2026-10-01T12:00:00.000Z`, to the millisecond (digits beyond it must be zero, or the text finds no row); the instant must be the stored one. |
+| boolean | `true` or `false`. |
+
+A key of any other type (`time`, `json`, `bit`, a `zerofill` number) is refused with a `TypeError` that names the column: read such a row with `query()`. A route binding takes the pattern of its column, which for an integer key is digits (`'05'` binds row 5, the same row on every driver). A column of a
+table the migrations did not create (`managed: false`) is read from the catalog, so a `char(36)` there is text, not a `uuid`.
+
+`find()`, `findOrFail()` and `exists()` read at most two rows. Two rows for one key throw a `TypeError` (the table has no unique key, or the server matched the key
+loosely); a row whose stored key is not the one you passed, such as `café` for `'cafe'` under a collation that ignores accents, is not returned. `update()`, `delete()`,
+`forceDelete()` and `restore()` do the same in their transaction and change the row by the key they read. `findByRouteKey()`, a route binding and `relation()` check the key of the row
+too. A row whose primary key is a secret column is found the same way and comes back without it.
+
+`findBy()` and `firstWhere()` take each value in the form of its column too: `findBy('id', '5abc')` on an integer column and `findBy('code', 7.5)` on a text column find no row and send no query,
+and `findBy('email', 0)` looks for the text `'0'`. A text column is compared byte for byte, so `'cafe'` never finds `café` and `'a'` never finds `A`, whatever the collation.
+The columns need not be unique, so two matching rows do not throw: the first one is returned. A column of a type that cannot be compared exactly (`time`, `json`, `bit`) is refused with the same `TypeError` as a key.
+
+#### Pages and row locks on MySQL
+
+[MySQL](database.md#mysql) (MariaDB is not supported) has no `NULLS FIRST` or
+`NULLS LAST`, so the connection writes `nullsLast()` as a test for NULL followed by the column: `order by (col is null) asc, col asc`, and
+`nullsFirst()` as `(col is null) desc`. The rows come in the order Postgres gives them, and `cursorPaginate()` pages through a nullable
+column the same way on both. A timestamp in a cursor goes through the same rewrite as any other timestamp text, so rows with equal
+timestamps are told apart by the key, as on the other drivers. MySQL reads some orders differently, so a statement with `nullsFirst()` or `nullsLast()` is refused with
+[D29](errors.md#server-error-codes) before it is sent when its order is any of these:
+
+- A whole number, however written (`` sql`2` ``, `` sql`(2)` ``, `sql.lit(2)`): MySQL reads it as the position of a column, and the test for NULL would
+  turn it into a constant. A bound value (`eb.val(2)`) is a constant on every driver and stays. Name the column instead.
+- A text that contains `/*!` or `/*+`, in a string too: MySQL may run it as code or read it as a hint.
+- A bare column name that the select list gives to another expression (`` coalesce(label, '') as label `` ordered by `label`, written as a column, `sql.ref('label')`, or raw text; case and accents are not told apart): other drivers sort by the
+  expression, MySQL's test for NULL may read a column of that name. Order by the expression itself.
+
+MySQL has two row locks, and each is at least as strong in its mode as the Postgres lock it stands for:
+
+| You write | Postgres | MySQL |
+| --- | --- | --- |
+| `forUpdate()` | `for update` | `for update` |
+| `forNoKeyUpdate()` | `for no key update` | `for update` |
+| `forShare()` | `for share` | `for share` |
+| `forKeyShare()` | `for key share` | `for share` |
+
+`noWait()` and `skipLocked()` are written as they are. Because MySQL has only the stronger locks, `forNoKeyUpdate()` and `forKeyShare()`
+keep each other out there, which Postgres lets through. The lock of a statement does not reach the rows MySQL reads inside a derived table (a
+subquery in `from` or in a join, with an alias), which Postgres locks too. So a lock on a statement with a derived table that reads a table is refused with
+[D29](errors.md#server-error-codes) before it is sent, unless the subquery locks every table it reads itself, by a clause that names it or none (`forUpdate()` for an exclusive lock, any lock for a shared one), or
+`forUpdate('table')` names only base tables. A lock with `union`, `intersect` or `except`, on a select or on any of its branches (a raw branch counts when its text has a `for` or `lock` word), and a covered derived table that has them, are refused too, as Postgres refuses the lock. A source that is raw SQL (`` sql`(select …)`.as('d') ``) is refused too, because the check cannot read what it reads.
+A common table expression that the locked statement reads itself, subqueries in `where` or in the select list, `values(…)`, function calls and a derived table that reads no table are not refused: Postgres does not lock them either. A common table expression read inside a covered subquery counts as a table there: the subquery needs its own lock, or the outer clause is limited with `forUpdate('table')`. When several lock clauses cover a source, the strongest one counts. A raw lock (`` modifyEnd(sql`for update`) ``) counts when it is exactly
+`for update`, `for share` or `lock in share mode`, with `nowait` or `skip locked`; on the outer statement any other raw text with the phrase `for update`, `for share` or `lock in share mode` outside its strings, comments and quoted names (`for/**/update` counts), or with `/*!` or `/*+` anywhere, counts as an exclusive lock, in an end modifier or in a raw `from`, join, `where`, `group by`, `having`, `order by`, `limit` or `offset`. A function or `values(…)` source is accepted only when its arguments are plain values, columns and named functions of those; anything else is refused.
+What the check cannot see stays your task: the check does not look at a view, so its rows may not be locked through the outer clause, and it does not see an alias that a raw selection hides.
+A lock modifier the connection does not know is refused with [D29](errors.md#server-error-codes) as well.
 
 ### Writing
 
@@ -303,7 +387,8 @@ if (!created.ok) {
 name, so its columns are exact. An index from raw SQL that no migration describes is read from what the driver reports: the
 index's name on SQLite, and on Postgres when the error has no `detail`. Its columns are the column names that occur in that name,
 so a word of the name that is also a column can be counted. Name such an index `{table}_{columns}_unique`, or describe it in a
-migration. `tryUpdate()` reports `columns` the same way. The starter kit registers a user this way:
+migration. On MySQL its error names only the index, so `columns` is empty for an index that no migration
+describes. `tryUpdate()` reports `columns` the same way. The starter kit registers a user this way:
 
 ```ts title="modules/auth/UserRepository.ts"
 import type { PasswordHash } from '@marmeon/auth';
@@ -324,7 +409,7 @@ To answer a form with "taken" at its field instead, wrap the write in `failOnDup
 [validation](validation.md#the-unique-index-is-the-truth) page shows it.
 
 `insertMany()` and `tryInsertMany()` are for an import of thousands of rows. Both cut them into statements the driver accepts, since one statement takes at most
-65 535 parameters on Postgres and 32 766 on SQLite (a row of two columns: about 32 000 and 16 000 rows), and writes all of them in one
+65 535 parameters on Postgres and MySQL and 32 766 on SQLite (a row of two columns: about 32 000 and 16 000 rows; on MySQL with `returning`, and in `insertMissing()`, rows are written one by one, see [Writing on MySQL](#writing-on-mysql)), and writes all of them in one
 transaction, or in a savepoint inside an open one. When the third of five chunks fails, the first two are rolled back with it: all rows
 or none. `insertMany()` throws on a duplicate in any chunk, as `insert()` does. `tryInsertMany()` returns the same `err` as `tryInsert()`, with
 `columns`; the transaction around it stays usable, and returning the `err` from its callback rolls it back. Any other failure throws. Every row needs the same columns, and at least one, else a
@@ -348,7 +433,7 @@ return ok(imported.value);
 `insertMissing()` writes a catalogue that may already be there. `on` names the columns of one unique index (a `TypeError`
 without it), and a row whose values the table holds is skipped instead of failing, so running it again writes nothing, and two
 calls at the same moment write each row once. The rows are written in the order of their `on` values, so two calls with the same
-keys in another order take the locks in the same order and cannot deadlock (the second still waits for the first's uncommitted rows). A secret column is no `on` column, as it is no column of
+keys in another order take the locks in the same order and cannot deadlock on Postgres (the second still waits for the first's uncommitted rows; MySQL is below). A secret column is no `on` column, as it is no column of
 `findBy()`: it would tell whether a value exists. Every row needs a value in each `on` column, never `null`: a NULL never conflicts, so such a
 row would be written again on every run, and a `TypeError` says so before a statement. It is stamped, chunked and atomic like `insertMany()`. A unique violation on any
 *other* index still throws, with every chunk rolled back: an address that belongs to another account does not pass as "already
@@ -360,6 +445,60 @@ const added = await questions.insertMissing(rows, { on: ['survey', 'name'], retu
 ```
 
 The web-app's `lab` module seeds a survey's questions this way (`SurveyRepository.addMissing()`).
+
+#### Writing on MySQL
+
+MySQL has no `RETURNING`, so `insert()` and
+`tryInsert()` write the row and read it back by its primary key, in one transaction (a savepoint inside one). The key is the id in the
+answer to the insert, the key the row names, or, for a UUIDv7 column, a UUIDv7 that the repository draws in the layout of the column's
+default from the host's clock. `update()` and `tryUpdate()` count the rows the statement matched (an update that changes nothing counts
+its row) and read the row back by its key, the new one when the values change it. That makes four statements where Postgres and SQLite
+need one: the write, the read and the transaction's two ends, which inside a transaction are a savepoint and its release.
+
+`insert()` and `tryInsert()` refuse with [D29](errors.md#server-error-codes) before anything is sent: a table without a primary key
+that Marmeon knows, a key column that the row leaves out and nothing generates that Marmeon can read back, an auto-increment
+key given a value that is not empty, `0` or a positive whole number written plainly (`'0600'`, `-1`), and a key column written in another
+case (`ID`). A name with a character outside ASCII must be exactly a column of the table, because MySQL folds case in its own way. On a table the
+migrations did not create, or a connection with `managed: false`, Marmeon does not know which key column the database generates, so an
+insert needs every key value. A key set to an expression, a key column written in another case, and a name outside ASCII that is no column of the table are refused with D29 by `update()` as well; on a table without a single-column
+primary key `update()` throws the `TypeError` it throws on every driver. `update()`, `delete()`, `forceDelete()` and `restore()` read the row by its key first, in a transaction and with a lock, and then change
+the row by the key they read, so they can only touch that one row; two rows for one key throw and roll the write back, and a row whose stored key is not the one
+asked for is not touched (`undefined` or `false`). [Reading on MySQL](#reading-on-mysql) says how keys are compared. A UUID key is compared in lower case, as Marmeon stores it, so `update()` with an
+upper-case UUID finds the row. A trigger that changes a primary key the row names is not supported on MySQL: the row is read back by the key that was given, which can find another row that has it.
+
+A relation's `create()` and `createMany()` read each row back by its primary key like `insert()`, in the order given and without secret columns. They refuse the
+same tables as `insert()` with [D29](errors.md#server-error-codes), and `createMany()` writes nothing of the earlier rows when a later row is refused or cannot be read back.
+
+`attach()` and `sync()` write the links one by one, inside the transaction they run in. A link is skipped, as `insertMissing()` skips a row, when MySQL reports the
+duplicate on the pivot's unique index over the two keys, or when the pivot already holds that very link. Every other duplicate throws and rolls the call back. A pivot with no
+unique index over the two keys that Marmeon knows skips nothing: on a connection with `managed: false` only a primary key over the two keys counts, and an index made by raw SQL is not known.
+
+A factory's `create()` reads each row back by its primary key, one row at a time and all or nothing for each. It refuses a table without a primary key with
+[D29](errors.md#server-error-codes) before it creates a row it relates to; a key value it cannot read back by is refused, as by `insert()`, when its row is written.
+
+`tryInsert()` reports `columns` for the primary key and for the unique indexes a migration describes, other than a partial one, and an
+empty list otherwise.
+
+`insertMany()` and `tryInsertMany()` with `returning` write and read row by row, two statements per row, in one transaction (a
+savepoint inside one), so a duplicate in any row leaves nothing of the earlier rows; every row passes the checks of `insert()`. Without
+`returning` they write in chunks as on the other drivers. `insertMissing()` writes row by row too. It skips a row when MySQL reports the
+duplicate on a unique index over exactly the `on` columns (found by its name in the migrations; the primary key when `on` is exactly its
+columns). MySQL names only the first index a row violates, so when it names another one, `insertMissing()` reads the table for a row whose `on` values equal
+the row's exactly (text with text, and a number or bigint with the same whole number as text: `5` is never `'05'`) and skips the row only if it finds one; a value that is a
+`Date`, bytes, an object or a number that is not a whole number within 2^53 is never skipped that way (`true` and `false` count as `1` and `0`). A read that fails throws its own error, with the duplicate as its `cause` when the error has none. Every other duplicate throws and rolls the call back, and an `on` that no unique index backs throws before a row is
+written. It uses no `INSERT IGNORE`, which would also hide other errors. An `on` column that MySQL generates (auto-increment) needs a positive
+whole number in every row, since `0` would become a new id on every run: any other value is a `TypeError`. With `managed: false` only the primary key can be `on`, any
+other columns are refused with D29, and every primary key value in `on` must be a positive whole number: Marmeon cannot tell a key column from an auto-increment one there, so any other value is a `TypeError`.
+
+`insertMissing()` can deadlock on MySQL, also when every call writes its rows in the same order. Two calls with the same keys, or one call and a
+transaction that writes one of the keys, can wait for each other. InnoDB then ends one of them with a deadlock error and rolls back everything it wrote.
+Outside a transaction (and outside a test with `database: 'refresh'`, [where the deadlock is thrown at once](database-testing.md#a-statement-the-database-refuses)), `insertMissing()` runs again, at most three times in all, and skips the rows that the other writer committed meanwhile. If the
+third run deadlocks too, you get the deadlock error and the call has written nothing. Inside your own transaction (`connections.transaction()` or
+`using(trx)`), the error reaches you at once, because InnoDB rolled back your whole transaction. You run the transaction again, as
+[On MySQL](transactions.md#on-mysql) describes.
+
+The builder's `returning()`, `onConflict()` and merge are refused with D29 before they are sent, and so is the operator `#`, which
+Kysely accepts as Postgres's XOR: on MySQL `#` starts a comment to the end of the line. XOR on MySQL is `^`.
 
 ### Route binding
 
@@ -427,7 +566,7 @@ The callback gets the related table's query. Select, filter, order and limit it 
 `` links.where(sql<boolean>`profile_links.label <> users.name`) ``. When it selects columns of that table, the relation holds those
 columns. A column under another name (`'label as title'`) does not count: it comes on top of every column but the secret ones,
 until the callback names one column of the table as it is. When it selects none, because it only orders, filters or nests, the
-relation keeps every column but the secret ones. `selectAll()` means the same:
+relation keeps every column but the secret ones. `selectAll()` means the same. A `union()` or `unionAll()` in the callback is refused, because the rows of its other select would belong to no outer row; `intersect()` and `except()` only take rows away and work, unless a union is inside one of their selects, which is refused too (a raw operand counts when its text has the word `union`, also inside a string). Raw SQL in a selection or a condition is not read, so a union it writes goes unchecked. A callback narrows, orders, limits and nests:
 
 ```ts
 this.#db
@@ -504,8 +643,13 @@ In the callback of `whereHas()`, `whereDoesntHave()`, `with()`, `withCount()` an
 related table's: one it does not have is refused with an error before the query runs, never read from the outer table. Name the
 table to reach the outer row (`users.email`). A selection's alias counts only in `orderBy()`. Subqueries in the callback are
 checked too: a column is a table of the subquery's own, or one of the callback's. A subquery in FROM or a join sees neither the
-callback's tables nor its other subqueries; a lateral join sees the tables before it. Raw SQL is not read, and a select with a
+callback's tables nor its other subqueries; a lateral join sees the tables before it, and no later one. A later part of a union sees none of the first part's tables. Raw SQL is not read, and a select with a
 common table expression or a subquery without named columns (`selectAll()`) is left to the database.
+
+A callback that joins a table, or a derived table, under the name of the table the relation is loaded for (`users`, in `users.with('posts')`) is refused with
+an error before the query runs, because SQL would read the relation's link to the outer row as that join. MySQL may fold every letter, so there a name that differs only by case is refused on every server, also one that tells case apart. On Postgres a name counts as the server keeps it, the first 63 bytes in the database's encoding, which Marmeon reads once; where it does not know the encoding, or it has letters of different lengths (`EUC_JP`), names of 15 letters or more that start alike may be refused although the server would keep them apart. A pivot named like the outer table is refused. Raw SQL is not
+parsed, so the text of a raw table or derived table (a ``sql`…` `` template) and the raw SQL inside the arguments of a joined function are read: a join is refused when a whole word of that text, or an escaped identifier (`U&"…"`), may spell the outer name, also when its alias is another one. Use a query builder subquery instead of raw SQL for a derived table, and `eb.ref()` instead of raw SQL in a function's arguments; neither is read. Raw SQL in a selection, a condition, a join condition, inside a builder subquery or in `modifyFront()` and `modifyEnd()` is not read either, so a table or a union that raw SQL brings in from there goes unchecked: keep the join to the builder. Give the joined source another alias (`innerJoin('users as author', …)`). A relation of a table to itself needs no alias: the related
+side gets a name of its own, and a callback names it by the table's name.
 
 ### Writing through relations
 
@@ -520,8 +664,9 @@ await this.relation(noteId, 'tags').detach(4); // 1
 
 `sync(ids)` leaves the note linked to exactly these tags: it attaches the missing ones, detaches the others and leaves the rest
 alone, and says which it attached and detached. `attach()` takes one id or a list, skips the ones linked already, also by a
-request at the same moment, and returns those it linked. `detach()` returns how many links went: without an argument, every
-one; with an empty list, none. Every write through a relation, also with an empty list, answers 404 when the parent row is
+request at the same moment, and returns those it linked. Only a link on the pivot's two keys is skipped: when another unique
+index of the pivot refuses a link, `attach()` and `sync()` throw and write nothing. On MySQL they skip a link made at the same moment when MySQL reports the duplicate on the pivot's unique index of the two keys, or when the pivot already holds that link, see [Writing on MySQL](#writing-on-mysql). `detach()` returns how many links went: without an argument, every
+one; with an empty list, none. On MySQL an id unlinks only the link that stores exactly that key (`5` or `'5'`, never `'05'` or `'5abc'` on a text key). Every write through a relation, also with an empty list, answers 404 when the parent row is
 missing or soft-deleted. Ids that may be `undefined`, such as a field a request did not send, are a compile error and
 refused when the call runs.
 
@@ -569,15 +714,32 @@ this.query().withTrashed().selectAll().with('attachments', (attachments) => atta
 call it too. On a plain `db.selectFrom()`, which filters nothing, it has nothing to keep. A table you join yourself, inside a
 callback or anywhere else, is your query: soft-deleted rows are not filtered there.
 
+### Relations on MySQL
+
+On MySQL (see [MySQL](database.md#mysql)), `with()`, `withCount()` and
+`whereHas()` give the same values as on Postgres, in one statement. MySQL orders the keys inside a relation's JSON objects itself, so the key order of a row can differ from Postgres.
+MySQL's JSON aggregate keeps no order, so a relation that loads a list and has an `orderBy()` carries each row's place in that order under the key `__marmeon_position`;
+Marmeon sorts the list in JavaScript and removes the key before the rows reach you. A `limit()` in the callback cuts the list as it does elsewhere, and under `distinct()` equal rows
+collapse as they do elsewhere. No extra statement runs. What MySQL cannot do is refused before the statement is sent:
+
+- A relation cannot select a column named `__marmeon_position`, whether it loads a list or one row: that is a `TypeError`. Any alias named `__marmeon_position`, in any letter case, is refused on MySQL with [D29](errors.md#server-error-codes): a selection outside a relation, a table alias, or a table a relation's callback joins under that name. The name is reserved.
+- The `orderBy()` of a relation that loads a list may name a selection's alias in any letter case, as MySQL finds it. When two of its aliases differ only in letter case, ordering by that name is a `TypeError`: give them names that differ in more than that.
+- A relation that loads a list, has an order and ends in an `intersect()` or an `except()` is refused with D29. A `union()` is refused earlier, on every driver, by the check of the callback.
+- A relation that loads a list and has an order runs when you select it with `with()` or `withRelation()`, in the query or in the callback of another relation. It is refused with D29 inside a derived table, a common table expression, a subquery, a join (also one in a relation's callback), or a later select of a union. `paginate()` of a `distinct()` query keeps the relations in its counting query, which is such a subquery, so an ordered list relation there is refused too: its rows are distinct by what the relation holds, and Marmeon cannot drop the order without risking a different count. Leave the order out of the relation, or page a query without `distinct()`. Without an order a relation runs there.
+- A relation whose two key columns are not of the same kind (an integer and a text column, a number and a decimal) is refused with D29, and so is one whose kinds Marmeon does not know. A boolean joins an integer. MySQL
+  compares a number with text as numbers (`'5abc' = 5`), so such a join would attach the rows of another owner. Give both columns the same type. A `uuid()` column against a `char(36)` or other string column is refused too: Marmeon counts a uuid and a string as different kinds, so give both sides the same type, `uuid()` on both or `foreignUuid()` for the key that points to it. Text keys are also compared code point for code point, in whatever character set the columns have, so a column with a case-insensitive collation does not attach the rows of `'ada'` to `'Ada'`. Two text keys in different collations of one character set join too (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`, which a plain `=` refuses to compare), and an index on either key column serves the join while that column is in `utf8mb4_0900_bin`, the collation of every table Marmeon creates.
+
+A binary column inside a relation comes as `\x` and hex, the text Postgres writes into JSON, not as bytes.
+
 ### Relations and secret columns
 
-A secret column never comes back through a relation. It is not among the columns `with()` loads, and naming one inside a relation
-is refused when the query runs: by name, with `secret(eb, …)`, `sql.ref()` or `sql.id()`, under an alias, from a table the
-callback joins, from the outer query or a subquery or common table expression of it, or deeper down. So is a whole row of a source
-that holds one, such as `eb.table('users')` in a function.
+A relation's own columns and its `selectAll()` never include a secret column. Naming one in a relation's select list is
+refused when the query runs, by name, from a table the callback joins and under an alias, and so is reading one with
+`secret(eb, …)`, whatever table it belongs to.
 
-That goes for a subquery in a relation's `where()` too, as in any query, although its value stays in the database. Filter on a key
-instead: `where('user_id', 'in', (eb) => eb.selectFrom('personal_access_tokens').select('user_id').where(…))`, or with a join.
+A subquery in a relation's `where()` that selects one is refused as any select list is, although its value stays in the database.
+Filter on a key instead: `where('user_id', 'in', (eb) => eb.selectFrom('personal_access_tokens').select('user_id').where(…))`, or
+with a join.
 
 ```text
 [marmeon:D9] with('personal_access_tokens') selects personal_access_tokens.token_hash, a secret column — a relation never loads one. Read it where it is needed, in a query of its own with secret(eb, …). See docs/queries.md#relations-and-secret-columns.
@@ -588,6 +750,9 @@ value stays in the database. The answer does not: every row, count or yes the co
 never let a request choose the column or send a `like` pattern for it. A comparison in SQL does not take constant time either,
 so a secret that can be guessed (a PIN, a password, a short code) is never looked up by its value: look the row up by its key and
 compare the secret in code. A keyed MAC of it may be looked up, see [a short code a person types](encryption.md#a-short-code-a-person-types). A token with at least 128 random bits is different, see below.
+
+What a relation reads through raw SQL, an expression or a table of the outer query is not covered: such a query is yours to review,
+as raw SQL is.
 
 ### Finding a row by a hashed secret
 
@@ -618,9 +783,9 @@ is raw SQL of a migration, so a view over a table with secret columns returns wh
 
 ### Rows the database makes up
 
-A list of days, a run of numbers or a calendar has no table. Raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
-passes on; a set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
-`Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
+A list of days, a run of numbers or a calendar has no table. A raw `FROM` item under an alias that is a name (`.as('days')`) works,
+and its columns are not checked for secret ones. A set-returning function can also go into the select list of a query of its own, and the query becomes a derived table. That
+works on `Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
 
 ```ts
 import { sql, type Database } from '@marmeon/database';
@@ -704,8 +869,8 @@ const rows = await orders.selectFrom('legacy_orders').innerJoin('users', 'users.
 A name the schema knows cannot be declared this way, neither another module's table that is not exposed nor your own: that would reach
 past the boundary, and `withTables<{ audit_log: … }>()` is a compile error. Like the rest of the boundary it is a type only; at runtime `withTables` returns the
 same connection. Names with a schema (`reporting.orders`) or an alias cannot be declared this way either.
-Marmeon knows no secret column of these tables, so their columns pass the guard unchecked; they have no soft deletes or
-timestamps, and `selectAll()` stays `*`.
+Marmeon knows no secret column of these tables, so neither select-all spelling nor the check for secret columns applies to them;
+they have no soft deletes or timestamps, and `selectAll()` stays `*`.
 
 A [table's base query](tables.md#the-base-query) takes `Database<'module'>` the same way.
 
@@ -734,7 +899,7 @@ The migrator records which module's migration created each table. That record is
 
 | Function | Says |
 | --- | --- |
-| `isUniqueViolation(error)` | Whether the error is a unique violation, on SQLite and Postgres. |
+| `isUniqueViolation(error)` | Whether the error is a unique violation, on SQLite, Postgres and MySQL. |
 | `uniqueViolationColumns(error)` | The violated index's columns, as far as the driver names them. |
 | `missingTable(error)` | The table a statement could not find, or `undefined`. |
 
@@ -752,5 +917,33 @@ your migrations. Code that queries a connection with tables of its own asks `Con
 
 A physical connection runs one query at a time, in the order the queries were sent. Outside a transaction, a Postgres pool spreads
 queries over its connections. A transaction holds one connection, and SQLite has only one, so there a `Promise.all` of queries,
-such as the props of a page, runs one query after the other. A query stream (`.stream()`) holds its connection until it ends:
-while it runs, send other queries to another connection.
+such as the props of a page, runs one query after the other.
+
+A query stream (`.stream()`) holds its connection until you read it to the end or close it. Close it with `break`, `return()` or a
+`for await` that exits. A stream you neither finish nor close can keep other queries waiting, so read it or close it before you send
+other queries on its connection.
+
+On SQLite, a query that waits for the connection ends an open stream that holds a connection of its own and nothing else: a plain
+`.stream()` on `db`. The stream ends after the chunk it is fetching, if it is fetching one. Its next read fails with
+[D33](errors.md#server-error-codes), and the waiting query runs next, in the order it was sent. A stream on a connection that also carries other statements is not ended for a waiting query: that query waits until the connection
+is released. That covers a `db.connection()` callback that sends another statement or a second stream, a `begin` or a `pragma` you
+send yourself, and a connection while SQLite reports an open transaction. The callback keeps the connection, so its cleanup, such as
+turning `foreign_keys` back on, runs before the next query.
+
+A query of the same transaction, or any query on a test's isolated connection on MySQL, ends any stream of that connection. If the stream's
+connection carried other statements, the callback keeps it: its later statements run, and only the stream fails with D33. If the
+connection carried nothing but the stream, it is given up with the stream, and every later statement through it fails with D33.
+
+Inside a transaction, a query of that transaction ends an open stream of it. A commit, a rollback and the release of a savepoint count
+too. On SQLite, only such a query does: a query from outside waits for the transaction to end. On MySQL, a query from outside gets
+another connection of the pool. On a test's isolated connection (`database: 'refresh'`) on MySQL, every request shares the one
+connection, so a query of any request ends an open stream, the transaction's streams included.
+
+A query on the very handle that opened the stream, such as the `trx` of `transaction()` or the connection of `db.connection()`, waits
+in Kysely's queue until the stream ends. It never reaches Marmeon, so it waits forever when you do not read or close the stream first.
+The commit, the rollback and the savepoint release of a transaction you began with `db.startTransaction()` are queries on that handle
+too: close the stream before you end the transaction.
+
+On a MySQL pool outside a transaction, no other query uses the stream's connection. An iterator you drop without closing it keeps
+that pooled connection. When all pooled connections are kept, further queries wait for a free one and fail after the connect timeout
+(10 seconds unless you set `connect_timeout` in the URL; `0` waits without limit). Postgres has no `.stream()`.

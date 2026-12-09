@@ -63,7 +63,7 @@ Postgres and MySQL apply an isolation level. SQLite has one writer at a time and
 callback runs. "Check, then insert" is not safe on Postgres at the default isolation level: two transactions can both pass the
 check. A rule such as "no two bookings overlap" belongs in a constraint, as the [bookings recipe](recipe-bookings.md) shows, with
 a row lock or `isolationLevel: 'serializable'` as the other ways; the latter makes Postgres abort one transaction, and running it
-again is up to you. A row lock is `forUpdate()` and its siblings (`forShare()`, `skipLocked()`, `noWait()`): Postgres locks the rows, while SQLite runs the query without the clause, because a write transaction there begins holding the database's only write lock (a read-only one begins deferred and needs none). Write it once for both drivers; a raw end modifier, `` modifyEnd(sql`for update`) ``, is passed on as written. There is no transaction per request, and none that you begin without a callback joins by itself: those are
+again is up to you. A row lock is `forUpdate()` and its siblings (`forShare()`, `skipLocked()`, `noWait()`): Postgres and MySQL lock the rows, see [Pages and row locks on MySQL](queries.md#pages-and-row-locks-on-mysql). SQLite runs the query without the clause, because a write transaction there begins holding the database's only write lock (a read-only one begins deferred and needs none). Write it once for every driver; a raw end modifier, `` modifyEnd(sql`for update`) ``, is passed on as written. There is no transaction per request, and none that you begin without a callback joins by itself: those are
 [transactions you control yourself](#transactions-you-control-yourself).
 
 ## What joins a transaction
@@ -77,6 +77,7 @@ again is up to you. A row lock is `forUpdate()` and its siblings (`forShare()`, 
 | Queued listeners, `mailer.queue()`, `notifications.send()` | Jobs, queued like `queue.dispatch()`. |
 | `notifications.sendNow()` | When `NOTIFICATIONS_CONNECTION` is the transaction's connection, its row is written inside it. On another connection the row is committed by a transaction of its own and survives a rollback. Its mail is queued like `mailer.queue()` either way. |
 | `broadcast.refresh()` | Sent once the outermost transaction committed. A rollback sends nothing. |
+| `search.index()`, `search.remove()` | On the `database` search driver, written inside the transaction; on Postgres in a transaction at REPEATABLE READ or SERIALIZABLE, `index()` writes after the commit and `remove()` deletes again after it ([Postgres](full-text-search.md#postgres)). On a driver that writes through the queue, such as `meilisearch`, a job queued like `queue.dispatch()`. A rollback leaves nothing in the index either way. See [search](full-text-search.md#keeping-the-index-current). |
 | The database cache with its rate limits and locks, the database sessions, uploads | **Never join.** On Postgres, and on SQLite with a file of their own, they write on [a connection of their own](database.md#infrastructure-connections), and their writes survive a rollback. With the app's own SQLite file, and in a test's refreshed database, they throw `InfrastructureTransactionError` inside a transaction. |
 | `mailer.send()`, a file written to a disk, a call to another service | Happen at once and are not undone. Use [`afterCommit()`](#after-the-commit). |
 
@@ -144,7 +145,7 @@ A savepoint has no isolation level of its own, so `isolationLevel` on a nested `
 
 ## On MySQL
 
-MySQL cannot be selected yet (see [MySQL](database.md#mysql)); this is how a transaction behaves on it. The server ends a transaction on its
+Select MySQL with `DB_DRIVER=mysql` (see [MySQL](database.md#mysql)); this is how a transaction behaves on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). The server ends a transaction on its
 own in several cases, and Marmeon turns every case it can see into an error, so that no statement runs outside a transaction by accident:
 
 - **A deadlock rolls the whole transaction back**, not the statement. After the error, MySQL runs the next statement of your callback

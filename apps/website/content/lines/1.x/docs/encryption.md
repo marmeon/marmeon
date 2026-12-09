@@ -92,9 +92,9 @@ Inject `Encrypter`. It is one object for the whole app.
   context of its own, so a value from one place cannot be replayed in another: an encrypted discount code would otherwise pass
   as an encrypted role flag. The empty string is refused with a `TypeError`, also for a caller that is not type-checked.
 
-The framework's own contexts are `cookie:<name>`, `queue:v<N>:<job name>` for encrypted jobs, `session:<key>`,
+The framework's own contexts are `cookie:<name>`, `queue:v1:<job name>` for encrypted jobs, and `queue:v2:<job name>:<job id>` for the encrypted jobs of batches and flows, so that the ciphertext of one job does not open in the record of another job of the same class, `queue-result:v<N>:<job name>:<job id>` for their results, `session:<key>`,
 `marmeon:cursor:…` for the cursors of lists and `marmeon-auth:two-factor:<user id>` for the secrets of two-factor
-authentication. Choose names that start with none of `cookie:`, `session:`, `queue:` or `marmeon`.
+authentication. Choose names that start with none of `cookie:`, `session:`, `queue:`, `queue-result:` or `marmeon`.
 
 ### Values stored without a context
 
@@ -120,7 +120,7 @@ takes the resolved `EncryptionConfig`.
 | What | How |
 | --- | --- |
 | Every cookie of the `web` group | Encrypted with the context `cookie:<name>`. A changed, foreign or unencrypted value counts as absent. `XSRF-TOKEN` is the one exception, since the browser's JavaScript reads it. |
-| Queued jobs | Jobs with `static encrypted = true`, and the framework's own: queued mails, queued listeners and notifications. |
+| Queued jobs | Jobs with `static encrypted = true`, and the framework's own: queued mails, queued listeners and notifications. The result of an encrypted job is encrypted too. |
 | Session data | In its store, with `SESSION_ENCRYPT=true`. |
 | Cursors | The cursors of `cursorPaginate()` and of tables. A changed or made-up cursor answers 400. |
 | Signed URLs | Signed with a key derived from `APP_KEY`. |
@@ -129,7 +129,7 @@ takes the resolved `EncryptionConfig`.
 
 Each purpose that signs gets a key of its own, derived from `APP_KEY` with HKDF-SHA-256. A signature is never also a cookie key.
 
-An app whose `web` group has no `Encrypter` does not start: the error says to register `EncryptionServiceProvider` and set
+An app whose `web` group has no `Encrypter` does not start: the error says to add `@marmeon/encryption` to the app's dependencies (or, with `discover: false`, to register `EncryptionServiceProvider`) and set
 `APP_KEY`. The queue and the live updates check the same when they need it.
 
 ## Rotating the key

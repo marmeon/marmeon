@@ -51,7 +51,7 @@ Each recording is an entry with a type, a time, tags to filter by, and the reque
 | --- | --- |
 | `request` | Method, URL, route, controller, status, time, the headers and the input the app read, the page with the size of each prop, server rendering. |
 | `query` | Connection, SQL, parameters, time, and the `slow` flag. |
-| `job` | Each dispatch, and each attempt with its outcome, time and error. The payload, redacted. |
+| `job` | Each dispatch (with its kind: `dispatch`, `bulk`, `chain`, `batch` or `flow`), and each attempt with its outcome, time and error. The payload, redacted. |
 | `mail` | The mailable, whether it was sent or queued, the addresses, the subject, the text and the HTML, the attachments by name and size. |
 | `notification` | The notification, the recipient, the channels and the outcome. |
 | `log` | Level, message and context. |
@@ -80,7 +80,8 @@ shape of a text:
 
 - the values of keys that look like secrets, at any depth, for example `password`, `token`, `secret`, `cookie`, `authorization`,
   `api_key`, `remember`, `signature`, `_token`, `set-cookie` and the session cookie's name;
-- no parameter at all of a statement that touches a table with [secret columns](migrations.md#secret-columns);
+- no parameter at all of a statement that touches a table with [secret columns](migrations.md#secret-columns), or that ran before
+  the connection knew which tables have them;
 - password hashes and API tokens anywhere in text, token-like path segments such as `/reset-password/<token>`, and `signature=`
   in links;
 - an encrypted job payload as `[encrypted]`, and files and bytes by their size;
@@ -248,7 +249,7 @@ request, and a red dot after a failed request or a hydration error. A click or `
 | Page | The page on screen and each layer: component, route, controller, query, and every prop with its size and how it arrived. |
 | Layers & regions | The stack of layers and the islands of each, with their status. |
 | Optimistic | Each optimistic change of an action: what it changed and how it ended. |
-| Server | What the server recorded for a request: queries, log entries, events, jobs, mails. |
+| Server | What the server recorded for a request: the request line, then its queries, log entries, events, jobs, mails, notifications, live hints and exceptions. |
 | SSR | The server rendering of the document, and the hydration errors React recovered from. |
 
 The component and the controller have an "open in editor" link through Vite. The bar exists only under the Vite dev server: it

@@ -319,7 +319,9 @@ controller, the [validation](validation.md#uploads) page the rule, and the [form
 
 - **Once.** `store(disk, directory)` uses the token up and moves the file under a random name with the extension of its real
   type. Of two submits that race, exactly one stores the file, and the other gets a 422 at its field. A submit that fails on
-  another field keeps the token usable.
+  another field keeps the token usable. A `directory` that makes no valid key with the file name throws `InvalidKeyError`
+  before the token is used, so the upload still works. If the disk fails after that, the token stays used; once it is a day
+  old, `uploads:prune` removes what is left of the upload.
 - **An image's size.** `await upload.dimensions()` returns the `{ width, height }` of a PNG, JPEG, GIF, WebP or AVIF as a browser
   shows it, with an EXIF turn or an AVIF rotation applied. It reads only the first 256 KB (a ranged read on S3, pinned by the
   ETag like the type check) and decodes nothing; a file that is no image, or whose header is cut off or damaged, gives
@@ -530,7 +532,8 @@ if (!file) abort(404);
   another type or by anything else, is `undefined`. `staged()` also reads the type from the bytes again, and a file that is HTML,
   SVG or XML, or larger than the field allowed, is not returned. On a local disk the bytes arrive once, so there is nothing to swap.
 - **Use it up or drop it.** `store()` uses a kept upload up like any other. `await upload.discard()` deletes the file and the row
-  when the flow ends without storing it (`false` when it was used already).
+  when the flow ends without storing it (`false` when it was used already). If the file cannot be deleted, `discard()` throws:
+  the upload is unusable already, and the next `uploads:prune` deletes file and row.
 - **A new session id drops it.** Whatever gives the session a new id — signing in or out, confirming the password, a second factor, a
   passkey — starts a new session scope, so a flow does not carry over: the uploads kept before expire on their own.
 
@@ -595,8 +598,8 @@ or large files in one session raise the first two. Every open upload counts for 
 run into the limits. A file larger than a limit could ever take gets a 422 with the real maximum, never a 429.
 
 `uploads:prune` deletes every unused upload whose token has expired (`UPLOADS_LIFETIME_MINUTES`) and every upload made more than a day
-ago, used or not: the rows first, then their files. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
-whose form is still open, so it needs `--force`. An upload kept for a later request is spared while it waits, whatever `--hours` says. Unsent files stay on the disk until it runs, so schedule it every hour:
+ago, used or not. It first makes the rows unusable, then deletes each file and only then its row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the uploads disk does not have counts as deleted. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
+whose form is still open, so it needs `--force`. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. An upload kept for a later request is spared while it waits, whatever `--hours` says. Unsent files stay on the disk until it runs, so schedule it every hour:
 
 ```ts title="modules/system/schedule.ts"
 import { defineSchedule } from '@marmeon/scheduler';
@@ -606,7 +609,29 @@ export const schedule = defineSchedule((s) => {
 });
 ```
 
-With a local uploads disk on several servers, each server has its own files: run it on every server, without `onOneServer()`.
+On several servers, give them one shared uploads disk, such as S3 or a shared volume. With a local uploads disk on each server,
+a server counts the files of the others as deleted: the first prune takes their rows, and those files stay for good.
+
+#### MySQL
+
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the uploads table works on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). A target counts and inserts in one
+statement outside any transaction. At the server's default isolation level (REPEATABLE READ) InnoDB locks the rows it counts, so several
+targets at once can deadlock, and InnoDB rolls one back and writes nothing of it; at READ COMMITTED it does not lock them, and the count after
+the insert settles the race. The target treats that like a limit that passed meanwhile: it waits a moment and tries again, a few times, and
+then answers 429 like any target over a limit, never a 500. A session never holds more than `UPLOADS_MAX_OPEN` open uploads with a token, and a token is used
+up exactly once, however many submits race for it. A target that cannot take its own row back after
+repeated deadlocks leaves that row without a token, and the row still counts against the limits, the session's and the one over all sessions, until it expires.
+
+`uploads:prune` and `discard()` work the same way on MySQL as on the other databases: every step is one statement on the uploads connection, which has
+no transactions. The prune marks the rows that qualify in one `UPDATE`, deletes each file, and only then deletes the row. A file that cannot be deleted
+keeps its marked row, which no token resolves, and the next prune takes it; a file that is gone already counts as deleted. A statement that InnoDB picks
+as a deadlock victim runs again, three times in all, and any other error ends the prune with the rows it did not finish still marked.
+
+The table must be exactly what the migration of `make:uploads-table` creates: the same columns and types, text columns that compare byte by
+byte (the sessions `Ab` and `ab` stay two sessions), one unique index on `id`, the same other indexes, no foreign keys, no triggers (a trigger is
+only visible to a role with the `TRIGGER` privilege on the table, see [MySQL](database.md#the-catalog-of-mysql)) and the InnoDB engine. On first
+use the service compares them and refuses a table that differs, before it writes anything, with error [D6](errors.md#server-error-codes) that
+names the first difference and the statement that fixes it.
 
 ### Replacing a file
 
