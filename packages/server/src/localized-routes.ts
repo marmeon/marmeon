@@ -1,7 +1,7 @@
 import type { Router } from '@marmeon/router';
 import type { UrlLocales } from '@marmeon/router/internal';
 import { withCode } from '@marmeon/core/internal';
-import { matchParams, tokenizePattern, withoutLocale } from '@marmeon/router/internal';
+import { asciiLower, matchParams, tokenizePattern, withoutLocale } from '@marmeon/router/internal';
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -63,13 +63,13 @@ export function checkLocalizedRoutes(
     );
   }
 
-  const owned = new Set(urlLocales.supported.map((locale) => locale.toLowerCase()));
+  const owned = new Set(urlLocales.supported.map(asciiLower));
 
   for (const route of router.routes) {
     if (route.localized) continue;
     const segment = route.path.split('/')[1] ?? '';
 
-    if (owned.has(segment.toLowerCase())) {
+    if (owned.has(asciiLower(segment))) {
       throw new Error(
         withCode(
           'H9',
@@ -84,7 +84,7 @@ export function checkLocalizedRoutes(
     for (const route of localized) {
       const segment = withoutLocale(route.path).split('/')[1] ?? '';
 
-      if (segment !== '' && !segment.startsWith(':') && owned.has(segment.toLowerCase())) {
+      if (segment !== '' && !segment.startsWith(':') && owned.has(asciiLower(segment))) {
         throw new Error(
           withCode(
             'H9',
@@ -101,7 +101,7 @@ export function checkLocalizedRoutes(
     const source = variant.generatedFrom;
     const segment = variant.path.split('/')[1] ?? '';
 
-    if (source && owned.has(segment.toLowerCase())) {
+    if (source && owned.has(asciiLower(segment))) {
       throw new Error(
         withCode(
           'H9',

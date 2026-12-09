@@ -87,6 +87,21 @@ describe('the address of the unprefixed locale', () => {
     await expect(send(router, address, '/about', {})).rejects.toMatchObject({ status: 404 });
   });
 
+  it('answers a first segment that only folds to a locale under Unicode rules: the Kelvin sign is no k', async () => {
+    const kelvin = String.fromCodePoint(0x212a);
+    const named = open((Route) => void Route.localized().get('/:name/x', (ctx) => `${ctx.params.locale}|${ctx.params.name}`));
+    const router = web(named);
+
+    router.bindUrlLocales(urlLocales('en', ['en', 'ko']));
+    const address = addressOf(router, '/:locale/:name/x');
+    const own = await send(router, address, '/%E2%84%AAo/x', { name: `${kelvin}o` });
+
+    expect(own.status).toBe(200);
+    expect(await own.text()).toBe(`en|${kelvin}o`);
+    // Its own spelling in ASCII is the locale `ko`: the address without a prefix does not answer it.
+    await expect(send(router, address, '/KO/x', { name: 'KO' })).rejects.toMatchObject({ status: 404 });
+  });
+
   it('takes the rest of the path from the address, and the locale from the mode', async () => {
     const router = bound(
       'de',
@@ -244,6 +259,21 @@ describe('the prefix of the unprefixed locale', () => {
 
         expect(outcome, value).toEqual([status, location]);
       }
+    });
+
+    it('sends the page whose address starts with the Kelvin sign and o to it: that is no spelling of the locale ko', async () => {
+      const kelvin = String.fromCodePoint(0x212a);
+      const router = new Router().load(
+        { group: 'web' },
+        open((Route) => void Route.localized().get('/:name/x', () => 'x')),
+      );
+
+      router.bindUrlLocales(urlLocales('en', ['en', 'ko']));
+      const response = await prefixed(router, '/:locale/:name/x', '/en/%E2%84%AAo/x', { locale: 'en', name: `${kelvin}o` });
+
+      expect(show(response)).toEqual([301, '/%E2%84%AAo/x']);
+      // The ASCII spelling is the locale ko: that page keeps its prefix.
+      expect((await prefixed(router, '/:locale/:name/x', '/en/KO/x', { locale: 'en', name: 'KO' })).status).toBe(200);
     });
 
     it('is the page itself when the address would start with a locale: that page keeps its prefix', async () => {
@@ -502,6 +532,15 @@ describe('namesLocaleSegment()', () => {
   it('is false for another first segment, the root, and a locale further down', () => {
     for (const path of ['/', '', '/about', '/enx', '/x/en', '/fr/x', '/en%2Fx', '//en'])
       expect(namesLocaleSegment(path, supported), path).toBe(false);
+  });
+
+  it('folds ASCII only, as localeKey does: the Kelvin sign is no k', () => {
+    const kelvin = String.fromCodePoint(0x212a);
+
+    expect(namesLocaleSegment('/KO/x', ['ko'])).toBe(true);
+    expect(namesLocaleSegment(`/${encodeURIComponent(kelvin)}o/x`, ['ko'])).toBe(false);
+    expect(namesLocaleSegment(`/${kelvin}o/x`, ['ko'])).toBe(false);
+    expect(namesLocaleSegment('/ko/x', [`${kelvin}o`])).toBe(false);
   });
 
   it('counts a segment that does not decode: fail closed', () => {

@@ -25,7 +25,18 @@ export interface RouteLookup {
 }
 
 /**
- * Whether the first segment of `path` — as a URL has it, encoded — is one of the app's locales, in any case. A segment that does
+ * `text` with its ASCII capitals lower-cased, as `localeKey` of `@marmeon/i18n` folds a locale. `toLowerCase()` would also fold U+212A
+ * (the Kelvin sign) to `k`, so a path would name a locale that no tag is.
+ *
+ * @internal
+ */
+export function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Whether the first segment of `path` — as a URL has it, encoded — is one of the app's locales, in any ASCII case (`KO` is `ko`,
+ * the Kelvin sign is no `k`, as for `localeKey` of `@marmeon/i18n`). A segment that does
  * not decode counts as one: the answer errs towards "named". The address of the locale without a prefix takes no such path, since
  * the locale's own prefix is where that path belongs: the router answers it with a 404 and asks no route of it, and a page
  * whose address without a prefix would start so (a user named `EN`) keeps its prefix (`/de/EN`).
@@ -44,9 +55,9 @@ export function namesLocaleSegment(path: string, supported: readonly string[]): 
     return true;
   }
 
-  const lower = decoded.toLowerCase();
+  const lower = asciiLower(decoded);
 
-  return supported.some((locale) => locale.toLowerCase() === lower);
+  return supported.some((locale) => asciiLower(locale) === lower);
 }
 
 /** @internal A localized pattern without its `/:locale`: the address of the locale that has no prefix, and the one without a locale. */
