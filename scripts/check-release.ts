@@ -560,10 +560,10 @@ export function checkWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/release.yml');
 
   if (!existsSync(file)) return ['.github/workflows/release.yml is missing'];
-  const problems: string[] = [];
   const workflow = readFileSync(file, 'utf8');
-  const code = workflow.replace(/(^|\s)#.*$/gm, '$1'); // comments say what must not happen — read only the YAML
+  const code = workflow.replace(/(^|[ \t])#.*$/gm, '$1'); // comments say what must not happen — read only the YAML
   const where = 'release.yml';
+  const problems: string[] = lineBreakProblems(where, workflow);
 
   if (hidesKeys(code))
     problems.push(`${where}: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text`);
@@ -631,9 +631,9 @@ export function checkWorkflow(repository: string): string[] {
       `${where}: a workflow input — the dist-tag (--tag) and the prerelease flag come from the release-guard outputs alone, nothing the person starting the run types`,
     );
   for (const line of joined(code).split('\n')) {
-    if (/(?<![\w-])--tag(?!="\$DIST_TAG"(?=\s|$))/.test(line) && !/^\s*#/.test(line))
+    if (/(?<![\w-])--tag(?!="\$DIST_TAG"(?=[ \t]|$))/.test(line) && !/^[ \t]*#/.test(line))
       problems.push(`${where}: "${line.trim()}" sets a --tag other than --tag="$DIST_TAG" — the dist-tag is the guard's output`);
-    if (/(?<![\w-])--prerelease(?!="\$PRERELEASE"(?=\s|$))/.test(line) && !/^\s*#/.test(line))
+    if (/(?<![\w-])--prerelease(?!="\$PRERELEASE"(?=[ \t]|$))/.test(line) && !/^[ \t]*#/.test(line))
       problems.push(
         `${where}: "${line.trim()}" sets a --prerelease other than --prerelease="$PRERELEASE" — the flag is the guard's output`,
       );
@@ -669,7 +669,7 @@ export function checkWorkflow(repository: string): string[] {
 
   for (const script of runScripts(code)) {
     if (
-      /(?<!\|)\|(?!\|)/.test(script.replace(/^\s*#.*$/gm, '')) &&
+      /(?<!\|)\|(?!\|)/.test(script.replace(/^[ \t]*#.*$/gm, '')) &&
       !/^\s*set -o pipefail\s*$/.test(script.trim().split('\n')[0] ?? '')
     ) {
       problems.push(
@@ -779,7 +779,7 @@ export function checkWorkflow(repository: string): string[] {
     const builds = name === buildName;
     const releases = name === releaseName;
     const oidc = grants.includes('id-token: write') || /^\s+["']?id-token["']?\s*:\s*["']?write["']?\s*$/m.test(body);
-    const environment = /^ {4}environment:\s*["']?([\w.-]+)["']?\s*(#.*)?$/m.exec(body)?.[1];
+    const environment = /^ {4}environment:\s*["']?([\w.-]+)["']?[ \t]*(#.*)?$/m.exec(body)?.[1];
 
     if (stages && environment !== ENVIRONMENT)
       problems.push(
@@ -859,7 +859,7 @@ export function checkWorkflow(repository: string): string[] {
         for (const script of runScripts(step)) {
           // The trust check names npm in exactly these places (the audience, the exchange path, the hint of its error); nothing else may.
           const forbidden = joined(script)
-            .replace(/^\s*#.*$/gm, '')
+            .replace(/^[ \t]*#.*$/gm, '')
             .split('npm:registry.npmjs.org')
             .join('')
             .split('/-/npm/v1/oidc/token/exchange/package/')
@@ -1458,8 +1458,9 @@ export function checkCiWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/ci.yml');
 
   if (!existsSync(file)) return ['.github/workflows/ci.yml is missing'];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
-  const problems: string[] = [];
+  const text = readFileSync(file, 'utf8');
+  const code = text.replace(/(^|[ \t])#.*$/gm, '$1');
+  const problems: string[] = lineBreakProblems('ci.yml', text);
 
   for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
     if (!/@[0-9a-f]{40}$/.test(action!))
@@ -1602,8 +1603,9 @@ export function checkLabelWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/pr-label.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/pr-label.yml is missing`];
-  const problems: string[] = [];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
+  const text = readFileSync(file, 'utf8');
+  const problems: string[] = lineBreakProblems(where, text);
+  const code = text.replace(/(^|[ \t])#.*$/gm, '$1');
 
   const events = eventsOf(code);
 
@@ -1707,8 +1709,9 @@ export function checkCanaryWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/kysely-canary.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/kysely-canary.yml is missing`];
-  const problems: string[] = [];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
+  const text = readFileSync(file, 'utf8');
+  const problems: string[] = lineBreakProblems(where, text);
+  const code = text.replace(/(^|[ \t])#.*$/gm, '$1');
 
   const events = eventsOf(code);
 
@@ -1866,7 +1869,12 @@ function yamlLines(text: string): string[] {
 
 /** The text of a workflow as {@link CODEQL_SHAPE} lists it: no comments, no blank lines, no trailing blanks, the SHAs as `<sha>`. */
 function shapeOf(code: string): string[] {
-  return yamlLines(code).map((line) => line.replace(/@[0-9a-f]{40}\b/g, '@<sha>'));
+  return yamlLines(code).map(maskShas);
+}
+
+/** A full SHA as `@<sha>`. A literal `@<sha>` in the file is a movable ref name: it must not read as a pinned SHA, so it stays unequal to the shape. */
+function maskShas(line: string): string {
+  return line.replaceAll('@<sha>', '@<sha, literal>').replace(/@[0-9a-f]{40}\b/g, '@<sha>');
 }
 
 /**
@@ -1882,6 +1890,19 @@ function nonAsciiProblems(where: string, text: string): string[] {
 }
 
 /**
+ * A comment strip reads `.` up to a line feed only and a space as a blank or a tab; libyaml also breaks a line at U+0085, U+2028,
+ * U+2029 and a lone carriage return, and a no-break or other Unicode space is no space to YAML or bash, so text behind one of them
+ * could be a step or a command the checks never read. For the workflows that carry legitimate non-ASCII comments.
+ */
+function lineBreakProblems(where: string, text: string): string[] {
+  return /[\u0085\u2028\u2029\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\v\f]|\r(?!\n)|[^]\uFEFF/.test(text)
+    ? [
+        `${where}: a character that is no plain line break or space for YAML and bash (U+0085, U+2028, U+2029, a carriage return without a line feed, a no-break or other Unicode space, a form feed, a vertical tab, a byte order mark inside the file) — a comment could hide a line`,
+      ]
+    : [];
+}
+
+/**
  * The text of a workflow as {@link LINEAR_RELEASE_SHAPE} lists it. A `run: |` block is a block scalar: its lines are bash, `#` is no
  * comment there, so they are kept as they stand (the one `#` of `${TAG#v}` is in the shape). Every other line is cut like {@link shapeOf}.
  */
@@ -1891,22 +1912,29 @@ function linearShapeOf(text: string): string[] {
   let block: number | undefined;
 
   if (lines.at(-1) === '') lines.pop();
-  for (const raw of lines) {
+  for (const [index, raw] of lines.entries()) {
     const indent = /^[ ]*/.exec(raw)![0].length;
 
     if (block !== undefined) {
-      if (raw.trim() === '' || indent > block) {
+      const comment = raw.trim().startsWith('#');
+      const next = lines.slice(index + 1).find((line) => line.trim() !== '' && !line.trim().startsWith('#'));
+      // libyaml ends the scalar at a comment or tab-indented line that is not indented deeper, and refuses what follows it if that is.
+      const breaksTheBlock =
+        /^ *\t/.test(raw) || (comment && indent <= block && next !== undefined && /^ */.exec(next)![0].length > block);
+
+      if (raw.trim() === '' || indent > block || breaksTheBlock) {
         result.push(raw);
         continue;
       }
 
+      if (comment) continue;
       block = undefined;
     }
 
     const line = raw.replace(/(^|[ \t])#.*$/, '$1').replace(/[ \t\r]+$/, '');
 
     if (/^\s*$/.test(line)) continue;
-    result.push(line.replace(/@[0-9a-f]{40}\b/g, '@<sha>'));
+    result.push(maskShas(line));
     if (/^\s*(?:- )?run: \|$/.test(line)) block = indent;
   }
 
@@ -2260,8 +2288,9 @@ export function checkApiLabelWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/api-label.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/api-label.yml is missing`];
-  const problems: string[] = [];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
+  const text = readFileSync(file, 'utf8');
+  const problems: string[] = lineBreakProblems(where, text);
+  const code = text.replace(/(^|[ \t])#.*$/gm, '$1');
 
   const events = eventsOf(code);
 
