@@ -117,7 +117,7 @@ export class StartSession {
 
       try {
         try {
-          settled = await this.#session.settle();
+          settled = await this.#session.settle({ until: lock?.until });
         } catch (error) {
           // The settlement itself threw (a programming error): nothing of the new session holds, and the browser keeps no id of it.
           this.#expireCookies(ctx, cookie, this.#session.boundCookies, true);
@@ -164,7 +164,7 @@ export class StartSession {
           ctx.cookies.set(cookie, this.#session.id, { secure, sameSite });
       } else if (settled.outcome === 'not-written' && settled.abandoned) {
         this.#logger.warn(
-          'The session was not saved: other requests of the same session wrote it on every attempt — Route.block() serialises such a route',
+          'The session was not saved: other requests of the same session kept writing it until this request gave up — Route.block() serialises such a route',
           {
             route: ctx.route?.routeName ?? ctx.route?.path,
           },
@@ -231,7 +231,7 @@ export class StartSession {
    * locks), keyed by the session's store key (never its id). Nothing to lock without a session cookie: a new session is
    * nobody else's.
    */
-  async #block(ctx: HttpContext, id: string | undefined): Promise<{ release(): Promise<boolean> } | undefined> {
+  async #block(ctx: HttpContext, id: string | undefined): Promise<{ release(): Promise<boolean>; until: number } | undefined> {
     const blocking = ctx.route?.blocking;
 
     if (!blocking || !id || !SESSION_ID.test(id)) return undefined;
@@ -254,7 +254,9 @@ export class StartSession {
       throw new HttpError(423, undefined, { 'retry-after': String(Math.ceil(blocking.lockSeconds)) });
     }
 
-    return lock;
+    // The write-back stops starting rounds at 80 % of the lock's life: that keeps a distance to the lock's end (past it, the next
+    // blocked request would read the session unsaved), but a round that hangs in the store can still run past it.
+    return { release: () => lock.release(), until: performance.now() + blocking.lockSeconds * 800 };
   }
 
   /** After the response: now and then, clean up expired sessions — the client does not wait for it. */

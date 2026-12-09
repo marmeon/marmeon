@@ -20,7 +20,7 @@ const STALE_GUARD_MS = 2_000;
 /** What `#create` leaves behind when the process dies between its write and its cleanup: `<key>.<uuid>.tmp`. */
 const OWN_TEMPORARY = new RegExp(`${SESSION_KEY.source.slice(0, -1)}\\.[0-9a-f-]{36}\\.tmp$`);
 
-/** Longer than this waiting for one session's guard is a bug (or a dead disk), not contention. */
+/** A call that has not got one session's guard after this long (queue included) fails — overload or a dead disk, not a wait for ever. */
 const GUARD_TIMEOUT_MS = 10_000;
 
 /**

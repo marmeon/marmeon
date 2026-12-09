@@ -649,6 +649,54 @@ describe('StartSession and shared caches', () => {
     expect(await (await send('/count')).json()).toMatchObject({ visits: 7 }); // 1 + 5 + this one
   });
 
+  it('block(): hands the end of its lock to the settlement — the write-back gives up before the lock does; other routes pass none', async () => {
+    const { send } = await boot({}, {}, { providers: [CacheServiceProvider] });
+    const settle = vi.spyOn(Session.prototype, 'settle');
+
+    try {
+      await send('/count');
+      const before = performance.now();
+
+      await send('/slow/blocked', { method: 'POST' }); // lock: 2 s
+      const after = performance.now();
+      const { until } = settle.mock.calls.at(-1)![0] as { until: number };
+
+      // 80 % of the 2 s lock, counted from when it was taken: before the lock's end, and not in the past.
+      expect(until).toBeGreaterThan(before + 1_600);
+      expect(until).toBeLessThanOrEqual(after + 1_600);
+      await send('/slow', { method: 'POST' });
+      expect(settle.mock.calls.at(-1)![0]).toEqual({ until: undefined });
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
+  it('block(): the end handed on is counted from when the lock was got, not from the request’s start — a second request waited for it', async () => {
+    const { send } = await boot({}, {}, { providers: [CacheServiceProvider] });
+    const original = Session.prototype.settle;
+    const settledAt: number[] = [];
+    const settle = vi.spyOn(Session.prototype, 'settle').mockImplementation(function (this: Session, ...args) {
+      settledAt.push(performance.now());
+
+      return original.apply(this, args);
+    });
+
+    try {
+      await send('/count');
+      settle.mockClear();
+      settledAt.length = 0;
+      await Promise.all([send('/slow/blocked', { method: 'POST' }), send('/slow/blocked', { method: 'POST' })]);
+      const [first, second] = settle.mock.calls.map(([argument]) => (argument as { until: number }).until);
+
+      // The second request got the lock after the first had saved: its end lies after the first's save plus the same span.
+      expect(settledAt).toHaveLength(2);
+      expect(first).toBeLessThan(second!);
+      expect(second).toBeGreaterThan(settledAt[0]! + 1_600);
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
   it('without block(): concurrent read-modify-writes of one key — the last write wins (the compare-and-set merges, it cannot add)', async () => {
     const { send } = await boot({}, {}, { providers: [CacheServiceProvider] });
 
