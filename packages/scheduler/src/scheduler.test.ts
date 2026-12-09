@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { Cache, CacheServiceProvider } from '@marmeon/cache';
 import { CACHE_MIGRATION, MemoryStore, StoreCache } from '@marmeon/cache/internal';
@@ -333,10 +334,10 @@ describe('the schedule', () => {
 
     await connections.transaction(async () => {
       expect(inTransaction()).toBe(true);
-      const ticked = await scheduler.tick(clock.now());
+      const ticked = (await scheduler.tick(clock.now())).runs;
 
       await Promise.all(ticked.map((run) => run.done));
-      const again = await scheduler.tick(clock.travel({ minutes: 1 }));
+      const again = (await scheduler.tick(clock.travel({ minutes: 1 }))).runs;
 
       await Promise.all(again.map((run) => run.done));
     });
@@ -569,7 +570,7 @@ describe('missed runs (catchUp)', () => {
       tick: async () => {
         if (++ticks === 5) stop.abort();
 
-        return [];
+        return { runs: [], held: [] };
       },
     } as unknown as Scheduler;
     const worker = new ScheduleWorker(counting, { now: () => Number.NaN }, log, app.container.make(Redactor));
@@ -607,7 +608,7 @@ describe('missed runs (catchUp)', () => {
       },
     };
     const worker = new ScheduleWorker(
-      { tick: async () => [] } as unknown as Scheduler,
+      { tick: async () => ({ runs: [], held: [] }) } as unknown as Scheduler,
       stepping,
       log,
       app.container.make(Redactor),
@@ -668,22 +669,522 @@ describe('missed runs (catchUp)', () => {
   });
 });
 
+/** A cache whose writes of the keys in `failing` are refused — the cache of a scheduler that loses it for a moment. */
+class FlakyCache extends StoreCache {
+  readonly failing = new Set<string>();
+  /** What a refused write rejects with: an error, a string, an object without a prototype. */
+  reason: () => unknown = () => new Error('the cache refused the write');
+  /** The keys whose write lands in the store and is then reported as failed. */
+  readonly landing = new Set<string>();
+  /** The keys whose read is refused. */
+  readonly unreadable = new Set<string>();
+  /** The keys that become unreadable when their write is refused: a cache that is down. */
+  readonly breaking = new Set<string>();
+
+  constructor() {
+    const store = new MemoryStore();
+
+    super({ store, locks: store });
+  }
+
+  override async put(key: string, value: unknown, ttl?: Parameters<StoreCache['put']>[2]): Promise<void> {
+    if (this.landing.has(key)) await super.put(key, value, ttl);
+    if (this.breaking.has(key)) this.unreadable.add(key);
+    if (this.failing.has(key)) throw this.reason();
+    await super.put(key, value, ttl);
+  }
+
+  override get<T>(key: string): Promise<T | undefined> {
+    return this.unreadable.has(key) ? Promise.reject(new Error('the cache refused the read')) : super.get<T>(key);
+  }
+}
+
+const SHARED_KEY = 'schedule:last-tick';
+const hostKey = () => `schedule:last-tick:${hostname()}`;
+
+describe('a last tick that cannot be written', () => {
+  /** One tick of the loop (`continuing`) or of `schedule:run`; waits for the runs. A rejected tick fails the test. */
+  async function tickAt(scheduler: Scheduler, iso: string, continuing = false) {
+    const ticked = await scheduler.tick(at(iso), { continuing });
+
+    await Promise.all(ticked.runs.map((run) => run.done));
+
+    return ticked;
+  }
+
+  const modes = [
+    ['the loop of schedule:work', true],
+    ['schedule:run', false],
+  ] as const;
+
+  describe.each(modes)('%s', (_mode, continuing) => {
+    it('a task without onOneServer runs exactly once when the write of one tick fails', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', continuing);
+      cache.failing.add(hostKey());
+      await tickAt(scheduler, '2026-10-05T10:01:00Z', continuing);
+      cache.failing.clear();
+      await tickAt(scheduler, '2026-10-05T10:02:00Z', continuing);
+      await tickAt(scheduler, '2026-10-05T10:03:00Z', continuing);
+      expect(runs.count('hourly')).toBe(1);
+      await app.shutdown();
+    });
+
+    it('a catchUp(skip) task is not held back when the write fails: it runs once, on time', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app, log } = await boot(
+        defineSchedule((s) => void s.call(CountRun).hourlyAt(1).catchUp('skip').name('skipping')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', continuing);
+      cache.failing.add(hostKey());
+      const { held } = await tickAt(scheduler, '2026-10-05T10:01:00Z', continuing);
+
+      expect({ runs: runs.count('skipping'), held }).toEqual({ runs: 1, held: [] });
+      expect(log.entries.filter((entry) => entry.level === 'error')).toEqual([
+        {
+          level: 'error',
+          message: `The scheduler could not write ${hostKey()}.`,
+          context: { channel: 'schedule', exception: 'Error: the cache refused the write' },
+        },
+      ]);
+      cache.failing.clear();
+      await tickAt(scheduler, '2026-10-05T10:02:00Z', continuing);
+      await tickAt(scheduler, '2026-10-05T10:03:00Z', continuing);
+      expect(runs.count('skipping')).toBe(1);
+      await app.shutdown();
+    });
+
+    it('with nothing stored on the very first tick, a failed write does not hold the task back', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).hourlyAt(0).name('hourly')),
+        { cache },
+      );
+
+      cache.failing.add(SHARED_KEY).add(hostKey());
+      const { held } = await tickAt(scheduler, '2026-10-05T10:00:00Z', continuing);
+
+      expect({ runs: runs.count('hourly'), held }).toEqual({ runs: 1, held: [] });
+      await app.shutdown();
+    });
+
+    it('a write that rejects with a string, or with an object that cannot be printed, is logged and the runs start', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app, log } = await boot(
+        defineSchedule((s) => void s.call(CountRun).everyMinute().name('every-minute').catchUp('skip')),
+        { cache },
+      );
+
+      cache.failing.add(hostKey());
+      cache.reason = () => 'plain string refusal';
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', continuing);
+      cache.reason = () => Object.create(null) as unknown;
+      await tickAt(scheduler, '2026-10-05T10:01:00Z', continuing);
+      expect(runs.count('every-minute')).toBe(2);
+      expect(log.entries.filter((entry) => entry.level === 'error').map((entry) => entry.context.exception)).toEqual([
+        'plain string refusal',
+        'an error that cannot be shown',
+      ]);
+      await app.shutdown();
+    });
+  });
+
+  describe('the loop of schedule:work', () => {
+    it('a write that fails for three hours does not stop an hourly task or run it more often: three runs', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => {
+          s.call(CountRun).cron('1 * * * *').name('local');
+          s.call(CountRun).cron('1 * * * *').name('shared').onOneServer();
+        }),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', true);
+      cache.failing.add(SHARED_KEY).add(hostKey());
+      for (let minute = 1; minute < 180; minute++) await tickAt(scheduler, new Date(START + minute * MINUTE).toISOString(), true);
+      expect([runs.count('local'), runs.count('shared')]).toEqual([3, 3]);
+      await app.shutdown();
+    });
+
+    it('a read that fails starts nothing; the next tick catches that minute up exactly once', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', true);
+      cache.unreadable.add(hostKey());
+      await expect(tickAt(scheduler, '2026-10-05T10:01:00Z', true)).rejects.toThrow('the cache refused the read');
+      expect(runs.count('hourly')).toBe(0);
+      cache.unreadable.clear();
+      await tickAt(scheduler, '2026-10-05T10:02:00Z', true);
+      await tickAt(scheduler, '2026-10-05T10:03:00Z', true);
+      expect(runs.count('hourly')).toBe(1);
+      await app.shutdown();
+    });
+
+    it('the loop starts the hourly run of every hour while the write fails, with a stored start value: never held back', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, clock, runs, app, log } = await boot(
+        defineSchedule((s) => void s.call(CountRun).hourlyAt(0).name('hourly')),
+        { cache },
+      );
+
+      await cache.put(hostKey(), START - MINUTE);
+      cache.failing.add(hostKey());
+      clock.freeze(at('2026-10-05T09:59:30Z'));
+      const worker = new ScheduleWorker(scheduler, clock, log, app.container.make(Redactor));
+      const stop = new AbortController();
+      let ticks = 0;
+
+      await worker.run({
+        signal: stop.signal,
+        sleep: async (ms) => {
+          clock.travel({ milliseconds: ms });
+          await Promise.resolve();
+        },
+        // 10:00 to 13:00: four hours are due.
+        onTick: () => {
+          if (++ticks === 181) stop.abort();
+        },
+      });
+      expect(await worker.drain(1)).toBe(true);
+      expect(runs.count('hourly')).toBe(4);
+      await app.shutdown();
+    });
+
+    it('cache.forget of both keys while the loop runs: the next tick catches up the missed run exactly once', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => {
+          s.call(CountRun).hourlyAt(5).name('local');
+          s.call(CountRun).hourlyAt(5).name('shared').onOneServer();
+        }),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', true);
+      await cache.forget(SHARED_KEY);
+      await cache.forget(hostKey());
+      await tickAt(scheduler, '2026-10-05T10:10:00Z', true);
+      await tickAt(scheduler, '2026-10-05T10:11:00Z', true);
+      expect([runs.count('local'), runs.count('shared')]).toEqual([1, 1]);
+      await app.shutdown();
+    });
+
+    it('another server moved the shared key past what this process ticked: nothing is caught up from the older minute', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).hourlyAt(5).name('shared').onOneServer()),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z', true);
+      await cache.put(SHARED_KEY, at('2026-10-05T10:06:00Z'));
+      await tickAt(scheduler, '2026-10-05T10:10:00Z', true);
+      expect(runs.count('shared')).toBe(0);
+      await app.shutdown();
+    });
+
+    it('a tick for an earlier minute does not lower what this process ticked', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).hourlyAt(7).name('local')),
+        { cache },
+      );
+
+      cache.failing.add(SHARED_KEY).add(hostKey());
+      await tickAt(scheduler, '2026-10-05T10:10:00Z', true);
+      await tickAt(scheduler, '2026-10-05T10:05:00Z', true);
+      await tickAt(scheduler, '2026-10-05T10:20:00Z', true);
+      expect(runs.count('local')).toBe(0);
+      await app.shutdown();
+    });
+
+    it('counts the runs of a tick with a failed write as running, and drain waits for them', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, clock, gate, app, log } = await boot(
+        defineSchedule((s) => void s.call(SlowTask).everyMinute().name('slow')),
+        { cache },
+      );
+
+      cache.failing.add(SHARED_KEY).add(hostKey());
+      clock.freeze(at('2026-10-05T09:59:30Z'));
+      const worker = new ScheduleWorker(scheduler, clock, log, app.container.make(Redactor));
+      const stop = new AbortController();
+      let sleeps = 0;
+      const ticks: number[] = [];
+
+      await worker.run({
+        signal: stop.signal,
+        sleep: async (ms) => {
+          // Bounded, so a loop that never reports its tick ends the test instead of hanging it.
+          if (++sleeps > 3) stop.abort();
+          clock.travel({ milliseconds: ms });
+          await Promise.resolve();
+        },
+        onTick: (minute) => {
+          ticks.push(minute);
+          stop.abort();
+        },
+      });
+      expect({ ticks: ticks.length, running: worker.running }).toEqual({ ticks: 1, running: 1 });
+      let ended = false;
+      const drained = worker.drain(3600).then((result) => ((ended = true), result));
+
+      await vi.waitFor(() => expect(gate.running).toBe(1));
+      expect(ended).toBe(false);
+      gate.open();
+      expect(await drained).toBe(true);
+      await app.shutdown();
+    });
+  });
+
+  describe('schedule:run', () => {
+    const hourly = defineSchedule((s) => {
+      s.call(CountRun).cron('1 * * * *').name('shared').onOneServer();
+      s.call(CountRun).cron('1 * * * *').name('local');
+    });
+
+    it.each([
+      ['the shared key', SHARED_KEY, 'shared', 'local'],
+      ['the host key', hostKey(), 'local', 'shared'],
+    ])(
+      'only the write of %s fails: its tasks are held back until a write works, the others start at once',
+      async (_name, key, held, started) => {
+        const cache = new FlakyCache();
+        const { scheduler, runs, app } = await boot(hourly, { cache });
+
+        await tickAt(scheduler, '2026-10-05T10:00:00Z');
+        cache.failing.add(key);
+        const ticked = await tickAt(scheduler, '2026-10-05T10:01:00Z');
+
+        expect([runs.count(held), runs.count(started)]).toEqual([0, 1]);
+        expect(ticked.held).toEqual([{ task: held, dueAt: at('2026-10-05T10:01:00Z') }]);
+        cache.failing.clear();
+        await tickAt(scheduler, '2026-10-05T10:02:00Z');
+        await tickAt(scheduler, '2026-10-05T10:03:00Z');
+        expect([runs.count(held), runs.count(started)]).toEqual([1, 1]);
+        await app.shutdown();
+      },
+    );
+
+    it('a held run that is caught up later is a catch-up run of the minute it was held in', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, app } = await boot(hourly, { cache });
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(hostKey());
+      await tickAt(scheduler, '2026-10-05T10:01:00Z');
+      cache.failing.clear();
+      const later = await scheduler.tick(at('2026-10-05T10:02:00Z'));
+      const results = await Promise.all(later.runs.map((run) => run.done));
+
+      expect(results.map((result) => [result.task, result.reason, result.dueAt])).toEqual([
+        ['local', 'catch-up', at('2026-10-05T10:01:00Z')],
+      ]);
+      await app.shutdown();
+    });
+
+    it('both writes fail with stored values: every task is held back, the log names both keys and the tasks under each', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app, log } = await boot(
+        defineSchedule((s) => {
+          s.call(CountRun).cron('1 * * * *').name('shared-one').onOneServer();
+          s.call(CountRun).cron('1 * * * *').name('shared-two').onOneServer();
+          s.call(CountRun).cron('1 * * * *').name('local');
+        }),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(SHARED_KEY).add(hostKey());
+      const ticked = await tickAt(scheduler, '2026-10-05T10:01:00Z');
+
+      expect(ticked.held.map((entry) => entry.task)).toEqual(['shared-one', 'shared-two', 'local']);
+      expect(runs.entries).toHaveLength(0);
+      expect(log.entries.filter((entry) => entry.level === 'error').map((entry) => entry.message)).toEqual([
+        `The scheduler could not write ${SHARED_KEY}. Held until a write of ${SHARED_KEY} succeeds: shared-one, shared-two.`,
+        `The scheduler could not write ${hostKey()}. Held until a write of ${hostKey()} succeeds: local.`,
+      ]);
+      await app.shutdown();
+    });
+
+    it('a write that lands before the cache reports it failed does not lose the run: the key is read again', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.landing.add(hostKey());
+      cache.failing.add(hostKey());
+      const ticked = await tickAt(scheduler, '2026-10-05T10:01:00Z');
+
+      expect({ runs: runs.count('hourly'), held: ticked.held }).toEqual({ runs: 1, held: [] });
+      cache.failing.clear();
+      await tickAt(scheduler, '2026-10-05T10:02:00Z');
+      expect(runs.count('hourly')).toBe(1);
+      await app.shutdown();
+    });
+
+    it('a read that fails after the write failed keeps the task held back; a later write lets it run exactly once', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(hostKey());
+      cache.breaking.add(hostKey());
+      const ticked = await tickAt(scheduler, '2026-10-05T10:01:00Z');
+
+      expect({ held: ticked.held.map((entry) => entry.task), runs: runs.count('hourly') }).toEqual({ held: ['hourly'], runs: 0 });
+      cache.failing.clear();
+      cache.breaking.clear();
+      cache.unreadable.clear();
+      await tickAt(scheduler, '2026-10-05T10:02:00Z');
+      await tickAt(scheduler, '2026-10-05T10:03:00Z');
+      expect(runs.count('hourly')).toBe(1);
+      await app.shutdown();
+    });
+
+    it('a held catch-up run is held with the minute it missed and runs later as a catch-up', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(hostKey());
+      const ticked = await tickAt(scheduler, '2026-10-05T10:05:00Z');
+
+      expect(ticked.held).toEqual([{ task: 'hourly', dueAt: at('2026-10-05T10:01:00Z') }]);
+      cache.failing.clear();
+      const later = await tickAt(scheduler, '2026-10-05T10:06:00Z');
+
+      expect(later.runs.map((run) => [run.reason, run.dueAt])).toEqual([['catch-up', at('2026-10-05T10:01:00Z')]]);
+      await app.shutdown();
+    });
+
+    it('a write that fails over several ticks holds the task every time; it runs exactly once when a write works', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(hostKey());
+      for (const iso of ['10:01', '10:02', '10:03']) {
+        const ticked = await tickAt(scheduler, `2026-10-05T${iso}:00Z`);
+
+        expect(ticked.held.map((entry) => entry.task)).toEqual(['hourly']);
+      }
+
+      expect(runs.count('hourly')).toBe(0);
+      cache.failing.clear();
+      await tickAt(scheduler, '2026-10-05T10:04:00Z');
+      await tickAt(scheduler, '2026-10-05T10:05:00Z');
+      expect(runs.count('hourly')).toBe(1);
+      await app.shutdown();
+    });
+
+    it('a task with a secret in its name is logged masked while it is held back', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, app, log } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('sync marmeon_session=s3ss10nvalue')),
+        { cache },
+      );
+
+      app.container.make(Redactor).addKeys('marmeon_session');
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(hostKey());
+      cache.reason = () => new Error('the cache refused Cookie: a=1; marmeon_session=s3ss10nvalue');
+      await tickAt(scheduler, '2026-10-05T10:01:00Z');
+      const logged = JSON.stringify(log.entries);
+
+      expect(logged, `the session id reached the log: ${logged}`).not.toContain('s3ss10nvalue');
+      expect(log.entries.filter((entry) => entry.level === 'error')).toEqual([
+        {
+          level: 'error',
+          message: `The scheduler could not write ${hostKey()}. Held until a write of ${hostKey()} succeeds: sync marmeon_session=[redacted].`,
+          context: { channel: 'schedule', exception: 'Error: the cache refused Cookie: [redacted]; marmeon_session=[redacted]' },
+        },
+      ]);
+      await app.shutdown();
+    });
+
+    it('a rejection that cannot be printed does not reject the tick after a run started', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => {
+          s.call(CountRun).cron('1 * * * *').name('held');
+          s.call(CountRun).cron('1 * * * *').name('shared').onOneServer().catchUp('skip');
+        }),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.failing.add(hostKey()).add(SHARED_KEY);
+      cache.reason = () => Object.create(null) as unknown;
+      const ticked = await scheduler.tick(at('2026-10-05T10:01:00Z'));
+
+      await Promise.all(ticked.runs.map((run) => run.done));
+      expect({ shared: runs.count('shared'), held: ticked.held.map((entry) => entry.task) }).toEqual({
+        shared: 1,
+        held: ['held'],
+      });
+      await app.shutdown();
+    });
+
+    it('a write that throws before it returns does not reject the tick', async () => {
+      const cache = new FlakyCache();
+      const { scheduler, runs, app } = await boot(
+        defineSchedule((s) => void s.call(CountRun).cron('1 * * * *').name('hourly').catchUp('skip')),
+        { cache },
+      );
+
+      await tickAt(scheduler, '2026-10-05T10:00:00Z');
+      cache.put = () => {
+        throw new Error('thrown at once');
+      };
+
+      await expect(scheduler.tick(at('2026-10-05T10:01:00Z'))).resolves.toBeDefined();
+      expect(runs.count('hourly')).toBe(1);
+      await app.shutdown();
+    });
+  });
+});
+
 describe('withoutOverlapping', () => {
   it('a task that runs three minutes, due every minute, never runs twice at once — the ticks go on meanwhile', async () => {
     const { scheduler, clock, gate, runs, app } = await boot(
       defineSchedule((s) => void s.call(SlowTask).everyMinute().withoutOverlapping()),
     );
-    const started = await scheduler.tick(clock.now());
+    const started = (await scheduler.tick(clock.now())).runs;
     const results: TaskResult[] = [];
 
     for (let minute = 1; minute <= 3; minute++) {
-      for (const run of await scheduler.tick(clock.travel({ minutes: 1 }))) results.push(await run.done);
+      for (const run of (await scheduler.tick(clock.travel({ minutes: 1 }))).runs) results.push(await run.done);
     }
 
     expect(results.map((result) => result.skipped)).toEqual(['overlapping', 'overlapping', 'overlapping']);
     gate.open();
     expect((await started[0]!.done).outcome).toBe('ran');
-    for (const run of await scheduler.tick(clock.travel({ minutes: 1 }))) expect((await run.done).outcome).toBe('ran');
+    for (const run of (await scheduler.tick(clock.travel({ minutes: 1 }))).runs) expect((await run.done).outcome).toBe('ran');
     expect(gate.most).toBe(1);
     expect(runs.count('slow')).toBe(2);
     await app.shutdown();
@@ -705,7 +1206,7 @@ describe('withoutOverlapping', () => {
     );
 
     expect(scheduler.tasks.map((task) => task.definition.overlapSeconds)).toEqual([1800, 86_400]);
-    const runs = await scheduler.tick(clock.now());
+    const runs = (await scheduler.tick(clock.now())).runs;
 
     gate.open();
     await Promise.all(runs.map((run) => run.done));
@@ -762,8 +1263,10 @@ describe('withoutOverlapping', () => {
     );
 
     await scheduler.tick(clock.now());
+    // `tick` resolves when the run has started, not when it holds its overlap lock: let it take the lock before releaseHeld().
+    await vi.waitFor(() => expect(gate.running).toBe(1));
     await scheduler.releaseHeld();
-    const [next] = await scheduler.tick(clock.travel({ minutes: 1 }));
+    const [next] = (await scheduler.tick(clock.travel({ minutes: 1 }))).runs;
 
     gate.open();
     expect((await next!.done).outcome).toBe('ran');
@@ -780,7 +1283,7 @@ describe('onOneServer', () => {
 
     for (let minute = 0; minute < 3; minute++) {
       const time = START + minute * MINUTE;
-      const runs = [...(await one.scheduler.tick(time)), ...(await two.scheduler.tick(time))];
+      const runs = [...(await one.scheduler.tick(time)).runs, ...(await two.scheduler.tick(time)).runs];
       const results = await Promise.all(runs.map((run) => run.done));
 
       expect(results.map((result) => result.outcome).sort()).toEqual(['ran', 'skipped']);
@@ -896,7 +1399,7 @@ describe('events', () => {
     const { scheduler, events, app, clock } = await withEvents(
       defineSchedule((s) => void s.call(FailingTask).everyMinute().name('failing')),
     );
-    const runs = await scheduler.tick(clock.now());
+    const runs = (await scheduler.tick(clock.now())).runs;
     const [result] = await Promise.all(runs.map((run) => run.done));
 
     expect(result).toMatchObject({ task: 'failing', outcome: 'failed' });
@@ -920,7 +1423,7 @@ describe('events', () => {
         listeners: [listen(ScheduledTaskFailed, Alert)],
       },
     );
-    const [result] = await Promise.all((await scheduler.tick(clock.now())).map((run) => run.done));
+    const [result] = await Promise.all((await scheduler.tick(clock.now())).runs.map((run) => run.done));
 
     expect(result).toMatchObject({ task: 'failing', outcome: 'failed' });
     expect((thrown[0] as Error).message).toBe('the report service is down');
@@ -942,7 +1445,7 @@ describe('events', () => {
       { providers: [ReportingProvider] },
     );
 
-    await Promise.all((await scheduler.tick(clock.now())).map((run) => run.done));
+    await Promise.all((await scheduler.tick(clock.now())).runs.map((run) => run.done));
     await app.container.make(ErrorReports).flush();
     expect(reported).toMatchObject([
       { source: 'schedule', error: { message: 'the report service is down' }, context: { task: 'failing' } },
@@ -980,7 +1483,7 @@ describe('events', () => {
 
     // What the session package does at boot: the session cookie's name joins the app's Redactor.
     app.container.make(Redactor).addKeys('marmeon_session');
-    await Promise.all((await scheduler.tick(clock.now())).map((run) => run.done));
+    await Promise.all((await scheduler.tick(clock.now())).runs.map((run) => run.done));
     // The loop of schedule:work, with the app's Redactor: a tick that fails (the cache is down) is logged and the loop goes on.
     const stop = new AbortController();
     const failing = { tick: () => Promise.reject(new Error(`the cache refused ${leaky}`)) } as unknown as Scheduler;
@@ -1025,8 +1528,9 @@ describe('events', () => {
       schedule: ModuleDefinition['schedule'],
       command: 'schedule:run' | 'schedule:test' | 'schedule:list',
       args: string[] = [],
+      cache?: Cache,
     ) {
-      const { app, scheduler } = await boot(schedule);
+      const { app, scheduler } = await boot(schedule, { cache });
 
       app.container.make(Redactor).addKeys('marmeon_session');
       const out: string[] = [];
@@ -1062,6 +1566,31 @@ describe('events', () => {
           .everyMinute()
           .name(name);
       });
+
+    it('schedule:run names a task held back for a failed last-tick write, masked, and exits with 1 even when nothing else is due', async () => {
+      const cache = new FlakyCache();
+      const hourly = defineSchedule((s) => void s.call(CountRun).hourlyAt(0).name('sync marmeon_session=s3ss10nvalue'));
+
+      await cache.put(hostKey(), START - MINUTE);
+      cache.failing.add(hostKey());
+      const { code, text } = await print(hourly, 'schedule:run', [], cache);
+
+      expect(code).toBe(1);
+      expect(text).toContain('sync marmeon_session=[redacted]: held back until the last tick can be written');
+      expect(text).not.toContain('s3ss10nvalue');
+      expect(text).not.toContain('No scheduled tasks are due.');
+    });
+
+    it('schedule:run with a failed last-tick write and nothing held back runs the tasks and exits with 0', async () => {
+      const cache = new FlakyCache();
+      const hourly = defineSchedule((s) => void s.call(CountRun).hourlyAt(0).name('hourly'));
+
+      cache.failing.add(hostKey());
+      const { code, text } = await print(hourly, 'schedule:run', [], cache);
+
+      expect(code).toBe(0);
+      expect(text).toContain('hourly: ');
+    });
 
     it.each(['schedule:run', 'schedule:test'] as const)('%s masks a secret in the error', async (command) => {
       const { code, text } = await print(
@@ -1153,8 +1682,8 @@ describe('events', () => {
         s.call(SlowTask).everyMinute().name('slow').withoutOverlapping();
       }),
     );
-    const first = await scheduler.tick(clock.now());
-    const second = await scheduler.tick(clock.travel({ minutes: 1 }));
+    const first = (await scheduler.tick(clock.now())).runs;
+    const second = (await scheduler.tick(clock.travel({ minutes: 1 }))).runs;
 
     await Promise.all(second.map((run) => run.done));
     gate.open();
@@ -1199,8 +1728,8 @@ describe('the schedule.task channel', () => {
     const off = channels.subscribe(one.app, 'schedule.task', { end: (message) => void ended.push(message) });
 
     try {
-      await Promise.all((await one.scheduler.tick(one.clock.now())).map((run) => run.done));
-      await Promise.all((await other.scheduler.tick(other.clock.now())).map((run) => run.done));
+      await Promise.all((await one.scheduler.tick(one.clock.now())).runs.map((run) => run.done));
+      await Promise.all((await other.scheduler.tick(other.clock.now())).runs.map((run) => run.done));
     } finally {
       off();
     }
@@ -1250,7 +1779,8 @@ describe('s.job()', () => {
     const outcomes: string[] = [];
 
     for (let minute = 0; minute < 3; minute++) {
-      for (const run of await scheduler.tick(clock.now() + minute * MINUTE)) outcomes.push((await run.done).skipped ?? 'queued');
+      for (const run of (await scheduler.tick(clock.now() + minute * MINUTE)).runs)
+        outcomes.push((await run.done).skipped ?? 'queued');
     }
 
     expect(outcomes).toEqual(['queued', 'job-waiting', 'job-waiting']);
@@ -1267,7 +1797,8 @@ describe('s.job()', () => {
     const outcomes: string[] = [];
 
     for (let minute = 0; minute < 10; minute++) {
-      for (const run of await scheduler.tick(clock.now() + minute * MINUTE)) outcomes.push((await run.done).skipped ?? 'queued');
+      for (const run of (await scheduler.tick(clock.now() + minute * MINUTE)).runs)
+        outcomes.push((await run.done).skipped ?? 'queued');
     }
 
     expect(outcomes).toEqual(['queued', ...Array<string>(9).fill('job-waiting')]);
@@ -1278,7 +1809,7 @@ describe('s.job()', () => {
       .worker('database', 1)
       .run({ queues: ['default'], stopWhenEmpty: true, sleep: 0 });
     expect(await queue.size()).toBe(0);
-    for (const run of await scheduler.tick(clock.now() + 10 * MINUTE)) expect((await run.done).outcome).toBe('ran');
+    for (const run of (await scheduler.tick(clock.now() + 10 * MINUTE)).runs) expect((await run.done).outcome).toBe('ran');
     expect(await queue.size()).toBe(1);
     await app.shutdown();
   });
@@ -1483,7 +2014,7 @@ describe('s.job()', () => {
           get tasks() {
             return reads++ === 0 ? [jobTask('child', PkgChildJob)] : undefined;
           },
-          tick: async () => [],
+          tick: async () => ({ runs: [], held: [] }),
           releaseHeld: async () => {},
         } as unknown as Scheduler;
         const { code, text } = await work(app, { scheduler: own, lines: 1, early: true });
@@ -1600,7 +2131,7 @@ describe('s.job()', () => {
       const { app, scheduler, clock, runs } = await withPackage(mismatched());
 
       await expect(scheduler.checkProcess()).resolves.toBeUndefined();
-      const results = await Promise.all((await scheduler.tick(clock.now())).map((tick) => tick.done));
+      const results = await Promise.all((await scheduler.tick(clock.now())).runs.map((tick) => tick.done));
 
       expect(results.map((result) => [result.task, result.outcome]).sort()).toEqual([
         ['child', 'failed'],
@@ -1815,7 +2346,7 @@ describe('s.job()', () => {
 
       await expect(scheduler.checkProcess()).resolves.toBeUndefined();
       expect(await said(app, scheduler.tasks)).toEqual([]);
-      const results = await Promise.all((await scheduler.tick(clock.now())).map((tick) => tick.done));
+      const results = await Promise.all((await scheduler.tick(clock.now())).runs.map((tick) => tick.done));
 
       expect(results.map((result) => [result.task, result.outcome]).sort()).toEqual([
         ['own', 'ran'],
@@ -2188,7 +2719,7 @@ describe('s.job() next to a job named <job>:schedule', () => {
 
   it('fails the tick with a ScheduleError that names the task and the job, and not the key', async () => {
     const { scheduler, clock, app } = await withJobs([ReportsJob, ReportsScheduleJob]);
-    const [run] = await scheduler.tick(clock.now());
+    const [run] = (await scheduler.tick(clock.now())).runs;
     const result = await run!.done;
 
     expect(result).toMatchObject({ task: 'reports-task', outcome: 'failed' });
@@ -2249,7 +2780,7 @@ describe('s.job() next to a job named <job>:schedule', () => {
         defineSchedule((s) => void s.job(target).everyMinute().name(name)),
         'sync',
       );
-      const [run] = await booted.scheduler.tick(booted.clock.now());
+      const [run] = (await booted.scheduler.tick(booted.clock.now())).runs;
 
       return { ...booted, result: await run!.done };
     }
@@ -2331,7 +2862,7 @@ describe('s.job() next to a job named <job>:schedule', () => {
             .name('picky-task'),
       ),
     );
-    const [run] = await scheduler.tick(clock.now());
+    const [run] = (await scheduler.tick(clock.now())).runs;
     const result = await run!.done;
 
     expect(result.outcome).toBe('failed');
@@ -2343,7 +2874,7 @@ describe('s.job() next to a job named <job>:schedule', () => {
 
   it('still queues the job when no job is named <job>:schedule', async () => {
     const { scheduler, clock, app } = await withJobs([ReportsJob]);
-    const [run] = await scheduler.tick(clock.now());
+    const [run] = (await scheduler.tick(clock.now())).runs;
 
     expect((await run!.done).outcome).toBe('ran');
     expect(await app.container.make(Queue).size()).toBe(1);

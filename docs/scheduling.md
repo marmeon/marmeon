@@ -210,8 +210,21 @@ A scheduler that was down, during a deploy or on a machine that slept, runs a ta
 often the task was due meanwhile. It looks back at most 7 days. `catchUp('skip')` waits for the next due time instead.
 
 The scheduler keeps the time of its last tick in the cache: one for the tasks with `onOneServer()`, which any server's tick
-updates, and one per host name for the others. So nothing is caught up after `cache:clear`, and a task without `onOneServer()`
-catches up nothing in a container that starts with a new host name.
+updates, and one per host name for the others. So a `schedule:run` catches nothing up after `cache:clear`, and neither does a
+restarted `schedule:work`; a running `schedule:work` remembers the minutes it ticked and catches up from them. A task without
+`onOneServer()` catches up nothing in a container that starts with a new host name.
+
+The scheduler writes the last tick before it starts the runs. When the cache refuses the write, the error goes to the log and the
+tick goes on, but what happens next depends on the command:
+
+- `schedule:work` holds nothing back. It keeps going from the minutes it ticked itself, so a cache that refuses the last-tick write for hours does not
+  stop a task or run it twice (a task with `onOneServer()`, `withoutOverlapping()` or `s.job()` still fails while the cache cannot write
+  its lock). If a process starts again during such an outage, it catches up from the last time the cache holds:
+  a task with `onOneServer()` can then run once more when a server starts again after the lock of its minute (one hour) has expired.
+- `schedule:run` cannot remember anything between its calls. It holds back the `catchUp('once')` tasks that the next call would
+  catch up again, names them in its output and ends with exit code 1. They run once, as soon as a call can write the last tick.
+  Until then they do not run, not even those that need no cache. A write that the cache only completes after `schedule:run`
+  read the key again means that run is dropped. Tasks with `catchUp('skip')` run on time.
 
 ## Running the scheduler
 
@@ -228,7 +241,7 @@ the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600
 | Command | What it does |
 | --- | --- |
 | `schedule:work [--stop-timeout=30]` | Runs the schedule every minute, until stopped. |
-| `schedule:run` | Runs what is due now, waits for the runs and ends: with exit code 1 when a run failed. |
+| `schedule:run` | Runs what is due now, waits for the runs and ends: with exit code 1 when a run failed or a task was held back because the cache refused the last-tick write. |
 | `schedule:list [--json]` | Lists the tasks, their schedule in their time zone, the next run and their options. |
 | `schedule:test <name>` | Runs one task now, whatever its frequency, filters and environments say. Its overlap lock still counts. |
 

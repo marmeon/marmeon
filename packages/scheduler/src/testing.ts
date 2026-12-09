@@ -56,13 +56,14 @@ export class ScheduleTester {
   }
 
   /**
-   * One tick, as `schedule:work` does it: moves the app's clock to `time` (if given), runs what is due — and what was
+   * One tick, as `schedule:run` does it: moves the app's clock to `time` (if given), runs what is due — and what was
    * missed since the last tick (`catchUp('once')`) — and waits for the runs. Ticks of a test remember each other, like
-   * a scheduler's: `run('10:00')`, then `run('10:10')` catches up 10:01–10:09 once.
+   * a scheduler's: `run('10:00')`, then `run('10:10')` catches up 10:01–10:09 once. A task held back because the cache
+   * refuses to write the last tick is not among the results.
    */
   async run(time?: ScheduleTime): Promise<TaskResult[]> {
     if (time !== undefined) this.#travelTo(toEpoch(time));
-    const runs = await this.#scheduler.tick(minuteOf(this.#now()));
+    const { runs } = await this.#scheduler.tick(minuteOf(this.#now()));
 
     return Promise.all(runs.map((run) => run.done));
   }

@@ -139,8 +139,9 @@ export class ScheduleWorkCommand {
 
 /**
  * `marmeon schedule:run`: one tick, for the current minute — for a system cron that calls it every minute
- * (`* * * * * cd /app && marmeon schedule:run`). Waits for the runs, then exits (1 if one failed). Missed minutes are
- * caught up like in `schedule:work`.
+ * (`* * * * * cd /app && marmeon schedule:run`). Waits for the runs, then exits (1 if one failed, or if a task was held back
+ * because the cache refused to write the last tick: it runs once a later call can write it). Missed minutes are caught up like in
+ * `schedule:work`.
  */
 export class ScheduleRunCommand {
   static command = 'schedule:run';
@@ -158,9 +159,9 @@ export class ScheduleRunCommand {
 
   async handle({ output }: CommandInput): Promise<number> {
     if (!(await checked(this.#scheduler, output, this.#redactor))) return 1;
-    const runs = await this.#scheduler.tick(this.#clock.now());
+    const { runs, held } = await this.#scheduler.tick(this.#clock.now());
 
-    if (runs.length === 0) {
+    if (runs.length === 0 && held.length === 0) {
       output.line('No scheduled tasks are due.');
 
       return 0;
@@ -173,7 +174,10 @@ export class ScheduleRunCommand {
         `${shown(this.#redactor, result.task)}${result.reason === 'catch-up' ? ' (missed earlier)' : ''}: ${describe(result, this.#redactor)}`,
       );
 
-    return results.some((result) => result.outcome === 'failed') ? 1 : 0;
+    for (const { task } of held)
+      output.error(`${shown(this.#redactor, task)}: held back until the last tick can be written (the cache refused the write)`);
+
+    return results.some((result) => result.outcome === 'failed') || held.length > 0 ? 1 : 0;
   }
 }
 
