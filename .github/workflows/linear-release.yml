@@ -1,0 +1,76 @@
+# Closes a published version as a release of the Linear pipeline `npm`, with the issues of its pull requests.
+#
+# `release.yml` only drafts the GitHub Release; a maintainer publishes it after approving the staged packages on npmjs.com. The
+# publication starts this workflow: `sync` lets the Linear CLI collect the issues it finds in the commits since the previous version
+# tag (commit messages, branch names and pull request references; the squash subjects end on `(#NN)`, which Linear resolves to the
+# pull request), `complete` marks the Linear release as shipped. Release candidates (a prerelease on GitHub) are skipped: only real
+# versions become Linear releases. The tag must be exactly `v<major>.<minor>.<patch>`; the previous version tag is found from the
+# release tag, never from the whole history, and a missing one fails the run. The tag name reaches the script through `env` only.
+#
+# The job reads the repository and holds one secret, in an environment of its own. The Linear CLI is installed by the action, which
+# checks its SHA-256 against checksums committed with the action's SHA; `cli_version` is pinned here so a newer CLI is a reviewed
+# change. The workflow's automatic token (contents: read) is the default of the checkout and of the action; `persist-credentials: false`
+# keeps it out of the clone, and the action sends it to github.com only, for the CLI download.
+#
+# The environment's deployment rule (the tags `v*`) keeps out branches and people without write access, nothing more: anyone with
+# write access can push a tag, and a workflow on it could read the secret. Maintainers as required reviewers of the environment close
+# that gap; CONTRIBUTING.md says how.
+# `scripts/check-release.ts` keeps the file to its shape, line by line.
+#
+# A maintainer sets this up once: a scheduled pipeline `npm` in the Linear workspace (`complete` works on scheduled pipelines only),
+# its access key as the secret `LINEAR_ACCESS_KEY` of the environment `linear-release`, and the deployment rule for the tags `v*`. Linear's GitHub
+# integration must be connected to the repository, or Linear cannot resolve `(#NN)` to a pull request.
+name: Linear release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: linear-release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  linear:
+    name: linear release
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: linear-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          fetch-depth: 0 # the CLI reads the history and the tags
+          persist-credentials: false
+      - name: Find the version and the previous version tag
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$TAG" =~ $pattern ]] || { echo "::error::The release tag is not v<major>.<minor>.<patch>"; exit 1; }
+          if ! base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "refs/tags/${TAG}^"); then
+            echo "::error::No version tag before the release tag"; exit 1
+          fi
+          [[ "$base" =~ $pattern ]] || { echo "::error::The previous tag is not v<major>.<minor>.<patch>"; exit 1; }
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: linear/linear-release-action@7c338db3f9f3930c39ad7931e80ff25d4271ba92 # v0.18.4
+        with:
+          access_key: ${{ secrets.LINEAR_ACCESS_KEY }}
+          cli_version: v0.18.2
+          command: sync
+          version: ${{ steps.version.outputs.version }}
+          base_ref: ${{ steps.version.outputs.base }}
+      - uses: linear/linear-release-action@7c338db3f9f3930c39ad7931e80ff25d4271ba92 # v0.18.4
+        with:
+          access_key: ${{ secrets.LINEAR_ACCESS_KEY }}
+          cli_version: v0.18.2
+          command: complete
+          version: ${{ steps.version.outputs.version }}

@@ -18,6 +18,7 @@ import {
   checkLabelWorkflow,
   checkReleaseConfig,
   checkScorecardWorkflow,
+  checkLinearReleaseWorkflow,
   checkTrust,
   checkUpgrading,
   checkVersion,
@@ -2680,7 +2681,7 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
-    const result = real.replace(from, to);
+    const result = real.replace(from, () => to);
 
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
 
@@ -2816,7 +2817,7 @@ describe('checkLabelWorkflow — the release label check', () => {
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
-    const result = real.replace(from, to);
+    const result = real.replace(from, () => to);
 
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
 
@@ -2971,7 +2972,7 @@ describe('checkApiLabelWorkflow — the API label check', () => {
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
-    const result = real.replace(from, to);
+    const result = real.replace(from, () => to);
 
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
 
@@ -3165,7 +3166,7 @@ describe('checkCanaryWorkflow — the scheduled Kysely canary', () => {
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
-    const result = real.replace(from, to);
+    const result = real.replace(from, () => to);
 
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
 
@@ -3347,7 +3348,7 @@ describe('checkScorecardWorkflow — the OpenSSF Scorecard', () => {
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
-    const result = real.replace(from, to);
+    const result = real.replace(from, () => to);
 
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
 
@@ -3432,8 +3433,234 @@ describe('checkScorecardWorkflow — the OpenSSF Scorecard', () => {
     expect(problemsOf(mutated('cancel-in-progress: false', 'cancel-in-progress: true'))).toContain(differs);
   });
 
+  it('refuses a character outside printable ASCII, which YAML could read as a line break', () => {
+    const checkout = '          persist-credentials: false';
+
+    expect(problemsOf(mutated(checkout, `${checkout} # a\u0085b: 1`))).toContain('printable ASCII');
+  });
+
   it('refuses another runner', () => {
     expect(problemsOf(mutated('runs-on: ubuntu-latest', 'runs-on: self-hosted'))).toContain(differs);
+  });
+});
+
+describe('checkLinearReleaseWorkflow — the Linear release of a published version', () => {
+  const real = readFileSync(join(root, '.github/workflows/linear-release.yml'), 'utf8');
+
+  function problemsOf(workflow: string): string {
+    const directory = repositoryWith(unreleased);
+
+    mkdirSync(join(directory, '.github/workflows'), { recursive: true });
+    writeFileSync(join(directory, '.github/workflows/linear-release.yml'), workflow);
+
+    return checkLinearReleaseWorkflow(directory).join('\n');
+  }
+
+  /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
+  function mutated(from: string, to: string, all = false): string {
+    const result = all ? real.replaceAll(from, () => to) : real.replace(from, () => to);
+
+    expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+
+    return result;
+  }
+
+  const differs = 'differs from the expected shape';
+
+  it('passes the repository’s workflow', () => {
+    expectProblems(checkLinearReleaseWorkflow(root), []);
+  });
+
+  it('refuses a missing workflow', () => {
+    expect(checkLinearReleaseWorkflow(repositoryWith(unreleased)).join()).toContain('is missing');
+  });
+
+  it('wants the published event only, never a pull request or a manual start', () => {
+    expect(problemsOf(mutated('types: [published]', 'types: [published, created]'))).toContain(differs);
+    for (const event of ['pull_request', 'pull_request_target', 'workflow_dispatch', 'push']) {
+      expect(problemsOf(mutated('on:\n  release:', `on:\n  ${event}:\n  release:`)), event).toContain(differs);
+    }
+  });
+
+  it('wants empty workflow permissions and exactly contents: read in the job', () => {
+    expect(problemsOf(mutated('permissions: {}', 'permissions:\n  contents: read'))).toContain(differs);
+    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      id-token: write\n'))).toContain(differs);
+    expect(problemsOf(mutated('      contents: read\n', '      contents: write\n'))).toContain(differs);
+    expect(problemsOf(mutated('      contents: read\n', '      contents: read\n      issues: write\n'))).toContain(differs);
+  });
+
+  it('wants the job in its own environment', () => {
+    expect(problemsOf(mutated('    environment: linear-release\n', ''))).toContain(differs);
+    expect(problemsOf(mutated('environment: linear-release', 'environment: npm-release'))).toContain(differs);
+  });
+
+  it('skips a prerelease', () => {
+    expect(problemsOf(mutated('    if: ${{ !github.event.release.prerelease }}\n', ''))).toContain(differs);
+  });
+
+  it('wants every action pinned by its full SHA, and no other step', () => {
+    for (const action of ['actions/checkout', 'linear/linear-release-action']) {
+      const line = real.split('\n').find((candidate) => candidate.includes(`uses: ${action}@`))!;
+
+      expect(problemsOf(mutated(line, line.replace(/@[0-9a-f]{40}/, '@v1'), true)), action).toContain(differs);
+    }
+
+    const checkout = real.split('\n').find((line) => line.includes('uses: actions/checkout@'))!;
+
+    expect(problemsOf(mutated(checkout, `${checkout}\n      - run: pnpm install`))).toContain(differs);
+    expect(problemsOf(mutated(checkout, `${checkout}\n      - uses: actions/cache@${'0'.repeat(40)}`))).toContain(differs);
+  });
+
+  it('wants the checkout of the tag, with its history and without credentials', () => {
+    expect(problemsOf(mutated('          persist-credentials: false\n', ''))).toContain(differs);
+    expect(problemsOf(mutated('          persist-credentials: false', '          persist-credentials: true'))).toContain(differs);
+    expect(problemsOf(mutated('          fetch-depth: 0', '          fetch-depth: 1'))).toContain(differs);
+    expect(problemsOf(mutated('          ref: refs/tags/${{ github.event.release.tag_name }}\n', ''))).toContain(differs);
+  });
+
+  it('keeps the tag name out of the script: through env, checked against the exact form', () => {
+    expect(problemsOf(mutated('"refs/tags/${TAG}^"', '"refs/tags/${{ github.event.release.tag_name }}^"'))).toContain(differs);
+    expect(problemsOf(mutated('          TAG: ${{ github.event.release.tag_name }}\n', ''))).toContain(differs);
+    expect(problemsOf(mutated("pattern='^v[0-9]+\\.[0-9]+\\.[0-9]+$'", "pattern='^v[0-9]'"))).toContain(differs);
+    expect(problemsOf(mutated('[[ "$TAG" =~ $pattern ]] || ', ''))).toContain(differs);
+  });
+
+  it('finds the previous version tag from the release tag, and fails without one', () => {
+    expect(problemsOf(mutated(" --exclude '*-*'", ''))).toContain(differs);
+    expect(problemsOf(mutated('${TAG}^', '${TAG}'))).toContain(differs);
+    expect(problemsOf(mutated('            echo "::error::No version tag before the release tag"; exit 1\n', ''))).toContain(
+      differs,
+    );
+    expect(problemsOf(mutated('if ! base=$(', 'base=$('))).toContain(differs);
+  });
+
+  it('wants both commands with the pinned CLI and the key from the secret', () => {
+    expect(problemsOf(mutated('          command: complete\n', '          command: update\n'))).toContain(differs);
+    expect(problemsOf(mutated('          cli_version: v', '          cli_version: latest\n          x: v', true))).toContain(
+      differs,
+    );
+    expect(problemsOf(mutated('          cli_version: v0.18.2\n', '', true))).toContain(differs);
+    expect(
+      problemsOf(mutated('access_key: ${{ secrets.LINEAR_ACCESS_KEY }}', 'access_key: ${{ secrets.OTHER }}', true)),
+    ).toContain(differs);
+    expect(problemsOf(mutated('          command: sync\n', '          command: sync\n          dry_run: true\n'))).toContain(
+      differs,
+    );
+  });
+
+  it('reads the lines of the run script as they stand: a hash is no comment there, and the file holds printable ASCII only', () => {
+    const continued = '--exclude \'*-*\' "refs/tags/${TAG}^"); then';
+    const lines = real.split('\n');
+    const first = lines.findIndex((line) => line.includes('run: |')) + 1;
+    const runLines = lines.slice(first, lines.findIndex((line) => line.includes('echo "base=')) + 1);
+
+    // `\ #` is an escaped space in bash: what follows runs. A mere extra case: the line differs from the shape even stripped; the
+    // loop below proves the raw comparison.
+    for (const space of [' ', '\t']) {
+      const planted = mutated(continued, `${continued} \\${space}# 2>/dev/null || { echo dir >> "$GITHUB_PATH"; } ;: \\`);
+
+      expect(problemsOf(planted), JSON.stringify(space)).toContain(differs);
+    }
+
+    for (const line of runLines) {
+      expect(problemsOf(mutated(line, `${line} # x`)), line).toContain(differs);
+      expect(problemsOf(mutated(line, `${line}\t# x`)), line).toContain(differs);
+    }
+
+    const checkout = '          persist-credentials: false';
+
+    expect(problemsOf(mutated(checkout, `${checkout} # a\u0085b: 1`))).toContain('printable ASCII');
+    expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\renv: {}\n'))).toContain('printable ASCII');
+    expect(problemsOf(mutated(checkout, `${checkout} # a${String.fromCharCode(0x2028)}b: 1`))).toContain('printable ASCII');
+    expect(problemsOf(`${String.fromCharCode(0xfeff)}${real}`)).toBe('');
+  });
+
+  describe('the run script, executed', () => {
+    const lines = real.split('\n');
+    const start = lines.findIndex((line) => line.includes('run: |')) + 1;
+    const end = lines.findIndex((line, index) => index >= start && !line.startsWith('          '));
+    const script = lines
+      .slice(start, end)
+      .map((line) => line.slice(10))
+      .join('\n');
+    const hasGit = spawnSync('git', ['--version']).status === 0;
+
+    function git(directory: string, ...args: string[]): void {
+      const result = spawnSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args],
+        { cwd: directory, encoding: 'utf8' },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+    }
+
+    function run(tags: string[], tag: string): { status: number | null; output: string; stdout: string } {
+      const directory = tempDir('marmeon-linear-release-');
+
+      git(directory, 'init', '-q');
+      for (const [index, name] of tags.entries()) {
+        git(directory, 'commit', '-q', '--allow-empty', '-m', `commit ${index}`);
+        git(directory, 'tag', name);
+      }
+
+      const out = join(directory, 'github-output');
+
+      writeFileSync(out, '');
+      const result = spawnSync('bash', ['-c', script], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, HOME: directory, TAG: tag, GITHUB_OUTPUT: out },
+      });
+
+      return { status: result.status, output: readFileSync(out, 'utf8'), stdout: result.stdout };
+    }
+
+    const tags = ['v1.0.0', 'v1.1.0-rc.1', 'v1.1.0', 'v1.2.0'];
+
+    it.skipIf(!hasGit)('names the version and the previous version tag, skipping a candidate', () => {
+      expect(run(tags, 'v1.2.0')).toEqual({ status: 0, output: 'version=1.2.0\nbase=v1.1.0\n', stdout: '' });
+    });
+
+    it.skipIf(!hasGit)('fails for the first version, which has no tag before it, and writes nothing', () => {
+      const result = run(tags, 'v1.0.0');
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('No version tag before the release tag');
+      expect(result.output).toBe('');
+    });
+
+    it.skipIf(!hasGit)('refuses a tag that is not exactly v<major>.<minor>.<patch>', () => {
+      for (const tag of ['v1.2.0-rc.1', 'v1.2', '1.2.0', 'v1.2.0\nv1.1.0', 'v1.2.0\n', 'v1.2.0 ', '$(id)']) {
+        const result = run(tags, tag);
+
+        expect(result.status, JSON.stringify(tag)).toBe(1);
+        expect(result.stdout, JSON.stringify(tag)).toContain('is not v<major>.<minor>.<patch>');
+        expect(result.output, JSON.stringify(tag)).toBe('');
+      }
+
+      // The tag never reaches a command: only the refusal is printed.
+      expect(run(tags, '$(id)').stdout.trim()).toBe('::error::The release tag is not v<major>.<minor>.<patch>');
+    });
+  });
+
+  it('refuses a top-level env or defaults, a container and another runner', () => {
+    expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\nenv:\n  X: y\n'))).toContain(differs);
+    expect(problemsOf(mutated('permissions: {}\n', 'permissions: {}\ndefaults:\n  run:\n    shell: bash\n'))).toContain(differs);
+    expect(problemsOf(mutated('    timeout-minutes: 5\n', '    timeout-minutes: 5\n    container: node:latest\n'))).toContain(
+      differs,
+    );
+    expect(problemsOf(mutated('runs-on: ubuntu-latest', 'runs-on: self-hosted'))).toContain(differs);
+    expect(problemsOf(mutated('timeout-minutes: 5', 'timeout-minutes: 360'))).toContain(differs);
+  });
+
+  it('wants the concurrency block, without cancelling a run', () => {
+    expect(
+      problemsOf(
+        mutated('concurrency:\n  group: linear-release-${{ github.event.release.tag_name }}\n  cancel-in-progress: false\n', ''),
+      ),
+    ).toContain(differs);
+    expect(problemsOf(mutated('cancel-in-progress: false', 'cancel-in-progress: true'))).toContain(differs);
   });
 });
 
@@ -3455,7 +3682,7 @@ describe('checkCodeqlWorkflow — code scanning', () => {
 
   /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
   function mutated(from: string, to: string): string {
-    const result = real.replace(from, to);
+    const result = real.replace(from, () => to);
 
     expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
 
@@ -3662,6 +3889,23 @@ describe('checkCodeqlWorkflow — code scanning', () => {
     expect(problems).toContain('config-file');
     expect(problems).toContain('differs from the expected shape');
     expect(problemsOf(`\uFEFF${real}`)).toBe('');
+  });
+
+  it('refuses a character outside printable ASCII in the workflow and in the config', () => {
+    const line = 'config-file: ./.github/codeql/codeql-config.yml';
+
+    expect(problemsOf(mutated(line, `${line} # a\u0085b: 1`))).toContain('printable ASCII');
+    expect(checkCodeqlWorkflow(repositoryWithCodeql(real, `${realConfig}\n# a\u2028b: 1\n`)).join('\n')).toContain(
+      'printable ASCII',
+    );
+    expect(
+      checkCodeqlWorkflow(
+        repositoryWithCodeql(
+          real,
+          realConfig.replace('name: marmeon\n', () => 'name: marmeon\rpaths:\n  - docs/**\n'),
+        ),
+      ).join('\n'),
+    ).toContain('carriage return without a line feed');
   });
 
   it('refuses packs, a remote query and paths in the config, and keeps paths-ignore and query-filters', () => {

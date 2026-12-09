@@ -104,7 +104,7 @@ scripts/test      the test suite's temporary directory per run, tempDir() and wo
 deploy/website    the docs' Compose file and Caddyfile (one server)
 UPGRADING.md      what changes for apps from one version to the next
 .github           workflows/ (ci.yml: pnpm run ci in parallel jobs; release.yml: started by hand, staged publishing; pr-label.yml: the release label
-                  check; codeql.yml and codeql/: code scanning; scorecard.yml: the OpenSSF Scorecard), zizmor.yml (the rules of the zizmor job), release.yml (the notes' categories,
+                  check; codeql.yml and codeql/: code scanning; scorecard.yml: the OpenSSF Scorecard; linear-release.yml: the Linear release of a published version), zizmor.yml (the rules of the zizmor job), release.yml (the notes' categories,
                   generated) and release-base (the commit a release was prepared from)
 ```
 
@@ -803,6 +803,28 @@ and the rules of `main` — so that no branch from an unreviewed commit satisfie
   node scripts/release-notes.ts <version> > "$notes"
   gh release create v<version> --draft --verify-tag --title v<version> --notes-file "$notes"   # plus --latest=false for a maintenance release, --prerelease for a candidate
   ```
+
+### The Linear release
+
+Publishing the draft GitHub Release (the gate "Publish the draft GitHub Release" of "Releasing") starts the *Linear release* workflow. It closes the version as a
+release of the Linear pipeline `npm`: `sync` lets the Linear CLI collect the issues it finds in the commits since the previous version
+tag (commit messages, branch names and pull request references; the squash subjects end on `(#NN)`, which Linear resolves to the
+pull request), `complete` marks the release as shipped. A prerelease is skipped. A tag that is not `v<major>.<minor>.<patch>`, or has no
+version tag before it, fails the run; "Re-run failed jobs" starts it again. The Linear CLI comes from the action, which checks its
+SHA-256 against checksums committed with the action's SHA; `cli_version` is pinned in the workflow.
+
+The job reads the repository and holds one secret, `LINEAR_ACCESS_KEY`, in the environment `linear-release`. The deployment rule for
+the tags `v*` keeps out branches and people without write access, nothing more: anyone with write access can push a tag, and a
+workflow on it could read the secret. Add the maintainers as required reviewers of the environment if that is not enough. Set it up once:
+
+1. In Linear, create a **scheduled** pipeline `npm` (`complete` works on scheduled pipelines only) and an access key for it. Linear's
+   GitHub integration must be connected to the repository: without it, Linear cannot resolve `(#NN)` and the release stays empty.
+2. Create the environment `linear-release` (Settings › Environments) with deployment tags rule `v*` and the secret
+   `LINEAR_ACCESS_KEY`. Never let the first run create it: GitHub creates a referenced environment that does not exist *without*
+   any rule.
+3. Verify: `gh api repos/marmeon/marmeon/environments/linear-release --jq .deployment_branch_policy` must show
+   `custom_branch_policies: true`, `gh api repos/marmeon/marmeon/environments/linear-release/deployment-branch-policies --jq '.branch_policies[] | [.name, .type] | @tsv'`
+   must list exactly `v*` as a tag, and `gh secret list -R marmeon/marmeon --env linear-release` must name `LINEAR_ACCESS_KEY`.
 
 ### Maintenance releases
 

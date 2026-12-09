@@ -7,7 +7,7 @@
  * GitHub Release only as a draft, and the draft is there; the dist-tag and the prerelease flag come from the release guard's outputs alone, a candidate is staged as `next` only), `scripts/npm-trust.sh` (staged publishing only), the policies (LICENSE, DCO,
  * SECURITY.md, the deprecation policy) and `UPGRADING.md` bound to the packages' version ({@link UPGRADING_ANCHORS}),
  * `.github/workflows/pr-label.yml` (the release label check, token-free), `.github/workflows/api-label.yml` (the API label check:
- * reads a checkout, installs nothing, holds no token), `.github/workflows/kysely-canary.yml` (the scheduled Kysely canary: no token, no cache, no pull request), `.github/workflows/codeql.yml` (code scanning: the write-capable job runs no `run:` step, never `pull_request_target`), `.github/workflows/scorecard.yml` (the Scorecard: the whole file held to a golden shape, never a pull request) and `.github/release.yml` (what the release rules generate). Besides: actionlint over the workflows when it is installed (a note, never a failure).
+ * reads a checkout, installs nothing, holds no token), `.github/workflows/kysely-canary.yml` (the scheduled Kysely canary: no token, no cache, no pull request), `.github/workflows/codeql.yml` (code scanning: the write-capable job runs no `run:` step, never `pull_request_target`), `.github/workflows/scorecard.yml` (the Scorecard: the whole file held to a golden shape, never a pull request), `.github/workflows/linear-release.yml` (the Linear release of a published version: the whole file held to a golden shape) and `.github/release.yml` (what the release rules generate). Besides: actionlint over the workflows when it is installed (a note, never a failure).
  *
  * Each rule in full: CONTRIBUTING.md, "Pull requests and releases".
  */
@@ -1869,6 +1869,50 @@ function shapeOf(code: string): string[] {
   return yamlLines(code).map((line) => line.replace(/@[0-9a-f]{40}\b/g, '@<sha>'));
 }
 
+/**
+ * A file that holds a byte outside tab, line feed, carriage return before a line feed and printable ASCII (one leading BOM aside): YAML reads U+0085,
+ * U+2028 and U+2029 as line breaks, so text a comment strip drops could start a line for the parser.
+ */
+function nonAsciiProblems(where: string, text: string): string[] {
+  return /[^\t\n\r\x20-\x7e]|\r(?!\n)/.test(text.replace(/^\uFEFF/, ''))
+    ? [
+        `${where}: a character outside printable ASCII or a carriage return without a line feed — YAML reads some of them (U+0085, U+2028, a lone CR) as a line break, so a comment could hide a line`,
+      ]
+    : [];
+}
+
+/**
+ * The text of a workflow as {@link LINEAR_RELEASE_SHAPE} lists it. A `run: |` block is a block scalar: its lines are bash, `#` is no
+ * comment there, so they are kept as they stand (the one `#` of `${TAG#v}` is in the shape). Every other line is cut like {@link shapeOf}.
+ */
+function linearShapeOf(text: string): string[] {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const result: string[] = [];
+  let block: number | undefined;
+
+  if (lines.at(-1) === '') lines.pop();
+  for (const raw of lines) {
+    const indent = /^[ ]*/.exec(raw)![0].length;
+
+    if (block !== undefined) {
+      if (raw.trim() === '' || indent > block) {
+        result.push(raw);
+        continue;
+      }
+
+      block = undefined;
+    }
+
+    const line = raw.replace(/(^|[ \t])#.*$/, '$1').replace(/[ \t\r]+$/, '');
+
+    if (/^\s*$/.test(line)) continue;
+    result.push(line.replace(/@[0-9a-f]{40}\b/g, '@<sha>'));
+    if (/^\s*(?:- )?run: \|$/.test(line)) block = indent;
+  }
+
+  return result;
+}
+
 const CODEQL_CONFIG = './.github/codeql/codeql-config.yml';
 
 /**
@@ -1926,7 +1970,7 @@ export function checkCodeqlWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/codeql.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/codeql.yml is missing`];
-  const problems: string[] = [];
+  const problems: string[] = nonAsciiProblems(where, readFileSync(file, 'utf8'));
   const code = yamlLines(readFileSync(file, 'utf8')).join('\n');
 
   const events = eventsOf(code);
@@ -2052,6 +2096,7 @@ export function checkCodeqlWorkflow(repository: string): string[] {
 
   if (!existsSync(config)) problems.push(`${where}: .github/codeql/codeql-config.yml is missing`);
   else {
+    problems.push(...nonAsciiProblems('codeql-config.yml', readFileSync(config, 'utf8')));
     problems.push(...configProblems(yamlLines(readFileSync(config, 'utf8'))));
   }
 
@@ -2115,13 +2160,97 @@ export function checkScorecardWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/scorecard.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/scorecard.yml is missing`];
-  const shape = shapeOf(readFileSync(file, 'utf8'));
+  const text = readFileSync(file, 'utf8');
+  const ascii = nonAsciiProblems(where, text);
+  const shape = shapeOf(text);
 
-  if (shape.length === SCORECARD_SHAPE.length && shape.every((line, index) => line === SCORECARD_SHAPE[index])) return [];
+  if (shape.length === SCORECARD_SHAPE.length && shape.every((line, index) => line === SCORECARD_SHAPE[index])) return ascii;
   const first = shape.findIndex((line, index) => line !== SCORECARD_SHAPE[index]);
 
   return [
+    ...ascii,
     `${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — the triggers (never a pull request), the permissions, the actions (each pinned by its full SHA), their inputs, an env, a default or a container are all listed; a deliberate change goes into SCORECARD_SHAPE too`,
+  ];
+}
+
+/**
+ * The shape of `linear-release.yml` as {@link SCORECARD_SHAPE} lists it. The job holds the Linear access key in an environment of its
+ * own and runs a third-party action, so it is compared line by line: a trigger, a permission, an action or SHA, an input, an `env:`,
+ * a `defaults:`, a container or any spelling of YAML not listed here fails. A change of the workflow is a change of this.
+ */
+const LINEAR_RELEASE_SHAPE = [
+  'name: Linear release',
+  'on:',
+  '  release:',
+  '    types: [published]',
+  'permissions: {}',
+  'concurrency:',
+  '  group: linear-release-${{ github.event.release.tag_name }}',
+  '  cancel-in-progress: false',
+  'jobs:',
+  '  linear:',
+  '    name: linear release',
+  '    if: ${{ !github.event.release.prerelease }}',
+  '    runs-on: ubuntu-latest',
+  '    timeout-minutes: 5',
+  '    environment: linear-release',
+  '    permissions:',
+  '      contents: read',
+  '    steps:',
+  '      - uses: actions/checkout@<sha>',
+  '        with:',
+  '          ref: refs/tags/${{ github.event.release.tag_name }}',
+  '          fetch-depth: 0',
+  '          persist-credentials: false',
+  '      - name: Find the version and the previous version tag',
+  '        id: version',
+  '        env:',
+  '          TAG: ${{ github.event.release.tag_name }}',
+  '        run: |',
+  '          set -euo pipefail',
+  "          pattern='^v[0-9]+\\.[0-9]+\\.[0-9]+$'",
+  '          [[ "$TAG" =~ $pattern ]] || { echo "::error::The release tag is not v<major>.<minor>.<patch>"; exit 1; }',
+  "          if ! base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' \"refs/tags/${TAG}^\"); then",
+  '            echo "::error::No version tag before the release tag"; exit 1',
+  '          fi',
+  '          [[ "$base" =~ $pattern ]] || { echo "::error::The previous tag is not v<major>.<minor>.<patch>"; exit 1; }',
+  '          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"',
+  '          echo "base=$base" >> "$GITHUB_OUTPUT"',
+  '      - uses: linear/linear-release-action@<sha>',
+  '        with:',
+  '          access_key: ${{ secrets.LINEAR_ACCESS_KEY }}',
+  '          cli_version: v0.18.2',
+  '          command: sync',
+  '          version: ${{ steps.version.outputs.version }}',
+  '          base_ref: ${{ steps.version.outputs.base }}',
+  '      - uses: linear/linear-release-action@<sha>',
+  '        with:',
+  '          access_key: ${{ secrets.LINEAR_ACCESS_KEY }}',
+  '          cli_version: v0.18.2',
+  '          command: complete',
+  '          version: ${{ steps.version.outputs.version }}',
+];
+
+/**
+ * The Linear release workflow: its job holds the Linear access key and runs one third-party action, so nothing else of the repository
+ * runs in it and the whole file is held to {@link LINEAR_RELEASE_SHAPE}. Never a pull request, never a draft or a candidate.
+ */
+export function checkLinearReleaseWorkflow(repository: string): string[] {
+  const where = 'linear-release.yml';
+  const file = join(repository, '.github/workflows/linear-release.yml');
+
+  if (!existsSync(file)) return [`${where}: .github/workflows/linear-release.yml is missing`];
+  const text = readFileSync(file, 'utf8');
+  const ascii = nonAsciiProblems(where, text);
+  const shape = linearShapeOf(text);
+
+  if (shape.length === LINEAR_RELEASE_SHAPE.length && shape.every((line, index) => line === LINEAR_RELEASE_SHAPE[index]))
+    return ascii;
+  const first = shape.findIndex((line, index) => line !== LINEAR_RELEASE_SHAPE[index]);
+
+  return [
+    ...ascii,
+    `${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — the trigger (a published release only), the permissions, the environment, the actions (each pinned by its full SHA), their inputs, the tag check, an env, a default or a container are all listed; a deliberate change goes into LINEAR_RELEASE_SHAPE too`,
   ];
 }
 
@@ -2318,6 +2447,7 @@ export function check(repository: string = root): string[] {
     ...checkCanaryWorkflow(repository),
     ...checkCodeqlWorkflow(repository),
     ...checkScorecardWorkflow(repository),
+    ...checkLinearReleaseWorkflow(repository),
     ...checkReleaseConfig(repository),
     ...checkTrust(repository),
     ...checkUpgrading(repository, UPGRADING_ANCHORS, packages[0]?.manifest.version),
@@ -2341,7 +2471,7 @@ if (import.meta.main) {
     const guide = Object.keys(UPGRADING_ANCHORS).length === 0 ? 'UPGRADING.md (no entry yet)' : `${upgrading} UPGRADING entries`;
 
     console.log(
-      `check-release: ${packages.length} packages at ${packages[0]?.manifest.version}, their changelogs, release.yml, pr-label.yml, api-label.yml, kysely-canary.yml, codeql.yml, scorecard.yml, .github/release.yml,` +
+      `check-release: ${packages.length} packages at ${packages[0]?.manifest.version}, their changelogs, release.yml, pr-label.yml, api-label.yml, kysely-canary.yml, codeql.yml, scorecard.yml, linear-release.yml, .github/release.yml,` +
         ` npm-trust.sh, ${guide} and the policies are in order${lint === undefined ? ' (actionlint not installed — skipped)' : ', actionlint clean'}.`,
     );
   }
