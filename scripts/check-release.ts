@@ -69,11 +69,39 @@ const VERIFY_HINT = 'pnpm release:verify';
  * The entries UPGRADING.md must keep, by release — the version of its section (`## Upgrading to 0.2.0 from 0.1.0` → `'0.2.0'`) to
  * GitHub's anchors of its entries (`#### Medium: …`). A reworded heading changes its anchor: update it here.
  *
- * Empty until the first entry: no release has needed one yet, and the page says so. The requirement switches on by
- * itself — the first `## Upgrading to …` section of UPGRADING.md is refused until its entries are listed here, and from then on every
- * listed entry must stand under its release.
+ * `check-release` requires every listed entry to stand under its release, and a breaking release to have a section whose
+ * entries are listed here.
  */
 export const UPGRADING_ANCHORS: Readonly<Record<string, readonly string[]>> = {
+  '1.4.0': [
+    'low-a-limiter-that-answers-without-a-valid-limit-fails-and-a-limit-key-must-be-a-string',
+    'low-a-relation-callback-that-joins-the-outer-table-under-its-name-is-refused',
+    'low-a-relation-callback-with-a-union-is-refused-in-with-and-withrelation',
+    'medium-discovery-registers-only-the-packages-your-packagejson-lists',
+    'low-the-secret-column-check-judges-select-lists-and-some-queries-it-refused-now-run',
+    'low-a-function-name-or-an-operator-that-would-change-the-sql-is-refused-on-every-connection',
+    'low-a-fragment-of-raw-sql-that-ends-in-a-line-comment-is-followed-by-a-line-break',
+    'low-a-page-of-the-app-under-assets-keeps-its-own-cache-control',
+    'low-the-development-server-resolves-relative-urls-of-indexhtml-from-the-root',
+    'low-a-route-constraint-that-is-no-regular-expression-on-its-own-stops-the-start-with-h13',
+    'low-a-host-that-is-no-host-name-address-or-socket-path-is-refused-for-postgres-and-mysql',
+    'low-attach-and-sync-skip-only-an-existing-link',
+    'low-a-sqlite-stream-that-another-query-interrupts-fails-with-d33',
+    'low-account-claims-run-at-read-committed-and-the-social-account-store-is-stricter-on-postgres',
+    'low-uploadsprune-keeps-the-row-of-a-file-it-cannot-delete-and-ends-with-exit-code-1',
+    'low-a-locale-is-found-in-any-spelling-of-its-tag-and-two-spellings-of-one-locale-stop-the-start',
+    'low-the-cache-refuses-a-value-without-a-json-form-and-a-count-past-the-safe-integers-on-every-store',
+    'medium-the-queue-has-two-migrations-to-run-before-you-deploy',
+    'medium-the-queues-redis-user-needs-more-keys-and-commands',
+    'low-workers-renew-their-claims-and-a-lock-of-your-own-must-hold-for-holdseconds',
+    'low-a-delay-above-2147483647-seconds-and-a-blank-number-option-are-refused',
+    'low-a-job-on-the-sync-connection-is-aborted-at-its-timeout',
+    'low-a-unique-job-that-waits-for-a-middleware-keeps-its-key-until-handle-runs',
+    'low-a-static-member-of-a-job-class-that-the-queue-reads-now-has-a-meaning',
+    'low-queue-interfaces-and-unions-gain-members',
+    'low-the-queue-adds-the-commands-queuerestart-queueclear-queuepause-queueresume-and-queueprune-batches',
+    'low-the-mail-drivers-postmark-and-resend-are-built-in',
+  ],
   '1.3.0': [
     'low-a-table-refuses-a-nul-character-or-half-of-a-surrogate-pair-in-its-search-filters-and-row-keys',
     'low-an-upload-name-with-a-nul-character-is-refused-and-a-long-one-is-cut-by-code-points',

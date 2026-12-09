@@ -1,6 +1,6 @@
 {
   "name": "@marmeon/server",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "The HTTP server of Marmeon apps: the kernel, server rendering through Vite or the build, islands, health checks and graceful shutdown.",
   "keywords": [
     "marmeon",
