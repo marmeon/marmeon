@@ -263,7 +263,7 @@ from `@marmeon/session`: the stores index sessions by it, which is how a user's 
 **Concurrent requests.** A browser often has several requests of one session in flight, a page and its deferred props. Each write
 compares the version the request read. When another request wrote the session in between, the store reads it again and applies
 this request's changes key by key: what this request changed wins, everything else stays. Flash messages are merged by their ids,
-so none is lost and none comes back. A request that keeps losing for 2 seconds saves nothing and logs a warning that names the
+so none is lost and none comes back. A request that loses 64 races in a row saves nothing and logs a warning that names the
 route.
 
 What this does not do is add up. Two requests that read a counter and write it back plus one both write the same number. A route

@@ -9,7 +9,7 @@ import { encodeValue } from '../values.ts';
 
 /** A guard older than this was left by a process that died inside its few-microsecond critical section. */
 const STALE_GUARD_MS = 2_000;
-/** Longer than this waiting for one key's guard is a bug (or a dead disk), not contention. */
+/** A call that has not got one key's guard after this long (queue included) fails — overload or a dead disk, not a wait for ever. */
 const GUARD_TIMEOUT_MS = 10_000;
 
 const ENTRY = /^[0-9a-f]{64}$/;

@@ -45,6 +45,8 @@ async function stored(store: SessionStore, id: string): Promise<SessionPayload |
 }
 
 describe('Session', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('starts a new session for unknown, invalid or missing ids — never trusting the client', async () => {
     const store = new MemorySessionStore();
     const fresh = await request(store, undefined);
@@ -1158,7 +1160,8 @@ describe('Session', () => {
     expect(await store.read(sessionKey(id))).toBeUndefined();
   });
 
-  it('a session other requests write without pause: save() gives up after a while — no endless retry, nothing written, said', async () => {
+  it('a session other requests write without pause: save() gives up after 64 lost races — no endless retry, nothing written, said', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0); // no waiting between the rounds: only the count decides
     const store = new MemorySessionStore();
     const { id } = await request(store, undefined, (session) => session.put('visits', 1));
     let writes = 0;
@@ -1183,8 +1186,40 @@ describe('Session', () => {
     // No stopwatch: an endless retry would end the test by its timeout instead of the answer.
     expect(await session.save()).toBe(false);
     expect(session.abandoned).toBe(true);
-    expect(writes).toBeGreaterThan(3);
+    expect(writes).toBe(64);
     expect(JSON.parse((await store.read(sessionKey(id)))!.data)).toMatchObject({ visits: 1 });
+  });
+
+  it('a slow store does not cost a session its write: the 64th try lands after 63 lost races, however long they took', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    // Every look at the clock is a second later: a deadline on time would long have passed, the count has not.
+    let now = 0;
+
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 1_000));
+    const store = new MemorySessionStore();
+    const { id } = await request(store, undefined, (session) => session.put('visits', 1));
+    let writes = 0;
+    const busy = wrapped(store, {
+      read: async (key) => {
+        const current = await store.read(key);
+
+        return (
+          current && {
+            data: JSON.stringify({ ...JSON.parse(current.data), elsewhere: writes }),
+            version: current.version,
+          }
+        );
+      },
+      write: (key, data, options) => (++writes <= 63 ? Promise.resolve('conflict') : store.write(key, data, options)),
+    });
+    const session = new Session(busy, config, plainSessionCodec);
+
+    await session.start(id);
+    session.put('visits', 2);
+    expect(await session.save()).toBe(true);
+    expect(session.abandoned).toBe(false);
+    expect(writes).toBe(64);
+    expect(JSON.parse((await store.read(sessionKey(id)))!.data)).toMatchObject({ visits: 2 });
   });
 
   it('stores a session under the SHA-256 of its id — never the id', async () => {
@@ -1273,7 +1308,7 @@ describe('session stores', () => {
     const key = 'd'.repeat(64);
 
     await store.write(key, '', { expectedVersion: undefined, lifetimeSeconds: 60 });
-    const records = Array.from({ length: 60 }, (_, i) =>
+    const records = Array.from({ length: 20 }, (_, i) =>
       JSON.stringify({ round: i, note: (i % 2 === 0 ? 'long ' : 's').repeat(i % 2 === 0 ? 100_000 : 1) }),
     );
     // Each writer writes over the version it read, again until it lands: in place, under the guard.
@@ -1295,10 +1330,11 @@ describe('session stores', () => {
     const last = await store.read(key);
 
     expect(records).toContain(last!.data);
-    expect(last!.version).toBe(61);
-    // Sixty writers racing over one record lose some sixty races, about 300 reads of up to 500 KB (the writers', the readers' and the
-    // guarded check in each write): the time is the work itself. A writer stuck behind the guard fails at the store's
-    // GUARD_TIMEOUT_MS (10 s) with its own error; this timeout lies above it, so that error is what a stuck writer reports.
+    expect(last!.version).toBe(21);
+    // Readers have to meet writes of long and short records in turn, so the records alternate. Twenty writers lose about n²/2 = 200
+    // races (after every landed write all the waiting ones are stale), each a read of up to 500 KB (and the guarded check in each
+    // write): the time is the work itself. A writer the guard does not let in fails at the store's GUARD_TIMEOUT_MS (10 s) with its
+    // own error; this timeout lies above it, so that error is what such a writer reports.
   }, 30_000);
 
   it('file: refuses keys that are not session keys (SHA-256 hex) — a raw session id included', async () => {

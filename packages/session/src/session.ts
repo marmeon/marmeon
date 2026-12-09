@@ -90,12 +90,14 @@ const SENT_BACK_LIFETIME_MS = 5 * 60_000;
 const TOKEN = '_token';
 const OLD_INPUT = OLD_INPUT_KEY; // what `redirect().withInput()` flashes
 /**
- * How long `save()` keeps writing back a session that other requests write at the same time: each conflict waits a
- * random moment (up to 2, 4, 8, … 64 ms — so writers that collided do not collide again in step), reads it again and merges.
- * Every round lets at least one writer through, so 20 requests of one session at once all land — on a slow store
- * under load too; the bound only stops a request from waiting on a session that is written without pause.
+ * How many lost races `save()` takes before it stops writing back a session that other requests write at the same time.
+ * Each conflict is another request's write that landed since this one read the session, so N requests of one session at
+ * once lose at most N-1 races each — 20 of them all land, whatever the speed of the store or the load of the machine.
+ * After a conflict the request waits a random moment (up to 2, 4, 8, … 64 ms — so writers that collided do not collide
+ * again in step), reads the session again and merges. The bound only stops a request that runs after a session which is
+ * written without pause.
  */
-const SAVE_PATIENCE_MS = 2_000;
+const WRITE_BACK_CONFLICTS = 64;
 
 interface FlashState {
   new: string[];
@@ -882,15 +884,13 @@ export class Session {
   }
 
   async #writeBack(lifetime: number): Promise<boolean> {
-    const deadline = performance.now() + SAVE_PATIENCE_MS;
-
     for (let attempt = 1; ; attempt++) {
       const result = await this.#write(this.#version, lifetime);
 
       if (result === 'written') return true;
       if (result === 'gone') return false; // destroyed (signed out or in elsewhere) or expired: stays so
       // A conflict — another request wrote the session since it was loaded. Read it again, after a random moment.
-      if (performance.now() > deadline) {
+      if (attempt >= WRITE_BACK_CONFLICTS) {
         this.#abandoned = true;
 
         return false;

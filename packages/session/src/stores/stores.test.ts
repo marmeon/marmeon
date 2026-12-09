@@ -313,7 +313,8 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const messages = ((await payload(store, id))!._flash_messages as { id: string }[]).map((message) => message.id);
 
     expect(messages.toSorted()).toEqual(Array.from({ length: 20 }, (_, i) => `m${i}`).toSorted());
-  });
+    // The assertions count the lost races (at most 19 each); this timeout only catches a hang.
+  }, 30_000);
 
   it('a message a faster request showed does not come back with a slower request’s copy', async () => {
     const { store } = await open();
