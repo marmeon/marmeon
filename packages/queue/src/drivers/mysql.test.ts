@@ -21,6 +21,7 @@ import {
   DatabaseQueueDriver,
   FAILED_JOBS_TABLE_SHAPE,
   JOBS_TABLE_SHAPE,
+  PICK_ATTEMPTS,
 } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
@@ -122,8 +123,103 @@ function watched(
 }
 
 const claimUpdate = /^update jobs set reserved_at = \?, attempts = attempts \+ 1\s+where id = /;
-/** The locking read of a claim: its columns are a fragment of their own, so the template's text has a placeholder for them. */
-const claimSelect = /^select \? from jobs/;
+/**
+ * The first read of a claim: the locking read of `reserveAny` (its columns are a fragment of their own, so the template's text has a placeholder for them) or the pick of
+ * `reserve`.
+ */
+const claimSelect = /^select (\?|id) from jobs/;
+/** The locking read of a picked job by its id. */
+const lockPicked = /^select id, queue, payload, attempts, reserved_at from jobs\s+where id = /;
+
+/** The record locks on the primary key of `jobs` that any transaction holds now. */
+async function primaryLocks(db: Connection<any>): Promise<number> {
+  const { rows } =
+    await sql`select 1 from performance_schema.data_locks where object_schema = database() and object_name = 'jobs' and index_name = 'PRIMARY' and lock_type = 'RECORD'`.execute(
+      db,
+    );
+
+  return rows.length;
+}
+
+/** The ids of the jobs of `queue`, lowest first, as the driver names them. */
+async function idsOf(db: Connection<any>, queue: string): Promise<string[]> {
+  const { rows } = await sql<{ id: number | string }>`select id from jobs where queue = ${queue} order by id`.execute(db);
+
+  return rows.map((row) => String(row.id));
+}
+
+/**
+ * Runs `work` while another connection holds the jobs whose payload starts with `held` locked, at READ COMMITTED and through the primary key only: at REPEATABLE READ,
+ * on a table without statistics, the read could walk a covering index and lock every row.
+ */
+async function whileHeld(queue: MysqlQueue & { target: MysqlTarget }, work: () => Promise<void>): Promise<void> {
+  const holder = databaseConnections(connectionOptions(queue.target, 2));
+  const ids = (
+    await sql<{ id: number | string }>`select id from jobs where payload like 'held%'`.execute(queue.connections!.get())
+  ).rows.map((row) => Number(row.id));
+  const locked = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const holding = holder
+    .get<any>()
+    .transaction()
+    .setIsolationLevel('read committed')
+    .execute(async (trx: Connection<any>) => {
+      await sql`select id from jobs force index (primary) where id in (${sql.join(ids)}) for update`.execute(trx);
+      locked.resolve();
+      await gate.promise;
+    });
+
+  try {
+    await Promise.race([locked.promise, holding]);
+    await work();
+  } finally {
+    gate.resolve();
+    await holding;
+    await holder.destroy();
+  }
+}
+
+/** 290 due jobs of `bulk`, then 10 of `rare`: the small queue is the tail of the table, and every job of it is expired when `expired` is set. */
+async function behindBulk(queue: MysqlQueue, expired = false): Promise<void> {
+  await queue.driver.pushMany!([
+    ...Array.from({ length: 290 }, (_, n) => ({ queue: 'bulk', payload: `bulk ${n}`, delaySeconds: 0 })),
+    ...Array.from({ length: 10 }, (_, n) => ({ queue: 'rare', payload: `rare ${n}`, delaySeconds: 0 })),
+  ]);
+  if (expired) await sql`update jobs set reserved_at = 1000 + id`.execute(queue.connections!.get());
+  // Statistics that know the rows: without them the plan of the read depends on their state, and the test would prove something only some of the time.
+  await sql`analyze table jobs`.execute(queue.connections!.get());
+}
+
+/** A driver on `db` whose claim stops after its write, still inside its transaction, until `release` resolves: it holds what it locked meanwhile. */
+function heldAtWrite(db: Connection<any>, clock: QueueUnderTest['clock']) {
+  const holding = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const driver = new DatabaseQueueDriver(
+    {
+      db: watched(db, {
+        after: async (text) => {
+          if (!claimUpdate.test(text)) return;
+          holding.resolve();
+          await release.promise;
+        },
+      }),
+      driver: 'mysql',
+    },
+    { retryAfterSeconds: 90, clock },
+  );
+
+  return {
+    driver,
+    release,
+    held: (claim: Promise<unknown>) =>
+      Promise.race([
+        holding.promise,
+        claim.then(() => {
+          throw new Error('the claim ended without holding a job');
+        }),
+      ]),
+  };
+}
 
 describe.runIf(MYSQL)('the database queue on MySQL', () => {
   it('hands every job to exactly one of several workers on connections of their own, and counts the attempt once', async () => {
@@ -419,6 +515,172 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     }, 30_000);
   }
 
+  for (const expired of [false, true]) {
+    it(`a second reserve of a small queue finds a job while the first claim holds its row, with ${expired ? 'every job expired' : 'every job due'}: a claim of a named queue locks only the job it takes`, async () => {
+      await withQueue(async (queue) => {
+        const { target, connections, clock } = queue;
+
+        await behindBulk(queue, expired);
+        const rare = await idsOf(connections!.get(), 'rare');
+        const own = databaseConnections(connectionOptions(target, 2));
+
+        try {
+          const first = heldAtWrite(connections!.get(), clock);
+          const second = new DatabaseQueueDriver({ db: own.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+          const claim = first.driver.reserve(['rare']);
+
+          try {
+            await first.held(claim);
+            const locks = await primaryLocks(connections!.get());
+            const other = await second.reserve(['rare']);
+
+            expect(locks, 'the open claim holds one row of the primary key').toBe(1);
+            expect(other, 'the second claim found a job').toBeDefined();
+            first.release.resolve();
+            expect([(await claim)!.id, other!.id], 'the lowest id of the queue, then the next').toEqual([rare[0], rare[1]]);
+          } finally {
+            first.release.resolve();
+          }
+        } finally {
+          await own.destroy();
+        }
+      });
+    }, 30_000);
+  }
+
+  it('with its picks lost to jobs other workers hold, a claim of a small queue still takes a free one and locks only that one', async () => {
+    await withQueue(async (queue) => {
+      const { target, connections, clock } = queue;
+
+      await behindBulk(queue);
+      const rare = await idsOf(connections!.get(), 'rare');
+      const lowest = rare.slice(0, PICK_ATTEMPTS + 1).map(Number);
+      const holder = databaseConnections(connectionOptions(target, 2));
+      const third = databaseConnections(connectionOptions(target, 2));
+      const locked = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      // Other workers hold one job more than a claim picks, so its picks run out and it falls back on the locking reads.
+      const holding = holder
+        .get<any>()
+        .transaction()
+        .execute(async (trx: Connection<any>) => {
+          await sql`select id from jobs where id in (${sql.join(lowest)}) for update`.execute(trx);
+          locked.resolve();
+          await gate.promise;
+        });
+
+      try {
+        expect(lowest).toHaveLength(PICK_ATTEMPTS + 1);
+        await Promise.race([locked.promise, holding]);
+        const claimer = heldAtWrite(connections!.get(), clock);
+        const claim = claimer.driver.reserve(['rare']);
+
+        try {
+          await claimer.held(claim);
+          const locks = await primaryLocks(connections!.get());
+          const other = await new DatabaseQueueDriver(
+            { db: third.get(), driver: 'mysql' },
+            { retryAfterSeconds: 90, clock },
+          ).reserve(['rare']);
+
+          expect(locks, "the holder's five rows and the one the claim took").toBe(PICK_ATTEMPTS + 2);
+          expect(other, 'a third claim found a job').toBeDefined();
+          claimer.release.resolve();
+          const taken = await claim;
+
+          // The locking reads walk the queue's index in order, where its jobs that became due together follow their ids.
+          expect([taken!.id, other!.id], 'the first free jobs of the queue').toEqual([rare[5], rare[6]]);
+        } finally {
+          claimer.release.resolve();
+        }
+      } finally {
+        gate.resolve();
+        await holding;
+        await holder.destroy();
+        await third.destroy();
+      }
+    });
+  }, 30_000);
+
+  it('takes the job of its queue that another worker locked and let go without taking it', async () => {
+    await withQueue(async ({ target, connections, driver, clock }) => {
+      await driver.push('q', 'only job', 0);
+      const other = databaseConnections(connectionOptions(target, 2));
+      const locked = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      // Another worker holds the row locked, and ends without taking it.
+      const holding = connections!
+        .get<any>()
+        .transaction()
+        .execute(async (trx: Connection<any>) => {
+          await sql`select id from jobs for update`.execute(trx);
+          locked.resolve();
+          await gate.promise;
+        });
+
+      try {
+        await Promise.race([locked.promise, holding]);
+        let letGo = false;
+        const claimer = new DatabaseQueueDriver(
+          {
+            db: watched(other.get(), {
+              // The lock by id found the row held: the other worker lets go before this claim reads again.
+              after: async (text) => {
+                if (letGo || !lockPicked.test(text)) return;
+                letGo = true;
+                gate.resolve();
+                await holding;
+              },
+            }),
+            driver: 'mysql',
+          },
+          { retryAfterSeconds: 90, clock },
+        );
+
+        expect((await claimer.reserve(['q']))?.payload).toBe('only job');
+      } finally {
+        gate.resolve();
+        await holding;
+        await other.destroy();
+      }
+    });
+  }, 30_000);
+
+  it('picks again without a job another worker holds, by id: the next job of the queue, not the one that became due first', async () => {
+    await withQueue(async (queue) => {
+      const { driver, clock } = queue;
+
+      clock.freeze();
+      await driver.push('q', 'held 1', 0);
+      await driver.push('q', 'j2 late', 5);
+      await driver.push('q', 'j3 early', 1);
+      clock.travel({ seconds: 10 });
+      await whileHeld(queue, async () => {
+        expect((await driver.reserve(['q']))?.payload).toBe('j2 late');
+      });
+    });
+  }, 30_000);
+
+  it('takes an expired claim first once its picks ran out, then the job that became due first', async () => {
+    await withQueue(async (queue) => {
+      const { driver, clock, connections } = queue;
+
+      clock.freeze();
+      for (let n = 1; n <= PICK_ATTEMPTS; n += 1) await driver.push('q', `held ${n}`, 0);
+      await driver.push('q', 'j5 late', 5);
+      await driver.push('q', 'j6 early', 1);
+      await driver.push('q', 'j7 expired', 0);
+      await sql`update jobs set reserved_at = 1000 where payload = 'j7 expired'`.execute(connections!.get());
+      clock.travel({ seconds: 10 });
+      await whileHeld(queue, async () => {
+        const taken: (string | undefined)[] = [];
+
+        for (let n = 0; n < 3; n += 1) taken.push((await driver.reserve(['q']))?.payload);
+        expect(taken).toEqual(['j7 expired', 'j6 early', 'j5 late']);
+      });
+    });
+  }, 30_000);
+
   it('holds a different row in each of several claims that are open at once: they do not wait for each other (skip locked)', async () => {
     await withQueue(async ({ target, driver, clock }) => {
       const workers = 5;
@@ -538,6 +800,65 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           false,
         );
         expect((await driver.counts!('default')).reserved).toBe(4);
+      });
+    });
+
+    it('a claim at REPEATABLE READ whose first pick wins holds one row of the primary key until the transaction ends: other workers take the next job of its queue and of the queue before it, and a dispatch into its queue completes', async () => {
+      await withQueue(async ({ target, connections, driver, clock }) => {
+        await driver.pushMany!(Array.from({ length: 50 }, (_, n) => ({ queue: 'a', payload: `a ${n}`, delaySeconds: 0 })));
+        await driver.pushMany!(Array.from({ length: 50 }, (_, n) => ({ queue: 'b', payload: `b ${n}`, delaySeconds: 0 })));
+        await sql`analyze table jobs`.execute(connections!.get());
+        const second = databaseConnections(connectionOptions(target, 2));
+        const third = databaseConnections(connectionOptions(target, 2));
+
+        try {
+          await connections!
+            .get<any>()
+            .transaction()
+            .setIsolationLevel('repeatable read')
+            .execute(async (trx: Connection<any>) => {
+              expect(
+                await (driver as DatabaseQueueDriver).using(trx).reserve(['b']),
+                'the claim in the transaction',
+              ).toBeDefined();
+              // At REPEATABLE READ InnoDB keeps every lock a read took until the transaction ends, so a row the claim locked without taking it stays locked here.
+              expect(await primaryLocks(connections!.get()), 'the open transaction holds one row of the primary key').toBe(1);
+              const worker = new DatabaseQueueDriver({ db: second.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+
+              expect(await worker.reserve(['a']), 'a job of the queue before it').toBeDefined();
+              expect(await worker.reserve(['b']), 'the next job of its queue').toBeDefined();
+              // A dispatch that waits for a lock one second at most: it fails with 1205 if the claim holds the range of the queue it sorts into.
+              await third
+                .get<any>()
+                .transaction()
+                .execute(async (other: Connection<any>) => {
+                  await sql`set session innodb_lock_wait_timeout = 1`.execute(other);
+                  await new DatabaseQueueDriver(
+                    { db: other, driver: 'mysql', inTransaction: () => true },
+                    { retryAfterSeconds: 90, clock },
+                  ).push('b', 'dispatched', 0);
+                });
+            });
+          expect(await driver.size('b')).toBe(51);
+        } finally {
+          await second.destroy();
+          await third.destroy();
+        }
+      });
+    }, 30_000);
+
+    it("takes a job committed after the snapshot of the app's transaction at REPEATABLE READ: a pick that finds nothing asks the locking reads", async () => {
+      await withQueue(async ({ connections, driver }) => {
+        await connections!
+          .get<any>()
+          .transaction()
+          .setIsolationLevel('repeatable read')
+          .execute(async (trx: Connection<any>) => {
+            // The first read fixes the snapshot of the transaction.
+            await sql`select count(*) from jobs`.execute(trx);
+            await driver.push('q', 'late', 0);
+            expect((await (driver as DatabaseQueueDriver).using(trx).reserve(['q']))?.payload).toBe('late');
+          });
       });
     });
   });
