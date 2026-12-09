@@ -49,7 +49,7 @@ A logger you write handles a failed write itself, for example with a `catch` ins
 and `error()` return nothing. A method that throws breaks the code that wrote the line, the framework's included. A rejected
 promise that nobody waits for is an unhandled rejection, which by default ends the process.
 
-After a write error, `@marmeon/log` stops writing until the process restarts. When stdout fails, it prints one notice on stderr, unless stderr is a full pipe: then the notice is dropped. When stderr fails (in `--json` or `mcp` mode, where log lines go to stderr), it tells nobody, because stdout belongs to the document. A reader that left early gets no notice either. It never throws from `info()` or the other methods. By default (JSON on stdout) a pipe nobody reads is no error: calls return at once, and past 4 MiB of waiting lines the newest are dropped. If the process exits while the pipe is still full, it waits a few seconds for the reader, then drops the rest and prints the notice. `--json`, `marmeon mcp` and `format: 'pretty'` return once the line is written. While the pipe is full they retry every 100 ms until the reader takes the line, so a reader that stops reading blocks the process. After a few minutes of that the write fails, and the logger stops as after a write error. A destination you pass to `createPinoLogger` is not wrapped, so its errors stay yours.
+After a write error, `@marmeon/log` stops writing until the process restarts. When stdout fails, it prints one notice on stderr, unless stderr is a full pipe: then the notice is dropped. When stderr fails (in `--json` or `mcp` mode, where log lines go to stderr), it tells nobody, because stdout belongs to the document. A reader that left early gets no notice either. It never throws from `info()` or the other methods. By default (JSON on stdout) a pipe nobody reads is no error: calls return at once, and past 4 MiB of waiting lines the newest are dropped. If the process exits while the pipe is still full, it writes the waiting lines as fast as the reader takes them. It gives up after 2 seconds in which the reader takes nothing, or after 5 seconds in all, then drops the rest and prints the notice. `--json`, `marmeon mcp` and `format: 'pretty'` return once the line is written. While the pipe is full they retry every 100 ms until the reader takes the line, so a reader that stops reading blocks the process. After a few minutes of that the write fails, and the logger stops as after a write error. A destination you pass to `createPinoLogger` is not wrapped, so its errors stay yours.
 
 ## Configuration
 
@@ -173,7 +173,17 @@ separators — not a slug, a UUID or a name in camel case (a pagination cursor l
 hex secret without a key in front of it stays visible (a digest or a trace id is no secret), so do secrets under 32 characters
 without a known prefix, and standard base64 with `+` or `/` is masked only in pieces of 32 or more characters.
 
-`code` and `state` count as names in a query parameter. A `?`, `&`, `#`, `;` or `&amp;` in front of them makes them a query parameter, and the value runs to the next `&`, `#`, quote or whitespace. The error page, the devtools and the traces mask them in the query fields they record, too. This holds for every `?state=`, also an app's own (`/orders?state=open`): it shows as `[redacted]`. A JSON key `"code"` is masked, but a JSON key or a log field named `state` stays readable.
+`code` and `state` count as names in a query parameter. A `?`, `&`, `#`, `;` or `&amp;` in front of them makes them a query parameter, and the value runs to the next `&`, `#`, quote or whitespace.
+
+A free-text key's unquoted value (`password=…`, `token: …`) runs to the next whitespace, quote, `&`, `,`, `;` or `}`; a `#` stays part of it.
+
+Inside a URL query (after `?`, `&`, `#` or `&amp;`) the value of a sensitive key, `code` and `state` also ends at a closing tag (`</`). It ends at a `)` or `>` that closes a `(` or `<` opening the URL (`label (https://…?code=…)`, `<https://…?code=…>`) when whitespace, a quote, `<` or the end of the text follows. A link written as visible text keeps the markup after it that way.
+
+A value that starts with `Bearer ` or `Basic ` runs as free text, so a closing tag or a closer does not end it.
+
+These are masked with the value, so more than the secret goes: an opening tag after a link (`<br>`), an unquoted attribute's `>`, a link followed directly by punctuation or text (`(https://…).`), `(see https://…)` and `[label](https://…)`.
+
+The error page, the devtools and the traces mask `code` and `state` in the query fields they record, too. This holds for every `?state=`, also an app's own (`/orders?state=open`): it shows as `[redacted]`. A JSON key `"code"` is masked, but a JSON key or a log field named `state` stays readable.
 
 Two limits. A `state` field in a form body (`response_mode=form_post`) stays readable: only the query is masked, and `state` is often an ordinary field there, such as a US state. A relative URL in a log field is not masked (see the note above: only keys are checked).
 
@@ -225,7 +235,8 @@ request bodies, queries, payloads of jobs. They pass the same `Redactor` as the 
 
 - **By key**, at any depth, with the same list and the names packages add, such as the name of the session cookie.
 - **In every string**, as `redactText()` does, with the added names' values too.
-- **Queries** on a table with secret columns show none of their parameters.
+- **Queries** on a table with secret columns, and queries that ran before the connection knew which tables have them, show none of
+  their parameters.
 - **Encrypted payloads**, such as a job marked as encrypted, show as `[encrypted]`.
 - **Paths and URLs** by their route: the values of sensitive route parameters are replaced.
 - **Files and bytes** only by their size. Every string is cut at 64 KB, and so is a recorded entry as a whole.

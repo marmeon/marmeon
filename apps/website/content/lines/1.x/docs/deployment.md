@@ -57,12 +57,12 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
 `marmeon build` prepares the app for production. In this order, it:
 
 1. precomputes the injection lists of the app's classes and compiles the app's mail views (the `.tsx` files below `modules/<module>/mail/`) into `.marmeon/mail-views.json` (the build stops if there are any and `oxc-transform` is not installed),
-2. writes the route types, `bootstrap/routes.ts` (and stops if the app cannot be registered, e.g. two commands with one name),
+2. writes the route types, `bootstrap/routes.ts` (and stops if the app cannot be registered, e.g. two commands with one name; a warning about a package with providers the app does not list shows here, once per build: see [discovery](modules.md#discovery)),
 3. writes the schema the migrations describe, `.marmeon/schema.json` (and stops if a migration's plan cannot be projected, e.g. two migrations creating one table),
 4. type-checks the app against them, so a renamed route or a missing view fails the build,
 5. builds the browser's files into `dist/client/` and the server rendering into `dist/server/`,
 6. writes a `.br` and a `.gz` copy next to every script, stylesheet and other text asset that gets smaller by it,
-7. writes the list of installed packages, `.marmeon/manifest.json`.
+7. writes the list of the packages your app lists, `.marmeon/manifest.json`.
 
 `marmeon build` also warns about every import of a framework internal (`@marmeon/*/internal`) in your code, and builds anyway; [`marmeon check`](check.md#imports-of-framework-internals) fails on them.
 
@@ -111,7 +111,7 @@ and Compose's `init: true` are not needed.
 | Role | Command | On `SIGTERM` |
 | --- | --- | --- |
 | web | `marmeon start` | Leaves readiness, answers for the seconds in `SERVER_SHUTDOWN_DELAY_SECONDS`, then finishes the requests in flight and the work after them. |
-| worker | `marmeon queue:work` | Takes no new job. The running one gets `--stop-timeout` seconds, 10 by default, then it goes back to the queue. |
+| worker | `marmeon queue:work` | Takes no new job. Each running job gets `--stop-timeout` seconds, 10 by default, then it goes back to the queue. `--concurrency=N` runs N jobs at once. |
 | scheduler | `marmeon schedule:work` | Starts no new run. Runs still going get `--stop-timeout` seconds, 30 by default. |
 
 All three processes read `NODE_ENV`, but only `start` (and `serve`) refuses a `development` or `test` that comes from `.env` alone. `queue:work` and
@@ -120,7 +120,7 @@ All three processes read `NODE_ENV`, but only `start` (and `serve`) refuses a `d
 [configuration](configuration.md#where-node_env-comes-from) page explains where it comes from.
 
 Run one role per container, or per systemd unit: the same image, another command. The supervisor restarts each of them when it
-ends. A worker ends with
+ends. A `queue:work` worker also ends, with exit code 0, after its running jobs when `marmeon queue:restart` is run or its `--memory` limit is reached, without `--stop-timeout`; see [restarting workers](queues.md#restarting-workers). A worker ends with
 exit code 70 on purpose when a job ignores its timeout, because Node cannot cancel a running promise, and the supervisor brings
 a fresh one.
 
@@ -240,7 +240,10 @@ A new app needs nothing more for SQLite, files, the database queue and the log m
 | --- | --- |
 | Redis for the cache, sessions, the queue or live updates | `pnpm marmeon add redis`, or `pnpm add -E @marmeon/redis@<version of your app>` without `marmeon add`. It brings the `redis` client. |
 | SMTP, `MAIL_DRIVER=smtp` | Nothing: `@marmeon/mail` brings `nodemailer`. |
+| The Postmark API, `MAIL_DRIVER=postmark` | `pnpm marmeon add fetch`, or `pnpm add -E @marmeon/fetch@<version of your app>` without `marmeon add`. |
+| The Resend API, `MAIL_DRIVER=resend` | `pnpm marmeon add fetch`, or `pnpm add -E @marmeon/fetch@<version of your app>` without `marmeon add`. |
 | Postgres, `DB_DRIVER=pgsql` | `pnpm add pg@^8` |
+| MySQL 8.4 or newer, `DB_DRIVER=mysql` (not MariaDB: [D28](errors.md#server-error-codes)) | `pnpm add mysql2@^3` |
 | An S3 disk | `pnpm add @aws-sdk/client-s3@^3 @aws-sdk/s3-request-presigner@^3` |
 | Direct uploads to S3 | also `pnpm add @aws-sdk/s3-presigned-post@^3` |
 | MJML mail templates | `pnpm add mjml@^5`. A new app has it. |
@@ -267,8 +270,8 @@ The settings a server needs, beyond those of each feature:
 | `SERVER_TRUSTED_PROXIES` | none | The proxy's addresses or ranges. See [proxies](#proxies-and-http2). |
 | `SERVER_SHUTDOWN_DELAY_SECONDS` | `0` | Seconds of requests after `SIGTERM`, at most 300. About 5 behind a load balancer that learns from its probes. |
 | `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS` | `65` | Seconds an idle connection stays open. Longer than the proxy keeps its own. |
-| `DB_DRIVER` | `sqlite` | `pgsql` for Postgres, with `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or the whole address in `DB_URL`, which then wins. See [database](database.md#configuration). |
-| `MAIL_DRIVER` | `log` | `smtp` in production, with `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` and `MAIL_FROM_ADDRESS`. |
+| `DB_DRIVER` | `sqlite` | `pgsql` for Postgres or `mysql` for MySQL (8.4 or newer; MariaDB is not supported, see [database](database.md#mysql)), with `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or the whole address in `DB_URL` (`postgres://` or `mysql://`), which then wins. See [database](database.md#configuration). |
+| `MAIL_DRIVER` | `log` | `smtp` in production, with `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` and `MAIL_FROM_ADDRESS`; `postmark`, with `MAIL_POSTMARK_TOKEN` and `MAIL_FROM_ADDRESS`; or `resend`, with `MAIL_RESEND_API_KEY` and `MAIL_FROM_ADDRESS`. |
 | `SERVER_ASSET_VERSION` | the build's | Tabs of an older version load the page fully on their next visit. Set it to the git commit, for example. |
 
 ### `HOST`
@@ -294,7 +297,7 @@ whose secret is still under a removed key). Replacing the key without this step 
 ### Mail
 
 The default `MAIL_DRIVER=log` sends nothing. In a protected app it writes only each mail's recipients and subject into the log,
-and the app warns about it at every start. Production needs `smtp`, and queued mails then go out through a worker.
+and the app warns about it at every start. Production needs `smtp`, `postmark` or `resend`, and queued mails then go out through a worker.
 
 SMTP is encrypted or fails: `MAIL_SECURE=true` on port 465, or STARTTLS on the default port 587. `MAIL_REQUIRE_TLS=false` turns
 the STARTTLS requirement off. Use it only for a relay without TLS on the same machine.
@@ -476,7 +479,7 @@ store:
 Jobs that wait while you deploy are held, not lost: a worker puts back a job it cannot read yet, and a newer worker takes it.
 [Deploying while jobs wait](queues.md#deploying-while-jobs-wait) says how long and what to watch.
 
-Every server's clock must be synchronised (NTP). Claims, delays, locks and rate-limit windows of the `database` and `file` stores compare times taken on different machines; a clock ahead by more than `retryAfterSeconds − (timeout + --stop-timeout)` runs a job twice.
+Every server's clock must be synchronised (NTP): a worker whose clock runs ahead can run a job twice. [Timeouts and `retryAfterSeconds`](queues.md#timeouts-and-retryafterseconds) says by how much, and which clocks count.
 
 On one machine, the Compose file shares one `storage` volume between web, worker and scheduler, so SQLite and the `file` drivers
 work there. Limits on live streams count per process: with four servers, a session may hold its limit of streams in each.
@@ -517,7 +520,7 @@ With old and new nodes side by side, from the release that marks them on:
 
 - **Jobs** that an older worker cannot read (a newer record, a job it does not have, a payload its schema rejects) are put back with
   their attempt given back and run on a newer worker. After six hours they fail with the reason and leave the queue. Keep a worker of the newer release
-  running until the queue has drained ([deploying while jobs wait](queues.md#deploying-while-jobs-wait)). A queued listener is found
+  running until the queue has drained ([deploying while jobs wait](queues.md#deploying-while-jobs-wait)). Roll out the new workers before the code that dispatches [batches](queues.md#batches) or [flows](queues.md#flows). A worker of the release before holds their jobs for up to six hours and then fails them: a job of a batch or a flow is written as a record of version 2, which it does not read. A queued listener is found
   by its `static listener` name, so renaming its class changes nothing for jobs that wait.
 - **Live streams** open with a version in the query. A tab of the release before sends none and gets `204`: it stops its live updates
   until its next visit reloads it ([a stream of another version](realtime.md#a-stream-of-another-version)).
@@ -533,6 +536,8 @@ With old and new nodes side by side, from the release that marks them on:
   and hides the secret ones it knows ([how the migrator keeps track](migrations.md#how-the-migrator-keeps-track)). Update a node
   whose record of migrations is newer than it reads: it fails every query and fails readiness. Two nodes that run
   `marmeon migrate` at once are safe: one waits for the other ([one migration at a time](migrations.md#one-migration-at-a-time)).
+  On MySQL, a migration that stops halfway refuses every query of a node that starts, and `migrate` (without `--interrupted`), `migrate:rollback` and
+  `migrate:reset` run no migration (D32), until you resolve it with `migrate --interrupted=retry|done` ([a migration that stopped halfway](migrations.md#a-migration-that-stopped-halfway)).
 
 A release that changes a format after 1.0 writes the new version only once the readers of the release before read it
 ([the rules](releases.md#stored-and-wire-formats)). Until then, read the [upgrade guide](../UPGRADING.md) of a release before you roll it.
@@ -545,7 +550,7 @@ The steps below are the order; the [upgrade guide](../UPGRADING.md) names the ve
 
 1. **Before, while the old release runs.**
    - Plan to issue every API token again, and tell whoever uses one (integrations, scripts, clients).
-   - Let the queue run empty: `marmeon queue:work --stop-when-empty`, then `marmeon queue:size` shows 0 for every queue, delayed jobs
+   - Let the queue run empty: `marmeon queue:work --stop-when-empty` (a worker waits for the end of the window while the [limit](queues.md#limiting-a-queue) of a queue is used up, and a [paused](queues.md#pausing-a-queue) queue counts as empty, so resume it first), then `marmeon queue:size` shows 0 for every queue, delayed jobs
      included. Look at `marmeon queue:failed`, and retry or give up what is in it.
    - Tell your users that they sign in again, and pick a quiet hour.
 2. **In development.** `marmeon upgrade` runs `route:types`, and `db:types` when the app has `@marmeon/database`, for you; with a manual upgrade, run `marmeon db:types` and `marmeon route:types`. Commit what they write. An app from 0.3 has no automatic way to the tables of the starter kit and to `sign_ins`; see the [upgrade guide](../UPGRADING.md). With a user table of your own, fill its `NULL` session keys with random values in a migration of your own. A database with tables of its
@@ -601,6 +606,14 @@ pnpm marmeon discover
 systemctl restart <name>-web <name>-worker <name>-scheduler
 ```
 
+To renew the workers without stopping the web server, run `queue:restart` in the worker's own environment, with the unit's user, folder, environment file and `NODE_ENV`:
+
+```sh
+systemd-run --wait --pipe --collect -p User=<name> -p WorkingDirectory=/srv/<name> -p EnvironmentFile=/etc/<name>/env -p Environment=NODE_ENV=production /srv/<name>/node_modules/.bin/marmeon queue:restart
+```
+
+A shell without `/etc/<name>/env` uses another cache, by default the file store of the folder you are in, so the workers would never see the signal. Each worker ends after its running jobs, with code 0, and the unit starts it again. See [restarting workers](queues.md#restarting-workers).
+
 The units restart always, a worker's exit code 70 included, and give each role 30 seconds to stop. They protect the system: the
 app's folder is read-only except `storage/`. The web server listens on `127.0.0.1` and trusts the proxy on the same machine.
 Node must be on the service's `PATH`, so install it as a system package rather than through a version manager.
@@ -627,7 +640,7 @@ A single server with Docker Compose is enough for many apps. A few things matter
   formats needs [every old process stopped](#the-upgrade-that-stops-every-process) first.
 - The proxy speaks HTTP/2 to browsers, does not buffer event streams and sets `X-Forwarded-*`. `SERVER_TRUSTED_PROXIES` names it.
 - `HOST=0.0.0.0` where another machine reaches the app directly. `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS` above the proxy's idle timeout to the app.
-- `MAIL_DRIVER=smtp`.
+- `MAIL_DRIVER=smtp`, or `MAIL_DRIVER=postmark` with `MAIL_POSTMARK_TOKEN`, or `MAIL_DRIVER=resend` with `MAIL_RESEND_API_KEY`.
 - `LIVE_DRIVER=database` (or `redis`) in the production environment: a new app's `.env.example` sets it and its migrations create the table (an older app: `marmeon make:live-table`, then `migrate`), a hand-written `.env.production` does not, and the hints of the worker and the scheduler are lost with `memory`.
 - Web, worker and scheduler each under a supervisor that restarts them, with grace periods longer than the drain.
 - A worker takes every queue the app uses: one without `--queue` does, and a `--queue` list names every queue or holds a `*`.

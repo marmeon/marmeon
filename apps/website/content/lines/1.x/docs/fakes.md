@@ -12,6 +12,7 @@ default, as soon as the app has the package:
 | `app.queue` | The `Queue`. Records jobs, and `work()` runs them. | `queue: 'real'` |
 | `app.notifications` | `Notifications`. Records notifications, and `deliver()` delivers them. | `notifications: 'real'` |
 | `app.chat` | The `ChatNotifier`. Records chat messages instead of posting them. | `chat: 'real'` |
+| `app.search` | The search driver. Keeps every index in memory and records every write. Off by default with `SEARCH_DRIVER=database`. | `search: 'real'` |
 | `app.http` | The `HttpClient`. Answers outgoing requests from replies you register, and refuses private addresses as the real client does. | `http: 'real'` |
 | `app.storage` | `Storage`. Every disk lives in memory. | `storage: 'real'` |
 | `app.events` | Nothing. Records every event; listeners still run unless you hold them back. | `events: 'real'`, the default |
@@ -26,9 +27,9 @@ A getter whose package the app lacks, or whose fake the test turned off, says so
 app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: 'real' })).
 ```
 
-A test reaches the fakes through `app`. The classes behind the mail, queue, notifications, chat, storage, HTTP client and schedule fakes (`MailFake`,
-`QueueFake`, `NotificationFake`, `ChatFake`, `StorageFake`, `HttpClientFake`, `ScheduleTester`) are in the `/testing` subpath of their package, for the one who types a
-variable with them: `import type { QueueFake } from '@marmeon/queue/testing'`. The same holds for `BroadcastTester` and `LiveStreamReader` (`@marmeon/live/testing`) and for `DevtoolsTester` (`import type { DevtoolsTester } from '@marmeon/devtools/testing'`). A `*Tester` drives or reads the real
+A test reaches the fakes through `app`. The classes behind the mail, queue, notifications, chat, search, storage, HTTP client and schedule fakes (`MailFake`,
+`QueueFake`, `NotificationFake`, `ChatFake`, `SearchFake`, `StorageFake`, `HttpClientFake`, `ScheduleTester`) are in the `/testing` subpath of their package, for the one who types a
+variable with them: `import type { QueueFake } from '@marmeon/queue/testing'`. `@marmeon/queue/testing` also exports a value, `fakeJobContext()`, for [a job's unit test](#testing-a-job-on-its-own). The same holds for `BroadcastTester` and `LiveStreamReader` (`@marmeon/live/testing`) and for `DevtoolsTester` (`import type { DevtoolsTester } from '@marmeon/devtools/testing'`). A `*Tester` drives or reads the real
 service: `ScheduleTester`, `BroadcastTester` and `DevtoolsTester`. `createTestApp()` makes every fake: a test does not construct
 `MailFake` itself, its constructor is not part of the API.
 
@@ -74,7 +75,10 @@ its composed message and, for a queued one, its queue options:
 
 `sent(Mail, filter)` and `queued(Mail, filter)` return the records themselves. `assertSent()` on a mail that was queued fails, and
 its message says the mail was queued. The fake does not put queued mails on the queue: with `mail: 'real'` they go through the
-queue and its `marmeon.mail` job like in production. The [mail](mail.md) page covers writing mails.
+queue and its `marmeon.mail` job like in production. The fake refuses a `delay` the way the real queue does: one that is not a span of time, is negative or is above 2,147,483,647 seconds. `queue()` throws. The [mail](mail.md) page covers writing mails.
+
+The fake dispatches no `MailSent`: no transport takes its mails. A listener of that event is tested with `mail: 'real'` and `MAIL_DRIVER=array`, or
+by building the event with `new MailSent({ … })` ([mail](mail.md#knowing-when-a-mail-went-out)).
 
 `send()` resolves with a made-up message id (`<fake-1@marmeon.test>`), different for every mail. `failNext(error, times)` makes
 the next send fail, to test what the app does when the provider is down: `app.mail.failNext(new Error('smtp down'))` fails the
@@ -156,21 +160,144 @@ it('queues a job for every address, and mails only the known one', async () => {
 events, and jobs that jobs dispatch. It resolves with what it did: `processed`, `failed`, `released`, and the `reason` it stopped.
 `work({ queues: ['mail'], maxJobs: 1 })` runs only some queues, or only so many jobs. A job dispatched with a `delay`, or released
 with a backoff, waits until the test's clock reaches it: `app.travel({ minutes: 5 })`, then `work()` again. Inside `connections.transaction()`,
-a dispatch is recorded with the commit, and a rollback records nothing. That holds for `queue.using(trx)` of that transaction too. Only a transaction nothing reports on is different (one your code began itself with Kysely, or one of a second connection, see [queues](queues.md#inside-a-transaction)): nothing reports its end, so the fake records the job at once and keeps it after a rollback, unlike the real queue, whose row goes with the rollback. Test a rollback through `connections.transaction()`.
+a dispatch is recorded with the commit, and a rollback records nothing. That holds for `queue.using(trx)` of that transaction too. Only a transaction nothing reports on is different (one your code began itself with Kysely, or one of a second connection, see [queues](queues.md#inside-a-transaction)): nothing reports its end, so the fake records the job, batch or flow at once and keeps it after a rollback, unlike the real queue, whose row goes with the rollback. Test a rollback through `connections.transaction()`. `queue.using(trx)` on a connection other than `sync` whose driver [cannot write into a transaction](drivers.md#queue-drivers-and-failed-job-stores) throws the same `QueueError` as on the real queue, whether you dispatch, call `size()`, `findBatch()` or read a `result()` through it. `using()` with something that is no Kysely query builder throws the real queue's `QueueError` too.
 
 | Assertion | Passes when |
 | --- | --- |
-| `assertDispatched(Job, match, { unique })` | The job was dispatched, matching a part of the payload or a function when given, with that unique key when given. |
-| `assertDispatchedTimes(Job, n, match)` | It was dispatched exactly `n` times. |
-| `assertNotDispatched(Job, match)`, `assertNothingDispatched()` | It was not dispatched, or nothing was. |
+| `assertDispatched(Job, match, { unique, queue, connection, delay })` | The job was dispatched, matching a part of the payload or a function when given, with that unique key, on that queue and connection and with that delay when given. |
+| `assertDispatchedTimes(Job, n, match, { queue, connection, delay })` | It was dispatched exactly `n` times. |
+| `assertNotDispatched(Job, match, { queue, connection, delay })`, `assertNothingDispatched()` | It was not dispatched, or nothing was, and no batch or flow queued it either (see below). |
 | `assertChained([JobA, [JobB, payload]])` | A chain of exactly these jobs was dispatched, in this order. |
 | `assertListenerQueued(Listener, match)` | A [queued listener](events.md#queued-listeners) was queued. |
 | `assertListenerNotQueued(Listener, match)` | It was not. |
+| `assertBatched(match)` | A [batch](queues.md#batches) was dispatched; `match` is a function over the batch (see below) and narrows it when given. |
+| `assertBatchCount(n)`, `assertNothingBatched()` | Exactly `n` batches were dispatched, or none. |
+| `assertFlowDispatched(Parent, match)` | A [flow](queues.md#flows) whose parent is `Parent` was dispatched, a [nested one](queues.md#nested-flows) included; `match` is a function over the flow and narrows it when given. |
 
-`dispatched(Job, match)` returns the dispatches themselves, with their payload, id, queue, connection, `delaySeconds`, `inTransaction`, unique key (`unique.key`, `unique.forSeconds`, `unique.until`) and the `chain` of jobs after it. `inTransaction` is `true` for a job dispatched inside `connections.transaction()` or through `queue.using(trx)`. Both are recorded with the commit, so a job whose transaction rolls back is never recorded; only a transaction nothing reports on records at once (see above). `pending()` lists
+The options narrow the dispatches that count, next to the payload: `app.queue.assertDispatched(SendWelcomeMailJob, undefined, { queue: 'mail', delay: { minutes: 5 } })`.
+`delay` is seconds or a duration, compared as seconds. An invalid one throws what a dispatch with it throws, a `QueueError` when it is out of range and a `TypeError` for NaN or a value that is no number, so a typo is never a quiet mismatch. A connection that is not configured throws a `QueueSetupError`, and a key the options do not know (`dealy`) throws a `TypeError`: neither passes quietly.
+A dispatch counts on the connection and queue it went to, and the fake stores it under that queue. One that names no connection goes to its job class's `static connection` (for a `bulk()` or chain, the one its jobs share), else to your configured default connection. One that names no queue goes to its job class's `static queue`, else to the queue your config sets for its connection (`QUEUE_DATABASE_QUEUE`, `QUEUE_REDIS_QUEUE`, `default` for `sync`, and `default` for a connection a package brings, whose queue only its driver knows). So the assertions, `size()`, `pending()` and `work({ queues })` see the same queue: `{ connection: 'database' }` matches a plain dispatch when `database` is the default, and `{ queue: 'default' }` matches it only while the connection's queue is `default`. When `assertDispatched` or `assertDispatchedTimes` fails, it names the queue, connection or delay the dispatches of the job had instead.
+
+`dispatched(Job, match)` returns the dispatches themselves, with their payload, id, queue and connection (the values the dispatch got: the option, else the job class's `static queue` or `static connection`, else `undefined`; a chain takes the queue of its first job, and the jobs of a `bulk()` or chain share the connection one of them names), `delaySeconds`, `priority` (0 when none), `inTransaction`, unique key (`unique.key`, `unique.forSeconds`, `unique.until`) and the `chain` of jobs after it. `inTransaction` is `true` for a job dispatched inside `connections.transaction()` or through `queue.using(trx)`. Both are recorded with the commit, so a job whose transaction rolls back is never recorded; only a transaction nothing reports on records at once (see above). `pending()` lists
 the jobs still waiting, `failed()` the jobs `work()` recorded as failed, and `size(queue)` counts a queue. A unique job takes its
-lock in the app's cache as on a real queue, so a second dispatch with the same key is not recorded until `work()` ran the first.
-The [queues](queues.md) page covers jobs.
+lock in the app's cache as on a real queue, so a second dispatch with the same key is not recorded until `work()` ran the first. With `uniqueUntil: 'expiry'` (`unique.until` is `'expiry'`), `work()` does not free the key: a rollback around the dispatch or the end of `uniqueFor` (`app.travel()`) does.
+After `work()`, `app.queue.result(Job, id)` reads what a job with a [`static result`](queues.md#job-results) returned, the way the real queue does, from the fake's memory for any configured connection, `sync` included. A connection that is not configured throws the same `QueueError`. `wait` and `signal` work as there.
+`app.queue.batch()` and `app.queue.flow()` queue into the fake's memory for any configured connection, `sync` included: the fake records them and runs nothing until `work()`, where the real `sync` connection would have run them at the dispatch. A job, `bulk()` or chain on the `sync` connection is recorded too and runs in `work()`, where the real `sync` connection runs it at the dispatch, or at the commit inside a transaction. A `sync` batch or flow for a transaction you began yourself is refused as on the real queue. `app.queue.findBatch()` and `app.queue.cancelBatch()` work on that memory for any configured connection but `sync`, which keeps no batches, as in the real queue (`findBatch()` resolves `undefined`, `cancelBatch()` resolves `false`). `work()` runs the batch and counts it with the rules of [batches](queues.md#batches); a job that runs in `work()` can call `job.batch.add()`. `app.queue.flow()` queues a [flow](queues.md#flows) the same way: `work()` runs the children and then the parent, which reads `job.children()` and `job.childResults()`, and a cancelled flow fails its parent without running it. `app.queue.flowNode()` and the `flows` option work in the fake with the same limits, and `work()` runs the [nested flows](queues.md#nested-flows) with the rules of the real queue.
+The jobs of a batch and the parent and children of a flow are not in `dispatched()`, and `assertDispatched()` does not see them. Read them through `batches()` and `flows()`, oldest first. A batch is `{ id, name, jobs, allowFailures, then, catch, finally, connection, queue }`; `jobs` and the `then`, `catch` and `finally` jobs (`undefined` when not given) are dispatched jobs like those of `dispatched()`, with `payload`, `id`, `queue`, `delaySeconds` and `priority`. A flow is `{ id, name, parent, children, flows, onChildFailure, connection, queue }`: `children` holds the children given as jobs, and `flows` the flows nested in it, each with the same fields. `flows()` lists only the outer flows, while `assertFlowDispatched()` also finds a nested one. A batch or flow dispatched inside `connections.transaction()` is listed with the commit, and one that rolls back never is.
+
+A positive assertion means a single dispatch, so `dispatched()`, `assertDispatched()` and `assertDispatchedTimes(Job, n)` with `n` from 1 do not count a job that a batch or flow queued. A negative one means that none of it was queued in any way: `assertNothingDispatched()`, `assertNotDispatched()` and `assertDispatchedTimes(Job, 0)` also search the jobs of every batch and flow, `then`, `catch` and `finally`, parents, children and nested flows, and a failure says how the job was queued, for example `queued as a member of batch 0b9a…` or `queued as the parent of flow 7c1e…`. The payload part, the match function and the `queue`, `connection` and `delay` options apply to those jobs as to dispatched ones. Assert a batch or flow itself with `assertBatched()` and `assertFlowDispatched()`.
+
+```ts title="modules/imports/import.test.ts"
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { ImportChunkJob } from './jobs/ImportChunkJob.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+
+it('imports a file in a batch of chunks and publishes a report at the end', async () => {
+  const app = await createTestApp(application);
+  await app.post('/imports', { form: { file: 'users.csv' } });
+
+  app.queue.assertBatchCount(1);
+  app.queue.assertBatched((batch) => batch.name === 'users.csv' && batch.then?.job === PublishReportJob);
+  const [batch] = app.queue.batches();
+  expect(batch!.jobs).toContainEqual(expect.objectContaining({ job: ImportChunkJob, payload: { chunk: 2 } }));
+});
+```
+
+A flow is asserted by its parent, and its children are read from the record:
+
+```ts title="modules/reports/report.test.ts"
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+
+it('publishes the report once its three charts are drawn', async () => {
+  const app = await createTestApp(application);
+  await app.post('/reports', { form: { month: '2031-01' } });
+
+  app.queue.assertFlowDispatched(PublishReportJob, (flow) => flow.children.length === 3);
+  expect(app.queue.flows()[0]!.parent.payload).toEqual({ month: '2031-01' });
+});
+```
+
+When `assertBatched()`, `assertBatchCount()`, `assertNothingBatched()` or `assertFlowDispatched()` fails, it names what was batched (each batch with its name and jobs), or the parents of the flows that were dispatched, instead. `work()` runs the batches and flows the fake recorded, so a test can assert the dispatch first and then the outcome.
+
+The [queues](queues.md) page covers jobs. The fake refuses a `priority` other than 0 exactly as your configured connection does: a connection whose driver does not order by priority throws the same `QueueError`, and nothing is recorded. A connection your app does not configure, named by an option or by a job class's `static connection`, throws the `QueueError` the real queue throws.
+
+### Testing a job on its own
+
+A unit test needs no app and no worker: build the job, call `handle(payload, job)` and give it `fakeJobContext()` from `@marmeon/queue/testing`. The context records what the job asks for, and asserts on it:
+
+```ts title="modules/auth/send-welcome-mail-job.test.ts"
+import { fakeJobContext } from '@marmeon/queue/testing';
+import { it } from 'vitest';
+import { SendWelcomeMailJob } from './jobs/SendWelcomeMailJob.ts';
+
+it('discards itself when the account is gone', async () => {
+  const users = { find: async () => undefined };
+  const job = new SendWelcomeMailJob(users as never, {} as never, {} as never, {} as never);
+  const context = fakeJobContext();
+
+  await job.handle({ userId: 7 }, context);
+
+  context.assertDiscarded();
+});
+```
+
+`fakeJobContext({ id, name, attempt, tries, queue, connection, batch, children, results })` takes every one of these fields as an option; `attempt` and `tries` are whole numbers from 1, and a key it does not know throws a `TypeError`. Without them `id` is a new UUID, `name` is `test.job`, `attempt` and `tries` are 1, `queue` is `default` and `connection` is `fake`, `job.batch` is `undefined`, and `children()` and `childResults()` resolve `[]`.
+
+A job in a batch or a flow gets its batch, children and results through the options:
+
+```ts title="modules/imports/import-chunk-job.test.ts"
+import { fakeJobContext } from '@marmeon/queue/testing';
+import { expect, it } from 'vitest';
+import { ImportChunkJob } from './jobs/ImportChunkJob.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+import { ResizeImageJob } from '../media/jobs/ResizeImageJob.ts';
+
+it('adds the next chunk to its batch', async () => {
+  const context = fakeJobContext({ batch: { id: crypto.randomUUID(), totalJobs: 3, pendingJobs: 2 } });
+
+  await new ImportChunkJob().handle({ chunk: 1 }, context);
+
+  context.assertAdded(ImportChunkJob, 1);
+  expect(await context.batch?.get()).toMatchObject({ totalJobs: 3, pendingJobs: 2 });
+});
+
+it('fails the report when a resized image failed, and lists the others', async () => {
+  const context = fakeJobContext({
+    children: [{ id: 'a', job: 'media.resize-image', status: 'processed' }, { id: 'b', job: 'media.resize-image', status: 'failed' }],
+    results: [[ResizeImageJob, { url: '/a.png' }]],
+  });
+
+  await new PublishReportJob().handle({ reportId: 1 }, context);
+
+  context.assertFailed('1 of 2 images failed');
+  expect(await context.childResults(ResizeImageJob)).toEqual([{ url: '/a.png' }]);
+});
+```
+
+`batch` takes the batch's `id` and any other field of a [`Batch`](queues.md#batches) you want to set, except `processedJobs`, `progress`, `finished` and `cancelled`: those follow from the others (`processedJobs` and `progress` from `totalJobs` and `pendingJobs`, `finished` from `finishedAt`, `cancelled` from `cancelledAt`), so giving one throws a `TypeError`, and so does a key that is no field of a batch, a missing `id` or a value of the wrong type. The counters you leave out are 0, except `failedJobs`, which counts `failedJobIds`; `kind` is `batch` and `allowFailures` is `false`. A snapshot that contradicts itself throws a `TypeError` as well: more pending jobs than `totalJobs`, more failed jobs than `pendingJobs` (a failed job counts as pending until a retry succeeds), or a `finishedAt` while `pendingJobs` is not `failedJobs`, since a real batch finishes only when the jobs left are the failed ones. `job.batch.get()` resolves a copy of that snapshot each time, which `add()` does not change, and `job.batch.cancelled()` resolves whether the snapshot has a `cancelledAt`. The fake always has its snapshot, so the batch is never gone for it: `cancelled()` does not answer `true` for a missing batch as the worker does.
+
+`job.batch.add([[Job, payload]])` refuses, before it records anything and in this order: a call inside `connections.transaction()`; a list that is empty or holds something but `[Job, payload]` pairs; a job class that names another connection than the context's `connection`; a value that is no job class; a payload its schema rejects (a `JobPayloadError`); and a batch that is cancelled, finished or a flow. It resolves an id for each job it takes, and records them in `added` (`{ job, payload, id }`) for `assertAdded(Job, count)`. Some refusals of the real `add()` show only under `app.queue.work()`: a job class that no module registers, a call from a `then`, `catch` or `finally` job or from `failed()`, and a batch that is gone.
+
+`children` is a list of `{ id, job, status }`, with text for `id` and `job` and a `status` of `processed`, `failed` or `pending`, and no other key; anything else throws a `TypeError`. `children()` resolves a fresh copy of it each time. `results` is a list of `[Job, value]` pairs: `childResults(Job)` resolves the values of that class in order, each read as a worker reads a stored result, through JSON and checked against the `static result` of its class. A value the schema rejects, that has no JSON (a BigInt, `undefined`) or that takes more than 64 KiB, as JSON or in the envelope a worker stores, throws a `JobResultError` (for an encrypted class the fake does not measure the ciphertext); for an encrypted class the message names no value. A class without a `static result` is refused with a `QueueError`.
+
+| Member | Passes when, or does |
+| --- | --- |
+| `assertReleased(delay)` | The job released itself, after `delay` (seconds or a duration) when given. |
+| `assertNotReleased()` | It did not. |
+| `assertFailed(reason)` | The job failed itself, with a reason equal to the string, matching the pattern, or an error of that class when given. A reason that is an `Error` is compared by its message. |
+| `assertNotFailed()` | It did not. |
+| `assertDiscarded()` | The job discarded itself. |
+| `assertAdded(Job, count)` | The job added `Job` to its batch with `job.batch.add()`, exactly `count` times when given. |
+| `released`, `failed`, `discarded` | What the job asked for (`{ delaySeconds }`, `{ reason }`, `{ reason }`), or `undefined`. |
+| `added` | The jobs `job.batch.add()` was asked to add, as `{ job, payload, id }`. |
+| `timeOut()` | Aborts `signal` with a `JobTimeoutError`, as a worker does at the job's timeout. |
+
+As with a worker, the first request wins: after `release()`, a `fail()` or `discard()` changes nothing. `release(delay)` refuses the delays a worker refuses: a `QueueError` when the delay is out of range, a `TypeError` for NaN or a value that is no number. `once(key, fn)` runs `fn` once per key in one context, and checks its key and `{ for }` as the real one does. A second call with the same key while the first `fn` still runs rejects with a `JobOnceBusyError`, as it does between two attempts. The markers live in the context, so no cache is needed. A failed assertion says what the job did instead.
 
 ## Notifications
 
@@ -210,7 +337,7 @@ it('notifies the person a note is shared with, once', async () => {
 A recipient is `{ type, id }`. `sent(Notification, recipient, match)` returns the records. The fake records `send()` and
 `sendNow()` alike. `deliver()` delivers each recorded notification once, oldest first, as a worker would: the database channel
 writes its row and the mail channel queues its mail on the mail fake, and the [chat channel](#chat) records its message on `app.chat`. It resolves with each notification's id and outcome. Inside
-a transaction a notification is recorded with the commit. With `notifications: 'real'`, `send()` queues a job, and
+a transaction a notification is recorded with the commit. A `send()` with a `delay` that the real queue refuses throws on the fake too: the same span rules as for a mail. With `notifications: 'real'`, `send()` queues a job, and
 `app.queue.work()` delivers it. The [notifications](notifications.md) page covers notifications.
 
 ## Chat
@@ -260,6 +387,58 @@ A failed assertion names a destination by its name or host, never by its address
 
 With `chat: 'real'` the configured driver posts and `app.chat` throws. `app.http` answers the request the driver makes, and
 `app.queue.work()` runs a queued message. The [chat notifications](chat-notifications.md#testing) page covers the package.
+
+## Search
+
+The search fake of `@marmeon/search` takes the place of the search driver. The real `Search` stays in front of it, so `index()`
+reads the rows through `source()`, `includes()` and `toDocument()` run, and every input is checked as in production. The fake keeps
+the documents in memory, records every write and answers searches from what it holds.
+
+The `database` driver needs nothing but the test database, so a test app keeps it when the app selects `SEARCH_DRIVER=database`,
+the default. Any other driver is replaced by the fake. `search: 'fake'` puts the fake in place on every driver, and
+`search: 'real'` keeps the configured one:
+
+```ts title="modules/pages/page-publishing.test.ts"
+import { Search } from '@marmeon/search';
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { PageFactory } from './factories/PageFactory.ts';
+import { PageIndex } from './PageIndex.ts';
+import { PagePublishing } from './PagePublishing.ts';
+
+it('brings a published page into the search index', async () => {
+  const app = await createTestApp(application, { database: 'refresh', search: 'fake' });
+  const page = await app.factory(PageFactory).create({ published_at: null });
+
+  await app.make(PagePublishing).publish(page.id);
+
+  app.search.assertIndexed(PageIndex, page.id);
+  const result = await app.make(Search).query({ in: PageIndex, term: page.title });
+  expect(result.ok && result.value.data[0]?.key).toBe(page.id);
+});
+```
+
+| Assertion | Passes when |
+| --- | --- |
+| `assertIndexed(Index, key)` | The index holds the document of `key` now. Given a function of the document instead of a key, it passes when the function returns `true` for one document. |
+| `assertRemoved(Index, key)` | A removal of `key` was written, by `remove()`, by an `index()` whose row is gone or that `includes()` refused, or by a flush of the index, and the index does not hold `key` now. `remove()` writes back a row that still exists and that `includes()` keeps, as the queue job does, so delete the row first, or let `includes()` refuse it. |
+| `assertNothingIndexed()` | No document was written to any index. Removals do not count, but a `remove()` of a row that still exists and that `includes()` keeps writes its document back, and that does. |
+
+`documents(Index)` returns the documents an index holds, each with its `key`, `locale`, `fields` and `filters` as the driver got
+them. `written` returns every write in order, each with its `method` (`upsert`, `delete` or `flush`), the `index`, the `keys` and,
+for an `upsert`, the `documents`.
+
+The fake writes after the commit, so a write inside a transaction that rolls back records nothing.
+
+A search finds a document that holds every word of the term in its fields, compared without case and diacritics, so `hauser` finds
+`Häuser`. With `prefix`, the last word also matches the start of a word. The score adds up the weights of the fields that matched,
+4 for `highest` down to 1 for `low`, and the best hits come first. Filters, the locale and the cap of 1000 hits follow the rules of
+[searching](full-text-search.md#searching), and the fake compares a filter value with its type, so `1` does not match `true`. An excerpt shows the best field that matched, with the matching words marked.
+
+`failNext(kind, times)` makes the next searches return an `err`, of the kind `unavailable` by default or `missing-index`.
+
+With `search: 'real'`, on the `database` driver without `search: 'fake'`, when your `override` binds a search driver of its own, and when the app lacks `@marmeon/search` or does not register its provider, `app.search` throws, and its message says which of these it is. The [search](full-text-search.md#testing) page covers the package.
 
 ## Storage
 

@@ -91,7 +91,7 @@ file that is no Vite manifest stops the start. Nothing is preloaded in developme
 
 ### Packages with an entry
 
-When an installed package declares a `namespace` and an `entry` (see [packages with pages or components](#packages-with-pages-or-components)),
+When a package your app lists declares a `namespace` and an `entry` (see [packages with pages or components](#packages-with-pages-or-components)),
 `marmeon build` still runs one client build and one server build, and each entry is an input of it: `index.html` for the app, the package's
 client entry for the package, and `dist/server/ssr-<namespace>.js` next to `ssr.js`. Without such a package nothing changes: the same inputs,
 the same chunks, the same file names.
@@ -222,8 +222,7 @@ pages, is an error when the module is imported. The plugin checks each file agai
 turned into a link out of the package is refused.
 
 Put the files that run in the browser (the client entry, the views, the components) under the package's `browser` globs, and ship
-them as compiled ESM with finished CSS: the app's Tailwind sees no directive inside it. A package nested in another is found
-through the app's dependency list, so a transitive package counts as well.
+them as compiled ESM with finished CSS: the app's Tailwind sees no directive inside it. Only packages the app lists count; a copy nested in another package is not read (see [discovery](modules.md#discovery)).
 
 ## Options
 

@@ -2,7 +2,7 @@
 
 ## Introduction
 
-A Marmeon app reads its settings from environment variables. The app, each of its modules and each installed package declare
+A Marmeon app reads its settings from environment variables. The app, each of its modules and each package your app lists declare
 the variables they need as a config definition: a schema that checks the variables, and a function that turns them into a typed
 value. The app checks every definition when it starts, so a missing or wrong variable stops the start before anything runs.
 
@@ -417,18 +417,18 @@ These are the settings a new app starts with. Each feature's page lists its own 
 | `PORT` | `3000` | The port the server listens on. `0` takes a free one. |
 | `HOST` | `127.0.0.1` | The interface the server listens on. `0.0.0.0` for other machines. |
 | `LOG_LEVEL` | `info` | The lowest level that is logged, or `silent`. |
-| `DB_DRIVER` | `sqlite` | `sqlite` or `pgsql`. |
-| `DB_DATABASE` | `storage/database.sqlite` | The SQLite file, or the name of the Postgres database, which has no default: set it or `DB_URL`, or the start fails. |
-| `DB_HOST` | `127.0.0.1` | Postgres: the server. |
-| `DB_PORT` | `5432` | Postgres: its port. |
-| `DB_USERNAME` | `postgres` | Postgres: the user. |
-| `DB_PASSWORD` | empty | Postgres: the password. |
-| `DB_URL` | none | Postgres: the whole address instead. When it is set, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` are not read. |
+| `DB_DRIVER` | `sqlite` | `sqlite`, `pgsql` or `mysql`. MariaDB is not supported ([D28](errors.md#server-error-codes)). |
+| `DB_DATABASE` | `storage/database.sqlite` | The SQLite file, or the name of the Postgres or MySQL database, which has no default: set it or `DB_URL`, or the start fails. |
+| `DB_HOST` | `127.0.0.1` | Postgres and MySQL: the server. |
+| `DB_PORT` | `5432` for Postgres, `3306` for MySQL | Postgres and MySQL: the port. |
+| `DB_USERNAME` | `postgres` for Postgres, `root` for MySQL | Postgres and MySQL: the user. |
+| `DB_PASSWORD` | empty | Postgres and MySQL: the password. |
+| `DB_URL` | none | Postgres and MySQL: the whole address instead, with the scheme of `DB_DRIVER` (`postgres://` or `mysql://`); with `DB_DRIVER=sqlite` it is not used (it is still checked as a URL). When it is set, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` are not read. |
 | `SESSION_DRIVER` | `file` | Where sessions live: `file`, `database`, `redis` or `memory`. |
 | `CACHE_DRIVER` | `file` | Where the cache lives: `file`, `database`, `redis`, `memory` or a driver a package brings. |
 | `QUEUE_DRIVER` | `database` | Where queued jobs wait: `database`, `redis`, `sync` or a driver a package brings. |
 | `LIVE_DRIVER` | `memory`; `database` in a new app's `.env.example` | How live hints travel: `memory` within one process, `database` through the `live_hints` table (every process of a machine, or of a shared Postgres), `redis` to every process. |
-| `MAIL_DRIVER` | `log` | Where mails go: `log` writes every mail to the log, `smtp` sends it, `array` keeps it in memory, or a transport a package brings. |
+| `MAIL_DRIVER` | `log` | Where mails go: `log` writes every mail to the log, `smtp` sends it, `postmark` or `resend` sends it through that provider's API, `array` keeps it in memory, or a transport a package brings. |
 
 ## Every variable
 
@@ -439,7 +439,7 @@ holds this table to the code. A feature's page explains its variables; the last 
 The names follow a few rules:
 
 - A variable starts with the prefix of its area (`APP_`, `AUTH_`, `HASH_`, `CACHE_`, `CHAT_`, `CSRF_`, `DB_`, `DEVTOOLS_`, `FETCH_`, `LIVE_`, `LOG_`,
-  `MAIL_`, `NOTIFICATIONS_`, `OAUTH_`, `QUEUE_`, `REDIS_`, `SCHEDULE_`, `SERVER_`, `SESSION_`, `UPLOADS_`, `MARMEON_OTEL_`). Only `NODE_ENV`,
+  `MAIL_`, `NOTIFICATIONS_`, `OAUTH_`, `QUEUE_`, `REDIS_`, `SCHEDULE_`, `SEARCH_`, `SERVER_`, `SESSION_`, `UPLOADS_`, `MARMEON_OTEL_`). Only `NODE_ENV`,
   `PORT` and `HOST` have none, because platforms set them, and the names of the OpenTelemetry specification stay as it writes them.
 - `<AREA>_DRIVER` picks the driver. `<AREA>_CONNECTION` names a connection of the database or of Redis, and nothing else.
 - A duration says its unit: `_MILLISECONDS`, `_SECONDS`, `_MINUTES`, `_HOURS` or `_DAYS`. A rate ends in `_PER_MINUTE` or
@@ -496,9 +496,9 @@ The Kind column says which rule a variable falls under: `driver`, `connection`, 
 | `DB_MANAGED` | database | switch | `true` | [Database: Getting Started](database.md#configuration) |
 | `DB_PASSWORD` | database | value | `""` | [Database: Getting Started](database.md#configuration) |
 | `DB_POOL_MAX` | database | value | `10` | [Database: Getting Started](database.md#configuration) |
-| `DB_PORT` | database | value | `5432` | [Database: Getting Started](database.md#configuration) |
+| `DB_PORT` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DB_URL` | database | value | optional | [Database: Getting Started](database.md#configuration) |
-| `DB_USERNAME` | database | value | `"postgres"` | [Database: Getting Started](database.md#configuration) |
+| `DB_USERNAME` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DEVTOOLS_ENABLED` | devtools | switch | optional | [Devtools](devtools.md#only-in-development) |
 | `FETCH_ALLOWED_ADDRESSES` | fetch | value | `""` | [HTTP Client](http-client.md#configuration) |
 | `FETCH_DRIVER` | fetch | driver | `"direct"` | [HTTP Client](http-client.md#configuration) |
@@ -527,7 +527,9 @@ The Kind column says which rule a variable falls under: `driver`, `connection`, 
 | `MAIL_HOST` | mail | value | `"127.0.0.1"` | [Mail](mail.md#configuration) |
 | `MAIL_PASSWORD` | mail | value | `""` | [Mail](mail.md#configuration) |
 | `MAIL_PORT` | mail | value | `587` | [Mail](mail.md#configuration) |
+| `MAIL_POSTMARK_TOKEN` | mail | value | `""` | [Mail](mail.md#configuration) |
 | `MAIL_REQUIRE_TLS` | mail | switch | `true` | [Mail](mail.md#configuration) |
+| `MAIL_RESEND_API_KEY` | mail | value | `""` | [Mail](mail.md#configuration) |
 | `MAIL_SECURE` | mail | switch | `false` | [Mail](mail.md#configuration) |
 | `MAIL_USERNAME` | mail | value | `""` | [Mail](mail.md#configuration) |
 | `MARMEON_OTEL_RECORD_QUERY_VALUES` | otel | switch | `false` | [Observability](observability.md#configuration) |
@@ -573,6 +575,9 @@ The Kind column says which rule a variable falls under: `driver`, `connection`, 
 | `REDIS_PREFIX` | redis | value | optional | [Redis](redis.md#configuration) |
 | `REDIS_URL` | redis | value | `"redis://127.0.0.1:6379"` | [Redis](redis.md#configuration) |
 | `SCHEDULE_TIMEZONE` | scheduler | value | `"UTC"` | [Task Scheduling](scheduling.md#configuration) |
+| `SEARCH_DRIVER` | search | driver | `"database"` | [Search](full-text-search.md#configuration) |
+| `SEARCH_MEILISEARCH_API_KEY` | search | value | `""` | [Search](full-text-search.md#configuration) |
+| `SEARCH_MEILISEARCH_URL` | search | value | `""` | [Search](full-text-search.md#configuration) |
 | `SERVER_ASSET_VERSION` | server | value | optional | [Deployment](deployment.md#configuration) |
 | `SERVER_HEALTH_PATH` | server | value | `"/up"` | [Deployment](deployment.md#health-checks) |
 | `SERVER_KEEP_ALIVE_TIMEOUT_SECONDS` | server | duration | `65` | [Deployment](deployment.md#configuration) |

@@ -130,7 +130,7 @@ says `created_at`.
 | Method | What it does |
 | --- | --- |
 | `.sortable()` | The table may sort by it. |
-| `.searchable()` | The search looks into it while the user can see it: case-insensitive, with `LIKE`'s wildcards taken literally. |
+| `.searchable()` | The search looks into it while the user can see it: case-insensitive (SQLite folds ASCII letters only), with `LIKE`'s wildcards taken literally on every driver, MySQL included ([MySQL](database.md#mysql); MariaDB is not supported). |
 | `.label(text)` | Its heading in the props and in the CSV. Without it, the props carry `label: null`, the page labels the column through `useTable()`'s `labels`, and the CSV heading is the alias. |
 | `.label((t) => t('members.column.name'))` | The heading in the request's language: the function runs once per request with `t(key, params?)` of the request's translator (`@marmeon/i18n`), and `t` gives the key itself where none is bound. The props and the CSV carry the same text. |
 | `.exportOnly()` | A column for the files only, see [Exports](#exports): not in the props, the rows or the row's type, and neither sortable nor searchable. |
@@ -140,7 +140,9 @@ says `created_at`.
 
 A hidden column is not selected, not sent and not exported, and in the row's type it is optional. A column that a migration marked
 `.secret()`, such as a password hash, cannot be a column at all: that is a compile error, and a column that names a `secret(eb, …)`
-of the base query is refused when the table runs.
+of the base query is refused when the table runs. A base query that reads a secret with `secret()` inside a derived table and names
+that column in its outer select passes the value into the table's props, as every derived table does: such a column is the query's
+own, like raw SQL (see what [secret columns](migrations.md#secret-columns) do not cover).
 
 A column can also show a value the base query computes under a name: `withCount('profile_links', { as: 'links' })` gives
 `links: column('links')`, typed as a number, sorted by in `ORDER BY` without a join. Its key is that name. It cannot be

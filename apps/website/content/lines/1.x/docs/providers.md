@@ -59,17 +59,17 @@ reading it throws an error that names the variables. Read configuration in `boot
 [configuration](configuration.md#configuration-and-the-build) page explains why.
 
 The app builds each provider through the container, and every method is optional. A class listed as a provider without any of
-them, and without `static config`, `static health`, `static errorReporters`, `static solutions`, `static commands`, `static queueDrivers`, `static failedJobDrivers`, `static diskDrivers`, `static cacheDrivers`, `static mailDrivers`, `static fetchDrivers`, `static oauthProviders`, `static chatDrivers`, `static checks`, `static migrations`, `static publishes` or `static [providerJobs]` from the list below, stops the start:
+them, and without `static config`, `static health`, `static errorReporters`, `static solutions`, `static commands`, `static queueDrivers`, `static failedJobDrivers`, `static diskDrivers`, `static cacheDrivers`, `static mailDrivers`, `static fetchDrivers`, `static oauthProviders`, `static chatDrivers`, `static searchDrivers`, `static searchIndexes`, `static checks`, `static migrations`, `static publishes` or `static [providerJobs]` from the list below, stops the start:
 
 ```text
-[marmeon:K9] NotesServiceProvider is listed as a service provider but has no register(), boot(), shutdown(), static config, static health, static errorReporters, static solutions, static commands, static queueDrivers, static failedJobDrivers, static diskDrivers, static cacheDrivers, static mailDrivers, static fetchDrivers, static oauthProviders, static chatDrivers, static checks, static migrations, static publishes or static [providerJobs].
+[marmeon:K9] NotesServiceProvider is listed as a service provider but has no register(), boot(), shutdown(), static config, static health, static errorReporters, static solutions, static commands, static queueDrivers, static failedJobDrivers, static diskDrivers, static cacheDrivers, static mailDrivers, static fetchDrivers, static oauthProviders, static chatDrivers, static searchDrivers, static searchIndexes, static checks, static migrations, static publishes or static [providerJobs].
 ```
 
 ## The order
 
 The providers run in this order:
 
-1. The providers of the installed packages, each after the packages it depends on. [Discovery](modules.md#discovery) finds them.
+1. The providers of the packages your app lists, each after the packages it depends on. [Discovery](modules.md#discovery) finds them.
 2. The app's own, from `providers` in `bootstrap/app.ts`.
 3. Each module's, in the order of `modules`.
 
@@ -136,7 +136,7 @@ health checks and its jobs in its definition instead.
 ## Providers of packages
 
 A package registers its provider through discovery: the `"marmeon"` field of its `package.json` names the provider class, and
-every app that installs the package registers it. The [package development](package-development.md) page explains how to write
+every app that lists the package registers it. The [package development](package-development.md) page explains how to write
 one.
 
 ## Testing

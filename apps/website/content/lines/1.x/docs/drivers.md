@@ -41,6 +41,7 @@ A provider lists drivers in a static record, by name. The record's key tells whi
 | `mailDrivers` | [Mail transports](#mail-transports) | `MAIL_DRIVER` |
 | `fetchDrivers` | [Fetch transports](#fetch-transports) | `FETCH_DRIVER` |
 | `chatDrivers` | [Chat drivers](#chat-drivers) | `CHAT_DRIVER`, or `driver` of a destination |
+| `searchDrivers` | [Search](#search-drivers) | `SEARCH_DRIVER` |
 
 A driver reads its own settings through a configuration of its own, which its provider lists in `static config`
 ([package development](package-development.md#configuration)). The factory resolves what it needs from the `container` it is given.
@@ -95,12 +96,19 @@ What a driver must guarantee:
 - **A claim is atomic.** Two workers never hold one job. `ack`, `release` and `fail` act only on the claim they are given, and
   return `false` when the claim has expired and another worker holds the job.
 - **`retryAfterSeconds` is honoured.** `reserve` takes a job again whose claim is older than `retryAfterSeconds`, and never earlier. The
-  framework checks every job's `timeout` plus the worker's `--stop-timeout` against it when `queue:work` starts, but only the
-  driver can keep a claim from being taken too early. A driver that ignores it runs a job twice.
+  framework checks every job's `timeout` plus the worker's `--stop-timeout` against it when `queue:work` starts (only for a driver
+  without `extend`, or with `--no-heartbeat`), but only the driver can keep a claim from being taken too early. A driver that ignores it runs a job twice.
 - **The payload is opaque.** It arrives as the queue stores it. A job with `static encrypted` is encrypted before `push`, so the
-  driver sees only ciphertext and stores it as it is. The record inside carries a version the worker checks, never the driver. It is the JSON of a `JobRecord` (`@marmeon/queue`), a [stored format](releases.md#stored-and-wire-formats): a driver writes `availableAt` and leaves every other field as it is.
+  driver sees only ciphertext and stores it as it is. The record inside carries a version the worker checks, never the driver. It is the JSON of a `JobRecord` (`@marmeon/queue`), a [stored format](releases.md#stored-and-wire-formats): a driver writes `availableAt` and `exceptions` and leaves every other field as it is.
 - **`release` with `refund` gives the attempt back.** The next claim carries the same `attempts`. A driver that ignores it uses up the attempts of every job held during a deploy or stopped with its worker, so a job with few tries fails.
 - **`ack(job, next)` queues `next` in the same atomic step.**
+- **`ack(job, next, settlement)` and `fail(job, settlement)` write the settlement in the same atomic step.** A settlement says how the job ended for its batch (succeeded, skipped or failed), carries the job's result and, in `parentOf`, names the flow whose parent job this ends (with `ack` or `fail`). With `ack` (it succeeded or discarded itself) the store records the time as `parentSettledAt` of that flow, once; with `fail` (it failed for good) as `parentFailedAt`, anew with each failure; in the same step; it is independent of the batch part, because the parent of a nested flow is a member of its outer flow as well. A `parentOf` that is no UUID is refused, one whose flow is gone or is no flow changes nothing. The result is the envelope of a job's `static result`, `{"v":1,"data":…}`, which the driver stores as it is. A queue passes a settlement only to a driver whose `composition()` returns a store. The step runs only while the claim is held: when `ack` or `fail` returns `false`, no part of the settlement, no continuation and no result is written, so a job counts once although delivery is at-least-once. A settlement that is invalid (an id that is not a lowercase UUID, an outcome other than the three, a result of another batch than the one the settlement names, or of another job than the one its batch part names) is refused with a `QueueError` before anything changes, and the job stays claimed. The result of a job of a flow belongs to the flow, whether or not the result says so; only a result that a stored flow lists as a member's outlives its expiry. A valid settlement for a batch the store does not hold changes nothing about the acknowledgement. A stored batch of another format version is neither read nor written: the driver throws a `BatchRefusedError`, which is no `QueueError` (see below), and writes nothing; so does a flow named by `parentOf` that it cannot read. The worker then writes the job again without the note on the flow. That flow is then pruned like one whose parent has not ended: only by `cancelledBefore` or `unfinishedBefore`.
+- **A settlement that can never be written is refused with a `QueueError`.** Throw a `QueueError` only for a settlement that can never be written; the worker then writes the job again without its batch part. A refusal that may pass later must be another error: the claim stays held.
+- **A settlement that a newer release could write is refused with a `BatchRefusedError`.** Throw `BatchRefusedError` (exported by `@marmeon/queue`, no `QueueError`) from `ack` and `fail` when the stored batch has a format version you do not read, is broken, or has a member in a state you do not know (the `database` driver also throws it while the tables of batches are missing), from `state` when you cannot read the batch, and from `reopenParent` when you cannot read the flow. Write nothing. The worker never counts the job by guessing. For a job that ran it acknowledges the job without its count and records an entry of the failed jobs, which `queue:retry` runs again and then counts. For a job that failed for good it records the failure with its real error and calls `fail` again without a settlement, under the same claim. A member that has not run, or whose batch `state` refuses, is put back with its attempt given back, and fails without the count after six hours. Any other error (a lost connection, say) ends the worker's run with that error and the claim stays held.
+- **A driver with `using` and `composition` returns from `using(trx)` a store that writes through `trx`.**
+- **`delaySeconds` is a finite number up to 2147483647.** `push`, `pushMany`, `release` and the entries of `ack(job, next)` take it. The built-in drivers refuse `NaN`, `±Infinity` and a larger value with a `QueueError` before they write anything. A refused `pushMany` queues none of its jobs, and a refused `release` or `ack` leaves the claim held. A negative delay is due at once. A driver of your own should refuse the same values the same way.
+- **`priority` is for a driver that says it orders by it.** `push(queue, payload, delaySeconds, { priority })` and the entries of `pushMany` and `ack(job, next)` carry a priority only when it is not 0, a whole number from -1000 to 1000 that is also in the record. The queue refuses a dispatch with a priority unless `priorities()` resolves exactly `true`; anything else, and a driver without the method, refuses it before anything is written, so such a driver never sees one. A driver that has it orders the jobs within one queue, lower first, before their order of arrival, and keeps a job's priority when it releases it. A priority never moves a job across queues: `reserve` still takes the queues in the order given. The built-in `memory` driver and the `database` driver (once its `jobs` table has the column `priority`) also let each queue offer its lowest-priority due job to `reserveAny`, which takes the offer that became due first; an expired claim goes before any offer.
+- **`extend` renews only the claim it is given.** It matches the token (`attempts`) like `ack`, `release` and `fail`, and never brings back a job that was acknowledged, failed or released: a driver that writes the claim without checking that it still exists runs finished jobs again.
 - **`release` may carry `availableAt`.** `release(job, delaySeconds, { availableAt })` gives the time the job can be claimed again (epoch
   ms). Write it, in epoch ms, into the stored payload's `availableAt` field, so a worker
   that cannot read the record yet counts how long it waited from there. A driver that ignores the option leaves the payload as it
@@ -112,13 +120,58 @@ What happens without an optional member:
 | --- | --- |
 | `reserveAny` | A worker without `--queue` goes round `queues()` and reserves from each queue itself. |
 | `pushMany` | `queue.bulk()` calls `push` for each job in turn; a failure midway leaves the earlier jobs queued. With it, the driver queues the jobs of one `bulk()` in one go, in the order given, as a unit where its store can (a database transaction; a Redis script runs without interleaving). |
+| `priorities` | A dispatch with a priority other than 0 fails with a `QueueError` before the queue writes anything. With it, `priorities()` resolves exactly `true` when the driver takes jobs by `PushOptions.priority` and `QueuedPush.priority`, lower first, and `false` while it cannot, for example before a schema has the column. See [Priorities](queues.md#priorities). |
+| `extend` | Without it, a claim lasts `retryAfterSeconds` from when it was made, and `queue:work` refuses to start when a job's `timeout` plus `--stop-timeout` is not below it. With it, the worker renews the claim of every running job (see [How the worker renews claims](#how-the-worker-renews-claims)). `extend(job)` renews the claim from now and acts only on the claim it is given (its token `attempts`, as `ack`, `release` and `fail`). It never brings back a job that was acknowledged, failed or released. It returns `true` only when the claim is held; `false` when another worker holds the job or the job left the queue, and it may also return `false` for a claim that expired before anyone took it. |
+| `wait` | A caller that wants a job sleeps and asks again. With it, `wait(queues, { seconds, signal })` resolves when a job may be claimable on one of `queues` (every queue the driver knows when the wait starts, when `queues` is `undefined`), after `seconds` at the latest, or at once when `signal` aborts. It is a hint, never a claim: a job may be gone by the time the caller reserves. It rejects when the driver cannot wait. `marmeon queue:work --block` and `worker.run({ block })` use it and refuse to start with a driver that has none. They give up on a `wait` that runs more than a second past `seconds`: they log a warning and sleep for that round (see [Waiting for a push](queues.md#waiting-for-a-push)). The `redis` driver sees a job pushed by a process that writes no marker only after `seconds` when the push comes while the wait is blocked (a job that already waits ends the wait at once), and a queue that is new after the wait started only when `queues` is `undefined`; it blocks on a connection of its own, never on the one of its other commands. |
+| `ReleaseOptions.exceptions` | A driver that keeps no count starts it at 1 on every attempt, so a `maxExceptions` of 2 or more ends no job earlier — `tries` stays the limit. A driver that keeps the payload writes the number into its `exceptions` field, like `availableAt`. |
+| `clear` | `marmeon queue:clear` refuses with exit code 1. With it, `clear(queue)` removes the jobs that wait or are delayed on `queue`, whatever their priority, and returns how many. It never removes a claimed job, also not one whose claim expired: deciding that would need the clock and `retryAfterSeconds` of the workers. A job that a claim of another worker already moved back to waiting counts as waiting. A job released, retried or chained on after the call waits as usual (see [Clearing a queue](queues.md#clearing-a-queue)). |
+| `composition` | The queue never passes a `settlement`, and a call that needs a store is refused with a `QueueError`; jobs run as before. A `composition()` that resolves `undefined` (a missing table, say) counts as a driver without the method. With a store, `create(batches, jobs)` writes the batches and queues the jobs all or nothing, and follows the `using` and `joinsTransaction` rules of `push`; `find`, `cancel` and `add` take a batch id; `state(id)` is optional and reads what `find` reads without `failedJobIds` and `members`, from the batch's own record and counters alone, with no read that grows with the jobs that ended, because the worker calls it before every member of a batch and for `job.batch.cancelled()` (a store without it is read with `find`, at that cost); it throws a `BatchRefusedError`, not a `QueueError`, for a batch it cannot read; `reopenParent(flow)` clears the failure mark of a flow's parent when `queue:retry` queues the parent again, and resolves `true` for a stored flow and `false` for an unknown id or a plain batch, and throws a `BatchRefusedError` for a flow it cannot read (`queue:retry` then leaves the parent failed); `result(id)` returns a result only while its `expiresAt` is in the future, `results(batch)` the results of the jobs of a flow whatever their age, in the order of the flow's members, and an entry the store cannot read as a result is still returned, with an empty `job` or its raw value, never left out (a parent's `childResults()` would silently miss that child) (the list `failedJobIds` of `find` has no promised order); `prune` takes `now` and each cutoff as whole epoch milliseconds of 0 or more (anything else is a `QueueError`) and removes batches strictly before each cutoff: a finished batch with nothing open (no pending job, or cancelled) by `finishedBefore`, one that finished with a failed job still open by `failedBefore` (it stays without that cutoff), a flow by what happened to its parent: by `finishedBefore` from `parentSettledAt`, by `failedBefore` from `parentFailedAt` (no `parentSettledAt`), and while neither is set only like an unfinished batch, whether or not the flow finished: by `cancelledBefore` from `cancelledAt` or `unfinishedBefore` from `createdAt`; any other cancelled unfinished batch by `cancelledBefore`, unfinished one by `unfinishedBefore`; and it removes results that expired except those of members of a flow that is still stored. An id that is not a lowercase UUID gives `undefined`, `false` or `[]`. See [Counting rules of a batch](#counting-rules-of-a-batch). |
 | `counts` | The devtools show the size of a queue, not its split into ready, delayed and reserved jobs. |
 | `using` | `queue.using(trx)` refuses with an error: the driver cannot write into a database transaction. |
 | `joinsTransaction` | A dispatch inside a transaction waits for the outermost commit, and is dropped on a rollback. The job never exists before the data it depends on does. |
 | `FailedJobStore.prune` | Required: `queue:prune-failed` calls it. |
+| `FailedJobStore.forget` | Required: `queue:retry` calls it by id after it pushed the job, so a failure a worker wrote for the same id in between is removed too ([Failed jobs](queues.md#failed-jobs)). The `database` store removes the entry only while it is unchanged. |
+
+### Counting rules of a batch
+
+A batch (or flow) counts the jobs that belong to it, its members. `pending` is the number of members that have not succeeded or been skipped; a failed member stays counted until a retry succeeds. The store keeps the state of each member outside the batch structure: `pending` (a member of a flow that has not ended), `done` (succeeded or was skipped) or `failed` (with the id of the job that failed). The batch structure itself holds the counters (`pending`, the number of failed members), the timestamps and up to four continuations: `then`, `catch` and `finally` for a batch, `parent` for a flow. A continuation is a job the batch queues itself, stored as a ready job record. A flow node knows its members from the start: as many as its total, each once, at most 1000 children; `create` stores a `pending` entry for each, in the order given, and the store lists them back. `find` of a flow returns its members in the order `create` was given them, each with its state: `pending` while the job waits, is delayed or runs, `done` once it succeeded or was skipped, `failed` once it failed for good. A state the driver does not know is reported as `pending`. A batch has no member list. Each node of a flow is a batch of its own.
+
+Settling a job reads and writes only its own member and the counters, never the states of the other members, so the work for one job does not grow with the size of the batch or of a flow node: no member list is read or written. A driver stores the member state so that a member is counted at most once: a unique key per batch and member, written in the same atomic step as the counters. Without that, a job that runs twice counts twice.
+
+The store queues a continuation, with `availableAt` set to now, in the step that makes its condition true, and removes it from the batch in the same step. A driver applies these rules in the same step as the `ack`, `fail`, `cancel` or `add` that causes them:
+
+- A job that succeeded or was skipped counts its member once: `pending` drops by one and the member enters `done`. A member in `done` changes nothing, so a second job of the same member (a copy that ran again, a retry that was queued twice) is not counted. A member that is neither `done` nor `failed` changes nothing either when every member that is left has failed already. If the member is `failed`, its failure is taken back first (a successful `queue:retry`).
+- A job that failed puts its member into `failed` with the job id, raises the failed count and leaves `pending` alone. A member that is `done` or `failed` changes nothing, and neither does a failure when every member that is left has failed already.
+- A flow ignores an event for a job that has no `pending`, `done` or `failed` entry, which is a job that is not one of its members. A member state that contradicts the counters (a `failed` member while no job has failed) changes nothing.
+- A member entry of a state the driver does not know (written by another release, say) is neither read nor overwritten: the driver throws a `BatchRefusedError` and writes nothing; the worker then ends the job without its count, as the rule about `BatchRefusedError` above says.
+- All jobs have run when `pending` equals the number of failed members. The batch is finished from the first time that holds.
+- A batch queues `then` when `pending` is 0 and it is not cancelled, `catch` at its first failure, and `finally` when all jobs have run. Without `allowFailures`, the first failure cancels it.
+- A flow cancels at the first failure, unless `allowFailures` is set: then it goes on after a child failed. It queues `parent` when it is cancelled, when `pending` reaches 0, or, with `allowFailures`, when all jobs have run.
+- `cancel` returns `false` for an unknown or invalid id, a finished batch (all jobs ran) and a cancelled one. A flow queues its parent at once.
+- `add` returns `false`, and queues and counts nothing, for a flow, a cancelled batch, a finished one (all jobs ran), an unknown or invalid id, and no jobs.
+- A batch of no job queues at `create` the continuations whose condition holds: `then` and `finally` for a batch, `parent` for a flow.
+- A queued continuation is gone from the store, so `finally` never runs twice, not even after a retry.
+
+The built-in `memory`, `database` and `redis` drivers apply these rules. A driver without `composition` needs none of this and keeps working as before.
 
 `using` and `joinsTransaction` apply to drivers that keep jobs in the app's database. Any other driver leaves them out and gets
 the safe behaviour in the table.
+
+### How the worker renews claims
+
+A driver with `extend` is called by the worker for every job it runs, unless you start it with `--no-heartbeat`.
+
+**When:** The worker calls `extend(job)` every `retryAfterSeconds / 3` seconds, counted from the start of the previous call, and never two calls at once.
+
+**Until:** The worker stops renewing just before it writes the job's outcome (`ack`, `release` or `fail`), waits for a call in flight until the claim would count as lost at the latest, and never calls `extend` again for that claim.
+
+**Locks:** After each `true` the worker also takes the locks of `withoutOverlapping()` and `job.once` again, so they end about with the claim after a crash. A lock another owner holds, or a cache that fails until the claim would count as lost, loses the claim like a `false`.
+
+**An error:** A call that throws, or returns something other than a boolean, is logged and tried again after half an interval.
+
+**A lost claim:** The worker treats the claim as lost when `extend` returns `false`, or when no call returned `true` within two thirds of `retryAfterSeconds` of the claim or of the last `true`. It then aborts `job.signal` and writes nothing for the job. A driver must not return `true` for a claim it cannot vouch for. Because `false` is also the answer for an expired claim nobody took, the worker never assumes who holds the job.
+
+**The start check:** The check of every job's `timeout` at the start does not apply with `extend`. It applies when the worker runs with `--no-heartbeat`, or when `extend` is not a function.
 
 ## Disk drivers
 
@@ -239,8 +292,16 @@ lets two owners in would run a `withoutOverlapping` job twice.
 What a store must guarantee:
 
 - **`add` is atomic.** Of two calls at once for one key, one writes. It writes only when the key is absent or expired.
-- **`increment` is atomic.** Two processes counting at once never lose a count. A missing, expired or non-integer key starts
-  over at `by` with the given expiry; an existing integer keeps its expiry, so a rate limit window does not restart with every hit.
+- **`increment` is atomic.** Two processes counting at once never lose a count. A counter is a whole number from
+  -9,007,199,254,740,991 to 9,007,199,254,740,991. A missing, expired or other key (also a whole number outside that range) starts
+  over at `by` with the given expiry; a counter keeps its expiry, so a rate limit window does not restart with every hit. A step
+  that would take a counter past the range writes nothing, value and expiry stay, and returns a number outside the range (the
+  refused sum, or `Infinity` or `-Infinity`). The framework answers that with a `RangeError` and error S11. It cannot check that a
+  driver wrote nothing on a refusal: a driver that writes the refused sum restarts the count on the next step. A driver that
+  returns `NaN`, a value that is no number or a fraction gets the contract `TypeError`. A driver that throws instead passes
+  its own error on, without a code.
+- **Values have a JSON form.** `write` and `add` get a value that survives `JSON.stringify()` and is never `undefined`. `read`
+  returns what `JSON.parse(JSON.stringify(value))` gives, so every store reads a value back alike.
 - **Expiry is the store's.** `read` returns no entry past its `expires`. The framework drops an entry that does come back
   expired, but an expired entry that `add` still treats as present blocks the next writer.
 - **`clear` removes entries and never a lock.** `marmeon cache:clear` must not free what a running job holds. This is why
@@ -254,8 +315,11 @@ What a lock store must guarantee:
 - **A lock expires.** A holder that crashed cannot block everyone forever; `lockOwner` returns nothing for an expired lock.
 
 The framework hands the driver only text as keys, lock names and owners, answers `true` only when the driver returned exactly
-`true`, and never serves an entry past its expiry. These are checks on top of the contract, not a replacement for it: whether a
-lock is atomic across processes is the driver's to guarantee.
+`true`, and never serves an entry past its expiry. It refuses a value without a JSON form with S11 before the driver sees
+it, hands the driver the value's JSON form, and gives the caller a copy of what the driver read, so changing a value you got
+from `get()` never changes the cache. A driver whose `read` returns a value without a JSON form gets the contract `TypeError`. At
+the start the cache writes a counter and reads it back, and a driver that gives anything but the number back stops the start with S1. These are checks on top of the contract, not a replacement for it: whether
+a lock is atomic across processes is the driver's to guarantee.
 
 `prune` is optional on both halves. `marmeon cache:prune` calls each one that has it and adds up the counts; when neither has
 it, the command says the entries expire on their own. A store that expires entries itself, as Redis does, leaves it out.
@@ -264,34 +328,57 @@ it, the command says the entries expire on their own. A store that expires entri
 
 A mail transport implements `MailTransport` and is a `MailDriverFactory`: it gets the `name` it was registered under, the
 `container` and a `logger` of the `mail` channel, and returns the transport. `MAIL_DRIVER` selects it by name,
-like the built-in `log`, `array` and `smtp`:
+like the built-in `log`, `array`, `smtp`, `postmark` and `resend`. These five names are taken: a provider that brings a driver with one of them stops the start.
 
-```ts title="src/PostmarkServiceProvider.ts"
+```ts title="src/MailgunServiceProvider.ts"
 import type { MailDriverFactory } from '@marmeon/mail';
 
-const postmark: MailDriverFactory = ({ container }) => new PostmarkTransport(container.make(PostmarkConfig));
+const mailgun: MailDriverFactory = ({ container }) => new MailgunTransport(container.make(MailgunConfig));
 
-export class PostmarkServiceProvider {
-  static config = [PostmarkConfig];
-  static mailDrivers = { postmark };
+export class MailgunServiceProvider {
+  static config = [MailgunConfig];
+  static mailDrivers = { mailgun };
 }
 ```
 
 ```sh title=".env"
-MAIL_DRIVER=postmark
+MAIL_DRIVER=mailgun
 ```
 
 `send()` resolves with `{ messageId }`, the id the provider gave the mail, or `{ messageId: undefined }` when it gave none.
 `mailer.send()` hands it on as the `messageId` of the sent mail; it is what a delivery report from the provider refers to:
 
 ```ts
-class PostmarkTransport implements MailTransport {
-  async send(message: MailMessage): Promise<MailReceipt> {
-    const response = await this.#client.post('/email', toPostmark(message));
-    return { messageId: response.MessageID };
+import { MailDeliveryError, type MailMessage, type MailReceipt, type MailSendOptions, type MailTransport } from '@marmeon/mail';
+
+class MailgunTransport implements MailTransport {
+  async send(message: MailMessage, options?: MailSendOptions): Promise<MailReceipt> {
+    const reply = await this.#client.post('/messages', toMailgun(message), { signal: options?.signal });
+    if (reply.status === 422) throw new MailDeliveryError('rejected', 'Mailgun rejected the mail.', { status: 422 });
+    return { messageId: reply.body.id };
   }
 }
 ```
+
+`send()` gets an optional second parameter, `options`. `mailer.send()` passes an empty object, and a caller outside the framework may pass
+none, so read it with `?.`. When a worker sends a queued mail, `options` holds two values:
+
+- `signal` aborts when the job's time is over or the worker must stop. Pass it on to the request.
+- `idempotencyKey` is the same for every attempt of one queued mail, also for `marmeon queue:retry` of a failed one. Pass it on when the provider takes one, so that a retry after a lost answer does not send the mail twice.
+
+A transport may ignore both, and one that leaves the parameter out is valid too.
+
+When the provider does not take a mail, throw a `MailDeliveryError(reason, message, { status?, providerCode?, retryAfterSeconds? })`
+instead of an error of your own. The `reason` tells the queue what to do:
+
+- `refused`: you refused the mail before any request. The job fails at once.
+- `rejected`: the provider refused the mail. The job fails at once.
+- `unauthorized`: the credentials are wrong. The job fails at once.
+- `throttled` and `unavailable`: the job waits `retryAfterSeconds` when your error sets it, or the job's own backoff for that try (10, 60, then 300 seconds), whichever is longer, rounded up and at most an hour. Each wait uses one of the five tries, and the last try fails the job with your error.
+- `throttled` and `unavailable` without `retryAfterSeconds`, a `retryAfterSeconds` that is not a finite number of at least 0, and any other error: the job tries again with its usual backoff.
+
+Keep the provider's response text, your credentials and any cause out of the message: the error takes no `cause`, and the response can echo addresses and content.
+On the `sync` queue connection, no job runs a second time, so a `throttled` or `unavailable` mail with `retryAfterSeconds` reaches the caller of `mailer.queue()` as a `QueueError`, not as your `MailDeliveryError`.
 
 The transport is built at the start when `MAIL_DRIVER` selects it, so a factory that throws, or returns something without a
 `send()`, stops the start. A `MAIL_DRIVER` nobody brought stops it too, with the names there are. A transport may have a `close()`: the framework calls it at
@@ -382,6 +469,10 @@ class instances, with at most 20 000 values, 128 KB as JSON and 64 levels of nes
 at `queue()`. `search`
 adds query parameters to the address.
 
+`render` runs once for a message you send now, and the framework posts exactly what that call returned. A queued message is
+rendered once where you queue it, to check it, and once by the worker on each attempt, which posts what that attempt rendered.
+Under `CHAT_DRIVER=log` the framework logs the message instead of posting it.
+
 A message can carry a format of its own for your driver. Declare it as a type alias of JSON values (an interface does not
 compile) and merge it into `ChatRawFormats`:
 
@@ -403,3 +494,62 @@ nobody brought, when an entry of `CHAT_WEBHOOKS` is not `name=address` or repeat
 selects is built wrongly (it has no `render()`, an empty `hosts` or `paths`, or a host or prefix the check refuses, such as an IP
 address, a port or a bare `*`), or when an entry of `CHAT_WEBHOOKS` is an address that driver does not accept (`log` has no list to check against). A driver that no
 `CHAT_DRIVER` selects is built when a destination first names it, and fails there.
+
+## Search drivers
+
+A search driver keeps the indexes of [search](full-text-search.md) and runs the searches. It is a `SearchDriverFactory`: it gets the
+`name` it was registered under, the `container` and a `logger` of the `search` channel, and returns a `SearchDriver`.
+`SEARCH_DRIVER` selects it. The built-in drivers are `database` and `meilisearch`.
+
+```ts title="src/TypesenseServiceProvider.ts"
+import type { SearchDriverFactory } from '@marmeon/search';
+
+const typesense: SearchDriverFactory = ({ container }) => new TypesenseSearchDriver(container.make(TypesenseConfig));
+
+export class TypesenseServiceProvider {
+  static config = [TypesenseConfig];
+  static searchDrivers = { typesense };
+}
+```
+
+```sh title=".env"
+SEARCH_DRIVER=typesense
+```
+
+A driver declares in `writes` how search brings changes to it:
+
+| `writes` | What search does |
+| --- | --- |
+| `'transaction'` | Calls `upsert()` and `delete()` inside the caller's database transaction, or inside a transaction of its own per batch. The driver writes through the app's database, so a rollback takes its writes back. On Postgres, inside a transaction at REPEATABLE READ or SERIALIZABLE, search calls them after the commit instead, in a transaction of its own ([Postgres](full-text-search.md#postgres)). On Postgres, search first takes transaction-scoped advisory locks on the slots of its documents (see [Postgres](full-text-search.md#postgres)), so two writes of one document never interleave. On MySQL only a rebuild batch locks its rows, so `index()` and `remove()` there can interleave two writes of one document; see [Rebuilding and flushing](full-text-search.md#rebuilding-and-flushing). |
+| `'queue'` | Queues the job `marmeon.search.sync` with the index name and the keys. The job reads the rows when it runs and calls `upsert()` and `delete()`. The app needs `@marmeon/queue`, or the start stops with [Q9](errors.md#server-error-codes). |
+| `'after-commit'` | `index()` reads the documents at the call; both it and `remove()` call `upsert()` and `delete()` once the transaction has committed, never after a rollback. After a write of `index()` or `remove()` it reads the rows again and writes once more while they changed, up to three writes; a row that changes after each of them makes the call throw; `remove()` writes its delete first. The read follows the write, so `upsert()` and `delete()` resolve only once the write is applied, and a driver whose writes can still overtake each other keeps the order itself. |
+
+Search checks what it hands to the driver, and what the driver hands back:
+
+- `upsert(index, documents)` gets at most 500 documents. Each holds only declared fields and filters, a canonical locale or `null`,
+  texts without NUL and without the two characters that mark matches, and filter strings without NUL.
+- `delete(index, keys)` gets at most 500 keys.
+- `query(request)` gets at least one token, and the tokens hold no syntax. `term` is the text the user typed, normalized and cut,
+  but with its web-search syntax: bind it as a parameter and never put it into a query string. The filters are declared by every
+  index of the search, each with a value or a non-empty list of values. `offset` is a whole multiple of `limit`, and `offset` plus `limit` is at most 1000.
+- A hit carries a valid key and a finite score.
+- An outage or a missing index comes back from `query()` as an `err` with the `kind` `unavailable` or `missing-index`, never as a
+  throw. Its `message` names no secret.
+
+A driver returns each key with the type `upsert()` got it. Search throws a `TypeError` for a hit whose key is no valid key or whose
+score is no finite number, and for a failure of another kind. `flush(index)` removes every
+document of an index. `index` is the `IndexInfo` of the index: its name, its key column, its fields with their weights and its
+filters.
+
+A driver must have `writes`, `upsert`, `delete`, `query` and `flush`. The start builds the selected driver and stops with
+[Q9](errors.md#server-error-codes) when one of them is missing, when `writes` is not one of the three values, or when an optional
+member is set but is no method. The optional members:
+
+| Member | Without it |
+| --- | --- |
+| `boot(app)` | Nothing is checked at the start. With it, the start runs it once after the driver was built, and a check that throws stops the start. |
+| `prepare(index, target?)` | A rebuild prepares nothing. With it, a rebuild creates the index, or the target it fills, and applies its settings. |
+| `swap(index, target)` | A rebuild writes into the index itself and removes no document of a deleted row: only the built-in `database` driver is swept. With it, a rebuild fills a separate target and swaps it in at the end. While a rebuild runs, the job `marmeon.search.sync` writes to that target too, so a driver with `swap()` must write through the queue: with any other `writes`, the start stops with [Q9](errors.md#server-error-codes). The job writes to the target first and to the index second, so a swap between the two loses nothing. When the write to the target fails, the job still writes the index until it holds the newest state, and then the attempt fails and tries again. The job reads the table `search_rebuilds`, and `/up/ready` stays red until the [migration of the package](full-text-search.md#rebuilding-and-flushing) has run. |
+| `discard(index, target)` | A rebuild or `search:flush` empties the target of a run that cannot go on with `flush()`, and the target stays behind. A `flush()` that throws there does not stop them, since that target never goes live again, but the target may then still hold documents: they print its name, so you can delete it by hand. With it, they delete that target. |
+| `inspect(indexes, { signal })` | `marmeon check` reports nothing for search. With it, the check [`search-indexes`](check.md#the-app-checks) reports every `SearchProblem` it returns as an error with [Q9](errors.md#server-error-codes): its `index`, when set, starts the message, and its `fix` is shown as the command that fixes it. Name no secret in either. `signal` aborts when the check runs out of time: send nothing more after that. |
+| `close()` | Nothing is released at the shutdown. With it, the shutdown calls it once. |

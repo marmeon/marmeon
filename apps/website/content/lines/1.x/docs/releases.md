@@ -125,7 +125,7 @@ The promise of a version covers the public API. These are part of it:
 - Other interfaces an app implements itself, such as the drivers of cache, queue and storage: a new required member is a break. An
   extension arrives as an optional member, or as an optional argument a driver may ignore.
 - Interfaces your code is given but does not implement: `Disk`, `Storage`, `Broadcaster`, `HttpKernel`, `Prompt`, `Output`,
-  `CommandInput` and `DevtoolsStore`. A later release may add a member to them. A disk of your own implements `DiskDriver`.
+  `CommandInput`, `DevtoolsStore`, `JobContext` and `JobMiddlewareContext`. A later release may add a member to them. A disk of your own implements `DiskDriver`.
 - A class you extend (`Repository`, `Controller` …) may gain members in a minor release. A member of your subclass
   with the same name may then need another name; the [upgrade guide](../UPGRADING.md) lists each such member with a `Low` line.
 - The names and defaults of environment variables.
@@ -134,6 +134,9 @@ The promise of a version covers the public API. These are part of it:
 - The commands of `marmeon`, their flags and exit codes. A minor version may add a command. A command of your own with the same
   name then stops `marmeon build` and the start with K8 and needs another name; the [upgrade guide](../UPGRADING.md) lists each new
   command with a `Low` line. A name in your module's group, such as `notes:prune` (the default of `make:command`), does not meet one.
+- The built-in driver names (`MAIL_DRIVER=smtp`, `CACHE_DRIVER=redis` …). A minor version may add one. A driver of your own provider
+  with the same name then stops the start and needs another name; the [upgrade guide](../UPGRADING.md) lists each new built-in
+  driver name with a `Low` line.
 - The flags and exit codes of `create-marmeon` ([listed here](installation.md#options)). The files it writes are not: they follow the
   starter kit of its version, `marmeon-stubs.json` records where they came from, and the release notes name changes.
 - The JSON body of an error: the keys `message` and `errors` (a field's dotted path, a list index as a number, to a list of
@@ -202,13 +205,15 @@ A reader never guesses and never falls back to a default.
 | [Page protocol](navigation.md#a-tab-of-another-protocol-version) | the header `x-marmeon: 1` on every request of the client | answered with `409` before routing, whatever the method | the same: an old tab sends `true`, or nothing |
 | Page object and region object (JSON) | none; new fields are optional | carried along; without `component`, `props` and `url` it is no page | read as they are |
 | [Live stream](realtime.md#a-stream-of-another-version) | `v=1` in the query of `GET /_marmeon/live`; the frames are frozen with it; the message between nodes (over Redis, and in the `live_hints` table) carries `"v":1` | answered with `204` and no stream, so the browser stops reconnecting; the tab asks again every 30 s until its next visit reloads it | the same: a tab of the release before sends no `v` |
-| [Job record](queues.md#deploying-while-jobs-wait) | `v` in the payload | put back untouched until a worker reads it; after six hours it fails and leaves the queue | failed at once with the reason, never run |
+| [Job record](queues.md#deploying-while-jobs-wait) | `v` in the payload (1; 2 for a record of a batch or a flow and every record of a chain that holds one) | put back untouched until a worker reads it; after six hours it fails and leaves the queue | failed at once with the reason, never run |
+| [Batch](queues.md#drivers) | `v` (1): in `job_batches.options` for the `database` queue; for Redis, the hash `queues-batch:<id>` carries the field `v` | a reader refuses it and writes nothing, and a prune leaves the batch alone; a job of it that ran is recorded in the failed jobs and counts once it is retried. The steps of the worker (the read of the state, `ack` and `fail` with a settlement, `job.batch.cancelled()`) throw a `BatchRefusedError`, which is no `QueueError`; `findBatch()`, `job.batch.get()`, `cancelBatch()` and `add()` throw a `QueueError` | refused the same way, also when `v` is missing |
+| [Job result](queues.md#job-results) | `v` in the envelope the queue's store keeps | not read: `queue.result()` resolves with `undefined` | not read: the same |
 | [Queued listener](events.md#queued-listeners) | the listener's `static listener` name, within its event | put back like an unknown job | failed like any record without a version |
 | [Session](session.md#what-a-session-stores) | `_v` in the payload | the request is a guest's; the stored session stays as it is | dropped, a new session starts |
 | [Session and remember-me cookies](session.md#the-__host--prefix) | the name, with `__Host-` when cookies are `Secure` | n/a | a cookie under another name is never read |
 | [`XSRF-TOKEN` cookie](csrf.md#the-token) | the name; the value is the session's CSRF token, unencrypted, and `xsrfToken()` of `@marmeon/http/client` reads it | n/a | a request of the client core without the cookie sends no token, and a write that needs one fails with `419`; a `<Form>` without JavaScript sends `_token` from the page data |
-| [Record of migrations](migrations.md#how-the-migrator-keeps-track) | the columns of `migrations` (and of `migration_lock`) | `migrate` refuses; every query on the connection fails and `/up/ready` is red | `migrate` adds `checksum` and records each file as it is then; until it ran, every query fails (D2) and `/up/ready` is red |
-| [Encrypted values](encryption.md#what-the-key-protects) | a version byte, and a context per use (`cookie:<name>`, `session:<key>`, `queue:v1:<job>`) | `DecryptError` | `DecryptError` |
+| [Record of migrations](migrations.md#how-the-migrator-keeps-track) | the columns of `migrations` (and of `migration_lock`, and on MySQL of `migration_interruption`) | `migrate` refuses; every query on the connection fails and `/up/ready` is red | `migrate` adds `checksum` and records each file as it is then; until it ran, every query fails (D2) and `/up/ready` is red |
+| [Encrypted values](encryption.md#what-the-key-protects) | a version byte, and a context per use (`cookie:<name>`, `session:<key>`, `queue:v1:<job>` for a job record of version 1, `queue:v2:<job>:<job id>` for version 2, whose payload is bound to the record's own id; `queue-result:v1:<job>:<id>` for a job result) | `DecryptError` | `DecryptError` |
 | [API tokens](api-tokens.md#the-token-format) | the prefix, and a hash under its own domain | not a token: 401, like an unknown one | no longer valid: 401, like an unknown one |
 | [Link tokens](urls.md#a-link-that-is-used-once) (`linkToken()`) | the hash: SHA-256, in hex, of `marmeon.link-token.v1`, a NUL character and the token | a token is found by the hash of the release that made it | a hash of another scheme is not found, like an unknown token (see [moving from a hash of your own](urls.md#moving-from-a-hash-of-your-own)) |
 | [Generated types](queries.md#table-types) (`bootstrap/routes.ts`: 1, `bootstrap/database.d.ts`: 3) | `// @marmeon-format <n>` on the third line | `--check` fails with "update `@marmeon/*`"; no command overwrites it | `--check` says another version wrote it; regenerate |
@@ -232,7 +237,7 @@ Some formats have no version of their own and are kept stable another way:
 - **The envelopes of cache entries and the values the framework stores in them** have no mark and are frozen: the file store's
   `{ value, expires }`, the rows of the `cache` and `cache_locks` tables, and the Redis value, a JSON text with a millisecond expiry
   (`PX`). So are the values the framework puts there itself, such as a rate limiter's counter (a whole number), the marker of
-  `job.once` (`1`) and the scheduler's last tick (`schedule:last-tick` for tasks that run on one server and `schedule:last-tick:<host>` for the others, each the start of the minute in epoch milliseconds). Two nodes of a rolling deploy read each other's entries. A change of one arrives as a new key name, never as
+  `job.once` (`1`), the restart signal of `queue:restart` (`queue:restart`, epoch milliseconds, no expiry), the paused queues of `queue:pause` (`queue:paused:<connection>`, a JSON list of queue names, no expiry), and the scheduler's last tick (`schedule:last-tick` for tasks that run on one server and `schedule:last-tick:<host>` for the others, each the start of the minute in epoch milliseconds). Two nodes of a rolling deploy read each other's entries. A change of one arrives as a new key name, never as
   a new meaning under the old one.
 - **Pagination cursors** carry no mark: the values of the last row as JSON, encrypted with `APP_KEY` under a context that names the
   list's order (and its `name`, when given). A cursor stays valid while the key that made it is `APP_KEY` or in `APP_PREVIOUS_KEYS`
@@ -243,12 +248,12 @@ Some formats have no version of their own and are kept stable another way:
   no formula). The file is named `<name>-YYYY-MM-DD.csv`, the day being the UTC day. A new form of a cell arrives with a new kind of column, never as a new
   meaning of an old one; `csv/v1.csv` holds the form. The table's cursor is a pagination cursor under the context `table:<name>`.
 - **`history.state`** holds the URL, component, a key and the scroll position. An entry that does not match loads from the server.
-- **The names of keys** in the cache and the lock store (`limiter:…`, `queue:unique:…`, `queue:once-lock:…`, the scheduler's locks) and the names of
+- **The names of keys** in the cache and the lock store (`limiter:…`, `queue:unique:…`, `queue:once-lock:…`, `queue:rate:…`, `queue:exceptions:…`, `queue:limit:…`, `queue:pause-lock:…`, the scheduler's locks) and the names of
   [encryption contexts](encryption.md#what-the-key-protects) are format: two nodes must agree on them. A release that renames one
   does so with the same care as a renamed column.
 
 Fixtures sit under `__fixtures__/formats/`, one per version: the page and region object, the job record, the Redis member, queued
-listeners, mails, notifications and chat messages, the session payload, the pagination cursor, the CSV export, the record of migrations, the encrypted value, API tokens, the live stream, its query and the messages between nodes, the manifest of copied files and the `--json` documents. A test reads each
+listeners, mails, notifications, chat messages and search sync jobs, job results, the session payload, the pagination cursor, the CSV export, the record of migrations, the encrypted value, API tokens, the live stream, its query and the messages between nodes, the manifest of copied files and the `--json` documents. A test reads each
 directory with the current code. A pull request that changes or deletes a fixture is a `breaking` one. [Changing a stored or wire format](../CONTRIBUTING.md#changing-a-stored-or-wire-format)
 says how a format moves on.
 

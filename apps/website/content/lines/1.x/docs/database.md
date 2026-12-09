@@ -43,27 +43,35 @@ The default connection reads these variables, checked when the app starts like a
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `DB_DRIVER` | `sqlite` | The driver: `sqlite` or `pgsql`. |
-| `DB_DATABASE` | `storage/database.sqlite` for SQLite, none for Postgres | SQLite: the file, relative to the app's root, or `:memory:`. Postgres: the database's name, required unless `DB_URL` is set. |
-| `DB_HOST` | `127.0.0.1` | Postgres: the server: a name, an IPv4 or IPv6 address (`::1`), or the directory of a Unix socket (`/var/run/postgresql`). |
-| `DB_PORT` | `5432` | Postgres: its port. |
-| `DB_USERNAME` | `postgres` | Postgres: the user. |
-| `DB_PASSWORD` | empty | Postgres: the password. |
-| `DB_URL` | none | Postgres: the whole address instead, `postgres://user:secret@host:5432/app`. |
-| `DB_POOL_MAX` | `10` | Postgres: the most connections the app's pool opens. |
-| `DB_INFRA_POOL_MAX` | `4` | Postgres: the most connections of the small pool the cache, the sessions and uploads use. See [infrastructure connections](#infrastructure-connections). |
+| `DB_DRIVER` | `sqlite` | The driver: `sqlite`, `pgsql` or `mysql`. |
+| `DB_DATABASE` | `storage/database.sqlite` for SQLite, none for Postgres and MySQL | SQLite: the file, relative to the app's root, or `:memory:`. Postgres and MySQL: the database's name, required unless `DB_URL` is set. |
+| `DB_HOST` | `127.0.0.1` | Postgres and MySQL: the server: a name, an IPv4 or IPv6 address (`::1`), or a Unix socket (Postgres: its directory, `/var/run/postgresql`; MySQL: the socket file). |
+| `DB_PORT` | `5432` for Postgres, `3306` for MySQL | Postgres and MySQL: the port. |
+| `DB_USERNAME` | `postgres` for Postgres, `root` for MySQL | Postgres and MySQL: the user. |
+| `DB_PASSWORD` | empty | Postgres and MySQL: the password. |
+| `DB_URL` | none | Postgres and MySQL: the whole address instead, `postgres://user:secret@host:5432/app` or `mysql://user:secret@host:3306/app`. |
+| `DB_POOL_MAX` | `10` | Postgres and MySQL: the most connections the app's pool opens. |
+| `DB_INFRA_POOL_MAX` | `4` | Postgres and MySQL: the most connections of the small pool the cache, the sessions and uploads use. See [infrastructure connections](#infrastructure-connections). |
 | `DB_MANAGED` | `true` | `false` when another tool manages the database's tables. See [a database another tool manages](#a-database-another-tool-manages). |
 
-The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, notifications and uploads) run on these two drivers only. A connection of another driver is refused with `D29`, before the first statement.
+The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, the social accounts of OAuth, notifications, uploads and search) run on all three drivers, except the `database` driver of search, which does not run on MySQL ([the cache](cache.md#mysql), [the sessions](session.md#the-database-driver), [live updates](realtime.md#mysql), [authentication](authentication.md#mysql), [social accounts](oauth.md#mysql), [the queue](queues.md#mysql), [notifications](notifications.md#mysql), [uploads](storage.md#mysql)). A connection with a driver Marmeon does not know is refused with `D29`, before the first statement; the `database` driver of search stops the start with [Q9](errors.md#server-error-codes) on MySQL instead.
 
 Opening a Postgres connection fails after ten seconds, instead of waiting for a host that does not answer; this holds for the app's pools and for the connection `marmeon migrate` takes its lock on. Set `?connect_timeout=<seconds>` in `DB_URL` for a server that needs longer: whole seconds from 0 to 2147483, anything else fails the start naming `DB_URL`; `0` waits without a limit, as before. The error is `D11` with the connection named. The same limit applies to the wait for a free connection of a full pool: that failure says that no connection was free within the timeout, and the cure is a larger `DB_POOL_MAX` or shorter transactions, not the network. A connection always runs in UTC: options in the URL (`?options=-c%20search_path%3Dapp`) are kept, and a `TimeZone` among them is replaced by UTC.
 
-A Postgres server is either the five variables `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or its
-whole address in `DB_URL`. When `DB_URL` is set, it wins: the five are not read. `DB_URL` must start with `postgres://` or
-`postgresql://`, and the start fails with every wrong value named at once.
+A Postgres or MySQL server is either the five variables `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD`, or its
+whole address in `DB_URL`. When `DB_URL` is set, it wins: the five are not read. `DB_URL` must start with the scheme of `DB_DRIVER`: `postgres://` or
+`postgresql://` for `pgsql`, `mysql://` for `mysql`. A URL of the other driver fails the start, so a typo in `DB_DRIVER` never sends a password to the wrong
+kind of server. With `DB_DRIVER=sqlite`, `DB_URL` is not used (it is still checked as a URL). The start fails with every wrong value named at once.
 
-Postgres has no default database name: without `DB_DATABASE`, or a `DB_URL` with the database's name in its path, the start fails with
+`DB_HOST` is a host name (letters, digits, `-` and `_` in labels joined by dots, with one trailing dot allowed, as in `db.default.svc.cluster.local.`; a name with
+other characters is used in its ASCII form, `bücher.example` as `xn--bcher-kva.example`), an IPv4 address, an IPv6 address (with brackets or without), or the absolute path of a socket. Anything else (a `?`, `#`, `@`, `/` or a port in it) fails the start naming
+`DB_HOST`, since it would change another part of the address: the TLS mode, the socket, the user or the port. The `host` of a [connection definition](#more-connections) takes the same forms and
+fails with a `TypeError` that names the connection. A MySQL definition that returns a key Marmeon does not read (`user`, `ssl`, `socketPath`: use `username`, the URL's `ssl-mode`, a `host` that is a path) fails the same way.
+A MySQL URL is checked by the same parser that opens the connection, so a wrong parameter, `ssl-mode` or host fails the start; the files named by `ssl-ca`, `ssl-cert` and `ssl-key` are read at the first connection.
+
+Postgres and MySQL have no default database name: without `DB_DATABASE`, or a `DB_URL` with the database's name in its path, the start fails with
 `K6`, because two apps on one server that fell back to the same name would share every table, from users and sessions to the cache.
+`DB_DATABASE=:memory:` is SQLite's and fails the same way.
 An empty `DB_DATABASE=` counts as not set.
 
 ```text
@@ -136,9 +144,10 @@ the pool replaces it and the log says so with a warning.
 
 ### MySQL
 
-MySQL cannot be selected yet: `DB_DRIVER` takes `sqlite` or `pgsql`, and a connection definition cannot return `mysql`. What is
-described here is what the framework's own tests run against. What Marmeon reads of a MySQL database, and which privileges the role needs,
+Select MySQL with `DB_DRIVER=mysql`, or return `driver: 'mysql'` from a [connection definition](#more-connections). The server and the
+account are the variables of [Configuration](#configuration), with the port `3306` and the user `root` as defaults. What Marmeon reads of a MySQL database, and which privileges the role needs,
 is under [the catalog of MySQL](#the-catalog-of-mysql); how migrations run on it is under [Migrations on MySQL](migrations.md#mysql).
+How a repository writes a row without `RETURNING` is under [Writing on MySQL](queries.md#writing-on-mysql), and how it compares a key under [Reading on MySQL](queries.md#reading-on-mysql).
 
 MySQL needs the `mysql2` driver in your app, as a dependency like `pg`:
 
@@ -148,7 +157,12 @@ pnpm add mysql2@^3
 
 Version 3.x from 3.24.6 on: the first query refuses any other and names the command.
 
-Marmeon supports MySQL 8.4 (the long-term-support release) and newer. MariaDB is not supported, and neither are TiDB and Vitess:
+Two things do not run on MySQL. `marmeon db:query` and the database query of the MCP server refuse a MySQL connection with
+[D29](errors.md#server-error-codes), because their read-only check is written for the SQL of the other drivers. The `database` driver of
+search stops the start with [Q9](errors.md#server-error-codes); use [Meilisearch](full-text-search.md#meilisearch) there. A MariaDB server is refused with `D28`
+whichever way the app selects MySQL.
+
+Marmeon supports MySQL 8.4, the long-term-support release, and MySQL 9 (9.7); its tests run against both. A newer server is not refused. MariaDB is not supported, and neither are TiDB and Vitess:
 they speak the protocol but are other databases. Every new connection reads the server's version and refuses one that is not
 supported with `D28`, and closes it:
 
@@ -202,7 +216,7 @@ consequences:
   comment, a string or a "name" is not one.` A `?` inside a string, a comment, a `/*+ */` hint or (with `ANSI_QUOTES`) a `"name"`
   is no placeholder; one inside `/*! … */` is, and it binds a value like any other.
 - MySQL cannot prepare some statements (`LOCK TABLES`, `BEGIN`, `SAVEPOINT`, `USE`, `XA`, `HANDLER`, `LOAD DATA`, `PREPARE`). They run
-  without parameters, as before. With one, MySQL answers `ER_UNSUPPORTED_PS`, and nothing is retried as text.
+  without parameters, as before. With one, MySQL refuses the prepare with an error (`ER_UNSUPPORTED_PS` on MySQL 8.4; MySQL 9 refuses a parameter it cannot prepare with its own error), and nothing is retried as text.
 - A connection holds at most 16 prepared statements; the least recently used is closed beyond that. The reset when the connection goes
   back closes them all, so none is left between leases. The server's `max_prepared_stmt_count` (16382 by default) counts the statements of
   all clients together, and a pool of many connections can reach it with a limit of 16 each.
@@ -242,7 +256,9 @@ Values come back as on the other drivers:
   2^24 + 1), the same from both protocols; use `double` for more. A `time` is read as text without
   trailing zeros of its fraction (`12:00:00.25`).
 - A `datetime` or `timestamp` is read as an ISO-8601 string in UTC, such as `2026-10-01T12:00:00.000Z`. Write it as a `Date` or as
-  text without the `Z` (`2026-10-01 12:00:00.000`): MySQL refuses an insert of a literal with the `Z`.
+  text without the `Z` (`2026-10-01 12:00:00.000`): MySQL refuses a literal with the `Z`. Text of the form `2026-10-01T12:00:00.000Z` (up to six
+  decimals) is accepted for a timestamp column of the migrations, as an inserted or updated value and on the right of a comparison, `in` or `between`; the
+  `Z` and the `T` are rewritten for you. Anywhere else, pass a `Date`.
 - A `date` is read as `YYYY-MM-DD`, a `decimal` as text (`'12.50'`), `json` parsed as `JSON.parse` does (an integer beyond 2^53 is a rounded number, as on the other drivers), and a `blob` as bytes.
 
 ## More connections
@@ -263,9 +279,10 @@ export const SystemDatabase = defineConnection('system', {
 ```
 
 List the definition in `config` of `defineApplication()` in `bootstrap/app.ts`, or of the module that needs it. `resolve`
-returns `{ driver: 'sqlite', database }` or a Postgres server. Like the default connection, a Postgres server is its parts, `host`,
+returns `{ driver: 'sqlite', database }`, or a Postgres or MySQL server (`driver: 'pgsql'` or `driver: 'mysql'`). Like the default connection, a server is its parts, `host`,
 `port`, `database`, `username` and `password`, or the whole address in `url`, which wins when both are given. Without `url`, the
-parts default to `127.0.0.1`, `5432`, `postgres` and no password, and `database` is required. `poolMax` and
+parts default to `127.0.0.1`, `5432` (MySQL: `3306`), `postgres` (MySQL: `root`) and no password, and `database` is required. A MySQL `url` has the scheme `mysql://` and only the
+query parameters [listed below](#mysql); a Postgres `url` must not be a `mysql://` one. A definition that breaks a rule fails the start naming the connection. `poolMax` and
 `infrastructurePoolMax` size its pools, 10 and 4 by default. A reporting database that reads both ways:
 
 ```ts title="config/reporting.ts"
@@ -336,6 +353,7 @@ transaction:
 | Their connection | What they get | Inside an open transaction of the app |
 | --- | --- | --- |
 | Postgres | A small pool of its own to the same database, opened on first use: `DB_INFRA_POOL_MAX` connections, or `infrastructurePoolMax` of a `defineConnection()`. | Works. Their writes are committed at once and survive a rollback. |
+| MySQL | A pool of its own to the same database, as on Postgres: `DB_INFRA_POOL_MAX` connections, or `infrastructurePoolMax`. | Works for the cache, the sessions, live updates and uploads. Their writes survive a rollback. |
 | SQLite, a file of its own | That file. | Works. |
 | SQLite, the app's own file | The file's one connection, shared. | Every statement throws an `InfrastructureTransactionError`, which says what to do. |
 
@@ -365,12 +383,12 @@ pnpm marmeon db:show --database=system
 
 The password in the address is masked. `--database` names a connection, `default` without it.
 
-The target shows the host, port and database, the user name, and of the query string only `host`, `port`, `sslmode` and
-`application_name`. The password, every other parameter (a key path, an `options` string) and the fragment never reach the output,
+The target shows the host, port and database, the user name, and of the query string only what says where the server is and how it is reached: on Postgres `host`, `port`, `sslmode` and
+`application_name`, on MySQL `ssl-mode` and `socket`. The password, every other parameter (a key path, an `options` string) and the fragment never reach the output,
 whether the address came from `DB_URL`, from `DB_PASSWORD` or from a connection's `password` option.
 
 `--json` prints a [machine-readable document](console.md#machine-readable-output): `format`, `connection`, `driver` (`sqlite`,
-`pgsql` or, for a test of the framework, `mysql`; see [the catalog of MySQL](#the-catalog-of-mysql)), `target` (as in the text, without the driver in front), `server`, `tables` (each with
+`pgsql` or `mysql`; see [the catalog of MySQL](#the-catalog-of-mysql)), `target` (as in the text, without the driver in front), `server`, `tables` (each with
 `name`, `schema` — `null` for SQLite and MySQL — `columns` and `rows`) and `warnings`.
 
 ## Querying a connection
@@ -412,15 +430,21 @@ the plan Postgres will run and the plan has been checked. What is refused, as a 
 - relations that hold copies of values or credentials: on Postgres `pg_statistic` (and so `pg_stats`), `pg_authid`,
   `pg_user_mapping`, `pg_subscription`, `pg_largeobject`, `pg_db_role_setting` and `pg_settings`, and the TOAST tables; on SQLite
   `sqlite_stat*`;
-- the secret columns of the migrations ([`secret()`](migrations.md)), however they are reached: named, through `select *`, in a
-  `WHERE` or a function call, through a subquery, a view, an alias that selects the whole row, a generated column or a full-text
-  index over them. The message names the column, as `users.password`. A column stays secret while a pending migration renames or
-  drops it: the database still holds it until `migrate` has run. When the record of migrations cannot say which columns
+- the secret columns of the migrations ([`secret()`](migrations.md#secret-columns)) that the query reads where the check sees them.
+  On Postgres the check reads the plan: a scan of a table with secret columns is refused when the plan names one of them anywhere,
+  or reads the table's whole row. On SQLite the authorizer refuses a read of a secret column and of a full-text index over it. On both
+  drivers a generated column of a table with secret columns counts as secret. The message names the column, as `users.password`. A column stays secret while a pending migration
+  renames or drops it: the database still holds it until `migrate` has run. When the record of migrations cannot say which columns
   are secret — the database has tables and no record, a migration that ran has no file, its file changed, or it has no recorded checksum — the query is refused (exit code 3)
   and the message names what to fix. A column of the database that no migration that ran describes — a table made by raw SQL, or one
   whose migration the record lost — counts as secret too, until `migrate` or a migration describes it.
 
-Which statements, functions and relations are refused may grow in any release: it is a security boundary, and the command's name,
+The check of secret columns is help, not a guarantee. A function of the database, a view that calls one, or a table the check does
+not match can return the value without naming the column where the check looks, and the value then comes back like any other. The limits below
+name the ones that are known. When a person or an agent must not read the secret columns, give the command a database role that
+cannot: see [a role that cannot read secret columns](#a-role-that-cannot-read-secret-columns).
+
+Which statements, functions and relations are refused may grow in any release: gaps are closed as they are found, and the command's name,
 options and document stay as they are.
 
 The answer is limited and masked before it leaves the process:
@@ -446,7 +470,7 @@ The limits that stay open, on purpose:
   name. `marmeon migrate:status` shows such a migration as pending.
 - **Functions and views of the database are trusted.** On Postgres a function that is not volatile, a view, an operator and a cast
   that already exist in the database run as they are: a PL/pgSQL function marked `STABLE` can hide a volatile statement, and a
-  view or function may read what the migrations mark secret on its own. A materialized view over a secret column is refused, but
+  function, or a view that calls one, may read what the migrations mark secret on its own. A materialized view over a secret column is refused, but
   one over a function that reads a secret table is not: `pg_depend` does not know what a function's body reads. A function of the app marked `IMMUTABLE` or
   `STABLE` may already run while `EXPLAIN` plans the query, before the check looks at it.
 - **Virtual tables made by raw SQL are refused whole**, a full-text table among them, like any table no migration describes: what
@@ -462,6 +486,58 @@ The limits that stay open, on purpose:
 - **The connection is the one `.env` names.** When the development `.env` points at a shared or production database, the command
   reads that database, read-only but readable. Rows are personal data: whatever prints them — a terminal, a log, an agent's
   transcript — holds them.
+
+### A role that cannot read secret columns
+
+The check of `db:query` is help. On Postgres the guarantee is a database role without `SELECT` on the secret columns: the database
+refuses every query of that role that reads them, in a select list, a condition, a function call or the whole row. Postgres grants
+`SELECT` on single columns. `.marmeon/schema.json`, which `marmeon schema:project` writes, marks each secret column `"secret": true`.
+
+Grant the role a list of columns on each table it may read, and nothing else. A table you do not grant stays unreadable, and so does
+a column a later migration adds: the list fails closed. The role also needs `SELECT` on `migrations`, which `db:query` reads to learn
+the secret columns, and no right to create objects, since an operator or a function it creates could run with the app's rights.
+Run the block as a superuser connected to the app's database (`psql -d app`): the rights on `public` and the default privileges
+belong to one database, and run from another they change that one without a word.
+
+```sql
+create role app_reader login;
+grant connect on database app to app_reader;
+grant usage on schema public to app_reader;
+grant create on schema public to app;
+revoke create on schema public from public;
+alter default privileges for role app revoke execute on functions from public;
+grant select on migrations to app_reader;
+grant select (id, title, body, created_at, updated_at) on posts to app_reader;
+grant select (id, name, email, email_verified_at, locale, created_at, updated_at) on users to app_reader;
+```
+
+Postgres 15 and newer leave out the right to create in `public` for new databases. A cluster upgraded from an older version keeps it,
+so the `revoke` stays in the recipe. On such a cluster `public` belongs to the superuser and the app's role `app` creates its tables
+through that right of `public`: grant it to `app` before the `revoke`, or `migrate` fails. Postgres lets every role run a new
+function; `alter default privileges` takes that right away for the functions `app` creates from now on, so a function the role
+should call needs its own `grant execute`. Set the role's password with `\password app_reader` in `psql`, so it is in no file. In
+the app's database, `select has_schema_privilege('app_reader', 'public', 'create')` must answer `f`, and `select defaclacl from
+pg_default_acl where defaclrole = 'app'::regrole and defaclobjtype = 'f'` must answer one row, `{app=X/app}`:
+no row means the block did not run in this database, and an entry that starts with `=` means every role still runs new functions.
+
+To run `db:query` as the role, put the role's address into `DB_URL` in the real environment of the command, which wins over `.env`
+([the environment files](configuration.md#the-environment-files)). `DB_URL` is the address of the connection `default`; another
+connection reads its own variables, so `--database` reaches a connection the role does not cover unless you set those too. A missing
+or empty `DB_URL` falls back to `.env` without a message, and the command then runs as the app's role: `select current_user` tells
+which role ran. A query of a secret column as the role fails with the database's `permission denied`. On SQLite there are no roles: the check is all there is.
+
+What the role does not cover:
+
+- **Views and functions run with their owner's rights.** A view or materialized view you grant the role returns what its owner reads,
+  and every role may call a function that existed before the `alter default privileges`, or that another role created, unless you
+  revoke it from `public`. Grant no view or materialized view over a secret column, and revoke `execute` from `public` on a
+  `SECURITY DEFINER` function that reads one.
+- **A grant of a whole table covers every column, also those a later migration adds.** Grant columns, not tables.
+- **A copy is readable.** A value copied into a column the role may read, by the app or by a trigger, comes back.
+- **Access to the app is access to its credentials.** Whoever can read `.env` or run commands in the app has the app's own role.
+
+MySQL grants `SELECT` on single columns the same way ([MySQL](#mysql)). A histogram on a column
+(`analyze table … update histogram`) can show its values to a role with a privilege on another column of the table, so create none on a secret column.
 
 ## When a table is missing
 
@@ -524,8 +600,6 @@ At run time the repository reads the key from the database's catalog. See [prima
 
 ### The catalog of MySQL
 
-MySQL cannot be selected yet (see [MySQL](#mysql)); what follows is what the framework's own tests run against.
-
 Marmeon reads the tables of the database the connection's URL names from `information_schema`: columns, single-column foreign keys,
 unique indexes and the primary key. It does so on a connection with `managed: false`, and in the check after a migration. What it
 cannot read exactly it leaves out, as the other drivers do: a foreign key over several columns, a foreign key to a table of another
@@ -534,7 +608,7 @@ collation such as `utf8mb4_0900_ai_ci`, the default of MySQL 8, two values that 
 both in, and a lookup through it misses one; the collation of the column counts, not that of the connection), and views.
 
 The role must see every table. MySQL shows a role only the tables it has a privilege on, and a table it does not show does not exist
-as far as Marmeon can tell. That has three consequences:
+as far as Marmeon can tell. That has five consequences:
 
 - A migration's check after it ran counts the table as missing and fails the migration (on MySQL the steps that ran stay: every
   `create` and `alter` commits at once, so nothing is rolled back).
@@ -543,6 +617,11 @@ as far as Marmeon can tell. That has three consequences:
   of several columns is never read as a key of one. Grant a privilege on the whole table, not on single columns, or the relations are missing.
 - On a connection with `managed: false`, a role that does not see `migrations` is not told that Marmeon migrates the database (error D1),
   and no secret column is known. Give such a role `select` on every table of the database.
+- A role that sees `migrations` and not `migration_interruption` cannot say whether a migration has not finished, so every query of a
+  managed connection fails with error D32. Grant it `select` on both ([a migration that stopped halfway](migrations.md#a-migration-that-stopped-halfway)).
+- When an earlier migration's table is the one the role does not see, `migrate` stops before it runs anything, with error D3.
+
+The check of the tables of the cache, sessions, queue, live updates, notifications and uploads refuses a trigger on them (see the MySQL sections of [the cache](cache.md#mysql), [uploads](storage.md#mysql) and [notifications](notifications.md#mysql)), but MySQL shows a trigger only to a role with the `TRIGGER` privilege on the table. Marmeon does not ask for that privilege, since it would let the app create triggers, so for a role without it the check finds none.
 
 `migrate:fresh` drops all tables with one `drop table`, with the foreign key checks on, and the views after them: the keys between the
 tables are no obstacle. A key from a table of another database is an obstacle: the server refuses (error 3730) and, on InnoDB, drops none
@@ -554,8 +633,8 @@ not see is not dropped, and a view of another database that reads a dropped tabl
 ## Readiness
 
 The app's readiness check, `/up/ready`, sends `select 1` to every configured connection. One that does not answer makes the
-instance "not ready" and is named in the answer, also when the database lacks migrations the code has (D2) or its record of migrations cannot be
-read (D1). The [health checks](health.md#liveness-and-readiness) page explains readiness.
+instance "not ready" and is named in the answer, also when the database lacks migrations the code has (D2), its record of migrations cannot be
+read (D1) or, on MySQL, a migration has not finished (D32). The [health checks](health.md#liveness-and-readiness) page explains readiness.
 
 ## Testing
 

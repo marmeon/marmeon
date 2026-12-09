@@ -24,7 +24,7 @@ Before the first request, `marmeon start` or `marmeon dev` prepares the process 
    [configuration](configuration.md#where-node_env-comes-from).
 2. **The loader hook.** It adds the injection lists to your classes as Node loads them. In production it takes them from
    `marmeon build` instead of reading every file.
-3. **The packages.** The app reads the list of installed packages, `.marmeon/manifest.json`, and with it their service providers.
+3. **The packages.** The app reads the list of the packages it lists, `.marmeon/manifest.json`, and with it their service providers.
    The list is written again by itself when the dependencies change.
 4. **The configuration.** Every config definition of the app, its modules and its packages is checked at once. A missing or
    wrong variable stops the start here.
@@ -72,7 +72,7 @@ signed-in user can never leak into another request.
 ### The `web` group
 
 A route of a module's `routes` file passes the `web` group. Its middleware runs in a fixed order, whatever order the packages
-registered it in. Each package adds its part when the app has it installed, and this is the list of a new app:
+registered it in. Each package adds its part when your app lists it, and this is the list of a new app:
 
 | Order | Middleware | What it does |
 | --- | --- | --- |

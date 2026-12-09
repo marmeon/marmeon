@@ -51,7 +51,7 @@ promise of either:
 | `Limit.perDay(max, days = 1)` | `max` attempts per `days` days. |
 | `Limit.none()` | No limit. |
 
-`.by(key)` says whose attempts count together. Use the client's address for guests and the user's id for signed-in users. A list
+`.by(key)` says whose attempts count together. Use the client's address for guests and the user's id for signed-in users. The key is a string, so a number id is `String(ctx.user?.id ?? clientKey(ctx.ip))`, with the address as the fallback for guests; anything else is a `TypeError`. A list
 of limits counts each one on its own, and the first one that is used up refuses the request:
 
 ```ts title="modules/members/MembersServiceProvider.ts"
@@ -67,6 +67,10 @@ export class MembersServiceProvider implements ServiceProvider {
   }
 }
 ```
+
+A limiter that returns an empty list, a list in a list, a value that is no `Limit` or a `Limit` whose numbers were changed into ones
+it could not have been made with fails the request with a 500 before anything is counted. The error names the limiter. For no
+limit, return `Limit.none()`. `Limit.perMinute(Number.POSITIVE_INFINITY)` is a `TypeError` too: infinity is only `Limit.none()`.
 
 `ctx.user` is the signed-in user, of your app's user type, when `authenticate()` runs before `throttle()` on the route. Elsewhere it
 is `undefined`, so the type says it may be missing. Without `@marmeon/auth` the context has no `user`.
@@ -167,7 +171,7 @@ export class SystemServiceProvider implements ServiceProvider {
 }
 ```
 
-`Limit.none()` turns it off. The [validation](validation.md#live-validation) page explains live validation.
+`Limit.none()` turns it off. A `live-validation` limiter that returns an empty list, a value that is no `Limit` or a changed `Limit` fails the live validation with a 500, as `throttle()` does. The [validation](validation.md#live-validation) page explains live validation.
 
 ## Counting by hand
 
@@ -222,7 +226,7 @@ at many accounts from one client share no count, and one account guessed from ma
 | --- | --- |
 | `attempt(key, { maxAttempts, decay })` | Counts one attempt and says whether it is within `maxAttempts`, in one atomic step. A refused attempt counts too. A `maxAttempts` that is not a positive finite number, a missing `decay`, or the numbers passed one after the other (`attempt(key, 5, 60)`) throw a `TypeError` before anything is counted. |
 | `hit(key, decay)` | Counts one attempt and returns the count of the window, this one included. |
-| `attempts(key)` | The count of the window. |
+| `attempts(key)` | The count of the window. 0 when the key holds no count, or a whole number outside ±9,007,199,254,740,991 (the next `hit` starts over at 1). |
 | `tooManyAttempts(key, max)` | Whether `max` is used up. For showing a state, never for letting an attempt through. |
 | `availableInSeconds(key)` | Seconds until the window ends. |
 | `clear(key)` | Forgets the count. |
@@ -250,6 +254,10 @@ The counts are entries of the app's cache, under `limiter:` and the key. They fo
   transaction.
 
 The [cache](cache.md#drivers) page covers the drivers.
+
+## Queued jobs
+
+Queued jobs take the same `Limit`, but count under `queue:rate:`, apart from these counters: see [rate-limited jobs](queues.md#rate-limited-jobs). A `Limit` also caps a whole queue with `QueueConnections.limit()`, counted under `queue:limit:`: see [limiting a queue](queues.md#limiting-a-queue).
 
 ## Testing
 
