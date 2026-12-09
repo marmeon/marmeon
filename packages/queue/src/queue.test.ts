@@ -684,6 +684,7 @@ describe('dispatching', () => {
     await db.transaction().execute((trx) => queue.using(trx).dispatch(WelcomeJob, { userId: 2 }));
     expect(await queue.size()).toBe(1);
     expect(() => queue.using({} as never)).toThrow(/takes a database transaction/);
+    expect(() => queue.using(db as never)).toThrow(/takes a database transaction/);
   });
 
   it('runs a job at once with the sync connection — in its own scope; its error reaches the caller', async () => {

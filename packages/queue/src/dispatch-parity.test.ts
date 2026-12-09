@@ -303,13 +303,23 @@ describe.each(databaseKinds)('dispatching through the real queue and the fake on
     return shape.observe(ctx, side, ids, before);
   }
 
-  /** Dispatches in `connections.transaction()` (through `using(trx)` when `how` says so) and ends it by `end`. */
+  /** Dispatches in `connections.transaction()` (through `using(trx)` or `using(trx.withoutPlugins())` when `how` says so) and ends it by `end`. */
   const inTransaction =
-    (ctx: Ctx, side: Side, shape: Shape, options: DispatchOptions, how: 'ambient' | 'using', end: 'commit' | 'rollback') =>
+    (
+      ctx: Ctx,
+      side: Side,
+      shape: Shape,
+      options: DispatchOptions,
+      how: 'ambient' | 'using' | 'derived',
+      end: 'commit' | 'rollback',
+    ) =>
     async () => {
       let ids: readonly string[] = [];
       const run = ctx.connections.transaction(async (trx) => {
-        ids = await shape.dispatch(how === 'using' ? queueOf(ctx, side).using(trx) : queueOf(ctx, side), options, false);
+        const queue =
+          how === 'ambient' ? queueOf(ctx, side) : queueOf(ctx, side).using(how === 'using' ? trx : trx.withoutPlugins());
+
+        ids = await shape.dispatch(queue, options, false);
         if (end === 'rollback') throw new Rollback();
       });
 
@@ -424,6 +434,29 @@ describe.each(databaseKinds)('dispatching through the real queue and the fake on
         expect(committed).toEqual({ exists: true, connection: 'database' });
         expect(rolledBack).toEqual({ exists: false, connection: undefined });
       });
+
+      // A derived handle is not bound to `connections.transaction()`: it counts as a transaction you began yourself (docs/queues.md#inside-a-transaction).
+      // The real queue's row still follows the rollback; the fake, which cannot see the end of such a transaction, records at once and keeps it.
+      it('exists after queue.using(trx.withoutPlugins()) commits; a rollback takes the real row and leaves the fake record, on the database connection', async () => {
+        await using ctx = await setup();
+        const committed = await measure(
+          ctx,
+          side,
+          shape,
+          inTransaction(ctx, side, shape, { connection: 'database' }, 'derived', 'commit'),
+        );
+        const rolledBack = await measure(
+          ctx,
+          side,
+          shape,
+          inTransaction(ctx, side, shape, { connection: 'database' }, 'derived', 'rollback'),
+        );
+
+        expect(committed).toEqual({ exists: true, connection: 'database' });
+        expect(rolledBack).toEqual(
+          side === 'real' ? { exists: false, connection: undefined } : { exists: true, connection: 'database' },
+        );
+      });
     });
 
     describe('refusals, with the same message on both sides', () => {
@@ -485,6 +518,39 @@ describe.each(databaseKinds)('dispatching through the real queue and the fake on
       expect(messages[0]).toMatch(/^queue\.using\(\) takes a database transaction/);
       expect(messages[1]).toBe(messages[0]);
       expectNothingRecorded(ctx);
+    });
+
+    it('is refused for the connection itself and for an object that only looks like a query builder, with the same message on both sides', async () => {
+      await using ctx = await setup();
+
+      for (const value of [ctx.connections.get(), { selectFrom: () => {} }, { selectFrom: () => {}, isTransaction: 'yes' }]) {
+        const messages = (['real', 'fake'] as const).map((side) => {
+          try {
+            queueOf(ctx, side).using(value as never);
+          } catch (error) {
+            expect(error).toBeInstanceOf(QueueError);
+
+            return (error as Error).message;
+          }
+
+          throw new Error(`${side} queue accepted a value that is no transaction`);
+        });
+
+        expect(messages[0]).toMatch(/^queue\.using\(\) takes a database transaction/);
+        expect(messages[1]).toBe(messages[0]);
+      }
+
+      expectNothingRecorded(ctx);
+    });
+
+    it('still takes the handles a transaction derives, on both sides', async () => {
+      await using ctx = await setup();
+
+      for (const side of ['real', 'fake'] as const) {
+        await ctx.connections.transaction(async (trx) => {
+          expect(() => queueOf(ctx, side).using(trx.withSchema('public'))).not.toThrow();
+        });
+      }
     });
   });
 

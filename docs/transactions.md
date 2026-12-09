@@ -481,7 +481,7 @@ chain. Three helpers bind to a transaction explicitly:
 
 - `repository.using(trx)` builds the repository again, working in `trx`. This is why a repository's constructor takes only
   `Connections`: with more parameters, `using()` throws and says so.
-- `queue.using(trx).dispatch(…)` writes the job's row through `trx`. Nothing reports the commit of a transaction you began yourself, so `JobQueued` is not fired for it, and a `sync` or unique job through it throws a `QueueError`; dispatch those inside `connections.transaction()`.
+- `queue.using(trx).dispatch(…)` writes the job's row through `trx`. Nothing reports the commit of a transaction you began yourself, so `JobQueued` is not fired for it, and a `sync` or unique job through it throws a `QueueError`; dispatch those inside `connections.transaction()`. `queue.using()` takes only a transaction: the connection itself throws a `QueueError`.
 - `factory(…).using(trx)` inserts a factory's rows through it.
 
 They are for transactions the ambient context does not know: one you start with Kysely's `db.startTransaction()`, a second
