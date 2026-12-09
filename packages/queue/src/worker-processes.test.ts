@@ -515,17 +515,26 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
     { timeout: 60_000 },
     async () => {
       await withFixture(kind, async (fixture) => {
-        // The job takes 4.5 s and may take 10 s; a claim holds 2 s.
-        await fixture.driver.push('default', record('fixture.patient', { n: 1, ms: 4500 }, { tries: 3 }), 0);
-        const env = { ...fixture.retryAfterSeconds(2), FIXTURE_PATIENT_TIMEOUT: '10' };
-        const first = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
+        // A 6 s claim and a 9 s job: without renewals the other worker would take it between 6 s and 9 s. Renewals every
+        // 2 s let the event loop stall up to about 2 s before the claim can count as lost (see
+        // docs/queues.md#timeouts-and-retryafterseconds). Both workers run before the push, so the other one polls the whole run.
+        const env = { ...fixture.retryAfterSeconds(6), FIXTURE_PATIENT_TIMEOUT: '15' };
+        const args = ['--stop-timeout=1', '--sleep=0.05'];
+        const first = fixture.worker(args, env);
+        const second = fixture.worker(args, env);
 
-        await fixture.until(async () => (await fixture.handled('started')).length === 1);
-        const second = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
+        await Promise.all([
+          first.waitFor(/^Processing jobs of the /, 30_000),
+          second.waitFor(/^Processing jobs of the /, 30_000),
+        ]);
+        await fixture.driver.push('default', record('fixture.patient', { n: 1, ms: 9000 }, { tries: 3 }), 0);
 
-        await fixture.until(async () => (await fixture.handled('done')).length === 1, 15_000);
+        await fixture.until(async () => (await fixture.handled('done')).length === 1, 30_000);
         await fixture.until(async () => (await fixture.jobs()).length === 0);
-        expect(await fixture.handled('started'), 'the second worker never took the job').toHaveLength(1);
+        expect(
+          await fixture.handled('started'),
+          `the job must start exactly once. Worker output:\n${[first, second].map((worker) => worker.stamped.join('\n')).join('\n---\n')}`,
+        ).toHaveLength(1);
         expect(await fixture.failed()).toEqual([]);
         for (const worker of [first, second]) worker.child.kill('SIGTERM');
         await Promise.all([first.exited(), second.exited()]);
