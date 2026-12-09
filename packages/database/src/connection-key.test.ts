@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
-import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { Connections } from './connections.ts';
 import type { Connection, Transaction } from './index.ts';
 import { transactionConnectionKey } from './connection-key.ts';
 
@@ -201,5 +202,40 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       expect(after).not.toBe(before);
       await expect(after).rejects.toThrow(/already committed/);
     });
+  });
+
+  it('gives the next transaction on the same connection a key of its own, so that what the one before left behind does not wait in its line', async () => {
+    const fresh = await freshDatabase(driver, { managed: false });
+    // One connection in the pool: the next transaction is on the same one.
+    const connections = new Connections({
+      connections: { default: fresh.options.driver === 'sqlite' ? fresh.options : { ...fresh.options, poolMax: 1 } },
+      root: '/',
+      logger: silent,
+    });
+
+    try {
+      const keys: object[] = [];
+
+      for (let round = 0; round < 3; round += 1)
+        await connections
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            keys.push(await keyOf(trx));
+          });
+      expect(new Set(keys).size).toBe(3);
+      // Inside one transaction, and a savepoint of it, the key is one.
+      await connections.transaction(async (outer) => {
+        const key = await keyOf(outer);
+
+        await connections.transaction(async (inner) => {
+          expect(await keyOf(inner)).toBe(key);
+        });
+        expect(await keyOf(outer)).toBe(key);
+      });
+    } finally {
+      await connections.destroy();
+      await fresh.drop();
+    }
   });
 });

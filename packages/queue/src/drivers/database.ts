@@ -1231,6 +1231,9 @@ export const COMPOSITION_TABLE_SHAPES: readonly MysqlTableShape[] = [
  * the write takes the child back with it, even when the child had resolved, unless the child starts after the savepoint is over (from the result
  * of its release or rollback). A child that itself waits for the promise of the write it belongs to would
  * wait for ever, as would one that the write waits for but that was started elsewhere (a timer that was already running): neither is recognised.
+ * Children of one write run one after the other, each behind the one before it on the innermost write that is still going; through one handle in the
+ * order they were started. A child that waits for a child the same write started after it waits for ever. A child that nobody awaits sends statements beside those of its write, which cannot be ordered: a refusal of its unit takes back what the write
+ * sent meanwhile.
  */
 const units = new WeakMap<object, Promise<unknown>>();
 
@@ -1241,6 +1244,8 @@ const units = new WeakMap<object, Promise<unknown>>();
 interface Hold {
   readonly key: object;
   readonly children: Set<Promise<unknown>>;
+  /** The last child started in its call chain: the next one waits for it, so that children run one after the other too. */
+  tail?: Promise<unknown>;
   ended: boolean;
 }
 
@@ -1283,8 +1288,20 @@ function serially<R>(key: object, run: (hold: Hold) => Promise<R>): Promise<R> {
     }
   };
 
-  // Started by a write on this connection that is still going: it runs inside that write, now.
-  if (holds.some((outer) => outer.key === key && !outer.ended)) return running.run([...holds, hold], inside);
+  // Started by a write on this connection that is still going: it belongs to the innermost one, and runs inside it, after the child that came before it.
+  const outer = holds.findLast((candidate) => candidate.key === key && !candidate.ended);
+
+  if (outer !== undefined) {
+    const child =
+      outer.tail === undefined
+        ? running.run([...holds, hold], inside)
+        : outer.tail.then(() => running.run([...holds, hold], inside));
+
+    outer.tail = child.catch(() => {});
+
+    return child;
+  }
+
   const result = (units.get(key) ?? Promise.resolve()).then(() => running.run([...holds, hold], inside));
 
   units.set(
@@ -2014,7 +2031,8 @@ export class DatabaseQueueDriver implements QueueDriver {
    * the unit takes it back too; on the app's own connection, `Connections` refuses two transactions at the same time. A connection that is no
    * transaction gets one of its own.
    * What a plugin starts in the call chain of the unit while the savepoint is open, on this connection, ends inside the savepoint, or is taken
-   * back with it.
+   * back with it. Statements the unit sends while a child that nobody awaited is still sending are not ordered with it: a refusal of the child's unit
+   * takes them back.
    */
   async #within<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
     // Every write of batches, flows and results goes through here.

@@ -1,10 +1,9 @@
 import type { Transaction } from 'kysely';
+import { tokens } from './connection-key-state.ts';
 import { canonicalConnection } from './driver.ts';
 
 /** Per handle: the key promise. Kept so that callers that chain on it keep their order. */
 const keys = new WeakMap<object, Promise<object>>();
-/** Per physical connection: the opaque key. The caller never holds the connection itself, so it cannot execute on it past the driver's seals. */
-const tokens = new WeakMap<object, object>();
 
 const REFUSED =
   'The value is no Kysely transaction: it hands out no connection, so its statements cannot be ordered with the other writes on that transaction.';
@@ -12,7 +11,7 @@ const REFUSED =
 /**
  * An opaque key for the physical connection a transaction runs on: the same object for the transaction, for every handle derived from it
  * (`withSchema()`, `withPlugin()`, `withoutPlugins()`, `withTables()` …) and for a savepoint transaction on that connection, another for a
- * transaction on another connection. Code that orders its statements on a transaction keys by this, not by the handle: a derived handle is a new
+ * transaction on another connection and for the next transaction the pool gives the same connection. Code that orders its statements on a transaction keys by this, not by the handle: a derived handle is a new
  * object on the same connection.
  *
  * It sends no statement. On its first call for a handle it waits for a statement that runs on the handle at that moment. A value that is no transaction is refused
