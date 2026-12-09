@@ -96,8 +96,17 @@ const OLD_INPUT = OLD_INPUT_KEY; // what `redirect().withInput()` flashes
  * After a conflict the request waits a random moment (up to 2, 4, 8, … 64 ms — so writers that collided do not collide
  * again in step), reads the session again and merges. The bound only stops a request that runs after a session which is
  * written without pause.
+ *
+ * The number decides whether a write lands; time only sheds a flood. A flood of requests of one session stretches a write-back
+ * to many seconds — longer than a `block()` lock lives, whose request must still be saving when it expires — so after
+ * {@link WRITE_BACK_CEILING_MS} no further round starts — or after {@link BLOCKED_WRITE_BACK_MS} on a `block()` route (`settle()` is
+ * given `until`, shortly before the lock ends: 80 % of it), whose lock has to cover the route and the saving.
  */
 const WRITE_BACK_CONFLICTS = 64;
+/** How long (ms from the start of `settle()`) a write-back starts further rounds after a conflict: only a flood gets to it. Checked between rounds — one under way ends. */
+const WRITE_BACK_CEILING_MS = 10_000;
+/** The same on a `block()` route: its lock (10 s by default) has to cover the route and the saving, so 2 s keep the distance to its end. */
+const BLOCKED_WRITE_BACK_MS = 2_000;
 
 interface FlashState {
   new: string[];
@@ -806,10 +815,13 @@ export class Session {
    * A loaded session is written back over the version it was loaded at (compare-and-set): a sign-out or sign-in that
    * overtook this request stays (`gone`) — writing the old session back would undo it. A `conflict` (another request
    * wrote meanwhile) is read again and merged ({@link mergeSession}). When ending an old id fails, the new id is not
-   * written. See `docs/session.md#how-sessions-are-stored`.
+   * written. A session other requests keep writing is given up (`abandoned`, nothing written) after 64 lost races in a row, or
+   * once 10 s have passed since this call. With a finite `until` (what a `block()` route passes: a `performance.now()` time shortly
+   * before the end of the route's lock, 80 % of it) the limit is 2 s, or `until` if that comes first; a non-finite `until` counts as none.
+   * See `docs/session.md#how-sessions-are-stored`.
    * @internal
    */
-  async settle(): Promise<SessionSettlement> {
+  async settle({ until }: { readonly until?: number } = {}): Promise<SessionSettlement> {
     this.#ensureStarted();
     this.#abandoned = false;
     this.#ended = [];
@@ -831,7 +843,12 @@ export class Session {
 
       // The session this request loaded, under its key: written back over the version it was loaded at.
       if (this.#loaded && !rotation) {
-        const written = await this.#writeBack(lifetime);
+        const written = await this.#writeBack(
+          lifetime,
+          until !== undefined && Number.isFinite(until)
+            ? Math.min(performance.now() + BLOCKED_WRITE_BACK_MS, until)
+            : performance.now() + WRITE_BACK_CEILING_MS,
+        );
 
         return written ? { outcome: 'written', ended: [] } : { outcome: 'not-written', ended: [], abandoned: this.#abandoned };
       }
@@ -878,19 +895,19 @@ export class Session {
     return { outcome: 'failed', ended: [...ended], rotation, expire: [...this.#bound.values()], error };
   }
 
-  /** Whether the last `save()`/`settle()` gave up: other requests wrote the session on every attempt. Nothing was written. @internal */
+  /** Whether the last `save()`/`settle()` gave up: other requests kept writing the session until this request gave up (after 64 lost races or when its time was up). Nothing was written. @internal */
   get abandoned(): boolean {
     return this.#abandoned;
   }
 
-  async #writeBack(lifetime: number): Promise<boolean> {
+  async #writeBack(lifetime: number, deadline: number): Promise<boolean> {
     for (let attempt = 1; ; attempt++) {
       const result = await this.#write(this.#version, lifetime);
 
       if (result === 'written') return true;
       if (result === 'gone') return false; // destroyed (signed out or in elsewhere) or expired: stays so
       // A conflict — another request wrote the session since it was loaded. Read it again, after a random moment.
-      if (attempt >= WRITE_BACK_CONFLICTS) {
+      if (attempt >= WRITE_BACK_CONFLICTS || performance.now() >= deadline) {
         this.#abandoned = true;
 
         return false;

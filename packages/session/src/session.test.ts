@@ -1190,12 +1190,74 @@ describe('Session', () => {
     expect(JSON.parse((await store.read(sessionKey(id)))!.data)).toMatchObject({ visits: 1 });
   });
 
-  it('a slow store does not cost a session its write: the 64th try lands after 63 lost races, however long they took', async () => {
+  it('a flood of writers stops a write-back: after 10 s, after 2 s on a block() route (its `until` is finite) — never later than 64 rounds', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0);
-    // Every look at the clock is a second later: a deadline on time would long have passed, the count has not.
+    // Every look at the clock is a second later, so the time limits are reached after a few rounds, with no waiting.
     let now = 0;
 
     vi.spyOn(performance, 'now').mockImplementation(() => (now += 1_000));
+    const store = new MemorySessionStore();
+    const { id } = await request(store, undefined, (session) => session.put('visits', 1));
+    const rounds = async (until?: number) => {
+      let writes = 0;
+      const busy = wrapped(store, {
+        read: async (key) => {
+          const current = await store.read(key);
+
+          return (
+            current && { data: JSON.stringify({ ...JSON.parse(current.data), elsewhere: writes }), version: current.version }
+          );
+        },
+        write: async () => (writes++, 'conflict'),
+      });
+      const session = new Session(busy, config, plainSessionCodec);
+
+      await session.start(id);
+      session.put('visits', 2);
+      expect(await session.settle({ until })).toEqual({ outcome: 'not-written', ended: [], abandoned: true });
+
+      return writes;
+    };
+
+    expect(await rounds()).toBe(10); // the 10 s ceiling
+    expect(await rounds(now + 1e9)).toBe(2); // a block() route: 2 s, its lock is far away
+    expect(await rounds(now + 3_000)).toBeLessThan(2); // the end of its lock comes first
+    // Not a time to go by: the 10 s ceiling is all there is.
+    expect(await rounds(Number.NaN)).toBe(10);
+    expect(await rounds(Infinity)).toBe(10);
+  });
+
+  it('counts the ceiling from settle(), not from when the session was started: a request that ran for a minute still lands', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    let now = 0;
+
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 1));
+    const store = new MemorySessionStore();
+    const { id } = await request(store, undefined, (session) => session.put('visits', 1));
+    let writes = 0;
+    const busy = wrapped(store, {
+      read: async (key) => {
+        const current = await store.read(key);
+
+        return current && { data: JSON.stringify({ ...JSON.parse(current.data), elsewhere: writes }), version: current.version };
+      },
+      write: (key, data, options) => (++writes <= 3 ? Promise.resolve('conflict') : store.write(key, data, options)),
+    });
+    const session = new Session(busy, config, plainSessionCodec);
+
+    await session.start(id);
+    now += 60_000; // the route ran for a minute
+    session.put('visits', 2);
+    expect(await session.save()).toBe(true);
+    expect(writes).toBe(4);
+  });
+
+  it('a slow store does not cost a session its write: the 64th try lands after 63 lost races, however long they took', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    // Every look at the clock is 100 ms later: 63 lost races take 6 s in all, which stays under the 10 s ceiling.
+    let now = 0;
+
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 100));
     const store = new MemorySessionStore();
     const { id } = await request(store, undefined, (session) => session.put('visits', 1));
     let writes = 0;
