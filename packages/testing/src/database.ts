@@ -381,14 +381,14 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
 }
 
 /**
- * Deletes the SQLite files (and their WAL files) of worker processes that are gone, and the files named after a pool slot
+ * Deletes the SQLite files (and their WAL files) of worker processes the operating system reports gone, and the files named after a pool slot
  * (`database-<n>.sqlite`), which no live process owns. Vitest ends its workers with a signal, so they cannot clean up
  * after themselves: the next worker that starts in the app does.
  */
 function removeStaleDatabases(folder: string, own: string): void {
   cleaned.add(own);
   for (const name of readdirSync(folder)) {
-    const match = /^database-(?:(\d+)-\d+|\d+)\.sqlite(?:-wal|-shm)?$/.exec(name);
+    const match = /^database-(?:([1-9]\d{0,9})-(?:0|[1-9]\d{0,9})|\d+)\.sqlite(?:-wal|-shm)?$/.exec(name);
 
     if (!match) continue;
     const pid = match[1] === undefined ? undefined : Number(match[1]);
@@ -401,13 +401,16 @@ function removeStaleDatabases(folder: string, own: string): void {
 /** The files of this process the scan has run for. */
 const cleaned = new Set<string>();
 
+/** Only the operating system's "no such process" (`ESRCH`) says a process is gone; a pid it cannot be asked about, or any other error, counts as alive. */
 function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid < 1 || pid > 2 ** 31 - 1) return true;
+
   try {
     process.kill(pid, 0);
 
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return (error as NodeJS.ErrnoException | undefined)?.code !== 'ESRCH';
   }
 }
 
@@ -429,10 +432,10 @@ const swept = new Set<string>();
 
 /**
  * Drops the databases named like `own` (same app, root and tag) whose process is gone: Vitest ends its workers with a signal, so
- * they cannot drop their database themselves. A live or unknowable process keeps its database; so does anything not named exactly so.
+ * they cannot drop their database themselves. A live or unknowable process keeps its database; so does anything not named exactly so (a pid or thread id with a leading zero, or of more than ten digits, is not a name a worker makes).
  * The match is made here, on the exact name, never by the server's own (loose) comparison.
  */
-async function dropStaleDatabases(
+export async function dropStaleDatabases(
   names: readonly string[],
   drop: (name: string) => Promise<unknown>,
   own: string,
@@ -441,7 +444,7 @@ async function dropStaleDatabases(
   const prefix = /^(.*_)\d+_\d+$/.exec(own)?.[1];
 
   if (prefix === undefined) return;
-  const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)_\\d+$`);
+  const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([1-9]\\d{0,9})_(?:0|[1-9]\\d{0,9})$`);
 
   for (const name of names) {
     const match = pattern.exec(name);
