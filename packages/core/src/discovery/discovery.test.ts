@@ -2324,26 +2324,54 @@ describe("what a package's class may inject", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  it('does not take the own name of a package without "exports" for a self reference', () => {
-    const json = {};
-    const root = realpathSync(tempDir('marmeon-inject-'));
+  it.each([{}, { exports: null }, { exports: false }, { exports: true }, { exports: 0 }])(
+    'does not take the own name of a package with %j for a self reference',
+    (json) => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      write(
+        join(root, 'node_modules/@acme/svc'),
+        { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {}, ...json },
+        {
+          'index.js': 'export class Svc {}\nexport class Dep {}\n',
+          'index.d.ts':
+            "import { Dep } from '@acme/svc';\nexport { Dep } from './dep.js';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+          'dep.d.ts': 'export declare class Dep {}\n',
+        },
+      );
+      expect(unresolvable(root)).toEqual([
+        expect.stringMatching(
+          /@acme\/svc imports its own name "@acme\/svc" but has no "exports" Node uses \(none, null, a boolean or a number\), so Node does not take it as a self reference/,
+        ),
+      ]);
+    },
+  );
+
+  it('finds the provider of a package whose "exports" is null through its "main"', () => {
+    const root = realpathSync(tempDir('marmeon-null-exports-'));
 
     write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
     write(
       join(root, 'node_modules/@acme/svc'),
-      { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {}, ...json },
       {
-        'index.js': 'export class Svc {}\nexport class Dep {}\n',
-        'index.d.ts':
-          "import { Dep } from '@acme/svc';\nexport { Dep } from './dep.js';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
-        'dep.d.ts': 'export declare class Dep {}\n',
+        name: '@acme/svc',
+        version: '1.0.0',
+        type: 'module',
+        exports: null,
+        main: 'index.js',
+        types: 'index.d.ts',
+        marmeon: { providers: ['SvcProvider'] },
+      },
+      {
+        'index.js': 'export class SvcProvider {}\n',
+        'index.d.ts': 'export declare class SvcProvider {}\n',
       },
     );
-    expect(unresolvable(root)).toEqual([
-      expect.stringMatching(
-        /@acme\/svc imports its own name "@acme\/svc" but has no "exports" \(or it is null\), so Node does not take it as a self reference/,
-      ),
-    ]);
+    const { manifest } = generateManifest({ root, conditions: PROD });
+
+    expect(manifest.modules).toContain('node_modules/@acme/svc/index.js');
+    expect(manifest.providers).toEqual([[manifest.modules.indexOf('node_modules/@acme/svc/index.js'), 'SvcProvider']]);
   });
 
   it('reads only own properties of the dependency lists: a polluted Object.prototype lists nothing', async () => {
@@ -2678,6 +2706,17 @@ describe('exports resolution', () => {
 
     expect(resolveExports(pkg(exports), '.', DEV)).toBe('/pkg/src/index.ts');
     expect(resolveExports(pkg(exports), '.', PROD)).toBe('/pkg/dist/index.js');
+  });
+
+  it('takes an `exports` that is neither a string nor an object for none, like Node: the entry is `main`', () => {
+    const json = (exports: unknown) => ({ name: 'x', dir: '/pkg', json: { exports, main: 'index.js' } });
+
+    for (const exports of [null, undefined, false, true, 0]) {
+      expect(resolveExports(json(exports), '.', PROD)).toBe('/pkg/index.js');
+    }
+
+    expect(resolveExports(json(null), './testing', PROD)).toBeUndefined();
+    expect(resolveExports(json(''), '.', PROD)).toBeUndefined();
   });
 
   it('resolves ESM-only packages that only offer the "import" condition', () => {

@@ -210,11 +210,17 @@ export function resolveExports(pkg: PackageInfo, subpath: string, conditions: re
   return resolved ? resolve(pkg.dir, resolved) : undefined;
 }
 
+/** Whether Node uses the `exports` of a package.json: only a string or an object counts, anything else (none, null, a boolean, a number) is ignored. */
+export function hasExports(json: { readonly exports?: unknown }): boolean {
+  return typeof json.exports === 'string' || (typeof json.exports === 'object' && json.exports !== null);
+}
+
 /** The target `exports` selects for `subpath` under `conditions`, as written in the file: not resolved, not normalized. */
 export function selectExportsTarget(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   const { exports } = pkg.json;
 
-  if (exports === undefined) {
+  // Node ignores an `exports` that is neither a string nor an object, and loads the package through `main`.
+  if (!hasExports(pkg.json)) {
     return subpath === '.' && typeof pkg.json.main === 'string' && pkg.json.main ? pkg.json.main : undefined;
   }
 
