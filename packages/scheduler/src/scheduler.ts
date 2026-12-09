@@ -254,44 +254,143 @@ export class Scheduler {
   /**
    * @internal One tick, for the minute of `time`: starts every task due then — and, for a task with `catchUp('once')` (the
    * default), one run if it was due while the scheduler was down (since its last tick, at most {@link CATCH_UP_DAYS}
-   * back), however many times it was missed. Resolves once the runs started; each run's `done` resolves when it ends.
+   * back), however many times it was missed. Resolves, once the runs started, with those runs and the held-back ones (`held`);
+   * each run's `done` resolves when it ends.
    *
    * The last tick is kept in the cache: `schedule:last-tick` for tasks that run on one server (any server's tick counts),
-   * `schedule:last-tick:<host>` for the others.
+   * `schedule:last-tick:<host>` for the others. It is written before the runs start, so a run that began is not caught up
+   * by the next tick. A failed write is logged; the tick does not reject. A failed read rejects it, and nothing starts.
+   *
+   * What a failed write does depends on who ticks. A process that ticks on (`schedule:work`, `options.continuing`) keeps
+   * the minutes it ticked itself and catches up from them when the cache has nothing newer: nothing is held back, and a cache
+   * that refuses the last-tick write does not stop a task (one that needs a lock of the cache — `onOneServer()`,
+   * `withoutOverlapping()`, `s.job()` — still fails while the cache cannot write that). A process that ticks once (`schedule:run`, a test) cannot remember: it holds
+   * back the tasks the next tick would catch up again (`catchUp('once')` with a stored last tick) and returns them as
+   * `held`. They run once, as soon as a tick can write; until then they do not run — not even those that need no cache. A
+   * write that the cache performs but reports as failed is found again by reading the key; one that lands only later makes
+   * the run drop out. `catchUp('skip')` tasks and tasks with no stored last tick start at once in both cases.
    */
-  async tick(time: number): Promise<TaskRun[]> {
+  async tick(
+    time: number,
+    options: { readonly continuing?: boolean } = {},
+  ): Promise<{ runs: TaskRun[]; held: { task: string; dueAt: number }[] }> {
     const minute = minuteOf(time);
     const cache = this.#cache();
+    const continuing = options.continuing === true;
+    const sharedKey = 'schedule:last-tick';
     const hostKey = `schedule:last-tick:${hostname()}`;
-    const [shared, local] = await Promise.all([cache.get<number>('schedule:last-tick'), cache.get<number>(hostKey)]);
-    const runs: TaskRun[] = [];
+    const [shared, local] = await Promise.all([cache.get<number>(sharedKey), cache.get<number>(hostKey)]);
+    const stored = new Map<string, number | undefined>([
+      [sharedKey, shared],
+      [hostKey, local],
+    ]);
+    // What a continuing process knows of its own ticks, where the cache has nothing newer (a lost write, `cache:clear`).
+    const floor = (key: string): number | undefined => {
+      const kept = continuing ? this.#ticked.get(key) : undefined;
+      const value = stored.get(key);
+
+      if (typeof value !== 'number') return kept;
+
+      return kept === undefined ? value : Math.max(value, kept);
+    };
+    const pending: { task: Task; dueAt: number; reason: RunReason; key: string }[] = [];
 
     for (const task of this.tasks) {
       if (!this.#inEnvironment(task)) continue;
+      const key = task.definition.onOneServer ? sharedKey : hostKey;
+
       if (isDue(task.expression, minute, task.timeZone)) {
-        runs.push(this.#start(task, minute, 'due'));
+        pending.push({ task, dueAt: minute, reason: 'due', key });
         continue;
       }
 
       if (task.definition.catchUp !== 'once') continue;
-      const previous = task.definition.onOneServer ? shared : local;
+      const previous = floor(key);
 
-      if (typeof previous !== 'number' || previous >= minute - MINUTE) continue;
+      if (previous === undefined || previous >= minute - MINUTE) continue;
       // Missed while the scheduler was down: once, for the last time it was due — not once per missed time.
       const from = Math.max(previous + MINUTE, minute - CATCH_UP_DAYS * 24 * 60 * MINUTE);
       const missed = lastDue(task.expression, from, minute - MINUTE, task.timeZone);
 
-      if (missed !== undefined) runs.push(this.#start(task, missed, 'catch-up'));
+      if (missed !== undefined) pending.push({ task, dueAt: missed, reason: 'catch-up', key });
     }
 
     const ttl = (CATCH_UP_DAYS + 1) * 86_400;
+    const keys = [sharedKey, hostKey];
+    // A write that throws before it returns must not reject the tick after the other write is already under way.
+    const settled = await Promise.allSettled(
+      keys.map((key) => {
+        const value = stored.get(key);
 
-    await Promise.all([
-      typeof shared === 'number' && shared >= minute ? undefined : cache.put('schedule:last-tick', minute, ttl),
-      typeof local === 'number' && local >= minute ? undefined : cache.put(hostKey, minute, ttl),
-    ]);
+        return typeof value === 'number' && value >= minute
+          ? undefined
+          : Promise.resolve().then(() => cache.put(key, minute, ttl));
+      }),
+    );
+    const failed = new Map<string, unknown>();
 
-    return runs;
+    keys.forEach((key, index) => {
+      const result = settled[index]!;
+
+      if (result.status === 'rejected') failed.set(key, result.reason as unknown);
+    });
+    // A held-back run waits for a tick that can write; a write the cache did perform before it said no needs no waiting.
+    const unwritten = new Set(failed.keys());
+
+    if (!continuing && unwritten.size > 0) {
+      const reads = await Promise.allSettled([...unwritten].map((key) => Promise.resolve().then(() => cache.get<number>(key))));
+
+      [...unwritten].forEach((key, index) => {
+        const read = reads[index]!;
+
+        if (read.status === 'fulfilled' && typeof read.value === 'number' && read.value >= minute) unwritten.delete(key);
+      });
+    }
+
+    const starting: typeof pending = [];
+    const held: { task: string; dueAt: number }[] = [];
+    const heldNames = new Map<string, string[]>();
+
+    for (const entry of pending) {
+      // The next tick would catch this run up again from the old time (no stored time: it catches nothing up).
+      const again =
+        !continuing &&
+        unwritten.has(entry.key) &&
+        entry.task.definition.catchUp === 'once' &&
+        typeof stored.get(entry.key) === 'number';
+
+      if (again) {
+        held.push({ task: entry.task.name, dueAt: entry.dueAt });
+        heldNames.set(entry.key, [...(heldNames.get(entry.key) ?? []), this.#redactor.text(entry.task.name)]);
+      } else starting.push(entry);
+    }
+
+    for (const [key, error] of failed) this.#logWriteFailure(key, error, heldNames.get(key) ?? []);
+    if (continuing) for (const key of keys) this.#ticked.set(key, Math.max(this.#ticked.get(key) ?? minute, minute));
+
+    return { runs: starting.map((entry) => this.#start(entry.task, entry.dueAt, entry.reason)), held };
+  }
+
+  /** What `tick` knows of its own minutes, per key of the last tick — only for a process that ticks on. */
+  readonly #ticked = new Map<string, number>();
+
+  /** Logs a failed write of the last tick, in a way that cannot throw: the runs of the tick start either way. */
+  #logWriteFailure(key: string, error: unknown, names: string[]): void {
+    let exception = 'an error that cannot be shown';
+
+    try {
+      // A reason that cannot be turned into text (no prototype, a throwing getter) keeps the fallback.
+      exception = this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+    } catch {}
+
+    try {
+      this.#logger.error(
+        `The scheduler could not write ${key}.${names.length === 0 ? '' : ` Held until a write of ${key} succeeds: ${names.join(', ')}.`}`,
+        { exception },
+      );
+    } catch {
+      // A logger that fails does not stop the runs.
+    }
   }
 
   /** @internal Runs `task` now (`schedule:test`): without its frequency, filters, environments and `onOneServer` — its overlap lock still counts. */

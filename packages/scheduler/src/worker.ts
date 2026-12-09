@@ -60,7 +60,7 @@ export class ScheduleWorker {
       if (minute <= last) continue;
       last = minute;
       try {
-        const runs = await this.#scheduler.tick(minute);
+        const { runs } = await this.#scheduler.tick(minute, { continuing: true });
 
         for (const run of runs) {
           const done = run.done.finally(() => this.#running.delete(done));
@@ -70,7 +70,8 @@ export class ScheduleWorker {
 
         options.onTick?.(minute, runs);
       } catch (error) {
-        // The cache is down, say: the last tick time was not moved on, so the next tick decides from the old one.
+        // The tick could not read its last tick time (the cache is down, say), so nothing started; the next tick decides from what the cache
+        // holds and the minutes this process ticked.
         this.#logger.error('The scheduler could not tick', {
           exception: this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error)),
         });
