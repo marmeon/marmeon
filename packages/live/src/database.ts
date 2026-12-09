@@ -3,7 +3,7 @@ import { SystemClock, type Clock, type Logger, type Redactor } from '@marmeon/co
 import type { Connection } from '@marmeon/database';
 import { guardedLog } from '@marmeon/core/internal';
 import type { MysqlTableShape } from '@marmeon/database/internal';
-import { messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
+import { errorText, messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
 
 /** The table `marmeon make:live-table` creates (the app owns the migration; the backend types it itself). */
 export const LIVE_HINTS_TABLE = 'live_hints';
@@ -56,15 +56,6 @@ const PRUNE_BATCH = 1000;
 const PRUNE_EVERY_MS = 60_000;
 /** Logs about a poll that fails, or about rows that are no messages, come at most this often (ms). */
 const LOG_EVERY_MS = 60_000;
-
-/** The text of a thrown value; one whose `toString` throws still yields a line. */
-function errorText(error: unknown): string {
-  try {
-    return String(error);
-  } catch {
-    return Object.prototype.toString.call(error);
-  }
-}
 
 /** The context of the boot, outside any request: the poll loop starts in it, so its queries never become spans of the first request that listened. */
 const atBoot = AsyncLocalStorage.snapshot();
