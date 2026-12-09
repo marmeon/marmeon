@@ -10,6 +10,33 @@ const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent };
 
+/** A logger whose `level` fails the way a bad sink does: it throws, or returns a promise that rejects. */
+function brokenLogger(level: 'warn' | 'error', mode: 'throws' | 'rejects', seen: string[] = []): Logger {
+  const broken = ((message: string) => {
+    seen.push(message);
+    if (mode === 'rejects') return Promise.reject(new Error('logger down'));
+    throw new Error('logger down');
+  }) as Logger['warn'];
+  const logger: Logger = { ...silent, [level]: broken, child: () => logger };
+
+  return logger;
+}
+
+/** Collects what no handler caught, for the length of the test. */
+function collectUncaught(): unknown[] {
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown) => void uncaught.push(error);
+
+  process.on('uncaughtException', onUncaught);
+  process.on('unhandledRejection', onUncaught);
+  onTestFinished(() => {
+    process.off('uncaughtException', onUncaught);
+    process.off('unhandledRejection', onUncaught);
+  });
+
+  return uncaught;
+}
+
 function connections(
   prefix = `marmeon-test-${crypto.randomUUID().slice(0, 8)}:`,
   url = REDIS_URL ?? 'redis://127.0.0.1:1',
@@ -320,6 +347,8 @@ describe('telling a subscriber about its connection, without a server', () => {
   };
   const flush = async () => {
     for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    // A rejection nobody handled is reported after the microtasks have run.
+    await new Promise((resolve) => setImmediate(resolve));
   };
 
   it('calls onInterrupt once and onResume once for a drop, however often the driver retries and says ready', async () => {
@@ -425,33 +454,51 @@ describe('telling a subscriber about its connection, without a server', () => {
     ).toEqual(['[object Object]', 'async boom']);
     expect(last).toHaveBeenCalledTimes(1);
     expect(unhandled).toEqual([]);
-
-    const loud: Logger = {
-      ...silent,
-      warn: (message) => {
-        if (message.includes('callback failed')) throw new Error('logger down');
-      },
-      child: () => loud,
-    };
-    const other = fakeRedis(loud);
-    const heard = vi.fn();
-
-    await other.connection.subscribe('a', () => undefined, {
-      onInterrupt: () => {
-        throw new Error('boom');
-      },
-    });
-    await other.connection.subscribe('b', () => undefined, {
-      onInterrupt: async () => {
-        throw new Error('boom');
-      },
-    });
-    await other.connection.subscribe('c', () => undefined, { onInterrupt: heard });
-    other.drop();
-    await flush();
-    expect(heard).toHaveBeenCalledTimes(1);
-    expect(unhandled).toEqual([]);
   });
+
+  it.each(['throws', 'rejects'] as const)(
+    'meets a logger that %s on a failed onInterrupt callback — and the next subscription still hears',
+    async (mode) => {
+      const fake = fakeRedis(brokenLogger('warn', mode));
+      const uncaught = collectUncaught();
+      const heard = vi.fn();
+
+      await fake.connection.subscribe('a', () => undefined, {
+        onInterrupt: () => {
+          throw new Error('boom');
+        },
+      });
+      await fake.connection.subscribe('b', () => undefined, {
+        onInterrupt: async () => {
+          throw new Error('boom');
+        },
+      });
+      await fake.connection.subscribe('c', () => undefined, { onInterrupt: heard });
+      fake.drop();
+      await flush();
+      expect(heard).toHaveBeenCalledTimes(1);
+      expect(uncaught).toEqual([]);
+    },
+  );
+
+  it.each(['throws', 'rejects'] as const)(
+    'resumes after a drop although the logger %s in the connection error handler',
+    async (mode) => {
+      const seen: string[] = [];
+      const fake = fakeRedis(brokenLogger('warn', mode, seen));
+      const uncaught = collectUncaught();
+      const onResume = vi.fn();
+
+      await fake.connection.subscribe('c', () => undefined, { onResume });
+      fake.drop();
+      fake.connectSocket();
+      fake.ready();
+      await flush();
+      expect(onResume).toHaveBeenCalledTimes(1);
+      expect(seen).toContain('The Redis connection failed; reconnecting');
+      expect(uncaught).toEqual([]);
+    },
+  );
 
   it('calls the callbacks of a class instance with its own this', async () => {
     const fake = fakeRedis();
@@ -861,6 +908,35 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
       await publishUntil(publisher, channel, 'after', () => received.includes('after'));
       expect(received).toContain('after');
     }, 10_000);
+
+    it.each(['throws', 'rejects'] as const)(
+      'reconnects after a lost socket although the logger %s in the connection error handler',
+      async (mode) => {
+        const calls: string[] = [];
+        const logger = brokenLogger('warn', mode, calls);
+        const redis = connections(undefined, undefined, logger);
+        const uncaught = collectUncaught();
+
+        onTestFinished(() => redis.close());
+        const publisher = redis.get();
+        const subscriber = publisher.duplicate();
+        const channel = publisher.key('logger-down');
+        const id = Number(await subscriber.command(['CLIENT', 'ID']));
+        const resumed = vi.fn();
+        const received: string[] = [];
+
+        await subscriber.subscribe(channel, (message) => received.push(message), { onResume: resumed });
+        await kill(redis, id);
+        await vi.waitFor(() => expect(resumed).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+        expect(await subscriber.command(['PING'])).toBe('PONG');
+        await publishUntil(publisher, channel, 'after', () => received.includes('after'));
+        expect(received).toContain('after');
+        // The logger was reached by the connection's error handler.
+        expect(calls).toContain('The Redis connection failed; reconnecting');
+        expect(uncaught).toEqual([]);
+      },
+      10_000,
+    );
   });
 
   describe('stopping a subscription', () => {
@@ -1029,14 +1105,8 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
       expect(unhandled).toEqual([]);
     });
 
-    it('survives a logger that throws', async () => {
-      const logger: Logger = {
-        ...silent,
-        error: () => {
-          throw new Error('logger down');
-        },
-        child: () => logger,
-      };
+    it.each(['throws', 'rejects'] as const)('survives a logger that %s', async (mode) => {
+      const logger = brokenLogger('error', mode);
       const redis = connections(undefined, undefined, logger);
 
       onTestFinished(() => redis.close());

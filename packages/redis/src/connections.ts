@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Redactor, type Logger } from '@marmeon/core';
-import { maskUrlPasswords } from '@marmeon/core/internal';
+import { guardedLog, maskUrlPasswords } from '@marmeon/core/internal';
 
 /** Where a connection points: `redis://[[user]:password@]host[:port][/db]` (`rediss://` for TLS), and the prefix of its keys. */
 export interface RedisConnectionOptions {
@@ -186,21 +186,7 @@ export class RedisConnection {
     const watcher = { onInterrupt: options.onInterrupt?.bind(options), onResume: options.onResume?.bind(options) };
     const client = await this.#connect();
     // Reports a listener's failure; it must not throw itself (an odd error value, a failing logger), or the other listeners lose the message.
-    const failed = (error: unknown) => {
-      try {
-        let text: string;
-
-        try {
-          text = error instanceof Error ? String(error.message) : String(error);
-        } catch {
-          text = Object.prototype.toString.call(error);
-        }
-
-        this.#logger.error('A Redis subscription listener failed', { connection: this.name, error: this.#redactor.text(text) });
-      } catch {
-        // Nothing left to report to.
-      }
-    };
+    const failed = (error: unknown) => this.#report('error', 'A Redis subscription listener failed', error);
     // One function per registration, so a stop finds its own listener even when `listener` is registered twice.
     const registration = (message: string) => {
       // A message in the same chunk as the resubscribe confirmation arrives before `ready`: the gap is over, so say so first.
@@ -287,24 +273,7 @@ export class RedisConnection {
    * from one would fail the connection, so a throw or a rejection is logged and the next watcher still hears.
    */
   #tell(event: 'onInterrupt' | 'onResume'): void {
-    const report = (error: unknown) => {
-      try {
-        let text: string;
-
-        try {
-          text = error instanceof Error ? String(error.message) : String(error);
-        } catch {
-          text = Object.prototype.toString.call(error);
-        }
-
-        this.#logger.warn(`A Redis subscription's ${event} callback failed`, {
-          connection: this.name,
-          error: this.#redactor.text(text),
-        });
-      } catch {
-        // Nothing left to report to.
-      }
-    };
+    const report = (error: unknown) => this.#report('warn', `A Redis subscription's ${event} callback failed`, error);
 
     for (const watcher of [...this.#watchers]) {
       // Stopped by an earlier callback of this round.
@@ -318,6 +287,26 @@ export class RedisConnection {
       } catch (error) {
         report(error);
       }
+    }
+  }
+
+  /**
+   * Logs a failure with its text masked by the app's Redactor. It never throws (an odd error value, a failing logger or
+   * redactor, a logger whose promise rejects): the callers run inside the driver's handlers, where a throw would break the socket's error path.
+   */
+  #report(level: 'warn' | 'error', message: string, error: unknown): void {
+    try {
+      let text: string;
+
+      try {
+        text = error instanceof Error ? String(error.message) : String(error);
+      } catch {
+        text = Object.prototype.toString.call(error);
+      }
+
+      guardedLog(() => this.#logger[level](message, { connection: this.name, error: this.#redactor.text(text) }));
+    } catch {
+      // Nothing left to report to.
     }
   }
 
@@ -354,11 +343,7 @@ export class RedisConnection {
     // Without a listener, a connection error would crash the process.
     client.on('error', (error) => {
       // The driver's text is masked by the app's Redactor, like every error line of the framework.
-      if (connected)
-        this.#logger.warn('The Redis connection failed; reconnecting', {
-          connection: this.name,
-          error: this.#redactor.text(error.message),
-        });
+      if (connected) this.#report('warn', 'The Redis connection failed; reconnecting', error);
     });
     client.on('reconnecting', () => {
       if (this.#down) return;
