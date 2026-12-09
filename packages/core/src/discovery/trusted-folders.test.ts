@@ -1,8 +1,27 @@
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { chmodSync, mkdirSync, realpathSync, writeFileSync, type Stats } from 'node:fs';
+import { join, parse } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { findLockfile, trustedTop } from './trusted-folders.ts';
+import { distrust, findLockfile, trustedTop, trustedWay } from './trusted-folders.ts';
+
+// `stat` reports another user for the folders in `owners` and throws the value in `failures`; everything else is the real file system.
+const owners = vi.hoisted(() => new Map<string, number>());
+const failures = vi.hoisted(() => new Map<string, unknown>());
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+
+  return {
+    ...actual,
+    statSync: ((path: string, ...rest: unknown[]) => {
+      if (failures.has(String(path))) throw failures.get(String(path));
+      const stat = (actual.statSync as (...args: unknown[]) => Stats)(path, ...rest);
+      const uid = owners.get(String(path));
+
+      return uid === undefined ? stat : Object.create(stat, { uid: { value: uid } });
+    }) as typeof actual.statSync,
+  };
+});
 
 const CORE = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 const WITH_DENO = [...CORE, 'deno.lock'] as const;
@@ -82,5 +101,95 @@ describe.skipIf(process.platform === 'win32')('findLockfile', () => {
     onTestFinished(() => chmodSync(mid, 0o755));
     writeFileSync(join(mid, 'pnpm-lock.yaml'), '');
     expect(findLockfile(app, CORE)).toBeUndefined();
+  });
+});
+
+const unavailable = process.platform === 'win32' || process.getuid?.() === 0;
+
+describe('distrust', () => {
+  it.skipIf(unavailable)('says nothing against a folder of the process user that only the owner may write', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+
+    chmodSync(dir, 0o755);
+    expect(distrust(dir)).toBeUndefined();
+  });
+
+  it.skipIf(unavailable)('names a folder that everyone can write to as open', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+
+    chmodSync(dir, 0o777);
+    onTestFinished(() => chmodSync(dir, 0o755));
+    expect(distrust(dir)).toEqual({ kind: 'open' });
+  });
+
+  it.skipIf(unavailable)('names a folder of another user as owned by that user, unless it is the owner of the app', () => {
+    const dir = realpathSync(tempDir('marmeon-trusted-'));
+    const me = process.getuid!();
+    const spy = vi.spyOn(process, 'getuid').mockReturnValue(me + 1);
+
+    onTestFinished(() => spy.mockRestore());
+    expect(distrust(dir)).toEqual({ kind: 'owner', uid: me });
+    expect(distrust(dir, me)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('names a folder that does not exist as unreadable, with the code of the error', () => {
+    const dir = join(realpathSync(tempDir('marmeon-trusted-')), 'missing');
+
+    expect(distrust(dir)).toEqual({ kind: 'unreadable', code: 'ENOENT' });
+  });
+
+  it.skipIf(unavailable)('names a folder below one that cannot be searched as unreadable with EACCES', () => {
+    const parent = realpathSync(tempDir('marmeon-trusted-'));
+    const dir = join(parent, 'inner');
+
+    mkdirSync(dir);
+    chmodSync(parent, 0o000);
+    onTestFinished(() => chmodSync(parent, 0o755));
+    expect(distrust(dir)).toEqual({ kind: 'unreadable', code: 'EACCES' });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'names a folder as unreadable with code unknown when stat throws without a string code',
+    () => {
+      const dir = realpathSync(tempDir('marmeon-trusted-'));
+
+      // Without the fallback the folder would be refused with no code to show, or a non-string code would reach the warning text.
+      onTestFinished(() => {
+        failures.delete(dir);
+      });
+      for (const thrown of [new Error('no code'), Object.assign(new Error('number code'), { code: 13 }), 'a string', null]) {
+        failures.set(dir, thrown);
+        expect(distrust(dir)).toEqual({ kind: 'unreadable', code: 'unknown' });
+      }
+    },
+  );
+});
+
+describe('trustedWay', () => {
+  it.skipIf(unavailable)('gives the first folder above the app that it refuses and why, from the same stat', () => {
+    const top = realpathSync(tempDir('marmeon-trusted-'));
+    const app = join(top, 'project/app');
+
+    mkdirSync(app, { recursive: true });
+    chmodSync(join(top, 'project'), 0o777);
+    onTestFinished(() => chmodSync(join(top, 'project'), 0o755));
+    expect(trustedWay(app)).toEqual({ top: app, refused: { at: join(top, 'project'), because: { kind: 'open' } } });
+  });
+
+  it.skipIf(process.platform === 'win32')('names the user of a folder that another user owns', () => {
+    const top = realpathSync(tempDir('marmeon-trusted-'));
+    const app = join(top, 'project/app');
+
+    mkdirSync(app, { recursive: true });
+    // A user the test cannot become: `stat` reports it for the folder, the owner of the app stays the real one.
+    owners.set(join(top, 'project'), 4242);
+    onTestFinished(() => void owners.delete(join(top, 'project')));
+    expect(trustedWay(app)).toEqual({ top: app, refused: { at: join(top, 'project'), because: { kind: 'owner', uid: 4242 } } });
+  });
+
+  it('reaches the root of the file system with no folder refused', () => {
+    const root = parse(process.cwd()).root;
+
+    expect(trustedWay(root)).toEqual({ top: root });
   });
 });

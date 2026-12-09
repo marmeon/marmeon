@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { withCode } from '../error-codes.ts';
 import { isInside } from './contain.ts';
-import { appOwner, trusted } from './trusted-folders.ts';
+import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
 
 export interface PackageInfo {
   readonly name: string;
@@ -100,8 +100,8 @@ function installRoot(dir: string): string {
 /** What {@link lookupPackage} found, or why it did not: the folder the way up stopped at, and whether the name is installed above the bound. */
 export interface PackageLookup {
   readonly found?: FoundPackage;
-  /** The way up ended at this folder, which everyone can write to or another user owns. */
-  readonly stoppedAt?: string;
+  /** The way up ended at this folder, which is not trusted, for this reason. */
+  readonly stopped?: { readonly at: string; readonly because: Distrust };
   /** Not found, but a package of that name lies in a `node_modules` beyond the bound. */
   readonly above?: boolean;
   /** The lookup started outside the limit: it looked only in the install tree of the start, up to `installedAt`. */
@@ -205,9 +205,9 @@ export interface LookupBound {
  * {@link findFoundPackage} with the reason for a miss. With a `bound` the way up ends at its `limit` (compared by real path): a name that
  * is not installed nearer is not found above the app's workspace. The app, what lies in it and the folders from it up to the limit are
  * not checked on the way: the app's install tree is the app's, and the folders above it are vetted where the limit is computed. Any other
- * folder the way leads through (a package linked from elsewhere in the workspace) must pass `trusted`, with the owner of the app as an
- * owner too. A start outside the limit (a package of a store elsewhere, a linked one) looks only in its own install tree: up to the
- * folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none.
+ * folder the way leads through (a package linked from elsewhere in the workspace) must not be refused by `distrust`, with the owner of
+ * the app as an owner too. A start outside the limit (a package of a store elsewhere, a linked one) looks only in its own install tree:
+ * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none.
  */
 export function lookupPackage(name: string, fromDir: string, bound?: LookupBound): PackageLookup {
   if (!PACKAGE_NAME.test(name)) return {};
@@ -233,8 +233,14 @@ export function lookupPackage(name: string, fromDir: string, bound?: LookupBound
     (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
 
   for (let dir = start; ; dir = dirname(dir)) {
-    if (dir !== start && !vetted(dir) && !trusted(dir, owner))
-      return { stoppedAt: dir, above: installedFrom(name, dir), ...(inside ? {} : { outside: true, installedAt: last }) };
+    const refused = dir !== start && !vetted(dir) ? distrust(dir, owner) : undefined;
+
+    if (refused)
+      return {
+        stopped: { at: dir, because: refused },
+        above: installedFrom(name, dir),
+        ...(inside ? {} : { outside: true, installedAt: last }),
+      };
     const candidate = join(dir, 'node_modules', name, 'package.json');
 
     if (existsSync(candidate)) return { found: readPackage(name, candidate) };
