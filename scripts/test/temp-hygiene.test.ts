@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { abandonedRuns, leftovers, start } from './temp-hygiene.ts';
 import { tempDir } from './temp-dir.js';
@@ -60,5 +61,96 @@ describe("the test run's temporary directory", () => {
       else process.env.TMPDIR = outer.tmp;
       process.env.MARMEON_WORKSPACE_TMPDIR = outer.workspace;
     }
+  });
+
+  describe('a pid the system cannot vouch for', () => {
+    /** Runs `fn` with `process.kill` replaced by a function that throws `thrown`. */
+    function withKillThrowing<T>(thrown: unknown, fn: () => T): T {
+      const spy = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw thrown;
+      });
+
+      try {
+        return fn();
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    const errno = (code: string) => Object.assign(new Error(code), { code });
+
+    it('keeps a directory whose pid is beyond 2^31 - 1, even when the system reports no such process', () => {
+      expect(withKillThrowing(errno('ESRCH'), () => abandonedRuns(['marmeon-run-2147483648-x']))).toEqual([]);
+    });
+
+    it('keeps a directory whose pid is longer than ten digits, whatever the check says', () => {
+      expect(abandonedRuns(['marmeon-run-12345678901-x'], () => false)).toEqual([]);
+    });
+
+    it('keeps a directory whose pid is beyond what process.kill accepts, with process.kill not mocked', () => {
+      expect(abandonedRuns(['marmeon-run-2147483648-x', 'marmeon-run-12345678901-x'])).toEqual([]);
+    });
+
+    it.each([
+      ['EINVAL', errno('EINVAL')],
+      ['EPERM', errno('EPERM')],
+      ['an error without a code', new Error('no code')],
+      ['a thrown undefined', undefined],
+    ])('keeps the directory when asking for the process fails with %s', (_name, thrown) => {
+      expect(withKillThrowing(thrown, () => abandonedRuns(['marmeon-run-424242-x']))).toEqual([]);
+    });
+
+    it('names the directory only when the system says there is no such process (ESRCH)', () => {
+      expect(withKillThrowing(errno('ESRCH'), () => abandonedRuns(['marmeon-run-424242-x']))).toEqual(['marmeon-run-424242-x']);
+    });
+
+    it('keeps a directory whose pid is not in canonical form, even when no such process exists', () => {
+      const entries = ['marmeon-run-0424242-x', 'marmeon-run-00-x', 'marmeon-run-0-x'];
+
+      expect(withKillThrowing(errno('ESRCH'), () => abandonedRuns(entries))).toEqual([]);
+    });
+
+    it('start removes the directory of a process that is gone, with the real process.kill, and keeps one of a running process', () => {
+      const base = tempDir('marmeon-hygiene-');
+      const workspaceBase = join(base, '.tmp');
+      const outer = { tmp: process.env.TMPDIR, workspace: process.env.MARMEON_WORKSPACE_TMPDIR };
+      const child = spawnSync(process.execPath, ['-e', '']);
+      const gone = `marmeon-run-${child.pid}-x`;
+      const running = `marmeon-run-${process.pid}-x`;
+
+      mkdirSync(join(base, gone));
+      mkdirSync(join(base, running));
+      const teardown = start(base, workspaceBase);
+
+      try {
+        expect(existsSync(join(base, gone))).toBe(false);
+        expect(existsSync(join(base, running))).toBe(true);
+        expect(() => teardown()).not.toThrow();
+      } finally {
+        if (outer.tmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = outer.tmp;
+        process.env.MARMEON_WORKSPACE_TMPDIR = outer.workspace;
+      }
+    });
+
+    it('start leaves a directory with an invalid pid in the base and in the workspace base alone', () => {
+      const base = tempDir('marmeon-hygiene-');
+      const workspaceBase = join(base, '.tmp');
+      const outer = { tmp: process.env.TMPDIR, workspace: process.env.MARMEON_WORKSPACE_TMPDIR };
+
+      mkdirSync(join(base, 'marmeon-run-2147483648-x'));
+      mkdirSync(join(workspaceBase, 'marmeon-run-2147483648-x'), { recursive: true });
+      const teardown = start(base, workspaceBase);
+
+      try {
+        expect(existsSync(join(base, 'marmeon-run-2147483648-x'))).toBe(true);
+        expect(existsSync(join(workspaceBase, 'marmeon-run-2147483648-x'))).toBe(true);
+        expect(() => teardown()).not.toThrow();
+      } finally {
+        if (outer.tmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = outer.tmp;
+        process.env.MARMEON_WORKSPACE_TMPDIR = outer.workspace;
+      }
+    });
   });
 });
