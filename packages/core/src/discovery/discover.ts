@@ -41,6 +41,7 @@ export { DiscoveryError };
 export type { PackageSurface };
 import {
   exportedSubpaths,
+  hasExports,
   lookupPackage,
   printable,
   resolveExports,
@@ -835,13 +836,13 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` field that is not null.
+      // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` Node uses (a string or an object).
       const ownName = Object.hasOwn(pkg.json, 'name') && pkg.json.name === packageName;
-      const self = ownName && Object.hasOwn(pkg.json, 'exports') && pkg.json.exports != null;
+      const self = ownName && Object.hasOwn(pkg.json, 'exports') && hasExports(pkg.json);
 
       if (ownName && !self) {
         throw new DiscoveryError(
-          `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" (or it is null), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
+          `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
         );
       }
 

@@ -804,6 +804,14 @@ describe('the classes of a package entry, with and without the test importer', (
     expect(await readProviderMigrations(pkg, declare(Provider))).toEqual({ ok: true, value: undefined });
   });
 
+  it('exports the classes of a package whose "exports" is null through its "main"', async () => {
+    const pkg = makePackage({ 'index.js': 'export class Plain {}\n' });
+    const real = realpathSync(pkg.dir);
+    const read = await exportedClasses({ ...pkg, dir: real, json: { exports: null, main: 'index.js' } }, real);
+
+    expect('classes' in read && [...read.classes].map((c) => (c as { name: string }).name)).toEqual(['Plain']);
+  });
+
   it('imports with its own import() without an importer: fresh classes after vi.resetModules()', async () => {
     const pkg = pkgOf();
     const first = (await exportedClasses(pkg, pkg.dir)) as { classes: Set<unknown> };
