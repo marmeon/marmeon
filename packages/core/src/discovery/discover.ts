@@ -974,7 +974,8 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
     .update(relative(app, limit))
     .update('\0')
     .update(refused === undefined ? '' : relative(app, refused.at))
-    // The reason too: a folder that was open and is now owned by another user reads differently in the warnings the manifest keeps.
+    // The reason too: a folder that was open and is now owned by another user reads differently in the warnings the manifest keeps. A
+    // copy of the app hashes alike only where its way up is refused at the same folder for the same reason, a foreign owner's user id included.
     .update('\0')
     .update(refused === undefined ? '' : JSON.stringify(refused.because));
 
