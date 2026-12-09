@@ -741,7 +741,7 @@ describe('Search on a driver that writes after the commit', () => {
     expect(await keys(driver)).toEqual([]);
   });
 
-  it('deletes again when an upsert of a write-back applies its document and then throws', async () => {
+  it('keeps the document of a write-back whose upsert applies and then throws while the row still vouches for it', async () => {
     const { search, driver, connections } = await start('after-commit');
 
     await insertPage(connections, { id: 1 });
@@ -754,7 +754,7 @@ describe('Search on a driver that writes after the commit', () => {
     };
 
     await expect(search.remove(PageIndex, 1)).rejects.toThrow('timeout after applying');
-    expect(await keys(driver)).toEqual([]);
+    expect(await keys(driver)).toEqual([1]);
   });
 
   it('throws both errors when the delete after an unconfirmed write-back fails too', async () => {
@@ -833,10 +833,51 @@ describe('Search on a driver that writes after the commit', () => {
       'The rows of "pages" changed each of the 3 times search.remove() wrote them after the commit; call it again.',
     );
     expect(writes).toBe(3);
-    // The last write-back is not confirmed, so the call deletes the documents again.
+    // The delete after the third write takes out the document the last read could not confirm.
     expect(await keys(driver)).toEqual([]);
-    // The delete of the documents that changed, then the call's own delete of the batch it could not confirm.
-    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete', 'upsert', 'upsert', 'delete', 'delete']);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete', 'upsert', 'upsert', 'delete']);
+  });
+
+  it('throws one flat AggregateError and tries the delete of the documents it cannot vouch for once when the rows change at each write and that delete fails', async () => {
+    const { search, driver, connections } = await start('after-commit');
+
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    const upsert = driver.upsert.bind(driver);
+    const remove = driver.delete.bind(driver);
+    let writes = 0;
+    let deletes = 0;
+    const change = async () => {
+      writes++;
+      await updateTitle(connections, 1, `Title ${writes}`);
+    };
+
+    driver.delete = async (index, keysToDelete) => {
+      // The delete that starts remove() goes through; the one after the third write fails.
+      if (++deletes > 1) throw new Error('driver down');
+      await remove(index, keysToDelete);
+      await change();
+    };
+
+    driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      await change();
+    };
+
+    const error = await search.remove(PageIndex, 1).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(AggregateError);
+    const errors = (error as AggregateError).errors as Error[];
+
+    expect(errors.map((entry) => entry.message)).toEqual([
+      'The rows of "pages" changed each of the 3 times search.remove() wrote them after the commit; call it again.',
+      'driver down',
+    ]);
+    expect(errors.some((entry) => entry instanceof AggregateError)).toBe(false);
+    expect(deletes).toBe(2);
   });
 });
 

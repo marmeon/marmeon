@@ -610,6 +610,7 @@ export class Rebuilder {
         // The rows are read again after each write, and written again while they changed: a job of the same rows that wrote between
         // this read and this write would otherwise be overwritten with the older state, which a swap would then put live.
         found = await reconcile(await reader.read(Index, keys), {
+          subject: `a rebuild batch of "${info.name}"`,
           write: (read) => write(driver, into, read),
           read: () => reader.read(Index, keys),
           exhausted: () =>
