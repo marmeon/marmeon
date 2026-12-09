@@ -1,0 +1,205 @@
+import { sql } from 'kysely';
+import { describe, expect, it, vi } from 'vitest';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import type { Connection, Transaction } from './index.ts';
+import { transactionConnectionKey } from './connection-key.ts';
+
+/** The key of a handle: the tests also pass what is no transaction, to see it refused. */
+const keyOf = (handle: Connection<any>) => transactionConnectionKey(handle as Transaction<any>);
+
+// The cases on MySQL run in pnpm test:mysql, which sets MARMEON_TEST_MYSQL_URL.
+
+const noPlugin = {
+  transformQuery: ({ node }: { node: unknown }) => node,
+  transformResult: async ({ result }: { result: unknown }) => result,
+};
+
+async function schemaOf(db: Connection<any>, driver: (typeof drivers)[number]): Promise<string> {
+  if (driver === 'sqlite') return 'main';
+  const { rows } = await sql<{
+    name: string;
+  }>`${sql.raw(driver === 'pgsql' ? 'select current_schema()' : 'select database()')} as name`.execute(db);
+
+  return rows[0]!.name;
+}
+
+describe.each(drivers)('the connection key of a transaction on %s', (driver) => {
+  async function withConnections<R>(
+    run: (connections: Awaited<ReturnType<typeof freshConnections>>['connections']) => Promise<R>,
+  ): Promise<R> {
+    const { connections, close } = await freshConnections(driver, { managed: false });
+
+    try {
+      return await run(connections);
+    } finally {
+      await close();
+    }
+  }
+
+  const derivations = async (trx: Connection<any>) => {
+    const schema = await schemaOf(trx, driver);
+
+    return [
+      trx,
+      trx.withSchema(schema),
+      trx.withPlugin(noPlugin as never),
+      trx.withoutPlugins(),
+      trx.withTables(),
+    ] as Connection<any>[];
+  };
+
+  it('is one for the transaction and every handle derived from it', async () => {
+    await withConnections(async (connections) => {
+      await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          const keys = await Promise.all((await derivations(trx)).map((handle) => keyOf(handle)));
+
+          expect(new Set(keys).size).toBe(1);
+        });
+    });
+  });
+
+  it('is one for a transaction started by hand and its derived handles', async () => {
+    await withConnections(async (connections) => {
+      const trx = await connections.get().startTransaction().execute();
+
+      try {
+        const keys = await Promise.all((await derivations(trx)).map((handle) => keyOf(handle)));
+
+        expect(new Set(keys).size).toBe(1);
+      } finally {
+        await trx.rollback().execute();
+      }
+    });
+  });
+
+  it('is the one of the outer transaction for a nested connections.transaction() and for a transaction of Kysely inside it', async () => {
+    await withConnections(async (connections) => {
+      await connections.transaction(async (outer) => {
+        const outerKey = await keyOf(outer);
+
+        await connections.transaction(async (inner) => {
+          expect(await keyOf(inner)).toBe(outerKey);
+          await connections
+            .get()
+            .transaction()
+            .execute(async (own) => {
+              expect(await keyOf(own)).toBe(outerKey);
+            });
+        });
+      });
+    });
+  });
+
+  it.runIf(driver !== 'sqlite')('differs for two transactions open at the same time on two connections of the pool', async () => {
+    await withConnections(async (connections) => {
+      const first = await connections.get().startTransaction().execute();
+      const second = await connections.get().startTransaction().execute();
+
+      try {
+        await sql`select 1`.execute(first);
+        await sql`select 1`.execute(second);
+        expect(await keyOf(first)).not.toBe(await keyOf(second));
+      } finally {
+        await first.rollback().execute();
+        await second.rollback().execute();
+      }
+    });
+  });
+
+  it('returns the same promise for repeated calls on one handle: the order of what chains on it relies on it', async () => {
+    await withConnections(async (connections) => {
+      await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          const first = keyOf(trx);
+
+          expect(keyOf(trx)).toBe(first);
+          await first;
+          expect(keyOf(trx)).toBe(first);
+        });
+    });
+  });
+
+  it('refuses a connection that is no transaction before it asks the executor for anything', async () => {
+    await withConnections(async (connections) => {
+      const db = connections.get();
+      const provide = vi.spyOn(db.getExecutor(), 'provideConnection');
+
+      await expect(keyOf(db)).rejects.toThrow(TypeError);
+      expect(provide).not.toHaveBeenCalled();
+      const stub = { isTransaction: false, getExecutor: vi.fn() };
+
+      await expect(keyOf(stub as never)).rejects.toThrow(TypeError);
+      expect(stub.getExecutor).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses what hands out no connection, as a rejection', async () => {
+    const stubs = [
+      { isTransaction: true },
+      { isTransaction: true, getExecutor: () => undefined },
+      { isTransaction: true, getExecutor: () => ({}) },
+      { isTransaction: true, getExecutor: () => ({ provideConnection: async () => undefined }) },
+    ];
+
+    for (const stub of stubs) {
+      let promise: Promise<object> | undefined;
+
+      expect(() => (promise = keyOf(stub as never))).not.toThrow();
+      await expect(promise).rejects.toThrow(TypeError);
+    }
+
+    for (const nothing of [null, undefined]) {
+      let promise: Promise<object> | undefined;
+
+      expect(() => (promise = keyOf(nothing as never))).not.toThrow();
+      await expect(promise).rejects.toThrow(TypeError);
+    }
+  });
+
+  it('rejects, without throwing, for a transaction that ended, and does not keep the refusal', async () => {
+    await withConnections(async (connections) => {
+      let saved!: Connection<any>;
+
+      await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          saved = trx;
+        });
+      let first: Promise<object> | undefined;
+
+      expect(() => (first = keyOf(saved))).not.toThrow();
+      await expect(first).rejects.toThrow(/already committed/);
+      const second = keyOf(saved);
+
+      expect(second).not.toBe(first);
+      await expect(second).rejects.toThrow(/already committed/);
+    });
+  });
+
+  it('refuses a handle that got its key while open, once its transaction ended, as a new rejection', async () => {
+    await withConnections(async (connections) => {
+      let saved!: Connection<any>;
+      let before!: Promise<object>;
+
+      await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          saved = trx;
+          before = keyOf(trx);
+          await before;
+        });
+      let after: Promise<object> | undefined;
+
+      expect(() => (after = keyOf(saved))).not.toThrow();
+      expect(after).not.toBe(before);
+      await expect(after).rejects.toThrow(/already committed/);
+    });
+  });
+});
