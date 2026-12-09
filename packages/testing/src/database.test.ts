@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
-import { prepareWorkerDatabase, workerDatabase } from './database.ts';
+import { dropStaleDatabases, prepareWorkerDatabase, workerDatabase } from './database.ts';
 import { createTestApp, type TestApp } from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
@@ -260,6 +260,91 @@ describe('where the worker databases live', () => {
     expect(existsSync(oldName)).toBe(false);
     expect(existsSync(live)).toBe(true);
     expect(existsSync(other)).toBe(true);
+  });
+
+  it.each([
+    ['a pid beyond the pid range', 'database-2147483648-1.sqlite'],
+    ['a pid of eleven digits', 'database-12345678901-1.sqlite'],
+  ])('keeps the file of %s: a process id it cannot ask about is not a dead process', async (_title, name) => {
+    const root = workspaceTempDir('marmeon-testing-db-');
+    const folder = join(root, 'storage', 'framework', 'testing');
+    const file = join(folder, name);
+
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(file, '');
+    await workerDatabase(root, env);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  const failures: [string, unknown][] = [
+    ['EINVAL', Object.assign(new Error('invalid'), { code: 'EINVAL' })],
+    ['EPERM', Object.assign(new Error('not permitted'), { code: 'EPERM' })],
+    ['an error without a code', new TypeError('The "pid" argument must be of type number')],
+    ['a thrown undefined', undefined],
+  ];
+  const esrch = () => Object.assign(new Error('no such process'), { code: 'ESRCH' });
+  // Never this process: the scan skips its own pid before it asks the system.
+  const pid = process.pid === 4242 ? 4243 : 4242;
+
+  function sqliteRoot(...names: string[]): { root: string; files: string[] } {
+    const root = workspaceTempDir('marmeon-testing-db-');
+    const folder = join(root, 'storage', 'framework', 'testing');
+
+    mkdirSync(folder, { recursive: true });
+    const files = names.map((name) => join(folder, name));
+
+    for (const file of files) writeFileSync(file, '');
+
+    return { root, files };
+  }
+
+  it.each(failures)('keeps the file of a process the check fails on with %s', async (_title, failure) => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw failure;
+    });
+
+    try {
+      const { root, files } = sqliteRoot(`database-${pid}-1.sqlite`);
+
+      await workerDatabase(root, env);
+      expect(existsSync(files[0]!)).toBe(true);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it('deletes the file of a process the system reports gone (ESRCH)', async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw esrch();
+    });
+
+    try {
+      const { root, files } = sqliteRoot(`database-${pid}-1.sqlite`, `database-${pid}-0.sqlite-wal`);
+
+      await workerDatabase(root, env);
+      expect(files.some((file) => existsSync(file))).toBe(false);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it('keeps a file whose pid or thread id is not a number a worker makes, even when the system would report the process gone', async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw esrch();
+    });
+
+    try {
+      const { root, files } = sqliteRoot(
+        `database-0${pid}-1.sqlite`,
+        `database-${pid}-0001.sqlite-wal`,
+        `database-${pid}-99999999999.sqlite`,
+      );
+
+      await workerDatabase(root, env);
+      expect(files.map((file) => existsSync(file))).toEqual([true, true, true]);
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it('creates the folder in a root that has no storage directory', async () => {
@@ -633,3 +718,64 @@ async function expectSweep(root: string, env: Record<string, string | undefined>
     }
   }
 }
+
+describe('dropStaleDatabases', () => {
+  const own = 'app_test_abc_100_1';
+  const names = [
+    'app_test_abc_2147483648_1',
+    'app_test_abc_12345678901_1',
+    'app_test_abc_4242_1',
+    'app_test_abc_4242_0',
+    'app_test_abc_100_1',
+    'app_test_abc_100_2',
+  ];
+
+  async function dropped(list: readonly string[] = names): Promise<string[]> {
+    const calls: string[] = [];
+
+    await dropStaleDatabases(list, async (name) => void calls.push(name), own, 'app');
+
+    return calls;
+  }
+
+  function mockKill(failure: () => unknown) {
+    return vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw failure();
+    });
+  }
+
+  it('keeps the databases of a pid beyond the pid range or of eleven digits, and drops those of processes the OS reports gone', async () => {
+    const kill = mockKill(() => Object.assign(new Error('no such process'), { code: 'ESRCH' }));
+
+    try {
+      expect(await dropped()).toEqual(['app_test_abc_4242_1', 'app_test_abc_4242_0', 'app_test_abc_100_2']);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it('keeps a database whose pid or thread id has a leading zero or too many digits, even when the system would report the process gone', async () => {
+    const kill = mockKill(() => Object.assign(new Error('no such process'), { code: 'ESRCH' }));
+
+    try {
+      expect(await dropped(['app_test_abc_04242_1', 'app_test_abc_4242_0001', 'app_test_abc_4242_99999999999'])).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it.each([
+    ['EINVAL', () => Object.assign(new Error('invalid'), { code: 'EINVAL' })],
+    ['EPERM', () => Object.assign(new Error('not permitted'), { code: 'EPERM' })],
+    ['an error without a code', () => new TypeError('bad pid')],
+    ['a thrown undefined', () => undefined],
+  ])('keeps every database when the process check fails with %s', async (_title, failure) => {
+    const kill = mockKill(failure);
+
+    try {
+      expect(await dropped()).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});
