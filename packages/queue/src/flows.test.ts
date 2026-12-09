@@ -1284,6 +1284,94 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       return { code, lines };
     };
 
+    it('refuses a failed child of a cancelled flow, keeping the entry', async () => {
+      await using ctx = await setup();
+      failing.add(0);
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+
+      await ctx.work();
+      await ctx.queue.cancelBatch(flow.id);
+      const child = (await ctx.under.failed.all()).find((entry) => entry.job === 'test.chart')!;
+
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true });
+      failing.clear();
+      await ctx.under.driver.clear?.('default');
+      const { code, lines } = await retry(ctx, [child.uuid]);
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([expect.stringContaining(`${child.uuid} belongs to the batch ${flow.id}, which is cancelled`)]);
+      expect(lines[0]).toContain('stays failed');
+      expect(await ctx.under.failed.find(child.uuid)).toBeDefined();
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('refuses a failed parent of a nested flow whose outer flow is cancelled, keeping the entry', async () => {
+      await using ctx = await setup();
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+
+      const member = (JSON.parse(mid.payload) as { batch: { member: string } }).batch.member;
+
+      // The inner parent failed for good: the inner flow carries the failure mark, and the outer flow lists it as failed and cancels.
+      expect(
+        await ctx.under.driver.fail(mid, {
+          parentOf: inner.id,
+          batch: { id: outer.id, member, outcome: 'failed', job: outer.childIds[0]! },
+        }),
+      ).toBe(true);
+      const payload = JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id });
+
+      await ctx.under.failed.record({
+        uuid: outer.childIds[0]!,
+        connection: 'batch-x',
+        queue: 'default',
+        job: 'test.report',
+        payload,
+        exception: 'Error: boom',
+        failedAt: ctx.under.clock.now(),
+      });
+      const store = await storeOf(ctx.under.driver);
+      const reopen = vi.spyOn(store, 'reopenParent');
+
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ cancelled: true, failedJobIds: [outer.childIds[0]] });
+      await ctx.under.driver.clear?.('default');
+      const { code, lines } = await retry(ctx, [outer.childIds[0]!]);
+
+      expect(code).toBe(1);
+      expect(lines).toEqual([expect.stringContaining(`belongs to the batch ${outer.id}, which is cancelled`)]);
+      expect(await ctx.queue.size('default')).toBe(0);
+      expect(await ctx.under.failed.find(outer.childIds[0]!)).toBeDefined();
+      // Refused before the flow is reopened: the mark is still set, so a prune by `failedBefore` still takes the inner flow.
+      expect(reopen).not.toHaveBeenCalled();
+      await store.prune({ now: ctx.under.clock.now(), failedBefore: ctx.under.clock.now() + 1 });
+      expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
+    });
+
+    it('still retries the failed parent of a cancelled flow: the flow is reopened, the parent queued, and it fails again', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+
+      expect(await ctx.queue.cancelBatch(flow.id)).toBe(true);
+      expect(await ctx.work()).toMatchObject({ failed: 1 });
+      const store = await storeOf(ctx.under.driver);
+      const reopen = vi.spyOn(store, 'reopenParent');
+      const { code, lines } = await retry(ctx, [flow.jobId]);
+
+      expect(code).toBe(0);
+      expect(lines.join('\n')).not.toContain('stays failed');
+      expect(reopen).toHaveBeenCalledWith(flow.id);
+      expect(await ctx.under.failed.find(flow.jobId)).toBeUndefined();
+      expect(await ctx.queue.size('default')).toBe(1);
+      expect(await ctx.work()).toMatchObject({ failed: 1 });
+      expect(failures).toHaveLength(2);
+      expect(reports).toEqual([]);
+      expect(await ctx.under.failed.find(flow.jobId)).toBeDefined();
+    });
+
     it('retries the parent while its flow is stored, and refuses it, keeping the entry, once the flow is gone', async () => {
       await using ctx = await setup();
       const { flow, entry } = await failedParent(ctx);
@@ -2536,7 +2624,8 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       expect(await ctx.under.failed.all()).toEqual([]);
     });
 
-    it('skips a retried inner parent while the outer flow is cancelled, and the skip takes its failure back without calling failed() again', async () => {
+    it('skips an inner parent that is on the queue again while the outer flow is cancelled, and the skip takes its failure back without calling failed() again', async () => {
+      // The worker path: `queue:retry` refuses such a parent, but a retry that was queued before the cancel is still there when the worker claims it.
       await using ctx = await setup();
       failing.add(0);
       const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));

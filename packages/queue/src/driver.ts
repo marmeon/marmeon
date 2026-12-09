@@ -316,7 +316,7 @@ export interface StoredBatch {
   /** Jobs that have not succeeded or been skipped; a failed job stays counted until a retry succeeds. */
   readonly pendingJobs: number;
   readonly failedJobs: number;
-  /** In no promised order. */
+  /** In no promised order. `find` lists every failed job: as many ids as `failedJobs` counts, because `queue:retry` decides by this list whether a cancelled batch counts a job as failed. */
   readonly failedJobIds: readonly string[];
   readonly allowFailures: boolean;
   /** The members of a flow with their state, in the order `create` was given them; a batch has none. */
