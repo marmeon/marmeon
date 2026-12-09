@@ -1,6 +1,6 @@
 import { afterCommit, outsideTransaction, Redactor, token, type Application, type Logger } from '@marmeon/core';
 import { channels } from '@marmeon/core/diagnostics';
-import { messageBase, outermostTransaction, trace } from '@marmeon/core/internal';
+import { guardedLog, messageBase, outermostTransaction, trace } from '@marmeon/core/internal';
 import { checkedChannel } from '@marmeon/http/internal';
 import type { LiveBackend } from './backend.ts';
 import type { BroadcastTester } from './recorder.ts';
@@ -103,10 +103,12 @@ export class LiveBroadcaster implements Broadcaster {
           else await send();
         } catch (error) {
           // The change is committed; its hint is lost — a tab that reconnects later still compares sequences.
-          this.#logger.error(`A live hint on "${name}" could not be sent`, {
-            channel: name,
-            exception: this.#redactor.text(String(error)),
-          });
+          guardedLog(() =>
+            this.#logger.error(`A live hint on "${name}" could not be sent`, {
+              channel: name,
+              exception: this.#redactor.text(String(error)),
+            }),
+          );
         }
       }),
     );
