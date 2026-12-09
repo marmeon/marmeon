@@ -27,7 +27,13 @@ export interface BoundCookie {
 /** @internal What `settle()` did — the one answer `StartSession` sets the cookie and runs the after-effects by. */
 export type SessionSettlement =
   | { readonly outcome: 'written'; readonly ended: readonly string[] }
-  | { readonly outcome: 'not-written'; readonly ended: readonly string[]; readonly abandoned: boolean }
+  | {
+      readonly outcome: 'not-written';
+      readonly ended: readonly string[];
+      readonly abandoned: boolean;
+      /** Another request rewrote the session in a form this request cannot read (a newer format, no valid mark, a payload the codec does not open): nothing was written. */
+      readonly overtaken: boolean;
+    }
   | {
       readonly outcome: 'failed';
       readonly ended: readonly string[];
@@ -146,6 +152,8 @@ export class Session {
   #foreignId: string | undefined;
   /** The last `save()` met concurrent writes on every attempt and gave up. */
   #abandoned = false;
+  /** The last `settle()` found the session rewritten in a form this request cannot read: a newer `_v`, no valid format mark, or a payload the codec does not open. */
+  #overtaken = false;
   readonly #obsolete: string[] = [];
   /** Set for a read-only request (an island): asked before every write. */
   #permit: ((what: string) => boolean) | undefined;
@@ -818,17 +826,20 @@ export class Session {
    * written. A session other requests keep writing is given up (`abandoned`, nothing written) after 64 lost races in a row, or
    * once 10 s have passed since this call. With a finite `until` (what a `block()` route passes: a `performance.now()` time shortly
    * before the end of the route's lock, 80 % of it) the limit is 2 s, or `until` if that comes first; a non-finite `until` counts as none.
+   * A conflict whose re-read finds the session there but unreadable (a newer format, no valid mark, a payload the codec does not open)
+   * is `overtaken`: nothing written, the stored session left as it is. A session gone meanwhile is neither.
    * See `docs/session.md#how-sessions-are-stored`.
    * @internal
    */
   async settle({ until }: { readonly until?: number } = {}): Promise<SessionSettlement> {
     this.#ensureStarted();
     this.#abandoned = false;
+    this.#overtaken = false;
     this.#ended = [];
     if (this.#failure) return this.#failed(this.#failure.error, this.#failure.rotation, []);
     // A read-only request never writes the session back: its flash data stays for the page it was meant for.
     // A newer format's session: left exactly as it is — nothing of this request is kept under it, and no cookie follows.
-    if (this.#permit || this.#foreign) return { outcome: 'not-written', ended: [], abandoned: false };
+    if (this.#permit || this.#foreign) return { outcome: 'not-written', ended: [], abandoned: false, overtaken: false };
     const rotation = this.#obsolete.length > 0;
 
     try {
@@ -850,7 +861,9 @@ export class Session {
             : performance.now() + WRITE_BACK_CEILING_MS,
         );
 
-        return written ? { outcome: 'written', ended: [] } : { outcome: 'not-written', ended: [], abandoned: this.#abandoned };
+        return written
+          ? { outcome: 'written', ended: [] }
+          : { outcome: 'not-written', ended: [], abandoned: this.#abandoned, overtaken: this.#overtaken };
       }
 
       // New, or regenerated (a new id): every old id goes — one failing does not spare the rest — and the new one is written,
@@ -867,7 +880,7 @@ export class Session {
       }
 
       if (failure) return this.#failed(failure.error, rotation, this.#ended);
-      if (!this.persists) return { outcome: 'not-written', ended: [...this.#ended], abandoned: false };
+      if (!this.persists) return { outcome: 'not-written', ended: [...this.#ended], abandoned: false, overtaken: false };
       for (let attempt = 1; (await this.#write(undefined, lifetime)) !== 'written'; attempt++) {
         // The key is taken (an expired session's, or a 240-bit id that collided): another id — never over a stored session.
         if (attempt === 3)
@@ -919,7 +932,13 @@ export class Session {
       const payload = json === undefined ? undefined : openPayload(json);
 
       // Gone meanwhile — or rewritten in a format this release does not read (a newer process): not merged into, not overwritten.
-      if (payload?.kind !== 'ok') return false;
+      if (payload?.kind !== 'ok') {
+        // There, but not readable here: the session is no longer this request's to save.
+        this.#overtaken = stored !== undefined;
+
+        return false;
+      }
+
       const theirs = payload.data;
       const base = this.#baseData();
 
