@@ -162,7 +162,7 @@ export interface Queue {
    * The queue, writing through a database transaction you control yourself — like `repository.using(trx)`. Inside
    * `connections.transaction()` no `using()` is needed: a dispatch joins the transaction by itself. Through a transaction you
    * began yourself, nothing reports its commit: `JobQueued` is never fired, and a `sync` or unique job throws a `QueueError`. See
-   * `docs/queues.md#inside-a-transaction`.
+   * `docs/queues.md#inside-a-transaction`. Anything that is no transaction, the connection itself included, throws a `QueueError`.
    *
    * ```ts
    * const trx = await db.startTransaction().execute();
@@ -471,7 +471,16 @@ export const SYNC_DETACHED_COMPOSITION =
 
 /** Why `queue.using()` refuses a value that is no database transaction. */
 export const USING_NEEDS_TRANSACTION =
-  'queue.using() takes a database transaction (the trx of db.transaction().execute(async (trx) => …)).';
+  'queue.using() takes a database transaction (the trx of connections.transaction() or db.transaction().execute(async (trx) => …)), not a connection or any other value.';
+
+/** Throws the `QueueError` of `USING_NEEDS_TRANSACTION` unless `value` is a Kysely transaction: `isTransaction` must be exactly `true`. */
+export function assertUsingTransaction(value: unknown): asserts value is Transaction<any> {
+  const candidate = value as { selectFrom?: unknown; isTransaction?: unknown } | null | undefined;
+
+  if (typeof candidate?.selectFrom !== 'function' || candidate.isTransaction !== true) {
+    throw new QueueError(USING_NEEDS_TRANSACTION);
+  }
+}
 
 /** Why a unique job cannot follow a transaction the app began itself: the transaction cannot tell when it rolls back. */
 export const UNIQUE_DETACHED =
@@ -929,9 +938,7 @@ export class QueueManager implements Queue {
   }
 
   using(transaction: Transaction<any>): Queue {
-    if (typeof (transaction as { selectFrom?: unknown } | null)?.selectFrom !== 'function') {
-      throw new QueueError(USING_NEEDS_TRANSACTION);
-    }
+    assertUsingTransaction(transaction);
 
     return new QueueManager(this.#deps, transaction, this.#warnedDelays);
   }

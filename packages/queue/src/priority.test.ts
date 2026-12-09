@@ -892,7 +892,7 @@ describe('the queue fake', () => {
     const fake = new QueueFake(app.container);
 
     await expect(fake.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/does not order jobs by priority/);
-    await fake.using({ selectFrom: () => {} } as never).dispatch(NoteJob, note('b'), { priority: 1 });
+    await fake.using({ selectFrom: () => {}, isTransaction: true } as never).dispatch(NoteJob, note('b'), { priority: 1 });
     expect(fake.dispatched(NoteJob).map((entry) => entry.priority)).toEqual([1]);
   });
 

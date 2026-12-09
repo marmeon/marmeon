@@ -1,6 +1,8 @@
 // What the fakes accept — checked by `tsc` (typecheck), never run.
+import type { Connection, Transaction } from '@marmeon/database';
 import * as v from 'valibot';
 import type { JobPayload } from './job.ts';
+import type { Queue } from './queue.ts';
 import { fakeJobContext, type QueueFake } from './testing.ts';
 
 class Mailing {
@@ -93,4 +95,13 @@ export function JobContextBatchAndFlow() {
   job.assertAdded('test.mailing');
   // @ts-expect-error — and a count that is a number
   job.assertAdded(Mailing, '2');
+}
+
+export function UsingTakesATransaction(queue: Queue, fake: QueueFake, trx: Transaction<{}>, db: Connection<{}>) {
+  queue.using(trx.withSchema('x'));
+  fake.using(trx.withSchema('x'));
+  // @ts-expect-error — a connection is no transaction
+  queue.using(db);
+  // @ts-expect-error — a connection is no transaction
+  fake.using(db);
 }

@@ -107,6 +107,7 @@ runs every job **outside** any transaction, and so do the `sync` connection and 
 `connections.transaction()`, `queue.using(trx).dispatch(…)` writes through the `trx` it hands you and follows the transaction like
 `queue.dispatch()` does: `JobQueued` fires after the commit and not at all after a rollback, a `sync` job runs after the commit, and a
 unique job's lock is freed when the transaction rolls back.
+`queue.using()` takes only a transaction: the connection itself, or anything else, throws a `QueueError`.
 
 A transaction you begin yourself with Kysely (`db.transaction().execute(…)` or `db.startTransaction()`), or one of a second connection, reports neither its commit nor its rollback. A job
 written through it with the `database` driver is a row of that transaction, but `JobQueued` is not fired (nothing says when it

@@ -58,6 +58,7 @@ import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
 import {
   assertPriority,
+  assertUsingTransaction,
   CANCEL_IN_TRANSACTION,
   checkCancelOptions,
   prepareChain,
@@ -68,7 +69,6 @@ import {
   SYNC_DETACHED_COMPOSITION,
   SYNC_DETACHED_JOB,
   UNIQUE_DETACHED,
-  USING_NEEDS_TRANSACTION,
   withSharedConnection,
   withStatics,
   type PendingJobs,
@@ -342,8 +342,7 @@ export class QueueFake implements Queue {
   }
 
   using(transaction: Transaction<any>): Queue {
-    if (typeof (transaction as { selectFrom?: unknown } | null)?.selectFrom !== 'function')
-      throw new QueueError(USING_NEEDS_TRANSACTION);
+    assertUsingTransaction(transaction);
 
     return new QueueFake(this.#container, this.#owner, transaction);
   }
