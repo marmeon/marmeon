@@ -1626,6 +1626,45 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
     expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
   });
 
+  it('reads the entry of its package the way Node does: a repeated "main" that is null does not hide the first one', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = packageRoot('@marmeon/a');
+    const file = join(fileURLToPath(source), 'package.json');
+
+    // No `exports`: Node loads the package through the last `main` that is a string.
+    writeFileSync(file, '{"name":"@marmeon/a","version":"1.0.0","main":"index.js","main":null}');
+    const { code, lines } = await own(root, source);
+
+    expect(lines.filter((line) => line.startsWith('✗'))).toEqual([]);
+    expect(code).toBe(0);
+    expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
+  });
+
+  it('refuses a package whose only "main" is an escaped key, which Node does not read as "main"', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = packageRoot('@marmeon/a');
+    const file = join(fileURLToPath(source), 'package.json');
+
+    writeFileSync(file, `{"name":"@marmeon/a","version":"1.0.0","${String.fromCharCode(92)}u006dain":"index.js"}`);
+    const { code, lines } = await own(root, source);
+
+    expect(code).toBe(1);
+    expect(lines.filter((line) => line.startsWith('✗'))).toHaveLength(1);
+    expect(written(root)).toEqual([]);
+  });
+
+  it('refuses a package whose package.json is no object', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = packageRoot('@marmeon/a');
+
+    writeFileSync(join(fileURLToPath(source), 'package.json'), 'null');
+    expect(await own(root, source)).toEqual({
+      code: 1,
+      lines: ['✗ The package.json of the package that runs this command cannot be read.'],
+    });
+    expect(written(root)).toEqual([]);
+  });
+
   it('works in an app whose package.json is not there', async () => {
     const root = tempDir('marmeon-own-app-');
 

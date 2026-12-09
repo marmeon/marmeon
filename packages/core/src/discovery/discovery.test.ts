@@ -2470,6 +2470,113 @@ describe("what a package's class may inject", () => {
     });
   });
 
+  describe('reads "main" from package.json the way Node does', () => {
+    const BS = String.fromCharCode(92);
+    const CLASS = 'export class SvcProvider {}\n';
+    // No `exports` and no `main`: the members under test are the only ones that name an entry.
+    const HEAD = '"name":"@acme/svc","version":"1.0.0","type":"module","types":"index.d.ts"';
+
+    /** An app with `@acme/svc`, whose package.json is the text `members` (raw JSON members, so a key can repeat), and the files `index.js`, `a.js`, `b.js`. */
+    const appWithRaw = (members: string, providers = false, onlyA = false) => {
+      const root = realpathSync(tempDir('marmeon-repeat-main-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'package.json'),
+        `{${HEAD}${providers ? ',"marmeon":{"providers":["SvcProvider"]}' : ''},${members}}`,
+      );
+      for (const file of ['index', 'a', 'b']) {
+        // `onlyA`: the package has no `index.js` that could stand in for the entry.
+        if (!onlyA || file !== 'index') writeFileSync(join(dir, `${file}.js`), CLASS);
+        writeFileSync(join(dir, `${file}.d.ts`), 'export declare class SvcProvider {}\n');
+      }
+
+      return { root, dir };
+    };
+    /** The file `resolveExports` takes for `.` from the package.json text, relative to the package; 'none' when discovery has no entry. */
+    const entryOf = (members: string) => {
+      const { root, dir } = appWithRaw(members);
+      const found = findFoundPackage('@acme/svc', root);
+
+      return found && (resolveExports(found, '.', PROD)?.slice(dir.length + 1) ?? 'none');
+    };
+
+    it.each([
+      ['a string, then null', '"main":"a.js","main":null', 'a.js'],
+      ['a string, then a number', '"main":"a.js","main":1', 'a.js'],
+      ['a string, then true', '"main":"a.js","main":true', 'a.js'],
+      ['a string, then false', '"main":"a.js","main":false', 'a.js'],
+      ['a string, then an object', '"main":"a.js","main":{}', 'a.js'],
+      ['a string, then a list', '"main":"a.js","main":["b.js"]', 'a.js'],
+      ['two strings', '"main":"a.js","main":"b.js"', 'b.js'],
+      ['a string, then an escaped key with a string', `"main":"a.js","${BS}u006dain":"b.js"`, 'a.js'],
+      ['an escaped key alone: Node does not decode it', `"${BS}u006dain":"a.js"`, 'none'],
+      ['an escaped key in the middle, alone', `"ma${BS}u0069n":"a.js"`, 'none'],
+      ['an empty string alone: no entry', '"main":""', 'none'],
+      ['a string, then an empty string: the empty one is the last used value', '"main":"a.js","main":""', 'none'],
+      ['a string, then the same key split over lines', '"main": "a.js",\n  "main": null', 'a.js'],
+      ['whitespace around the colon of the key', '"main" : "a.js" , "main" :null', 'a.js'],
+      ['null alone', '"main":null', 'none'],
+      ['an object alone', '"main":{"x":"a.js"}', 'none'],
+      ['a main nested in an object after the first', '"main":"a.js","x":{"main":"b.js"}', 'a.js'],
+      ['a main nested in an object alone', '"x":{"main":"a.js"}', 'none'],
+      ['an escaped value: the value is decoded', `"main":"${BS}u0061.js"`, 'a.js'],
+      ['an escaped slash in the value: the value is decoded', `"main":".${BS}/a.js"`, 'a.js'],
+      ['a string, then a lone high surrogate: Node skips it', `"main":"a.js","main":"${BS}ud800"`, 'a.js'],
+      ['a string, then a lone low surrogate before text: Node skips it', `"main":"a.js","main":"${BS}udc00x.js"`, 'a.js'],
+      ['a lone surrogate alone: no entry', `"main":"${BS}ud800"`, 'none'],
+    ])('takes %s', (_name, members, file) => {
+      expect(entryOf(members)).toBe(file);
+    });
+
+    it.each([
+      ['a string with a quote, a comma and a brace after a first string', `"main":"a.js","main":"b,}${BS}".js"`, 'b,}".js'],
+      ['a valid surrogate pair after a first string', `"main":"a.js","main":"${BS}ud83d${BS}ude00.js"`, '\u{1f600}.js'],
+    ])('reads the value of %s as Node does', (_name, members, main) => {
+      const { root } = appWithRaw(members);
+
+      expect(findFoundPackage('@acme/svc', root)?.json.main).toBe(main);
+    });
+
+    it.each(['"main":null', '"name":"@acme/svc"'])(
+      'does not read "main" from a polluted Object.prototype for a package with %s',
+      (members) => {
+        const prototype = Object.prototype as Record<string, unknown>;
+
+        prototype.main = 'a.js';
+        try {
+          expect(entryOf(members)).toBe('none');
+        } finally {
+          delete prototype.main;
+        }
+      },
+    );
+
+    it('finds the provider of a package whose last "main" is null, through the first one', () => {
+      const { root } = appWithRaw('"main":"a.js","main":null', true);
+      const { manifest } = generateManifest({ root, conditions: PROD });
+
+      expect(manifest.modules.filter((path) => path.startsWith('node_modules/@acme/svc/'))).toEqual([
+        'node_modules/@acme/svc/a.js',
+      ]);
+    });
+
+    it('refuses a package whose only "main" is an escaped key, and imports neither a.js nor index.js', async () => {
+      const { root, dir } = appWithRaw(`"${BS}u006dain":"a.js"`, true, true);
+      const marker = join(root, 'a-ran');
+
+      writeFileSync(
+        join(dir, 'a.js'),
+        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport class SvcProvider {}\n`,
+      );
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(/does not export it/);
+      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(/does not export it/);
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
   it('reads only own properties of the dependency lists: a polluted Object.prototype lists nothing', async () => {
     const { root, marker } = appWith({});
     const prototype = Object.prototype as Record<string, unknown>;
