@@ -185,8 +185,7 @@ hour.
 ### No overlapping runs
 
 `withoutOverlapping()` skips a run while the previous one still runs, on any server. The lock expires after 24 hours, or after
-the [span](time.md#spans-of-time) you pass, `withoutOverlapping({ expiresAfter: { minutes: 30 } })`, so a scheduler that crashed cannot block the task forever. A scheduler that stops
-before its runs end frees their locks. `s.job()` takes no `withoutOverlapping()`: queuing a job never overlaps, and the type error
+the [span](time.md#spans-of-time) you pass, `withoutOverlapping({ expiresAfter: { minutes: 30 } })`, so a scheduler that crashed cannot block the task forever. `schedule:work` frees the locks of runs still going when `--stop-timeout` runs out. A run that has not taken its lock by then skips with `overlapping` instead of taking it, if it gets that far before the process ends. `schedule:run` and `schedule:test` free the lock when the run ends, but not when you stop them: an aborted process leaves its lock, and it expires as above. `s.job()` takes no `withoutOverlapping()`: queuing a job never overlaps, and the type error
 says so. Runs of the job itself that must not overlap use the job's [middleware](queues.md#job-middleware).
 
 ### The cache they need
@@ -317,7 +316,7 @@ Every run says what became of it through the app's event dispatcher:
 | `ScheduledTaskStarting` | The run passed its filters and locks and starts. | none |
 | `ScheduledTaskFinished` | The run ended. | `ms` |
 | `ScheduledTaskFailed` | The run threw, or its command ended with another exit code than 0. | `error`, `ms` |
-| `ScheduledTaskSkipped` | The task was due and did not run. With `job-waiting` it comes after `ScheduledTaskStarting`, because the queue says no only when the task tries to queue its job. | `skipped`: `filter`, `other-server`, `overlapping` or `job-waiting` |
+| `ScheduledTaskSkipped` | The task was due and did not run. With `job-waiting` it comes after `ScheduledTaskStarting`, because the queue says no only when the task tries to queue its job. `overlapping` also comes when `schedule:work` runs out of `--stop-timeout` while this run has not taken its lock. The event comes only if the run gets that far before the process ends. | `skipped`: `filter`, `other-server`, `overlapping` or `job-waiting` |
 
 `dueAt` is the time the task was due (epoch ms; for a catch-up, the last time it was missed). `reason` says why it ran: `due`, `catch-up` or `test`. All of them extend `ScheduledTaskEvent`. A listener runs in the scheduler's
 process, and its error is logged and changes nothing about the run. This one raises an alert for every failed task:
