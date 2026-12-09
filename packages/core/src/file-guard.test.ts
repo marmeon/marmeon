@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { open } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { withFileGuard } from './file-guard.ts';
 
 const WORKER = fileURLToPath(new URL('./__fixtures__/guard-worker.ts', import.meta.url));
@@ -16,7 +16,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
     'eight processes meet a stale guard, round after round: one at a time takes it over — never two inside at once',
     { timeout: 60_000 },
     async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+      const dir = tempDir('marmeon-guard-');
 
       try {
         const file = join(dir, 'session');
@@ -66,7 +66,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   );
 
   it('releases only its own guard and says when the file stays busy', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
 
     try {
       const file = join(dir, 'entry');
@@ -92,7 +92,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   });
 
   it('lets the calls of one process in as they came: a queue, not a race for the guard', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
 
     try {
       const file = join(dir, 'entry');
@@ -113,7 +113,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   });
 
   it('does not let a holder that never returns block the calls behind it for ever: its stale guard is taken over', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
     let free!: () => void;
 
     try {
@@ -140,7 +140,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   });
 
   it('gives up in the queue when its time is up, and leaves the place to the next', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
     const calls: Promise<unknown>[] = [];
 
     try {
@@ -172,7 +172,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   });
 
   it('counts the time spent in the queue towards timeoutMs: the next at the guard has only what is left', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
     const real = performance.now.bind(performance);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -220,7 +220,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   });
 
   it('waits in the queue without a timer for a timeoutMs a timer cannot hold — it does not give up at once', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
     const calls: Promise<unknown>[] = [];
 
     try {
@@ -252,7 +252,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   // takes it over at once — the calls that must not poll have the short staleMs, the ones that may have a long one.
   describe('only the call at the front polls for the guard', () => {
     const setup = () => {
-      const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+      const dir = tempDir('marmeon-guard-');
       const file = join(dir, 'entry');
       const order: string[] = [];
       const old = new Date(Date.now() - 10_000);
@@ -309,7 +309,7 @@ describe('withFileGuard — one writer per file, across processes', () => {
   });
 
   it('leaves no guard behind when writing its token fails, and never runs the work', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'marmeon-guard-'));
+    const dir = tempDir('marmeon-guard-');
     const probe = await open(join(dir, 'probe'), 'w');
     const writeFile = vi
       .spyOn(Object.getPrototypeOf(probe), 'writeFile')
