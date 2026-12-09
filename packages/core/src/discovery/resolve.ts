@@ -168,7 +168,7 @@ function topLevelAsNodeReads(
 }
 
 /**
- * A package.json text parsed, with `exports` and `main` the way Node reads them, or `undefined` when its JSON is no object. Throws what
+ * A package.json text parsed, with the `exports` and `main` values Node takes from it, or `undefined` when its JSON is no object. Throws what
  * `JSON.parse` throws for text that is no JSON. `exports` is the last one whose value is a string, an object or a list. `main` is the
  * last one whose value is a string that is well-formed (`""` counts: it ends in no entry); Node skips a value with a lone surrogate
  * escape. Not `JSON.parse` alone, which keeps the last of a repeated key whatever its value, or decodes an escaped key such as
