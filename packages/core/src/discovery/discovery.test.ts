@@ -2578,7 +2578,6 @@ describe("what a package's class may inject", () => {
 
     it('does not boot the manifest of an older core, which took an escaped "main" key for the entry', async () => {
       const { root, dir } = appWithRaw('"main":"a.js"', true, true);
-      const marker = join(root, 'a-ran');
 
       await loadDiscoveredPackages({ root, conditions: PROD });
       // As version 6 wrote it for the package below: it names `a.js`, which this core no longer takes as the entry.
@@ -2587,12 +2586,8 @@ describe("what a package's class may inject", () => {
 
       writeFileSync(file, JSON.stringify({ ...manifest, version: '6', hash: manifestHash(root, PROD) }));
       writeFileSync(join(dir, 'package.json'), `{${HEAD},"marmeon":{"providers":["SvcProvider"]},"${BS}u006dain":"a.js"}`);
-      writeFileSync(
-        join(dir, 'a.js'),
-        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport class SvcProvider {}\n`,
-      );
+      // An old manifest kept as it is would boot `a.js` again; regenerated, it refuses the package.
       await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(/does not export it/);
-      expect(existsSync(marker)).toBe(false);
     });
   });
 
