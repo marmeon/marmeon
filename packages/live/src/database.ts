@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SystemClock, type Clock, type Logger, type Redactor } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
+import { guardedLog } from '@marmeon/core/internal';
 import type { MysqlTableShape } from '@marmeon/database/internal';
 import { messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
 
@@ -55,6 +56,15 @@ const PRUNE_BATCH = 1000;
 const PRUNE_EVERY_MS = 60_000;
 /** Logs about a poll that fails, or about rows that are no messages, come at most this often (ms). */
 const LOG_EVERY_MS = 60_000;
+
+/** The text of a thrown value; one whose `toString` throws still yields a line. */
+function errorText(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return Object.prototype.toString.call(error);
+  }
+}
 
 /** The context of the boot, outside any request: the poll loop starts in it, so its queries never become spans of the first request that listened. */
 const atBoot = AsyncLocalStorage.snapshot();
@@ -314,10 +324,13 @@ export class DatabaseLiveBackend implements LiveBackend {
 
     try {
       full = await this.#read();
-      if (this.#streakLogged && this.#failingSince !== undefined)
-        this.#options.logger.info('Polling the live_hints table works again');
+      const recovered = this.#streakLogged && this.#failingSince !== undefined;
+
+      // `guardedLog` keeps a throwing sink away from the loop. `recovered` is read before the reset; resetting before the line as well
+      // keeps the state right even if the guard is ever dropped.
       this.#streakLogged = false;
       this.#failingSince = undefined;
+      if (recovered) guardedLog(() => this.#options.logger.info('Polling the live_hints table works again'));
     } catch (error) {
       this.#failingSince ??= this.#clock.now();
       this.#failed('poll', error, 'Polling the live_hints table failed; hints of other processes wait until it works again');
@@ -335,16 +348,15 @@ export class DatabaseLiveBackend implements LiveBackend {
     this.#schedule(full ? 0 : this.#options.pollMs);
   }
 
-  /** Logs a failure of the loop — at most once a minute per kind, whatever the streak. Returns whether it logged. */
-  #failed(kind: 'poll' | 'prune', error: unknown, message: string): boolean {
+  /** Logs a failure of the loop — at most once a minute per kind, whatever the streak. */
+  #failed(kind: 'poll' | 'prune', error: unknown, message: string): void {
     const now = this.#clock.now();
 
-    if (now - this.#lastFailureLog[kind] < LOG_EVERY_MS) return false;
+    if (now - this.#lastFailureLog[kind] < LOG_EVERY_MS) return;
     this.#lastFailureLog[kind] = now;
     this.#streakLogged = true;
-    this.#options.logger.error(message, { exception: this.#options.redactor.text(String(error)) });
-
-    return true;
+    // A throw here would leave `#poll` before it schedules the next round, and the loop would stop for good.
+    guardedLog(() => this.#options.logger.error(message, { exception: this.#options.redactor.text(errorText(error)) }));
   }
 
   /**
@@ -393,8 +405,10 @@ export class DatabaseLiveBackend implements LiveBackend {
 
         if (newest !== null && newest !== undefined) {
           this.#blindLogged = true;
-          this.#options.logger.info(
-            'The id counter of the live_hints table cannot be read; until it can, a recreated table is not noticed',
+          guardedLog(() =>
+            this.#options.logger.info(
+              'The id counter of the live_hints table cannot be read; until it can, a recreated table is not noticed',
+            ),
           );
         }
       }
@@ -454,13 +468,9 @@ export class DatabaseLiveBackend implements LiveBackend {
       // A reconnect at `now` covers everything up to `now`; without a gap, the start of this read is the safe lower bound.
       this.#lastRead = gap ? now : startedAt;
       this.#forgetDelivered();
-      // The streams first: the cursor is reset, so no later round sees the restart, and a logger that throws must not keep them from it.
+      // The streams first: the cursor is reset, so no later round sees the restart. The guard keeps a throwing sink away from the line after.
       this.#lostRows();
-      try {
-        this.#options.logger.info('The live_hints table started again; polling it from its first row');
-      } catch {
-        // Nothing left to report to.
-      }
+      guardedLog(() => this.#options.logger.info('The live_hints table started again; polling it from its first row'));
 
       return true;
     }
@@ -485,7 +495,10 @@ export class DatabaseLiveBackend implements LiveBackend {
 
       for (let missing = expected; missing < id; missing++) {
         if (this.#pending.size >= MAX_PENDING) {
-          this.#options.logger.debug('A gap in the live_hints ids is too large to wait for', { from: missing, to: id - 1 });
+          // Guarded: a throw would abort every read at this row, and the cursor would never pass the gap.
+          guardedLog(() =>
+            this.#options.logger.debug('A gap in the live_hints ids is too large to wait for', { from: missing, to: id - 1 }),
+          );
           unseen = true;
           break;
         }
@@ -524,7 +537,7 @@ export class DatabaseLiveBackend implements LiveBackend {
 
       if (now - this.#lastInvalidLog >= LOG_EVERY_MS) {
         this.#lastInvalidLog = now;
-        this.#options.logger.warn('A row of the live_hints table is no live message; ignored', { id });
+        guardedLog(() => this.#options.logger.warn('A row of the live_hints table is no live message; ignored', { id }));
       }
 
       return false;
@@ -565,21 +578,11 @@ export class DatabaseLiveBackend implements LiveBackend {
       try {
         onLost();
       } catch (error) {
-        try {
-          let text: string;
-
-          try {
-            text = String(error);
-          } catch {
-            text = Object.prototype.toString.call(error);
-          }
-
+        guardedLog(() =>
           this.#options.logger.error('A listener of the live backend failed to catch up', {
-            exception: this.#options.redactor.text(text),
-          });
-        } catch {
-          // Nothing left to report to.
-        }
+            exception: this.#options.redactor.text(errorText(error)),
+          }),
+        );
       }
     }
   }
@@ -590,9 +593,12 @@ export class DatabaseLiveBackend implements LiveBackend {
       try {
         listener(message);
       } catch (error) {
-        this.#options.logger.error('A listener of the live backend failed', {
-          exception: this.#options.redactor.text(String(error)),
-        });
+        // Guarded: a throw would end the loop, and the listeners after this one would not hear the message.
+        guardedLog(() =>
+          this.#options.logger.error('A listener of the live backend failed', {
+            exception: this.#options.redactor.text(errorText(error)),
+          }),
+        );
       }
     }
   }

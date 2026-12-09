@@ -483,16 +483,20 @@ for (const { name, run, fresh } of targets) {
 
       it('a logger that throws on the restart line does not keep the streams from hearing of the gap, or the poll loop from going on', async () => {
         const onLost = vi.fn();
+        let moveClock = () => {};
         // Only the restart line throws: the line that a failing poll's recovery logs would be a second throw.
         const info = vi.fn((message: string) => {
-          if (message.includes('started again')) throw new Error('logger down');
+          if (!message.includes('started again')) return;
+          // Past the budget of the failure line, so a throw that reached the poll loop would be logged as a failed poll.
+          moveClock();
+          throw new Error('logger down');
         });
         const { backendB, heard, recreate, logs, clock } = await recreating({ info, onLost });
 
+        moveClock = () => (clock.time += 90_000);
+
         await new Promise((resolve) => setTimeout(resolve, 100));
         await recreate();
-        // A poll that failed while the table was gone has been logged; the throw's own line must not be held back as a repeat (under a minute, under the gap of four).
-        clock.time += 90_000;
         const first = await backendB.refresh('orders.1', null, undefined);
 
         await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: first }]), {
@@ -500,6 +504,7 @@ for (const { name, run, fresh } of targets) {
         });
         expect(info.mock.calls.some(([message]) => message.includes('started again'))).toBe(true);
         expect(onLost).toHaveBeenCalledTimes(1);
+        await new Promise((resolve) => setTimeout(resolve, 100));
         // The throw is swallowed where it happens: no line, not even a failed poll, carries its text.
         expect(logs.filter((log) => log.level === 'error' && log.message.includes('logger down'))).toEqual([]);
       });
@@ -544,16 +549,27 @@ for (const { name, run, fresh } of targets) {
           });
 
         it.each([
-          ['fails', undefined],
+          ['fails', undefined, false],
           ['finds no row', asked([])],
           ['reads null', asked([{ next: null }])],
+          ['fails and the logger throws on its line', undefined, true],
         ] as const)(
           'does not take the table for a new one when the read %s: nothing is delivered twice while it idles',
-          async (_, intercept) => {
+          async (_, intercept, infoThrows = false) => {
             const { target, drop } = await fresh();
             const producerConnections = connectionsAt(target);
             const readerConnections = connectionsAt(target);
             const logs = recorder();
+            // The line is kept, then it throws: a throw that reached the loop would show as a failed poll.
+            const logger = infoThrows
+              ? {
+                  ...logs.logger,
+                  info: (message: string) => {
+                    logs.logs.push({ level: 'info', message });
+                    throw new Error('logger down');
+                  },
+                }
+              : logs.logger;
             const db = readerConnections.infrastructure('default');
             const blind = new Proxy(db, {
               get: (kysely, key) =>
@@ -576,7 +592,7 @@ for (const { name, run, fresh } of targets) {
             const producer = openBackend(producerConnections, 'mysql');
             const backend = new DatabaseLiveBackend(async () => ({ db: blind, driver: 'mysql' }), {
               pollMs: 20,
-              logger: logs.logger,
+              logger,
               redactor: new Redactor(),
             });
 
@@ -1087,11 +1103,31 @@ for (const { name, run, fresh } of targets) {
             hold: undefined as Promise<void> | undefined,
             failStarts: 0,
             loggerThrows: false,
+            loggerRejects: false,
+            /** Levels whose lines throw, and how often each level was called. */
+            throwing: new Set<string>(),
+            called: { debug: 0, info: 0, warn: 0 },
           };
           const errorLines: { message: string; context: unknown }[] = [];
           const logger: typeof base = {
             ...base,
+            debug: (...args) => {
+              gate.called.debug++;
+              if (gate.throwing.has('debug')) throw new Error('logger down');
+              base.debug(...args);
+            },
+            info: (...args) => {
+              gate.called.info++;
+              if (gate.throwing.has('info')) throw new Error('logger down');
+              base.info(...args);
+            },
+            warn: (...args) => {
+              gate.called.warn++;
+              if (gate.throwing.has('warn')) throw new Error('logger down');
+              base.warn(...args);
+            },
             error: (...args) => {
+              if (gate.loggerRejects) return Promise.reject(new Error('logger down')) as never;
               if (gate.loggerThrows) throw new Error('logger down');
               errorLines.push({ message: args[0], context: args[1] });
               base.error(...args);
@@ -1410,6 +1446,161 @@ for (const { name, run, fresh } of targets) {
           expect(lostB).toHaveBeenCalledTimes(1);
           await watch.backendB.refresh('orders.1', null, undefined);
           await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+        });
+
+        it('a logger that throws on the recovery line does not leave the stall standing: the second hint after it keeps its props, and no failure is logged again', async () => {
+          const { clock, backendA, backendB, gate, levels, rounds } = await watched();
+          const heard: LiveMessage[] = [];
+
+          await backendA.listen((message) => heard.push(message));
+          await rounds(2);
+          gate.failing = true;
+          await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
+          // Past the time rows are kept, so the poll that fails has been logged as a streak.
+          clock.time += 6 * MINUTE;
+          gate.throwing.add('info');
+          gate.failing = false;
+          await vi.waitFor(() => expect(gate.called.info).toBeGreaterThan(0), { timeout: 10_000 });
+          // The first hint after the stall is widened, as after any stall; the one behind it is not, once the recovery has reset it.
+          await backendB.refresh('orders.1', ['status'], undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+          expect((heard[0] as { only: unknown }).only).toBeNull();
+          await backendB.refresh('orders.1', ['status'], undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(2), { timeout: 10_000 });
+          expect((heard[1] as { only: unknown }).only).toEqual(['status']);
+          clock.time += 2 * MINUTE;
+          await rounds(5);
+          expect(levels('error')).toHaveLength(1);
+        });
+
+        it('a logger that throws on the failure line does not stop the poll loop, and leaves no rejection behind', async () => {
+          const { backendA, backendB, gate, rounds } = await watched();
+          const heard: LiveMessage[] = [];
+          const rejected: unknown[] = [];
+          const onRejected = (reason: unknown) => rejected.push(reason);
+
+          process.on('unhandledRejection', onRejected);
+          try {
+            await backendA.listen((message) => heard.push(message));
+            await rounds(2);
+            gate.loggerThrows = true;
+            gate.failing = true;
+            await rounds(3);
+            gate.failing = false;
+            await backendB.refresh('orders.1', null, undefined);
+            await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(rejected).toEqual([]);
+          } finally {
+            process.off('unhandledRejection', onRejected);
+          }
+        });
+
+        it('a listener that throws while the logger throws too does not keep the listeners after it from the message, or the loop from going on', async () => {
+          const { backendA, backendB, gate } = await watched();
+          const heard: LiveMessage[] = [];
+
+          await backendA.listen(() => {
+            throw new Error('listener failed');
+          });
+          await backendA.listen((message) => heard.push(message));
+          gate.loggerThrows = true;
+          await backendB.refresh('orders.1', null, undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+          await backendB.refresh('orders.2', null, undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(2), { timeout: 10_000 });
+          // The publisher's own listeners are told on the spot, and a failing sink does not turn into its error.
+          await expect(backendA.refresh('orders.3', null, undefined)).resolves.toEqual(expect.any(Number));
+          expect(heard).toHaveLength(3);
+        });
+
+        it('a logger that throws on the line about a gap too large to wait for does not keep the cursor from passing it', async () => {
+          const { backendA, connectionsB, gate } = await watched();
+          const heard: LiveMessage[] = [];
+
+          await backendA.listen((message) => heard.push(message));
+          gate.throwing.add('debug');
+          // More ids that never showed up than the backend waits for.
+          await sql`insert into live_hints (id, channel, message, created_at) values (2500, 'orders.1', '{"v":1,"kind":"refresh","channel":"orders.1","only":null}', 1700000000000)`.execute(
+            connectionsB.get(),
+          );
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+          expect(gate.called.debug).toBeGreaterThan(0);
+          await sql`insert into live_hints (id, channel, message, created_at) values (2501, 'orders.2', '{"v":1,"kind":"refresh","channel":"orders.2","only":null}', 1700000000000)`.execute(
+            connectionsB.get(),
+          );
+          await vi.waitFor(() => expect(heard).toHaveLength(2), { timeout: 10_000 });
+        });
+
+        it('a logger whose error line rejects does not stop the poll loop, and leaves no rejection behind', async () => {
+          const { backendA, backendB, gate, rounds } = await watched();
+          const heard: LiveMessage[] = [];
+          const rejected: unknown[] = [];
+          const onRejected = (reason: unknown) => rejected.push(reason);
+
+          process.on('unhandledRejection', onRejected);
+          try {
+            await backendA.listen((message) => heard.push(message));
+            await rounds(2);
+            gate.loggerRejects = true;
+            gate.failing = true;
+            await rounds(3);
+            gate.failing = false;
+            await backendB.refresh('orders.1', null, undefined);
+            await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(rejected).toEqual([]);
+          } finally {
+            process.off('unhandledRejection', onRejected);
+          }
+        });
+
+        it('a logger that throws on the failure line of a prune does not stop the poll loop', async () => {
+          const { backendA, backendB, gate } = await watched();
+          const heard: LiveMessage[] = [];
+          const prune = vi.spyOn(backendA, 'prune').mockRejectedValue(new Error('cannot delete'));
+
+          gate.loggerThrows = true;
+          await backendA.listen((message) => heard.push(message));
+          await vi.waitFor(() => expect(prune).toHaveBeenCalled(), { timeout: 10_000 });
+          await backendB.refresh('orders.1', null, undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+        });
+
+        it('a logger that throws on the warn line of a row that is no message does not keep the next row from being delivered, or fail a poll', async () => {
+          const { backendA, connectionsB, gate, errorLines } = await watched();
+          const heard: LiveMessage[] = [];
+
+          await backendA.listen((message) => heard.push(message));
+          gate.throwing.add('warn');
+          const now = Date.now();
+
+          await sql`insert into live_hints (channel, message, created_at) values ('orders.7', 'not json', ${now}), ('orders.8', '{"v":1,"kind":"refresh","channel":"orders.8","only":null}', ${now})`.execute(
+            connectionsB.get(),
+          );
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+          expect(gate.called.warn).toBeGreaterThan(0);
+          expect(errorLines.filter((line) => line.message.startsWith('Polling'))).toEqual([]);
+        });
+
+        it('a listener that throws something whose text cannot be made is still logged, with the text of its kind', async () => {
+          const { backendB, errorLines, backendA } = await watched();
+          const heard: LiveMessage[] = [];
+
+          await backendA.listen(() => {
+            throw {
+              toString() {
+                throw new Error('no');
+              },
+            };
+          });
+          await backendA.listen((message) => heard.push(message));
+          await backendB.refresh('orders.1', null, undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+          const failed = errorLines.filter((line) => line.message === 'A listener of the live backend failed');
+
+          expect(failed).toHaveLength(1);
+          expect((failed[0]!.context as { exception: string }).exception).toBe('[object Object]');
         });
 
         it('a listener that stops a later one while a message is delivered: the later one does not get that message', async () => {
