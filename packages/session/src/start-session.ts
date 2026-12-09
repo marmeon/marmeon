@@ -1,3 +1,4 @@
+import type { LockLease } from '@marmeon/cache/internal';
 import { Container, Logger, Redactor } from '@marmeon/core';
 import { DOCUMENT_HEADER, LOCATION_HEADER, ParentRequest, ReadOnly, SUBMIT_HEADER } from '@marmeon/http/internal';
 import { HttpError, type HttpContext, type Next } from '@marmeon/router';
@@ -86,9 +87,11 @@ export class StartSession {
 
     const id = ctx.cookies.get(cookie);
     // A route that blocks: one request of this session at a time — from before it is read until it is saved.
-    const lock = ctx.route?.blocking ? await this.#block(ctx, id) : undefined;
+    const lease = ctx.route?.blocking ? await this.#block(ctx, id) : undefined;
 
     try {
+      // Every write of this request starts only while the lock is held.
+      if (lease) this.#session.holdLease(lease);
       await this.#session.start(id);
       // Marked before anything can fail: the error page of an existing session is private too. A session created by this
       // request is marked after its save.
@@ -117,7 +120,7 @@ export class StartSession {
 
       try {
         try {
-          settled = await this.#session.settle({ until: lock?.until });
+          settled = await this.#session.settle();
         } catch (error) {
           // The settlement itself threw (a programming error): nothing of the new session holds, and the browser keeps no id of it.
           this.#expireCookies(ctx, cookie, this.#session.boundCookies, true);
@@ -143,7 +146,7 @@ export class StartSession {
 
       return response!;
     } finally {
-      await lock?.release();
+      await lease?.release();
     }
   }
 
@@ -228,10 +231,10 @@ export class StartSession {
 
   /**
    * The session's lock for a route that `block()`s — taken before the session is read, through the app's cache (atomic
-   * locks), keyed by the session's store key (never its id). Nothing to lock without a session cookie: a new session is
+   * locks), keyed by the session's store key (never its id), and renewed while the request lives. Nothing to lock without a session cookie: a new session is
    * nobody else's.
    */
-  async #block(ctx: HttpContext, id: string | undefined): Promise<{ release(): Promise<boolean>; until: number } | undefined> {
+  async #block(ctx: HttpContext, id: string | undefined): Promise<LockLease | undefined> {
     const blocking = ctx.route?.blocking;
 
     if (!blocking || !id || !SESSION_ID.test(id)) return undefined;
@@ -246,7 +249,9 @@ export class StartSession {
     const lock = this.#container.make(cache.Cache).lock(`session:${sessionKey(id)}`, blocking.lockSeconds);
     const internal = await import('@marmeon/cache/internal');
 
-    if (!(await internal.waitForLock(lock, blocking.waitSeconds))) {
+    const lease = await internal.holdLock(lock, blocking.waitSeconds);
+
+    if (!lease) {
       // Busy longer than the route waits: 423 Locked — the browser may try again. The error page may read the session (who is
       // signed in), never write it.
       await this.#session.start(id);
@@ -254,9 +259,7 @@ export class StartSession {
       throw new HttpError(423, undefined, { 'retry-after': String(Math.ceil(blocking.lockSeconds)) });
     }
 
-    // The write-back stops starting rounds at 80 % of the lock's life: that keeps a distance to the lock's end (past it, the next
-    // blocked request would read the session unsaved), but a round that hangs in the store can still run past it.
-    return { release: () => lock.release(), until: performance.now() + blocking.lockSeconds * 800 };
+    return lease;
   }
 
   /** After the response: now and then, clean up expired sessions — the client does not wait for it. */

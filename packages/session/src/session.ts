@@ -24,6 +24,14 @@ export interface BoundCookie {
   readonly options: Pick<CookieOptions, 'path' | 'domain' | 'secure' | 'sameSite'>;
 }
 
+/** @internal What a `block()` route's lock says to the session: whether it still holds. A write of the session starts only while it does. */
+export interface SessionLease {
+  /** From the clock alone; never throws. */
+  held(): boolean;
+  /** Asks the store, right before a write: whether the lock is still this request's. False when the store cannot say. */
+  confirm(): Promise<boolean>;
+}
+
 /** @internal What `settle()` did — the one answer `StartSession` sets the cookie and runs the after-effects by. */
 export type SessionSettlement =
   | { readonly outcome: 'written'; readonly ended: readonly string[] }
@@ -98,14 +106,13 @@ const OLD_INPUT = OLD_INPUT_KEY; // what `redirect().withInput()` flashes
  * written without pause.
  *
  * The number decides whether a write lands; time only sheds a flood. A flood of requests of one session stretches a write-back
- * to many seconds — longer than a `block()` lock lives, whose request must still be saving when it expires — so after
- * {@link WRITE_BACK_CEILING_MS} no further round starts — or after {@link BLOCKED_WRITE_BACK_MS} on a `block()` route (`settle()` is
- * given `until`, shortly before the lock ends: 80 % of it), whose lock has to cover the route and the saving.
+ * to many seconds, so after {@link WRITE_BACK_CEILING_MS} no further round starts — or after {@link BLOCKED_WRITE_BACK_MS} on a
+ * `block()` route, whose request holds its session's lock until it has saved: a flood must not keep the lock that long.
  */
 const WRITE_BACK_CONFLICTS = 64;
 /** How long (ms from the start of `settle()`) a write-back starts further rounds after a conflict: only a flood gets to it. Checked between rounds — one under way ends. */
 const WRITE_BACK_CEILING_MS = 10_000;
-/** The same on a `block()` route: its lock (10 s by default) has to cover the route and the saving, so 2 s keep the distance to its end. */
+/** The same on a `block()` route, whose request holds its session's lock until it has saved: a flood is shed sooner. */
 const BLOCKED_WRITE_BACK_MS = 2_000;
 
 interface FlashState {
@@ -146,6 +153,7 @@ export class Session {
   #foreignId: string | undefined;
   /** The last `save()` met concurrent writes on every attempt and gave up. */
   #abandoned = false;
+  #lease: SessionLease | undefined;
   readonly #obsolete: string[] = [];
   /** Set for a read-only request (an island): asked before every write. */
   #permit: ((what: string) => boolean) | undefined;
@@ -816,12 +824,14 @@ export class Session {
    * overtook this request stays (`gone`) — writing the old session back would undo it. A `conflict` (another request
    * wrote meanwhile) is read again and merged ({@link mergeSession}). When ending an old id fails, the new id is not
    * written. A session other requests keep writing is given up (`abandoned`, nothing written) after 64 lost races in a row, or
-   * once 10 s have passed since this call. With a finite `until` (what a `block()` route passes: a `performance.now()` time shortly
-   * before the end of the route's lock, 80 % of it) the limit is 2 s, or `until` if that comes first; a non-finite `until` counts as none.
+   * once 10 s have passed since this call — 2 s on a `block()` route. On a `block()` route ({@link holdLease}) the lock must be held
+   * and confirmed by the store right before each write of the new session or the write-back; a lost lock is the `failed` outcome (an
+   * error that says so), and nothing more is written. Old ids of a sign-in or sign-out are destroyed all the same: a destroy never undoes
+   * another request's write.
    * See `docs/session.md#how-sessions-are-stored`.
    * @internal
    */
-  async settle({ until }: { readonly until?: number } = {}): Promise<SessionSettlement> {
+  async settle(): Promise<SessionSettlement> {
     this.#ensureStarted();
     this.#abandoned = false;
     this.#ended = [];
@@ -845,9 +855,7 @@ export class Session {
       if (this.#loaded && !rotation) {
         const written = await this.#writeBack(
           lifetime,
-          until !== undefined && Number.isFinite(until)
-            ? Math.min(performance.now() + BLOCKED_WRITE_BACK_MS, until)
-            : performance.now() + WRITE_BACK_CEILING_MS,
+          performance.now() + (this.#lease ? BLOCKED_WRITE_BACK_MS : WRITE_BACK_CEILING_MS),
         );
 
         return written ? { outcome: 'written', ended: [] } : { outcome: 'not-written', ended: [], abandoned: this.#abandoned };
@@ -868,7 +876,9 @@ export class Session {
 
       if (failure) return this.#failed(failure.error, rotation, this.#ended);
       if (!this.persists) return { outcome: 'not-written', ended: [...this.#ended], abandoned: false };
-      for (let attempt = 1; (await this.#write(undefined, lifetime)) !== 'written'; attempt++) {
+      for (let attempt = 1; ; attempt++) {
+        await this.#assertLease();
+        if ((await this.#write(undefined, lifetime)) === 'written') break;
         // The key is taken (an expired session's, or a 240-bit id that collided): another id — never over a stored session.
         if (attempt === 3)
           throw new Error(
@@ -889,6 +899,31 @@ export class Session {
     return [...this.#bound.values()];
   }
 
+  /**
+   * Gives the session its `block()` lock: from now on each write starts only while `lease` holds. `StartSession` calls it before
+   * `start()`, once.
+   * @internal
+   */
+  holdLease(lease: SessionLease): void {
+    if (this.#lease) throw new Error('A session holds one lease for its request.');
+    this.#lease = lease;
+  }
+
+  /**
+   * Right before a write of this request's session on a `block()` route: the lock must still be held, and the store must say so.
+   * A lost lock throws, which `settle()` answers with `failed` — nothing of this request is written, and the browser keeps no id
+   * of it.
+   */
+  async #assertLease(): Promise<void> {
+    const lease = this.#lease;
+
+    if (lease === undefined) return;
+    if (lease.held() && (await lease.confirm().catch(() => false))) return;
+    throw new Error(
+      'The session was not saved: this request lost its Route.block() lock before saving it, so another request may have changed the session.',
+    );
+  }
+
   #failed(error: unknown, rotation: boolean, ended: readonly string[]): SessionSettlement {
     this.#failure = { error, rotation };
 
@@ -902,6 +937,8 @@ export class Session {
 
   async #writeBack(lifetime: number, deadline: number): Promise<boolean> {
     for (let attempt = 1; ; attempt++) {
+      await this.#assertLease();
+
       const result = await this.#write(this.#version, lifetime);
 
       if (result === 'written') return true;

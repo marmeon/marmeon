@@ -230,14 +230,24 @@ export class Lock {
  * when this is `true` and has to release it.
  */
 export async function waitForLock(lock: Lock, wait: Duration): Promise<boolean> {
+  return (await takeLock(lock, wait)) !== undefined;
+}
+
+/**
+ * Like {@link waitForLock}, but says when the successful attempt began: `performance.now()` read right before its `get()`, so
+ * the lock lives at least `lock.seconds` from the returned time (the store computes the expiry after it). `undefined` when the
+ * lock stayed held for `wait`.
+ */
+export async function takeLock(lock: Lock, wait: Duration): Promise<number | undefined> {
   const deadline = performance.now() + durationToSeconds(wait) * 1000;
 
-  while (!(await lock.get())) {
-    if (performance.now() + 250 > deadline) return false;
+  for (;;) {
+    const since = performance.now();
+
+    if (await lock.get()) return since;
+    if (performance.now() + 250 > deadline) return undefined;
     await sleep(250);
   }
-
-  return true;
 }
 
 /** A span → an expiry by `clock`; undefined = never. */

@@ -428,15 +428,15 @@ import { defineRoutes, everyone } from '@marmeon/http';
 import { SocialCallbackController } from './controllers/SocialCallbackController.ts';
 
 export default defineRoutes((Route) => {
-  Route.authorize(everyone).get('/auth/:provider/callback', SocialCallbackController).name('auth.social.callback').block({ lock: { minutes: 1 }, wait: { seconds: 10 } });
+  Route.authorize(everyone).get('/auth/:provider/callback', SocialCallbackController).name('auth.social.callback').block();
 });
 ```
 
 The code works once at the provider, but two callbacks that reach the server together can both take the flow from a session before either
 stores it. [`block()`](routing.md#one-request-at-a-time) runs the requests of one session one after another, so the second finds no flow. A
-second request waits up to `wait`, here 10 seconds, and then answers `423`; without `wait` it waits as long as `lock`. The lock needs the
-cache's atomic locks. It must outlast a callback: the token request, the profile and a discovery can take 10 seconds each, so the default
-lock of 10 seconds is too short, and a crashed request holds it for that long.
+second request waits up to `wait` (10 seconds by default) and then answers `423`. The lock needs the cache's atomic locks. A running
+callback renews its lock, so a slow token request, profile or discovery does not let the second request in. `lock` (10 seconds by
+default) only sets how long the lock of a callback that crashed keeps its session blocked.
 
 `callback()` throws, and does not answer, when the app is set up wrongly. It throws a `TypeError` for options of the wrong form. It throws an
 `OAuthSetupError` with the code `A10` ([error codes](errors.md#server-error-codes)) when there is no session package, or no usable callback
