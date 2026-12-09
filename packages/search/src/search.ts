@@ -1,4 +1,4 @@
-import { afterCommit, err, ok, type Resolver, type Result } from '@marmeon/core';
+import { afterCommit, err, inTransaction, ok, type Resolver, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { Connections, Database, sql, type PageMeta, type Paginated } from '@marmeon/database';
 import type { DriverQuery, SearchDriver, SearchFailure, SearchKey, StoredDocument } from './driver.ts';
@@ -604,6 +604,10 @@ export class Search {
    * a row that is gone, or that `includes()` refuses, is removed. An unregistered index, rows and keys in one list, an invalid key, a
    * key the database matched in another spelling or a document `toDocument()` returns broken is a `TypeError`. A document too long for
    * Postgres (`docs/full-text-search.md#postgres`) and rows that change at each of three writes after the commit throw an `Error`.
+   * Rows that change at each of the three writes first lose the documents the last read found gone, refused by `includes()`
+   * or changed, so such a row is missing until the next `index()`; if that delete fails too, the call throws an `AggregateError` of
+   * both errors. Outside a transaction, with a driver that writes after the commit, every batch is tried first, then one failure is
+   * thrown as it is and several as an `AggregateError`.
    * In a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, a driver that writes in the transaction is called after the commit,
    * in a transaction of search's own. What fails then, the errors of the read included, is thrown by the `transaction()` call that
    * committed, as an `Error` of search without `code` whose `cause` is the failure; the documents of the keys not written are removed
@@ -626,25 +630,41 @@ export class Search {
       return;
     }
 
+    // Asked once: after a failure the frame may be finished, and asking again would throw in place of the error.
+    const inside = inTransaction();
+    // Outside a transaction a batch that fails must not keep the later batches from being written, as in remove(); in one, the error
+    // of a read is thrown at once and the writes come after the commit.
+    const failures: unknown[] = [];
+
     for (const batch of batches(keys)) {
       if (driver.writes === 'queue') await this.#queue(info, batch);
       else {
-        const first = await this.#parts.reader.read(Index, batch);
+        try {
+          const first = await this.#parts.reader.read(Index, batch);
 
-        // Read again after the write, and written again while the rows changed, as the job does: a slower write of an older read
-        // that lands after this one would otherwise leave the older state in the index.
-        await afterCommit(async () => {
-          await reconcile(first, {
-            write: (found) => write(driver, info, found),
-            read: () => this.#parts.reader.read(Index, batch),
-            exhausted: () =>
-              new Error(
-                `The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.index() wrote them after the commit; call it again.`,
-              ),
+          // Read again after the write, and written again while the rows changed, as the job does: a slower write of an older read
+          // that lands after this one would otherwise leave the older state in the index.
+          await afterCommit(async () => {
+            await reconcile(first, {
+              write: (found) => write(driver, info, found),
+              read: () => this.#parts.reader.read(Index, batch),
+              exhausted: () =>
+                new Error(
+                  `The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.index() wrote them after the commit; call it again.`,
+                ),
+            });
           });
-        });
+        } catch (error) {
+          // In the transaction of the app the read of a batch runs now: its error ends the call, as it always did.
+          if (inside) throw error;
+          failures.push(error);
+        }
       }
     }
+
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1)
+      throw new AggregateError(failures, `${failures.length} batches of search.index() failed; the others are written.`);
   }
 
   /**
@@ -801,7 +821,7 @@ export class Search {
    * runs, so a row that still exists and belongs comes back. With a driver that writes after the commit, `remove()` reads the rows
    * again after its delete and writes such a row back too. That read throws what `index()` throws, for example a `TypeError` for a
    * key in another spelling or a broken `toDocument()`, or the error of `source()` or the database; the delete is written by then.
-   * Rows that change at each of three writes throw an `Error`. When the call throws after it wrote a document back, it deletes the
+   * Rows that change at each of three writes throw an `Error`, after the delete of the documents the last read found gone, refused or changed; if that delete fails too, the batch throws an `AggregateError` of both errors. When the call throws after it wrote a document back, it deletes the
    * documents of the batch again, so a row that still exists and belongs is missing until the next `index()`; if that delete fails
    * too, the batch throws an `AggregateError` of both errors. Outside a transaction every batch is tried first, then one failure
    * is thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that

@@ -54,17 +54,17 @@ describe('reconcile()', () => {
     expect(written[1]).toBe(second);
   });
 
-  it('throws what exhausted() returned after the last of its writes, without a hook after it', async () => {
+  it('throws what exhausted() returned after the delete that follows its last write, with the hook before it', async () => {
     const reads = [result('1'), result('2'), result('3')];
     const { steps, events, written, exhausted } = script(reads);
     const first = result('0');
 
     await expect(reconcile(first, steps)).rejects.toBe(exhausted);
-    expect(written).toEqual([first, reads[0], reads[1]]);
-    expect(events.filter((event) => event === 'write')).toHaveLength(MAX_WRITES);
+    expect(written).toEqual([first, reads[0], reads[1], { documents: [], removed: [1], failed: [] }]);
+    expect(events.filter((event) => event === 'write')).toHaveLength(MAX_WRITES + 1);
     expect(events.filter((event) => event === 'read')).toHaveLength(MAX_WRITES);
-    expect(events.filter((event) => event === 'beforeRewrite')).toHaveLength(MAX_WRITES - 1);
-    expect(events.at(-1)).toBe('read');
+    expect(events.filter((event) => event === 'beforeRewrite')).toHaveLength(MAX_WRITES);
+    expect(events.slice(-3)).toEqual(['read', 'beforeRewrite', 'write']);
   });
 
   it('stops before the read when afterWrite throws, and passes its error on', async () => {
@@ -104,6 +104,115 @@ describe('reconcile()', () => {
 
     await expect(reconcile(result('A'), steps)).rejects.toBe(late);
     expect(events).toEqual(['write', 'afterWrite', 'read']);
+  });
+
+  describe('when it gives up on a read that differed', () => {
+    const gone = (title: string, ...removed: number[]): ReadResult => ({ ...result(title), removed });
+    const withFilter = (key: number, audience: string): ReadResult['documents'][number] => ({
+      key,
+      locale: null,
+      fields: { title: `T${key}` },
+      filters: { audience },
+    });
+    const only = (...documents: ReadResult['documents']): ReadResult => ({ documents, removed: [], failed: [] });
+
+    it('writes the removals of the last read before it throws what exhausted() returned', async () => {
+      const reads = [result('1'), result('2'), gone('3', 7, 8)];
+      const { steps, events, written, exhausted } = script(reads);
+
+      await expect(reconcile(result('0'), steps)).rejects.toBe(exhausted);
+      expect(written).toHaveLength(MAX_WRITES + 1);
+      expect(written.at(-1)?.documents).toEqual([]);
+      expect(written.at(-1)?.removed).toEqual(expect.arrayContaining([7, 8, 1]));
+      expect(events.slice(-3)).toEqual(['read', 'beforeRewrite', 'write']);
+    });
+
+    it('writes nothing when beforeRewrite throws after a read with removals, and passes its error on', async () => {
+      const late = new Error('late');
+      const { steps, events, written } = script([gone('B', 5)], {
+        beforeRewrite: () => {
+          throw late;
+        },
+      });
+
+      await expect(reconcile(result('A'), steps)).rejects.toBe(late);
+      expect(written).toHaveLength(1);
+      expect(events).toEqual(['write', 'afterWrite', 'read']);
+    });
+
+    it('writes no delete after the last write when beforeRewrite throws, and throws its error instead of exhausted()', async () => {
+      const late = new Error('late');
+      let calls = 0;
+      const { steps, written } = script([result('1'), result('2'), gone('3', 7)], {
+        beforeRewrite: () => {
+          if (++calls === MAX_WRITES) throw late;
+        },
+      });
+
+      await expect(reconcile(result('0'), steps)).rejects.toBe(late);
+      expect(written).toHaveLength(MAX_WRITES);
+    });
+
+    it('does not call beforeRewrite for the last read when there is nothing to delete', async () => {
+      const late = new Error('late');
+      let calls = 0;
+      const doc = (title: string) => withFilter(1, title);
+      const reads = [only(doc('Y')), only(doc('T')), only(doc('T'), withFilter(2, 'public'))];
+      const { steps, written, exhausted } = script(reads, {
+        beforeRewrite: () => {
+          if (++calls === MAX_WRITES) throw late;
+        },
+      });
+
+      await expect(reconcile(only(doc('X')), steps)).rejects.toBe(exhausted);
+      expect(calls).toBe(MAX_WRITES - 1);
+      expect(written).toHaveLength(MAX_WRITES);
+    });
+
+    it('throws an AggregateError of both when the delete fails', async () => {
+      const broken = new Error('broken');
+      let writes = 0;
+      const { steps, exhausted } = script([result('1'), result('2'), gone('3', 7)], {
+        write: async () => {
+          if (++writes > MAX_WRITES) throw broken;
+        },
+      });
+      const error = await reconcile(result('0'), steps).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(AggregateError);
+      expect((error as AggregateError).errors).toEqual([exhausted, broken]);
+    });
+
+    it('deletes the key whose document changed in the last read, and keeps out the ones that are the same', async () => {
+      const reads = [
+        only(withFilter(1, 'public'), withFilter(2, 'public')),
+        only(withFilter(1, 'members'), withFilter(2, 'public')),
+        only(withFilter(1, 'staff'), withFilter(2, 'public')),
+      ];
+      const { steps, written } = script(reads);
+
+      await expect(reconcile(only(withFilter(1, 'x'), withFilter(2, 'public')), steps)).rejects.toThrow('exhausted');
+      expect(written.at(-1)).toEqual({ documents: [], removed: [1], failed: [] });
+    });
+
+    it('deletes nothing for keys that match in the last read, filters in another key order included, and for a row that appeared', async () => {
+      const doc = (title: string, filters: Record<string, string>): ReadResult['documents'][number] => ({
+        key: 1,
+        locale: null,
+        fields: { title },
+        filters,
+      });
+      const reads = [
+        only(doc('Y', { a: '1', b: '2' })),
+        only(doc('T', { a: '1', b: '2' })),
+        only(doc('T', { b: '2', a: '1' }), withFilter(2, 'public')),
+      ];
+      const { steps, written, exhausted } = script(reads);
+
+      await expect(reconcile(only(doc('X', { a: '1', b: '2' })), steps)).rejects.toBe(exhausted);
+      // Key 2 was never written and key 1 is the same in every read: no delete follows the three writes.
+      expect(written).toHaveLength(MAX_WRITES);
+    });
   });
 });
 

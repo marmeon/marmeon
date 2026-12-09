@@ -554,7 +554,7 @@ describe('Search on a driver that writes after the commit', () => {
     expect(driver.calls.filter((call) => call.method === 'upsert')).toHaveLength(3);
   });
 
-  it('fails the call when the rows change at each of three writes after the commit, and leaves the last write in the index', async () => {
+  it('fails the call when the rows change at each of three writes after the commit, and leaves no document of the row that changed again', async () => {
     const { search, driver, connections } = await start('after-commit');
 
     await insertPage(connections, { id: 1 });
@@ -571,7 +571,7 @@ describe('Search on a driver that writes after the commit', () => {
       'The rows of "pages" changed each of the 3 times search.index() wrote them after the commit; call it again.',
     );
     expect(count).toBe(3);
-    expect((await driver.documents('pages'))[0]?.fields.title).toBe('Title 2');
+    expect(await driver.documents('pages')).toEqual([]);
   });
 
   it('removes after the commit only', async () => {
@@ -835,7 +835,8 @@ describe('Search on a driver that writes after the commit', () => {
     expect(writes).toBe(3);
     // The last write-back is not confirmed, so the call deletes the documents again.
     expect(await keys(driver)).toEqual([]);
-    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete', 'upsert', 'upsert', 'delete']);
+    // The delete of the documents that changed, then the call's own delete of the batch it could not confirm.
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete', 'upsert', 'upsert', 'delete', 'delete']);
   });
 });
 

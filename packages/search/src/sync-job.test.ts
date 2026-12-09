@@ -20,12 +20,17 @@ interface PageRow {
   title: string;
 }
 
+/** Runs inside `source()`, so a test acts while the job reads its rows. */
+const hooks: { onSource?: () => void } = {};
+
 class PageIndex extends SearchIndex<PageRow> {
   static readonly index = 'pages';
   static readonly key = 'id';
   static readonly fields = { title: 'highest' } as const;
 
   source(db: Database) {
+    hooks.onSource?.();
+
     return (db as unknown as Connection<{ pages: PageRow }>).selectFrom('pages').select(['id', 'title']);
   }
 
@@ -42,6 +47,7 @@ class MemoryProvider {
 const running: Application[] = [];
 
 afterEach(async () => {
+  hooks.onSource = undefined;
   for (const app of running.splice(0)) await app.shutdown();
 });
 
@@ -86,14 +92,14 @@ async function start() {
   };
 }
 
-function context(signal = new AbortController().signal): JobContext & { failed: unknown[] } {
+function context(signal = new AbortController().signal, attempt = 1): JobContext & { failed: unknown[] } {
   const failed: unknown[] = [];
 
   return {
     failed,
     id: 'job-1',
     name: SyncSearchDocuments.job,
-    attempt: 1,
+    attempt,
     tries: SyncSearchDocuments.tries,
     queue: 'default',
     connection: 'sync',
@@ -176,7 +182,7 @@ describe('the job marmeon.search.sync', () => {
     expect(await driver.documents('pages')).toEqual([]);
   });
 
-  it('fails the attempt after three writes when the rows change every time, and leaves the newest write', async () => {
+  it('fails the attempt after three writes when the rows change every time, and leaves no document of a row it cannot vouch for', async () => {
     const { app, connections, driver } = await start();
 
     await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
@@ -193,7 +199,109 @@ describe('the job marmeon.search.sync', () => {
       'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
     );
     expect(writes).toBe(3);
-    expect((await driver.documents('pages')).map((document) => document.fields)).toEqual([{ title: 'Title 2' }]);
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('deletes the document of a row that is gone in the last read before it fails the attempt', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const store = driver.upsert.bind(driver);
+    let writes = 0;
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      writes++;
+      if (writes < 3) await sql`update pages set title = ${`Title ${writes}`} where id = 1`.execute(connections.get());
+      else await sql`delete from pages where id = 1`.execute(connections.get());
+    };
+
+    await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
+      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
+    );
+    expect(driver.calls.at(-1)).toMatchObject({ method: 'delete' });
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('still deletes the document of a gone row when the signal aborts while the job reads again, and fails after that write', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const timeout = new AbortController();
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      await sql`delete from pages where id = 1`.execute(connections.get());
+      // After the write and its hook: the signal aborts during the read that follows. Only the deadline stops a further write.
+      hooks.onSource = () => timeout.abort();
+    };
+
+    await expect(
+      app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context(timeout.signal)),
+    ).rejects.toThrow('The job for "pages" ran out of time after writing its rows; it tries again.');
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('says no attempt follows when the last attempt runs out of time', async () => {
+    const { app, connections } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+    const timeout = new AbortController();
+
+    timeout.abort();
+    await expect(
+      app.container
+        .make(SyncSearchDocuments)
+        .handle({ index: 'pages', keys: [1] }, context(timeout.signal, SyncSearchDocuments.tries)),
+    ).rejects.toThrow(
+      /ran out of time after writing its rows; no attempt follows, so a document of its keys can stay until their next search\.index\(\), or a rebuild \(for a deleted row only with a driver that has swap\(\)\)\./,
+    );
+  });
+
+  it('says no attempt follows when the rows change at each write of the last attempt', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const store = driver.upsert.bind(driver);
+    let writes = 0;
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      await sql`update pages set title = ${`Title ${++writes}`} where id = 1`.execute(connections.get());
+    };
+
+    await expect(
+      app.container
+        .make(SyncSearchDocuments)
+        .handle({ index: 'pages', keys: [1] }, context(undefined, SyncSearchDocuments.tries)),
+    ).rejects.toThrow(
+      /the attempt fails, and no attempt follows, so a document of its keys can stay until their next search\.index\(\)/,
+    );
+  });
+
+  it('starts no delete of a gone row once the job would outlast its timeout', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const clock = new TestClock();
+
+    clock.freeze();
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      // The write takes 35 seconds and the row is gone meanwhile: the delete would end past the 60 seconds.
+      clock.travel(35);
+      await sql`delete from pages where id = 1`.execute(connections.get());
+    };
+
+    app.container.instance(Clock, clock);
+    await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
+      'The job for "pages" ran out of time after writing its rows; it tries again.',
+    );
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
   });
 
   it('stops after a write once the job ran out of time, rather than read and write again', async () => {
