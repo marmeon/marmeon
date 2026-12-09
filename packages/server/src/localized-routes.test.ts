@@ -156,6 +156,27 @@ describe('Route.localized() on the server', () => {
     }
   });
 
+  it('starts with a route whose first segment is the Kelvin sign and o: it is no spelling of the locale ko', async () => {
+    const kelvin = String.fromCodePoint(0x212a);
+    const { application, create } = await kernelFor(
+      openRoutes((Route) => {
+        Route.localized().get('/about', () => 'about');
+        Route.get(`/${kelvin}o/page`, () => 'page');
+      }),
+      locales(['en', 'ko']),
+    );
+
+    try {
+      const kernel = create();
+      const response = await kernel.request(`/${encodeURIComponent(kelvin)}o/page`);
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('page');
+    } finally {
+      await application.shutdown();
+    }
+  });
+
   it('stops the start for a fallback without localized() under a locale', async () => {
     const { application, create } = await kernelFor(
       openRoutes((Route) => {
@@ -350,6 +371,52 @@ describe('Route.localized() on the server — the default locale without a prefi
       ).toBeUndefined();
     },
   );
+
+  it('starts with a localized route and a localized fallback whose first segment is the Kelvin sign and o: no spelling of ko', async () => {
+    const kelvin = String.fromCodePoint(0x212a);
+
+    for (const routes of [
+      openRoutes((Route) => void Route.localized().get(`/${kelvin}o/page`, () => 'x')),
+      openRoutes(
+        (Route) =>
+          void Route.localized()
+            .prefix(`/${kelvin}o`)
+            .fallback(() => 'x'),
+      ),
+    ])
+      expect((await start(routes, withDefault('en', ['en', 'ko']))).error).toBeUndefined();
+
+    // Without the mode the variant of the fallback without a locale is the one checked.
+    expect(
+      (
+        await start(
+          openRoutes(
+            (Route) =>
+              void Route.localized()
+                .prefix(`/${kelvin}o`)
+                .fallback(() => 'x'),
+          ),
+          withDefault(undefined, ['en', 'ko']),
+        )
+      ).error,
+    ).toBeUndefined();
+  });
+
+  it('stops the start for a localized fallback under the prefix of a locale, in any ASCII case', async () => {
+    const { error } = await start(
+      openRoutes(
+        (Route) =>
+          void Route.localized()
+            .prefix('/KO')
+            .fallback(() => 'x'),
+      ),
+      withDefault(undefined, ['en', 'ko']),
+    );
+
+    expect(error?.message).toMatch(
+      /\[marmeon:H9\] GET .*\(Route\.localized\(\)\.fallback\(\)\) answers the address without a locale/,
+    );
+  });
 
   it('does not refuse a parameter in the first place: /:slug and a fallback at the root start', async () => {
     expect(
