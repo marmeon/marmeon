@@ -681,6 +681,134 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     });
   }, 30_000);
 
+  describe('reserveAny that leaves queues out', () => {
+    /** A driver on a connection that records every `select` it runs; call it before the first push. */
+    async function recording(queue: MysqlQueue & { target: MysqlTarget }) {
+      const reads: string[] = [];
+      const driver = new DatabaseQueueDriver(
+        {
+          db: watched(queue.connections!.get(), {
+            after: async (text) => {
+              if (text.startsWith('select')) reads.push(text);
+            },
+          }),
+          driver: 'mysql',
+        },
+        { retryAfterSeconds: 90, clock: queue.clock },
+      );
+
+      // A first claim on the empty table runs the driver's one-time checks of the table; what they read is not what the tests look at.
+      await driver.reserveAny(['paused']);
+      reads.length = 0;
+
+      return { driver, reads };
+    }
+
+    // The two picks of `reserveAny` with `except`, as the driver's statements read: a plain read, no placeholder where a lock would stand.
+    const expiredPick = /^select id from jobs where reserved_at <= .* limit 1$/s;
+    const duePick = /^select id from jobs where reserved_at is null and available_at <= .* limit 1$/s;
+
+    it('takes an expired claim first, then the job that became due first, then the lowest id, and never a job of a queue it leaves out', async () => {
+      await withQueue(async ({ driver, clock, connections }) => {
+        clock.freeze();
+        await driver.push('paused', 'paused expired', 0);
+        await driver.push('paused', 'paused due', 0);
+        await driver.push('a', 'j3 late', 5);
+        await driver.push('b', 'j4 early', 1);
+        await driver.push('a', 'j5 early too', 1);
+        await driver.push('b', 'j6 expired', 0);
+        await sql`update jobs set reserved_at = 1000 where payload in ('paused expired', 'j6 expired')`.execute(
+          connections!.get(),
+        );
+        clock.travel({ seconds: 10 });
+        const taken: (string | undefined)[] = [];
+
+        for (let n = 0; n < 5; n += 1) taken.push((await driver.reserveAny!(['paused']))?.payload);
+        expect(taken).toEqual(['j6 expired', 'j4 early', 'j5 early too', 'j3 late', undefined]);
+        expect((await driver.counts!('paused')).reserved, 'the left-out queue was not touched').toBe(1);
+      });
+    }, 30_000);
+
+    it('reads no row of a queue it leaves out with a lock: two picks without a lock, and a lock only on the row of the pick, by its id', async () => {
+      await withQueue(async (queue) => {
+        const { driver, reads } = await recording(queue);
+
+        await queue.driver.pushMany!([
+          ...Array.from({ length: 100 }, (_, n) => ({ queue: 'paused', payload: `paused ${n}`, delaySeconds: 0 })),
+          { queue: 'live', payload: 'live', delaySeconds: 0 },
+        ]);
+        await sql`analyze table jobs`.execute(queue.connections!.get());
+
+        expect((await driver.reserveAny(['paused']))?.payload).toBe('live');
+        expect(reads, 'the expired pick, the due pick, the lock by id').toHaveLength(3);
+        expect(reads[0], 'the expired pick').toMatch(expiredPick);
+        expect(reads[1], 'the due pick').toMatch(duePick);
+        expect(reads[2], 'the lock by the id of the pick').toMatch(lockPicked);
+        for (const pick of reads.slice(0, 2)) expect(pick, 'no lock on a pick').not.toMatch(/for (update|share)/);
+      });
+    }, 30_000);
+
+    it('finds nothing when only jobs of the queues it leaves out wait, and locks no row to find out', async () => {
+      await withQueue(async (queue) => {
+        const { driver, reads } = await recording(queue);
+
+        await queue.driver.pushMany!(
+          Array.from({ length: 100 }, (_, n) => ({ queue: 'paused', payload: `paused ${n}`, delaySeconds: 0 })),
+        );
+        await sql`analyze table jobs`.execute(queue.connections!.get());
+
+        expect(await driver.reserveAny(['paused'])).toBeUndefined();
+        expect(reads, 'the expired pick and the due pick').toHaveLength(2);
+        expect(reads[0]).toMatch(expiredPick);
+        expect(reads[1]).toMatch(duePick);
+      });
+    }, 30_000);
+
+    it('picks again without a job another worker holds: the next job in order, after a lock by id that found the first pick held', async () => {
+      await withQueue(async (queue) => {
+        const { clock } = queue;
+        const { driver, reads } = await recording(queue);
+
+        clock.freeze();
+        await queue.driver.push('paused', 'paused free', 0);
+        await queue.driver.push('q', 'held 1', 0);
+        await queue.driver.push('q', 'j3 late', 5);
+        await queue.driver.push('q', 'j4 early', 1);
+        clock.travel({ seconds: 10 });
+        await whileHeld(queue, async () => {
+          expect((await driver.reserveAny(['paused']))?.payload).toBe('j4 early');
+        });
+        expect(
+          reads.filter((text) => lockPicked.test(text)),
+          'the lock of the held job, then of the next',
+        ).toHaveLength(2);
+      });
+    }, 30_000);
+
+    it('takes the first job it can lock once its picks ran out: an expired claim before a due job', async () => {
+      await withQueue(async (queue) => {
+        const { clock, connections } = queue;
+        const { driver, reads } = await recording(queue);
+
+        clock.freeze();
+        for (let n = 1; n <= PICK_ATTEMPTS; n += 1) await queue.driver.push('q', `held ${n}`, 0);
+        await queue.driver.push('paused', 'paused', 0);
+        await queue.driver.push('q', 'j6 due', 0);
+        await queue.driver.push('q', 'j7 expired', 0);
+        await sql`update jobs set reserved_at = 1000 where payload like 'held%'`.execute(connections!.get());
+        await sql`update jobs set reserved_at = 2000 where payload = 'j7 expired'`.execute(connections!.get());
+        clock.travel({ seconds: 10 });
+        await whileHeld(queue, async () => {
+          // The four picks go to the expired claims that are held; then the locking reads see the free expired claim first, not the due job.
+          expect((await driver.reserveAny(['paused']))?.payload).toBe('j7 expired');
+          expect(reads.filter((text) => lockPicked.test(text))).toHaveLength(PICK_ATTEMPTS);
+          expect((await driver.reserveAny(['paused']))?.payload).toBe('j6 due');
+          expect(await driver.reserveAny(['paused'])).toBeUndefined();
+        });
+      });
+    }, 30_000);
+  });
+
   it('holds a different row in each of several claims that are open at once: they do not wait for each other (skip locked)', async () => {
     await withQueue(async ({ target, driver, clock }) => {
       const workers = 5;
@@ -861,6 +989,23 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           });
       });
     });
+
+    it("takes a job committed after the snapshot of the app's transaction at REPEATABLE READ with reserveAny that leaves a queue out: a pick that finds nothing asks the locking reads", async () => {
+      await withQueue(async ({ connections, driver, clock }) => {
+        const claimer = new DatabaseQueueDriver({ db: connections!.get(), driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+
+        await connections!
+          .get<any>()
+          .transaction()
+          .setIsolationLevel('repeatable read')
+          .execute(async (trx: Connection<any>) => {
+            await sql`select count(*) from jobs`.execute(trx);
+            await driver.push('paused', 'late paused', 0);
+            await driver.push('q', 'late', 0);
+            expect((await claimer.using(trx).reserveAny(['paused']))?.payload).toBe('late');
+          });
+      });
+    }, 30_000);
   });
 
   describe('when InnoDB makes a statement or a claim a deadlock victim', () => {
