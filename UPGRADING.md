@@ -3,6 +3,180 @@
 This page lists every change between one version and the next that an app has to act on: how likely it is to affect your app, what to do, and the way back where there is one. The
 [release policy](docs/releases.md#what-a-version-promises) says what a version promises.
 
+## Upgrading to 1.4.0 from 1.3.0
+
+### Security hardening
+
+#### Low: A limiter that answers without a valid limit fails, and a limit key must be a string
+
+*Likelihood of impact: low — apps whose `throttle()` or live-validation limiter can return an empty list, and code that passes `Infinity` to a `Limit` factory or a key that is not a string to `by()`.*
+
+A limiter now has its answer checked once, before a route or a live validation counts anything. A limiter that returns an empty list `[]`, a list inside a list, a plain object with the fields of a `Limit`, or a `Limit` whose numbers were changed afterwards fails the request with a `TypeError` that names the limiter, and the error page answers 500. An empty list used to mean "no limit" without a word. `Limit.perMinute(Infinity)` and the other factories throw a `TypeError` too: infinity is only `Limit.none()`. `Limit.by()` throws a `TypeError` for a key that is not a string. Called from JavaScript, `by(undefined)` used to become the limit without a key, one counter for every client, and `by(42)` counted under `"42"`. Return `Limit.none()` where you meant no limit, instead of `[]` or a `Limit[]` that turns out empty at run time, and build the key as `String(ctx.user?.id ?? clientKey(ctx.ip))`. There is no way back. See [defining limiters](docs/rate-limiting.md#defining-limiters) and [live validations](docs/rate-limiting.md#live-validations).
+
+#### Low: A relation callback that joins the outer table under its name is refused
+
+*Likelihood of impact: low — apps whose `with()`, `withCount()`, `whereHas()`, `whereDoesntHave()` or `withRelation()` callback joins a table, a derived table or raw SQL under the name of the table the relation is loaded for.*
+
+A relation callback that joins a table under the name of the table the relation is loaded for (`db.selectFrom('users').whereHas('posts', (q) => q.innerJoin('users', …))`) now throws an error that names the relation and the join, before the query runs. The same holds for a derived table with that alias, for a pivot named like the outer table, and for a join whose raw SQL may spell the outer name, also under another alias: a query builder subquery is not read, raw SQL is. Before, SQL read the relation's link to the outer row as that join, so `whereHas()` could keep every row, `whereDoesntHave()` none, and `with()` could load the rows of another outer row. Give the joined source another alias (`innerJoin('users as author', …)`) and refer to it by that alias, or use a query builder subquery. A relation of a table to itself is unaffected. There is no way back. See [filtering by relations](docs/queries.md#filtering-by-relations).
+
+#### Low: A relation callback with a union is refused in with() and withRelation()
+
+*Likelihood of impact: low — apps whose `with()` or `withRelation()` callback ends in `union()` or `unionAll()`.*
+
+`with()` and `withRelation()` now throw an error that names the relation and the union before the query runs, as `withCount()`, `whereHas()` and `whereDoesntHave()` already did. Before, the link to the outer row and the filter for soft-deleted rows went on the first select only, so the rows of the other select, soft-deleted ones included, came with every outer row. In `with()` and `withRelation()`, `intersect()` and `except()` still work; a `union()` inside one of their selects is refused. Leave the union out and filter with `where()`, or load the other rows in a query of their own. There is no way back. See [loading a relation](docs/queries.md#loading-a-relation).
+
+#### Medium: Discovery registers only the packages your package.json lists
+
+*Likelihood of impact: medium — apps that rely on the providers, pages or texts of a package that only another package brings.*
+
+Discovery used to register every installed package with a `marmeon` field, also one that was installed only because another package depends on it. It now registers the providers, pages and texts of the packages your app lists in its own `package.json`, under `dependencies`, `optionalDependencies`, `peerDependencies` or `devDependencies`, and imports a package you do not list only where a package you list injects one of its classes or tokens from its `dependencies`, `peerDependencies` or `optionalDependencies`. Packages made with `create-marmeon` list theirs already. For a package that you rely on and do not list, such as `@marmeon/encryption` (it comes with `@marmeon/http`), `@marmeon/session` and `@marmeon/database` (they come with `@marmeon/auth`) or `@marmeon/fetch` (it comes with `@marmeon/oauth`), the app says so in a warning at its start and names what to add; first-party features refuse with their own error instead of running without it. Run `pnpm marmeon add <package>` for each name. A package author whose class injects a token of a package that sits in `devDependencies` moves it to `dependencies` or `peerDependencies`. There is no way back. See [discovery](docs/modules.md#discovery).
+
+#### Low: The secret-column check judges select lists, and some queries it refused now run
+
+*Likelihood of impact: low — apps with secret columns whose queries a D9 refusal of the check could now stop, or that a D9 or D10 refusal of the check stopped before.*
+
+The check that keeps a `.secret()` column from leaving the database through the query builder now reads every select list and `returning`, in a subquery, a common table expression and a derived table too. A select list or `returning` that names a secret column of a table in its own `FROM`, joins or target without `secret()` ends in D9 before the query is sent, by name, qualified, through a table alias and in any letter case. A `selectAll()` or `returningAll()` that cannot be spelled out ends in D9 too: a `*` next to raw SQL in `FROM` or a table of the migrations (name the columns), a `selectAll('t')` whose `t` is no table or alias of its own select, and a table whose columns are all secret. D10 no longer comes from this check; it comes only from a function name, an explain format or an operator that is written into the SQL as it is. In turn, queries that the check refused in 1.3.0 now run: raw SQL in `FROM`, long names, a common table expression named like a table, and a secret column in a derived table, a common table expression, a union, the values of `set()` and of an insert, an expression or a whole row. A query that reads a secret column in one of those ways is yours to review, as raw SQL is. The check stays a help, not a guarantee. There is no way back. See [secret columns](docs/migrations.md#secret-columns).
+
+#### Low: A function name or an operator that would change the SQL is refused on every connection
+
+*Likelihood of impact: low — apps that pass computed function names, explain formats or operators to the query builder, and tests that build queries on `connections.infrastructure()`.*
+
+Kysely writes the name of a function (`eb.fn()`, `eb.fn.agg()`), the format of `explain()` and an operator into the SQL as they are. A function name or explain format that is no plain identifier, and an operator that contains the start of a comment (`--`, `/*`), now end in D10 before anything is sent on every connection, `connections.infrastructure()` and a connection without plugins included. A minus before an operand that is written with a leading minus (`eb.neg(eb.lit(-1))`) is written as `- -1`, so it no longer starts a comment and swallows the rest of the query: such a query returns all its columns. Use a plain function name, and pass anything else as a value. There is no way back. See [writing queries](docs/queries.md#writing-queries).
+
+#### Low: A fragment of raw SQL that ends in a line comment is followed by a line break
+
+*Likelihood of impact: low — apps with raw SQL whose last line contains `--`, and a string literal that is split across raw fragments.*
+
+A raw fragment (a `sql` template, `sql.raw()` or an item of `sql.join()`) whose last line contains `--` is now followed by a line break, so a comment at its end stops there and cannot swallow the `where`, `limit` or `returning` that comes after it. A query that relied on such a comment swallowing the rest of it now keeps its clauses and returns other rows; such a query was a bug. A string literal that you split across fragments (`'${sql.raw('a--')}'`) gets a line break inside the literal: keep a literal in one fragment. Fragments without `--` are written as they are. There is no way back. See [writing queries](docs/queries.md#writing-queries).
+
+#### Low: A page of the app under /assets/ keeps its own Cache-Control
+
+*Likelihood of impact: low — apps with a wildcard route such as `/:a/:b` that can answer a path under `/assets/` that the build does not have.*
+
+The production middleware for the build's `/assets/*` added `Cache-Control: public, max-age=31536000, immutable` to every 200 or 206 under that path, also to a page of your app that answered because the file was missing. A shared cache could then serve one visitor's page to everyone for a year, even when the page set a session cookie. It now adds the year-long cache and `Vary: Accept-Encoding` only to a file that the file server sent. A page of the app keeps the headers the app gives it. The files of the build are cached as before. Nothing changes in code. There is no way back.
+
+#### Low: The development server resolves relative URLs of index.html from the root
+
+*Likelihood of impact: low — apps whose `index.html` has a relative URL that resolves against the page in development.*
+
+In development, the renderer used to hand the request's path to Vite as the path of `index.html`, so a request decided what Vite resolved the template's URLs against. It now uses `/index.html` for the app's document and a fixed path for the document of a package. A relative URL in `index.html` therefore resolves from the root, as it does in a build, and no longer against the sub page that was requested. A plugin's `transformIndexHtml` hook sees `/index.html` in `ctx.originalUrl`. Make such a URL root-relative. Vite 8.3.6 stays enough. There is no way back.
+
+#### Low: A route constraint that is no regular expression on its own stops the start with H13
+
+*Likelihood of impact: low — apps with a route constraint whose groups are not balanced on their own, or that uses a `\k` escape.*
+
+A route constraint that is no regular expression on its own, such as one that closes a group it did not open, or one with a `\k` escape, stops the start with [H13](docs/errors.md#server-error-codes). Before, such a route failed at its first request or matched more than the constraint said. Correct the constraint, for example by balancing its groups. There is no way back. See [route parameters](docs/routing.md#route-parameters).
+
+### Database and migrations
+
+#### Low: A host that is no host name, address or socket path is refused for Postgres and MySQL
+
+*Likelihood of impact: low — apps whose `DB_HOST` or `host` of a connection carries more than a host, such as `db?sslmode=disable#`.*
+
+`DB_HOST` and the `host` of a Postgres or MySQL connection must now be a host name (letters, digits, `-` and `_` in labels joined by dots), an IPv4 or IPv6 address, or an absolute socket path. Anything else stops the start with a message that names `DB_HOST`: a `?`, `#`, `@`, `/` or `:` in a host would change another part of the address, such as the TLS mode, the socket, the user or the port. Move those parameters into `DB_URL`, which wins over the parts. There is no way back. See [configuration](docs/database.md#configuration).
+
+#### Low: attach() and sync() skip only an existing link
+
+*Likelihood of impact: low — apps whose pivot table has a unique index besides the one on its two keys.*
+
+`attach()` and `sync()` used to skip any unique violation, so a link that broke another unique index of the pivot was silently not written, or detached. They now skip only a link that exists already, one on the pivot's two keys, also when a request wrote it at the same moment. When another unique index of the pivot refuses a link, they throw the violation (`23505` on Postgres) and write nothing. Handle that error where you attach, or drop the index. There is no way back. See [writing through relations](docs/queries.md#writing-through-relations).
+
+#### Low: A SQLite stream that another query interrupts fails with D33
+
+*Likelihood of impact: low — apps on SQLite that start another query while a `.stream()` on `db` is open and not read to its end.*
+
+On SQLite, a query that waits for the connection used to wait until an open `.stream()` ended. It now ends a stream that holds a connection of its own and nothing else (a plain `.stream()` on `db`) after the chunk it is fetching: the stream's next read fails with D33 (`errorCodeOf(error) === 'D33'`), and the waiting query runs. A stream on a connection that also carries other statements is not ended for a waiting query. Read a stream to the end, or leave it with `break` or `return()`, before you send other queries on its connection, or send them to another connection. There is no way back. See [queries take turns](docs/queries.md#queries-take-turns).
+
+### Accounts, uploads, languages and caches
+
+#### Low: Account claims run at read committed, and the social account store is stricter on Postgres
+
+*Likelihood of impact: low — Postgres servers whose default isolation level is repeatable read or serializable, with an email-change handler that relied on that level for a uniqueness.*
+
+`EmailChange.request()`, `TwoFactor.confirm()`, `Passkeys.register()` and `SocialAccounts.link()` claim the account in a transaction of their own. On Postgres and MySQL that transaction now runs at `READ COMMITTED`, whatever the server's default level, so the address a claim checks is the one that committed before it. The handlers of an email change (`apply` and `deliver`) run inside it: a uniqueness they depend on needs a unique index, not a stricter isolation level. `SocialAccounts` refuses a provider ID with half of a surrogate pair when it creates the account, with a `TypeError`; it used to link once and could never sign in again. Inside a Postgres transaction of your own at repeatable read or serializable, the social account store's `find()`, `tokens()` and `signIn()` read the account row with a lock and fail with `40001` when it changed since the snapshot; they used to return the snapshot row. Call them outside such a transaction. There is no way back. See [changing the address](docs/authentication.md#changing-the-address) and [social login](docs/oauth.md#linking-and-unlinking).
+
+#### Low: uploads:prune keeps the row of a file it cannot delete and ends with exit code 1
+
+*Likelihood of impact: low — apps with temporary uploads whose disk can fail to delete a file, and a `--hours=` with no value.*
+
+`uploads:prune` used to delete the rows first and the files after, and swallowed an error of the disk, so a file it could not delete lost the key that a later run needed. It now makes the rows unusable first, deletes each file, and only then deletes the row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file the disk does not have counts as deleted. Rows on another disk than `UPLOADS_DISK` names are dropped with a warning, and their files stay there. With no uploads disk configured, the command fails before it touches a row. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. `store()` checks its disk, directory and key before it uses the upload up, so a wrong target leaves the upload usable. There is no way back. See [pruning uploads](docs/storage.md#the-uploads-table).
+
+#### Low: A locale is found in any spelling of its tag, and two spellings of one locale stop the start
+
+*Likelihood of impact: low — apps with `APP_LOCALES` such as `en-US,en-us`, language files named in another case than the locale, and a package with two files for one locale.*
+
+Language tags are not case-sensitive, and the catalog, the browser loader, the framework's texts and the texts of packages now find a locale in any spelling. With `APP_LOCALES=DE`, `lang/de.ts` and the framework's German texts are used; before, they fell through to the fallback. Everything your app sees keeps the spelling of `APP_LOCALES`. `APP_LOCALES=en-US,en-us` stops the start, and so does a package that has two files for one locale (`de.js` and `DE.js`) when the app supports that locale; the message names both. `APP_LOCALES=en,en` is still one locale. Name a locale once, in the spelling its URLs should have. There is no way back. See [configuration](docs/localization.md#configuration).
+
+#### Low: The cache refuses a value without a JSON form and a count past the safe integers on every store
+
+*Likelihood of impact: low — code that stores `undefined`, a function, a `BigInt` or a self-referring object, relies on `remember()` caching `undefined`, or counts past 9,007,199,254,740,991.*
+
+The cache now gives the same answer on every store. `put()`, `add()` and `remember()` throw a `TypeError` with S11 for a value that has no JSON form, and `put()` and `add()` throw it for `undefined`. Memory and file stored `undefined`, and database and Redis stored `null`; remove a key with `forget()`. `remember()` no longer stores an `undefined` result, so a miss computes again: return `null` from `compute` to cache a miss. `increment()` throws a `RangeError` with S11 instead of counting past ±9,007,199,254,740,991, and a whole number stored outside that range, an old database or Redis counter included, starts over at the step. The stored format is unchanged, so old and new nodes read each other's entries. There is no way back. See [values](docs/cache.md#values) and [counters](docs/cache.md#counters).
+
+### Queues and the scheduler
+
+#### Medium: The queue has two migrations to run before you deploy
+
+*Likelihood of impact: high — every app on the `database` queue driver that wants priorities, batches, flows or job results; the queue works without the migrations.*
+
+The `database` driver orders jobs by priority once the `jobs` table has the column `priority`, and keeps batches, flows and job results in `job_batches`, `job_batch_members` and `job_results`. Both come as new migrations of `@marmeon/queue`. A new app has them. In an existing app, run `marmeon make:queue-table` (or `marmeon publish @marmeon/queue`, if your app publishes the queue's migrations), then `marmeon migrate`, before you deploy, and restart every process that dispatches or works jobs, your web processes included: the driver looks for the column when it first needs it and keeps the answer. Until then the driver claims jobs as before, `queue:work` warns once at its start, and a dispatch with a priority throws a `QueueError` that says what to run. A column `priority` of your own in `jobs` makes the migration fail, and an integer column of that name is taken as the driver's: rename yours first. After the migration the driver orders the jobs of one priority by when they became due, not by when they arrived, and a worker with `--queue` does too. Workers of the release before keep working. Roll out the workers first when you start to use batches, flows or results, because a worker of the release before holds a job of a batch or a flow for up to six hours and then fails it, and one that does not know `static result` stores no result. The previous release keeps working on the migrated tables. See [priorities](docs/queues.md#priorities) and [drivers](docs/queues.md#drivers).
+
+#### Medium: The queue's Redis user needs more keys and commands
+
+*Likelihood of impact: medium — apps whose queue connects to Redis with a user restricted by an ACL.*
+
+Every push, release, acknowledgement and claim of the `redis` driver now touches `<prefix>queues-wake:<queue>` and `<prefix>queues-priority:<queue>`, also when no job has a priority, and uses `TYPE`, `ZPOPMIN`, `ZRANGE` and `ZSCORE`. Batches, flows and results use the keys `<prefix>queues-batch:*`, `<prefix>queues-batch-members:*`, `<prefix>queues-batches`, `<prefix>queues-result:*` and `<prefix>queues-results`, and more commands. `queue:work --block` needs `BZPOPMIN`, `CLIENT ID`, `CLIENT UNBLOCK` and `PING`, and `queue:clear` needs `UNLINK`. A user that lacks one of them fails the push with `NOPERM`: a key stops the script before it writes, and a command stops it where it is called. A narrow pattern such as `~<prefix>queues:*` does not cover the new keys. Give the queue's user the whole list before you deploy. During a rolling deploy, deploy the workers first, because a worker of the release before leaves priority jobs waiting. Before you go back to the release before, drain `queues-priority:*`. See [an ACL for the queue](docs/redis.md#an-acl-for-the-queue).
+
+#### Low: Workers renew their claims, and a lock of your own must hold for holdSeconds
+
+*Likelihood of impact: low — apps with job middleware that holds a lock for `retryAfterSeconds`, jobs with long synchronous stretches, and workers that relied on the boot check of `timeout + stopTimeout`.*
+
+On the `database` and `redis` drivers, a worker now renews the claim of a running job every `retryAfterSeconds / 3` seconds, so a job may run longer than `retryAfterSeconds`, and the boot check that `retryAfterSeconds` exceeds `timeout + stopTimeout` goes away there. Run `queue:work --no-heartbeat` to keep the old behaviour, with that check. A lock in your own middleware that holds for `retryAfterSeconds` is safe only while `timeout + stopTimeout < retryAfterSeconds`: let it hold `holdSeconds ?? retryAfterSeconds`. Renewals run on the event loop and outside the job's transaction: keep every synchronous stretch, and every SQLite transaction on the app's own connection, below a third of `retryAfterSeconds`, or the claim counts as lost, the worker writes nothing for the attempt, and the job runs again. A timeout or a lost claim during a middleware no longer enters `handle()`: `next()` throws the reason. `--no-heartbeat` is the way back. See [timeouts and `retryAfterSeconds`](docs/queues.md#timeouts-and-retryafterseconds).
+
+#### Low: A delay above 2147483647 seconds and a blank number option are refused
+
+*Likelihood of impact: low — apps that dispatch with very long delays, backoffs or lock spans, and scripts that pass a blank number option such as `--sleep=`.*
+
+A queue holds a wait of at most 2,147,483,647 seconds. `dispatch()` or `job.release()` with a longer delay, `exponentialBackoff` with a longer wait, and `uniqueFor`, `job.once({ for })`, `releaseAfter` and `expiresAfter` above it throw a `QueueError`. A `static backoff` above it, and a `static queue.delay` of a listener or a notification outside 0 to 2147483647, stop the start with Q4 or Q6. A `retryDelay` that returns more falls back to `backoff` with a warning, and a stored backoff above the limit is cut. A driver called directly with a delay that is not finite throws a `QueueError`. The mail and notification fakes refuse such a delay the way the real queue does. A number option with no value, `--sleep=` or `--max-time=`, used to mean 0. It is now a wrong call that exits with code 2, for `queue:work`, `queue:prune-failed`, `schedule:work`, `notifications:prune`, `uploads:prune` and `migrate --wait`. `queue:work` also refuses a `--stop-timeout` above 2073600 seconds with exit code 2; a value above 24 days used to end the worker with code 1 a millisecond after SIGTERM. Shorten the wait and fix the call. There is no way back. See [dispatching jobs](docs/queues.md#dispatching-jobs) and [running workers](docs/queues.md#running-workers).
+
+#### Low: A job on the sync connection is aborted at its timeout
+
+*Likelihood of impact: low — apps whose `sync` jobs pass `job.signal` on, and tests that dispatch such a job.*
+
+A job on the `sync` connection that passes `job.signal` on (to `fetch`, for example) is now aborted at its `timeout`, 60 seconds by default, as the docs promised. When `handle()` throws after the abort, the caller of the dispatch gets a `JobTimeoutError`, with the original error as its `cause`. Raise the job's `timeout` to keep it running longer. There is no way back. See [timeouts](docs/queues.md#timeouts-and-retryafterseconds).
+
+#### Low: A unique job that waits for a middleware keeps its key until handle() runs
+
+*Likelihood of impact: low — apps with `uniqueUntil: 'processing'` on a job that has `withoutOverlapping()` or another middleware that can hold it back, also a scheduled one.*
+
+A job dispatched with `uniqueUntil: 'processing'` frees its key right before its `handle()` runs, after every middleware let it through, where it used to free it earlier. While a middleware holds the job back (a busy `withoutOverlapping()`, a used-up `rateLimited()` limit, an open `throttleExceptions()`), further dispatches with that key are turned away instead of queuing another job. A scheduled job that is held back keeps the next tick from queuing a second one. Dispatch with another key where a burst should queue one job per tick. There is no way back. See [unique jobs](docs/queues.md#unique-jobs).
+
+#### Low: A static member of a job class that the queue reads now has a meaning
+
+*Likelihood of impact: low — apps with job classes that already have a static member with one of these names.*
+
+The queue now reads the statics `queue`, `connection`, `jitter`, `retryDelay`, `retryFor`, `maxExceptions`, `result` and `resultFor` of a job class. A job class with a static of one of these names that means something else now routes its dispatches or changes its retries, and a value of the wrong type stops the start with Q4: `queue` and `connection` are names (strings), `jitter` a number above 0 up to 1, `retryDelay` a function, `retryFor` a span of time, `maxExceptions` a whole number from 1, `result` a Standard Schema, and `resultFor` needs `result`. A `static job` name is at most 255 characters, or the start stops with Q4. Rename such a static. Your app's tests also see three changes in the queue fake: it refuses a connection that is not configured with a `QueueError`, `fake.size()` without a queue reads the connection's configured queue instead of `'default'`, and `queue.using(trx)` throws the real queue's `QueueError` on a connection whose driver cannot write into a transaction. See [the job class](docs/queues.md#the-job-class).
+
+#### Low: Queue interfaces and unions gain members
+
+*Likelihood of impact: low — apps that build a `JobContext` by hand, implement `Queue` or `QueueDriver`, or switch exhaustively over the unions below.*
+
+`JobContext` has the required member `batch`, and the members `children()` and `childResults()`: a context that your code builds by hand needs all three: `batch: undefined`, and `children()` and `childResults()` that you implement, or use `fakeJobContext()` from `@marmeon/queue/testing` in a job's unit test. `Queue` has `result()`, `batch()`, `flow()`, `flowNode()`, `findBatch()` and `cancelBatch()`, which an implementation of your own needs. `QueueDriver` has the optional members `wait`, `extend`, `clear`, `priorities` and `composition`: a member of your driver named `wait` with another signature no longer compiles, so rename it. `WorkResult.reason` has the values `'restart'` and `'memory'`, the `reason` of a released job has `'rate-limited'` and `'throttled'`, and `uniqueUntil` and the `until` of a dispatched unique key have `'expiry'`. The `queue.dispatch` channel reports `batch` and `flow` as its `kind`, so do the spans of `@marmeon/otel` in `messaging.operation.name`, and so does the devtools entry. A `switch` over one of them needs the new cases. Nothing changes at run time for code that does not use the new members. There is no way back.
+
+### New commands and driver names
+
+#### Low: The queue adds the commands queue:restart, queue:clear, queue:pause, queue:resume and queue:prune-batches
+
+*Likelihood of impact: low — apps with a command of their own under one of these names.*
+
+`@marmeon/queue` now has five more commands. A command of your own with one of these names stops `marmeon build` and the start with K8: rename it. `queue:restart` writes the current time in milliseconds to the cache key `queue:restart`, without an expiry, and every `queue:work` worker ends once its running jobs are done. `cache:clear` removes the key, which counts as a change too. `queue:pause` and `queue:resume` keep the paused queues in the cache key `queue:paused:<connection>` under the lock `queue:pause-lock:<connection>`, at most 1000 queues per connection, and `cache:clear` or a cache that loses the key resumes every queue. `queue:clear` removes the waiting jobs of a queue, and `queue:prune-batches` removes finished batches and expired results: schedule it, or expired results stay in `job_results`. `queue:work` has the new options `--memory=MB`, `--concurrency=N`, `--block=S` and `--no-heartbeat`. There is no way back. See [restarting workers](docs/queues.md#restarting-workers), [pausing a queue](docs/queues.md#pausing-a-queue) and [clearing a queue](docs/queues.md#clearing-a-queue).
+
+#### Low: The mail drivers postmark and resend are built in
+
+*Likelihood of impact: low — apps whose provider brings its own mail driver named `postmark` or `resend`.*
+
+`MAIL_DRIVER=postmark` (with `MAIL_POSTMARK_TOKEN`) and `MAIL_DRIVER=resend` (with `MAIL_RESEND_API_KEY`) are built in now, next to `log`, `array` and `smtp`. A provider of your own that brings a mail driver with one of these names, as the custom-driver example on the drivers page did, stops the start, because a built-in name cannot be brought again. Rename that driver, or drop it and use the built-in one. There is no way back. See [mail transports](docs/drivers.md#mail-transports).
+
 ## Upgrading to 1.3.0 from 1.2.3
 
 ### Security hardening
@@ -17,7 +191,7 @@ A table now refuses text with a NUL character or half of a surrogate pair (a lon
 
 *Likelihood of impact: low — apps with uploads whose clients send a file name with a NUL character, or a long name of characters outside the Basic Multilingual Plane.*
 
-A request that announces an upload under a file name with a NUL character now answers 400 and leaves no row. Postgres answered 500, and SQLite stored the name. A name longer than 255 is cut at 255 code points, where 1.2.3 cut it at 255 UTF-16 units: a name of emoji keeps up to 255 of them instead of about 127, and a character is never split. A lone half of a surrogate pair is still accepted and stored as U+FFFD. The name is only shown, never used as a path or a key, and its column stays `varchar(255)`. There is no way back. See [uploads](docs/storage.md#uploads).
+A request that announces an upload under a file name with a NUL character now answers 400 and leaves no row. Postgres answered 500, and SQLite stored the name. A name longer than 255 is cut at 255 code points, where 1.2.3 cut it at 255 UTF-16 units: a name of emoji keeps up to 255 of them instead of about 127, and a character is never split. A lone half of a surrogate pair is still accepted and stored as U+FFFD. The name is only shown, never used as a path or a key, and its column stays `varchar(255)`. There is no way back. See [uploads](docs/storage.md#the-uploads-table).
 
 #### Low: cookies.set() refuses a value with half of a surrogate pair and options a browser would ignore
 
@@ -2183,7 +2357,7 @@ What the app has to do:
 - **Keep `uploads:prune` scheduled every hour;** it is also what frees the room an abandoned upload takes.
 - **A client of your own** has to announce the true file size with the target, as the built-in client does.
 
-The way back is high values for the three variables, or `0` for the total; the per-session limits cannot be switched off. See [File storage](docs/storage.md#uploads).
+The way back is high values for the three variables, or `0` for the total; the per-session limits cannot be switched off. See [File storage](docs/storage.md#the-uploads-table).
 
 #### Medium: Vite reads no `.env` file and no `VITE_*` variable
 
