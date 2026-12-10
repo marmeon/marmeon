@@ -1,6 +1,7 @@
 import type { Logger, Redactor } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
-import { messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
+import { errorText, messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
 
 /** How long Redis keeps a channel's sequence after its last hint — a stream away longer reloads once (unknown = changed). */
 const SEQ_TTL_SECONDS = 86_400;
@@ -140,10 +141,17 @@ export class RedisLiveBackend implements LiveBackend {
   #hear(text: string): void {
     const message = parseMessage(text);
 
-    if (!message)
-      return void this.#logger.warn('A live message that is not one was published on the live channel; ignored', {
-        channel: this.#channel,
-      });
+    if (!message) {
+      // Guarded: a throw (or a rejection) must not reach the connection's subscribe callback or become an unhandled rejection.
+      guardedLog(() =>
+        this.#logger.warn('A live message that is not one was published on the live channel; ignored', {
+          channel: this.#channel,
+        }),
+      );
+
+      return;
+    }
+
     for (const each of [...this.#listeners.keys()]) {
       // A listener that an earlier one stopped hears nothing more.
       if (this.#listeners.has(each)) each(message);
@@ -163,19 +171,12 @@ export class RedisLiveBackend implements LiveBackend {
       try {
         onLost();
       } catch (error) {
-        try {
-          let text: string;
-
-          try {
-            text = String(error);
-          } catch {
-            text = Object.prototype.toString.call(error);
-          }
-
-          this.#logger.error('A listener of the live backend failed to catch up', { exception: this.#redactor.text(text) });
-        } catch {
-          // Nothing left to report to.
-        }
+        // Guarded: the closure also masks the text, and a rejecting logger must not become an unhandled rejection.
+        guardedLog(() =>
+          this.#logger.error('A listener of the live backend failed to catch up', {
+            exception: this.#redactor.text(errorText(error)),
+          }),
+        );
       }
     }
   }

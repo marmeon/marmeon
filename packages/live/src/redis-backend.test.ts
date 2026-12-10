@@ -1,6 +1,6 @@
 import { Redactor } from '@marmeon/core';
 import type { RedisConnection } from '@marmeon/redis';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { messageText, type LiveMessage } from './backend.ts';
 import { LiveHub } from './hub.ts';
 import { RedisLiveBackend } from './redis.ts';
@@ -84,6 +84,42 @@ const backendOf = (connection: RedisConnection, logger: never = silent) =>
 
 /** The connection reports the return of a subscription: what `RedisConnection` does after the client subscribed again. */
 const resume = (subscriber: FakeSubscriber | undefined) => subscriber!.options!.onResume!();
+
+/** Collects what no handler caught, for the length of the test. */
+function collectUncaught(): unknown[] {
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown) => void uncaught.push(error);
+
+  process.on('uncaughtException', onUncaught);
+  process.on('unhandledRejection', onUncaught);
+  onTestFinished(() => {
+    process.off('uncaughtException', onUncaught);
+    process.off('unhandledRejection', onUncaught);
+  });
+
+  return uncaught;
+}
+
+/**
+ * A log method that fails the way a bad sink does: it throws, or returns a promise that rejects. A plain function, not a `vi.fn`:
+ * a spy attaches a handler to the promise it returns, which would hide the unhandled rejection.
+ */
+function brokenSink(mode: 'throws' | 'rejects') {
+  const sink = Object.assign(
+    () => {
+      sink.calls++;
+      if (mode === 'throws') throw new Error('logger down');
+
+      return Promise.reject(new Error('logger down'));
+    },
+    { calls: 0 },
+  );
+
+  return sink;
+}
+
+/** Lets a rejection that nobody handled surface (Node reports it after the microtasks of the turn). */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 const cleanups: (() => Promise<void> | void)[] = [];
 
@@ -320,24 +356,50 @@ describe('the Redis live backend without a server', () => {
     expect(texts[2]).toBe('[object Object]');
   });
 
-  it('a logger that throws does not hold back the next onLost', async () => {
-    const error = vi.fn(() => {
-      throw new Error('logger down');
-    });
-    const { connection, subscribers } = fakeRedis();
-    const backend = backendOf(connection, { debug() {}, info() {}, warn() {}, error } as never);
+  it.each(['throws', 'rejects'] as const)(
+    'a logger that %s on a failed onLost does not hold back the next onLost and leaves no unhandled rejection',
+    async (mode) => {
+      const uncaught = collectUncaught();
+      const error = brokenSink(mode);
+      const { connection, subscribers } = fakeRedis();
+      const backend = backendOf(connection, { debug() {}, info() {}, warn() {}, error } as never);
 
-    cleanups.push(() => backend.close());
-    const next = vi.fn();
+      cleanups.push(() => backend.close());
+      const next = vi.fn();
 
-    await backend.listen(vi.fn(), () => {
-      throw new Error('onLost failed');
-    });
-    await backend.listen(vi.fn(), next);
-    expect(() => resume(subscribers[0])).not.toThrow();
-    expect(error).toHaveBeenCalledTimes(1);
-    expect(next).toHaveBeenCalledTimes(1);
-  });
+      await backend.listen(vi.fn(), () => {
+        throw new Error('onLost failed');
+      });
+      await backend.listen(vi.fn(), next);
+      expect(() => resume(subscribers[0])).not.toThrow();
+      expect(error.calls).toBe(1);
+      expect(next).toHaveBeenCalledTimes(1);
+      await settle();
+      expect(uncaught).toEqual([]);
+    },
+  );
+
+  it.each(['throws', 'rejects'] as const)(
+    'a logger that %s on an invalid message neither breaks the connection callback nor leaves an unhandled rejection, and the next message is heard',
+    async (mode) => {
+      const uncaught = collectUncaught();
+      const warn = brokenSink(mode);
+      const { connection, publish } = fakeRedis();
+      const backend = backendOf(connection, { debug() {}, info() {}, warn, error() {} } as never);
+
+      cleanups.push(() => backend.close());
+      const heard = vi.fn<(message: LiveMessage) => void>();
+
+      await backend.listen(heard);
+      expect(() => publish('not a live message')).not.toThrow();
+      expect(warn.calls).toBe(1);
+      expect(heard).not.toHaveBeenCalled();
+      publish(hint);
+      expect(heard).toHaveBeenCalledTimes(1);
+      await settle();
+      expect(uncaught).toEqual([]);
+    },
+  );
 
   it('an onLost that stops a later listener, or closes the backend, means that listener is not told', async () => {
     const { connection, subscribers } = fakeRedis();

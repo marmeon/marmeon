@@ -150,6 +150,15 @@ export const LIVE_MESSAGE_VERSION = 1;
 /** What a backend sends of a message between nodes: the hint without its `seq` (the backend adds it), or the end. */
 export type LiveMessageBody = Omit<Extract<LiveMessage, { kind: 'refresh' }>, 'seq'> | Extract<LiveMessage, { kind: 'end' }>;
 
+/** The text of a thrown value; one whose `toString` throws still yields a line. Internal: `index.ts` does not export it. */
+export function errorText(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return Object.prototype.toString.call(error);
+  }
+}
+
 /** The JSON of a message between nodes, without `seq` — the one text every backend writes (a refresh's `seq` follows it or is the row id). */
 export function messageText(message: LiveMessageBody): string {
   if (message.kind === 'end') return JSON.stringify({ v: LIVE_MESSAGE_VERSION, kind: 'end', scope: message.scope });
