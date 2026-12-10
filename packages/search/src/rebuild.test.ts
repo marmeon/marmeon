@@ -1647,7 +1647,7 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     };
 
     expect((await rejection(job.handle({ index: 'pages', keys: [1] }, jobContext()))).message).toBe(
-      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
+      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
     );
     expect(live).toBe(3);
     // The job deletes the document of the row that changed again, from the target as from the index; the next attempt reads it anew.
