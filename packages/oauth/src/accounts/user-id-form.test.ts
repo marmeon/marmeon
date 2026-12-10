@@ -59,10 +59,10 @@ describe.each(drivers)('a user id in another form than the users table stores it
   });
 
   it("refuses removeLinkById() with A10 for a row that is not the id's in that form, and deletes nothing", async () => {
-    await refused(removeLinkById(connections, loose, rowId));
+    await refused(removeLinkById(connections, loose, rowId, 'github'));
     expect(await rows()).toBe(1);
-    expect(await removeLinkById(connections, exact, rowId)).toBe(true);
-    expect(await removeLinkById(connections, exact, rowId)).toBe(false);
+    expect(await removeLinkById(connections, exact, rowId, 'github')).toBe(true);
+    expect(await removeLinkById(connections, exact, rowId, 'github')).toBe(false);
   });
 
   it('leaves a transaction of the caller unharmed: the throw rolls back what the call did, nothing else', async () => {

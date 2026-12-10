@@ -338,17 +338,36 @@ export class SocialAccountStore {
   ): Promise<Result<SocialAccountRecord, { kind: 'not-found' } | { kind: 'last-method' }>> {
     return this.#connections.transaction(async () => {
       const db = this.#db();
-      const locked = ownRows(
+      // A covering read through the (user_id, provider) index, in provider order, so that every driver and plan locks a user's rows in one
+      // order: provider order (on MySQL the index entry, then the row). A read of whole rows can become a table scan on MySQL (the row first, and other users' rows
+      // locked), `ORDER BY id` lets MySQL scan the primary key, and without an order Postgres locks in scan order.
+      const keys = ownRows(
         await db
           .selectFrom(SOCIAL_ACCOUNTS_TABLE)
-          .selectAll()
+          .select(['id', 'user_id'])
           .where('user_id', '=', userId)
-          .orderBy('id', 'asc')
+          .orderBy('provider', 'asc')
           .forUpdate()
           .execute(),
         userId,
         'remove',
       );
+      const rows = [];
+
+      // Each whole row is read with a lock, not plainly: under repeatable read a plain read gives the transaction's snapshot, not the row as
+      // it stands now.
+      for (const key of keys) {
+        const found = await db
+          .selectFrom(SOCIAL_ACCOUNTS_TABLE)
+          .selectAll()
+          .where('id', '=', key.id)
+          .forUpdate()
+          .executeTakeFirst();
+
+        if (found !== undefined && String(found.user_id) === String(key.user_id)) rows.push(found);
+      }
+
+      const locked = rows.toSorted((a, b) => Number(a.id) - Number(b.id));
       const row = locked.find((candidate) => candidate.provider === provider);
 
       if (row === undefined) return err({ kind: 'not-found' as const });
@@ -374,6 +393,7 @@ export class SocialAccountStore {
         .selectFrom(SOCIAL_ACCOUNTS_TABLE)
         .select(['id', 'user_id'])
         .where('user_id', '=', userId)
+        .orderBy('provider', 'asc') // the order of remove()'s lock
         .forUpdate()
         .execute();
       const ids = ownRows(rows, userId, 'removeAll').map((row) => row.id);
@@ -475,19 +495,24 @@ export class SocialAccountStore {
 }
 
 /**
- * Deletes the row `id` of `userId` and nothing else, whatever it is worth as a way in: for taking out a link that was just written and
+ * Deletes the row `id` of `userId` at `provider` and nothing else, whatever it is worth as a way in: for taking out a link that was just written and
  * must not stay (the session that wrote it ended). Unlike `SocialAccountStore.remove()` it looks for no other way in. Resolves with
- * whether a row went (`false`: there is none of that id for that user). Throws an `OAuthSetupError` (A10), deleting nothing, when the row is not `userId`'s because the id is
+ * whether a row went (`false`: there is none of that id for that user at that provider). It locks the row through the user's index entry of the provider, in the order of `remove()`. Throws an `OAuthSetupError` (A10), deleting nothing, when the row is not `userId`'s because the id is
  * not in the form the column stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens). Not part of the store's API; `SocialAccounts.link()` is its only caller.
  */
-export async function removeLinkById(connections: Connections, userId: AuthUserId, id: number): Promise<boolean> {
+export async function removeLinkById(
+  connections: Connections,
+  userId: AuthUserId,
+  id: number,
+  provider: string,
+): Promise<boolean> {
   return connections.transaction(async () => {
     const db = connections.get<Tables>();
     const row = await db
       .selectFrom(SOCIAL_ACCOUNTS_TABLE)
       .select(['id', 'user_id'])
-      .where('id', '=', id)
       .where('user_id', '=', userId)
+      .where('provider', '=', provider)
       .forUpdate()
       .executeTakeFirst();
 

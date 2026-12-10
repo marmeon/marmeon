@@ -169,7 +169,7 @@ describe.each(folding)('a database that equates provider ids that differ in case
         await refused(storing.tokens(loose, 'github'));
         await refused(store.remove(loose, 'github', async () => true));
         await refused(store.removeAll(loose));
-        await refused(removeLinkById(connections, loose, owned));
+        await refused(removeLinkById(connections, loose, owned, 'github'));
       }
 
       expect(await rows()).toEqual(stored);
