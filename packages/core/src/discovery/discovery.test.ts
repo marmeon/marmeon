@@ -24,6 +24,7 @@ import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { CLUSTER_WORKER, createApplication, DISCOVERY_SAID } from '../application.ts';
 import { Container } from '../container.ts';
 import { Logger } from '../logger.ts';
+import { collectUnhandledRejections, failingLogger, settle, type SinkFailure } from '../test-helpers/failing-logger.ts';
 import type { Key } from '../token.ts';
 import {
   combineDigests,
@@ -2053,28 +2054,39 @@ describe('the packages an app lists', () => {
       }
     }
 
-    it("says it on the console when the app's logger throws on it", async () => {
+    /** The app's logger is a sink that fails the way `failure` says; what the console got while the app started. */
+    async function startWithFailingSink(failure: SinkFailure) {
       const { root } = kitLayout('hoisted');
       const lines: string[] = [];
       const spies = (['log', 'warn', 'error'] as const).map((level) =>
         vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' '))),
       );
-      const sink: Logger = {
-        debug() {},
-        info() {},
-        error() {},
-        warn: () => {
-          throw new Error('sink down');
-        },
-        child: () => sink,
-      };
+      const unhandled = collectUnhandledRejections();
+      const sink = failingLogger(failure);
 
       try {
-        await expect(createApplication({ root }, { override: (c) => c.instance(Logger, sink) })).rejects.toThrow('sink down');
-        expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+        await createApplication({ root }, { override: (c) => c.instance(Logger, sink) });
+        await settle();
       } finally {
         for (const spy of spies) spy.mockRestore();
       }
+
+      return { lines, sink, unhandled };
+    }
+
+    it("says it on the console when the app's logger throws on it, and starts", async () => {
+      const { lines, sink } = await startWithFailingSink('throws');
+
+      expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+      expect(sink.calls.warn).toEqual([HINT]);
+    });
+
+    it('leaves it to a sink that rejects: not said on the console again, no unhandled rejection', async () => {
+      const { lines, sink, unhandled } = await startWithFailingSink('rejects');
+
+      expect(lines.filter((line) => line.includes(HINT))).toEqual([]);
+      expect(sink.calls.warn).toEqual([HINT]);
+      expect(unhandled).toEqual([]);
     });
 
     it('leaves it to the primary in a cluster worker', async () => {
