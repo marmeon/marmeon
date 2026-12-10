@@ -3446,8 +3446,8 @@ describe('checkLabelWorkflow — the release label check', () => {
     expect(
       problemsOf(
         real
-          .replace('CATEGORIES: breaking feature fix docs internal', 'CATEGORIES: breaking')
-          .replace(step, `${fake('CATEGORIES: breaking feature fix docs internal')}${step}`),
+          .replace('CATEGORIES: breaking hardening feature fix docs internal', 'CATEGORIES: breaking')
+          .replace(step, `${fake('CATEGORIES: breaking hardening feature fix docs internal')}${step}`),
       ),
     ).toContain('CATEGORIES is "breaking"');
   });
