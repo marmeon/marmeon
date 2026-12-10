@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, wri
 import { dirname, join } from 'node:path';
 import { generateKey } from '@marmeon/encryption';
 import { describe, expect, it } from 'vitest';
-import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { marmeon, repo } from './__fixtures__/cli.js';
 
 const blank = join(repo, 'apps/blank-app');
@@ -23,7 +23,10 @@ interface Fixture {
 
 /** A copy of the blank app (SQLite) with a `probe.ts` that `bootstrap/app.ts` lists as a provider and a module. */
 function app({ files = {}, probe }: Fixture = {}): string {
-  const root = realpathSync(tempDir('marmeon-check-app-'));
+  // In the workspace: the node_modules link of the app points into the repository's store. With the app in the OS
+  // temp dir, every store folder lies outside the app's workspace and is checked one by one, so a runner folder that
+  // fails the check would add a discovery warning to a test that expects none.
+  const root = realpathSync(workspaceTempDir('marmeon-check-app-'));
 
   cpSync(blank, root, {
     recursive: true,

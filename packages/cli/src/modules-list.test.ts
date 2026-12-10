@@ -14,7 +14,7 @@ import {
 } from '@marmeon/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { marmeon, repo } from './__fixtures__/cli.js';
-import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { ModulesListCommand } from './commands/modules-list.ts';
 import { Output } from './output.ts';
 
@@ -657,7 +657,10 @@ describe('marmeon modules:list in an app', { timeout: 60_000 }, () => {
   const configDefault = ['dflt', 'value', '7f3a9c'].join('-');
 
   function secretApp(): string {
-    const app = realpathSync(tempDir('marmeon-modules-list-'));
+    // In the workspace: the node_modules link of the app points into the repository's store. With the app in the OS
+    // temp dir, every store folder lies outside the app's workspace and is checked one by one, so a runner folder that
+    // fails the check would add a discovery warning to a test that expects none.
+    const app = realpathSync(workspaceTempDir('marmeon-modules-list-'));
 
     cpSync(blank, app, {
       recursive: true,

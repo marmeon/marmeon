@@ -28,6 +28,7 @@ import type { Key } from '../token.ts';
 import {
   combineDigests,
   DiscoveryError,
+  distrustReason,
   fileDigest,
   generateManifest,
   loadDiscoveredPackages,
@@ -1210,7 +1211,7 @@ describe('where discovery looks for packages', () => {
 
         expect(after.regenerated).toBe(true);
         expect(after.dropped).toEqual([
-          'the app depends on @acme/hoisted (the search stopped at .., which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed.',
+          'the app depends on @acme/hoisted (the search stopped at .., which everyone can write to): installed, but out of reach of discovery, so not listed.',
         ]);
       },
     );
@@ -1269,7 +1270,7 @@ describe('where discovery looks for packages', () => {
       expect(listed(root)).toEqual(['@acme/lib']);
       expect(reached(root, '@acme/opt')).toBe(false);
       expect(dropped(root)).toEqual([
-        '@acme/lib depends on @acme/opt (the search stopped at ../../shared, which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed.',
+        '@acme/lib depends on @acme/opt (the search stopped at ../../shared, which everyone can write to): installed, but out of reach of discovery, so not listed.',
       ]);
     });
 
@@ -1399,7 +1400,7 @@ describe('where discovery looks for packages', () => {
 
       expect(first.packages).toEqual([]);
       expect(first.warning).toBe(
-        'the app depends on @acme/sess (the search stopped at ../.., which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed.',
+        'the app depends on @acme/sess (the search stopped at ../.., which everyone can write to): installed, but out of reach of discovery, so not listed.',
       );
       expect((await loadDiscoveredPackages({ root, conditions: PROD })).warning).toBeUndefined();
     },
@@ -1459,7 +1460,7 @@ describe('where discovery looks for packages', () => {
     chmodSync(join(top, 'store/a'), 0o777);
     onTestFinished(() => chmodSync(join(top, 'store/a'), 0o755));
     expect(unresolvable(root)).toEqual([
-      'Cannot inject @acme/svc/index.d.ts:3 — Svc, parameter "d: Dep": package "@acme/dep" is not found: the lookup stopped at ../store/a, which everyone can write to or another user owns.',
+      'Cannot inject @acme/svc/index.d.ts:3 — Svc, parameter "d: Dep": package "@acme/dep" is not found: the lookup stopped at ../store/a, which everyone can write to.',
     ]);
   });
 
@@ -1519,7 +1520,7 @@ describe('where discovery looks for packages', () => {
     expect(listed(root)).toEqual(['pa']);
     expect(reached(root, 'pb')).toBe(false);
     expect(dropped(root)).toEqual([
-      'pa depends on pb (the search stopped at ../store/a, which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed.',
+      'pa depends on pb (the search stopped at ../store/a, which everyone can write to): installed, but out of reach of discovery, so not listed.',
     ]);
   });
 
@@ -1544,7 +1545,7 @@ describe('where discovery looks for packages', () => {
       expect(listed(root)).toEqual(['k']);
       expect(reached(root, 'd')).toBe(false);
       expect(dropped(root)).toEqual([
-        'k depends on d (the search stopped at ../.., which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed.',
+        'k depends on d (the search stopped at ../.., which everyone can write to): installed, but out of reach of discovery, so not listed.',
       ]);
     },
   );
@@ -4043,5 +4044,25 @@ describe('a workspace package under the test importer', () => {
       expect(providers[0]!.name).toBe('RenamedServiceProvider');
       expect(regenerated).toBe(true);
     });
+  });
+});
+
+describe('the reason a folder is not trusted', () => {
+  it('says that everyone can write to an open folder', () => {
+    expect(distrustReason({ kind: 'open' })).toBe('which everyone can write to');
+  });
+
+  it('names the user that owns the folder, and who would have been accepted', () => {
+    expect(distrustReason({ kind: 'owner', uid: 1001 })).toBe(
+      'which user 1001 owns, not the user of the process, root or the owner of the app',
+    );
+  });
+
+  it('names the code of the error for a folder that cannot be read', () => {
+    expect(distrustReason({ kind: 'unreadable', code: 'EACCES' })).toBe('whose owner and permissions cannot be read (EACCES)');
+  });
+
+  it('prints a code that came from outside without its control characters', () => {
+    expect(distrustReason({ kind: 'unreadable', code: 'E\u001b[31mX' })).not.toContain('\u001b');
   });
 });

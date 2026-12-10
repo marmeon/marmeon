@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
-import { findLockfile, trustedTop } from './trusted-folders.ts';
+import { type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
 import {
   checkExportKeys,
   isNamespace,
@@ -544,7 +544,7 @@ function walkDependencies(root: string): PackageInfo[] {
 function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
   const rootJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   // Nothing is looked up above the app's workspace: a name that is not installed nearer stays absent.
-  const { limit, refusedAt } = workspaceLookup(root);
+  const { limit, refused } = workspaceLookup(root);
   const bound = { app: realRoot(root), limit };
   const seen = new Set<string>();
   const ordered: FoundPackage[] = [];
@@ -555,17 +555,16 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
-    const { found, stoppedAt, above, outside, installedAt } = lookupPackage(dep, from, bound);
+    const { found, stopped, above, outside, installedAt } = lookupPackage(dep, from, bound);
 
     if (!found && above === true && who) {
-      const why =
-        stoppedAt !== undefined
-          ? `the search stopped at ${fromApp(bound.app, stoppedAt)}, which everyone can write to or another user owns`
-          : outside
-            ? `it lies beyond ${fromApp(bound.app, installedAt!)}, where ${who.name} is installed`
-            : refusedAt !== undefined
-              ? `the search stopped at ${fromApp(bound.app, refusedAt)}, which everyone can write to or another user owns`
-              : `it lies above ${fromApp(bound.app, bound.limit)}, the app's workspace`;
+      const why = stopped
+        ? `the search stopped at ${fromApp(bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
+        : outside
+          ? `it lies beyond ${fromApp(bound.app, installedAt!)}, where ${who.name} is installed`
+          : refused
+            ? `the search stopped at ${fromApp(bound.app, refused.at)}, ${distrustReason(refused.because)}`
+            : `it lies above ${fromApp(bound.app, bound.limit)}, the app's workspace`;
 
       who.unreached.push(`${dep} (${why})`);
     }
@@ -797,6 +796,18 @@ interface ResolveContext {
   readonly bound: LookupBound;
 }
 
+/** Why a folder is not trusted, as the end of a sentence about it: it starts with `which` or `whose`, as in `which everyone can write to`. */
+export function distrustReason(refused: Distrust): string {
+  switch (refused.kind) {
+    case 'open':
+      return 'which everyone can write to';
+    case 'owner':
+      return `which user ${refused.uid} owns, not the user of the process, root or the owner of the app`;
+    case 'unreadable':
+      return `whose owner and permissions cannot be read (${printable(refused.code)})`;
+  }
+}
+
 /** `path` relative to the app, with `/`: the manifest holds no absolute path, it is copied between machines. */
 function fromApp(app: string, path: string): string {
   const inside = relative(app, path);
@@ -869,17 +880,16 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
         : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
 
       if (looked) {
-        const { found, stoppedAt, above, outside, installedAt } = looked;
+        const { found, stopped, above, outside, installedAt } = looked;
 
         if (!found) {
-          const why =
-            stoppedAt !== undefined
-              ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stoppedAt)}, which everyone can write to or another user owns`
-              : above && outside
-                ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
-                : above
-                  ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
-                  : 'is not installed';
+          const why = stopped
+            ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
+            : above && outside
+              ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
+              : above
+                ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
+                : 'is not installed';
 
           throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
         }
@@ -953,7 +963,7 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
   hash.update(readFileSync(join(root, 'package.json')));
   // The same rule as the way up to the workspace: a lockfile above the last trusted folder counts as absent, and so does one that is no regular file.
   const app = realRoot(root);
-  const { limit, refusedAt } = workspaceLookup(root);
+  const { limit, refused } = workspaceLookup(root);
   const lockfile = findLockfile(app, LOCKFILES);
 
   hash.update(lockfile !== undefined && isFileAfterLinks(lockfile) ? readFileSync(lockfile) : 'no lockfile');
@@ -963,7 +973,11 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
     .update('\0')
     .update(relative(app, limit))
     .update('\0')
-    .update(refusedAt === undefined ? '' : relative(app, refusedAt));
+    .update(refused === undefined ? '' : relative(app, refused.at))
+    // The reason too: a folder that was open and is now owned by another user reads differently in the warnings the manifest keeps. A
+    // copy of the app hashes alike only where its way up is refused at the same folder for the same reason, a foreign owner's user id included.
+    .update('\0')
+    .update(refused === undefined ? '' : JSON.stringify(refused.because));
 
   return hash.digest('hex').slice(0, 16);
 }
@@ -1030,13 +1044,13 @@ function workspaceRoot(root: string): string {
 }
 
 /** {@link workspaceRoot}, and the refused folder when the app has no workspace marker or lockfile below it (the limit shrank to the app there). */
-function workspaceLookup(root: string): { limit: string; refusedAt?: string } {
+function workspaceLookup(root: string): { limit: string; refused?: { at: string; because: Distrust } } {
   const app = realRoot(root);
-  const top = trustedTop(app);
+  const { top, refused } = trustedWay(app);
 
   for (let dir = app; ; dir = dirname(dir)) {
     if (declaresWorkspace(dir) || hasLockfile(dir)) return { limit: dir };
-    if (dir === top) return dirname(top) === top ? { limit: app } : { limit: app, refusedAt: dirname(top) };
+    if (dir === top) return refused ? { limit: app, refused } : { limit: app };
   }
 }
 

@@ -1,23 +1,33 @@
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+/** Why a folder is not trusted: everyone can write to it, another user owns it, or its owner and permissions cannot be read. */
+export type Distrust =
+  | { readonly kind: 'open' }
+  | { readonly kind: 'owner'; readonly uid: number }
+  | { readonly kind: 'unreadable'; readonly code: string };
+
 /**
- * Whether `dir` may be a root above the app: not writable by everyone (so not `/tmp`, where anyone can plant a marker), and owned by the
- * user of the process, by root or by `owner` (the owner of the app: a deploy user owns the code, another user runs the service). A
- * directory a group may write counts as trusted: its members work on the repository and could change it anyway. Windows has no
- * `getuid`, and its `mode` says nothing about who may write, so there the check passes.
+ * Why `dir` may not be a root above the app, or `undefined` when it may: not writable by everyone (so not `/tmp`, where anyone can plant a
+ * marker), and owned by the user of the process, by root or by `owner` (the owner of the app: a deploy user owns the code, another user
+ * runs the service). A directory a group may write counts as trusted: its members work on the repository and could change it anyway.
+ * Windows has no `getuid`, and its `mode` says nothing about who may write, so there the check passes.
  */
-export function trusted(dir: string, owner?: number): boolean {
-  if (process.platform === 'win32') return true;
+export function distrust(dir: string, owner?: number): Distrust | undefined {
+  if (process.platform === 'win32') return undefined;
   try {
     const { mode, uid } = statSync(dir);
 
-    if (mode & 0o002) return false;
+    if (mode & 0o002) return { kind: 'open' };
     const me = process.getuid?.();
 
-    return me === undefined || uid === me || uid === 0 || uid === owner;
-  } catch {
-    return false;
+    if (me === undefined || uid === me || uid === 0 || uid === owner) return undefined;
+
+    return { kind: 'owner', uid };
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+
+    return { kind: 'unreadable', code: typeof code === 'string' ? code : 'unknown' };
   }
 }
 
@@ -31,16 +41,27 @@ export function appOwner(app: string): number | undefined {
 }
 
 /**
- * The last folder of the way up from the app that can be trusted: the way ends below the first folder above the app that `trusted`
- * refuses, so markers and lockfiles are looked for only up to here. The app folder itself is always accepted.
+ * The last folder of the way up from the app that can be trusted: the way ends below the first folder above the app that {@link distrust}
+ * refuses, so markers and lockfiles are looked for only up to here. The app folder itself is always accepted. `refused` is that first
+ * folder and the reason, from the same stat; it is absent when the way reaches the root of the file system.
  */
-export function trustedTop(app: string): string {
+export function trustedWay(app: string): { top: string; refused?: { at: string; because: Distrust } } {
   const owner = appOwner(app);
   let top = app;
 
-  for (let dir = dirname(app); dir !== top && trusted(dir, owner); dir = dirname(dir)) top = dir;
+  for (let dir = dirname(app); dir !== top; dir = dirname(dir)) {
+    const because = distrust(dir, owner);
 
-  return top;
+    if (because) return { top, refused: { at: dir, because } };
+    top = dir;
+  }
+
+  return { top };
+}
+
+/** The last trusted folder of the way up from the app ({@link trustedWay}). */
+export function trustedTop(app: string): string {
+  return trustedWay(app).top;
 }
 
 /**

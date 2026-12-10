@@ -310,7 +310,7 @@ write to or that a user other than you, root or the owner of your app owns; on a
 a folder pass that only a group can write to. Discovery looks for a package in the `node_modules` of the package that needs it and of each
 folder above it, up to your workspace. A package linked from outside your workspace is looked up only in its own install tree and is not
 watched; a name that is not installed there stays absent. A package in a `dependencies` list that is installed but out of that reach is named in a warning when the app starts, once per
-process. The app also writes the file again when a package of the manifest is gone,
+process. A warning that names where the search stopped says why. The folder is writable by everyone, or another user owns it (the warning gives the user id), or its owner and permissions cannot be read (the warning gives the error code). The `K7` message "Cannot inject …" names the same reasons. After you fix the folder, run `marmeon discover`. The app also writes the file again when a package of the manifest is gone,
 such as after a production install without the dev dependencies.
 It also writes it once more when a provider of the manifest is no longer a class, which can mean the list is out of date; only if the fresh list still names it does the app stop with `K7`.
 `marmeon build` writes the production list.
