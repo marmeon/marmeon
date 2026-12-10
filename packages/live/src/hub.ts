@@ -1,4 +1,5 @@
 import { outsideTransaction, type Logger, type Redactor } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import type { LiveHint } from '@marmeon/http';
 import type { LiveBackend, LiveMessage } from './backend.ts';
 import { monotonicNow } from './monotonic.ts';
@@ -358,11 +359,13 @@ export class LiveHub {
     // Everything up to the first `await` runs at once: the checks and the stream's place in the indexes are one step.
     if (this.#closed) return refuse(503, 'The server is closing.', '1');
     if ((this.#sessions.get(request.scope)?.size ?? 0) >= this.#perSession) {
-      this.#logger.warn(
-        'A session asked for more live streams than it may hold in this process (LIVE_MAX_STREAMS_PER_SESSION); refused with 429',
-        {
-          limit: this.#perSession,
-        },
+      guardedLog(() =>
+        this.#logger.warn(
+          'A session asked for more live streams than it may hold in this process (LIVE_MAX_STREAMS_PER_SESSION); refused with 429',
+          {
+            limit: this.#perSession,
+          },
+        ),
       );
 
       return refuse(429, 'Too many live streams for this session.', '30');
@@ -402,9 +405,11 @@ export class LiveHub {
       }
     } catch (error) {
       stream.close();
-      this.#logger.error('A live stream could not start (the live backend failed)', {
-        exception: this.#redactor.text(String(error)),
-      });
+      guardedLog(() =>
+        this.#logger.error('A live stream could not start (the live backend failed)', {
+          exception: this.#redactor.text(String(error)),
+        }),
+      );
 
       return refuse(503, 'Live updates are unavailable.', '5');
     }
@@ -470,13 +475,15 @@ export class LiveHub {
   #lost(): void {
     this.#listeningSince = monotonicNow();
     if (this.#closed) return;
-    // Reconnecting comes first: a logger that throws must not hold it back.
+    // Reconnecting comes first, and the line is guarded: a logger that throws or rejects neither holds it back nor reaches the backend.
     const streams = [...this.#streams];
 
     for (const stream of streams) stream.reconnect();
-    this.#logger.warn('The live backend may have missed messages; every live stream of this process connects again', {
-      streams: streams.length,
-    });
+    guardedLog(() =>
+      this.#logger.warn('The live backend may have missed messages; every live stream of this process connects again', {
+        streams: streams.length,
+      }),
+    );
   }
 
   #deliver(message: LiveMessage): void {
