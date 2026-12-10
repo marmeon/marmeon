@@ -3419,11 +3419,11 @@ describe('checkLabelWorkflow — the release label check', () => {
     return directory;
   }
 
-  /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
-  function mutated(from: string, to: string): string {
-    const result = real.replace(from, () => to);
+  /** `base` (the real workflow) with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
+  function mutated(from: string, to: string, base = real): string {
+    const result = base.replace(from, () => to);
 
-    expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+    expect(result, `the mutation of ${from} changed nothing`).not.toBe(base);
 
     return result;
   }
@@ -3437,19 +3437,16 @@ describe('checkLabelWorkflow — the release label check', () => {
     const step = '      - name: require exactly one release label\n';
     const fake = (text: string) => `      - run: |\n          ${text}\n`;
 
-    expect(real).toContain(step);
+    const list = 'CATEGORIES: breaking hardening feature fix docs internal';
+
     expect(
       problemsOf(
-        real.replace('    name: release label\n', '    name: other\n').replace(step, `${fake('name: release label')}${step}`),
+        mutated(step, `${fake('name: release label')}${step}`, mutated('    name: release label\n', '    name: other\n')),
       ),
     ).toContain('must be named "release label"');
-    expect(
-      problemsOf(
-        real
-          .replace('CATEGORIES: breaking feature fix docs internal', 'CATEGORIES: breaking')
-          .replace(step, `${fake('CATEGORIES: breaking feature fix docs internal')}${step}`),
-      ),
-    ).toContain('CATEGORIES is "breaking"');
+    expect(problemsOf(mutated(step, `${fake(list)}${step}`, mutated(list, 'CATEGORIES: breaking')))).toContain(
+      'CATEGORIES is "breaking"',
+    );
   });
 
   it('sees a run step that ends in CRLF: the carriage return hides no line from the rules', () => {
@@ -3615,11 +3612,11 @@ describe('checkApiLabelWorkflow — the API label check', () => {
     return directory;
   }
 
-  /** The real workflow with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
-  function mutated(from: string, to: string): string {
-    const result = real.replace(from, () => to);
+  /** `base` (the real workflow) with `from` replaced — a mutation that did not change anything is a broken test, not a pass. */
+  function mutated(from: string, to: string, base = real): string {
+    const result = base.replace(from, () => to);
 
-    expect(result, `the mutation of ${from} changed nothing`).not.toBe(real);
+    expect(result, `the mutation of ${from} changed nothing`).not.toBe(base);
 
     return result;
   }
@@ -3636,13 +3633,12 @@ describe('checkApiLabelWorkflow — the API label check', () => {
     const fake = (text: string) => `      - run: |\n          ${text}\n`;
     const labels = 'LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}';
 
-    expect(real).toContain(step);
     expect(
-      problemsOf(real.replace('    name: api label\n', '    name: other\n').replace(step, `${fake('name: api label')}${step}`)),
+      problemsOf(mutated(step, `${fake('name: api label')}${step}`, mutated('    name: api label\n', '    name: other\n'))),
     ).toContain('must be named "api label"');
     expect(
-      problemsOf(real.replace(`          ${labels}\n`, '          LABELS: x\n').replace(step, `${fake(labels)}${step}`)),
-    ).toContain('LABELS');
+      problemsOf(mutated(step, `${fake(labels)}${step}`, mutated(`          ${labels}\n`, '          LABELS: x\n'))),
+    ).toContain(`LABELS must be "${labels.slice('LABELS: '.length)}" in env`);
   });
 
   it('sees a run step that ends in CRLF: the carriage return hides no line from the rules', () => {

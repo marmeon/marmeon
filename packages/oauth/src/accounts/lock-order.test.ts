@@ -7,7 +7,31 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migratedConnections, MYSQL_URL } from '../__fixtures__/databases.ts';
 import { idOf, marked, world, type World } from '../test-helpers/social-accounts.ts';
-import { SocialAccountStore } from './store.ts';
+import { removeLinkById, SocialAccountStore } from './store.ts';
+
+/**
+ * Waits until `waiting` transactions of this database wait for a lock (a link reached the row an unlink holds, or the creates queued behind a writer); `data_lock_waits` is live
+ * and server-wide, so it is joined to the locks of this database. Counts the work, caps at ten seconds.
+ */
+const untilLockWait = async (connections: Connections, waiting = 1) => {
+  const deadline = Date.now() + 10_000;
+
+  while (Date.now() < deadline) {
+    const waits = await sql<{
+      n: number | string;
+    }>`select count(distinct w.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits w
+      join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(
+      connections.infrastructure<any>(),
+    );
+
+    if (Number(waits.rows[0]?.n) >= waiting) return;
+    await pause(20); // the poll waits for work to happen; it does not measure it
+  }
+
+  throw new Error(
+    `Fewer than ${waiting} transactions of this database came into lock wait within ten seconds: the call did not reach the lock the other transaction holds.`,
+  );
+};
 
 // Runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
 // An unlink locks the row of its user by `user_id` and then needs the record of the (provider, provider_id) index for its delete; a read of
@@ -35,30 +59,6 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
     );
   });
 
-  /**
-   * Waits until `waiting` transactions of this database wait for a lock (a link reached the row an unlink holds, or the creates queued behind a writer); `data_lock_waits` is live
-   * and server-wide, so it is joined to the locks of this database. Counts the work, caps at ten seconds.
-   */
-  const untilLockWait = async (waiting = 1) => {
-    const deadline = Date.now() + 10_000;
-
-    while (Date.now() < deadline) {
-      const waits = await sql<{
-        n: number | string;
-      }>`select count(distinct w.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits w
-        join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(
-        connections.infrastructure<any>(),
-      );
-
-      if (Number(waits.rows[0]?.n) >= waiting) return;
-      await pause(20); // the poll waits for work to happen; it does not measure it
-    }
-
-    throw new Error(
-      `Fewer than ${waiting} transactions of this database came into lock wait within ten seconds: the call did not reach the lock the other transaction holds.`,
-    );
-  };
-
   it('lets a link() of an account run while an unlink holds its row and waits for the index to delete: no deadlock', async () => {
     for (let round = 0; round < 5; round++) {
       expect((await store.create(1 as AuthUserId, marked('link', { id: 'gh-1' }, '1'))).ok).toBe(true);
@@ -85,7 +85,7 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
       const linking = w.accounts.link(marked('link', { id: 'gh-1' }, '1'));
 
       try {
-        await untilLockWait();
+        await untilLockWait(connections);
       } catch (error) {
         release();
         throw error;
@@ -148,7 +148,7 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
     const creating = Promise.all([store.create(1 as AuthUserId, mine), store.create(1 as AuthUserId, mine)]);
 
     try {
-      await untilLockWait(2);
+      await untilLockWait(connections, 2);
     } catch (error) {
       release();
       await Promise.allSettled([writing, creating]);
@@ -199,7 +199,7 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
     const outcomes = Promise.allSettled(signingIn);
 
     try {
-      await untilLockWait(2);
+      await untilLockWait(connections, 2);
     } catch (error) {
       release();
       await Promise.allSettled([writing, outcomes]);
@@ -278,4 +278,260 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
       await second.destroy();
     }
   });
+});
+
+// A locking read of a user's rows takes the same locks in the same order whatever plan MySQL compiles it to: the index entries of (user_id, provider) first, then the rows. Two
+// removals that compiled on either side of a statistics update must not take them in opposite order. The statistics are set by hand to make that happen, and the locks the
+// first removal holds while it waits show which way its statement went.
+describe.runIf(MYSQL_URL !== undefined)('the locks of remove() on mysql', () => {
+  const UP = 'social_accounts_user_id_provider_unique';
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let w: World;
+  let store: SocialAccountStore;
+
+  beforeAll(async () => {
+    ({ connections, close } = await migratedConnections('mysql'));
+  });
+  afterAll(() => close());
+  beforeEach(async () => {
+    await connections.get<any>().deleteFrom('social_accounts').execute();
+    await connections.get<any>().deleteFrom('users').execute();
+    w = world(connections);
+    w.signInAs(await w.add({ id: 1 }));
+    store = new SocialAccountStore(
+      connections,
+      new TestClock(),
+      new AesGcmEncrypter(Buffer.from(generateKey().replace('base64:', ''), 'base64')),
+      { registration: true, storeTokens: false },
+    );
+  });
+
+  const raw = () => connections.infrastructure<any>();
+  const plan = async (query: string) => {
+    const result = await sql<Record<string, string>>`${sql.raw(`explain format=tree ${query}`)}`.execute(raw());
+
+    return Object.values(result.rows[0] ?? {}).join('\n');
+  };
+  // The transactions of this database that wait for a lock now.
+  const waiters = async () =>
+    (
+      await sql<{ id: string }>`select distinct w.requesting_engine_transaction_id as id from performance_schema.data_lock_waits w
+        join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(
+        raw(),
+      )
+    ).rows.map((row) => String(row.id));
+  // The indexes on whose records `transaction` holds (or waits for) a record lock.
+  const indexesOf = async (transaction: string, status: 'GRANTED' | 'WAITING') =>
+    (
+      await sql<{
+        index_name: string;
+      }>`select distinct index_name from performance_schema.data_locks where engine_transaction_id = ${transaction}
+        and object_schema = database() and lock_type = 'RECORD' and lock_status = ${status}`.execute(raw())
+    ).rows.map((row) => row.index_name);
+  const keepOne = async (rest: readonly unknown[]) => rest.length > 0;
+  const accounts = (n: number) => Array.from({ length: n }, (_, index) => `p${index}`);
+  const createAll = async (providers: readonly string[]) => {
+    for (const provider of providers) {
+      expect((await store.create(1 as AuthUserId, marked('link', { id: `${provider}-1`, provider }, '1'))).ok).toBe(true);
+    }
+  };
+  const idOfProvider = async (provider: string) =>
+    Number(
+      (
+        await connections
+          .get<any>()
+          .selectFrom('social_accounts')
+          .select('id')
+          .where('provider', '=', provider)
+          .executeTakeFirstOrThrow()
+      ).id,
+    );
+
+  const shapes = [
+    {
+      name: '2 accounts and statistics of an emptied table',
+      providers: ['github', 'gitlab'],
+      first: 'github',
+      second: 'gitlab',
+      survivors: 1,
+      outcomes: ['last-method'],
+      async prepare() {
+        await sql`update mysql.innodb_index_stats set stat_value = 0 where database_name = database() and table_name = 'social_accounts' and stat_name like 'n_diff%'`.execute(
+          raw(),
+        );
+        await sql`update mysql.innodb_table_stats set n_rows = 0 where database_name = database() and table_name = 'social_accounts'`.execute(
+          raw(),
+        );
+        await sql`flush table social_accounts`.execute(raw());
+        expect(
+          await plan('select * from social_accounts where user_id = 1 order by id asc for update'),
+          'These statistics no longer make the server scan the primary key for a read ordered by id, so the test lacks the state the deadlock needs and must be rebuilt.',
+        ).toContain('PRIMARY');
+      },
+      async flip() {
+        await sql`analyze table social_accounts`.execute(raw());
+        expect(
+          await plan('select * from social_accounts where user_id = 1 order by id asc for update'),
+          'The statistics no longer make the server use the (user_id, provider) index for a read ordered by id, so the test lacks the state the deadlock needs and must be rebuilt.',
+        ).toContain(UP);
+      },
+    },
+    {
+      name: '9 accounts and the statistics of a table that then grows',
+      providers: accounts(9),
+      first: 'p0',
+      second: 'p1',
+      survivors: 7,
+      outcomes: [] as string[],
+      async prepare() {
+        await sql`analyze table social_accounts`.execute(raw());
+        expect(
+          await plan('select * from social_accounts where user_id = 1 for update'),
+          'These statistics no longer make the server scan the table for a read of whole rows, so the test lacks the state the deadlock needs and must be rebuilt.',
+        ).toContain('Table scan');
+      },
+      async flip() {
+        const now = new Date();
+
+        for (let from = 0; from < 2000; from += 500) {
+          const ids = Array.from({ length: 500 }, (_, index) => 1000 + from + index);
+
+          await connections
+            .get<any>()
+            .insertInto('users')
+            .values(ids.map((id) => ({ id })))
+            .execute();
+          await connections
+            .get<any>()
+            .insertInto('social_accounts')
+            .values(
+              ids.map((id) => ({
+                user_id: id,
+                provider: 'github',
+                provider_id: `other-${id}`,
+                created_at: now,
+                updated_at: now,
+              })),
+            )
+            .execute();
+        }
+
+        await sql`analyze table social_accounts`.execute(raw());
+        expect(
+          await plan('select * from social_accounts where user_id = 1 for update'),
+          'The statistics no longer make the server use the (user_id, provider) index for a read of whole rows, so the test lacks the state the deadlock needs and must be rebuilt.',
+        ).toContain(UP);
+      },
+    },
+  ];
+
+  it.each(shapes)(
+    'lets two remove() of one user queue behind the index entries it locks first, after the statistics changed: $name',
+    async (shape) => {
+      await sql`alter table social_accounts stats_auto_recalc = 0`.execute(raw());
+      let release!: () => void;
+      let started: Promise<unknown>[] = [];
+
+      try {
+        await createAll(shape.providers);
+        await shape.prepare();
+        const highest = await idOfProvider(shape.providers.at(-1)!);
+        let held!: () => void;
+        const holding = new Promise<void>((resolve) => (held = resolve));
+        const released = new Promise<void>((resolve) => (release = resolve));
+        const holder = connections.transaction(async () => {
+          await connections.get<any>().selectFrom('social_accounts').selectAll().where('id', '=', highest).forUpdate().execute();
+          held();
+          await released;
+        });
+
+        started.push(holder);
+        await holding;
+        const a = store.remove(1 as AuthUserId, shape.first, keepOne);
+
+        started.push(a);
+        await untilLockWait(connections, 1);
+        const [first] = await waiters();
+
+        expect(
+          await indexesOf(first!, 'GRANTED'),
+          'The first removal holds no lock on the (user_id, provider) index: its read went another way.',
+        ).toContain(UP);
+        await shape.flip();
+        const b = store.remove(1 as AuthUserId, shape.second, keepOne);
+
+        started.push(b);
+        await untilLockWait(connections, 2);
+        const [second] = (await waiters()).filter((id) => id !== first);
+
+        expect(await indexesOf(second!, 'WAITING'), 'The second removal does not queue behind an index entry.').toContain(UP);
+        release();
+        await holder;
+        const [x, y] = await Promise.allSettled([a, b]);
+
+        expect(x.status, `first: ${String((x as PromiseRejectedResult).reason)}`).toBe('fulfilled');
+        expect(y.status, `second: ${String((y as PromiseRejectedResult).reason)}`).toBe('fulfilled');
+        const answers = [x, y].map((outcome) => (outcome as PromiseFulfilledResult<Awaited<typeof a>>).value);
+
+        expect(answers.filter((answer) => answer.ok)).toHaveLength(2 - shape.outcomes.length);
+        expect(
+          answers.filter((answer) => !answer.ok).map((answer) => (answer as { error: { kind: string } }).error.kind),
+        ).toEqual(shape.outcomes);
+        expect(await store.forUser(1 as AuthUserId)).toHaveLength(shape.survivors);
+      } finally {
+        release?.();
+        await Promise.allSettled(started);
+        await sql`alter table social_accounts stats_auto_recalc = default`.execute(raw());
+      }
+    },
+    60_000,
+  );
+
+  it('lets a removeLinkById() and a remove() of one user queue behind the index entry of the provider while the take-out waits for the index record of its delete', async () => {
+    let release!: () => void;
+    const started: Promise<unknown>[] = [];
+
+    try {
+      await createAll(['github', 'gitlab']);
+      const link = await idOfProvider('github');
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => (held = resolve));
+      const released = new Promise<void>((resolve) => (release = resolve));
+      // A share lock on the record of the (provider, provider_id) index the delete of the link needs: the take-out reaches its row and then waits there.
+      const holder = connections.transaction(async () => {
+        await sql`select id from social_accounts where provider = 'github' and provider_id = 'github-1' for share`.execute(
+          connections.get<any>(),
+        );
+        held();
+        await released;
+      });
+
+      started.push(holder);
+      await holding;
+      const taking = removeLinkById(connections, 1 as AuthUserId, link, 'github');
+
+      started.push(taking);
+      await untilLockWait(connections, 1);
+      const removing = store.remove(1 as AuthUserId, 'gitlab', keepOne);
+
+      started.push(removing);
+      await untilLockWait(connections, 2);
+      release();
+      await holder;
+      const [took, removed] = await Promise.allSettled([taking, removing]);
+
+      expect(took.status, `removeLinkById: ${String((took as PromiseRejectedResult).reason)}`).toBe('fulfilled');
+      expect(removed.status, `remove: ${String((removed as PromiseRejectedResult).reason)}`).toBe('fulfilled');
+      expect((took as PromiseFulfilledResult<boolean>).value).toBe(true);
+      expect((removed as PromiseFulfilledResult<Awaited<typeof removing>>).value).toMatchObject({
+        ok: false,
+        error: { kind: 'last-method' },
+      });
+      expect(await store.forUser(1 as AuthUserId)).toHaveLength(1);
+    } finally {
+      release?.();
+      await Promise.allSettled(started);
+    }
+  }, 30_000);
 });
