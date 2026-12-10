@@ -855,6 +855,16 @@ ${extra}`;
       expect(code).toBe(1);
     });
 
+    it('keeps the exit code of the report although an exit listener ends the process with 0', () => {
+      const probe = late(
+        "process.on('exit', () => process.exit(0)); return [{ severity: 'error' as const, message: 'broken' }];",
+      );
+      const { code, stdout } = check(app({ probe }), ['--only=late', '--json']);
+
+      expect(JSON.parse(stdout).exitCode).toBe(1);
+      expect(code).toBe(1);
+    });
+
     it("keeps the exit code of the report although the app's beforeExit ends the process with 0", () => {
       const probe = late(
         "process.on('beforeExit', () => process.exit(0)); return [{ severity: 'error' as const, message: 'broken' }];",

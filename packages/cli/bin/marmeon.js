@@ -73,8 +73,8 @@ function holdReport() {
   const code = process.exitCode ?? 0;
   const write = process.stdout.write;
 
-  // Both wrappers are needed: a process that ends by itself runs the `exit` listeners through `process.emit`, `process.exit(n)`
-  // ends through `process.reallyExit(n)`. `exitCode` itself cannot be locked (it is not configurable). `finally`: a listener that
+  // Both wrappers are needed: a process that ends by itself runs the `exit` listeners through `process.emit`, and a
+  // `process.exit(n)` inside an `exit` listener ends at once through `process.reallyExit(n)`, before the reset after `emit`. `exitCode` itself cannot be locked (it is not configurable). `finally`: a listener that
   // throws after setting the code must not skip the reset.
   const emit = process.emit;
 
