@@ -188,7 +188,21 @@ it('is not ready without its database, and still alive', async () => {
   await app.get('/up/ready').assertStatus(503).assertExactJson({ status: 'failing' });
   await app.get('/up').assertOk();
 });
+
+it('names the check that fails', async () => {
+  const app = await createTestApp(application, { database: 'refresh', debug: true });
+  await app.make(Connections).destroy();
+  const ready = await app.get('/up/ready').assertStatus(503);
+  const failing = ready.json<{ checks: { name: string; status: string; error?: string }[] }>().checks.filter((check) => check.status !== 'ok');
+  expect(failing).toEqual([
+    { name: 'database', status: 'failing', ms: expect.any(Number), error: expect.stringContaining('The database connection "default" failed') },
+  ]);
+});
 ```
+
+Without `debug: true`, a failing `/up/ready` answers `{"status":"failing"}` and nothing else, as it does in production. With it, the answer
+lists every check with its `name`, its `status` (`ok`, `failing` or `timeout`) and its `ms`, and a failing check adds its `error`,
+the message its `handle()` threw, after the app's redactor. A check that timed out has no `error`.
 
 The result of a run answers for a second by the app's clock, so a test that asks twice moves the clock in between with
 `app.travel({ seconds: 2 })`.

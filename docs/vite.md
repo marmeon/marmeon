@@ -89,6 +89,24 @@ after `index` has run: the page's chunk, the chunks it imports and the one for t
 The server reads them from `dist/client/.vite/manifest.json` when it starts. Without that file the documents preload nothing; a
 file that is no Vite manifest stops the start. Nothing is preloaded in development, and the manifest is never served.
 
+### Source maps
+
+`marmeon build` loads your `vite.config.ts`, so `build.sourcemap` there applies to both builds. Without it, no `.map` file is written.
+
+```ts title="vite.config.ts"
+import { marmeon } from '@marmeon/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig({ plugins: [marmeon(), react()], build: { sourcemap: true } });
+```
+
+The server build gets its maps in `dist/server/`, where nothing serves them. The browser build writes them next to its files in
+`dist/client/assets/`, and the server sends every file there, `.map` files included, to anyone who asks for its URL. `true` adds the
+`sourceMappingURL` comment, so a browser's developer tools find the map. `'hidden'` leaves the comment out but still writes the
+file, and it is served as well. To keep the maps private, upload them to your error tracker and delete the `.map` files from
+`dist/client/assets/` before you deploy.
+
 ### Packages with an entry
 
 When a package your app lists declares a `namespace` and an `entry` (see [packages with pages or components](#packages-with-pages-or-components)),

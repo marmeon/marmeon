@@ -1870,7 +1870,7 @@ the API tokens once the app has a `UserProvider`, the change-of-address links wh
 or contains the `TwoFactorStore`, and the passkeys with the `PasskeyServiceProvider`. A store of your own keeps its own table, and
 readiness waits for none of ours: an app that wants no reset links or no API tokens binds a store of its own for them
 (`container.singleton(AccessTokenStore, MyTokens)`), because with a `UserProvider` the default stores count as used. Readiness is also red
-while a column that holds a secret (`token_hash`, `validator_hash`, `secret`, `code_hash`) lacks its `secret()` mark, as in a table made by hand.
+while a column that holds a secret (`token_hash`, `validator_hash`, `secret`, `code_hash`) is left without its `secret()` mark by the migrations.
 
 From 0.3 there is no automatic way to the tables of the starter kit and to `sign_ins`; see the [upgrade guide](../UPGRADING.md).
 
