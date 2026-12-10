@@ -74,7 +74,7 @@ describe.each(storeKinds)('a block() route that cannot save the session, on the 
     current = undefined;
   });
 
-  async function boot(interference: Interference) {
+  async function boot(interference: Interference, options: { warn?: 'rejects' | 'throws' } = {}) {
     current = await storeUnderTest(kind);
     const real = current.store;
     let conflicts = 0;
@@ -114,7 +114,12 @@ describe.each(storeKinds)('a block() route that cannot save the session, on the 
     const logger: Logger = {
       debug() {},
       info() {},
-      warn: (message, context) => void logged.push({ level: 'warn', message, context }),
+      warn: (message, context) => {
+        logged.push({ level: 'warn', message, context });
+        // Plain functions, never vi.fn: a spy handles the rejection itself.
+        if (options.warn === 'rejects') return Promise.reject(new Error('logger down')) as unknown as void;
+        if (options.warn === 'throws') throw new Error('logger down');
+      },
       error: (message, context) => void logged.push({ level: 'error', message, context }),
       child: () => logger,
     };
@@ -238,6 +243,7 @@ describe.each(storeKinds)('a block() route that cannot save the session, on the 
       ),
     ]);
     expect((await real.read(key))!.data).toBe(FOREIGN);
+    expect(logged.filter(({ level }) => level === 'warn')).toEqual([]); // the error speaks, no warning on top
     expect(sessionCookies(response)).toEqual([]);
     expect(expired(response, 'bound_one')).toBe(true);
     expect(response.headers.get('cache-control')).toContain('private');
@@ -254,6 +260,7 @@ describe.each(storeKinds)('a block() route that cannot save the session, on the 
       ),
     ]);
     expect((await real.read(key))!.data).toBe('{}');
+    expect(logged.filter(({ level }) => level === 'warn')).toEqual([]); // the error speaks, no warning on top
     expect(sessionCookies(response)).toEqual([]);
     expect(expired(response, 'bound_one')).toBe(true);
   });
@@ -284,13 +291,64 @@ describe.each(storeKinds)('a block() route that cannot save the session, on the 
     expect(expired(response, 'bound_one')).toBe(false);
   });
 
-  it('without block(): a session rewritten in a format this version does not read stays a 200, with no warning', async () => {
-    const { post, logged, real, key } = await boot('foreign');
-    const response = await post('/plain');
+  it.each([
+    ['foreign', FOREIGN],
+    ['dropped', '{}'],
+  ] as const)(
+    'without block(): a session rewritten in a form this version cannot read (%s) stays a 200, with a warning that names the route',
+    async (interference, rewrite) => {
+      const { post, logged, real, key } = await boot(interference);
+      const response = await post('/plain');
 
-    expect(response.status).toBe(200);
-    expect((await real.read(key))!.data).toBe(FOREIGN);
-    expect(logged).toEqual([]);
-    expect(expired(response, 'bound_one')).toBe(false);
+      expect(response.status).toBe(200);
+      expect((await real.read(key))!.data).toBe(rewrite);
+      expect(logged).toEqual([
+        {
+          level: 'warn',
+          message: expect.stringMatching(
+            /^The session was not saved: another request rewrote it in a form this version cannot read/,
+          ),
+          context: { route: '/plain' },
+        },
+      ]);
+      expect(expired(response, 'bound_one')).toBe(false);
+    },
+  );
+
+  it.each(['gone', 'rewritten-then-gone'] as const)(
+    'without block(): a session another request ended meanwhile (%s) stays a 200, with no warning',
+    async (interference) => {
+      const { post, logged } = await boot(interference);
+      const response = await post('/plain');
+
+      expect(response.status).toBe(200);
+      expect(logged).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['rejects', 'foreign'],
+    ['throws', 'foreign'],
+    ['rejects', 'race'],
+    ['throws', 'race'],
+  ] as const)('without block(): a logger that %s on warn does not change the answer (%s)', async (warn, interference) => {
+    const unhandled: unknown[] = [];
+    const collect = (reason: unknown) => void unhandled.push(reason);
+
+    process.on('unhandledRejection', collect);
+
+    try {
+      const { post, logged, real, key, before } = await boot(interference, { warn });
+      const response = await post('/plain');
+
+      expect(response.status).toBe(200);
+      expect(logged.map(({ level }) => level)).toEqual(['warn']);
+      expect((await real.read(key))!.data).toBe(interference === 'foreign' ? FOREIGN : before);
+      // let a rejection that nobody handled surface before the check
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', collect);
+    }
   });
 });

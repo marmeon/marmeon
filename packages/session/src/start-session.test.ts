@@ -602,6 +602,54 @@ describe('StartSession and shared caches', () => {
     );
   });
 
+  it.each(['throws', 'rejects'] as const)(
+    'a logger that %s on the failed clean-up warning changes nothing: no error, no unhandled rejection',
+    async (how) => {
+      const unhandled: unknown[] = [];
+      const errors: string[] = [];
+      const collect = (reason: unknown) => void unhandled.push(reason);
+
+      process.on('unhandledRejection', collect);
+
+      try {
+        // Plain functions, never vi.fn: a spy handles the rejection itself.
+        const broken: Logger = {
+          debug() {},
+          info() {},
+          warn: () => {
+            if (how === 'throws') throw new Error('logger down');
+
+            return Promise.reject(new Error('logger down')) as unknown as void;
+          },
+          // The kernel catches a throwing terminate hook and logs it here: that is what a throwing warn would leave.
+          error: (message: string) => void errors.push(message),
+          child: () => broken,
+        };
+        const { send, application } = await boot(
+          { SESSION_LOTTERY: '1/1' },
+          {},
+          {
+            providers: [
+              class {
+                register = (container: Container) => container.instance(Logger, broken);
+              },
+            ],
+          },
+        );
+        const store = application.container.make(SessionStore);
+
+        store.gc = () => Promise.reject(new Error('the store refused'));
+        expect((await send('/count')).status).toBe(200);
+        await application.kernel.settle();
+        await sleep(0);
+        expect(unhandled).toEqual([]);
+        expect(errors).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', collect);
+      }
+    },
+  );
+
   it('draws no lottery when the scheduler runs session:prune — then that is the one sweeper', async () => {
     const providers = [CliServiceProvider, CacheServiceProvider, SchedulerServiceProvider];
     const scheduled = await boot(
