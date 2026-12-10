@@ -9,6 +9,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { connectionsAt, migrate, sqliteTarget } from './__fixtures__/database.ts';
 import { LiveHub } from './hub.ts';
 import { Broadcaster, LiveServiceProvider } from './index.ts';
+import { collectRejections, sinks } from './test-helpers/log-sinks.ts';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 
@@ -93,5 +94,59 @@ describe('a process that serves no streams, sending hints', () => {
 
   it('does not warn in a process that serves streams', async () => {
     expect(await warningsOf({ NODE_ENV: 'production', LIVE_DRIVER: 'memory' }, { serving: true })).toEqual([]);
+  });
+});
+
+describe('a log sink that fails while a hint finds no listener', () => {
+  it.each(sinks)('$name: does not fail a hint, log an error or leave a rejection, and warns once', async (sink) => {
+    const directory = tempDir('marmeon-live-warning');
+
+    cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+    const target = sqliteTarget(directory);
+    const setup = connectionsAt(target);
+
+    await migrate(setup);
+    await setup.destroy();
+    let calls = 0;
+    const errors: string[] = [];
+    const logging: Logger = {
+      debug() {},
+      info() {},
+      warn: () => {
+        calls++;
+
+        return sink.warn();
+      },
+      error: (message) => void errors.push(message),
+      child: () => logging,
+    };
+    const app = await createApplication(
+      {
+        root: directory,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, LiveServiceProvider],
+      },
+      {
+        env: {
+          APP_KEY: generateKey(),
+          DB_DRIVER: 'sqlite',
+          DB_DATABASE: target.driver === 'sqlite' ? target.file : '',
+          DB_MANAGED: 'false',
+          NODE_ENV: 'production',
+          LIVE_DRIVER: 'memory',
+        },
+        override: (container) => container.instance(Logger, logging),
+      },
+    );
+
+    cleanups.push(() => app.shutdown());
+    const rejected = await collectRejections(async () => {
+      await app.container.make(Broadcaster).refresh('orders.7');
+      await app.container.make(Broadcaster).refresh('orders.8');
+    });
+
+    expect(rejected).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(calls).toBe(1);
   });
 });

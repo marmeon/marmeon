@@ -5,18 +5,21 @@ import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApplication, defineModule, Logger, type Container } from '@marmeon/core';
+import { runTransaction } from '@marmeon/core/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, type PageObject } from '@marmeon/http';
 import { PageSession, ServerServing } from '@marmeon/http/internal';
 import { ServerServiceProvider, startServer } from '@marmeon/server';
 import { SessionEndings, SessionServiceProvider } from '@marmeon/session';
 import type { HttpContext, Next } from '@marmeon/router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { LiveBackend, MemoryLiveBackend } from './backend.ts';
 import { LiveHub } from './hub.ts';
 import { Broadcaster, LiveServiceProvider } from './index.ts';
+import { LiveTokens } from './signer.ts';
 import { LiveStreamReader } from './test-stream.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { collectRejections, sinks } from './test-helpers/log-sinks.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 
@@ -393,5 +396,282 @@ describe("the live package's error lines", () => {
       { message: 'The streams of a session that ended could not be closed (the live backend failed)', context: { exception } },
     ]);
     await app.shutdown();
+  });
+});
+
+describe("a logger that fails does not stop the start or fail a session's end", () => {
+  const cleanups: (() => Promise<void> | void)[] = [];
+
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  /** An app with the live provider and the session endings, whose backend and logger the test supplies. */
+  async function appWith(backend: Partial<LiveBackend>, logger: Logger) {
+    const memory = new MemoryLiveBackend();
+    const app = await createApplication(
+      {
+        root,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, LiveServiceProvider],
+      },
+      {
+        env: { APP_KEY: generateKey(), NODE_ENV: 'test', SESSION_DRIVER: 'memory' },
+        override: (container: Container) => {
+          container.instance(LiveBackend, {
+            refresh: memory.refresh.bind(memory),
+            end: memory.end.bind(memory),
+            seqs: memory.seqs.bind(memory),
+            listen: memory.listen.bind(memory),
+            close: memory.close.bind(memory),
+            ...backend,
+          });
+          container.instance(Logger, logger);
+        },
+      },
+    );
+
+    cleanups.push(() => app.shutdown());
+
+    return app;
+  }
+
+  const endings = {
+    ended: (scope: SessionEndings) => scope.ended('scope-of-a-session'),
+    endAccount: (scope: SessionEndings) => scope.endAccount('account-1'),
+    endEverySession: (scope: SessionEndings) => scope.endEverySession(),
+  };
+  const matrix = sinks.flatMap((sink) => (Object.keys(endings) as (keyof typeof endings)[]).map((method) => ({ sink, method })));
+
+  it.each(sinks)('$name: a backend that refuses the subscription does not fail the start', async (sink) => {
+    let calls = 0;
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: () => {
+        calls++;
+
+        return sink.error();
+      },
+      child: () => logger,
+    };
+    const app = await appWith({ listen: () => Promise.reject(new Error('refused')) }, logger);
+    const rejected = await collectRejections(async () => void (await app.container.make(ServerServing).begin()));
+
+    expect(rejected).toEqual([]);
+    expect(calls).toBe(1);
+  });
+
+  it.each(sinks)('$name: a backend that does not answer the subscription in time does not fail the start', async (sink) => {
+    let calls = 0;
+    const lines: string[] = [];
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: (message) => {
+        calls++;
+        lines.push(message);
+
+        return sink.error();
+      },
+      child: () => logger,
+    };
+    const memory = new MemoryLiveBackend();
+    const app = await appWith(
+      {
+        listen: async (listener) => {
+          await gate;
+
+          return memory.listen(listener);
+        },
+      },
+      logger,
+    );
+
+    cleanups.push(() => answer());
+    app.container.make(ServerServing).deadlineMs = 50;
+    const rejected = await collectRejections(async () => void (await app.container.make(ServerServing).begin()));
+
+    expect(rejected).toEqual([]);
+    expect(calls).toBe(1);
+    expect(lines).toEqual([
+      'The live backend did not answer the subscription within 50 ms; the server starts, streams connect again until it does',
+    ]);
+  });
+
+  it('a backend that refuses with a value without a text is logged as [object Object]', async () => {
+    const logged: unknown[] = [];
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: (message, context) => void logged.push({ message, context }),
+      child: () => logger,
+    };
+    const app = await appWith({ listen: () => Promise.reject(Object.create(null)) }, logger);
+
+    await app.container.make(ServerServing).begin();
+    expect(logged).toEqual([
+      {
+        message: 'The live backend could not be subscribed to at start; streams retry it as they open',
+        context: { exception: '[object Object]' },
+      },
+    ]);
+  });
+
+  it.each(matrix)('$sink.name: $method in a transaction that commits does not fail it', async ({ sink, method }) => {
+    let calls = 0;
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: () => {
+        calls++;
+
+        return sink.error();
+      },
+      child: () => logger,
+    };
+    const app = await appWith({ end: () => Promise.reject(new Error('refused')) }, logger);
+    const session = app.container.make(SessionEndings);
+    const rejected = await collectRejections(async () => {
+      await runTransaction({}, 'test', async () => endings[method](session));
+    });
+
+    expect(rejected).toEqual([]);
+    expect(calls).toBe(1);
+  });
+
+  it.each(matrix)(
+    '$sink.name: $method in a transaction that rolls back still fails with the error of the app',
+    async ({ sink, method }) => {
+      let calls = 0;
+      const logger: Logger = {
+        debug() {},
+        info() {},
+        warn() {},
+        error: () => {
+          calls++;
+
+          return sink.error();
+        },
+        child: () => logger,
+      };
+      const app = await appWith({ end: () => Promise.reject(new Error('refused')) }, logger);
+      const session = app.container.make(SessionEndings);
+      const appError = new Error('the app failed');
+      const rejected = await collectRejections(async () => {
+        await expect(
+          runTransaction({}, 'test', async () => {
+            await endings[method](session);
+            throw appError;
+          }),
+        ).rejects.toBe(appError);
+      });
+
+      expect(rejected).toEqual([]);
+      expect(calls).toBe(1);
+    },
+  );
+
+  it.each(sinks)('$name: endAccount ends the streams of every key, whichever of them fails to log', async (sink) => {
+    let calls = 0;
+    const ended: string[] = [];
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: () => {
+        calls++;
+
+        return sink.error();
+      },
+      child: () => logger,
+    };
+    const memory = new MemoryLiveBackend();
+    const app = await createApplication(
+      {
+        root,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider, LiveServiceProvider],
+      },
+      {
+        env: { APP_KEY: generateKey(), APP_PREVIOUS_KEYS: generateKey(), NODE_ENV: 'test', SESSION_DRIVER: 'memory' },
+        override: (container: Container) => {
+          container.instance(LiveBackend, {
+            refresh: memory.refresh.bind(memory),
+            seqs: memory.seqs.bind(memory),
+            listen: memory.listen.bind(memory),
+            close: memory.close.bind(memory),
+            end: (scope: string) => {
+              ended.push(scope);
+
+              return Promise.reject(new Error('refused'));
+            },
+          });
+          container.instance(Logger, logger);
+        },
+      },
+    );
+
+    cleanups.push(() => app.shutdown());
+    const rejected = await collectRejections(async () => void (await app.container.make(SessionEndings).endAccount('account-1')));
+
+    expect(rejected).toEqual([]);
+    expect(ended).toHaveLength(2);
+    expect(new Set(ended)).toEqual(new Set(app.container.make(LiveTokens).accountScopes('account-1')));
+    expect(calls).toBe(2);
+  });
+
+  it.each(['ended', 'endAccount'] as const)(
+    '%s: a backend that refuses with a value without a text is logged as [object Object]',
+    async (method) => {
+      const logged: unknown[] = [];
+      const logger: Logger = {
+        debug() {},
+        info() {},
+        warn() {},
+        error: (message, context) => void logged.push({ message, context }),
+        child: () => logger,
+      };
+      const app = await appWith({ end: () => Promise.reject(Object.create(null)) }, logger);
+
+      await endings[method](app.container.make(SessionEndings));
+      expect(logged).toEqual([
+        {
+          message:
+            method === 'ended'
+              ? 'The streams of a session that ended could not be closed (the live backend failed)'
+              : 'The streams of an account could not be closed (the live backend failed)',
+          context: { exception: '[object Object]' },
+        },
+      ]);
+    },
+  );
+
+  it('a rejecting logger outside a transaction leaves no unhandled rejection', async () => {
+    let calls = 0;
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error: () => {
+        calls++;
+
+        return sinks.find((sink) => sink.name === 'rejects')!.error();
+      },
+      child: () => logger,
+    };
+    const app = await appWith({ end: () => Promise.reject(new Error('refused')) }, logger);
+    const rejected = await collectRejections(
+      async () => void (await app.container.make(SessionEndings).ended('scope-of-a-session')),
+    );
+
+    expect(rejected).toEqual([]);
+    expect(calls).toBe(1);
   });
 });
