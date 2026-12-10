@@ -296,6 +296,11 @@ export class MarmeonDriver implements Driver {
     return this.#leases.get(connection)?.connection ?? connection;
   }
 
+  /** @internal — throws `TransactionFinishedError` when a level of `frame`, or of a transaction around it, ended on this driver's side, also before the frame itself is finished. */
+  refuseEnded(frame: TransactionFrame): void {
+    this.#refuseEnded(frame);
+  }
+
   /** Work started in a transaction (or a savepoint around it) whose level ended on the driver's side is refused before it takes a connection: it would register at the next level and run in the transaction around the ended one. */
   #refuseEnded(frame: TransactionFrame): void {
     for (let current: TransactionFrame | undefined = frame; current; current = current.parent) {

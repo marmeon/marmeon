@@ -290,6 +290,21 @@ export class Connections {
   }
 
   /**
+   * @internal The innermost open transaction of this connection in the current call chain, or `undefined`; throws `TransactionFinishedError` when a
+   * level of it ended on the driver's side, even if its frame is not finished yet.
+   */
+  openTransactionFrame(name = 'default'): TransactionFrame | undefined {
+    const instance = this.#instances.get(name);
+
+    if (instance === undefined) return undefined;
+    const frame = transactionOf(instance.driver);
+
+    if (frame !== undefined) instance.driver.refuseEnded(frame);
+
+    return frame;
+  }
+
+  /**
    * @internal — runs every query of a connection inside one transaction until `rollback()` undoes all of it;
    * transactions opened meanwhile become savepoints. The basis of per-test isolation (`createTestApp({ database: 'refresh' })`).
    * `rollback()` says whether the server ended the transaction before it ran (MySQL: a schema change, commit or begin written as SQL, a

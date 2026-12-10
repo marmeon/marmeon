@@ -115,19 +115,25 @@ commits), and a `sync` job, a `sync` batch or flow, or a unique job is refused w
 `trx.withPlugin()`) is not bound, so it counts as a transaction you began yourself. The
 [transactions](transactions.md#what-joins-a-transaction) page explains the transaction context.
 
-The `database` driver's writes through `queue.using(trx)` run one after the other, whether `trx` or a handle derived from it, such as
-`trx.withSchema()`, is passed. A batch or flow that the database refuses takes back only its own rows, also next to dispatches in
-a `Promise.all`. A plugin that starts a write without `await` is the exception
+Inside `connections.transaction()`, the `database` driver's writes on the transaction's connection run one after the other:
+`queue.dispatch()` and `queue.batch()` without `using()`, and writes through `queue.using(trx)`, whether `trx` or a handle
+derived from it, such as `trx.withSchema()`, is passed. A batch or flow that the database refuses takes back only its own rows,
+also next to dispatches in a `Promise.all`, in any combination. Two batches or flows without `using()` in one `Promise.all` run
+one after the other, too. A plugin that starts a write without `await` is the exception
 ([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
 flow is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too.
 
-A worker's claims are not part of this order. Neither is a `queue.dispatch()` or `queue.batch()` without `using()` inside
-`connections.transaction()`: await a batch or flow before you dispatch next to it, in any combination.
+A worker's claims are not part of this order. Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
+A dispatch that you start beside it in a `Promise.all` can run while its savepoint is open. Then the rollback of the nested
+transaction takes the job back, and `JobQueued` still fires after the outer commit. The dispatch still resolves with its id, and
+the lock of a unique job stays until `uniqueFor` runs out, so the same unique dispatch is skipped until then. Await a nested
+transaction before you dispatch next to it.
 
 #### Dispatching from a plugin of the handle
 
-A Kysely plugin on the handle you pass to `queue.using()` sees the statements of the queue's writes. A write through
-`queue.using()` that such a plugin starts belongs to the write it was started from, with or without `await`:
+A Kysely plugin on the handle you pass to `queue.using()` sees the statements of the queue's writes. A write that this plugin
+starts belongs to the write it was started from, with or without `await`. That holds whether the plugin writes through
+`queue.using()`, or through `queue.dispatch()` or `queue.batch()` without it inside `connections.transaction()`:
 
 - It runs at once, inside that write, and the outer write waits for it before it ends.
 - Writes that one write started run one after the other, through one handle in the order they were started. A refused batch
