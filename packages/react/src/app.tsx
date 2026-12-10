@@ -331,7 +331,8 @@ export function useFeature<API>(feature: FeatureHandle<API>): API {
 
 /**
  * The page on screen: its `component`, `props`, `url`, `route`, `locale`, `query` and `flash`. Its props include the shared
- * ones — `usePage().props.auth` — typed through `interface SharedProps`. See docs/pages.md#reading-the-page.
+ * ones — `usePage().props.auth` — typed through `interface SharedProps`. `flash` is filled on the server only, for a
+ * `<noscript>`: in the browser it is absent, and a toast listens with `useFlash()`. See docs/pages.md#reading-the-page.
  */
 export function usePage<TProps extends object = {}>(): PageInfo<SharedProps & TProps> {
   const { page } = useRouterContext();

@@ -264,13 +264,18 @@ it('renders a note on the server, and the browser takes it over', async () => {
   the page's data, which sits in `<script type="application/json">` blocks: the page object (`marmeon-page`, every prop), the
   data of islands (`marmeon-island-…`) and deferred props (`marmeon-deferred-…`). JSON-LD from `<Head>` is
   `application/ld+json` and stays in the markup: the page publishes it on purpose. A text that only exists as data, such as a
-  stored link the page leaves out of its markup, is therefore seen. Two consequences:
+  stored link the page leaves out of its markup, is therefore seen. Three consequences:
 
   - To prove a value never reaches the browser (a secret, another user's data), keep `assertDontSee()` on the whole body: a prop
     is in the document as well. It searches the raw body, and the JSON blocks write `<` as `<`, so search a value that
     contains `<` by a part without it.
   - `assertSee()` on an `ssr` page proves the text is in the document, not that it is rendered: search for the element
     (`<h1>Groceries</h1>`).
+  - A flash message is part of the page object, so `assertSee()` and `expect(response.body).toContain(…)` find its text even
+    when no component renders it. A toast never renders on the server: `useFlash()` runs in the browser only. A `<noscript>`
+    shows the message to browsers without JavaScript only. `assertFlash()` proves the response delivers the message
+    ([flash messages in HTTP tests](http-tests.md#flash-messages)); that a layout shows it as a toast takes a check in the
+    browser. See [flash messages](pages.md#flash-messages).
 
   A test of what the markup shows cuts those blocks out first. That is safe because `scriptJson()` escapes `<` in them, so no
   value contains `</script>`. The test below is for a note page that renders the body as Markdown and leaves out `javascript:`
