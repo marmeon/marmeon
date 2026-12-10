@@ -31,6 +31,7 @@ const GUARD_TIMEOUT_MS = 10_000;
  * session back, and `destroy` needs no guard. The record is ONE line of JSON: an in-place write never truncates. A reader that
  * meets a torn line — or one whose `check` does not match its fields (new head, old tail: still valid JSON) — reads once more
  * under the guard, which every writer holds for its whole write: that read sees a whole record or one broken for good (as long as the writer finishes within `STALE_GUARD_MS`).
+ * A file the process cannot open or read (anything but a missing one) makes `read` throw; a record that is broken for good reads as no session.
  */
 export class FileSessionStore extends SessionStore {
   readonly #directory: string;
@@ -49,8 +50,10 @@ export class FileSessionStore extends SessionStore {
 
     try {
       text = await readFile(file, 'utf8');
-    } catch {
-      return undefined; // missing: a new session starts
+    } catch (error) {
+      if ((error as { code?: unknown }).code === 'ENOENT') return undefined; // missing: a new session starts
+      // Unreadable is not missing: a new session would replace the cookie and sign the user out.
+      throw error;
     }
 
     let stored = parse(text);
@@ -104,9 +107,13 @@ export class FileSessionStore extends SessionStore {
     await rm(this.#path(key), { force: true });
   }
 
-  /** By modification time (the last write, on the store's clock): no file is read. */
+  /**
+   * By modification time (the last write, on the store's clock): no file is read. A file the process can neither inspect nor
+   * delete does not stop the run: the other expired files are deleted, then one of those errors is thrown.
+   */
   async gc(lifetimeSeconds: number): Promise<number> {
     let removed = 0;
+    let failure: unknown;
 
     for (const name of await readdir(this.#directory)) {
       // Only what this store writes: a session file or a `#create` leftover. The folder may be shared, and the kit tracks a .gitignore in it.
@@ -118,10 +125,13 @@ export class FileSessionStore extends SessionStore {
           await rm(file, { force: true });
           removed++;
         }
-      } catch {
-        // Removed concurrently.
+      } catch (error) {
+        // ENOENT: removed concurrently. Anything else is kept for after the loop, so one bad file does not leave the rest behind.
+        if ((error as { code?: unknown }).code !== 'ENOENT') failure ??= error;
       }
     }
+
+    if (failure !== undefined) throw failure;
 
     return removed;
   }

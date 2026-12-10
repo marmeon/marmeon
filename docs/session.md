@@ -228,7 +228,7 @@ may keep them; then the server's lifetimes below decide. A user who wants to sta
 signed in" ([remember me](authentication.md#remember-me)).
 
 A session expires `SESSION_LIFETIME_MINUTES` minutes after its last request, whatever the cookie says (`SessionConfig.lifetimeMinutes`). A sign-in also ends `AUTH_SESSION_MAX_HOURS` hours after it began, however active the user is; [how long a sign-in lasts](authentication.md#how-long-a-sign-in-lasts) lists every lifetime, and [sign-ins](authentication.md#sign-ins) lists the browsers a user is signed in on, with any session driver. Expired sessions of the `file` and `database` drivers are
-deleted after the response of 2 in 100 requests, as `SESSION_LOTTERY` says. The `redis` driver needs no clean-up.
+deleted after the response of 2 in 100 requests, as `SESSION_LOTTERY` says. The `redis` driver needs no clean-up. A session file the process cannot inspect or delete ends the clean-up with an error, after the other expired files are deleted; `session:prune` reports the error.
 
 On a busy app, run the clean-up on a schedule instead. When the app's scheduler runs `session:prune`, requests stop drawing the
 lottery by themselves:
@@ -390,6 +390,12 @@ A failed save of an ordinary request, without a new session id, also answers 500
 of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
 auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
 
+### When the store cannot read the session
+
+When the store cannot read the session at the start of a request, because a database or Redis is down or the process may not
+read the session file, the request answers 500. The browser keeps its session cookie and no new session starts, so you are
+still signed in once the store reads again.
+
 ## Requests that only read
 
 An island, a live validation, an upload, an event stream, the session's epoch check and a page rendered as the base of a layer for its
@@ -428,6 +434,10 @@ cannot break a store silently. [What your app implements](authentication.md#what
 creates the key at version 1, and answers `conflict` when something is stored under it already. A write with a number replaces
 exactly that version: `conflict` when the stored version differs, `gone` when there is none. Compare and write in one atomic step.
 `destroyUser` is optional (it is not security-relevant, since a session it leaves standing ends at its next request), has no default and ends every session of a user; a store without it keeps sessions until their next request ends them (`UserSessions.canEnd()` says which). With `noImplicitOverride`, write `override` before it.
+
+`read` returns `undefined` only when no live session is stored under the key. When the store cannot read, `read` throws, and
+the request answers 500 and keeps its session. A `read` that returned `undefined` instead would start a new session and sign
+the user out.
 
 ## Testing
 

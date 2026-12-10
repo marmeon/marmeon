@@ -77,7 +77,15 @@ export class StartSession {
       const page = this.#parent.resolve(Session);
 
       if (page?.started) this.#session.adopt(page);
-      else await this.#session.start(ctx.cookies.get(cookie));
+      else {
+        try {
+          await this.#session.start(ctx.cookies.get(cookie));
+        } catch (error) {
+          ctx.cookies.markPrivate(); // a failing start answers for a session: no shared cache keeps it
+          throw error;
+        }
+      }
+
       // An island: it reads the session, never writes it — no save, no cookie, flash data stays for the page.
       if (this.#session.exists) ctx.cookies.markPrivate();
       this.#session.lock((what) => this.#readOnly.permit(what));
@@ -87,14 +95,29 @@ export class StartSession {
 
     const id = ctx.cookies.get(cookie);
     // A route that blocks: one request of this session at a time — from before it is read until it is saved.
-    const lease = ctx.route?.blocking ? await this.#block(ctx, id) : undefined;
+    let lease: LockLease | undefined;
 
     try {
-      // Every write of this request starts only while the lock is held.
-      if (lease) this.#session.holdLease(lease);
-      await this.#session.start(id);
-      // Marked before anything can fail: the error page of an existing session is private too. A session created by this
-      // request is marked after its save.
+      lease = ctx.route?.blocking ? await this.#block(ctx, id) : undefined;
+    } catch (error) {
+      // The lock failed or the route stayed busy (423): the answer may belong to a session, so no shared cache keeps it.
+      ctx.cookies.markPrivate();
+      throw error;
+    }
+
+    try {
+      try {
+        // Every write of this request starts only while the lock is held.
+        if (lease) this.#session.holdLease(lease);
+        await this.#session.start(id);
+      } catch (error) {
+        // The store cannot read the session: that answer is private as well (a guest's costs a shared cache nothing).
+        ctx.cookies.markPrivate();
+        throw error;
+      }
+
+      // Marked before anything else can fail: the error page of an existing session is private too. A session created by
+      // this request is marked after its save.
       if (this.#session.exists) ctx.cookies.markPrivate();
       let response: Response | undefined;
       let routeFailed = false;
