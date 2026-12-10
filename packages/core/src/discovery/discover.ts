@@ -164,9 +164,9 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
   // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
   // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
-  const worklist: { home: PackageInfo; declared: Location; ref: PublicRef }[] = [];
+  const worklist: { home: FoundPackage; declared: Location; ref: PublicRef }[] = [];
   const referenced = new Set<string>();
-  const enqueue = (home: PackageInfo, declared: Location, ref: PublicRef) => {
+  const enqueue = (home: FoundPackage, declared: Location, ref: PublicRef) => {
     const key = `${declared.file}#${declared.name}`;
 
     if (listedDirs.has(home.dir) || referenced.has(key)) return;
@@ -175,7 +175,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   };
 
   /** Records the injection list of the class `location` of `pkg`, or why it has none. */
-  const derive = (pkg: PackageInfo, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
+  const derive = (pkg: FoundPackage, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
     const required = params.slice(0, firstOptional(params));
 
     if (required.length === 0) return;
@@ -723,6 +723,7 @@ function unregisteredProviders({
     const verdicts = new Map<string, { to: FoundPackage; safe: boolean }>();
 
     for (const { to, dep, spec } of edges.get(root.dir) ?? []) {
+      // Deliberately npm's reading (`JSON.parse`), not Node's `selfName`: the check is whether the package a name resolves to is what the registry spec names.
       const passes = Object.hasOwn(to.json, 'name') && to.json.name === dep && plain(spec) && !bundled(root.json, dep);
       const before = verdicts.get(to.dir);
 
@@ -803,7 +804,7 @@ interface ResolveContext {
   readonly conditions: readonly string[];
   readonly where: string;
   /** Called with every class resolved into a package, for the injection list of that class. */
-  readonly found: (home: PackageInfo, declared: Location, ref: PublicRef) => void;
+  readonly found: (home: FoundPackage, declared: Location, ref: PublicRef) => void;
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
 }
@@ -831,13 +832,13 @@ function fromApp(app: string, path: string): string {
 }
 
 /** Resolves a constructor parameter type, as written in `location.file`, to a public runtime export. */
-function resolveDependency(type: string, location: Location, pkg: PackageInfo, context: ResolveContext): PublicRef {
+function resolveDependency(type: string, location: Location, pkg: FoundPackage, context: ResolveContext): PublicRef {
   const { reader, conditions, where } = context;
   const [root, member] = type.split('.');
   const file = reader.read(location.file, pkg);
 
   let declared: Location | undefined;
-  let home = pkg;
+  let home: FoundPackage = pkg;
 
   if (file.values.has(root!) && !member) {
     declared = { file: location.file, name: root! };
@@ -860,7 +861,8 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
       // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` Node uses (a string or an object).
-      const ownName = Object.hasOwn(pkg.json, 'name') && pkg.json.name === packageName;
+      // The name is compared as Node reads it (`selfName`), not as `JSON.parse` does.
+      const ownName = pkg.selfName === packageName;
       const self = ownName && Object.hasOwn(pkg.json, 'exports') && hasExports(pkg.json);
 
       if (ownName && !self) {

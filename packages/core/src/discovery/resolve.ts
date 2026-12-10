@@ -17,6 +17,11 @@ export type FoundPackage = PackageInfo & {
   readonly digest: string;
   /** Why Node refuses to load this `package.json` (set only by a lenient lookup); `undefined` when it loads. */
   readonly refused: string | undefined;
+  /**
+   * The last top-level `name` with a string value, decoded; `undefined` when there is none. An escaped key is not a `name`. This is the
+   * name Node compares for a self reference, whereas `json.name` is what `JSON.parse` (and so npm) reads: the last key after decoding.
+   */
+  readonly selfName: string | undefined;
 };
 
 export interface PackageJson {
@@ -183,16 +188,20 @@ export function parsePackageJson(bytes: Uint8Array): PackageJson | undefined {
  * {@link parsePackageJson} that does not throw a refusal: `refused` is the reason Node refuses the package.json (the first one), and
  * `json` the view discovery has of it all the same: the bytes decoded as UTF-8 without the fatal flag, so invalid ones become replacement
  * characters (which eat no ASCII, so the structure stays) and one leading byte order mark is dropped, as Node and npm read the file.
- * Text that is no JSON still throws.
+ * Text that is no JSON still throws. `json` is the parsed view, `refused` the first reason Node refuses the file, `selfName` the name Node
+ * compares for a self reference (see `FoundPackage`).
  */
-export function readPackageJson(bytes: Uint8Array): { json: PackageJson | undefined; refused: string | undefined } {
+export function readPackageJson(bytes: Uint8Array): NodeRead {
   return parseNodePackageJson(bytes, true);
 }
 
-function parseNodePackageJson(
-  bytes: Uint8Array,
-  lenient: boolean,
-): { json: PackageJson | undefined; refused: string | undefined } {
+interface NodeRead {
+  json: PackageJson | undefined;
+  refused: string | undefined;
+  selfName: string | undefined;
+}
+
+function parseNodePackageJson(bytes: Uint8Array, lenient: boolean): NodeRead {
   let refused: string | undefined;
   const refuse = (reason: string) => {
     if (!lenient) throw new NodeRefusal(reason);
@@ -210,7 +219,7 @@ function parseNodePackageJson(
 
   const json: unknown = JSON.parse(text);
 
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) return { json: undefined, refused };
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return { json: undefined, refused, selfName: undefined };
   const members = topLevelMembers(text);
 
   for (const { key, raw } of members) {
@@ -244,7 +253,10 @@ function parseNodePackageJson(
   const exports = last('exports', '"{[');
   const main = last('main', '"', (raw) => (JSON.parse(raw) as string).isWellFormed());
 
+  const own = last('name', '"');
+
   return {
+    selfName: own === undefined ? undefined : (JSON.parse(own) as string),
     json: {
       ...rest,
       exports: exports === undefined ? undefined : JSON.parse(exports),
@@ -264,12 +276,13 @@ function readPackage(name: string, candidate: string, lenient = false): FoundPac
   let found: string;
   let json: PackageJson | undefined;
   let refused: string | undefined;
+  let selfName: string | undefined;
   let bytes: Buffer;
 
   try {
     found = realpathSync.native(dirname(candidate));
     bytes = readFileSync(join(found, 'package.json'));
-    ({ json, refused } = lenient ? readPackageJson(bytes) : { json: parsePackageJson(bytes), refused: undefined });
+    ({ json, refused, selfName } = lenient ? readPackageJson(bytes) : parseNodePackageJson(bytes, false));
   } catch (cause) {
     if (cause instanceof NodeRefusal) throw new Error(refusalMessage(name, candidate, cause.message), { cause });
 
@@ -286,7 +299,7 @@ function readPackage(name: string, candidate: string, lenient = false): FoundPac
     throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) is not a JSON object.`));
   }
 
-  return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex'), refused };
+  return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex'), refused, selfName };
 }
 
 /** Where discovery looks: the app, and the workspace root above it that no lookup passes. */

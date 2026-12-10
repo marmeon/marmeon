@@ -2336,6 +2336,87 @@ describe("what a package's class may inject", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  describe('takes the name of a self reference as Node reads it: the last top-level key written "name"', () => {
+    const BS = String.fromCharCode(92);
+    const E = (name: string) => `"${BS}u006eame":"${name}"`;
+    const P = (name: string) => `"name":"${name}"`;
+    const SVC = '@acme/svc';
+
+    /** The importer (`node_modules/@acme/svc`, which gets `names` as the raw `name` members of its package.json) and a second copy in its own `node_modules`. */
+    const bound = (names: string) => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+      const exports = {
+        '.': { types: './index.d.ts', default: './index.js' },
+        './dep': { types: './dep.d.ts', default: './dep.js' },
+      };
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      write(
+        dir,
+        { version: '1.0.0', type: 'module', exports, marmeon: {} },
+        {
+          'index.js': 'export class Svc {}\n',
+          'index.d.ts': "import { Dep } from '@acme/svc/dep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+          'dep.js': 'export class Dep {}\n',
+          'dep.d.ts': 'export declare class Dep {}\n',
+        },
+      );
+      const raw = JSON.stringify({ version: '1.0.0', type: 'module', exports, marmeon: {} });
+
+      writeFileSync(join(dir, 'package.json'), `${raw.slice(0, -1)},${names}}`);
+      write(
+        join(dir, 'node_modules/@acme/svc'),
+        { name: '@acme/svc', version: '2.0.0', type: 'module', exports },
+        { 'dep.js': 'export class Dep {}\n', 'dep.d.ts': 'export declare class Dep {}\n' },
+      );
+
+      return root;
+    };
+    const outcome = (root: string) => {
+      const { manifest } = generateManifest({ root, conditions: PROD });
+      const [entry, ...more] = manifest.injections;
+
+      return {
+        count: more.length + 1,
+        unresolvable: entry && 'unresolvable' in entry ? entry.unresolvable : undefined,
+        inject: entry && 'inject' in entry ? entry.inject : undefined,
+        modules: manifest.modules,
+      };
+    };
+
+    it.each([
+      ['a plain key', P(SVC)],
+      ['a plain key with an escaped value', `"name":"@acme/s${BS}u0076c"`],
+      ['another name, then the own one', `${P('other')},${P(SVC)}`],
+      ['the own name, then an escaped key with another one', `${P(SVC)},${E('other')}`],
+      ['an escaped key with another name, then the own one', `${E('other')},${P(SVC)}`],
+    ])('binds the import to the package itself for %s', (_name, names) => {
+      const { count, unresolvable, inject, modules } = outcome(bound(names));
+
+      expect(count).toBe(1);
+      expect(unresolvable).toBeUndefined();
+      expect(inject).toEqual([[modules.indexOf('node_modules/@acme/svc/dep.js'), 'Dep']]);
+      expect(modules.indexOf('node_modules/@acme/svc/dep.js')).toBeGreaterThanOrEqual(0);
+      expect(modules.some((path) => path.includes('svc/node_modules/'))).toBe(false);
+    });
+
+    it.each([
+      ['an escaped key only: Node does not decode it', E(SVC)],
+      ['the own name, then another one', `${P(SVC)},${P('other')}`],
+      ['another name as a plain key, then the own one as an escaped key', `${P('other')},${E(SVC)}`],
+      ['an empty name', P('')],
+      ['no name at all', '"description":"x"'],
+      ['a name that lies only inside another member', `"x":{${P(SVC)}}`],
+    ])('does not take the import for a self reference for %s', (_name, names) => {
+      const { unresolvable, inject, modules } = outcome(bound(names));
+
+      expect(unresolvable).toMatch(/does not list "@acme\/svc"/);
+      expect(inject).toBeUndefined();
+      expect(modules.some((path) => path.includes('svc/node_modules/'))).toBe(false);
+    });
+  });
+
   it.each([{}, { exports: null }, { exports: false }, { exports: true }, { exports: 0 }])(
     'does not take the own name of a package with %j for a self reference',
     (json) => {
