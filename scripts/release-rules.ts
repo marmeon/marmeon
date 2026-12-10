@@ -16,9 +16,13 @@ import { frameworkPackages } from './packages.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
+/** The notes rubric of the label `hardening` and the upgrade-guide step of the same name. */
+export const HARDENING = 'Security hardening';
+
 /** The pull-request labels, in the order the notes list them; a label without a title (`internal`) never appears in the notes. */
 export const CATEGORIES = [
   { label: 'breaking', title: 'Breaking changes' },
+  { label: 'hardening', title: HARDENING },
   { label: 'feature', title: 'Features' },
   { label: 'fix', title: 'Fixes' },
   { label: 'docs', title: 'Documentation' },
@@ -116,7 +120,10 @@ export function compareVersions(a: string, b: string): number {
 
 export type Bump = 'major' | 'minor' | 'patch';
 
-/** The bump the labels of the merged pull requests ask for: below 1.0 a breaking change is a minor, from 1.0 on a major. */
+/**
+ * The bump the labels of the merged pull requests ask for: below 1.0 a breaking change is a minor, from 1.0 on a major, a feature a
+ * minor; anything else (`hardening` included) a patch.
+ */
 export function bumpFor(current: string, labels: { breaking: boolean; feature: boolean }): Bump {
   if (mustParse(current)[0] === 0) return labels.breaking ? 'minor' : 'patch';
 

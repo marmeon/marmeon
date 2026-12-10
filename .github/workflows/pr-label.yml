@@ -26,10 +26,10 @@ jobs:
       - name: require exactly one release label
         env:
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          CATEGORIES: breaking feature fix docs internal
+          CATEGORIES: breaking hardening feature fix docs internal
         run: |
           count=$(jq --arg categories "$CATEGORIES" '[.[] | select(IN($categories | split(" ")[]))] | length' <<< "$LABELS")
           if [ "$count" -ne 1 ]; then
-            echo "::error title=Release label::A pull request needs exactly one of these labels, and it has $count: breaking (a breaking change), feature (something new), fix (a bug fixed), docs (documentation only), internal (nothing a user notices, no line in the release notes)."
+            echo "::error title=Release label::A pull request needs exactly one of these labels, and it has $count: breaking (a breaking change), hardening (a security hardening an app may notice, with an entry in the upgrade guide; a patch, never a major), feature (something new), fix (a bug fixed), docs (documentation only), internal (nothing a user notices, no line in the release notes)."
             exit 1
           fi

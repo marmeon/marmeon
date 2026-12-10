@@ -50,7 +50,8 @@ To start an app from a candidate, run `pnpm create marmeon@next my-app`; on the 
 
 From the first candidate to its release, only bug fixes, documentation and internals change; the public API is the one the release
 will have. The exception is a security hardening: it may come all the same and brings the next candidate. A hardening
-that breaks an app can move the release to the next breaking version. A candidate gets no fixes once its release has appeared: move to the
+leaves the version of the release as it is, and its entry in the [upgrade guide](../UPGRADING.md) comes with the release; one that
+breaks an app carries the label `hardening`, not `breaking`. A candidate gets no fixes once its release has appeared: move to the
 release with `latest`, because `next` may still point at the last candidate. Report a bug in the issues, and a vulnerability as the
 [security policy](../SECURITY.md) describes.
 
@@ -178,11 +179,13 @@ The JSON API of the [devtools](devtools.md#for-other-tools) is covered through i
 `/_marmeon/devtools/api` names the version of the API, and a tool reads the other answers by it. The routes and the envelopes of the
 answers change only together with a new `version`; the entries inside them follow the rule of their types above. The devtools exist only in development.
 
-The same list decides, already in 0.x, whether a pull request is a `breaking` one.
+The same list decides, already in 0.x, whether a pull request is a `breaking` one, or a `hardening` one when it is a security hardening.
 
 > [!WARNING]
 > **Security hardening.** A security hardening may break in a minor or a patch version. It then has an entry of its own in the
-> [upgrade guide](../UPGRADING.md). Leaving a vulnerability open to keep an API protects nobody.
+> [upgrade guide](../UPGRADING.md). The release notes list it under "Security hardening", and its entry stands under "Security
+> hardening" in that release's section of the upgrade guide. A vulnerability fix that changes nothing an app relies on is a
+> plain fix. Leaving a vulnerability open to keep an API protects nobody.
 
 ### Stored and wire formats
 
@@ -254,7 +257,7 @@ Some formats have no version of their own and are kept stable another way:
 
 Fixtures sit under `__fixtures__/formats/`, one per version: the page and region object, the job record, the Redis member, queued
 listeners, mails, notifications, chat messages and search sync jobs, job results, the session payload, the pagination cursor, the CSV export, the record of migrations, the encrypted value, API tokens, the live stream, its query and the messages between nodes, the manifest of copied files and the `--json` documents. A test reads each
-directory with the current code. A pull request that changes or deletes a fixture is a `breaking` one. [Changing a stored or wire format](../CONTRIBUTING.md#changing-a-stored-or-wire-format)
+directory with the current code. A pull request that changes or deletes a fixture is a `breaking` one (a `hardening` one for a security hardening). [Changing a stored or wire format](../CONTRIBUTING.md#changing-a-stored-or-wire-format)
 says how a format moves on.
 
 From 1.0 on, every change of a format ships so that a rolling deploy works: the release that first writes version N is one whose

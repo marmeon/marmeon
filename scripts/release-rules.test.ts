@@ -37,15 +37,21 @@ describe('.github/release.yml', () => {
     expect(readFileSync(join(root, '.github/release.yml'), 'utf8')).toBe(releaseConfig());
   });
 
-  it('excludes internal, lists the four titles in order and ends with the catch-all', () => {
+  it('excludes internal, lists the five titles in order and ends with the catch-all', () => {
     const config = releaseConfig();
 
     expect(config).toContain('labels: [internal]');
     const titles = [...config.matchAll(/- title: (.+)/g)].map((match) => match[1]);
 
     expect(titles).toEqual([...CATEGORIES.flatMap((category) => (category.title ? [category.title] : [])), UNLABELLED]);
-    expect(titles).toHaveLength(5);
+    expect(titles).toHaveLength(6);
     expect(config.trimEnd().endsWith("labels: ['*']")).toBe(true);
+  });
+
+  it('sorts a hardening right after the breaking changes', () => {
+    expect(releaseConfig()).toContain(
+      '    - title: Breaking changes\n      labels: [breaking]\n    - title: Security hardening\n      labels: [hardening]\n',
+    );
   });
 });
 

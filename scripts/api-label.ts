@@ -1,12 +1,12 @@
 /**
  * The API label check, run by `.github/workflows/api-label.yml` — the labels a pull request needs when it changes a package's
- * `api.md`: a **removed** entry needs `breaking`; a **changed** entry needs `breaking`, or `api-compatible` when the change
+ * `api.md`: a **removed** entry needs `breaking` (`hardening` for a security hardening); a **changed** entry needs `breaking` or `hardening`, or `api-compatible` when the change
  * breaks no app (a loosened parameter, a constructor that was only ever a type); a **new** entry needs a release label other
  * than `docs` and `internal`. `Experimental` items are not compared. A removal is never compatible, whatever the label says —
  * but a removed `Referenced, not exported` item counts as a change: an app cannot import it by name.
  *
  * The same check holds the fixtures of stored and wire formats (the `formats` directories under a package's `src/__fixtures__`): a pull request that
- * changes, renames or deletes one that a release ships needs `breaking` — `api-compatible` does not lift it; a new fixture is free, and so is one
+ * changes, renames or deletes one that a release ships needs `breaking`, or `hardening` for a security hardening — `api-compatible` does not lift it; a new fixture is free, and so is one
  * that no release ever shipped (nobody has data in that format yet). A release ships a file when any `vMAJOR.MINOR.PATCH` tag holds it, or the last release
  * commit of the base does (the tag comes after the release is staged), found with git; a pre-release
  * (`-rc.N`) is no release, since a fixture it alone shipped reached no supported deployment. When no release can be found (no tags, a shallow checkout, a git
@@ -47,7 +47,7 @@ const names = (items: readonly ApiItem[]) => {
 export function labelProblems(changes: ApiChanges, labels: readonly string[], where = ''): string[] {
   const problems: string[] = [];
   const prefix = where === '' ? '' : `${where}: `;
-  const breaking = labels.includes('breaking');
+  const breaks = labels.includes('breaking') || labels.includes('hardening');
   // A helper type that a public signature names is part of that signature's shape, not of the names an app can import: when
   // one goes (renamed, or a same-named `X (2)` slides down), the signature changes — it is not a removal.
   const removed = changes.removed.filter((item) => item.section !== 'referenced');
@@ -56,15 +56,15 @@ export function labelProblems(changes: ApiChanges, labels: readonly string[], wh
     ...changes.removed.filter((item) => item.section === 'referenced'),
   ];
 
-  if (removed.length > 0 && !breaking) {
+  if (removed.length > 0 && !breaks) {
     problems.push(
-      `${prefix}removes ${names(removed)} from the public API — this needs the label "breaking" (a removal is never "api-compatible")`,
+      `${prefix}removes ${names(removed)} from the public API — this needs the label "breaking", or "hardening" for a security hardening (a removal is never "api-compatible")`,
     );
   }
 
-  if (changed.length > 0 && !breaking && !labels.includes('api-compatible')) {
+  if (changed.length > 0 && !breaks && !labels.includes('api-compatible')) {
     problems.push(
-      `${prefix}changes ${names(changed)} in the public API — this needs the label "breaking", or "api-compatible" when no app breaks`,
+      `${prefix}changes ${names(changed)} in the public API — this needs the label "breaking" or "hardening", or "api-compatible" when no app breaks`,
     );
   }
 
@@ -90,13 +90,13 @@ export function formatProblems(
   labels: readonly string[],
   released: (path: string) => boolean = () => true,
 ): string[] {
-  if (labels.includes('breaking')) return [];
+  if (labels.includes('breaking') || labels.includes('hardening')) return [];
 
   return changes
     .filter((change) => !change.status.startsWith('A') && released(change.path))
     .map(
       (change) =>
-        `changes the fixture ${change.path} of a stored or wire format that a release ships — this needs the label "breaking" (add a fixture for the new version instead, and keep the old one)`,
+        `changes the fixture ${change.path} of a stored or wire format that a release ships — this needs the label "breaking", or "hardening" for a security hardening (add a fixture for the new version instead, and keep the old one)`,
     );
 }
 

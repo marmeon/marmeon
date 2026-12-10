@@ -6,6 +6,8 @@ changelog:
   categories:
     - title: Breaking changes
       labels: [breaking]
+    - title: Security hardening
+      labels: [hardening]
     - title: Features
       labels: [feature]
     - title: Fixes

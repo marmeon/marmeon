@@ -23,6 +23,7 @@ import {
   checkVersion,
   checkWorkflow,
   CHANGESETS_UNTIL,
+  listsHardening,
   packagesNewSinceLastRelease,
   runScripts,
   UPGRADING_ANCHORS,
@@ -307,6 +308,83 @@ describe('release candidates', () => {
   });
 });
 
+describe('checkUpgrading — a release with Security hardening', () => {
+  const heading = '## Upgrading to 1.3.1 from 1.3.0';
+  const listed = { '1.3.1': ['low-refuse-the-old-token-form'] } as const satisfies typeof UPGRADING_ANCHORS;
+  const hardening = (body = entry('Low: refuse the old token form')) => section(heading, `### Security hardening\n\n${body}`);
+
+  it('wants the section of the release, the step and an entry under it', () => {
+    expectProblems(checkUpgrading(repositoryWith(unreleased), {}, '1.3.1', true), [
+      '1.3.1\'s changelog lists "### Security hardening" (or cannot be read) — UPGRADING.md needs its section "## Upgrading to 1.3.1 from <the release before it>" with that step and an entry per hardening pull request',
+    ]);
+    const needs = [
+      'UPGRADING.md: the section of 1.3.1 needs "### Security hardening" with at least one entry — its changelog lists hardening pull requests, or cannot be read',
+    ];
+
+    expectProblems(
+      checkUpgrading(
+        repositoryWith(section(heading, `### Other\n\n${entry('Low: refuse the old token form')}`)),
+        listed,
+        '1.3.1',
+        true,
+      ),
+      needs,
+    );
+    expectProblems(
+      checkUpgrading(repositoryWith(section(heading, '### Security hardening\n\nText.\n')), { '1.3.1': [] }, '1.3.1', true),
+      needs,
+    );
+    expectProblems(checkUpgrading(repositoryWith(hardening()), listed, '1.3.1', true), []);
+  });
+
+  it('judges the section of the release only: a complete step of the release before does not count', () => {
+    const before = '## Upgrading to 1.3.0 from 1.2.3';
+    const complete = `${before}\n\n### Security hardening\n\n${entry('Low: refuse the old token form')}`;
+    const needs = [
+      'UPGRADING.md: the section of 1.3.1 needs "### Security hardening" with at least one entry — its changelog lists hardening pull requests, or cannot be read',
+    ];
+    const guide = (newer: string) => `${unreleased}\n${newer}\n${complete}`;
+    const anchorsOf = { '1.3.0': ['low-refuse-the-old-token-form'] } as const satisfies typeof UPGRADING_ANCHORS;
+
+    expect(
+      checkUpgrading(
+        repositoryWith(guide(`${heading}\n\n### Other\n\n${entry('Low: something else')}`)),
+        anchorsOf,
+        '1.3.1',
+        true,
+      ),
+    ).toContain(needs[0]);
+    expect(
+      checkUpgrading(repositoryWith(guide(`${heading}\n\n### Security hardening\n\nText.\n`)), anchorsOf, '1.3.1', true),
+    ).toContain(needs[0]);
+  });
+
+  it('takes a step heading with trailing spaces for the step', () => {
+    const spaced = section(heading, `### Security hardening  \n\n${entry('Low: refuse the old token form')}`);
+
+    expectProblems(checkUpgrading(repositoryWith(spaced), listed, '1.3.1', true), []);
+  });
+
+  it('refuses the placeholder the preparation writes into an existing step', () => {
+    const comment =
+      '<!-- Hardening pull requests of this release: #40 Refuse — check that each has an entry here, then delete this comment. -->';
+
+    expect(
+      checkUpgrading(
+        repositoryWith(hardening(`${comment}\n\n${entry('Low: refuse the old token form')}`)),
+        listed,
+        '1.3.1',
+        true,
+      ),
+    ).toContain('UPGRADING.md still has a placeholder or a comment');
+  });
+
+  it('asks nothing of a release whose changelog lists no hardening, or of a candidate', () => {
+    expectProblems(checkUpgrading(repositoryWith(unreleased), {}, '1.3.1', false), []);
+    expectProblems(checkUpgrading(repositoryWith(unreleased), {}, '1.3.1-rc.1', true), []);
+  });
+});
+
 describe('prereleases', () => {
   it('refuses a prerelease version', () => {
     const problems = checkUpgrading(repositoryWith(unreleased), {}, '0.2.0-beta.0');
@@ -551,6 +629,16 @@ describe('check', () => {
     const problems = check(root);
 
     expect(problems, problems.join('\n')).toEqual([]);
+  });
+
+  it('asks the upgrade guide for the step when the changelog of the release lists Security hardening', () => {
+    const hardened = '### Security hardening\n\n- Refuse the old token form';
+    const directory = repositoryOfPackages('1.3.1', {
+      'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['1.3.1', hardened]),
+      'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['1.3.1', hardened]),
+    });
+
+    expect(check(directory).join('\n')).toContain('1.3.1\'s changelog lists "### Security hardening"');
   });
 
   it('hands the packages’ version to the upgrade guide check', () => {
@@ -2895,39 +2983,50 @@ describe('checkLabelWorkflow — the release label check', () => {
   });
 
   it('keeps CATEGORIES the list of the release rules: a sixth, a missing, a reordered one', () => {
-    const list = 'CATEGORIES: breaking feature fix docs internal';
+    const list = 'CATEGORIES: breaking hardening feature fix docs internal';
 
-    expect(problemsOf(mutated(list, `${list} chore`))).toContain('CATEGORIES is "breaking feature fix docs internal chore"');
-    expect(problemsOf(mutated(list, 'CATEGORIES: breaking feature fix docs'))).toContain(
-      'CATEGORIES is "breaking feature fix docs"',
+    expect(problemsOf(mutated(list, `${list} chore`))).toContain(
+      'CATEGORIES is "breaking hardening feature fix docs internal chore"',
     );
-    expect(problemsOf(mutated(list, 'CATEGORIES: feature breaking fix docs internal'))).toContain('one list, in the same order');
+    expect(problemsOf(mutated(list, 'CATEGORIES: breaking hardening feature fix docs'))).toContain(
+      'CATEGORIES is "breaking hardening feature fix docs"',
+    );
+    expect(problemsOf(mutated(list, 'CATEGORIES: feature breaking hardening fix docs internal'))).toContain(
+      'one list, in the same order',
+    );
   });
 
   it('wants the error message to explain every label', () => {
     expect(problemsOf(mutated('internal (nothing', 'internal: (nothing'))).toContain('does not explain the label "internal"');
     expect(problemsOf(mutated('docs (documentation', 'documents (documentation'))).toContain('does not explain the label "docs"');
+    expect(problemsOf(mutated('hardening (', 'hardening: ('))).toContain('does not explain the label "hardening"');
   });
 
   describe('the shipped script', () => {
     const script = runScripts(real.replace(/(^|\s)#.*$/gm, '$1'))[0]!;
     const hasJq = spawnSync('jq', ['--version']).status === 0;
-    const env = (labels: string) => ({ ...process.env, LABELS: labels, CATEGORIES: 'breaking feature fix docs internal' });
+    const env = (labels: string) => ({
+      ...process.env,
+      LABELS: labels,
+      CATEGORIES: 'breaking hardening feature fix docs internal',
+    });
     const run = (labels: string) => spawnSync('bash', ['-e', '-c', script], { env: env(labels), encoding: 'utf8' });
 
     it.skipIf(!hasJq)('passes exactly one category label, whatever else is on the pull request', () => {
       expect(run('["fix"]').status).toBe(0);
       expect(run('["fix","dependencies"]').status).toBe(0);
       expect(run('["internal"]').status).toBe(0);
+      expect(run('["hardening"]').status).toBe(0);
     });
 
     it.skipIf(!hasJq)('fails none, two and a label that is no category — naming the labels', () => {
-      for (const labels of ['[]', '["fix","docs"]', '["bug"]', '["dependencies"]']) {
+      for (const labels of ['[]', '["fix","docs"]', '["hardening","fix"]', '["bug"]', '["dependencies"]']) {
         const result = run(labels);
 
         expect(result.status, labels).toBe(1);
         expect(result.stdout, labels).toContain('::error');
-        for (const name of ['breaking', 'feature', 'fix', 'docs', 'internal']) expect(result.stdout, labels).toContain(name);
+        for (const name of ['breaking', 'hardening', 'feature', 'fix', 'docs', 'internal'])
+          expect(result.stdout, labels).toContain(name);
       }
     });
 
@@ -3704,6 +3803,101 @@ describe('checkCodeqlWorkflow — code scanning', () => {
     expect(
       checkCodeqlWorkflow(repositoryWithCodeql(real, realConfig.replaceAll('security-extended', 'security-and-quality'))).join(),
     ).toContain('security-extended');
+  });
+});
+
+describe('listsHardening', () => {
+  const body = (hardened: boolean) =>
+    hardened ? '### Security hardening\n\n- Refuse the old token form\n\n### Fixes\n\n- A fix' : '### Fixes\n\n- A fix';
+  const at = (version: string, hardened: boolean, extra: Record<string, unknown> = {}) =>
+    repositoryOfPackages(version, {
+      'packages/core/CHANGELOG.md': changelog('@marmeon/core', [version, body(hardened)]),
+      'packages/http/CHANGELOG.md': changelog('@marmeon/http', [version, body(hardened)]),
+      ...extra,
+    });
+  const listed = (directory: string) => listsHardening(directory, frameworkPackages(directory));
+
+  it('is true when the section of the release has a Security hardening step', () => {
+    expect(listed(at('1.3.1', true))).toBe(true);
+    expect(listed(at('1.3.1', false))).toBe(false);
+  });
+
+  it('reads the section of the release only: the one before listing it does not count', () => {
+    const directory = repositoryOfPackages('1.3.1', {
+      'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['1.3.1', body(false)], ['1.3.0', body(true)]),
+      'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['1.3.1', body(false)], ['1.3.0', body(true)]),
+    });
+
+    expect(listed(directory)).toBe(false);
+  });
+
+  it('wants the exact heading: a longer heading or the words in a sentence are no step', () => {
+    for (const text of [
+      '### Security hardening of the tokens\n\n- x',
+      'The Security hardening of the tokens.\n\n- x',
+      '#### Security hardening\n\n- x',
+    ]) {
+      const directory = repositoryOfPackages('1.3.1', {
+        'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['1.3.1', text]),
+        'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['1.3.1', text]),
+      });
+
+      expect(listed(directory), text).toBe(false);
+    }
+  });
+
+  it('counts a section it cannot read as listing it, and does not skip a record without packages', () => {
+    const differing = repositoryOfPackages('1.3.1', {
+      'packages/core/CHANGELOG.md': changelog('@marmeon/core', ['1.3.1', body(false)]),
+      'packages/http/CHANGELOG.md': changelog('@marmeon/http', ['1.3.1', body(true)]),
+    });
+    const unrecorded = at('1.3.1', false, {
+      '.github/released-packages': '',
+      'packages/http/CHANGELOG.md': '# @marmeon/http\n\n',
+    });
+
+    expect(listed(differing)).toBe(true);
+    expect(listed(unrecorded)).toBe(true);
+  });
+
+  it('does not take a package that is new and has a heading only for a listing: the section of the release decides', () => {
+    const directory = at('1.3.1', false, {
+      '.github/released-packages': '@marmeon/core\n',
+      'packages/http/CHANGELOG.md': '# @marmeon/http\n\n',
+    });
+
+    expect(listed(directory)).toBe(false);
+  });
+
+  it('treats a new package without a CHANGELOG.md, or with one that does not parse, as an unreadable section', () => {
+    const missing = at('1.3.1', false, { '.github/released-packages': '@marmeon/core\n' });
+
+    rmSync(join(missing, 'packages/http/CHANGELOG.md'));
+    expect(listed(missing)).toBe(true);
+    const broken = at('1.3.1', false, {
+      '.github/released-packages': '@marmeon/core\n',
+      'packages/http/CHANGELOG.md': '# @marmeon/http\n\n## not a version\n',
+    });
+
+    expect(listed(broken)).toBe(true);
+  });
+
+  it('asks nothing of the versions before the changesets ended', () => {
+    expect(listed(repositoryOfPackages('0.1.2'))).toBe(false);
+    expect(listed(repositoryOfPackages('0.1.3'))).toBe(true);
+  });
+
+  it('is false for a candidate', () => {
+    expect(listed(at('1.3.1-rc.1', true))).toBe(false);
+  });
+
+  it('still reads the section when a package is new and its changelog is a heading only', () => {
+    const directory = at('1.3.1', true, {
+      '.github/released-packages': '@marmeon/core\n',
+      'packages/http/CHANGELOG.md': '# @marmeon/http\n\n',
+    });
+
+    expect(listed(directory)).toBe(true);
   });
 });
 

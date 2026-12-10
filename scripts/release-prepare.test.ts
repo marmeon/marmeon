@@ -11,6 +11,7 @@ const PR = 'https://github.com/marmeon/marmeon/pull';
 function notes(
   options: {
     breaking?: string[];
+    hardening?: string[];
     feature?: string[];
     fix?: string[];
     docs?: string[];
@@ -27,6 +28,7 @@ function notes(
     '',
     "## What's Changed",
     block('Breaking changes', options.breaking) +
+      block('Security hardening', options.hardening) +
       block('Features', options.feature) +
       block('Fixes', options.fix) +
       block('Documentation', options.docs) +
@@ -198,6 +200,30 @@ describe('parseNotes and sectionBody', () => {
         `- @newbie made their first contribution in ${PR}/13`,
         '',
         '**Full Changelog**: https://github.com/marmeon/marmeon/compare/v0.1.2...v0.2.0',
+      ].join('\n'),
+    );
+  });
+
+  it('reads a Security hardening block and puts it after Breaking changes and before Features, whatever the response order', () => {
+    const hardening = `Refuse the old token form by @max in ${PR}/30`;
+    const parsed = parseNotes(
+      `## What's Changed\n### Features\n* Feat by @a in https://x/pull/2\n### Security hardening\n* ${hardening}\n### Breaking changes\n* Break by @a in https://x/pull/1\n`,
+    );
+
+    expect(parsed.entries.get('hardening')).toEqual([hardening]);
+    expect(sectionBody(parsed)).toBe(
+      [
+        '### Breaking changes',
+        '',
+        '- Break by @a in https://x/pull/1',
+        '',
+        '### Security hardening',
+        '',
+        `- ${hardening}`,
+        '',
+        '### Features',
+        '',
+        '- Feat by @a in https://x/pull/2',
       ].join('\n'),
     );
   });
@@ -443,6 +469,9 @@ describe('prepare', () => {
     expect(() => go(repository(), { generate: { default: notes({ fix: fixes, unlabelled: [mystery] }) } })).toThrow(
       new RegExp(`Label these pull requests[\\s\\S]*${mystery}`),
     );
+    expect(() => go(repository(), { generate: { default: notes({ unlabelled: [mystery] }) } })).toThrow(
+      /breaking, hardening, feature, fix, docs or internal/,
+    );
     expect(() => go(repository(), { generate: { default: notes() } })).toThrow(/Nothing to release since v0\.1\.2/);
   });
 
@@ -475,6 +504,198 @@ describe('prepare', () => {
     expect(comment.match(/-->/g)).toHaveLength(1);
     expect(comment.match(/<!--/g)).toHaveLength(1);
     expect(comment).toContain('#20 Drop - the &lt;!- option');
+
+    const guarded = repository('1.3.0', { changelog: (short) => `# @marmeon/${short}\n\n## 1.3.0\n\nx\n` });
+    const hardening = [`Refuse --> the <!-- form -- by @max in ${PR}/40`];
+
+    go(guarded, { previous: 'v1.3.0', generate: { default: notes({ hardening }) } });
+    const step = guarded.read('UPGRADING.md').split('### Security hardening')[1]!;
+
+    expect(step.match(/-->/g)).toHaveLength(1);
+    expect(step.match(/<!--/g)).toHaveLength(1);
+    expect(step).toContain('#40 Refuse - the &lt;!- form - ');
+  });
+
+  it('makes a patch from a hardening, on main and on the maintenance branch', () => {
+    const hardening = [`Refuse the old token form by @max in ${PR}/30`];
+    const at130 = () => repository('1.3.0', { changelog: (short) => `# @marmeon/${short}\n\n## 1.3.0\n\nx\n` });
+
+    for (const branch of ['main', '1.x']) {
+      const repo = at130();
+      const { result, log } = go(repo, {
+        branch,
+        previous: 'v1.3.0',
+        generate: { default: notes({ hardening, to: '1.3.1' }) },
+      });
+
+      expect(result, branch).toMatchObject({ version: '1.3.1', bump: 'patch', previous: '1.3.0' });
+      expect(log, branch).toContain(
+        'Version 1.3.1 (patch; no breaking pull request; hardening: #30 Refuse the old token form), from v1.3.0.',
+      );
+      expect(repo.read('packages/core/CHANGELOG.md'), branch).toContain('### Security hardening\n\n- Refuse the old token form');
+    }
+  });
+
+  describe('the Security hardening step of the upgrade guide', () => {
+    const hardening = [`Refuse the old token form by @max in ${PR}/40`];
+    const older = '## Upgrading to 1.3.0 from 1.2.3\n\n#### Low: an older change\n\nText.\n';
+    const step = (text: string) => text.match(/### Security hardening/g)?.length ?? 0;
+    const at130 = (upgrading: string, version = '1.3.0') =>
+      repository(version, {
+        upgrading,
+        changelog: (short) => `# @marmeon/${short}\n\n## ${version}\n\nx\n\n## 1.2.3\n\nx\n`,
+      });
+    const world = (branch = 'main') => ({
+      branch,
+      previous: 'v1.3.0',
+      generate: { default: notes({ hardening, fix: fixes, to: '1.3.1' }) },
+    });
+
+    it('writes the section, the step and its placeholder for a patch, on main and on the maintenance branch', () => {
+      for (const branch of ['main', '1.x']) {
+        const repo = at130(`# Upgrading\n\nIntro.\n\n${older}`);
+        const { log } = go(repo, world(branch));
+        const upgrading = repo.read('UPGRADING.md');
+
+        expect(upgrading, branch).toMatch(
+          /^# Upgrading\n\nIntro\.\n\n## Upgrading to 1\.3\.1 from 1\.3\.0\n\n### Security hardening\n\n<!-- One entry per hardening pull request: #40 Refuse the old token form — then list .* -->\n\n## Upgrading to 1\.3\.0 from 1\.2\.3\n\n#### Low: an older change\n\nText\.\n$/,
+        );
+        expect(repo.read('packages/core/CHANGELOG.md').indexOf('### Security hardening'), branch).toBeLessThan(
+          repo.read('packages/core/CHANGELOG.md').indexOf('### Fixes'),
+        );
+        expect(log.join('\n'), branch).toContain('hardening: #40 Refuse the old token form');
+        expect(log.join('\n'), branch).toContain('one entry per hardening pull request');
+      }
+    });
+
+    it('puts the hardening step after the breaking placeholder in a breaking release, and asks for both', () => {
+      const repo = repository();
+      const breaking = [`Drop the legacy cookie option by @max in ${PR}/20`];
+      const { log } = go(repo, {
+        generate: {
+          default: notes({ breaking, hardening }),
+          'v0.2.0': notes({ breaking, hardening, to: '0.2.0' }),
+        },
+      });
+      const section = repo.read('UPGRADING.md').split('## Upgrading to 0.2.0 from 0.1.2')[1]!;
+
+      expect(section.indexOf('One entry per breaking pull request')).toBeGreaterThan(-1);
+      expect(section.indexOf('One entry per breaking pull request')).toBeLessThan(section.indexOf('### Security hardening'));
+      expect(section.indexOf('### Security hardening')).toBeLessThan(section.indexOf('One entry per hardening pull request'));
+      expect(log.join('\n')).toContain(
+        'Replace the placeholders with one entry per breaking pull request and one entry per hardening pull request under "### Security hardening"',
+      );
+    });
+
+    it('appends the step to a section of the release that has none, and leaves one that has it alone', () => {
+      const without = `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Other\n\n#### Low: written ahead\n\nText.\n\n${older}`;
+      const repo = at130(without);
+
+      go(repo, world());
+      expect(repo.read('UPGRADING.md')).toMatch(
+        /^# Upgrading\n\n## Upgrading to 1\.3\.1 from 1\.3\.0\n\n### Other\n\n#### Low: written ahead\n\nText\.\n\n### Security hardening\n\n<!-- One entry per hardening pull request: #40 .* -->\n\n## Upgrading to 1\.3\.0 from 1\.2\.3\n\n#### Low: an older change\n\nText\.\n$/,
+      );
+
+      const only = at130('# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Other\n\nText.\n');
+
+      go(only, world());
+      expect(only.read('UPGRADING.md')).toMatch(
+        /^# Upgrading\n\n## Upgrading to 1\.3\.1 from 1\.3\.0\n\n### Other\n\nText\.\n\n### Security hardening\n\n<!-- One entry per hardening pull request: #40 [^\n]* -->\n$/,
+      );
+
+      const has = `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Security hardening\n\n#### Low: refuse the old token form\n\nText.\n\n${older}`;
+      const kept = at130(has);
+      const { log } = go(kept, world());
+
+      expect(kept.read('UPGRADING.md')).toBe(
+        has.replace(
+          '### Security hardening\n\n',
+          '### Security hardening\n\n<!-- Hardening pull requests of this release: #40 Refuse the old token form — check that each has an entry here, then delete this comment. List the anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->\n\n',
+        ),
+      );
+      expect(log.join('\n')).toContain('Replace the placeholder with a check that each hardening pull request has its entry');
+    });
+
+    it('names every hardening pull request under a step that has entries already, and replaces its own placeholder instead of doubling it', () => {
+      const has = `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Security hardening\n\n#### Low: refuse the old token form\n\nText.\n\n${older}`;
+      const repo = at130(has);
+      const both = [...hardening, `Refuse the old cookie form by @max in ${PR}/42`];
+      const state = { branch: 'main', previous: 'v1.3.0', generate: { default: notes({ hardening: both, to: '1.3.1' }) } };
+
+      go(repo, state);
+      const text = repo.read('UPGRADING.md');
+
+      expect(text).toBe(
+        `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Security hardening\n\n<!-- Hardening pull requests of this release: #40 Refuse the old token form, #42 Refuse the old cookie form — check that each has an entry here, then delete this comment. List the anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->\n\n#### Low: refuse the old token form\n\nText.\n\n${older}`,
+      );
+      go(repo, state);
+      expect(repo.read('UPGRADING.md')).toBe(text);
+      expect(text.match(/<!--/g)).toHaveLength(1);
+      // The first run's own placeholder (a step written with one entry per pull request) is replaced as well.
+      const fresh = at130(`# Upgrading\n\n${older}`);
+
+      go(fresh, state);
+      go(fresh, state);
+      expect(fresh.read('UPGRADING.md').match(/<!--/g)).toHaveLength(1);
+      expect(fresh.read('UPGRADING.md')).toContain('#40 Refuse the old token form, #42 Refuse the old cookie form');
+    });
+
+    it('takes a step with trailing spaces, or one that ends the file without a newline, for the step', () => {
+      for (const ending of ['### Security hardening  \n', '### Security hardening']) {
+        const repo = at130(`# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n${ending}`);
+
+        go(repo, world());
+        const text = repo.read('UPGRADING.md');
+
+        expect(step(text), JSON.stringify(ending)).toBe(1);
+        expect(text, JSON.stringify(ending)).toMatch(
+          /^### Security hardening *\n\n<!-- Hardening pull requests of this release: #40 [^\n]* -->\n$/m,
+        );
+        expect(text.endsWith('-->\n'), JSON.stringify(ending)).toBe(true);
+      }
+    });
+
+    it('does not take a longer heading or a phrase for the step', () => {
+      const other = `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Security hardening of the tokens\n\nThe Security hardening of 1.3.1 in words.\n\n${older}`;
+      const repo = at130(other);
+
+      go(repo, world());
+      const text = repo.read('UPGRADING.md');
+
+      expect(text).toContain(
+        '### Security hardening of the tokens\n\nThe Security hardening of 1.3.1 in words.\n\n### Security hardening\n\n<!-- One entry per hardening pull request: #40',
+      );
+    });
+
+    it('writes nothing for a candidate, even when its release has a section written ahead', () => {
+      const ahead = `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Other\n\nText.\n\n${older}`;
+
+      for (const upgrading of [`# Upgrading\n\n${older}`, ahead]) {
+        const repo = at130(upgrading);
+        const { result } = go(repo, world(), false, { rc: true });
+
+        expect(result.version).toBe('1.3.1-rc.1');
+        expect(repo.read('UPGRADING.md')).toBe(upgrading);
+      }
+    });
+
+    it('moves the section of a rejected release with the step to its replacement and adds no second step', () => {
+      const guide = `# Upgrading\n\n## Upgrading to 1.3.1 from 1.3.0\n\n### Security hardening\n\n#### Low: refuse the old token form\n\nText.\n`;
+      const repo = repository('1.3.1', {
+        upgrading: guide,
+        changelog: (short) => `# @marmeon/${short}\n\n## 1.3.1\n\nrejected\n\n## 1.3.0\n\nx\n`,
+      });
+      const { result, log } = go(repo, { previous: 'v1.3.0', generate: { default: notes({ hardening, to: '1.3.2' }) } }, false, {
+        replace: true,
+      });
+
+      expect(result.version).toBe('1.3.2');
+      expect(repo.read('UPGRADING.md')).toBe(
+        '# Upgrading\n\n## Upgrading to 1.3.2 from 1.3.0\n\n### Security hardening\n\n<!-- Hardening pull requests of this release: #40 Refuse the old token form — check that each has an entry here, then delete this comment. List the anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->\n\n#### Low: refuse the old token form\n\nText.\n',
+      );
+      expect(step(repo.read('UPGRADING.md'))).toBe(1);
+      expect(log.join('\n')).toContain('rename UPGRADING_ANCHORS["1.3.1"] in scripts/check-release.ts to "1.3.2"');
+    });
   });
 
   it('refuses a breaking pull request on a maintenance branch', () => {
