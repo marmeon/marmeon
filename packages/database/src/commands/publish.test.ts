@@ -237,6 +237,18 @@ describe('marmeon publish', () => {
     expect(lines.filter((line) => line.startsWith('Then:'))).toEqual(['Then: marmeon migrate']);
   });
 
+  it('reads the dependencies of an app whose package.json starts with a byte order mark', async () => {
+    const root = makeApp();
+    const file = join(root, 'package.json');
+
+    writeFileSync(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), readFileSync(file)]));
+    const { code, lines } = await publish(root);
+
+    expect(lines).not.toContain('✗ The package.json of your app cannot be read.');
+    expect(code).toBe(0);
+    expect(readdirSync(join(root, 'modules/permissions/migrations'))).toHaveLength(2);
+  });
+
   it('writes nothing the second time and says so', async () => {
     const root = makeApp();
 

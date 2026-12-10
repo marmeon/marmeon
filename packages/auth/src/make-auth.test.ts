@@ -1168,6 +1168,19 @@ describe('make:auth', () => {
     expect(lines.indexOf(others)).toBeLessThan(lines.indexOf(framework));
   });
 
+  it('sees the dependencies of a package.json that starts with a byte order mark', async () => {
+    const root = blankApp();
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+
+    delete pkg.dependencies['react'];
+    writeFileSync(join(root, 'package.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(pkg))]));
+    const { input, lines } = fakeInput(root);
+
+    expect(await new MakeAuthCommand().handle(input)).toBe(0);
+    expect(lines).toContain('Install its other libraries: pnpm add -E react');
+    expect(lines.filter((line) => line.startsWith('Install what the module uses'))).toEqual([]);
+  });
+
   it('names no framework install when only a library is missing', async () => {
     const root = blankApp();
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };

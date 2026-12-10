@@ -32,7 +32,7 @@ import { AgentsSyncCommand } from './commands/agents-sync.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** `AGENTS.md` and `CLAUDE.md` as the command left them, what it printed and its exit code. */
-function sync(files: Record<string, string>, options: Record<string, unknown> = {}) {
+function sync(files: Record<string, string | Buffer>, options: Record<string, unknown> = {}) {
   const root = realpathSync(tempDir('marmeon-agents-'));
 
   for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), content);
@@ -74,6 +74,12 @@ describe('marmeon agents:sync', () => {
     expect(code).toBe(0);
     expect(agents).toBe(`# shop\n\n${AGENTS_BLOCK}\n\n## This app\n\nNotes for agents that belong to this app go here.\n`);
     expect(claude).toBe('@AGENTS.md\n');
+  });
+
+  it('titles a new file with the name of a package.json that starts with a byte order mark', () => {
+    const manifest = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ name: 'shop' }))]);
+
+    expect(sync({ 'package.json': manifest }).agents).toMatch(/^# shop\n/);
   });
 
   it("tells an agent to run marmeon from the app's root", () => {

@@ -3,7 +3,14 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AUTH_STUBS } from '@marmeon/auth/internal';
 import { CommandArgumentsError, editDefinitionFile } from '@marmeon/core';
-import { escapesRoot, readStubManifest, recordStubSet, removeLeftovers, STUB_MANIFEST } from '@marmeon/core/internal';
+import {
+  escapesRoot,
+  packageJsonText,
+  readStubManifest,
+  recordStubSet,
+  removeLeftovers,
+  STUB_MANIFEST,
+} from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 
 /** The module templates, per UI adapter: `stubs/<adapter>/modules/oauth`. The `migrations` directory beside them holds the table's migration, which `marmeon make:social-accounts-table` copies from the installed package. */
@@ -318,7 +325,7 @@ function dependencyLists(root: string): { dependencies?: Record<string, string>;
 
   if (!existsSync(file)) return {};
 
-  return JSON.parse(readFileSync(file, 'utf8')) as {
+  return JSON.parse(packageJsonText(readFileSync(file))) as {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
   };

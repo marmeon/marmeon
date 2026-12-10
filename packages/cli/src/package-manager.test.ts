@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -150,6 +150,30 @@ describe('detectPackageManager', () => {
 
       expect(detectPackageManager(app(['package-lock.json'], {}, parent))).toMatchObject({ ok: false, reason: 'workspace' });
       expect(detectPackageManager(app([], {}, parent))).toMatchObject({ ok: false, reason: 'workspace' });
+    });
+
+    it('reads the package.json of a parent as a package manager does: a byte order mark or a byte that is not UTF-8 does not hide workspaces', () => {
+      const [before, after] = JSON.stringify({ description: 'a', workspaces: ['app'] }).split('"a"');
+      const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ workspaces: ['app'] }))]);
+      const invalid = Buffer.concat([Buffer.from(`${before}"`), Buffer.from([0xff]), Buffer.from(`"${after}`)]);
+
+      for (const text of [bom, invalid]) {
+        const root = app(['package-lock.json']);
+
+        writeFileSync(join(dirname(root), 'package.json'), text);
+        expect(detectPackageManager(root)).toMatchObject({ ok: false, reason: 'workspace' });
+      }
+    });
+
+    it('reads the package.json of the app itself strictly: bytes that are not UTF-8 stay unreadable', () => {
+      const root = app(['package-lock.json']);
+      const [before, after] = JSON.stringify({ name: 'app', description: 'a' }).split('"a"');
+
+      writeFileSync(
+        join(root, 'package.json'),
+        Buffer.concat([Buffer.from(`${before}"`), Buffer.from([0xff]), Buffer.from(`"${after}`)]),
+      );
+      expect(detectPackageManager(root)).toMatchObject({ ok: false, reason: 'unreadable' });
     });
 
     it('accepts a parent package.json without workspaces', () => {

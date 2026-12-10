@@ -79,6 +79,21 @@ describe('refusedSource', () => {
     writeFileSync(join(base, 'cache', '@acme', 'perm@1.0.0', 'package.json'), JSON.stringify({ name: '@acme/perm' }));
     expect(check(directory, root)).toEqual({ kind: 'outside', pkg: '@acme/perm' });
   });
+
+  it('names the package of a path outside the app from a package.json that starts with a byte order mark', () => {
+    const base = tempDir('marmeon-files-');
+    const root = join(base, 'app');
+
+    mkdirSync(root, { recursive: true });
+    const directory = migrations(base, 'cache', '@acme', 'perm@1.0.0', 'migrations');
+    const json = Buffer.from(JSON.stringify({ name: '@acme/perm' }));
+
+    writeFileSync(
+      join(base, 'cache', '@acme', 'perm@1.0.0', 'package.json'),
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), json]),
+    );
+    expect(check(directory, root)).toEqual({ kind: 'outside', pkg: '@acme/perm' });
+  });
 });
 
 describe('migrationDirectories', () => {

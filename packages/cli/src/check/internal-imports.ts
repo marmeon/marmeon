@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
-import { stringLiterals } from '@marmeon/core/internal';
+import { lenientPackageJsonText, stringLiterals } from '@marmeon/core/internal';
 import { INTERNAL_MESSAGE } from '../commands/make-lint-config.ts';
 import { isSource, sourceFiles } from './files.ts';
 import type { CheckProblem } from './report.ts';
@@ -56,7 +56,8 @@ export function internalImports(root: string): CheckProblem[] {
     let text: string;
 
     try {
-      text = readFileSync(path, 'utf8');
+      // Lenient like every other file: bytes that are not UTF-8 become U+FFFD, one leading byte order mark of a package.json is dropped.
+      text = name === 'package.json' ? lenientPackageJsonText(readFileSync(path)) : readFileSync(path, 'utf8');
     } catch {
       continue;
     }

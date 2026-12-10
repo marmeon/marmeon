@@ -201,6 +201,32 @@ export function parsePackageJson(bytes: Uint8Array): PackageJson | undefined {
   return parseNodePackageJson(bytes, false).json;
 }
 
+const PACKAGE_JSON_DECODER = new TextDecoder('utf-8', { fatal: true });
+const LENIENT_DECODER = new TextDecoder('utf-8');
+
+/**
+ * The text of the bytes of a package.json, decoded as Node decodes it: UTF-8, with one leading byte order mark dropped (a second one
+ * stays, and `JSON.parse` refuses it). Throws a `SyntaxError` for bytes that are not valid UTF-8, which Node refuses, so a caller that
+ * already catches a `JSON.parse` failure needs no other `catch`. The caller parses the text itself.
+ */
+export function packageJsonText(bytes: Uint8Array): string {
+  try {
+    return PACKAGE_JSON_DECODER.decode(bytes);
+  } catch {
+    throw new SyntaxError('The package.json is not valid UTF-8.');
+  }
+}
+
+/**
+ * The text of the bytes of a package.json that a package manager reads, such as the `workspaces` marker above an app: npm, yarn and bun
+ * decode UTF-8 leniently, so bytes that are not valid UTF-8 become U+FFFD (which eats no ASCII, so the structure stays), and npm and
+ * bun drop one leading byte order mark, which is dropped here too (yarn 1 refuses the file). For a file Node loads, use
+ * {@link packageJsonText}. The caller parses the text itself.
+ */
+export function lenientPackageJsonText(bytes: Uint8Array): string {
+  return LENIENT_DECODER.decode(bytes);
+}
+
 /**
  * {@link parsePackageJson} that does not throw a refusal: `refused` is the reason Node refuses the package.json (the first one), and
  * `json` the view discovery has of it all the same: the bytes decoded as UTF-8 without the fatal flag, so invalid ones become replacement
@@ -227,11 +253,11 @@ function parseNodePackageJson(bytes: Uint8Array, lenient: boolean): NodeRead {
   let text: string;
 
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    text = packageJsonText(bytes);
   } catch {
     refuse('it is not valid UTF-8');
     // Not fatal: replacement characters, and the one leading byte order mark dropped, as Node and npm read it.
-    text = new TextDecoder('utf-8').decode(bytes);
+    text = lenientPackageJsonText(bytes);
   }
 
   const json: unknown = JSON.parse(text);

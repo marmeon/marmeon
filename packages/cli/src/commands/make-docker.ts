@@ -16,7 +16,7 @@ import {
 } from '../docker.ts';
 import { style } from '../output.ts';
 import { leavesProject, refusesOverwrite } from '../write-guard.ts';
-import { writeProjectFile } from '@marmeon/core/internal';
+import { packageJsonText, writeProjectFile } from '@marmeon/core/internal';
 
 /**
  * `marmeon make:docker [--caddy|--nginx] [--systemd] [--force]`: the files to run the app in production — a
@@ -172,7 +172,7 @@ export function inspectApp(root: string): { docker: DockerApp; notes: string[] }
   const file = join(root, 'package.json');
 
   if (!existsSync(file)) return `No package.json in ${root} — run marmeon make:docker in the app's directory.`;
-  const manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, any>;
+  const manifest = JSON.parse(packageJsonText(readFileSync(file))) as Record<string, any>;
   const notes: string[] = [];
   const declared =
     typeof manifest.packageManager === 'string' ? /^(pnpm|npm)@(\d+\.\d+\.\d+[^+]*)/.exec(manifest.packageManager) : null;

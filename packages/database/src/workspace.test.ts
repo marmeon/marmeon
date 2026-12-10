@@ -40,6 +40,26 @@ describe('workspaceRoot', () => {
     }
   });
 
+  it('is the root when its package.json starts with a byte order mark and lists workspaces', () => {
+    const { app, base } = tree({
+      'package-lock.json': '',
+      'package.json': `${String.fromCharCode(0xfeff)}${JSON.stringify({ workspaces: ['apps/*'] })}`,
+    });
+
+    expect(workspaceRoot(app)).toBe(base);
+  });
+
+  it('is the root whose package.json holds bytes that are not UTF-8 in a string, as npm, yarn and bun read it', () => {
+    const [before, after] = JSON.stringify({ description: 'a', workspaces: ['apps/*'] }).split('"a"');
+    const { app, base } = tree({ 'package-lock.json': '' });
+
+    writeFileSync(
+      join(base, 'package.json'),
+      Buffer.concat([Buffer.from(`${before}"`), Buffer.from([0xff]), Buffer.from(`"${after}`)]),
+    );
+    expect(workspaceRoot(app)).toBe(base);
+  });
+
   it('is the app root when only a lockfile lies above', () => {
     const { app, base } = tree({ 'yarn.lock': '' });
 

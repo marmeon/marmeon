@@ -5,6 +5,7 @@ import {
   bindingNameOf,
   migrationTimestamp,
   newestMigration,
+  packageJsonText,
   parseSync,
   stampsBehind,
   writeProjectFile,
@@ -941,7 +942,7 @@ export class MakeTestCommand {
 /** Whether the app's package.json lists `name` in its dependencies or devDependencies. */
 export function dependsOn(root: string, name: string): boolean {
   try {
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, unknown>;
+    const manifest = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json')))) as Record<string, unknown>;
 
     return ['dependencies', 'devDependencies'].some((field) => {
       const group = manifest[field];

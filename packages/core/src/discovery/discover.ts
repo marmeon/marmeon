@@ -44,8 +44,10 @@ import {
   hasExports,
   lookupPackage,
   isFile,
+  lenientPackageJsonText,
   nodeModulesWithin,
   NOT_SHOWN,
+  packageJsonText,
   packageScope,
   printable,
   readPackageAt,
@@ -605,7 +607,7 @@ function walk(
   root: string,
   judged?: Map<string, Distrust | undefined>,
 ): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
-  const rootJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const rootJson = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
   // Nothing is looked up above the app's workspace: a name that is not installed nearer stays absent.
   const { limit, refused } = workspaceLookup(root);
   const bound = { app: realRoot(root), limit, ...(judged ? { judged } : {}) };
@@ -1213,14 +1215,18 @@ function isFileAfterLinks(path: string): boolean {
   }
 }
 
-/** Whether `dir` declares a workspace: a `pnpm-workspace.yaml`, or `workspaces` in its `package.json` (a list, or an object with `packages`). */
+/**
+ * Whether `dir` declares a workspace: a `pnpm-workspace.yaml`, or `workspaces` in its `package.json` (a list, or an object with
+ * `packages`). The package.json is read as a package manager reads it, not as Node does: a byte order mark or bytes that are not UTF-8
+ * do not hide `workspaces`.
+ */
 function declaresWorkspace(dir: string): boolean {
   if (isRegularFile(join(dir, 'pnpm-workspace.yaml'))) return true;
   const file = join(dir, 'package.json');
 
   if (!isRegularFile(file)) return false;
   try {
-    const { workspaces } = JSON.parse(readFileSync(file, 'utf8')) as { workspaces?: unknown };
+    const { workspaces } = JSON.parse(lenientPackageJsonText(readFileSync(file))) as { workspaces?: unknown };
 
     if (Array.isArray(workspaces)) return true;
 

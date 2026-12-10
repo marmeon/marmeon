@@ -4,7 +4,7 @@ import { join, matchesGlob } from 'node:path';
 import type { CommandInput } from '../command.ts';
 import { style } from '../output.ts';
 import { leavesProject, refusesOverwrite } from '../write-guard.ts';
-import { declaredServerModules, SERVER_MODULES, writeProjectFile } from '@marmeon/core/internal';
+import { declaredServerModules, packageJsonText, SERVER_MODULES, writeProjectFile } from '@marmeon/core/internal';
 
 /** The file oxlint reads in the app root. */
 export const LINT_CONFIG_FILE = '.oxlintrc.json';
@@ -339,7 +339,9 @@ export function formatConfig(config: Record<string, unknown>): string {
 
 function hasModuleImports(root: string): boolean {
   try {
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { imports?: Record<string, unknown> };
+    const manifest = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json')))) as {
+      imports?: Record<string, unknown>;
+    };
 
     return manifest.imports?.['#modules/*'] !== undefined;
   } catch {

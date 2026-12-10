@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MARMEON_KEYS } from './discovery/discover.ts';
+import { packageJsonText } from './discovery/resolve.ts';
 import { withCode } from './error-codes.ts';
 
 /** A kind of server module: a glob relative to the app root, and what to call such a module in an error. */
@@ -79,20 +80,28 @@ function flaw(entry: string, negated: boolean): string | undefined {
  * The server folders the app declares in its package.json, `"marmeon": { "serverModules": [...] }`: globs relative to the app
  * root, `!glob` takes files out of the conventions of `SERVER_MODULES`. Read by the server-import check (dev, build, tests) and the
  * lint preset. No package.json, no `"marmeon"` field or no `"serverModules"` in it declares nothing; anything else that is not a
- * valid declaration — an unreadable file, invalid JSON, a misspelt key, a bad entry — stops with H14, since "no extra patterns" would
- * leave a feature folder unchecked without a word. See docs/vite.md#server-folders-of-your-own.
+ * valid declaration — an unreadable file, bytes that are not valid UTF-8, invalid JSON, a misspelt key, a bad entry — stops with
+ * H14, since "no extra patterns" would leave a feature folder unchecked without a word. See docs/vite.md#server-folders-of-your-own.
  */
 export function declaredServerModules(root: string): readonly string[] {
-  let text: string;
+  let bytes: Buffer;
 
   try {
-    text = readFileSync(join(root, 'package.json'), 'utf8');
+    bytes = readFileSync(join(root, 'package.json'));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
 
     if (code === 'ENOENT') return Object.freeze([]);
 
     return refuse(`cannot be read (${typeof code === 'string' ? code : 'unknown error'})`);
+  }
+
+  let text: string;
+
+  try {
+    text = packageJsonText(bytes);
+  } catch {
+    return refuse('is not valid UTF-8');
   }
 
   let json: unknown;

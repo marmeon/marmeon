@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { environment } from '@marmeon/core';
 import type { CommandInput } from '../command.ts';
 import { rawWriter } from '../output.ts';
+import { packageJsonText } from '@marmeon/core/internal';
 
 /**
  * Serves the app to coding agents over MCP on stdin and stdout: the routes and the last error, read only. Starts only with
@@ -42,7 +43,7 @@ export class McpCommand {
 /** Whether `root` holds a `package.json` that lists `marmeon`. */
 function isAppRoot(root: string): boolean {
   try {
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+    const manifest = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json')))) as {
       dependencies?: Record<string, unknown>;
       devDependencies?: Record<string, unknown>;
     };

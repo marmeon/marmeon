@@ -62,6 +62,27 @@ describe('declaredServerModules — the server folders in package.json', () => {
     expect(messageOf(directory)).toMatch(/^\[marmeon:H14\] package\.json: cannot be read \(EISDIR\)/);
   });
 
+  it('reads a package.json that starts with a byte order mark, as Node does', () => {
+    const root = tempDir('marmeon-server-modules-');
+    const json = { name: 'x', marmeon: { serverModules: ['modules/billing/invoices/**'] } };
+
+    writeFileSync(
+      join(root, 'package.json'),
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(json))]),
+    );
+    expect(declaredServerModules(root)).toEqual(['modules/billing/invoices/**']);
+  });
+
+  it('refuses a package.json that is not valid UTF-8, which Node refuses too', () => {
+    const root = tempDir('marmeon-server-modules-');
+
+    writeFileSync(
+      join(root, 'package.json'),
+      Buffer.concat([Buffer.from('{"name":"x","description":"'), Buffer.from([0xff]), Buffer.from('"}')]),
+    );
+    expect(messageOf(root)).toMatch(/^\[marmeon:H14\] package\.json: is not valid UTF-8/);
+  });
+
   it('refuses invalid JSON without quoting the file', () => {
     const message = messageOf(app('{ "marmeon": nonsense-text'));
 

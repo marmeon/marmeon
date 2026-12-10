@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { packageJsonText } from '@marmeon/core/internal';
 
 /** A version a registry serves, not a range or a tag: `1.0.0`, `1.0.0-rc.1`. */
 export const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -29,7 +30,7 @@ export const isFramework = (name: string): boolean => name === 'marmeon' || name
 /** The manifest in `file`, or `undefined` when it cannot be read or is not JSON (anything else, a stack overflow included, is thrown). */
 export function readManifest(file: string): Manifest | undefined {
   try {
-    const manifest = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    const manifest = JSON.parse(packageJsonText(readFileSync(file))) as unknown;
 
     return typeof manifest === 'object' && manifest !== null ? (manifest as Manifest) : undefined;
   } catch (error) {

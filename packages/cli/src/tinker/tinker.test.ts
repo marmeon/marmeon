@@ -375,6 +375,23 @@ describe('the jobs a provider lists in a tinker session', () => {
     await expect(tinker.close()).resolves.toBeUndefined();
   });
 
+  it('reads the package.json of the app with a byte order mark: its dependencies and its name', async () => {
+    const root = tempDir('marmeon-tinker-own-');
+    const { Mailer } = await installOwnPackage(root, 'mail', ['Mailer']);
+    const file = join(root, 'package.json');
+    const json = JSON.parse(readFileSync(file, 'utf8')) as object;
+
+    writeFileSync(
+      file,
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ ...json, name: 'shop-app' }))]),
+    );
+    const tinker = new TinkerSession(await ownApp(root, (container) => container.instance(Mailer, {})));
+
+    await tinker.open();
+    expect(availability(tinker).mail).toBe(true);
+    expect(tinker.appName()).toBe('shop-app');
+  });
+
   it('refuses --sandbox, and offers no db or repos, for an own package that is listed and installed but whose provider binds nothing', async () => {
     const root = tempDir('marmeon-tinker-own-');
 

@@ -592,6 +592,75 @@ describe('the manifest and the package.json of a package in the workspace', () =
     expect(manifest().sources).toEqual(['../../packages/linked/package.json']);
   });
 
+  it('takes the package.json of the app with a byte order mark, as Node does', () => {
+    const withBom = (json: unknown) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(json))]);
+    const { app } = linkedApp('linked');
+
+    writeFileSync(join(app, 'package.json'), withBom({ type: 'module', dependencies: { '@acme/linked': 'link:./linked' } }));
+    expect(generateManifest({ root: app, conditions: PROD }).summary.packages).toEqual(['@acme/linked']);
+  });
+
+  it('refuses the package.json of the app that is not valid UTF-8, as Node does', () => {
+    const { app } = linkedApp('linked');
+    const [before, after] = JSON.stringify({
+      type: 'module',
+      description: 'a',
+      dependencies: { '@acme/linked': 'link:./linked' },
+    }).split('"a"');
+
+    writeFileSync(
+      join(app, 'package.json'),
+      Buffer.concat([Buffer.from(`${before}"`), Buffer.from([0xff]), Buffer.from(`"${after}`)]),
+    );
+    expect(() => generateManifest({ root: app, conditions: PROD })).toThrow(/not valid UTF-8/);
+  });
+
+  describe('the workspace marker is read as a package manager reads it', () => {
+    const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+    const FF = Buffer.from([0xff]);
+
+    /**
+     * A lockfile and `@acme/far` in `top`; the workspace root `root` holds `package.json` (`manifest`) and no lockfile; the app lists `@acme/far`.
+     * The boundary decides here: with the marker seen it is `root`, which keeps `@acme/far` out of reach; without it, the lockfile in `top`.
+     */
+    function farApp(manifest: Buffer) {
+      const top = realpathSync(tempDir('marmeon-far-'));
+      const app = join(top, 'root/apps/app');
+      const far = join(top, 'node_modules/@acme/far');
+
+      mkdirSync(app, { recursive: true });
+      mkdirSync(far, { recursive: true });
+      writeFileSync(join(top, 'pnpm-lock.yaml'), '');
+      writeFileSync(
+        join(far, 'package.json'),
+        JSON.stringify({ name: '@acme/far', type: 'module', main: 'index.js', marmeon: { providers: [] } }),
+      );
+      writeFileSync(join(far, 'index.js'), 'export {};\n');
+      writeFileSync(join(top, 'root/package.json'), manifest);
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ type: 'module', dependencies: { '@acme/far': '*' } }));
+
+      return app;
+    }
+
+    const reached = (app: string) => generateManifest({ root: app, conditions: PROD }).summary.packages;
+    const json = JSON.stringify({ private: true, workspaces: ['apps/*'] });
+
+    it('control: a workspace root of plain JSON keeps the package above it out of reach, and no marker lets it in', () => {
+      expect(reached(farApp(Buffer.from(json)))).toEqual([]);
+      expect(reached(farApp(Buffer.from(JSON.stringify({ private: true }))))).toEqual(['@acme/far']);
+    });
+
+    it('sees a workspace root whose package.json starts with a byte order mark', () => {
+      expect(reached(farApp(Buffer.concat([BOM, Buffer.from(json)])))).toEqual([]);
+    });
+
+    it('sees a workspace root whose package.json holds bytes that are not UTF-8 in a string', () => {
+      const text = JSON.stringify({ private: true, description: 'a', workspaces: ['apps/*'] }).split('"a"');
+
+      expect(reached(farApp(Buffer.concat([Buffer.from(`${text[0]}"`), FF, Buffer.from(`"${text[1]}`)])))).toEqual([]);
+    });
+  });
+
   it('lists a workspace package without a marmeon field, and loads its provider once it names one', async () => {
     const { app, write, manifest } = linkedApp('linked', { plain: true });
     const first = await loadDiscoveredPackages({ root: app, conditions: PROD });

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, sep } from 'node:path';
+import { packageJsonText } from '../discovery/resolve.ts';
 
 /**
  * A package's browser-only sources: globs relative to the package directory, from its package.json —
@@ -63,7 +64,7 @@ function owningPackage(dir: string): { dir: string; globs: readonly string[] } |
 
 function readPackageJson(path: string): { marmeon?: { browser?: unknown } } | undefined {
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    return JSON.parse(packageJsonText(readFileSync(path)));
   } catch {
     return undefined; // none, or not readable: other tools report a broken package.json
   }

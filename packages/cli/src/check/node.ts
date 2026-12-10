@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { plainReason, type CheckRun } from './tools.ts';
 import { reportOf, unrunReport, type CheckProblem } from './report.ts';
+import { packageJsonText } from '@marmeon/core/internal';
 
 const DOCS = 'docs/releases.md#node';
 const BOUND = /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/;
@@ -80,7 +81,9 @@ export function nodeCheck(root: string, { running = process.versions.node, marme
   }
 
   try {
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { engines?: { node?: unknown } } | null;
+    const manifest = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json')))) as {
+      engines?: { node?: unknown };
+    } | null;
 
     if (manifest === null || typeof manifest !== 'object') throw new Error('it holds no object');
     const range = manifest.engines?.node;
