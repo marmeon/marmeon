@@ -1,4 +1,5 @@
-import type { Transaction } from 'kysely';
+import type { DatabaseConnection, Transaction } from 'kysely';
+import type { Connections } from './connections.ts';
 import { tokens } from './connection-key-state.ts';
 import { canonicalConnection } from './driver.ts';
 
@@ -74,14 +75,46 @@ function find(handle: Pick<Transaction<any>, 'isTransaction' | 'getExecutor'>): 
     })
     .then((held) => {
       if (typeof held !== 'object' || held === null) throw new TypeError(REFUSED);
-      const connection = canonicalConnection(held);
-      let token = tokens.get(connection);
 
-      if (token === undefined) {
-        token = Object.freeze({});
-        tokens.set(connection, token);
-      }
-
-      return token;
+      return tokenOf(held);
     });
+}
+
+/** The key of the physical connection `held` is (or wraps), made on first use. */
+function tokenOf(held: DatabaseConnection): object {
+  const connection = canonicalConnection(held);
+  let token = tokens.get(connection);
+
+  if (token === undefined) {
+    token = Object.freeze({});
+    tokens.set(connection, token);
+  }
+
+  return token;
+}
+
+const NO_CONNECTION = 'The transaction of this call chain has no connection yet, so the queue cannot order its writes on it.';
+
+/**
+ * The key of the physical connection of the innermost open `connections.transaction()` of the connection `name` in the current call chain, or
+ * `undefined` outside one. A transaction whose level has ended on the driver's side counts as finished, also before its callback has returned.
+ * It is the key {@link transactionConnectionKey} gives for the `trx` of that transaction, for every handle derived from it and for a savepoint
+ * transaction on that connection (a nested `transaction()` runs on the connection of the outer one), so code that writes through the
+ * transaction of the call chain orders itself with code that writes through a `trx`. A new transaction that the pool gives the same connection
+ * gets a new key: the driver forgets the old one at the final release.
+ *
+ * It sends no statement and waits for none. It throws `TransactionFinishedError` when the transaction of the call chain has finished or is
+ * ending, and a `TypeError` for a transaction that holds no connection, so that a write never runs unordered inside a transaction.
+ * @internal
+ */
+export function ambientConnectionKey(connections: Pick<Connections, 'openTransactionFrame'>, name: string): object | undefined {
+  const frame = connections.openTransactionFrame(name);
+
+  if (frame === undefined) return undefined;
+  const { resource } = frame;
+
+  if (typeof resource !== 'object' || resource === null) throw new TypeError(NO_CONNECTION);
+
+  // The frame's resource is the connection the driver acquired for the transaction.
+  return tokenOf(resource as DatabaseConnection);
 }

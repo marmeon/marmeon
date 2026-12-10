@@ -11,6 +11,7 @@ import {
   type Duration,
 } from '@marmeon/core';
 import { collectDrivers } from '@marmeon/core/internal';
+import type { Connections } from '@marmeon/database';
 import { QueueConfig } from './config.ts';
 import type { FailedJobStore, FailedJobStoreFactory, QueueConnection, QueueDriver, QueueDriverFactory } from './driver.ts';
 import {
@@ -607,21 +608,36 @@ export class QueueConnections {
     feature: { readonly what: string; readonly instead: string },
   ): Promise<DatabaseQueueConnection> {
     const { Connections } = await importDatabase(feature.what);
-    const { requireDriver, tableHasColumn } = await import('@marmeon/database/internal');
+    const internal = await import('@marmeon/database/internal');
+    const { requireDriver } = internal;
     const connections = this.#container.make(Connections);
     // The driver first: a connection that cannot run the queue's SQL is never opened.
     const driver = requireDriver(connections.options(connection).driver, DATABASE_QUEUE_DRIVERS, feature);
 
-    return {
-      db: connections.get(connection),
-      driver,
-      inTransaction: () => connections.inTransaction(connection),
-      transaction: queueTransaction(connections, connection),
-      hasPriority: (through) => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
-      hasTables: (through) =>
-        tablesFound((table, column) => tableHasColumn(connections, connection, table, column, undefined, through)),
-    };
+    return databaseQueueConnection(connections, connection, driver, internal);
   }
+}
+
+/**
+ * @internal The connection the database queue and the failed-job store write through: `connection` of `connections`, joining its transactions.
+ * `transactionKey` is the key the queue driver orders its writes inside a transaction by; the failed-job store does not use it.
+ */
+export function databaseQueueConnection(
+  connections: Connections,
+  connection: string,
+  driver: QueueSqlDriver,
+  internal: Pick<typeof import('@marmeon/database/internal'), 'tableHasColumn' | 'ambientConnectionKey'>,
+): DatabaseQueueConnection {
+  return {
+    db: connections.get(connection),
+    driver,
+    inTransaction: () => connections.inTransaction(connection),
+    transaction: queueTransaction(connections, connection),
+    transactionKey: () => internal.ambientConnectionKey(connections, connection),
+    hasPriority: (through) => internal.tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
+    hasTables: (through) =>
+      tablesFound((table, column) => internal.tableHasColumn(connections, connection, table, column, undefined, through)),
+  };
 }
 
 /**

@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Clock, createApplication, inTransaction, Logger, TransactionError, type Application } from '@marmeon/core';
+import { Clock, createApplication, inTransaction, listen, Logger, TransactionError, type Application } from '@marmeon/core';
 import { Cache, CacheServiceProvider } from '@marmeon/cache';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, sql, TransactionFinishedError } from '@marmeon/database';
@@ -14,9 +14,10 @@ import {
   silent,
   type QueueTarget,
 } from './__fixtures__/targets.ts';
+import { gatedAfterSavepoint, turns } from './__fixtures__/gates.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
-import { Queue, QueueServiceProvider, type JobPayload } from './index.ts';
+import { JobQueued, Queue, QueueServiceProvider, type JobPayload } from './index.ts';
 import { QueueManager } from './queue.ts';
 import { QueueConnections } from './connections.ts';
 import { JobRegistry } from './registry.ts';
@@ -87,6 +88,47 @@ class RefusedJob {
   handle(): void {}
 }
 
+/** Records every `JobQueued` of the app under test. */
+class QueuedRecorder {
+  static readonly seen: JobQueued[] = [];
+
+  handle(event: JobQueued): void {
+    QueuedRecorder.seen.push(event);
+  }
+}
+
+/** A trigger that refuses a job on the queue `name`; the function it returns drops it. The names are the test's own. */
+async function refuseQueue(db: Connections, kind: 'sqlite' | 'pgsql', name: string): Promise<() => Promise<void>> {
+  const trigger = `refuse_${name.replaceAll('-', '_')}`;
+
+  if (kind === 'sqlite') {
+    await sql
+      .raw(`create trigger ${trigger} before insert on jobs when new.queue = '${name}' begin select raise(abort, 'refused'); end`)
+      .execute(db.get());
+
+    return async () => void (await sql.raw(`drop trigger ${trigger}`).execute(db.get()));
+  }
+
+  await sql
+    .raw(
+      `create function ${trigger}() returns trigger language plpgsql as $$ begin if new.queue = '${name}' then raise exception 'refused'; end if; return new; end $$`,
+    )
+    .execute(db.get());
+  await sql.raw(`create trigger ${trigger} before insert on jobs for each row execute function ${trigger}()`).execute(db.get());
+
+  return async () => {
+    await sql.raw(`drop trigger ${trigger} on jobs`).execute(db.get());
+    await sql.raw(`drop function ${trigger}()`).execute(db.get());
+  };
+}
+
+/** The ids of the jobs in the table, as another process's connection sees them. */
+async function jobIdsOf(connections: Connections): Promise<string[]> {
+  const { rows } = await sql<{ payload: string }>`select payload from jobs`.execute(connections.get());
+
+  return rows.map((row) => (JSON.parse(row.payload) as { uuid: string }).uuid);
+}
+
 class Rollback extends Error {}
 
 describe.each(databaseKinds)('dispatching inside connections.transaction() on %s', (kind) => {
@@ -103,6 +145,8 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
 
   async function app(env: Record<string, string> = {}): Promise<Application & { seen: Seen }> {
     const seen = new Seen();
+
+    QueuedRecorder.seen.length = 0;
     const database =
       target.kind === 'sqlite'
         ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file }
@@ -112,7 +156,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
         root: tempDir('marmeon-queue-transactions-'),
         discover: false,
         providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
-        modules: [{ name: 'test', jobs: [LookJob, ContextJob, RefusedJob] }],
+        modules: [{ name: 'test', jobs: [LookJob, ContextJob, RefusedJob], listeners: [listen(JobQueued, QueuedRecorder)] }],
       },
       {
         env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', ...database, ...env },
@@ -201,6 +245,100 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     await queue.dispatch(LookJob, { n: 2 });
     expect(application.seen.entries).toHaveLength(3);
   });
+
+  it('database queue: a dispatch next to a batch through queue.using() that the database refuses stays, and JobQueued fires only for jobs that exist', async () => {
+    await using application = await app();
+    const queue = application.container.make(Queue);
+    const connections = application.container.make(Connections);
+    const other = databaseConnections(connectionOptions(target));
+    const drop = await refuseQueue(connections, kind, 'refused-using');
+
+    try {
+      let settledWhileOpen: boolean | undefined;
+      let outcomes: PromiseSettledResult<unknown>[] = [];
+      let id: string | undefined;
+
+      await connections.transaction(async (trx) => {
+        let release!: () => void;
+        const open = new Promise<void>((resolve) => (release = resolve));
+        const gate = gatedAfterSavepoint(trx, () => open);
+        const batch = queue
+          .using(gate.handle as Parameters<Queue['using']>[0])
+          .batch([[LookJob, { n: 6 }]], { queue: 'refused-using' });
+
+        await Promise.race([
+          gate.reached,
+          batch.then(() => {
+            throw new Error('the batch ended before its savepoint');
+          }),
+        ]);
+        let settled = false;
+        const dispatch = queue.dispatch(LookJob, { n: 7 });
+
+        void dispatch.then(
+          (dispatched) => ((settled = true), (id = dispatched)),
+          () => (settled = true),
+        );
+        await turns(trx, 50);
+        settledWhileOpen = settled;
+        release();
+        outcomes = await Promise.allSettled([batch, dispatch]);
+      });
+      expect(settledWhileOpen).toBe(false);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
+      const rows = await jobIdsOf(other);
+
+      expect(rows).toEqual([id]);
+      expect(QueuedRecorder.seen.map((event) => event.jobId).filter((jobId) => !rows.includes(jobId))).toEqual([]);
+      expect(QueuedRecorder.seen.map((event) => event.jobId)).toContain(id);
+    } finally {
+      await drop();
+      await other.destroy();
+    }
+  });
+
+  // The statements of node:sqlite run synchronously, so only there the dispatch meets the open savepoint of the batch after a fixed number of
+  // microtasks, not after a time: the dispatch starts after 0, 5, 10 … microtasks, so one of them lands inside the savepoint.
+  // The proof for every database is the test of the driver, which gates the batch.
+  it.runIf(kind === 'sqlite')(
+    'database queue: a dispatch and a refused batch without using() in one transaction: the job stays, whenever the dispatch starts',
+    async () => {
+      await using application = await app();
+      const queue = application.container.make(Queue);
+      const connections = application.container.make(Connections);
+      const other = databaseConnections(connectionOptions(target));
+      const drop = await refuseQueue(connections, kind, 'refused-race');
+
+      try {
+        const lost: number[] = [];
+
+        for (let microtasks = 0; microtasks <= 160; microtasks += 5) {
+          let outcomes: PromiseSettledResult<unknown>[] = [];
+
+          QueuedRecorder.seen.length = 0;
+          await connections.transaction(async () => {
+            const batch = queue.batch([[LookJob, { n: 9 }]], { queue: 'refused-race' });
+
+            for (let tick = 0; tick < microtasks; tick += 1) await Promise.resolve();
+            outcomes = await Promise.allSettled([batch, queue.dispatch(LookJob, { n: 8 })]);
+          });
+          expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
+          const rows = await jobIdsOf(other);
+          const dispatched = (outcomes[1] as PromiseFulfilledResult<string>).value;
+
+          if (!rows.includes(dispatched)) lost.push(microtasks);
+          expect(QueuedRecorder.seen.map((event) => event.jobId)).toContain(dispatched);
+          expect(QueuedRecorder.seen.map((event) => event.jobId).filter((jobId) => !rows.includes(jobId))).toEqual([]);
+          await sql`delete from jobs`.execute(connections.get());
+        }
+
+        expect(lost).toEqual([]);
+      } finally {
+        await drop();
+        await other.destroy();
+      }
+    },
+  );
 
   it('refuses a dispatch started inside a transaction that runs after it finished', async () => {
     await using application = await app();

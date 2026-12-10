@@ -2,8 +2,8 @@ import { sql } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 import { drivers, freshConnections, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
-import type { Connection, Transaction } from './index.ts';
-import { transactionConnectionKey } from './connection-key.ts';
+import { TransactionFinishedError, type Connection, type Transaction } from './index.ts';
+import { ambientConnectionKey, transactionConnectionKey } from './connection-key.ts';
 
 /** The key of a handle: the tests also pass what is no transaction, to see it refused. */
 const keyOf = (handle: Connection<any>) => transactionConnectionKey(handle as Transaction<any>);
@@ -237,5 +237,222 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       await connections.destroy();
       await fresh.drop();
     }
+  });
+
+  describe('ambientConnectionKey: the key of the transaction of the call chain', () => {
+    it('is the key of the transaction, of a handle derived from it, and of nothing else', async () => {
+      await withConnections(async (connections) => {
+        await connections.transaction(async (trx) => {
+          const ambient = ambientConnectionKey(connections, 'default');
+
+          expect(ambient).toBeDefined();
+          expect(ambient).toBe(await keyOf(trx));
+          expect(ambient).toBe(await keyOf(trx.withSchema(await schemaOf(trx, driver))));
+        });
+      });
+    });
+
+    it('is the one of the outer transaction inside a nested connections.transaction(), and the key of the inner trx', async () => {
+      await withConnections(async (connections) => {
+        await connections.transaction(async (outer) => {
+          const outerKey = ambientConnectionKey(connections, 'default');
+
+          await connections.transaction(async (inner) => {
+            expect(ambientConnectionKey(connections, 'default')).toBe(outerKey);
+            expect(await keyOf(inner)).toBe(outerKey);
+          });
+          expect(await keyOf(outer)).toBe(outerKey);
+        });
+      });
+    });
+
+    it('is undefined outside a transaction', async () => {
+      await withConnections(async (connections) => {
+        expect(ambientConnectionKey(connections, 'default')).toBeUndefined();
+        await connections.transaction(async () => {});
+        expect(ambientConnectionKey(connections, 'default')).toBeUndefined();
+      });
+    });
+
+    it('is another key for the next transaction on the same connection', async () => {
+      const fresh = await freshDatabase(driver, { managed: false });
+      // One connection in the pool: the next transaction is on the same one.
+      const connections = new Connections({
+        connections: { default: fresh.options.driver === 'sqlite' ? fresh.options : { ...fresh.options, poolMax: 1 } },
+        root: '/',
+        logger: silent,
+      });
+
+      try {
+        const keys: (object | undefined)[] = [];
+
+        for (let round = 0; round < 2; round += 1)
+          await connections.transaction(async () => {
+            keys.push(ambientConnectionKey(connections, 'default'));
+          });
+        expect(keys[0]).toBeDefined();
+        expect(keys[1]).toBeDefined();
+        expect(keys[1]).not.toBe(keys[0]);
+      } finally {
+        await connections.destroy();
+        await fresh.drop();
+      }
+    });
+
+    it.runIf(driver !== 'sqlite')('differs for two outer transactions open at the same time', async () => {
+      await withConnections(async (connections) => {
+        let release!: () => void;
+        const open = new Promise<void>((resolve) => (release = resolve));
+        const keyInside = () =>
+          new Promise<object | undefined>((resolve, reject) => {
+            connections
+              .transaction(async (trx) => {
+                await sql`select 1`.execute(trx);
+                resolve(ambientConnectionKey(connections, 'default'));
+                await open;
+              })
+              .catch(reject);
+          });
+        const first = keyInside();
+        const second = keyInside();
+        const keys = await Promise.all([first, second]);
+
+        release();
+        expect(keys[0]).toBeDefined();
+        expect(keys[1]).toBeDefined();
+        expect(keys[0]).not.toBe(keys[1]);
+      });
+    });
+
+    it('throws TransactionFinishedError in a call chain that resumes after its transaction finished', async () => {
+      await withConnections(async (connections) => {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let later!: Promise<unknown>;
+
+        await connections.transaction(async () => {
+          later = gate.then(() => ambientConnectionKey(connections, 'default'));
+        });
+        release();
+        await expect(later).rejects.toBeInstanceOf(TransactionFinishedError);
+      });
+    });
+
+    it('throws a TypeError naming the missing connection when the frame holds no connection', () => {
+      const frame = (resource: unknown) => {
+        const found = () => ({ resource }) as never;
+
+        return { transactionFrame: found, openTransactionFrame: found };
+      };
+
+      expect(() => ambientConnectionKey(frame(undefined), 'default')).toThrow(/has no connection yet/);
+      expect(() => ambientConnectionKey(frame('x'), 'default')).toThrow(/has no connection yet/);
+      expect(() => ambientConnectionKey(frame(null), 'default')).toThrow(/has no connection yet/);
+    });
+
+    it('asks the frame of its own connection name', async () => {
+      const fresh = await freshDatabase(driver, { managed: false });
+      const connections = new Connections({
+        connections: { default: fresh.options, other: fresh.options },
+        root: '/',
+        logger: silent,
+      });
+
+      try {
+        await connections.transaction(
+          async (trx) => {
+            expect(ambientConnectionKey(connections, 'default')).toBeUndefined();
+            expect(ambientConnectionKey(connections, 'other')).toBe(await keyOf(trx));
+          },
+          { connection: 'other' },
+        );
+        await connections.transaction(async (trx) => {
+          expect(ambientConnectionKey(connections, 'other')).toBeUndefined();
+          expect(ambientConnectionKey(connections, 'default')).toBe(await keyOf(trx));
+        });
+      } finally {
+        await connections.destroy();
+        await fresh.drop();
+      }
+    });
+
+    it('throws TransactionFinishedError in a transaction of another connection that outlives the transaction it was started in', async () => {
+      const first = await freshDatabase(driver, { managed: false });
+      const second = await freshDatabase(driver, { managed: false });
+      const connections = new Connections({
+        connections: { default: first.options, other: second.options },
+        root: '/',
+        logger: silent,
+      });
+
+      try {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let inner!: Promise<unknown>;
+
+        await connections.transaction(async () => {
+          inner = connections.transaction(
+            async () => {
+              await gate;
+
+              return ambientConnectionKey(connections, 'default');
+            },
+            { connection: 'other' },
+          );
+          inner.catch(() => {});
+        });
+        release();
+        await expect(inner).rejects.toBeInstanceOf(TransactionFinishedError);
+      } finally {
+        await connections.destroy();
+        await first.drop();
+        await second.drop();
+      }
+    });
+
+    // node:sqlite runs statements synchronously, so the window between the final release and the end of the frame is a fixed number of microtasks;
+    // on Postgres and MySQL a poll that waits for the event loop misses it.
+    it.runIf(driver === 'sqlite')(
+      'gives the next transaction on the connection a key of its own, also when a call chain of the last one asks after its commit',
+      async () => {
+        await withConnections(async (connections) => {
+          const staleKeys: object[] = [];
+          let stop = false;
+
+          await connections.transaction(async () => {
+            void (async () => {
+              await Promise.resolve();
+              while (!stop) {
+                for (let tick = 0; tick < 50; tick += 1) {
+                  try {
+                    const key = ambientConnectionKey(connections, 'default');
+
+                    if (key !== undefined) staleKeys.push(key);
+                  } catch {
+                    stop = true;
+
+                    return;
+                  }
+
+                  await Promise.resolve();
+                }
+
+                await new Promise((resolve) => setImmediate(resolve));
+              }
+            })();
+
+            await sql`select 1`.execute(connections.get());
+          });
+          let next: object | undefined;
+
+          await connections.transaction(async () => {
+            next = ambientConnectionKey(connections, 'default');
+          });
+          stop = true;
+          expect(next).toBeDefined();
+          expect(staleKeys).not.toContain(next);
+        });
+      },
+    );
   });
 });

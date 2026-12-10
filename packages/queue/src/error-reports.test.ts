@@ -248,7 +248,8 @@ describe('failed jobs and the error reporters', () => {
     alerting = true;
     await using application = await boot();
     await application.container.make(Queue).dispatch(GivesUpJob, {});
-    await work(application);
+    // The reporter's dispatch is not awaited by the run: work() flushes it at its end, and the second run works the alert.
+    for (let round = 0; round < 2; round++) await work(application);
     const failed = await application.container.make(QueueConnections).failed().all();
 
     expect(failed.map((job) => [job.job, JSON.parse(job.payload).fromReporter])).toEqual(
