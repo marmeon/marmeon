@@ -1,5 +1,5 @@
 import { createApplication, HealthChecks, Logger } from '@marmeon/core';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { RedisConnections, RedisServiceProvider } from './index.ts';
 
 /** Redis runs when `MARMEON_TEST_REDIS_URL` is set (`pnpm test:redis`). */
@@ -20,6 +20,15 @@ const boot = (url: string) =>
   );
 
 describe('the redis health check', () => {
+  // The first command loads node-redis and runs its first connect, which takes seconds on a loaded machine. Do that
+  // here, so the driver's import and first failed connect do not count against the check's real default deadline (2 s).
+  beforeAll(async () => {
+    await using app = await boot('redis://127.0.0.1:1');
+    await expect(app.container.make(RedisConnections).get().command(['PING'])).rejects.toThrow(
+      /^Could not connect to Redis "default"/,
+    );
+  }, 60_000);
+
   it('checks only the connections the app uses — a configured Redis nobody talks to is no reason to be "not ready"', async () => {
     await using app = await boot('redis://127.0.0.1:1');
     const report = await app.container.make(HealthChecks).run(app.container);
