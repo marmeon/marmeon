@@ -304,6 +304,7 @@ What a store must guarantee:
   returns what `JSON.parse(JSON.stringify(value))` gives, so every store reads a value back alike.
 - **Expiry is the store's.** `read` returns no entry past its `expires`. The framework drops an entry that does come back
   expired, but an expired entry that `add` still treats as present blocks the next writer.
+- **An unreadable entry is not absent.** When the store cannot read an entry, `read`, `add` and `increment` throw: an `add` that wins or a counter that starts over on an entry it could not read lets a second caller in.
 - **`clear` removes entries and never a lock.** `marmeon cache:clear` must not free what a running job holds. This is why
   locks are a separate interface: nothing in `clear` has a lock to free.
 
@@ -313,6 +314,7 @@ What a lock store must guarantee:
 - **Only the owner frees a lock.** `unlock(name, owner)` frees it only while `owner` holds it, and an expired lock that another
   owner took over stays. The framework never calls it with an empty owner.
 - **A lock expires.** A holder that crashed cannot block everyone forever; `lockOwner` returns nothing for an expired lock.
+- **An unreadable lock is not free.** When the store cannot read a lock, `lock`, `unlock` and `lockOwner` throw instead of answering as if it were free or not held.
 
 The framework hands the driver only text as keys, lock names and owners, answers `true` only when the driver returned exactly
 `true`, and never serves an entry past its expiry. It refuses a value without a JSON form with S11 before the driver sees
