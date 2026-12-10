@@ -8,7 +8,7 @@ import {
   type Application,
   type ServiceProvider,
 } from '@marmeon/core';
-import { CSP_NONCE_PLACEHOLDER } from '@marmeon/core/internal';
+import { CSP_NONCE_PLACEHOLDER, guardedLog } from '@marmeon/core/internal';
 import { DevtoolsClearCommand, DevtoolsListCommand, DevtoolsPruneCommand } from './commands.ts';
 import {
   DevtoolsConfig,
@@ -85,11 +85,13 @@ export class DevtoolsServiceProvider implements ServiceProvider {
     }
 
     if (config.ineffective && !test) {
-      app.container
-        .make(Logger)
-        .warn(
+      const logger = app.container.make(Logger);
+
+      guardedLog(() =>
+        logger.warn(
           `DEVTOOLS_ENABLED is on, which has no effect with NODE_ENV=${config.environment ?? '(unset)'}: the devtools run with NODE_ENV=development only.`,
-        );
+        ),
+      );
     }
 
     if (!config.enabled && !test) return;

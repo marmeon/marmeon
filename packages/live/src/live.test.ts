@@ -1661,6 +1661,84 @@ describe('a logger that fails does not change what a stream or a hint ends in', 
   );
 });
 
+describe('an error that cannot be printed still gets its log line', () => {
+  const unprintable = [
+    { name: 'a value without a prototype', thrown: () => Object.create(null), text: '[object Object]' },
+    {
+      name: 'a revoked proxy',
+      thrown: () => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+
+        revoke();
+
+        return proxy;
+      },
+      text: 'a thrown value that cannot be printed',
+    },
+  ];
+
+  const recording = () => {
+    const logged: { message: string; context: unknown }[] = [];
+    const logger: Logger = {
+      ...silent,
+      error: (message, context) => void logged.push({ message, context }),
+      child: () => logger,
+    };
+
+    return { logged, logger };
+  };
+
+  it.each(unprintable)('a hint that could not be sent is logged with the text of $name', async ({ thrown, text }) => {
+    const { logged, logger } = recording();
+    const memory = new MemoryLiveBackend();
+    const failing: LiveBackend = {
+      refresh: async () => Promise.reject(thrown()),
+      end: (scope) => memory.end(scope),
+      seqs: (channels) => memory.seqs(channels),
+      listen: (listener) => memory.listen(listener),
+      close: () => memory.close(),
+    };
+
+    await new LiveBroadcaster({ backend: () => failing, connection: undefined, logger }).refresh('users.1');
+    expect(logged).toEqual([
+      {
+        message: 'A live hint on "users.1" could not be sent',
+        context: { channel: 'users.1', exception: text },
+      },
+    ]);
+  });
+
+  it.each(unprintable)(
+    'a stream that cannot start answers 503 and is logged with the text of $name',
+    async ({ thrown, text }) => {
+      const { logged, logger } = recording();
+      const memory = new MemoryLiveBackend();
+      const failing: LiveBackend = {
+        refresh: (...args) => memory.refresh(...args),
+        end: (scope) => memory.end(scope),
+        seqs: async () => Promise.reject(thrown()),
+        listen: (listener) => memory.listen(listener),
+        close: () => memory.close(),
+      };
+      const hub = new LiveHub(
+        failing,
+        { heartbeatSeconds: 20, retryMs: 3000, maxStreams: 100 },
+        logger,
+        undefined,
+        new Redactor(),
+      );
+
+      cleanups.push(() => hub.close());
+      const response = await hub.open({ channels: ['users.1'], scope: ADA, connection: 'tab-a-0001' });
+
+      expect(response.status).toBe(503);
+      expect(logged).toEqual([
+        { message: 'A live stream could not start (the live backend failed)', context: { exception: text } },
+      ]);
+    },
+  );
+});
+
 describe('a heartbeat keeps a stream alive behind a proxy with an idle timeout', () => {
   /** A TCP proxy that cuts a connection silent for `idle` ms — as nginx, a load balancer or a NAT does. */
   async function proxy(target: number, idle: number): Promise<{ port: number; cut: () => number; close: () => Promise<void> }> {

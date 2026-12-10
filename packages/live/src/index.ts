@@ -15,7 +15,7 @@ import {
   type Resolver,
   type ServiceProvider,
 } from '@marmeon/core';
-import { CLUSTER_WORKER, withCode } from '@marmeon/core/internal';
+import { CLUSTER_WORKER, guardedLog, withCode } from '@marmeon/core/internal';
 import type { CommandClass } from 'marmeon';
 import { EncryptionConfig } from '@marmeon/encryption';
 import { defineRoutes, LiveAudience, Router, type LiveAuthorizerClass } from '@marmeon/http';
@@ -30,7 +30,7 @@ import {
   ServerClosing,
   ServerServing,
 } from '@marmeon/http/internal';
-import { LiveBackend, MemoryLiveBackend } from './backend.ts';
+import { errorText, LiveBackend, MemoryLiveBackend } from './backend.ts';
 import { Broadcaster, LiveBroadcaster } from './broadcaster.ts';
 import { MakeLiveTableCommand } from './commands/make-live-table.ts';
 import { LiveConfig } from './config.ts';
@@ -202,7 +202,7 @@ export class LiveServiceProvider implements ServiceProvider {
             // A process that handles requests is a server, whichever one starts it: its hub listens once the first stream opens.
             if (warned || currentRequest()) return;
             warned = true;
-            logger.warn(MEMORY_UNHEARD);
+            guardedLog(() => logger.warn(MEMORY_UNHEARD));
           },
         });
       }
@@ -374,13 +374,17 @@ export class LiveServiceProvider implements ServiceProvider {
           const timedOut = new Promise<'late'>((resolve) => (timer = setTimeout(resolve, deadlineMs, 'late')));
 
           if ((await Promise.race([container.make(LiveHub).listen(), timedOut])) === 'late')
-            logger.error(
-              `The live backend did not answer the subscription within ${deadlineMs} ms; the server starts, streams connect again until it does`,
+            guardedLog(() =>
+              logger.error(
+                `The live backend did not answer the subscription within ${deadlineMs} ms; the server starts, streams connect again until it does`,
+              ),
             );
         } catch (error) {
-          logger.error('The live backend could not be subscribed to at start; streams retry it as they open', {
-            exception: redactor.text(String(error)),
-          });
+          guardedLog(() =>
+            logger.error('The live backend could not be subscribed to at start; streams retry it as they open', {
+              exception: redactor.text(errorText(error)),
+            }),
+          );
         } finally {
           clearTimeout(timer);
         }
@@ -407,9 +411,11 @@ export class LiveServiceProvider implements ServiceProvider {
 
       container.make(session.SessionEndings).listen(async (scope) => {
         const failed = (error: unknown) =>
-          logger.error('The streams of a session that ended could not be closed (the live backend failed)', {
-            exception: redactor.text(String(error)),
-          });
+          guardedLog(() =>
+            logger.error('The streams of a session that ended could not be closed (the live backend failed)', {
+              exception: redactor.text(errorText(error)),
+            }),
+          );
 
         try {
           await afterTransaction(() => container.make(LiveBackend).end(scope), failed);
@@ -427,9 +433,11 @@ export class LiveServiceProvider implements ServiceProvider {
 
       container.make(session.SessionEndings).listenAccounts(async (scope) => {
         const failed = (error: unknown) =>
-          logger.error('The streams of an account could not be closed (the live backend failed)', {
-            exception: redactor.text(String(error)),
-          });
+          guardedLog(() =>
+            logger.error('The streams of an account could not be closed (the live backend failed)', {
+              exception: redactor.text(errorText(error)),
+            }),
+          );
 
         try {
           // One message per key (`APP_KEY` and the previous ones): streams are filed under every key too, so a process on another key of a rollout hears it, whichever way round.

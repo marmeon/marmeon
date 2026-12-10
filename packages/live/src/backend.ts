@@ -150,12 +150,16 @@ export const LIVE_MESSAGE_VERSION = 1;
 /** What a backend sends of a message between nodes: the hint without its `seq` (the backend adds it), or the end. */
 export type LiveMessageBody = Omit<Extract<LiveMessage, { kind: 'refresh' }>, 'seq'> | Extract<LiveMessage, { kind: 'end' }>;
 
-/** The text of a thrown value; one whose `toString` throws still yields a line. Internal: `index.ts` does not export it. */
+/** The text of a thrown value; one that cannot be printed (a null prototype, a revoked proxy) still yields a line. Internal: `index.ts` does not export it. */
 export function errorText(error: unknown): string {
   try {
     return String(error);
   } catch {
-    return Object.prototype.toString.call(error);
+    try {
+      return Object.prototype.toString.call(error);
+    } catch {
+      return 'a thrown value that cannot be printed';
+    }
   }
 }
 

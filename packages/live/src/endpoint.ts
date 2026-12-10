@@ -2,6 +2,7 @@ import type { HttpContext, LiveAudience, LiveAuthorizer } from '@marmeon/http';
 import { isLiveChannel, LIVE_VERSION } from '@marmeon/http/internal';
 import type { Logger, Redactor } from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
+import { errorText } from './backend.ts';
 import { CONNECTION_ID } from './broadcaster.ts';
 import { END_FRAME, STREAM_HEADERS, type LiveHub } from './hub.ts';
 import { monotonicNow } from './monotonic.ts';
@@ -122,7 +123,7 @@ export class LiveStreamController {
           lastCheckLog = Date.now();
           guardedLog(() =>
             this.#logger?.error('A live stream could not check its sign-in; refused with 503', {
-              exception: this.#redactor.text(String(error)),
+              exception: this.#redactor.text(errorText(error)),
             }),
           );
         }
@@ -157,7 +158,7 @@ export class LiveStreamController {
           lastAuthorizeLog = Date.now();
           guardedLog(() =>
             this.#logger?.error('A live stream could not authorize its channels; refused with 503', {
-              exception: this.#redactor.text(String(error)),
+              exception: this.#redactor.text(errorText(error)),
             }),
           );
         }

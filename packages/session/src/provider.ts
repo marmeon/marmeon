@@ -20,7 +20,7 @@ import { DATABASE_SESSION_DRIVERS, DatabaseSessionStore, SESSIONS_COLUMNS, SESSI
 import { FileSessionStore } from './stores/file.ts';
 import { MemorySessionStore } from './stores/memory.ts';
 import { RedisSessionStore } from './stores/redis.ts';
-import { withCode } from '@marmeon/core/internal';
+import { guardedLog, withCode } from '@marmeon/core/internal';
 import type { CommandClass } from 'marmeon';
 
 declare module '@marmeon/core' {
@@ -86,8 +86,12 @@ export class SessionServiceProvider implements ServiceProvider {
     const { driver, connection, secure, secureFrom } = app.container.make(SessionConfig);
 
     // Protected (production, no NODE_ENV) and cookies without Secure: said once, at boot.
-    if (app.container.make(SessionConfig).protected && !secure)
-      app.container.make(Logger).warn(insecureCookieWarning(secureFrom), { secureFrom });
+    if (app.container.make(SessionConfig).protected && !secure) {
+      const logger = app.container.make(Logger);
+
+      guardedLog(() => logger.warn(insecureCookieWarning(secureFrom), { secureFrom }));
+    }
+
     if (driver === 'redis') {
       const redis = await importRedis();
 

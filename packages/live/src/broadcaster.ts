@@ -2,7 +2,7 @@ import { afterCommit, outsideTransaction, Redactor, token, type Application, typ
 import { channels } from '@marmeon/core/diagnostics';
 import { guardedLog, messageBase, outermostTransaction, trace } from '@marmeon/core/internal';
 import { checkedChannel } from '@marmeon/http/internal';
-import type { LiveBackend } from './backend.ts';
+import { errorText, type LiveBackend } from './backend.ts';
 import type { BroadcastTester } from './recorder.ts';
 
 /** What a refresh says besides its channel. */
@@ -106,7 +106,7 @@ export class LiveBroadcaster implements Broadcaster {
           guardedLog(() =>
             this.#logger.error(`A live hint on "${name}" could not be sent`, {
               channel: name,
-              exception: this.#redactor.text(String(error)),
+              exception: this.#redactor.text(errorText(error)),
             }),
           );
         }

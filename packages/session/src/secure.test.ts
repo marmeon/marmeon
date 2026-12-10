@@ -1,17 +1,49 @@
 import { createApplication, Logger, type Container, type LogContext } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { CookieDefaults, HttpServiceProvider } from '@marmeon/http';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { insecureCookieWarning, SessionConfig } from './config.ts';
 import { SessionServiceProvider } from './provider.ts';
 
+/**
+ * A log method that fails the way a bad sink does: it throws, or returns a promise that rejects. A plain function, not a `vi.fn`:
+ * a spy attaches a handler to the promise it returns, which would hide the unhandled rejection.
+ */
+function brokenSink(mode: 'throws' | 'rejects') {
+  const sink = Object.assign(
+    () => {
+      sink.calls++;
+      if (mode === 'throws') throw new Error('logger down');
+
+      return Promise.reject(new Error('logger down'));
+    },
+    { calls: 0 },
+  );
+
+  return sink;
+}
+
+/** The rejections nobody handled until the test ends; read it after `settle()`. */
+function collectUnhandledRejections(): unknown[] {
+  const seen: unknown[] = [];
+  const collect = (reason: unknown) => void seen.push(reason);
+
+  process.on('unhandledRejection', collect);
+  onTestFinished(() => void process.off('unhandledRejection', collect));
+
+  return seen;
+}
+
+/** Lets a rejection that nobody handled surface (Node reports it after the microtasks of the turn). */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** Boots the session with `env` — its config, the cookie defaults it binds, and what it warned about. */
-async function boot(env: Record<string, string>) {
+async function boot(env: Record<string, string>, sink?: () => unknown) {
   const warnings: string[] = [];
   const logger: Logger = {
     debug() {},
     info() {},
-    warn: (message: string, _context?: LogContext) => void warnings.push(message),
+    warn: sink ?? ((message: string, _context?: LogContext) => void warnings.push(message)),
     error() {},
     child: () => logger,
   };
@@ -27,7 +59,7 @@ async function boot(env: Record<string, string>) {
     },
   );
 
-  return { config: app.container.make(SessionConfig), defaults: app.container.make(CookieDefaults), warnings };
+  return { app, config: app.container.make(SessionConfig), defaults: app.container.make(CookieDefaults), warnings };
 }
 
 describe('SESSION_SECURE_COOKIE follows APP_URL', () => {
@@ -61,4 +93,21 @@ describe('SESSION_SECURE_COOKIE follows APP_URL', () => {
     expect((await boot({ NODE_ENV: 'development', APP_URL: 'http://localhost:3000' })).warnings).toEqual([]);
     expect(insecureCookieWarning('APP_URL')).toContain('APP_URL is not https://');
   });
+});
+
+describe('a log sink that fails at boot', () => {
+  it.each(['throws', 'rejects'] as const)(
+    'does not stop the start or leave a rejection behind when it %s on the cookie warning',
+    async (mode) => {
+      const sink = brokenSink(mode);
+      const rejections = collectUnhandledRejections();
+      const { app } = await boot({ NODE_ENV: 'production', APP_URL: 'http://example.com' }, sink);
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+
+      expect(sink.calls).toBe(1);
+      expect(rejections).toEqual([]);
+    },
+  );
 });
