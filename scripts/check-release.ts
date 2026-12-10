@@ -21,10 +21,12 @@ import {
   CATEGORIES,
   compareVersions,
   fromLine,
+  HARDENING,
   isBreakingRelease,
   parseChangelog,
   parseReleasedPackages,
   parseVersion,
+  rcOf,
   RELEASE_CONFIG,
   RELEASED_PACKAGES,
   releaseConfigCurrent,
@@ -427,14 +429,21 @@ export function checkChangelogs(
   }
 
   if (problems.length === 0 && version !== undefined && parseVersion(version) && compareVersions(version, CHANGESETS_UNTIL) > 0) {
-    try {
-      releaseSection(repository, version, waiting);
-    } catch (error) {
-      problems.push((error as Error).message);
-    }
+    const read = readReleaseSection(repository, version, waiting);
+
+    if (typeof read !== 'string') problems.push(read.problem);
   }
 
   return problems;
+}
+
+/** The section `releaseSection` reads, or the problem it throws; the one place both the changelog check and {@link listsHardening} read it. */
+function readReleaseSection(repository: string, version: string, waiting: ReadonlySet<string>): string | { problem: string } {
+  try {
+    return releaseSection(repository, version, waiting);
+  } catch (error) {
+    return { problem: (error as Error).message };
+  }
 }
 
 /** The jobs of a workflow file: name → its lines (the YAML is simple enough to cut at the two-space job keys). */
@@ -1363,14 +1372,51 @@ export function checkTrust(repository: string): string[] {
 }
 
 /**
+ * Whether the changelog section of the packages' release lists "Security hardening" as a step of its own (a line of exactly that
+ * heading): then the upgrade guide owes that release an entry. A candidate owes none. It reads the section the way `checkChangelogs`
+ * does, a package that is new and has a heading only left out; a section it cannot read counts as listing it (fail closed), and
+ * `checkChangelogs` names the cause.
+ */
+export function listsHardening(repository: string, packages: readonly FrameworkPackage[]): boolean {
+  const version = packages[0]?.manifest.version;
+
+  if (version === undefined || !parseVersion(version) || rcOf(version) !== undefined) return false;
+  if (compareVersions(version, CHANGESETS_UNTIL) <= 0) return false;
+  const fresh = packagesNewSinceLastRelease(repository, packages);
+  const waiting = new Set(
+    packages
+      .filter((pkg) => {
+        const file = join(pkg.dir, 'CHANGELOG.md');
+
+        return fresh.has(pkg.name) && existsSync(file) && parseHeadingOnly(readFileSync(file, 'utf8'));
+      })
+      .map((pkg) => pkg.name),
+  );
+  const read = readReleaseSection(repository, version, waiting);
+
+  return typeof read !== 'string' || new RegExp(`^### ${HARDENING}[ \\t]*$`, 'm').test(read);
+}
+
+/** Whether a changelog has no section yet; text that does not parse counts as having one, so the section read then fails by itself. */
+function parseHeadingOnly(text: string): boolean {
+  try {
+    return parseChangelog(text).sections.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 6 · `UPGRADING.md`: nothing before the first release; from then on every listed entry under its release. With the packages'
  * `version` the sections are bound to it: none above it (a release candidate may have its release's section already), and a breaking release ({@link isBreakingRelease}) needs its section,
- * from a version of the line below, with its entries listed.
+ * from a version of the line below, with its entries listed. A release whose changelog lists "Security hardening" (`hardened`) needs its section with
+ * that step and at least one entry under it.
  */
 export function checkUpgrading(
   repository: string,
   anchors: typeof UPGRADING_ANCHORS = UPGRADING_ANCHORS,
   version?: string,
+  hardened = false,
 ): string[] {
   const file = join(repository, 'UPGRADING.md');
 
@@ -1390,6 +1436,8 @@ export function checkUpgrading(
   const releases = new Map<string, string>();
   let release: string | undefined;
   let current: string | undefined;
+  let step: string | undefined;
+  let hardeningEntries = 0;
 
   for (const line of text.split('\n')) {
     const heading = /^(#{1,4}) (.+)$/.exec(line);
@@ -1422,6 +1470,12 @@ export function checkUpgrading(
       }
     }
 
+    if (heading[1]!.length <= 2) step = undefined;
+    else if (heading[1] === '###') {
+      step = heading[2]!.trimEnd();
+    }
+
+    if (heading[1] === '####' && release !== undefined && release === version && step === HARDENING) hardeningEntries++;
     current = heading[1] === '####' ? slug(heading[2]!) : undefined;
     if (current === undefined) continue;
     if (entries.has(current)) problems.push(`UPGRADING.md: two entries have the anchor #${current}`);
@@ -1455,6 +1509,18 @@ export function checkUpgrading(
     else if (version in anchors && anchors[version]!.length === 0) {
       problems.push(
         `${version} is a breaking release — scripts/check-release.ts lists none of its entries: UPGRADING_ANCHORS["${version}"]`,
+      );
+    }
+  }
+
+  if (hardened && version !== undefined && rcOf(version) === undefined) {
+    if (!releases.has(version)) {
+      problems.push(
+        `${version}'s changelog lists "### ${HARDENING}" (or cannot be read) — UPGRADING.md needs its section "## Upgrading to ${version} from <the release before it>" with that step and an entry per hardening pull request`,
+      );
+    } else if (hardeningEntries === 0) {
+      problems.push(
+        `UPGRADING.md: the section of ${version} needs "### ${HARDENING}" with at least one entry — its changelog lists hardening pull requests, or cannot be read`,
       );
     }
   }
@@ -2577,7 +2643,7 @@ export function check(repository: string = root): string[] {
     ...checkScorecardWorkflow(repository),
     ...checkReleaseConfig(repository),
     ...checkTrust(repository),
-    ...checkUpgrading(repository, UPGRADING_ANCHORS, packages[0]?.manifest.version),
+    ...checkUpgrading(repository, UPGRADING_ANCHORS, packages[0]?.manifest.version, listsHardening(repository, packages)),
     ...checkPolicies(repository),
   ];
 }

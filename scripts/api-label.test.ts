@@ -38,6 +38,20 @@ describe('labelProblems', () => {
     expect(problems([a, b], [a], 'breaking', 'api-compatible')).toEqual([]);
   });
 
+  it('takes "hardening" for a removed or changed entry like "breaking", and only that exact name', () => {
+    expect(problems([a, b], [a], 'hardening')).toEqual([]);
+    expect(problems([a], [a2], 'hardening')).toEqual([]);
+    for (const label of ['Hardening', 'fix']) {
+      expect(problems([a, b], [a], label)).toHaveLength(1);
+      expect(problems([a, b], [a], label)[0]).toContain('"hardening"');
+      expect(problems([a], [a2], label)).toHaveLength(1);
+    }
+  });
+
+  it('takes "hardening" for a new entry, as any release label but "docs" and "internal"', () => {
+    expect(problems([a], [a, b], 'hardening')).toEqual([]);
+  });
+
   it('wants "breaking" or "api-compatible" for a changed entry', () => {
     expect(problems([a], [a2], 'fix')).toHaveLength(1);
     expect(problems([a], [a2], 'fix')[0]).toContain('changes @marmeon/demo a');
@@ -141,6 +155,12 @@ describe('formatProblems', () => {
       expect(rest, status).toEqual([]);
       expect(message, status).toContain(`changes the fixture ${path} of a stored or wire format`);
     }
+  });
+
+  it('is satisfied by "hardening" like "breaking", and "api-compatible" still does not lift it', () => {
+    expect(formatProblems(change('M'), ['hardening'])).toEqual([]);
+    expect(formatProblems(change('M'), ['api-compatible'])).toHaveLength(1);
+    expect(formatProblems(change('M'), ['Hardening'])[0]).toContain('"hardening"');
   });
 
   it('is satisfied by "breaking", and "api-compatible" never lifts it', () => {
@@ -407,6 +427,13 @@ describe('the script', () => {
     expect(result.status).toBe(1);
     expect(result.out).toContain('::error title=API label::@marmeon/demo: removes @marmeon/demo b');
     expect(run(['breaking']).status).toBe(0);
+  });
+
+  it('lets "hardening" cover a removal', () => {
+    const { run } = repository({ demo: [a, b] }, { demo: [a] });
+
+    expect(run(['fix']).status).toBe(1);
+    expect(run(['hardening']).status).toBe(0);
   });
 
   it('lets "api-compatible" cover a change', () => {

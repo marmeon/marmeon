@@ -1,7 +1,7 @@
 /**
  * `pnpm release:prepare` — turns the pull requests merged since the last tag into the next version: every published
- * `package.json`'s `version`, the same `## <version>` section on top of every `CHANGELOG.md` and, for a breaking release, the
- * heading of its `UPGRADING.md` section. It changes files only; the maintainer commits them as the release pull request.
+ * `package.json`'s `version`, the same `## <version>` section on top of every `CHANGELOG.md` and, for a breaking release and for a
+ * release with hardening pull requests, the heading of its `UPGRADING.md` section (and its `### Security hardening` step). It changes files only; the maintainer commits them as the release pull request.
  *
  *   pnpm release:prepare             # write the files and print the next steps
  *   pnpm release:prepare --dry-run   # print the version and the section, write nothing
@@ -42,6 +42,7 @@ import {
   RELEASE_BASE,
   RELEASED_PACKAGES,
   formatReleasedPackages,
+  HARDENING,
   rcOf,
   releaseCommit,
   releaseOf,
@@ -130,6 +131,11 @@ function escapeHtml(line: string): string {
     .join('');
 }
 
+/** The labels, as a message lists them: `breaking, hardening, feature, fix, docs or internal`. */
+const LABEL_LIST = `${CATEGORIES.slice(0, -1)
+  .map((category) => category.label)
+  .join(', ')} or ${CATEGORIES[CATEGORIES.length - 1]!.label}`;
+
 /** The Markdown under `## <version>`: the categories in `CATEGORIES` order, then the new contributors and the compare link. */
 export function sectionBody(notes: Notes): string {
   const blocks: string[] = [];
@@ -181,6 +187,11 @@ function pullRequest(line: string): string {
 
   // `--`, `<` and `>` in a title would end or open an HTML comment early.
   return (match ? `#${match[2]} ${match[1]}` : line).replace(/-{2,}/g, '-').replace(/</g, '&lt;').replace(/>/g, '');
+}
+
+/** The `### Security hardening` step of a release's upgrade-guide section, with the placeholder naming the hardening pull requests. */
+function hardeningStep(lines: readonly string[]): string {
+  return `### ${HARDENING}\n\n<!-- One entry per hardening pull request: ${lines.map(pullRequest).join(', ')} — then list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->\n\n`;
 }
 
 /** Prepares the release of the pull requests merged since the last tag; throws an `Error` saying what to do when it must not. */
@@ -303,7 +314,7 @@ export function prepare({
   const judge = (candidate: Notes) => {
     if (candidate.unlabelled.length > 0) {
       fail(
-        `Label these pull requests (breaking, feature, fix, docs or internal) and run this again:\n${candidate.unlabelled.map((line) => `  - ${line}`).join('\n')}`,
+        `Label these pull requests (${LABEL_LIST}) and run this again:\n${candidate.unlabelled.map((line) => `  - ${line}`).join('\n')}`,
       );
     }
 
@@ -378,6 +389,7 @@ export function prepare({
   }
 
   const breaking = notes.entries.get('breaking') ?? [];
+  const hardening = notes.entries.get('hardening') ?? [];
   const features = notes.entries.get('feature') ?? [];
 
   if (git('tag', '--list', `v${version}`).stdout.trim() !== '') {
@@ -390,6 +402,7 @@ export function prepare({
 
   // A candidate gets no upgrade guide heading: its release does.
   const breakingRelease = isBreakingRelease(version);
+  const isRelease = rcOf(version) === undefined;
   const upgradingFile = join(root, 'UPGRADING.md');
   const upgrading = existsSync(upgradingFile) ? readFileSync(upgradingFile, 'utf8') : undefined;
   let hasUpgradingSection = false;
@@ -474,12 +487,15 @@ export function prepare({
 
   let upgradingText: string | undefined = upgradingBase !== upgrading ? upgradingBase : undefined;
 
-  if (breakingRelease && !hasUpgradingSection) {
+  const todo: string[] = [];
+
+  if ((breakingRelease || (isRelease && hardening.length > 0)) && !hasUpgradingSection) {
     const placeholder =
       breaking.length > 0
         ? `<!-- One entry per breaking pull request: ${breaking.map(pullRequest).join(', ')} — then list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->`
         : `<!-- No pull request since v${previous} is labelled breaking. Write the entries an app needs to upgrade (impact, before → after, the way back) — then list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->`;
-    const section = `## Upgrading to ${version} from ${previous}\n\n${placeholder}\n\n`;
+    // The breaking placeholder stands directly under the heading: under a `###` step it would put the breaking entries in the wrong step.
+    const section = `## Upgrading to ${version} from ${previous}\n\n${breakingRelease ? `${placeholder}\n\n` : ''}${hardening.length > 0 ? hardeningStep(hardening) : ''}`;
     const text = upgradingBase ?? '# Upgrading\n\n';
     const first = text.search(/^## Upgrading to /m);
 
@@ -487,16 +503,55 @@ export function prepare({
       first === -1
         ? `${text.replace(/\s*$/, '\n')}\n${section.trimEnd()}\n`
         : `${text.slice(0, first)}${section}${text.slice(first)}`;
+    if (breakingRelease) todo.push(breaking.length > 0 ? 'one entry per breaking pull request' : 'the entries an app needs');
+    if (hardening.length > 0) todo.push(`one entry per hardening pull request under "### ${HARDENING}"`);
+  } else if (isRelease && hardening.length > 0 && hasUpgradingSection) {
+    // A section of the release exists already (written ahead, moved by --replace, or prepared again). The tool cannot map entries to
+    // pull requests, so it never touches an entry; a pull request that merged after the entries were written would otherwise go
+    // unnoticed. Without the step it is appended with the placeholder; with it, the placeholder naming every hardening pull request
+    // goes under its heading (an earlier one is replaced, not doubled), and check-release refuses the comment until it is deleted.
+    const text = upgradingText ?? upgradingBase ?? '';
+    const heading = new RegExp(`^## Upgrading to ${RegExp.escape(releaseOf(version))} from \\d+\\.\\d+\\.\\d+[ \\t]*$`, 'm').exec(
+      text,
+    );
+
+    if (heading) {
+      const start = heading.index;
+      const next = text.slice(start + heading[0].length).search(/^## /m);
+      const end = next === -1 ? text.length : start + heading[0].length + next;
+      const slice = text.slice(start, end);
+      const step = new RegExp(`^### ${HARDENING}[ \\t]*(?:\\r?\\n|$)`, 'm').exec(slice);
+
+      if (!step) {
+        const joined = `${text.slice(0, start)}${slice.replace(/\s*$/, '\n\n')}${hardeningStep(hardening)}${text.slice(end)}`;
+
+        upgradingText = end === text.length ? `${joined.replace(/\s*$/, '')}\n` : joined;
+        todo.push(`one entry per hardening pull request under "### ${HARDENING}"`);
+      } else {
+        const own = /<!-- (?:One entry per hardening pull request|Hardening pull requests of this release): [^\n]*? -->\n\n?/;
+        const cut = step.index + step[0].length;
+        const rest = slice.slice(cut).replace(/^\n*/, '').replace(own, '');
+        const comment = `<!-- Hardening pull requests of this release: ${hardening.map(pullRequest).join(', ')} — check that each has an entry here, then delete this comment. List the anchors in UPGRADING_ANCHORS of scripts/check-release.ts. -->\n\n`;
+
+        const joined = `${text.slice(0, start)}${slice.slice(0, cut).replace(/\r?\n$/, '')}\n\n${comment}${rest}${text.slice(end)}`;
+
+        upgradingText = end === text.length ? `${joined.replace(/\s*$/, '')}\n` : joined;
+        todo.push(`a check that each hardening pull request has its entry under "### ${HARDENING}"`);
+      }
+    }
   }
 
-  const why =
+  const reason =
     bump === 'major' && breaking.length === 0
       ? 'a major release, and no merged pull request is breaking'
       : breaking.length > 0
         ? `breaking: ${breaking.map(pullRequest).join(', ')}`
         : features.length > 0
           ? 'no breaking pull request'
-          : 'fixes and documentation only';
+          : hardening.length > 0
+            ? 'no breaking pull request'
+            : 'fixes and documentation only';
+  const why = hardening.length > 0 ? `${reason}; hardening: ${hardening.map(pullRequest).join(', ')}` : reason;
 
   if (outgrown) {
     log(
@@ -539,9 +594,9 @@ export function prepare({
   log(
     `Wrote ${version} to ${packages.length} package.json files and CHANGELOGs${upgradingText !== undefined ? ' and the heading in UPGRADING.md' : ''}.`,
   );
-  if (upgradingText !== undefined && renamed === undefined) {
+  if (todo.length > 0) {
     log(
-      `Replace the placeholder under it with ${breaking.length > 0 ? 'one entry per breaking pull request' : 'the entries an app needs'} and list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts.`,
+      `Replace the placeholder${todo.length > 1 ? 's' : ''} with ${todo.join(' and ')} and list their anchors in UPGRADING_ANCHORS of scripts/check-release.ts.`,
     );
   }
 
