@@ -236,7 +236,8 @@ export class Session {
 
   /**
    * Loads the session `id` (from the cookie) — looked up by its key, `sessionKey(id)` — or starts a new one if it is unknown,
-   * expired or unreadable (an encrypted payload that does not decrypt).
+   * expired or its payload does not open (an encrypted payload that does not decrypt). A store that cannot read the session
+   * throws, and `start()` rethrows it.
    * @internal
    */
   async start(id?: string): Promise<void> {

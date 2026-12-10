@@ -60,6 +60,10 @@ export abstract class SessionStore {
       );
   }
 
+  /**
+   * The session stored under `key`, or `undefined` when none is (or it expired). A store that cannot read throws: the request
+   * answers 500 and keeps its session, where `undefined` would start a new one and sign the user out.
+   */
   abstract read(key: string): Promise<StoredSession | undefined>;
   abstract write(key: string, data: string, options: SessionWrite): Promise<SessionWriteResult>;
   abstract destroy(key: string): Promise<void>;
