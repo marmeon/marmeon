@@ -9,7 +9,7 @@ interface Files {
   nvmrc?: string;
   nodeVersion?: string;
   /** The text of `package.json` itself, over the one built from `engines`. */
-  manifest?: string;
+  manifest?: string | Buffer;
 }
 
 /** An app root with the given `engines.node` (none: no `engines`) and version files. */
@@ -100,6 +100,24 @@ describe('nodeCheck', () => {
         problems: [{ severity: 'warning', message: expect.stringContaining('package.json could not be read') }],
       });
     }
+  });
+
+  it('judges the engines of a package.json that starts with a byte order mark', () => {
+    const manifest = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(JSON.stringify({ name: 'shop', engines: { node: '>=27' } })),
+    ]);
+
+    expect(own('26.10.0', { manifest })).toMatchObject({ status: 'failed' });
+  });
+
+  it('warns that a package.json that is not valid UTF-8 could not be read', () => {
+    const manifest = Buffer.concat([Buffer.from('{"name":"shop","description":"'), Buffer.from([0xff]), Buffer.from('"}')]);
+
+    expect(own('26.10.0', { manifest }, null)).toMatchObject({
+      status: 'warning',
+      problems: [{ severity: 'warning', message: expect.stringContaining('The package.json is not valid UTF-8.') }],
+    });
   });
 
   it('is skipped with a reason when there is no source at all', () => {

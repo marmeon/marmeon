@@ -1,7 +1,15 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CommandArgumentsError, editDefinitionFile, importedBindings } from '@marmeon/core';
-import { escapesRoot, readStubManifest, recordStubSet, removeLeftovers, STUB_MANIFEST, stubHash } from '@marmeon/core/internal';
+import {
+  escapesRoot,
+  packageJsonText,
+  readStubManifest,
+  recordStubSet,
+  removeLeftovers,
+  STUB_MANIFEST,
+  stubHash,
+} from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { AUTH_STUBS } from './stub-files.ts';
 
@@ -507,7 +515,7 @@ function dependencyLists(root: string): { dependencies?: Record<string, string>;
 
   if (!existsSync(file)) return {};
 
-  return JSON.parse(readFileSync(file, 'utf8')) as {
+  return JSON.parse(packageJsonText(readFileSync(file))) as {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
   };

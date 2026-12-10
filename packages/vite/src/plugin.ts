@@ -1,12 +1,13 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import {
-  marmeonInjection,
   CSP_NONCE_PLACEHOLDER,
-  PAGE_TESTS_GLOB,
+  marmeonInjection,
+  packageJsonText,
   packageServerEntries,
-  PAGES_GLOB,
   type PackageSurface,
+  PAGE_TESTS_GLOB,
+  PAGES_GLOB,
 } from '@marmeon/core/internal';
 import {
   defaultClientConditions,
@@ -487,7 +488,7 @@ function findPackage(root: string, name: string): Manifest | undefined {
 
 function readJson(file: string): Manifest | undefined {
   try {
-    return JSON.parse(readFileSync(file, 'utf8')) as Manifest;
+    return JSON.parse(packageJsonText(readFileSync(file))) as Manifest;
   } catch {
     return undefined;
   }

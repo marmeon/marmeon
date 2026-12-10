@@ -18,9 +18,9 @@ const oxlint = join(repo, 'node_modules/.bin/oxlint');
 const CONTROLLER = 'export class ShowLoginController {}\n';
 
 /** An app's files: a controller, a repository, a module entry — and the imports under test. */
-function app(files: Record<string, string>): string {
+function app(files: Record<string, string | Buffer>): string {
   const root = realpathSync(tempDir('marmeon-lint-'));
-  const all: Record<string, string> = {
+  const all: Record<string, string | Buffer> = {
     'package.json': JSON.stringify({
       name: 'fixture',
       private: true,
@@ -141,6 +141,20 @@ describe('marmeon make:lint-config', () => {
       '"imports": { "#modules/*": "./modules/*/index.ts" }',
     );
     expect(generate(app({}), { boundaries: true }).lines.join('\n')).not.toContain('"imports"');
+  });
+
+  it('sees the #modules/* mapping in a package.json that starts with a byte order mark', () => {
+    const manifest = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(JSON.stringify({ name: 'fixture', type: 'module', imports: { '#modules/*': './modules/*/index.ts' } })),
+    ]);
+    const root = app({ 'package.json': manifest });
+
+    const { code, lines } = generate(root, { boundaries: true });
+
+    expect(code).toBe(0);
+    expect(lines).toContain(`✓ Created ${LINT_CONFIG_FILE}`);
+    expect(lines.join('\n')).not.toContain('"imports"');
   });
 
   it('client code imports server code as types only — oxlint fails value imports and `import { type X }`', () => {

@@ -88,6 +88,28 @@ describe('internalImports', () => {
     expect(found.map((problem) => [problem.file, problem.line])).toEqual([['package.json', 2]]);
   });
 
+  it('finds package.json imports in a file that starts with a byte order mark', () => {
+    const found = scan({
+      'package.json': `${String.fromCharCode(0xfeff)}{\n  "imports": { "#core": "@marmeon/core/internal" }\n}`,
+    });
+
+    expect(found.map((problem) => [problem.file, problem.line])).toEqual([['package.json', 2]]);
+  });
+
+  it('finds package.json imports in a file that holds a byte that is not UTF-8 in a string', () => {
+    const root = tempDir('marmeon-check-');
+
+    writeFileSync(
+      join(root, 'package.json'),
+      Buffer.concat([
+        Buffer.from('{\n  "description": "'),
+        Buffer.from([0xff]),
+        Buffer.from('",\n  "imports": { "#core": "@marmeon/core/internal" }\n}'),
+      ]),
+    );
+    expect(internalImports(root).map((problem) => [problem.file, problem.line])).toEqual([['package.json', 3]]);
+  });
+
   it('keeps to the imports field of a package.json written on one line', () => {
     const text =
       '{ "overrides": { "a": "link:../node_modules/@marmeon/core" }, "imports": { "#c": "@marmeon/core/internal" }, "x": "@marmeon/http/internal" }';

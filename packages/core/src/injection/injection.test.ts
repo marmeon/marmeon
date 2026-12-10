@@ -446,6 +446,23 @@ describe('browser sources get no injection metadata', () => {
     }
   });
 
+  it('reads the browser globs of a package.json that starts with a byte order mark', () => {
+    const dir = fixture(undefined);
+
+    try {
+      const json = JSON.stringify({ name: '@acme/ui', marmeon: { browser: ['src/client/**'] } });
+
+      writeFileSync(join(dir, 'package.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(json)]));
+      expect(browserSources(dir)).toEqual(['src/client/**']);
+      expect([isBrowserSource(join(dir, 'src/client/widget.ts')), isBrowserSource(join(dir, 'src/server.ts'))]).toEqual([
+        true,
+        false,
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('a malformed list is an error, not silently ignored', () => {
     const dir = fixture(undefined);
 

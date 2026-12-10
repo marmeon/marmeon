@@ -6,14 +6,15 @@ import {
   escapesRoot,
   findPackage,
   newestMigration,
+  packageJsonText,
   parsePackageJson,
   printable,
-  stampsBehind,
-  withCode,
   readStubManifest,
   recordStubSet,
+  stampsBehind,
   STUB_MANIFEST,
   stubHash,
+  withCode,
 } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import {
@@ -188,7 +189,7 @@ interface Context {
  */
 function readDependencies(root: string, lenient = false): Record<string, unknown> | undefined {
   try {
-    const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+    const json = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json')))) as {
       dependencies?: object;
       devDependencies?: object;
     };
@@ -1177,7 +1178,7 @@ export async function publishOwnMigrations(
 
   try {
     dir = fileURLToPath(packageRoot);
-    json = parsePackageJson(readFileSync(join(dir, 'package.json'), 'utf8'));
+    json = parsePackageJson(readFileSync(join(dir, 'package.json')));
   } catch {
     return unreadable();
   }

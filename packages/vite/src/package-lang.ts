@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { isNamespace, packageTexts, type PackageSurface } from '@marmeon/core/internal';
+import { isNamespace, packageJsonText, type PackageSurface, packageTexts } from '@marmeon/core/internal';
 import { normalizePath, type Plugin } from 'vite';
 import { codeString } from './package-pages.ts';
 
@@ -47,7 +47,7 @@ const compose = (namespace, own, overrides) => {
 function textsOf(root: string, conditions: readonly string[]): ReturnType<typeof packageTexts> {
   // An app without a readable package.json has no packages; the check that names that file's problem runs elsewhere.
   try {
-    JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
   } catch {
     return [];
   }

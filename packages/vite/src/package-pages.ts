@@ -1,6 +1,14 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { belongsTo, isInside, isNamespace, isViewName, packageSurfaces, type PackageSurface } from '@marmeon/core/internal';
+import {
+  belongsTo,
+  isInside,
+  isNamespace,
+  isViewName,
+  packageJsonText,
+  type PackageSurface,
+  packageSurfaces,
+} from '@marmeon/core/internal';
 import { normalizePath, type Plugin } from 'vite';
 
 /** A template carrying this comment is a package's own document: the plugin injects no app client into it. */
@@ -20,7 +28,7 @@ export function codeString(value: string): string {
 export function uiPackages(root: string, conditions: readonly string[]): readonly PackageSurface[] {
   // An app without a readable package.json has no packages to read; the check that names that file's problem runs elsewhere (H14).
   try {
-    JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
   } catch {
     return [];
   }

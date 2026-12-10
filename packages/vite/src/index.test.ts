@@ -319,6 +319,15 @@ describe('marmeon()', () => {
     expect(adapterPeers(tree({}))).toEqual([]);
   });
 
+  it('reads the package.json of an app and of its packages that start with a byte order mark', () => {
+    const root = tree({
+      'package.json': `${String.fromCharCode(0xfeff)}${JSON.stringify({ dependencies: { '@marmeon/react': '*' } })}`,
+      'node_modules/@marmeon/react/package.json': `${String.fromCharCode(0xfeff)}${JSON.stringify({ peerDependencies: { react: '^19', 'react-dom': '^19' } })}`,
+    });
+
+    expect(adapterPeers(root)).toEqual(['react', 'react-dom']);
+  });
+
   it('exposes its entries to the server and adds the client entry to index.html', () => {
     expect(main(marmeon()).api.entries).toEqual({ client: 'bootstrap/client.tsx', ssr: 'bootstrap/ssr.tsx' });
     expect(main(marmeon({ entries: { client: 'src/main.ts' } })).api.entries).toEqual({

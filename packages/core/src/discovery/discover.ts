@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
-import { type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
+import { appOwner, distrust, type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
 import {
   checkExportKeys,
   isNamespace,
@@ -43,9 +43,21 @@ import {
   exportedSubpaths,
   hasExports,
   lookupPackage,
+  isFile,
+  lenientPackageJsonText,
+  nodeModulesWithin,
+  NOT_SHOWN,
+  packageJsonText,
+  packageScope,
   printable,
-  resolveExports,
+  readPackageAt,
+  readScopePackageJson,
+  refusalMessage,
+  resolveNodeEntry,
   resolveTypes,
+  SubpathRefusal,
+  shownName,
+  shownPath,
   runtimeConditions,
   splitSpecifier,
   type FoundPackage,
@@ -57,7 +69,7 @@ import {
  * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
  * may name modules this core would not import.
  */
-const MANIFEST_VERSION = '7';
+const MANIFEST_VERSION = '8';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -72,8 +84,61 @@ function contained(pkg: PackageInfo, entry: string | undefined): string | undefi
   return entry;
 }
 
-function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
-  return contained(pkg, resolveExports(pkg, subpath, conditions));
+/** Throws K7 for a package whose package.json Node refuses to load: nothing discovery loads may come from one. */
+function loadable(pkg: PackageInfo & { readonly refused?: string }): void {
+  if (pkg.refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), pkg.refused));
+}
+
+export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+  loadable(pkg);
+
+  return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
+}
+
+/**
+ * The JS and types entry of a subpath that a search for a class walks over: `undefined` for a subpath that has no JS entry or no
+ * declaration file, or whose target discovery does not take (see {@link SubpathRefusal}). Discovery loads nothing from it then, and a class that only it exports is not found.
+ */
+function searchedEntries(
+  pkg: PackageInfo,
+  subpath: string,
+  conditions: readonly string[],
+): { readonly js: string; readonly types: string } | undefined {
+  try {
+    const js = jsEntryOf(pkg, subpath, conditions);
+    const types = js && typesEntryOf(pkg, subpath, js);
+
+    return js && types ? { js, types } : undefined;
+  } catch (cause) {
+    if (cause instanceof SubpathRefusal) return undefined;
+    throw cause;
+  }
+}
+
+/** What Node appends to a `main` that names no file, in its order. */
+const MAIN_COMPLETIONS = ['.js', '.json', '.node', '/index.js', '/index.json', '/index.node'] as const;
+
+/**
+ * Why a package without `exports` Node uses cannot be loaded from the file discovery takes, or `undefined`: Node completes a `main`
+ * (`a` to `a.js`, a folder to its `index.js`) and falls back to `index.js`, where discovery takes only the file the package.json names.
+ */
+function mainRefusal(pkg: PackageInfo, entry: string | undefined): string | undefined {
+  if (hasExports(pkg.json)) return undefined;
+  if (entry === undefined) {
+    return `${pkg.name} has neither "exports" that Node uses nor a "main" that names its entry, so Node would load its index.js; discovery takes only the entry the package.json names. Add "main" with the file and its extension, or "exports".`;
+  }
+
+  if (isFileAfterLinks(entry)) return undefined;
+  const main = shownPath(String(pkg.json.main));
+  const missing = `${pkg.name} has no "exports" that Node uses, and its "main" ${main === NOT_SHOWN ? main : `(${main})`} names no file in the package`;
+  const completion = MAIN_COMPLETIONS.find((suffix) => isFileAfterLinks(entry + suffix));
+
+  if (completion === undefined) return `${missing}. Build the package, or point "main" at a file that exists.`;
+  // A folder written with its slash ("lib/") is completed to "lib/index.js", not "lib//index.js".
+  const found = String(pkg.json.main).endsWith('/') ? completion.replace(/^\//, '') : completion;
+  const completed = main === NOT_SHOWN ? `it with "${found}"` : `${main} to "${String(pkg.json.main)}${found}"`;
+
+  return `${missing}, but Node would complete ${completed}; discovery loads only the file "main" names. Name the file with its extension in "main", or add "exports".`;
 }
 
 function typesEntryOf(pkg: PackageInfo, subpath: string, jsEntry: string): string | undefined {
@@ -117,11 +182,20 @@ export interface Manifest {
   /**
    * `package.json` files, relative to the app's real path, of the packages the dependency walk reaches that live in the app's workspace
    * outside `node_modules` (a workspace package, a `link:` inside the workspace), with or without a `marmeon` field; a package outside the
-   * workspace is not listed. Their change makes the manifest stale.
+   * workspace is not listed. Their change makes the manifest stale. It also lists the package.json files below such a package's root that
+   * the lookup for the importing file of a class read, among them those absent when the manifest was written, and one reached through a
+   * link discovery cannot watch, which may lead out of the workspace and is listed with a digest no file produces.
    */
   readonly sources: readonly string[];
-  /** Over the bytes of the files in `sources`: differs when one of them changes or is deleted. */
+  /** Over the bytes of the files in `sources`: differs when one of them changes, is deleted, or appears where there was none. */
   readonly sourcesHash: string;
+  /**
+   * The folders the package lookup judged by `distrust` while generating (passed or stopped at), relative to the app's real path,
+   * `/`-separated like `sources`. The app judges them again at every start.
+   */
+  readonly folders: readonly string[];
+  /** Over the verdicts for the folders in `folders`: differs when one of them is now judged otherwise. */
+  readonly foldersHash: string;
   /**
    * One line per package with a dependency that is installed but out of reach of discovery, and one per package with service providers
    * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
@@ -148,17 +222,19 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const names: string[] = [];
   // Before the walk reads anything: an edit while it runs leaves a hash of older bytes, so the manifest is stale at the next start, never fresh.
   const hash = manifestHash(root, conditions);
-  const { ordered, visited, dropped } = walk(root);
+  const judged = new Map<string, Distrust | undefined>();
+  const { ordered, visited, dropped } = walk(root, judged);
   const reached = new Map<string, FoundPackage>();
-  const bound = { app: realRoot(root), limit: workspaceRoot(root) };
+  const nearer = new Map<string, string | undefined>();
+  const bound = { app: realRoot(root), limit: workspaceRoot(root), judged };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
 
   const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
   // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
   // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
-  const worklist: { home: PackageInfo; declared: Location; ref: PublicRef }[] = [];
+  const worklist: { home: FoundPackage; declared: Location; ref: PublicRef }[] = [];
   const referenced = new Set<string>();
-  const enqueue = (home: PackageInfo, declared: Location, ref: PublicRef) => {
+  const enqueue = (home: FoundPackage, declared: Location, ref: PublicRef) => {
     const key = `${declared.file}#${declared.name}`;
 
     if (listedDirs.has(home.dir) || referenced.has(key)) return;
@@ -167,7 +243,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   };
 
   /** Records the injection list of the class `location` of `pkg`, or why it has none. */
-  const derive = (pkg: PackageInfo, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
+  const derive = (pkg: FoundPackage, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
     const required = params.slice(0, firstOptional(params));
 
     if (required.length === 0) return;
@@ -183,7 +259,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
           throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
         }
 
-        const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound, found });
+        const ref = resolveDependency(param.type, location, pkg, { reached, nearer, reader, conditions, where, bound, found });
 
         return [moduleIndex(ref.url), ref.exportName];
       });
@@ -205,7 +281,14 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       checkExportKeys(pkg, ui as PackageUiField);
     }
 
-    const rootEntry = jsEntryOf(pkg, '.', conditions);
+    // Strict only where discovery loads the entry (a package with providers); otherwise "." is a subpath like any other that is searched.
+    let rootEntry: string | undefined;
+
+    try {
+      rootEntry = jsEntryOf(pkg, '.', conditions);
+    } catch (cause) {
+      if (!(cause instanceof SubpathRefusal) || (ui?.providers.length ?? 0) > 0) throw cause;
+    }
 
     names.push(pkg.name);
 
@@ -223,13 +306,19 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     const seen = new Set<string>();
 
     for (const subpath of exportedSubpaths(pkg)) {
-      const jsEntry = jsEntryOf(pkg, subpath, conditions);
-      const typesEntry = jsEntry && typesEntryOf(pkg, subpath, jsEntry);
+      const entries = searchedEntries(pkg, subpath, conditions);
 
-      if (!jsEntry || !typesEntry) continue;
-      // Listed (and imported at boot) only when one of its classes is injected: a subpath without any — the React adapter's
-      // `./table`, whose optional peer an app without tables does not install — is never loaded on the server.
-      const module = () => moduleIndex(pathToFileURL(jsEntry).href);
+      if (!entries) continue;
+      const { js: jsEntry, types: typesEntry } = entries;
+      // Listed (and imported at boot) only when its types declare a class — any exported class, injected or not: a subpath without
+      // one — the React adapter's `./table`, whose optional peer an app without tables does not install — is never loaded on the server.
+      const module = () => {
+        const refused = mainRefusal(pkg, jsEntry);
+
+        if (refused) throw new DiscoveryError(refused);
+
+        return moduleIndex(pathToFileURL(jsEntry).href);
+      };
 
       for (const [publicName, location] of reader.read(typesEntry, pkg).exports) {
         const params = reader.read(location.file, pkg).classes.get(location.name);
@@ -243,6 +332,9 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     }
 
     for (const provider of marmeonField(pkg)?.providers ?? []) {
+      const refused = mainRefusal(pkg, rootEntry);
+
+      if (refused) throw new DiscoveryError(refused);
       const typesEntry = rootEntry && typesEntryOf(pkg, '.', rootEntry);
       const entry = typesEntry ? reader.read(typesEntry, pkg) : undefined;
 
@@ -273,10 +365,12 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     injections,
     providers,
     ...(dropped.length > 0 ? { dropped } : {}),
-    ...workspaceSources(root, [
-      ...visited,
-      ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir)),
-    ]),
+    ...workspaceSources(
+      root,
+      [...visited, ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir))],
+      nearer,
+    ),
+    ...judgedFolders(root, judged),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
 
@@ -541,11 +635,14 @@ function walkDependencies(root: string): PackageInfo[] {
  * per package with a dependency that is installed but out of reach of the lookup (above the app's workspace, behind a folder it refuses, or
  * beyond the install tree of a package linked from outside it), then one per unlisted package with service providers that a package lists in its `dependencies`.
  */
-function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
-  const rootJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+function walk(
+  root: string,
+  judged?: Map<string, Distrust | undefined>,
+): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
+  const rootJson = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
   // Nothing is looked up above the app's workspace: a name that is not installed nearer stays absent.
   const { limit, refused } = workspaceLookup(root);
-  const bound = { app: realRoot(root), limit };
+  const bound = { app: realRoot(root), limit, ...(judged ? { judged } : {}) };
   const seen = new Set<string>();
   const ordered: FoundPackage[] = [];
   const visited: FoundPackage[] = [];
@@ -555,7 +652,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
-    const { found, stopped, above, outside, installedAt } = lookupPackage(dep, from, bound);
+    // Lenient: a package.json Node refuses to load is refused only where Node loads the package (a listed package with a `marmeon` field, or the home of an injected class).
+    const { found, stopped, above, outside, installedAt } = lookupPackage(dep, from, bound, { lenient: true });
 
     if (!found && above === true && who) {
       const why = stopped
@@ -614,6 +712,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     }
 
     report(who);
+    // A listed package with a `marmeon` field that Node refuses to load stops here, before anything reads its surfaces.
+    if (listed.has(pkg.dir) && pkg.refused !== undefined && Object.hasOwn(pkg.json, 'marmeon')) loadable(pkg);
     // Security invariant: a package the app does not list, and a second copy of one it does, is walked for the order only. Its
     // `marmeon` field is never parsed and its providers, pages and texts never register; a module of it is imported only as the
     // home of a class or token that an injected class of a listed package names, and only when that owner lists the package in
@@ -689,6 +789,7 @@ function unregisteredProviders({
   // A name the app lists under `dependencies`, `optionalDependencies` or `peerDependencies` is the app's own business, found or not: only a name listed under `devDependencies` alone gets a notice.
   const qualifies = (to: FoundPackage) =>
     !listed.has(to.dir) &&
+    to.refused === undefined &&
     !appLists.has(to.name) &&
     !(listedAs.has(to.name) && listedAs.get(to.name) !== to.dir) &&
     listsProviders(to.json);
@@ -711,6 +812,7 @@ function unregisteredProviders({
     const verdicts = new Map<string, { to: FoundPackage; safe: boolean }>();
 
     for (const { to, dep, spec } of edges.get(root.dir) ?? []) {
+      // Deliberately npm's reading (`JSON.parse`), not Node's `selfName`: the check is whether the package a name resolves to is what the registry spec names.
       const passes = Object.hasOwn(to.json, 'name') && to.json.name === dep && plain(spec) && !bundled(root.json, dep);
       const before = verdicts.get(to.dir);
 
@@ -787,11 +889,13 @@ function firstOptional(params: readonly { optional: boolean }[]): number {
 interface ResolveContext {
   /** Collects the packages resolution reads the `package.json` of, by directory: they decide `sources` too. */
   readonly reached: Map<string, FoundPackage>;
+  /** Collects the package.json files below a package root that deciding a self reference looked at, by path, with the digest of the bytes it read (`undefined`: none; `LINK_DIGEST`: reached through a link discovery cannot watch, not read): they decide `sources` too. */
+  readonly nearer: Map<string, string | undefined>;
   readonly reader: DeclarationReader;
   readonly conditions: readonly string[];
   readonly where: string;
   /** Called with every class resolved into a package, for the injection list of that class. */
-  readonly found: (home: PackageInfo, declared: Location, ref: PublicRef) => void;
+  readonly found: (home: FoundPackage, declared: Location, ref: PublicRef) => void;
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
 }
@@ -818,14 +922,133 @@ function fromApp(app: string, path: string): string {
   return inside.split(sep).join('/') || '.';
 }
 
+/** The digest of a nearer package.json that is a link discovery cannot watch: not a hash, so no read of a file matches it. */
+const LINK_DIGEST = 'link';
+
+/**
+ * Decides by the package.json nearest the importing file, as Node does, not by the package root's; the file is taken to lie in the
+ * folder of its `.d.ts`. `importer` is the folder where the `node_modules` search starts. Refuses what discovery cannot follow: a
+ * folder that does not lie in the package or cannot be resolved, a nearer package.json that cannot be read or that Node refuses, and one
+ * that names the package and has `exports` itself.
+ */
+function selfReference(
+  packageName: string,
+  location: Location,
+  pkg: FoundPackage,
+  where: string,
+  nearer: Map<string, string | undefined>,
+  limit: string,
+): { self: boolean; importer: string } {
+  const shown = (file: string) => `${pkg.name}/${relative(pkg.dir, file).split(sep).join('/')}`;
+  let importer: string;
+
+  try {
+    importer = realpathSync.native(dirname(location.file));
+  } catch {
+    throw new DiscoveryError(`Cannot inject ${where}: the folder of the declaration file cannot be resolved.`);
+  }
+
+  if (importer !== pkg.dir && !isInside(pkg.dir, importer)) {
+    throw new DiscoveryError(
+      `Cannot inject ${where}: the folder of the declaration file does not lie in ${pkg.name}, so Node's lookup from it cannot be followed.`,
+    );
+  }
+
+  const unreadable = (cause: unknown, file: string) => {
+    const { code } = cause as { code?: string };
+
+    return new DiscoveryError(
+      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, cannot be read (${printable(code ?? 'unknown')}).`,
+    );
+  };
+  let scope: string | undefined;
+  let failure: unknown;
+  const probed: string[] = [];
+
+  try {
+    // Every file the way looked at decides the outcome, whether it was there or not. The package root's own is left out: the owner is
+    // always among the packages the walk visited or resolution reached, so it is a source already.
+    scope = packageScope(importer, pkg.dir, (file) => {
+      if (dirname(file) === pkg.dir) return;
+      nearer.set(file, undefined);
+      probed.push(file);
+    });
+  } catch (cause) {
+    failure = cause;
+  }
+
+  // In a workspace package a file that is watched must be one a link cannot lead out of: a dangling link, or one to a file outside the
+  // workspace, would keep the manifest fresh while Node follows the target. Packages in `node_modules` are not watched at all.
+  if (isWorkspaceFile(limit, join(pkg.dir, 'package.json'))) {
+    const refused = probed.filter((file) => !isWorkspaceFile(limit, file));
+
+    // Listed with a digest no read produces: while the link stays, a start finds the entry is no workspace file and looks again; once it is
+    // deleted or replaced by a file, the digest differs and the start looks again too.
+    for (const file of refused) nearer.set(file, LINK_DIGEST);
+
+    if (refused[0] !== undefined) {
+      throw new DiscoveryError(
+        `Cannot inject ${where}: ${shownPath(relative(pkg.dir, refused[0]).split(sep).join('/'))} in ${pkg.name} is not watched: a link in its path dangles or leads out of the workspace, so a change to its target would go unseen; remove the link or point it into the workspace.`,
+      );
+    }
+  }
+
+  if (failure !== undefined) throw unreadable(failure, join((failure as { dir: string }).dir, 'package.json'));
+
+  if (scope === undefined) return { self: false, importer };
+
+  if (scope === pkg.dir) {
+    // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` Node uses (a string or an object).
+    // The name is compared as Node reads it (`selfName`), not as `JSON.parse` does.
+    const ownName = pkg.selfName === packageName;
+    const self = ownName && Object.hasOwn(pkg.json, 'exports') && hasExports(pkg.json);
+
+    if (ownName && !self) {
+      throw new DiscoveryError(
+        `Cannot inject ${where}: ${pkg.name} imports its own name ${shownName(packageName)} but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
+      );
+    }
+
+    return { self, importer };
+  }
+
+  const file = join(scope, 'package.json');
+  let found: ReturnType<typeof readScopePackageJson>;
+
+  // The digest comes before the parse: an edit in between leaves older bytes hashed, so the manifest is stale at the next start, never fresh.
+  try {
+    nearer.set(file, fileDigest(readFileSync(file)));
+  } catch {
+    // Unreadable stays `undefined`; the read below names why.
+  }
+
+  try {
+    found = readScopePackageJson(file);
+  } catch (cause) {
+    if ('code' in (cause as object)) throw unreadable(cause, file);
+
+    throw new DiscoveryError(
+      `Cannot inject ${where}: Node refuses ${shown(file)}, the package.json nearest the importing file: ${printable((cause as Error).message)}.`,
+    );
+  }
+
+  if (found.selfName === packageName && Object.hasOwn(found.json, 'exports') && hasExports(found.json)) {
+    throw new DiscoveryError(
+      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
+    );
+  }
+
+  return { self: false, importer };
+}
+
 /** Resolves a constructor parameter type, as written in `location.file`, to a public runtime export. */
-function resolveDependency(type: string, location: Location, pkg: PackageInfo, context: ResolveContext): PublicRef {
+function resolveDependency(type: string, location: Location, pkg: FoundPackage, context: ResolveContext): PublicRef {
   const { reader, conditions, where } = context;
   const [root, member] = type.split('.');
   const file = reader.read(location.file, pkg);
 
   let declared: Location | undefined;
-  let home = pkg;
+  let home: FoundPackage = pkg;
 
   if (file.values.has(root!) && !member) {
     declared = { file: location.file, name: root! };
@@ -847,59 +1070,116 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` Node uses (a string or an object).
-      const ownName = Object.hasOwn(pkg.json, 'name') && pkg.json.name === packageName;
-      const self = ownName && Object.hasOwn(pkg.json, 'exports') && hasExports(pkg.json);
-
-      if (ownName && !self) {
-        throw new DiscoveryError(
-          `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
-        );
-      }
-
+      const { self, importer } = selfReference(packageName, location, pkg, where, context.nearer, context.bound.limit);
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
       // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
-      // owner's own node_modules also links its dev copy.
-      if (!self && !listsAtRunTime(pkg, packageName)) {
-        throw new DiscoveryError(
-          `Cannot inject ${where}: ${pkg.name} does not list "${printable(packageName)}" in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
+      // owner's own node_modules also links its dev copy. Node's lookup may end at the owner itself (identity: its real path, decided
+      // before anything is read) or at a copy, which is read strictly only when the owner lists the name. A name the owner does not list is
+      // refused without a lookup, unless it is the owner's own name (as `name` or as Node reads it), which the lookup may find.
+      const listed = listsAtRunTime(pkg, packageName);
+      const unlisted = () =>
+        new DiscoveryError(
+          `Cannot inject ${where}: ${pkg.name} does not list ${shownName(packageName)} in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
         );
-      }
 
-      const peerOnly =
-        !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
-        !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
-      // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
-      // workspace that lies below a folder named node_modules is not installed.
-      const { limit } = context.bound;
-      const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
-      const installed = owned.split(sep).includes('node_modules');
-      const looked = self
-        ? undefined
-        : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+      if (!self && !listed && packageName !== pkg.name && packageName !== pkg.selfName) throw unlisted();
 
-      if (looked) {
-        const { found, stopped, above, outside, installedAt } = looked;
+      if (!self) {
+        const peerOnly =
+          Object.hasOwn(ownRecord(pkg.json, 'peerDependencies'), packageName) &&
+          !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
+          !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
+        // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
+        // workspace that lies below a folder named node_modules is not installed.
+        const { limit } = context.bound;
+        const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
+        const installed = owned.split(sep).includes('node_modules');
+        let found: FoundPackage | undefined;
+        let near: string | undefined;
 
-        if (!found) {
-          const why = stopped
-            ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
-            : above && outside
-              ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
-              : above
-                ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
-                : 'is not installed';
+        try {
+          near = nodeModulesWithin(packageName, importer, pkg.dir);
+        } catch (cause) {
+          const { code, dir } = cause as { code?: string; dir: string };
 
-          throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+          throw new DiscoveryError(
+            `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, dir).split(sep).join('/')}, a folder Node looks the package up in, cannot be read (${printable(code ?? 'unknown')}).`,
+          );
         }
 
-        context.reached.set(found.dir, found);
-        home = found;
+        if (near !== undefined) {
+          // Node takes the first `node_modules/<name>` that is a folder, and discovery follows it or refuses; it never goes on to look further.
+          if (near === pkg.dir) {
+            found = pkg;
+          } else if (!listed) {
+            throw unlisted();
+          } else {
+            let hasPackageJson: boolean;
+
+            try {
+              hasPackageJson = isFile(join(near, 'package.json'));
+            } catch (cause) {
+              throw new DiscoveryError(
+                `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')}/package.json cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
+              );
+            }
+
+            if (!hasPackageJson) {
+              throw new DiscoveryError(
+                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')} for "${packageName}", which has no package.json; discovery does not follow it.`,
+              );
+            }
+
+            found = readPackageAt(packageName, near);
+          }
+        } else {
+          let looked;
+
+          try {
+            // The lookup reads what it finds. A copy the owner does not list is not the owner's to have read: whatever it holds (Node never
+            // loads it), the answer is that the owner does not list it, never a start error about its file.
+            looked = lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+          } catch (cause) {
+            if (listed) throw cause;
+            throw unlisted();
+          }
+
+          const { stopped, above, outside, installedAt } = looked;
+
+          found = looked.found;
+          if (!found) {
+            const why = stopped
+              ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
+              : above && outside
+                ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
+                : above
+                  ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
+                  : 'is not installed';
+
+            throw new DiscoveryError(`Cannot inject ${where}: package ${shownName(packageName)} ${why}.`);
+          }
+        }
+
+        if (found.dir !== pkg.dir) {
+          if (!listed) throw unlisted();
+
+          context.reached.set(found.dir, found);
+          home = found;
+        }
       }
 
-      const js = jsEntryOf(home, subpath, conditions);
-      const types = js && typesEntryOf(home, subpath, js);
+      let js: string | undefined;
+      let types: string | undefined;
+
+      try {
+        js = jsEntryOf(home, subpath, conditions);
+        types = js && typesEntryOf(home, subpath, js);
+      } catch (cause) {
+        // A subpath whose target discovery does not take: the class is not bound, and the start goes on.
+        if (cause instanceof SubpathRefusal) throw new DiscoveryError(`Cannot inject ${where}: ${withoutCode(cause.message)}`);
+        throw cause;
+      }
 
       declared = types ? reader.read(types, home).exports.get(name) : undefined;
     }
@@ -907,6 +1187,12 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
 
   if (!declared || !reader.read(declared.file, home).values.has(declared.name)) {
     throw new DiscoveryError(`Cannot inject ${where}: "${type}" is only a type — the package needs to export a token for it.`);
+  }
+
+  if (!hasExports(home.json)) {
+    const refused = mainRefusal(home, jsEntryOf(home, '.', conditions));
+
+    if (refused) throw new DiscoveryError(`Cannot inject ${where}: ${refused}`);
   }
 
   const ref = publicRef(home, declared, reader, conditions);
@@ -930,10 +1216,11 @@ function publicRef(
   conditions: readonly string[],
 ): PublicRef | undefined {
   for (const subpath of exportedSubpaths(pkg)) {
-    const js = jsEntryOf(pkg, subpath, conditions);
-    const types = js && typesEntryOf(pkg, subpath, js);
+    const entries = searchedEntries(pkg, subpath, conditions);
 
-    if (!js || !types) continue;
+    if (!entries) continue;
+    const { js, types } = entries;
+
     for (const [exportName, location] of reader.read(types, pkg).exports) {
       if (location.file === declared.file && location.name === declared.name) {
         return { url: pathToFileURL(js).href, exportName };
@@ -978,6 +1265,7 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
     // copy of the app hashes alike only where its way up is refused at the same folder for the same reason, a foreign owner's user id included.
     .update('\0')
     .update(refused === undefined ? '' : JSON.stringify(refused.because));
+  // Not hashed here: `folders` in the manifest holds the folders the lookup judged, and `foldersHash` is checked against them at every start (`foldersFresh`).
 
   return hash.digest('hex').slice(0, 16);
 }
@@ -1009,14 +1297,18 @@ function isFileAfterLinks(path: string): boolean {
   }
 }
 
-/** Whether `dir` declares a workspace: a `pnpm-workspace.yaml`, or `workspaces` in its `package.json` (a list, or an object with `packages`). */
+/**
+ * Whether `dir` declares a workspace: a `pnpm-workspace.yaml`, or `workspaces` in its `package.json` (a list, or an object with
+ * `packages`). The package.json is read as a package manager reads it, not as Node does: a byte order mark or bytes that are not UTF-8
+ * do not hide `workspaces`.
+ */
 function declaresWorkspace(dir: string): boolean {
   if (isRegularFile(join(dir, 'pnpm-workspace.yaml'))) return true;
   const file = join(dir, 'package.json');
 
   if (!isRegularFile(file)) return false;
   try {
-    const { workspaces } = JSON.parse(readFileSync(file, 'utf8')) as { workspaces?: unknown };
+    const { workspaces } = JSON.parse(lenientPackageJsonText(readFileSync(file))) as { workspaces?: unknown };
 
     if (Array.isArray(workspaces)) return true;
 
@@ -1064,8 +1356,16 @@ function isWorkspaceFile(boundary: string, file: string): boolean {
   }
 }
 
-/** The `sources` and `sourcesHash` of a manifest: the packages of the walk that lie in the app's workspace, hashed from the bytes the walk parsed. */
-function workspaceSources(root: string, visited: readonly FoundPackage[]): Pick<Manifest, 'sources' | 'sourcesHash'> {
+/**
+ * The `sources` and `sourcesHash` of a manifest: the packages of the walk that lie in the app's workspace, hashed from the bytes the walk
+ * parsed; then the package.json files nearer than a package root that `selfReference` looked at (some absent), hashed from the bytes it read,
+ * and those reached through a link it cannot watch, listed with `LINK_DIGEST` although they may lead out of the workspace.
+ */
+function workspaceSources(
+  root: string,
+  visited: readonly FoundPackage[],
+  nearer: ReadonlyMap<string, string | undefined>,
+): Pick<Manifest, 'sources' | 'sourcesHash'> {
   const sources: string[] = [];
 
   // No package reached, nothing to place; the workspace is not searched again here.
@@ -1082,12 +1382,25 @@ function workspaceSources(root: string, visited: readonly FoundPackage[]): Pick<
     digests.push(pkg.digest);
   }
 
+  // The package.json files nearer than a package root that a self reference was decided by, or found missing: edited, added or removed, the
+  // decision may differ. One reached through a link discovery cannot watch is listed even outside the workspace, so the start looks again.
+  for (const [file, digest] of nearer) {
+    if (digest !== LINK_DIGEST && !isWorkspaceFile(boundary, file)) continue;
+    const entry = relative(base, file).split(sep).join('/');
+
+    if (sources.includes(entry)) continue;
+    sources.push(entry);
+    digests.push(digest);
+  }
+
   return { sources, sourcesHash: combineDigests(digests) };
 }
 
 /**
  * Changes whenever one of the listed `package.json` files does. `undefined` when an entry is not what generation writes — not a string,
- * not a `package.json`, or leading out of the workspace: such an entry is never read, and the manifest counts as stale.
+ * not a `package.json`, or leading out of the workspace: such an entry is never read, and the manifest counts as stale. Generation itself
+ * lists a nearer package.json reached through a link that dangles or leads out of the workspace, so the manifest is stale at every start
+ * until the link is fixed.
  */
 function currentSourcesHash(root: string, sources: unknown): string | undefined {
   if (!Array.isArray(sources)) return undefined;
@@ -1116,6 +1429,51 @@ function sourcesFresh(root: string, manifest: Manifest): boolean {
   const current = currentSourcesHash(root, manifest.sources);
 
   return current !== undefined && current === manifest.sourcesHash;
+}
+
+/** The `folders` and `foldersHash` of a manifest: what the package lookup judged, with the verdicts it used. */
+function judgedFolders(
+  root: string,
+  judged: ReadonlyMap<string, Distrust | undefined>,
+): Pick<Manifest, 'folders' | 'foldersHash'> {
+  const base = realRoot(root);
+  const folders: string[] = [];
+  const verdicts: (Distrust | undefined)[] = [];
+
+  for (const [dir, verdict] of judged) {
+    folders.push(relative(base, dir).split(sep).join('/'));
+    verdicts.push(verdict);
+  }
+
+  return { folders, foldersHash: verdictsHash(verdicts) };
+}
+
+function verdictsHash(verdicts: readonly (Distrust | undefined)[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify(verdicts.map((verdict) => verdict ?? null)))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** The verdicts for `folders` now. `undefined` when `folders` is not what generation writes: such a manifest counts as stale. */
+function currentFoldersHash(root: string, folders: unknown): string | undefined {
+  if (!Array.isArray(folders)) return undefined;
+  const base = realRoot(root);
+  const owner = appOwner(base);
+  const verdicts: (Distrust | undefined)[] = [];
+
+  for (const entry of folders) {
+    if (typeof entry !== 'string') return undefined;
+    verdicts.push(distrust(resolvePath(base, entry), owner));
+  }
+
+  return verdictsHash(verdicts);
+}
+
+function foldersFresh(root: string, manifest: Manifest): boolean {
+  const current = currentFoldersHash(root, manifest.folders);
+
+  return current !== undefined && current === manifest.foldersHash;
 }
 
 /** The digest of one file's bytes, as {@link combineDigests} takes it. */
@@ -1233,7 +1591,8 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     options.force === true ||
     manifest?.hash !== expected ||
     manifest.version !== MANIFEST_VERSION ||
-    !sourcesFresh(options.root, manifest);
+    !sourcesFresh(options.root, manifest) ||
+    !foldersFresh(options.root, manifest);
 
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();

@@ -484,6 +484,21 @@ describe('make:oauth', () => {
       expect(lines.filter((line) => line.startsWith('Install what the module uses'))).toEqual([]);
     });
 
+    it('sees the dependencies of a package.json that starts with a byte order mark', async () => {
+      const root = blankApp();
+      const file = join(root, 'package.json');
+
+      packageJson(root, (pkg) => {
+        delete pkg.dependencies['mjml'];
+        delete pkg.devDependencies['mjml'];
+      });
+      writeFileSync(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), readFileSync(file)]));
+      const { input, lines } = fakeInput(root);
+
+      expect(await new MakeOAuthCommand().handle(input)).toBe(0);
+      expect(lines).toContain('Install its other libraries: pnpm add -E mjml');
+    });
+
     it('names the other libraries first, and several framework packages short with one fallback', async () => {
       const root = blankApp();
 

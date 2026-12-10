@@ -9,7 +9,8 @@ import {
   findPackage,
   importPackage,
   isInside,
-  resolveExports,
+  packageJsonText,
+  resolveNodeEntry,
   runtimeConditions,
   withCode,
 } from '@marmeon/core/internal';
@@ -60,7 +61,7 @@ function listedDependencies(root: string): Set<string> {
   const listed = new Set<string>();
 
   try {
-    const json: unknown = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    const json: unknown = JSON.parse(packageJsonText(readFileSync(join(root, 'package.json'))));
 
     if (typeof json !== 'object' || json === null) return listed;
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
@@ -88,7 +89,7 @@ async function ownExport(root: string, listed: ReadonlySet<string>, pkg: string,
     const found = findPackage(pkg, root);
 
     if (!found) return 'missing';
-    const entry = resolveExports(found, '.', runtimeConditions());
+    const entry = resolveNodeEntry(found, '.', runtimeConditions());
 
     if (!entry || !belongsTo(resolve(found.dir), resolve(entry))) return 'unloadable';
     const real = realpathSync.native(entry);
@@ -498,7 +499,7 @@ export class TinkerSession {
   /** The app's name, for the banner: its package.json `name`, or its directory. */
   appName(): string {
     try {
-      const { name } = JSON.parse(readFileSync(join(this.app.root, 'package.json'), 'utf8')) as { name?: unknown };
+      const { name } = JSON.parse(packageJsonText(readFileSync(join(this.app.root, 'package.json')))) as { name?: unknown };
 
       if (typeof name === 'string' && name) return name;
     } catch {

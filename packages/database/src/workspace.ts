@@ -1,4 +1,4 @@
-import { findLockfile } from '@marmeon/core/internal';
+import { findLockfile, lenientPackageJsonText } from '@marmeon/core/internal';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -25,11 +25,17 @@ export function installRoot(root: string): string {
   return lockfile === undefined ? start : dirname(lockfile);
 }
 
-/** Whether `dir` declares a workspace: a `pnpm-workspace.yaml`, or `workspaces` in its `package.json` (a list, or an object with `packages`). */
+/**
+ * Whether `dir` declares a workspace: a `pnpm-workspace.yaml`, or `workspaces` in its `package.json` (a list, or an object with
+ * `packages`). The package.json is read as a package manager reads it, not as Node does: a byte order mark or bytes that are not UTF-8
+ * do not hide `workspaces`.
+ */
 function declaresWorkspace(dir: string): boolean {
   if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return true;
   try {
-    const { workspaces } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { workspaces?: unknown };
+    const { workspaces } = JSON.parse(lenientPackageJsonText(readFileSync(join(dir, 'package.json')))) as {
+      workspaces?: unknown;
+    };
 
     if (Array.isArray(workspaces)) return true;
 

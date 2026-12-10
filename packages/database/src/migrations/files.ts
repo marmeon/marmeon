@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Application } from '@marmeon/core';
-import { printable, withCode } from '@marmeon/core/internal';
+import { packageJsonText, printable, withCode } from '@marmeon/core/internal';
 import { byCodePoint } from '../introspection.ts';
 import { workspaceRoot } from '../workspace.ts';
 
@@ -57,7 +57,7 @@ function below(inside: string): boolean {
 function packageAbove(path: string): string | undefined {
   for (let dir = dirname(path); ; dir = dirname(dir)) {
     try {
-      const { name } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
+      const { name } = JSON.parse(packageJsonText(readFileSync(join(dir, 'package.json')))) as { name?: unknown };
 
       if (typeof name === 'string') return printable(name);
     } catch {

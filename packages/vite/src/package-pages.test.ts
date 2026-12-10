@@ -74,6 +74,13 @@ describe('the packages that declare a namespace', () => {
     expect(found[0]!.dir).toBe(join(root, 'node_modules/status-board'));
   });
 
+  it('reads the package.json of an app that starts with a byte order mark', () => {
+    const manifest = `${String.fromCharCode(0xfeff)}${JSON.stringify({ name: 'app', dependencies: { 'status-board': '*' } })}`;
+    const found = uiPackages(appWith({ ...statusBoard, 'package.json': manifest }), ['import']);
+
+    expect(found.map((surface) => surface.namespace)).toEqual(['status']);
+  });
+
   it('finds nothing in an app whose package.json is missing or unreadable, leaving the report to the checks that name the file', () => {
     expect(uiPackages(tree({ 'package.json': '{ "marmeon": nonsense' }), ['import'])).toEqual([]);
     expect(uiPackages(tree({}), ['import'])).toEqual([]);

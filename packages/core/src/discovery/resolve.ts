@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
 import { isInside } from './contain.ts';
 import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
@@ -13,7 +14,16 @@ export interface PackageInfo {
 }
 
 /** A package `findPackage` read: with the digest of the bytes of the `package.json` its `json` was parsed from. */
-export type FoundPackage = PackageInfo & { readonly digest: string };
+export type FoundPackage = PackageInfo & {
+  readonly digest: string;
+  /** Why Node refuses to load this `package.json` (set only by a lenient lookup); `undefined` when it loads. */
+  readonly refused: string | undefined;
+  /**
+   * The last top-level `name` with a string value, decoded; `undefined` when there is none. An escaped key is not a `name`. This is the
+   * name Node compares for a self reference, whereas `json.name` is what `JSON.parse` (and so npm) reads: the last key after decoding.
+   */
+  readonly selfName: string | undefined;
+};
 
 export interface PackageJson {
   name?: string;
@@ -72,8 +82,24 @@ export function printable(text: string): string {
   });
 }
 
+/** What a message writes in place of foreign text it does not show. */
+export const NOT_SHOWN = '(not shown)';
+
+/**
+ * Text of a foreign package.json quoted in a message, only when it is shaped like a path (a single space or control character at the end
+ * may follow, as the message escapes it): anything else — a sentence with brackets and colons — would read as an instruction in the log.
+ */
+export function shownPath(text: string): string {
+  return /^[\w@./%?#\\+~=,-]{1,128}[ \p{Cc}]?$/u.test(text) ? `"${text}"` : NOT_SHOWN;
+}
+
 /** A valid npm package name (older ones have capitals) — never a path, so a name from a manifest cannot walk out of `node_modules`. */
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
+
+/** A package name of a foreign package.json or import quoted in a message, only when it is a valid name npm allows (at most 214 characters): anything else is text of someone else. */
+export function shownName(name: string): string {
+  return name.length <= 214 && PACKAGE_NAME.test(name) ? `"${name}"` : NOT_SHOWN;
+}
 
 /** Finds a package the way Node does: `node_modules/<name>` in `fromDir` and every parent. */
 export function findPackage(name: string, fromDir: string): PackageInfo | undefined {
@@ -119,24 +145,16 @@ function installedFrom(name: string, dir: string): boolean {
 }
 
 /**
- * The top-level members of a package.json text (valid JSON) that Node reads, as the text of their value: one entry per key of
- * `firsts`, `undefined` when Node has none. Node compares the top-level keys as written, without decoding them, and takes the last one
- * of that name whose value starts with a character of `firsts[key]` and is `usable`: it skips a repeat of another kind, which
- * `JSON.parse` would take instead. The value itself is decoded as JSON.
+ * Every top-level member of a package.json text, in file order: `key` as written (its escapes not decoded, which is how Node compares
+ * keys) and `raw`, the trimmed text of its value. The text is valid JSON (`JSON.parse` ran on it) and an object; one pass, linear.
  */
-function topLevelAsNodeReads(
-  text: string,
-  firsts: Readonly<Record<string, string>>,
-  usable: (key: string, raw: string) => boolean,
-): Record<string, string | undefined> {
-  const found: Record<string, string | undefined> = Object.fromEntries(Object.keys(firsts).map((key) => [key, undefined]));
+function topLevelMembers(text: string): { key: string; raw: string }[] {
+  const members: { key: string; raw: string }[] = [];
   let depth = 0;
   let open: { key: string; start: number } | undefined;
 
   const close = (end: number) => {
-    const raw = open && text.slice(open.start, end).trim();
-
-    if (open && usable(open.key, raw!)) found[open.key] = raw;
+    if (open) members.push({ key: open.key, raw: text.slice(open.start, end).trim() });
     open = undefined;
   };
 
@@ -147,14 +165,10 @@ function topLevelAsNodeReads(
       let end = at + 1;
 
       while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
-      const after = text.slice(end + 1).trimStart();
-      const key = text.slice(at + 1, end);
+      let next = end + 1;
 
-      if (depth === 1 && after.startsWith(':') && Object.hasOwn(firsts, key)) {
-        const value = after.slice(1).trimStart();
-
-        if (firsts[key]!.includes(value[0]!)) open = { key, start: text.length - after.length + 1 };
-      }
+      while (text[next] === ' ' || text[next] === '\t' || text[next] === '\n' || text[next] === '\r') next++;
+      if (depth === 1 && text[next] === ':') open = { key: text.slice(at + 1, end), start: next + 1 };
 
       at = end;
     } else if (char === '{' || char === '[') depth++;
@@ -164,59 +178,266 @@ function topLevelAsNodeReads(
     } else if (char === ',' && depth === 1) close(at);
   }
 
-  return found;
+  return members;
+}
+
+/** A package.json that Node refuses to load; `message` is the reason (lower case, no full stop). */
+class NodeRefusal extends Error {}
+
+/**
+ * A package.json, given as its bytes, parsed with the `exports` and `main` values Node takes from it, or `undefined` when its JSON is no
+ * object. The bytes are decoded as UTF-8 the way Node does: one leading byte order mark is dropped, a second one is no JSON. Throws what
+ * `JSON.parse` throws for text that is no JSON, and a refusal (a package.json Node refuses to load) for: bytes that are not valid
+ * UTF-8; a top-level `name` or `type` whose value is no string; a lone surrogate escape (a `\uD800` to `\uDFFF` without its pair) in the
+ * string value of a top-level `name`, `type`, `exports` or `imports`, every occurrence of a repeated key counting; an `exports` or
+ * `imports` that is a string starting with `{` or `[`, which Node reads as JSON, and is no JSON. Node compares top-level keys as
+ * written, so an escaped key such as `"\u006eame"` is none of these. `exports` is the last one whose value is a string, an object or a
+ * list. `main` is the last one whose value is a string that is well-formed (`""` counts: it ends in no entry); Node skips a value with a
+ * lone surrogate escape. Not `JSON.parse` alone, which keeps the last of a repeated key whatever its value, or decodes an escaped key.
+ * Both are always own properties (`undefined` when Node has none), so a polluted `Object.prototype.main` or `.exports` is never read
+ * through the prototype chain.
+ */
+export function parsePackageJson(bytes: Uint8Array): PackageJson | undefined {
+  return parseNodePackageJson(bytes, false).json;
+}
+
+const PACKAGE_JSON_DECODER = new TextDecoder('utf-8', { fatal: true });
+const LENIENT_DECODER = new TextDecoder('utf-8');
+
+/**
+ * The text of the bytes of a package.json, decoded as Node decodes it: UTF-8, with one leading byte order mark dropped (a second one
+ * stays, and `JSON.parse` refuses it). Throws a `SyntaxError` for bytes that are not valid UTF-8, which Node refuses, so a caller that
+ * already catches a `JSON.parse` failure needs no other `catch`. The caller parses the text itself.
+ */
+export function packageJsonText(bytes: Uint8Array): string {
+  try {
+    return PACKAGE_JSON_DECODER.decode(bytes);
+  } catch {
+    throw new SyntaxError('The package.json is not valid UTF-8.');
+  }
 }
 
 /**
- * A package.json text parsed, with the `exports` and `main` values Node takes from it, or `undefined` when its JSON is no object. Throws what
- * `JSON.parse` throws for text that is no JSON. `exports` is the last one whose value is a string, an object or a list. `main` is the
- * last one whose value is a string that is well-formed (`""` counts: it ends in no entry); Node skips a value with a lone surrogate
- * escape. Not `JSON.parse` alone, which keeps the last of a repeated key whatever its value, or decodes an escaped key such as
- * `"\u006dain"`, which Node reads as written. Both are always own properties (`undefined` when Node has none), so a polluted
- * `Object.prototype.main` or `.exports` is never read through the prototype chain.
+ * The text of the bytes of a package.json that a package manager reads, such as the `workspaces` marker above an app: npm, yarn and bun
+ * decode UTF-8 leniently, so bytes that are not valid UTF-8 become U+FFFD (which eats no ASCII, so the structure stays), and npm and
+ * bun drop one leading byte order mark, which is dropped here too (yarn 1 refuses the file). For a file Node loads, use
+ * {@link packageJsonText}. The caller parses the text itself.
  */
-export function parsePackageJson(text: string): PackageJson | undefined {
+export function lenientPackageJsonText(bytes: Uint8Array): string {
+  return LENIENT_DECODER.decode(bytes);
+}
+
+/**
+ * {@link parsePackageJson} that does not throw a refusal: `refused` is the reason Node refuses the package.json (the first one), and
+ * `json` the view discovery has of it all the same: the bytes decoded as UTF-8 without the fatal flag, so invalid ones become replacement
+ * characters (which eat no ASCII, so the structure stays) and one leading byte order mark is dropped, as Node and npm read the file.
+ * Text that is no JSON still throws. `json` is the parsed view, `refused` the first reason Node refuses the file, `selfName` the name Node
+ * compares for a self reference (see `FoundPackage`).
+ */
+export function readPackageJson(bytes: Uint8Array): NodeRead {
+  return parseNodePackageJson(bytes, true);
+}
+
+interface NodeRead {
+  json: PackageJson | undefined;
+  refused: string | undefined;
+  selfName: string | undefined;
+}
+
+function parseNodePackageJson(bytes: Uint8Array, lenient: boolean): NodeRead {
+  let refused: string | undefined;
+  const refuse = (reason: string) => {
+    if (!lenient) throw new NodeRefusal(reason);
+    refused ??= reason;
+  };
+  let text: string;
+
+  try {
+    text = packageJsonText(bytes);
+  } catch {
+    refuse('it is not valid UTF-8');
+    // Not fatal: replacement characters, and the one leading byte order mark dropped, as Node and npm read it.
+    text = lenientPackageJsonText(bytes);
+  }
+
   const json: unknown = JSON.parse(text);
 
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) return undefined;
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return { json: undefined, refused, selfName: undefined };
+  const members = topLevelMembers(text);
+
+  for (const { key, raw } of members) {
+    if ((key === 'name' || key === 'type') && !raw.startsWith('"')) refuse(`its "${key}" is not a string`);
+    else if (
+      (key === 'name' || key === 'type' || key === 'exports' || key === 'imports') &&
+      raw.startsWith('"') &&
+      !(JSON.parse(raw) as string).isWellFormed()
+    ) {
+      refuse(`its "${key}" holds a lone surrogate escape (a \\uD800\u2013\\uDFFF without its pair)`);
+    }
+  }
+
+  const last = (key: string, firsts: string, usable: (raw: string) => boolean = () => true) =>
+    members.findLast((member) => member.key === key && firsts.includes(member.raw[0]!) && usable(member.raw))?.raw;
+
+  for (const key of ['exports', 'imports']) {
+    const raw = last(key, '"{[');
+    const value = raw?.startsWith('"') ? (JSON.parse(raw) as string) : undefined;
+
+    if (value !== undefined && (value.startsWith('{') || value.startsWith('['))) {
+      try {
+        JSON.parse(value);
+      } catch {
+        refuse(`its "${key}" is a string that starts with "{" or "[", which Node reads as JSON, and it is no JSON`);
+      }
+    }
+  }
+
   const { exports: _exports, main: _main, ...rest } = json as Record<string, unknown>;
-  const { exports, main } = topLevelAsNodeReads(
-    text,
-    { exports: '"{[', main: '"' },
-    (key, raw) => key !== 'main' || (JSON.parse(raw) as string).isWellFormed(),
-  );
+  const exports = last('exports', '"{[');
+  const main = last('main', '"', (raw) => (JSON.parse(raw) as string).isWellFormed());
+
+  const own = last('name', '"');
 
   return {
-    ...rest,
-    exports: exports === undefined ? undefined : JSON.parse(exports),
-    main: main === undefined ? undefined : JSON.parse(main),
+    selfName: own === undefined ? undefined : (JSON.parse(own) as string),
+    json: {
+      ...rest,
+      exports: exports === undefined ? undefined : JSON.parse(exports),
+      main: main === undefined ? undefined : JSON.parse(main),
+    },
+    refused,
   };
 }
 
-function readPackage(name: string, candidate: string): FoundPackage {
+/** The K7 message for a package.json that Node refuses to load, for the package `name` whose file is `file`. */
+export function refusalMessage(name: string, file: string, reason: string): string {
+  return withCode('K7', `The package.json of ${name} (${printable(file)}) is one Node refuses to load: ${printable(reason)}.`);
+}
+
+/** With `lenient`, a package.json that Node refuses to load is returned with its `refused` reason instead of thrown. */
+function readPackage(name: string, candidate: string, lenient = false): FoundPackage {
   let found: string;
   let json: PackageJson | undefined;
+  let refused: string | undefined;
+  let selfName: string | undefined;
   let bytes: Buffer;
 
   try {
     found = realpathSync.native(dirname(candidate));
     bytes = readFileSync(join(found, 'package.json'));
-    json = parsePackageJson(bytes.toString('utf8'));
+    ({ json, refused, selfName } = lenient ? readPackageJson(bytes) : parseNodePackageJson(bytes, false));
   } catch (cause) {
-    throw new Error(
-      withCode(
-        'K7',
-        `The package.json of ${name} (${candidate}) cannot be read as JSON: ${printable(cause instanceof Error ? cause.message : String(cause))}`,
-      ),
-      { cause },
-    );
+    if (cause instanceof NodeRefusal) throw new Error(refusalMessage(name, candidate, cause.message), { cause });
+
+    // The text of a parser error quotes the file, which may be someone else's: only the code or the fact that it is no JSON is said.
+    const why = cause instanceof SyntaxError ? 'it is no JSON' : ((cause as NodeJS.ErrnoException).code ?? 'unknown error');
+
+    const message = withCode('K7', `The package.json of ${name} (${printable(candidate)}) cannot be read as JSON: ${why}.`);
+
+    // The SyntaxError holds the text of the file and causes get printed: only an error of the file system stays as the cause.
+    throw cause instanceof SyntaxError ? new Error(message) : new Error(message, { cause });
   }
 
   if (json === undefined) {
-    throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) is not a JSON object.`));
+    throw new Error(withCode('K7', `The package.json of ${name} (${printable(candidate)}) is not a JSON object.`));
   }
 
-  return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex') };
+  return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex'), refused, selfName };
+}
+
+/**
+ * The folder of the package.json Node takes as the scope of a file in `from`: the nearest folder from `from` up to `stop` (which `from`
+ * lies in, or is) whose `package.json` is a file. A folder named `package.json` is skipped, as Node does, and the way ends at a
+ * `node_modules` folder with no scope. Throws an `Error` with the `code` of `statSync` and the `dir` for any failure but ENOENT/ENOTDIR;
+ * `undefined` when the chain ends at `stop` or the root without a package.json. `probed` is called with every package.json path the
+ * way looked at, the one it stopped at included, so a caller can tell when one of them appears, changes or goes.
+ */
+export function packageScope(from: string, stop: string, probed?: (file: string) => void): string | undefined {
+  for (let dir = from; ; dir = dirname(dir)) {
+    if (basename(dir) === 'node_modules') return undefined;
+
+    try {
+      probed?.(join(dir, 'package.json'));
+      if (statSync(join(dir, 'package.json')).isFile()) return dir;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir });
+    }
+
+    if (dir === stop || dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
+ * Reads the package.json of a scope: its parsed view and the name Node compares for a self reference. Throws an `Error` whose message
+ * is the reason Node, or discovery, refuses it (it is no JSON, Node refuses it, no object), and an `Error` with a `code` when the
+ * file cannot be read. The text of a parser error is not repeated: it quotes the file, and the reason lands in the manifest.
+ */
+export function readScopePackageJson(file: string): { json: PackageJson; selfName: string | undefined } {
+  let bytes: Buffer;
+
+  try {
+    bytes = readFileSync(file);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code ?? 'unknown';
+
+    throw Object.assign(new Error(`it cannot be read (${code})`, { cause }), { code });
+  }
+
+  let read: NodeRead;
+
+  try {
+    read = readPackageJson(bytes);
+  } catch {
+    throw new Error('it is no JSON');
+  }
+
+  if (read.refused !== undefined) throw new Error(read.refused);
+  if (read.json === undefined) throw new Error('it is not a JSON object');
+
+  return { json: read.json, selfName: read.selfName };
+}
+
+/**
+ * The first folder `node_modules/<name>` from `fromDir` up to below `stopDir` (`fromDir` lies in `stopDir`), as Node finds it: the first
+ * that is a folder, whatever it holds. Returns its real path, `undefined` when there is none. Reads nothing in it. Throws an `Error`
+ * with the `code` of `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer:
+ * nothing is judged by `distrust`.
+ */
+export function nodeModulesWithin(name: string, fromDir: string, stopDir: string): string | undefined {
+  if (!PACKAGE_NAME.test(name)) return undefined;
+
+  for (let dir = fromDir; dir !== stopDir && dirname(dir) !== dir; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name);
+
+    try {
+      if (statSync(candidate).isDirectory()) return realDir(candidate);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir: candidate });
+    }
+  }
+
+  return undefined;
+}
+
+/** Whether `file` is a file, following links; a missing path is no file. Throws what `statSync` throws otherwise. */
+export function isFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw cause;
+  }
+}
+
+/** {@link readPackage} for the package in `dir`, read strictly. */
+export function readPackageAt(name: string, dir: string): FoundPackage {
+  return readPackage(name, join(dir, 'package.json'));
 }
 
 /** Where discovery looks: the app, and the workspace root above it that no lookup passes. */
@@ -225,6 +446,11 @@ export interface LookupBound {
   readonly app: string;
   /** Real path of the workspace root: the app or a folder above it, vetted where it is computed. */
   readonly limit: string;
+  /**
+   * Every folder `lookupPackage` judged by `distrust` in this generation, with its verdict. The first verdict is reused, so the record is
+   * what the lookup used.
+   */
+  readonly judged?: Map<string, Distrust | undefined>;
 }
 
 /**
@@ -233,15 +459,21 @@ export interface LookupBound {
  * not checked on the way: the app's install tree is the app's, and the folders above it are vetted where the limit is computed. Any other
  * folder the way leads through (a package linked from elsewhere in the workspace) must not be refused by `distrust`, with the owner of
  * the app as an owner too. A start outside the limit (a package of a store elsewhere, a linked one) looks only in its own install tree:
- * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none.
+ * up to the folder of its outermost `node_modules`, or just its own `node_modules` when it lies in none. With `lenient`, a package.json
+ * that Node refuses to load does not throw: the package comes back with its `refused` reason (broken JSON still throws).
  */
-export function lookupPackage(name: string, fromDir: string, bound?: LookupBound): PackageLookup {
+export function lookupPackage(
+  name: string,
+  fromDir: string,
+  bound?: LookupBound,
+  options: { readonly lenient?: boolean } = {},
+): PackageLookup {
   if (!PACKAGE_NAME.test(name)) return {};
   if (bound === undefined) {
     for (let dir = fromDir; ; dir = dirname(dir)) {
       const candidate = join(dir, 'node_modules', name, 'package.json');
 
-      if (existsSync(candidate)) return { found: readPackage(name, candidate) };
+      if (existsSync(candidate)) return { found: readPackage(name, candidate, options.lenient) };
       if (dirname(dir) === dir) return {};
     }
   }
@@ -258,8 +490,17 @@ export function lookupPackage(name: string, fromDir: string, bound?: LookupBound
     // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
     (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
 
+  const judge = (dir: string): Distrust | undefined => {
+    if (bound.judged?.has(dir)) return bound.judged.get(dir);
+    const verdict = distrust(dir, owner);
+
+    bound.judged?.set(dir, verdict);
+
+    return verdict;
+  };
+
   for (let dir = start; ; dir = dirname(dir)) {
-    const refused = dir !== start && !vetted(dir) ? distrust(dir, owner) : undefined;
+    const refused = dir !== start && !vetted(dir) ? judge(dir) : undefined;
 
     if (refused)
       return {
@@ -269,7 +510,7 @@ export function lookupPackage(name: string, fromDir: string, bound?: LookupBound
       };
     const candidate = join(dir, 'node_modules', name, 'package.json');
 
-    if (existsSync(candidate)) return { found: readPackage(name, candidate) };
+    if (existsSync(candidate)) return { found: readPackage(name, candidate, options.lenient) };
     if (dir === last || dirname(dir) === dir)
       return { above: installedFrom(name, dirname(dir)), ...(inside ? {} : { outside: true, installedAt: last }) };
   }
@@ -282,7 +523,8 @@ export function findFoundPackage(name: string, fromDir: string, bound?: LookupBo
 
 /**
  * Resolves `subpath` through a package's `exports` field — first match in the
- * object's key order, like Node. Subpath patterns (`./*`) are not supported yet.
+ * object's key order. Subpath patterns (`./*`) are not supported yet. This is the reading of the surfaces and of the `types` condition:
+ * the first string in a list, `null` skipped. What Node imports goes through {@link resolveNodeEntry}.
  */
 export function resolveExports(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   const resolved = selectExportsTarget(pkg, subpath, conditions);
@@ -310,14 +552,20 @@ export function selectExportsTarget(pkg: PackageInfo, subpath: string, condition
     exports !== null &&
     !Array.isArray(exports) &&
     Object.keys(exports).some((key) => key.startsWith('.'));
-  const target = isSubpathMap ? (exports as Record<string, unknown>)[subpath] : subpath === '.' ? exports : undefined;
+  const target = isSubpathMap
+    ? Object.hasOwn(exports, subpath)
+      ? (exports as Record<string, unknown>)[subpath]
+      : undefined
+    : subpath === '.'
+      ? exports
+      : undefined;
 
   return pickTarget(target, conditions, pkg.name, 0);
 }
 
 /** All explicit subpaths a package exports (`.`, `./testing`, …). */
 export function exportedSubpaths(pkg: PackageInfo): string[] {
-  const { exports } = pkg.json;
+  const exports = nodeExports(pkg);
 
   if (typeof exports === 'object' && exports !== null && !Array.isArray(exports)) {
     const keys = Object.keys(exports).filter((key) => key.startsWith('.') && !key.includes('*'));
@@ -341,6 +589,14 @@ export function resolveTypes(pkg: PackageInfo, subpath: string, jsEntry: string)
   return existsSync(sibling) ? sibling : undefined;
 }
 
+/**
+ * The K7 for one subpath whose target discovery does not take (a URL form that may load another file, a nesting beyond the limit).
+ * It is no fault of the package as a whole: a caller that searches the subpaths for a class, or reads the entry of a package without
+ * providers, skips the subpath; one that loads the file lets it stand, or turns it into the `DiscoveryError` of a class that cannot be
+ * injected. A K7 about the whole package (JSON in `exports`, a package.json Node refuses) stays a plain `Error`.
+ */
+export class SubpathRefusal extends Error {}
+
 /** How deep `exports` may nest conditions and fallback lists: real packages use a handful of levels, a hostile one would overflow the stack. */
 const MAX_EXPORTS_DEPTH = 32;
 
@@ -348,7 +604,7 @@ function pickTarget(target: unknown, conditions: readonly string[], packageName:
   if (typeof target === 'string') return target;
   if (typeof target !== 'object' || target === null) return undefined;
   if (depth >= MAX_EXPORTS_DEPTH) {
-    throw new Error(
+    throw new SubpathRefusal(
       withCode(
         'K7',
         `The "exports" of ${packageName} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`,
@@ -375,4 +631,187 @@ function pickTarget(target: unknown, conditions: readonly string[], packageName:
   }
 
   return undefined;
+}
+
+/** The segments Node refuses in a target after its leading `./`: `.`, `..`, `node_modules`, also percent-encoded; an empty segment is allowed. */
+const INVALID_SEGMENT =
+  /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))(\\|\/|$)/i;
+
+/**
+ * What the URL Node builds from a target changes: `\` becomes `/`, `?` and `#` start a query or fragment, `%XX` is decoded, a tab and
+ * line breaks vanish, a control character or a space at the end is cut.
+ */
+// eslint-disable-next-line no-control-regex -- the control characters are the point
+const READ_AS_URL = /[%?#\\\t\n\r]|[\x00-\x20]$/;
+
+/** A folder name no package.json can name, so a URL target that climbs to it ends in a folder the importer decides. */
+const ROOT_TOKEN = randomUUID().replaceAll('-', '');
+
+/**
+ * Whether Node refuses the URL it builds from `target` for every importer, so that a list skips it. Node checks that the URL stays in
+ * the folder of the package.json it was built against: for a bare import that is `node_modules/<name>/`, for a self reference the real
+ * folder. Both must be left. A target that climbs above a folder no package.json can name (`ROOT_TOKEN`) lands in a place the importer
+ * decides, and a target that climbs out and back into a folder of the same name stays in the package: neither is refused.
+ */
+function refusedByUrl(target: string, pkg: PackageInfo): boolean {
+  const inside = `/${ROOT_TOKEN}/node_modules/${pkg.name}/`;
+  const bare = new URL(target, `file://${inside}package.json`).pathname;
+
+  if (bare.startsWith(inside) || !bare.startsWith(`/${ROOT_TOKEN}/`)) return false;
+  const own = pathToFileURL(join(pkg.dir, 'package.json'));
+  const self = new URL(target, own);
+
+  return !self.pathname.startsWith(new URL('./', own).pathname);
+}
+
+/** Node's `ERR_INVALID_PACKAGE_TARGET`: a list skips it, the top of the lookup keeps the target. Never leaves this module. */
+class InvalidTarget {
+  readonly target: unknown;
+  /** Node refuses the target only after it built a URL from it: the top of the lookup takes nothing then. */
+  readonly viaUrl: boolean;
+
+  constructor(target: unknown, viaUrl = false) {
+    this.target = target;
+    this.viaUrl = viaUrl;
+  }
+}
+
+/** `exports` as Node reads it: a string that starts with `{` or `[` is JSON (Node parses it once, the whole value only). */
+function nodeExports(pkg: PackageInfo): unknown {
+  const { exports } = pkg.json;
+
+  if (typeof exports !== 'string' || (!exports.startsWith('{') && !exports.startsWith('['))) return exports;
+  try {
+    return JSON.parse(exports) as unknown;
+  } catch {
+    throw new Error(
+      withCode(
+        'K7',
+        printable(
+          `${pkg.name} has an "exports" string that starts with "{" or "[", which Node reads as JSON, and it is no JSON.`,
+        ),
+      ),
+    );
+  }
+}
+
+/** Node's `resolvePackageTarget` for a subpath without a pattern: the target, `null` (Node exports nothing), or `undefined` (no condition matched). */
+function pickNodeTarget(
+  target: unknown,
+  conditions: readonly string[],
+  pkg: PackageInfo,
+  subpath: string,
+  depth: number,
+): string | null | undefined {
+  if (typeof target === 'string') {
+    if (!target.startsWith('./') || INVALID_SEGMENT.test(target.slice(2))) throw new InvalidTarget(target);
+    if (READ_AS_URL.test(target)) {
+      // Node resolves the target as a URL first: one that leaves the package that way, for every importer, is a target it refuses.
+      if (refusedByUrl(target, pkg)) throw new InvalidTarget(target, true);
+      throw new SubpathRefusal(
+        withCode(
+          'K7',
+          printable(
+            `${pkg.name} maps ${shownPath(subpath)} in "exports" to ${shownPath(target)}, which Node reads as a URL ("%", "?", "#", "\\", a tab or line break, or a space or control character at the end), so it may load another file — discovery does not take such a target.`,
+          ),
+        ),
+      );
+    }
+
+    return target;
+  }
+
+  if (target === null) return null;
+  if (typeof target !== 'object') throw new InvalidTarget(target);
+  if (depth >= MAX_EXPORTS_DEPTH) {
+    throw new SubpathRefusal(
+      withCode(
+        'K7',
+        `The "exports" of ${pkg.name} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`,
+      ),
+    );
+  }
+
+  if (Array.isArray(target)) {
+    if (target.length === 0) return null;
+    let last: InvalidTarget | null | undefined;
+
+    for (const entry of target as unknown[]) {
+      let picked: string | null | undefined;
+
+      try {
+        picked = pickNodeTarget(entry, conditions, pkg, subpath, depth + 1);
+      } catch (cause) {
+        if (!(cause instanceof InvalidTarget)) throw cause;
+        last = cause;
+        continue;
+      }
+
+      if (picked === undefined) continue;
+      if (picked === null) {
+        last = null;
+        continue;
+      }
+
+      return picked;
+    }
+
+    if (last instanceof InvalidTarget) throw last;
+
+    return last;
+  }
+
+  for (const [condition, value] of Object.entries(target)) {
+    if (condition === 'default' || conditions.includes(condition)) {
+      const picked = pickNodeTarget(value, conditions, pkg, subpath, depth + 1);
+
+      if (picked !== undefined) return picked;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * The target Node takes for `subpath` under `conditions`, as written in the file. Node refuses a target that is invalid outside a list
+ * (or that no entry in a list saves): the string is returned as written then, so the callers' checks judge it; any other refusal is
+ * `undefined`. A target Node reads as a URL throws K7, unless Node refuses it for every importer: a list skips it then, and the top of
+ * the lookup takes nothing.
+ */
+export function selectNodeTarget(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+  const exports = nodeExports(pkg);
+
+  if (!hasExports({ exports })) {
+    return subpath === '.' && typeof pkg.json.main === 'string' && pkg.json.main ? pkg.json.main : undefined;
+  }
+
+  const isSubpathMap =
+    typeof exports === 'object' &&
+    exports !== null &&
+    !Array.isArray(exports) &&
+    Object.keys(exports).some((key) => key.startsWith('.'));
+  const target = isSubpathMap
+    ? Object.hasOwn(exports, subpath)
+      ? (exports as Record<string, unknown>)[subpath]
+      : undefined
+    : subpath === '.'
+      ? exports
+      : undefined;
+
+  try {
+    return pickNodeTarget(target, conditions, pkg, subpath, 0) ?? undefined;
+  } catch (cause) {
+    if (cause instanceof InvalidTarget) return typeof cause.target === 'string' && !cause.viaUrl ? cause.target : undefined;
+    throw cause;
+  }
+}
+
+/** The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to load. */
+export function resolveNodeEntry(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+  const { refused } = pkg as PackageInfo & { readonly refused?: string };
+
+  if (refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), refused));
+  const resolved = selectNodeTarget(pkg, subpath, conditions);
+
+  return resolved ? resolve(pkg.dir, resolved) : undefined;
 }

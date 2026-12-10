@@ -68,6 +68,14 @@ describe('readFrameworkState', () => {
     ]);
   });
 
+  it('reads the package.json of an app that starts with a byte order mark', () => {
+    const root = app({ '@marmeon/core': '1.1.0' }, { '@marmeon/core': '1.1.0' });
+    const json = JSON.stringify({ name: 'app', dependencies: { '@marmeon/core': '1.1.0' } });
+
+    writeFileSync(join(root, 'package.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(json)]));
+    expect(readFrameworkState(root)).toMatchObject({ ok: true, version: { major: 1, minor: 1, patch: 0 } });
+  });
+
   it.each([
     '^1.1.0',
     '~1.1.0',

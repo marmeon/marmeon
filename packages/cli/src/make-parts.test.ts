@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { BUILT_IN } from './built-in.ts';
 import { CommandArgumentsError, type CommandClass, type CommandInput } from './command.ts';
+import { dependsOn } from './commands/make.ts';
 import { MakeFactoryCommand, MakeRepositoryCommand, MakeTableCommand } from './commands/make-parts.ts';
 
 const ALL = JSON.stringify({
@@ -118,6 +119,17 @@ describe.each(generators)('%s', (Command, name, record, file) => {
 
     expect(code).toBe(1);
     expect(readdirSync(outside)).toEqual([]);
+  });
+});
+
+describe('dependsOn', () => {
+  it('reads the package.json of an app that starts with a byte order mark', () => {
+    const root = app(null);
+    const json = JSON.stringify({ devDependencies: { '@marmeon/auth': 'workspace:*' } });
+
+    writeFileSync(join(root, 'package.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(json)]));
+    expect(dependsOn(root, '@marmeon/auth')).toBe(true);
+    expect(dependsOn(root, '@marmeon/table')).toBe(false);
   });
 });
 

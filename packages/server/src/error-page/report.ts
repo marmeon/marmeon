@@ -3,6 +3,7 @@ import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorCodeOf, type Application, type ErrorCode, type ErrorSolutions, type Redactor, type Solution } from '@marmeon/core';
 import type { RequestRecording } from './recorder-token.ts';
+import { packageJsonText } from '@marmeon/core/internal';
 
 /** Lines of code shown above and below the line of a frame. */
 export const SNIPPET_CONTEXT = 8;
@@ -365,7 +366,7 @@ export function framesOf(failure: Error, root: string, snippets: boolean): Stack
 
 function packageVersion(dir: string): { name?: string; version?: string } | undefined {
   try {
-    return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string; version?: string };
+    return JSON.parse(packageJsonText(readFileSync(join(dir, 'package.json')))) as { name?: string; version?: string };
   } catch {
     return undefined;
   }

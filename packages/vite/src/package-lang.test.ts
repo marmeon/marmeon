@@ -104,6 +104,15 @@ describe('virtual:marmeon/lang/<namespace>', () => {
     expect(code).toContain('import.meta.glob(["/lang/status/*.{js,ts}"');
   });
 
+  it('reads the package.json of an app that starts with a byte order mark', () => {
+    const manifest = `${String.fromCharCode(0xfeff)}${JSON.stringify({ name: 'app', dependencies: { 'status-board': '*' } })}`;
+    const bom = appWith(['status-board'], { ...pkg('status-board', 'status', { entry: true }), 'package.json': manifest });
+
+    expect(lang(bom, 'virtual:marmeon/lang/status')).toContain(
+      JSON.stringify(join(bom, 'node_modules/status-board/dist/lang/en.js')),
+    );
+  });
+
   it('is an error for a namespace no package declares together with an entry, and for one that is no namespace', () => {
     expect(() => lang(root, 'virtual:marmeon/lang/nope')).toThrow(/no package the app lists declares that namespace/);
     expect(() => lang(root, 'virtual:marmeon/lang/../x')).toThrow(/no package the app lists declares that namespace/);

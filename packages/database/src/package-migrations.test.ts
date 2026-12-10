@@ -812,6 +812,27 @@ describe('the classes of a package entry, with and without the test importer', (
     expect('classes' in read && [...read.classes].map((c) => (c as { name: string }).name)).toEqual(['Plain']);
   });
 
+  it('names no usable entry for an "exports" target Node reads as a URL, and imports neither file', async () => {
+    const marker = join(tempDir('marmeon-package-migrations-marker-'), 'loaded');
+    const code = (name: string) =>
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'x'); export class ${name} {}\n`;
+    const pkg = makePackage({ '%61.js': code('Encoded'), 'a.js': code('Plain') });
+    const real = realpathSync(pkg.dir);
+
+    expect(await exportedClasses({ ...pkg, dir: real, json: { exports: './%61.js' } }, real)).toEqual({
+      reason: 'its package.json names no usable entry',
+    });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('exports the classes of the file a list in "exports" takes after a target Node refuses', async () => {
+    const pkg = makePackage({ 'index.js': 'export class Plain {}\n' });
+    const real = realpathSync(pkg.dir);
+    const read = await exportedClasses({ ...pkg, dir: real, json: { exports: ['a.js', './index.js'] } }, real);
+
+    expect('classes' in read && [...read.classes].map((c) => (c as { name: string }).name)).toEqual(['Plain']);
+  });
+
   it('imports with its own import() without an importer: fresh classes after vi.resetModules()', async () => {
     const pkg = pkgOf();
     const first = (await exportedClasses(pkg, pkg.dir)) as { classes: Set<unknown> };

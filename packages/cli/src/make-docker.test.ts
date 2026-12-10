@@ -15,7 +15,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 const repo = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const bin = join(repo, 'packages/cli/bin/marmeon.js');
 
-function app(files: Record<string, string>): string {
+function app(files: Record<string, string | Buffer>): string {
   const root = realpathSync(tempDir('marmeon-docker-'));
 
   for (const [file, content] of Object.entries(files)) {
@@ -238,6 +238,14 @@ describe('marmeon make:docker', { timeout: 30_000 }, () => {
 
     expect(quiet.code).toBe(0);
     expect(quiet.stderr + quiet.stdout).not.toContain('git does not ignore it');
+  });
+
+  it('reads a package.json that starts with a byte order mark', () => {
+    const manifest = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ name: 'shop' }))]);
+    const inspected = inspectApp(app({ 'package.json': manifest, 'pnpm-lock.yaml': '' }));
+
+    if (typeof inspected === 'string') throw new Error(inspected);
+    expect(inspected.docker.name).toBe('shop');
   });
 
   it('pins the tested pnpm when the app names none — the version the repository runs', () => {

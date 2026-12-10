@@ -5,6 +5,7 @@ import { agentsBlock } from '../agents/block.ts';
 import { exists, unsafe } from '../agents/files.ts';
 import { installedTools } from '../agents/install.ts';
 import { syncAgents } from '../agents/sync.ts';
+import { packageJsonText } from '@marmeon/core/internal';
 
 /**
  * Keeps the block of `AGENTS.md` between the `marmeon:begin` and `marmeon:end` marks in step with the installed `marmeon` and with the skills and the MCP entry the app has, and
@@ -92,7 +93,7 @@ export class AgentsSyncCommand {
 /** The `name` of the app's `package.json`, for the title of a new `AGENTS.md`. */
 function appName(root: string): string | undefined {
   try {
-    const name = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: unknown }).name;
+    const name = (JSON.parse(packageJsonText(readFileSync(join(root, 'package.json')))) as { name?: unknown }).name;
 
     return typeof name === 'string' && name !== '' && !/[\r\n]/.test(name) ? name : undefined;
   } catch {

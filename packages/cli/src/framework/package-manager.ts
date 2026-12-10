@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { lenientPackageJsonText } from '@marmeon/core/internal';
 import { EXACT_VERSION, FRAMEWORK_NAME, readManifest } from './manifest.ts';
 import { readPnpmWorkspace } from './pnpm-workspace.ts';
 import type { Version } from './versions.ts';
@@ -40,6 +41,21 @@ function ancestors(root: string): string[] {
 }
 
 /**
+ * Whether the package.json `file` has a `workspaces` field, as a package manager reads it: bytes that are not UTF-8 do not hide it
+ * (npm, yarn and bun decode leniently), nor does a byte order mark (npm and bun drop it). A file that is missing or is no JSON declares none.
+ */
+function declaresWorkspaces(file: string): boolean {
+  try {
+    const manifest = JSON.parse(lenientPackageJsonText(readFileSync(file))) as unknown;
+
+    return typeof manifest === 'object' && manifest !== null && (manifest as { workspaces?: unknown }).workspaces !== undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && 'code' in error)) return false;
+    throw error;
+  }
+}
+
+/**
  * Why `root` is part of a workspace (or is the root of one), or `undefined`. The globs of a workspace are not evaluated: a package
  * manager may write the lockfile of the parent instead of the app's, so any workspace around the app, or an app that holds members, is refused.
  */
@@ -47,7 +63,7 @@ function workspaceProblem(root: string): string | undefined {
   const own = join(root, 'pnpm-workspace.yaml');
   const ownExists = existsSync(own);
 
-  if (readManifest(join(root, 'package.json'))?.workspaces !== undefined)
+  if (declaresWorkspaces(join(root, 'package.json')))
     return 'package.json has "workspaces", so this directory is the root of a workspace';
   if (ownExists) {
     const workspace = readPnpmWorkspace(own);
@@ -60,7 +76,7 @@ function workspaceProblem(root: string): string | undefined {
   for (const dir of ancestors(root)) {
     if (!ownExists && existsSync(join(dir, 'pnpm-workspace.yaml')))
       return `${join(dir, 'pnpm-workspace.yaml')} is in a parent directory — this app seems to be part of a workspace`;
-    if (readManifest(join(dir, 'package.json'))?.workspaces !== undefined)
+    if (declaresWorkspaces(join(dir, 'package.json')))
       return `${join(dir, 'package.json')} has "workspaces" — this app seems to be part of a workspace`;
   }
 
