@@ -5,6 +5,7 @@ import { MemoryLiveBackend } from './backend.ts';
 import { LiveStreamController } from './endpoint.ts';
 import { LiveHub } from './hub.ts';
 import { liveKeys, LiveTokens } from './signer.ts';
+import { collectRejections, sinks } from './test-helpers/log-sinks.ts';
 import { LiveStreamReader } from './test-stream.ts';
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent };
@@ -189,4 +190,62 @@ describe('LiveAuthorizer — asked at every connection of a stream', () => {
     expect(reader.events.map((each) => each.event)).toEqual(['hello', 'end']);
     expect(hub.size).toBe(1); // only the other session's stream is left
   });
+});
+
+describe('a logger that fails does not change the 503 of a stream that cannot start', () => {
+  const refused = async (controller: LiveStreamController) => {
+    const response = await controller.handle(request(`connection=tab-a-0001&${pair('team.1')}`));
+
+    expect([response.status, response.headers.get('retry-after')]).toEqual([503, '5']);
+  };
+
+  // The log line is throttled per process: each case moves the clock past every earlier line. The years only rise in file order
+  // (after the 2031 test above), so these cases stay after it and the file runs unshuffled.
+  it.each(sinks.map((sink, index) => ({ ...sink, year: 2040 + index })))(
+    'a logger whose error line $name still answers 503 with Retry-After when the sign-in cannot be checked, and leaves no rejection',
+    async ({ error, year }) => {
+      const hub = hubOf();
+
+      await hub.listen();
+      const logger = { error } as unknown as Logger;
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date(`${year}-01-01T00:00:00Z`));
+        const rejected = await collectRejections(() =>
+          refused(controllerOf(hub, undefined, { check: async () => Promise.reject(new Error('down')) }, logger)),
+        );
+
+        expect(rejected).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(hub.size).toBe(0);
+    },
+  );
+
+  it.each(sinks.map((sink, index) => ({ ...sink, year: 2050 + index })))(
+    'a logger whose error line $name still answers 503 with Retry-After when the authorizer throws, and leaves no rejection',
+    async ({ error, year }) => {
+      const hub = hubOf();
+
+      await hub.listen();
+      const logger = { error } as unknown as Logger;
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date(`${year}-01-01T00:00:00Z`));
+        const rejected = await collectRejections(() =>
+          refused(controllerOf(hub, { allows: () => Promise.reject(new Error('down')) }, undefined, logger)),
+        );
+
+        expect(rejected).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(hub.size).toBe(0);
+    },
+  );
 });

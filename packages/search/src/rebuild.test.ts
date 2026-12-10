@@ -16,6 +16,7 @@ import { SearchIndexes, type IndexInfo } from './registry.ts';
 import { IndexReader, lockDocuments, Search } from './search.ts';
 import { SearchIndex, type SearchDocument } from './search-index.ts';
 import { SyncSearchDocuments } from './sync-job.ts';
+import { MemoryDriver } from './test-helpers/memory-driver.ts';
 
 // search:rebuild under the hood: batches with checkpoints, resuming, the lock, the sweep of the database driver and the target and
 // swap of Meilisearch, with the job writing to both while a rebuild runs.
@@ -28,6 +29,9 @@ interface PageRow {
   published: boolean | number;
 }
 
+/** While set, `source()` reads a table that does not exist, as a database that fails after a write would. */
+const failing = { source: false };
+
 class PageIndex extends SearchIndex<PageRow> {
   static readonly index = 'pages';
   static readonly key = 'id';
@@ -35,6 +39,8 @@ class PageIndex extends SearchIndex<PageRow> {
   static readonly filters = ['audience'] as const;
 
   source(db: Database) {
+    if (failing.source) return (db as unknown as Connection<any>).selectFrom('pages_missing').select(['id' as never]) as never;
+
     return (db as unknown as Connection<{ pages: PageRow }>)
       .selectFrom('pages')
       .select(['id', 'slug', 'title', 'audience', 'published']);
@@ -52,6 +58,7 @@ class PageIndex extends SearchIndex<PageRow> {
 const closing: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
+  failing.source = false;
   for (const close of closing.splice(0)) await close();
 });
 
@@ -1534,6 +1541,38 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     expect(meili.titles(row!.target!)).toEqual(['Title 2']);
   });
 
+  it('deletes the documents of a batch from the target, not from the live index, when the read again fails on a driver with swap()', async () => {
+    const { app, db } = await start('sqlite');
+
+    await insertPages(db, 1, 2);
+    const meili = fakeMeilisearch();
+
+    // The live index holds stale documents of the batch's own keys; deleting from it would remove them.
+    meili.indexes.set(
+      'pages',
+      new Map([
+        [documentId(9), { id: documentId(9), key: 9, s_title: 'Live' }],
+        [documentId(1), { id: documentId(1), key: 1, s_title: 'Stale 1' }],
+        [documentId(2), { id: documentId(2), key: 2, s_title: 'Stale 2' }],
+      ]),
+    );
+    const upsert = meili.driver.upsert;
+
+    meili.driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      failing.source = true;
+    };
+
+    const error = await rejection(rebuilder(app, { driver: meili.driver }).rebuild(PageIndex, run(500)));
+
+    expect(error.message).toMatch(/pages_missing/);
+    const [row] = await rebuildRows(db);
+
+    expect(meili.titles(row!.target!)).toEqual([]);
+    expect(meili.titles('pages')).toEqual(['Live', 'Stale 1', 'Stale 2']);
+    expect(row).toMatchObject({ phase: 'copy', after: null });
+  });
+
   async function jobApp() {
     const { app, db } = await start('sqlite');
 
@@ -1559,6 +1598,51 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     await runRow(null);
     await job.handle({ index: 'pages', keys: [1] }, jobContext());
     expect(meili.driver.upserts.map((upsert) => upsert.index)).toEqual(['pages']);
+  });
+
+  it('deletes the documents of its write from the target and the index when the read again fails, and fails with that error', async () => {
+    const { meili, job, runRow } = await jobApp();
+
+    meili.indexes.set('pages', new Map());
+    meili.indexes.set('pages__rebuild_0a1b2c3d', new Map());
+    await runRow('pages__rebuild_0a1b2c3d');
+    const upsert = meili.driver.upsert;
+
+    meili.driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      if (index.name === 'pages') failing.source = true;
+    };
+
+    expect(await rejection(job.handle({ index: 'pages', keys: [1] }, jobContext()))).toMatchObject({
+      message: expect.stringMatching(/pages_missing/),
+    });
+    expect(meili.titles('pages')).toEqual([]);
+    expect(meili.titles('pages__rebuild_0a1b2c3d')).toEqual([]);
+  });
+
+  it('fails with an AggregateError of the read error and the delete error when the delete of the index fails too', async () => {
+    const { meili, job, runRow } = await jobApp();
+
+    meili.indexes.set('pages', new Map());
+    meili.indexes.set('pages__rebuild_0a1b2c3d', new Map());
+    await runRow('pages__rebuild_0a1b2c3d');
+    const upsert = meili.driver.upsert;
+    const down = new Error('driver down');
+
+    meili.driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      if (index.name === 'pages') failing.source = true;
+    };
+
+    meili.driver.delete = async () => {
+      throw down;
+    };
+
+    const error = await rejection(job.handle({ index: 'pages', keys: [1] }, jobContext()));
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors[1]).toBe(down);
+    expect(String((error as AggregateError).errors[0])).toMatch(/pages_missing/);
   });
 
   it('skips a target that a swap or a discard removed meanwhile, and still writes the index', async () => {
@@ -1647,7 +1731,7 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     };
 
     expect((await rejection(job.handle({ index: 'pages', keys: [1] }, jobContext()))).message).toBe(
-      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
+      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
     );
     expect(live).toBe(3);
     // The job deletes the document of the row that changed again, from the target as from the index; the next attempt reads it anew.
@@ -1677,6 +1761,28 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
 
     await job.handle({ index: 'pages', keys: [1] }, jobContext());
     expect(meili.titles('pages')).toEqual(['Changed']);
+  });
+});
+
+describe.each(drivers)('Rebuilder on a driver without swap() whose read again fails (%s)', (name) => {
+  it('deletes the documents the batch wrote when the read after the write fails, stops the run, and keeps the checkpoint before the batch', async () => {
+    const { app, db } = await start(name);
+
+    await insertPages(db, 1, 2);
+    const driver = new MemoryDriver('after-commit');
+    const upsert = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      failing.source = true;
+    };
+
+    const error = await rejection(rebuilder(app, { driver }).rebuild(PageIndex, run(500)));
+
+    expect(error.message).toMatch(/pages_missing/);
+    expect(await driver.documents('pages')).toEqual([]);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    expect(await rebuildRows(db)).toMatchObject([{ phase: 'copy', after: null, holder: null }]);
   });
 });
 

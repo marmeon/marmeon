@@ -12,6 +12,7 @@ import { monotonicNow } from './monotonic.ts';
 import { BroadcastTester } from './recorder.ts';
 import { RedisLiveBackend } from './redis.ts';
 import { liveKeys, LiveTokens } from './signer.ts';
+import { collectRejections, sinks } from './test-helpers/log-sinks.ts';
 import { LiveStreamReader } from './test-stream.ts';
 
 const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
@@ -1230,29 +1231,30 @@ describe('a backend that may have missed messages', () => {
     expect(warnings).toHaveLength(1);
   });
 
-  it('a logger that throws does not keep the streams from connecting again', async () => {
-    const logger: Logger = {
-      ...silent,
-      warn() {
-        throw new Error('the log is broken');
-      },
-    } as Logger;
-    const backend = new LosingBackend();
-    const hub = hubFor(backend, logger);
+  it.each(sinks)(
+    'a logger whose warn line $name does not keep the streams from connecting again, or reach the backend',
+    async ({ warn }) => {
+      const logger: Logger = { ...silent, warn } as Logger;
+      const backend = new LosingBackend();
+      const hub = hubFor(backend, logger);
 
-    await hub.listen();
-    const readers = [
-      await readerOf(hub, { connection: 'tab-a-0001' }),
-      await readerOf(hub, { connection: 'tab-b-0001', scope: 'session-b' }),
-    ];
+      await hub.listen();
+      const readers = [
+        await readerOf(hub, { connection: 'tab-a-0001' }),
+        await readerOf(hub, { connection: 'tab-b-0001', scope: 'session-b' }),
+      ];
 
-    await Promise.all(readers.map((reader) => reader.hello()));
-    // `outsideTransaction` runs the function as it is: the failure of the log goes on to the backend's caller, after the streams closed.
-    expect(() => backend.lost!()).toThrow('the log is broken');
-    await Promise.all(readers.map((reader) => reader.closed));
-    for (const reader of readers) reconnected(reader);
-    expect(hub.size).toBe(0);
-  });
+      await Promise.all(readers.map((reader) => reader.hello()));
+      const rejected = await collectRejections(async () => {
+        expect(() => backend.lost!()).not.toThrow();
+      });
+
+      expect(rejected).toEqual([]);
+      await Promise.all(readers.map((reader) => reader.closed));
+      for (const reader of readers) reconnected(reader);
+      expect(hub.size).toBe(0);
+    },
+  );
 
   it('a stream that is still opening when the loss comes connects again, without ever saying hello', async () => {
     const backend = new LosingBackend();
@@ -1574,6 +1576,89 @@ describe('the Broadcaster — after the commit, never in a rollback', () => {
     await new LiveBroadcaster({ backend: () => failing, connection: undefined, logger }).refresh('users.1');
     expect(errors).toEqual(['A live hint on "users.1" could not be sent']);
   });
+});
+
+describe('a logger that fails does not change what a stream or a hint ends in', () => {
+  it.each(sinks)(
+    "a logger whose warn line $name still refuses the session's extra stream with 429, and leaves no rejection",
+    async ({ warn }) => {
+      const logger: Logger = { ...silent, warn } as Logger;
+      const hub = new LiveHub(
+        new MemoryLiveBackend(),
+        { heartbeatSeconds: 20, retryMs: 3000, maxStreams: 100, maxStreamsPerSession: 1 },
+        logger,
+        undefined,
+        new Redactor(),
+      );
+
+      cleanups.push(() => hub.close());
+      await hub.listen();
+      const first = new LiveStreamReader(await hub.open({ channels: ['users.1'], scope: ADA, connection: 'tab-a-0001' }));
+
+      cleanups.push(() => first.close());
+      const rejected = await collectRejections(async () => {
+        const refused = await hub.open({ channels: ['users.1'], scope: ADA, connection: 'tab-b-0001' });
+
+        expect(refused.status).toBe(429);
+      });
+
+      expect(rejected).toEqual([]);
+    },
+  );
+
+  it.each(sinks)(
+    'a logger whose error line $name still answers 503 when the stream cannot start, and leaves no rejection',
+    async ({ error }) => {
+      const logger: Logger = { ...silent, error } as Logger;
+      const memory = new MemoryLiveBackend();
+      const failing: LiveBackend = {
+        refresh: (...args) => memory.refresh(...args),
+        end: (scope) => memory.end(scope),
+        seqs: async () => Promise.reject(new Error('down')),
+        listen: (listener) => memory.listen(listener),
+        close: () => memory.close(),
+      };
+      const hub = new LiveHub(
+        failing,
+        { heartbeatSeconds: 20, retryMs: 3000, maxStreams: 100 },
+        logger,
+        undefined,
+        new Redactor(),
+      );
+
+      cleanups.push(() => hub.close());
+      const rejected = await collectRejections(async () => {
+        const response = await hub.open({ channels: ['users.1'], scope: ADA, connection: 'tab-a-0001' });
+
+        expect(response.status).toBe(503);
+        expect(hub.size).toBe(0);
+      });
+
+      expect(rejected).toEqual([]);
+    },
+  );
+
+  it.each(sinks)(
+    'a logger whose error line $name does not fail refresh() of a hint that could not be sent, and leaves no rejection',
+    async ({ error }) => {
+      const logger: Logger = { ...silent, error } as Logger;
+      const memory = new MemoryLiveBackend();
+      const failing: LiveBackend = {
+        refresh: async () => Promise.reject(new Error('down')),
+        end: (scope) => memory.end(scope),
+        seqs: (channels) => memory.seqs(channels),
+        listen: (listener) => memory.listen(listener),
+        close: () => memory.close(),
+      };
+      const rejected = await collectRejections(async () => {
+        await expect(
+          new LiveBroadcaster({ backend: () => failing, connection: undefined, logger }).refresh('users.1'),
+        ).resolves.toBeUndefined();
+      });
+
+      expect(rejected).toEqual([]);
+    },
+  );
 });
 
 describe('a heartbeat keeps a stream alive behind a proxy with an idle timeout', () => {

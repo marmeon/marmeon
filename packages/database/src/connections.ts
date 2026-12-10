@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { Redactor, TransactionError, token, type Application, type Logger } from '@marmeon/core';
 import {
   bindTransaction,
+  guardedLog,
   messageBase,
   publishEnded,
   rollBackOnErr,
@@ -469,13 +470,16 @@ export class Connections {
               await sql`select 1`.execute(this.get('default'));
             },
           }),
+      // The metadata check rethrows what this throws: a logger that fails must not leave the connection never ready.
       ahead: (migrations) =>
-        this.#logger.info(
-          'The database has migrations this version of the code does not know (a deploy in progress, or a newer release elsewhere); it keeps running with the schema it knows',
-          {
-            connection: name,
-            migrations: migrations.join(', '),
-          },
+        guardedLog(() =>
+          this.#logger.info(
+            'The database has migrations this version of the code does not know (a deploy in progress, or a newer release elsewhere); it keeps running with the schema it knows',
+            {
+              connection: name,
+              migrations: migrations.join(', '),
+            },
+          ),
         ),
     };
   }
@@ -513,24 +517,31 @@ export class Connections {
           url: options.url,
           name,
           poolMax: options.poolMax,
-          onIdleError: (error) =>
-            this.#logger.warn('An idle database connection failed; the pool replaces it', {
-              error: this.#redactor.text(error.message),
-            }),
+          onIdleError: (error) => this.#idleFailed(error),
         });
       case 'mysql':
         return createMysqlDialect({
           url: options.url,
           name,
           poolMax: options.poolMax,
-          onIdleError: (error) =>
-            this.#logger.warn('An idle database connection failed; the pool replaces it', {
-              error: this.#redactor.text(error.message),
-            }),
+          onIdleError: (error) => this.#idleFailed(error),
         });
       default:
         return unknownDriver(options);
     }
+  }
+
+  /**
+   * Logs a failure of an idle connection (the server ended it, the network dropped it). It runs in the driver's `error` listener, where a
+   * throw would be an uncaught exception and a rejected promise an unhandled rejection, so the app's logger is guarded (as it is wherever
+   * this class logs inside a driver's or Kysely's call).
+   */
+  #idleFailed(error: Error): void {
+    guardedLog(() =>
+      this.#logger.warn('An idle database connection failed; the pool replaces it', {
+        error: this.#redactor.text(error.message),
+      }),
+    );
   }
 
   /** @internal — the file of a SQLite connection as the app opens it; `undefined` for an in-memory database and for Postgres. */
@@ -554,11 +565,14 @@ export class Connections {
     };
 
     // Parameters stay out of the log line — they may hold password hashes or tokens.
-    this.#logger.debug(query.error ? 'Query failed' : 'Query', {
-      connection,
-      sql: query.sql,
-      durationMs: Math.round(query.durationMs * 100) / 100,
-    });
+    // Kysely awaits this hook after the query ran: a logger that throws would report a finished query as failed, one that rejects an unhandled rejection.
+    guardedLog(() =>
+      this.#logger.debug(query.error ? 'Query failed' : 'Query', {
+        connection,
+        sql: query.sql,
+        durationMs: Math.round(query.durationMs * 100) / 100,
+      }),
+    );
     for (const listener of this.#listeners) listener(query);
     // Called where the query was awaited: the request's or job's context is the current one.
     if (this.#app && queries.hasSubscribers) {

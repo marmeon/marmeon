@@ -6,6 +6,7 @@ import {
   escapesRoot,
   findPackage,
   newestMigration,
+  parsePackageJson,
   printable,
   stampsBehind,
   withCode,
@@ -491,18 +492,21 @@ function planOne(
   };
 }
 
-/** The package whose own command plans: its name and directory, read from there and not from the app's dependencies. */
+/**
+ * The package whose own command plans: its name, directory and package.json, read from there and not from the app's dependencies.
+ * The package.json is read once (its `main` and `exports` the way Node reads them), and the name comes from that same read.
+ */
 interface Own {
   readonly name: string;
   readonly dir: string;
+  readonly json: Package['json'];
   readonly Provider: ServiceProviderClass;
 }
 
 /** The migrations the service provider of the package `own` declares for it; its files count as shipped by it for the collision check. */
 async function ownEntry(context: Context, own: Own): Promise<Entry> {
   try {
-    const dir = realpathSync.native(own.dir);
-    const pkg: Package = { name: own.name, dir, json: JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) };
+    const pkg: Package = { name: own.name, dir: realpathSync.native(own.dir), json: own.json };
     const assigned = await assignMigrations([pkg], migrationDeclarations([own.Provider]));
     const read = assigned.results.get(pkg)!;
 
@@ -1163,17 +1167,24 @@ export async function publishOwnMigrations(
   providers: readonly ServiceProviderClass[],
 ): Promise<number> {
   const input: CommandInput = { ...raw, output: safe(raw.output) };
-  let dir: string;
-  let name: unknown;
-
-  try {
-    dir = fileURLToPath(packageRoot);
-    name = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown }).name;
-  } catch {
+  const unreadable = () => {
     input.output.error('The package.json of the package that runs this command cannot be read.');
 
     return 1;
+  };
+  let dir: string;
+  let json: Package['json'] | undefined;
+
+  try {
+    dir = fileURLToPath(packageRoot);
+    json = parsePackageJson(readFileSync(join(dir, 'package.json'), 'utf8'));
+  } catch {
+    return unreadable();
   }
+
+  // JSON that is no object (null, a list) is no package.json either.
+  if (json === undefined) return unreadable();
+  const name: unknown = json.name;
 
   if (typeof name !== 'string' || !PACKAGE_NAME.test(name)) {
     input.output.error('The package.json of the package that runs this command has no valid package name.');
@@ -1183,7 +1194,7 @@ export async function publishOwnMigrations(
 
   const module = typeof input.options.module === 'string' ? input.options.module : undefined;
   const { plans, refusals, warnings } = await planPublish(input.root, [Provider, ...providers], [name], module, {
-    own: { name, dir, Provider },
+    own: { name, dir, json, Provider },
   });
 
   for (const warning of warnings) input.output.warn(warning);

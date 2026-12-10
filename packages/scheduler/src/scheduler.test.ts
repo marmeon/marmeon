@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { Cache, CacheServiceProvider } from '@marmeon/cache';
+import { Cache, CacheServiceProvider, type LockStore } from '@marmeon/cache';
 import { CACHE_MIGRATION, MemoryStore, StoreCache } from '@marmeon/cache/internal';
 import { CliServiceProvider, DevProcesses, type CommandInput } from 'marmeon';
 import { CommandRegistry } from 'marmeon/internal';
@@ -1271,6 +1271,454 @@ describe('withoutOverlapping', () => {
     gate.open();
     expect((await next!.done).outcome).toBe('ran');
     await app.shutdown();
+  });
+
+  /** The locks of `shared`, with the names asked for recorded and `lock`/`unlock` replaceable by a test that wants the store to hang or fail. */
+  function locksOf(
+    shared: MemoryStore,
+    hooks: {
+      lock?: (name: string, take: () => Promise<boolean>) => Promise<boolean>;
+      unlock?: (name: string, free: () => Promise<boolean>) => Promise<boolean>;
+    } = {},
+  ) {
+    const asked: string[] = [];
+    const store: LockStore = {
+      lock: (name, owner, expires) => {
+        asked.push(name);
+        const take = () => shared.lock(name, owner, expires);
+
+        return hooks.lock ? hooks.lock(name, take) : take();
+      },
+      unlock: (name, owner) => {
+        const free = () => shared.unlock(name, owner);
+
+        return hooks.unlock ? hooks.unlock(name, free) : free();
+      },
+      forceUnlock: (name) => shared.forceUnlock(name),
+      lockOwner: (name) => shared.lockOwner(name),
+    };
+
+    return { store, asked };
+  }
+
+  it('a run still in its when() filter when the scheduler stops never asks the store for its overlap lock', async () => {
+    const shared = new MemoryStore();
+    const { store, asked } = locksOf(shared);
+    const filter = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const events: ScheduledTaskEvent[] = [];
+    const tasks = defineSchedule(
+      (s) =>
+        void s
+          .call(CountRun)
+          .everyMinute()
+          .name('count')
+          .withoutOverlapping()
+          .when(async () => {
+            entered.resolve();
+            await filter.promise;
+
+            return true;
+          }),
+    );
+    const one = await boot(tasks, {
+      cache: new StoreCache({ store: shared, locks: store }),
+      listeners: [listen(ScheduledTaskEvent, (event) => void events.push(event))],
+    });
+    const [run] = (await one.scheduler.tick(one.clock.now())).runs;
+
+    await entered.promise;
+    await one.scheduler.releaseHeld();
+    filter.resolve();
+    const result = await run!.done;
+
+    expect(result).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+    expect(one.runs.count('count')).toBe(0);
+    expect(asked.filter((name) => name.includes('schedule:overlap:count'))).toEqual([]);
+    expect(await shared.lockOwner('schedule:overlap:count')).toBeUndefined();
+    expect(events.filter((event) => event instanceof ScheduledTaskSkipped)).toMatchObject([
+      { task: 'count', skipped: 'overlapping' },
+    ]);
+    await one.app.shutdown();
+  });
+
+  it('releaseHeld waits for an overlap lock being taken and frees it: the run skips, no lock outlives the stop', async () => {
+    const shared = new MemoryStore();
+    const answer = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    // The store takes the lock at once but answers late: the run stands in `get()` when the scheduler stops.
+    const { store } = locksOf(shared, {
+      lock: async (_name, take) => {
+        const taken = await take();
+
+        asked.resolve();
+        await answer.promise;
+
+        return taken;
+      },
+    });
+    const one = await boot(
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }) },
+    );
+    const [run] = (await one.scheduler.tick(one.clock.now())).runs;
+
+    await asked.promise;
+    expect(await shared.lockOwner('schedule:overlap:count')).toBeDefined();
+    let released = false;
+    const releasing = one.scheduler.releaseHeld().then(() => (released = true));
+
+    // Settle everything that can settle without the store's answer.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released).toBe(false);
+    answer.resolve();
+    await releasing;
+
+    expect(await shared.lockOwner('schedule:overlap:count')).toBeUndefined();
+    expect(await run!.done).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+    expect(one.runs.count('count')).toBe(0);
+    await one.app.shutdown();
+  });
+
+  /** Task `a` holds its overlap lock (its action waits for the gate); the store hangs on the lock of task `b` until `answer`. */
+  async function holdingAndHanging(
+    onAnswer: () => Promise<boolean>,
+    unlock?: (name: string, free: () => Promise<boolean>) => Promise<boolean>,
+  ) {
+    const shared = new MemoryStore();
+    const answer = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { store } = locksOf(shared, {
+      lock: async (name, take) => {
+        if (!name.includes('schedule:overlap:b')) return take();
+        const taken = await take();
+
+        asked.resolve();
+        await answer.promise;
+
+        return taken && (await onAnswer());
+      },
+      ...(unlock ? { unlock } : {}),
+    });
+    const one = await boot(
+      defineSchedule((s) => {
+        s.call(SlowTask).everyMinute().name('a').withoutOverlapping();
+        s.call(CountRun).everyMinute().name('b').withoutOverlapping();
+      }),
+      { cache: new StoreCache({ store: shared, locks: store }) },
+    );
+    const { runs } = await one.scheduler.tick(one.clock.now());
+
+    await vi.waitFor(() => expect(one.gate.running).toBe(1));
+    await asked.promise;
+
+    return { one, shared, answer, runs };
+  }
+
+  it('releaseHeld frees the locks of runs that hold theirs while another lock request still hangs', async () => {
+    const { one, shared, answer, runs } = await holdingAndHanging(async () => true);
+    let released = false;
+    const releasing = one.scheduler.releaseHeld().then(() => (released = true));
+
+    await vi.waitFor(async () => expect(await shared.lockOwner('schedule:overlap:a')).toBeUndefined());
+    expect(released).toBe(false);
+    answer.resolve();
+    await releasing;
+
+    one.gate.open();
+    expect((await Promise.all(runs.map((run) => run.done))).map((result) => result.outcome).sort()).toEqual(['ran', 'skipped']);
+    expect(await shared.lockOwner('schedule:overlap:b')).toBeUndefined();
+    await one.app.shutdown();
+  });
+
+  it('releaseHeld resolves and frees what is held when a lock request that it waits for fails; the run fails and its lock is freed', async () => {
+    const { one, shared, answer, runs } = await holdingAndHanging(() => Promise.reject(new Error('connection lost')));
+    const releasing = one.scheduler.releaseHeld();
+
+    answer.resolve();
+    await releasing;
+
+    expect(await shared.lockOwner('schedule:overlap:a')).toBeUndefined();
+    expect(await shared.lockOwner('schedule:overlap:b')).toBeUndefined();
+    one.gate.open();
+    expect((await Promise.all(runs.map((run) => run.done))).map((result) => result.outcome).sort()).toEqual(['failed', 'ran']);
+    await one.app.shutdown();
+  });
+
+  it('a lock the store set before it failed is freed, and the run fails without a retry', async () => {
+    const shared = new MemoryStore();
+    const { store, asked } = locksOf(shared, {
+      lock: async (_name, take) => {
+        await take();
+
+        throw new Error('connection lost');
+      },
+    });
+    const one = await boot(
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }) },
+    );
+    const [run] = (await one.scheduler.tick(one.clock.now())).runs;
+
+    expect(await run!.done).toMatchObject({ outcome: 'failed' });
+    expect(asked.filter((name) => name.includes('schedule:overlap:count'))).toHaveLength(1);
+    expect(one.runs.count('count')).toBe(0);
+    expect(await shared.lockOwner('schedule:overlap:count')).toBeUndefined();
+    await one.app.shutdown();
+  });
+
+  it('a lock that cannot be given back while the scheduler stops is logged, and the run still skips', async () => {
+    const shared = new MemoryStore();
+    const answer = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { store } = locksOf(shared, {
+      lock: async (_name, take) => {
+        const taken = await take();
+
+        asked.resolve();
+        await answer.promise;
+
+        return taken;
+      },
+      unlock: () => Promise.reject(new Error('connection lost')),
+    });
+    const one = await boot(
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }) },
+    );
+    const [run] = (await one.scheduler.tick(one.clock.now())).runs;
+
+    await asked.promise;
+    const releasing = one.scheduler.releaseHeld();
+
+    answer.resolve();
+    await releasing;
+
+    expect(await run!.done).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+    expect(one.log.entries).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        message: 'The lock schedule:overlap:count could not be freed: it may stay until it expires',
+      }),
+    );
+    await one.app.shutdown();
+  });
+
+  const unanswered = (entries: readonly { level: string; message: string }[]) =>
+    entries.filter((entry) => entry.level === 'warn' && entry.message.includes('did not answer'));
+
+  it('releaseHeld stops waiting for a lock request that never answers, frees the other locks and says so; a lock that comes late goes back', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { one, shared, answer, runs } = await holdingAndHanging(async () => true);
+      let resolved = false;
+      const releasing = one.scheduler.releaseHeld().then(() => (resolved = true));
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(unanswered(one.log.entries)).toEqual([]);
+      expect(await shared.lockOwner('schedule:overlap:a')).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resolved, 'releaseHeld still waits for the lock request that never answers').toBe(true);
+      await releasing;
+      expect(unanswered(one.log.entries)).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining(
+            '1 lock request (schedule:overlap:b) did not answer within 2000 ms: a lock it still gets is given back',
+          ),
+        }),
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // The request answers after the stop: the run still gives the lock back and skips.
+      answer.resolve();
+      one.gate.open();
+      expect((await Promise.all(runs.map((run) => run.done))).map((result) => result.outcome).sort()).toEqual(['ran', 'skipped']);
+      expect(await shared.lockOwner('schedule:overlap:b')).toBeUndefined();
+      await one.app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releaseHeld stops waiting for a release() that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { one, answer, runs } = await holdingAndHanging(
+        async () => true,
+        (name, free) => (name.includes('schedule:overlap:a') ? new Promise<boolean>(() => {}) : free()),
+      );
+      let resolved = false;
+      const releasing = one.scheduler.releaseHeld().then(() => (resolved = true));
+
+      answer.resolve();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(resolved, 'releaseHeld still waits for the release() that never answers').toBe(true);
+      await releasing;
+      expect(unanswered(one.log.entries)).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining(
+            '1 release (schedule:overlap:a) did not answer within 2000 ms: the lock stays until it expires',
+          ),
+        }),
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+      // The run of `a` ends in the hanging release(): only the run that skipped is awaited.
+      expect(await runs[1]!.done).toMatchObject({
+        outcome: 'skipped',
+        skipped: 'overlapping',
+      });
+      one.gate.open();
+      await one.app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releaseHeld that settles within the bound logs no warning and leaves no timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { one, answer, runs } = await holdingAndHanging(async () => true);
+      const releasing = one.scheduler.releaseHeld();
+
+      answer.resolve();
+      await releasing;
+      expect(unanswered(one.log.entries)).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      one.gate.open();
+      await Promise.all(runs.map((run) => run.done));
+      await one.app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a stopping scheduler leaves the minute of an onOneServer() task to a scheduler that stays', async () => {
+    const shared = new MemoryStore();
+    const filter = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const define = (when: () => Promise<boolean>) =>
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').onOneServer().withoutOverlapping().when(when));
+    const cache = () => new StoreCache({ store: shared, locks: shared });
+    const recorded = locksOf(shared);
+    const stopping = await boot(
+      define(async () => {
+        entered.resolve();
+        await filter.promise;
+
+        return true;
+      }),
+      { cache: new StoreCache({ store: shared, locks: recorded.store }) },
+    );
+    const staying = await boot(
+      define(async () => true),
+      { cache: cache(), env: {} },
+    );
+    const [early] = (await stopping.scheduler.tick(START)).runs;
+
+    await entered.promise;
+    await stopping.scheduler.releaseHeld();
+    filter.resolve();
+    expect(await early!.done).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+    // The stopping scheduler never asked for the minute, so there is nothing to give back: it did not even touch it.
+    expect(recorded.asked.filter((name) => name.startsWith('schedule:count:'))).toEqual([]);
+
+    const [late] = (await staying.scheduler.tick(START)).runs;
+
+    expect(await late!.done).toMatchObject({ outcome: 'ran' });
+    expect(stopping.runs.count('count') + staying.runs.count('count')).toBe(1);
+    expect(staying.runs.count('count')).toBe(1);
+    await stopping.app.shutdown();
+    await staying.app.shutdown();
+  });
+
+  it('releaseHeld says which held lock could not be freed, and still resolves', async () => {
+    const { one, answer, runs } = await holdingAndHanging(
+      async () => true,
+      (name, free) => (name.includes('schedule:overlap:a') ? Promise.reject(new Error('connection lost')) : free()),
+    );
+    const releasing = one.scheduler.releaseHeld();
+
+    answer.resolve();
+    await releasing;
+
+    expect(one.log.entries).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        message: 'The lock schedule:overlap:a could not be freed: it may stay until it expires',
+      }),
+    );
+    one.gate.open();
+    await Promise.all(runs.map((run) => run.done));
+    await one.app.shutdown();
+  });
+
+  it('a run of a stopping scheduler that holds the minute of onOneServer() gives it back, so a scheduler that stays can run it', async () => {
+    const shared = new MemoryStore();
+    const answer = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { store } = locksOf(shared, {
+      lock: async (name, take) => {
+        if (!name.includes('schedule:overlap:count')) return take();
+        const taken = await take();
+
+        asked.resolve();
+        await answer.promise;
+
+        return taken;
+      },
+    });
+    const define = () =>
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').onOneServer().withoutOverlapping());
+    const stopping = await boot(define(), { cache: new StoreCache({ store: shared, locks: store }) });
+    const staying = await boot(define(), { cache: new StoreCache({ store: shared, locks: shared }), env: {} });
+    const [early] = (await stopping.scheduler.tick(START)).runs;
+
+    await asked.promise;
+    expect(await shared.lockOwner('schedule:count:2026-10-05T10:00')).toBeDefined();
+    const releasing = stopping.scheduler.releaseHeld();
+
+    answer.resolve();
+    await releasing;
+
+    expect(await early!.done).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+    expect(await shared.lockOwner('schedule:count:2026-10-05T10:00')).toBeUndefined();
+    const [late] = (await staying.scheduler.tick(START)).runs;
+
+    expect(await late!.done).toMatchObject({ outcome: 'ran' });
+    expect(stopping.runs.count('count')).toBe(0);
+    await stopping.app.shutdown();
+    await staying.app.shutdown();
+  });
+
+  it('a stop that comes while the onOneServer() lock is being asked for keeps the run from asking for its overlap lock', async () => {
+    const shared = new MemoryStore();
+    const answer = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { store, asked: names } = locksOf(shared, {
+      lock: async (name, take) => {
+        if (!name.startsWith('schedule:count:')) return take();
+        const taken = await take();
+
+        asked.resolve();
+        await answer.promise;
+
+        return taken;
+      },
+    });
+    const one = await boot(
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').onOneServer().withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }) },
+    );
+    const [run] = (await one.scheduler.tick(START)).runs;
+
+    await asked.promise;
+    await one.scheduler.releaseHeld();
+    answer.resolve();
+
+    expect(await run!.done).toMatchObject({ outcome: 'skipped', skipped: 'overlapping' });
+    expect(names.filter((name) => name.includes('schedule:overlap:count'))).toEqual([]);
+    expect(await shared.lockOwner('schedule:count:2026-10-05T10:00')).toBeUndefined();
+    await one.app.shutdown();
   });
 });
 

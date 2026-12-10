@@ -63,8 +63,9 @@ export class ScheduledTaskFailed extends ScheduledTaskEvent {
 
 /**
  * The task was due but did not run: `filter` (its `when()`/`skip()` said no), `other-server` (`onOneServer()`: another
- * scheduler took the minute), `overlapping` (`withoutOverlapping()`: its last run still runs), `job-waiting` (`s.job()`:
- * the job queued last time still waits — after `ScheduledTaskStarting`).
+ * scheduler took the minute), `overlapping` (`withoutOverlapping()`: its last run still runs, or `schedule:work` runs out
+ * of `--stop-timeout` while this run has not taken its lock), `job-waiting` (`s.job()`: the job queued last time still
+ * waits — after `ScheduledTaskStarting`).
  */
 export class ScheduledTaskSkipped extends ScheduledTaskEvent {
   readonly #event = true;

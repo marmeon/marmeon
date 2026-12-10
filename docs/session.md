@@ -264,7 +264,11 @@ from `@marmeon/session`: the stores index sessions by it, which is how a user's 
 compares the version the request read. When another request wrote the session in between, the store reads it again and applies
 this request's changes key by key: what this request changed wins, everything else stays. Flash messages are merged by their ids,
 so none is lost and none comes back. A request that loses 64 races in a row saves nothing and logs a warning that names the
-route. So does one that is still losing after 10 seconds — after 2 seconds on a `block()` route, where a request holds the lock of its session until it has saved, and a flood must not keep the lock that long.
+route. So does one that is still losing after 10 seconds. On a route without `block()` the request answers as usual. A
+`block()` request answers 500 when it gives up (after 64 lost rounds, or after 2 seconds, where the request holds the lock of its session until it has saved and a flood must not keep the lock that long). It answers 500 too when another request
+rewrote the session in a form it cannot read, a newer format during a rollout for one. The error it reports names the route. The
+answer is that of any failed save (see [when saving a sign-in or sign-out fails](#when-saving-a-sign-in-or-sign-out-fails)). Only
+the saving of the session is lost: what the route did otherwise, in the database for one, stays.
 
 What this does not do is add up. Two requests that read a counter and write it back plus one both write the same number. A route
 that reads the session, decides and writes it back needs `block()`.
@@ -334,7 +338,7 @@ A write can still land after the lock ended in these cases. The version check th
 
 The lock also lives as long as the request does, while the request is still reading its body. Someone who holds a session cookie can keep that session's blocked routes busy by sending a body slowly, until the server's request timeout (about 300 seconds) ends the request. The other blocked requests of that session answer 423 meanwhile.
 
-A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, so a flood of requests does not hold the lock of its session for long: its changes are not saved and a warning names the route.
+A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, so a flood of requests does not hold the lock of its session for long. Its changes to the session are not saved and it answers 500, and the error it reports names the route. The session cookie stays, the cookies the request bound to the session expire, and the answer is private. The warning is for routes without `block()`.
 
 ## Signing out while requests run
 

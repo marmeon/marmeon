@@ -32,6 +32,17 @@ class PageIndex extends SearchIndex<PageRow> {
   }
 }
 
+/** While set, `RereadFailingPageIndex` reads a table that does not exist: the real error of the server, after a write. */
+const failing = { source: false };
+
+class RereadFailingPageIndex extends PageIndex {
+  override source(db: Database) {
+    if (failing.source) return (db as unknown as Connection<any>).selectFrom('pages_missing').select(['id' as never]) as never;
+
+    return super.source(db);
+  }
+}
+
 /** What runs before the lock statement of each key of a batch of `HookedPageIndex`. */
 let beforeLock: ((key: unknown) => Promise<void>) | undefined;
 
@@ -511,6 +522,30 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
       await other.destroy();
     }
   }, 60_000);
+
+  it('deletes the documents of a batch whose read after the write fails with the error of the server, and keeps the checkpoint before it', async () => {
+    await insertPages(2);
+    const driver = new MemoryDriver('queue');
+    const upsert = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      failing.source = true;
+    };
+
+    try {
+      const { rebuilder } = mysqlRebuilder(database.connections, [RereadFailingPageIndex], { driver });
+
+      await expect(rebuilder.rebuild(RereadFailingPageIndex, run(10))).rejects.toThrow(/pages_missing/);
+    } finally {
+      failing.source = false;
+    }
+
+    expect(await driver.documents('pages')).toEqual([]);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    expect((await rowsOf(db())).map((row) => row.after)).toEqual([null]);
+  });
+
   describe('a driver that writes in the transaction', () => {
     // A test double that keeps its documents in memory and says it writes in the transaction, which is what makes a batch lock.
     class TransactionDriver extends MemoryDriver {

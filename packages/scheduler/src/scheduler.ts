@@ -38,6 +38,9 @@ export const ONE_SERVER_SECONDS = 3600;
  */
 export const JOB_UNIQUE_FOR = 3600;
 
+/** How long `releaseHeld()` waits for lock requests that do not answer; the same grace `schedule:work` gives the exit. */
+const RELEASE_WAIT_MS = 2000;
+
 const runs = channels.tracing('schedule.task');
 
 /** A task of the schedule, ready to run. */
@@ -193,6 +196,10 @@ export class Scheduler {
   #tasks: readonly Task[] | undefined;
   /** Overlap locks of runs in progress — freed when the process must stop before they end. */
   readonly #held = new Set<Lock>();
+  /** Overlap locks being taken right now: `releaseHeld()` waits for them, so none is taken behind its back. */
+  readonly #acquiring = new Map<Promise<unknown>, Lock>();
+  /** Counts the `releaseHeld()` calls: a run that began before one never takes its overlap lock after it. */
+  #stops = 0;
 
   /** @internal Built by the container. */
   constructor(container: Container, app: Application, config: ScheduleConfig, clock: Clock, logger: Logger) {
@@ -497,12 +504,76 @@ export class Scheduler {
     return `${kinds.join('/')} ${kinds.length === 1 ? 'locks' : 'lock'} in CACHE_DRIVER=${driver}: ${scope} Tasks: ${locking.map((task) => this.#redactor.text(task.name)).join(', ')}`;
   }
 
-  /** @internal Frees the overlap locks of runs still going — when the process stops before they end (they end with it). */
-  async releaseHeld(): Promise<void> {
+  /**
+   * @internal Frees the overlap locks of runs still going — when the process stops before they end (they end with it). A
+   * run that began earlier and has not taken its lock yet (a slow `when()`, a slow lock store) skips instead of taking it,
+   * and this waits for the lock requests already under way, so that no such run holds a lock once it resolves — unless the
+   * wait (`waitMs`, 2 seconds) ends first: a store that does not answer cannot hold the stop. A lock that cannot be freed
+   * (the store fails, or does not answer) stays until it expires; both are logged as a warning. A lock that a request
+   * still gets after the wait is given back if that comes before the process ends.
+   */
+  async releaseHeld(waitMs: number = RELEASE_WAIT_MS): Promise<void> {
+    this.#stops++;
     const locks = [...this.#held];
 
     this.#held.clear();
-    await Promise.all(locks.map((lock) => lock.release().catch(() => false)));
+    const requests = new Set<Lock>();
+    const releases = new Set<Lock>();
+    const track = (work: Promise<unknown>, lock: Lock, pending: Set<Lock>) => {
+      pending.add(lock);
+
+      return work.then(
+        () => void pending.delete(lock),
+        () => void pending.delete(lock),
+      );
+    };
+    const settled = Promise.all([
+      ...[...this.#acquiring].map(([work, lock]) => track(work, lock, requests)),
+      ...locks.map((lock) => track(this.#free(lock), lock, releases)),
+    ]);
+    let timer: NodeJS.Timeout | undefined;
+    // Not unref'd: when the hanging call holds no handle, this timer is what keeps the process alive until the warning and
+    // the shutdown after it. It is cleared below, so it lives `waitMs` at most.
+    const expired = new Promise<'expired'>((resolve) => {
+      timer = setTimeout(() => resolve('expired'), waitMs);
+    });
+
+    try {
+      if ((await Promise.race([settled.then(() => 'settled' as const), expired])) === 'expired') {
+        // Built inside the try: an app's redaction pattern that throws must not keep the stop from going on.
+        try {
+          const named = (pending: Set<Lock>, one: string, many: string) =>
+            `${pending.size} ${pending.size === 1 ? one : many} (${[...pending].map((lock) => this.#redactor.text(lock.name)).join(', ')})`;
+          const parts: string[] = [];
+
+          if (requests.size > 0)
+            parts.push(
+              `${named(requests, 'lock request', 'lock requests')} did not answer within ${waitMs} ms: a lock ${requests.size === 1 ? 'it' : 'they'} still get${requests.size === 1 ? 's' : ''} is given back if that comes before the process ends and its release answers, otherwise it stays until it expires`,
+            );
+          if (releases.size > 0)
+            parts.push(
+              `${named(releases, 'release', 'releases')} did not answer within ${waitMs} ms: ${releases.size === 1 ? 'the lock stays' : 'the locks stay'} until ${releases.size === 1 ? 'it expires' : 'they expire'}`,
+            );
+          this.#logger.warn(`The scheduler stopped without waiting any longer: ${parts.join('; ')}`);
+        } catch {}
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Gives `lock` back after a stop or a failed request. A store that fails here leaves it until it expires: the log says so,
+   * and a logger that throws changes nothing.
+   */
+  async #free(lock: Lock): Promise<void> {
+    try {
+      await lock.release();
+    } catch {
+      try {
+        this.#logger.warn(`The lock ${this.#redactor.text(lock.name)} could not be freed: it may stay until it expires`);
+      } catch {}
+    }
   }
 
   #build(): Task[] {
@@ -583,8 +654,46 @@ export class Scheduler {
     );
   }
 
+  /**
+   * Takes the overlap lock for a run that began when `releaseHeld()` had been called `stops` times. Resolves `taken` (the
+   * run holds it), `held` (another run holds it) or `stopping` (`releaseHeld()` came first: the lock is not held, the run
+   * must not start). A store that fails after it set the lock gets the lock back before the error reaches the run.
+   */
+  async #takeOverlap(lock: Lock, stops: number): Promise<'taken' | 'held' | 'stopping'> {
+    if (stops !== this.#stops) return 'stopping';
+
+    const taking = (async () => {
+      try {
+        if (!(await lock.get())) return 'held' as const;
+      } catch (error) {
+        await this.#free(lock);
+
+        throw error;
+      }
+
+      if (stops === this.#stops) {
+        this.#held.add(lock);
+
+        return 'taken' as const;
+      }
+
+      // `releaseHeld()` came while the store was answering: this run never starts, so the lock goes back.
+      await this.#free(lock);
+
+      return 'stopping' as const;
+    })();
+
+    this.#acquiring.set(taking, lock);
+    try {
+      return await taking;
+    } finally {
+      this.#acquiring.delete(taking);
+    }
+  }
+
   async #run(task: Task, dueAt: number, reason: RunReason): Promise<TaskResult> {
     const started = performance.now();
+    const stops = this.#stops;
     const result = (outcome: TaskResult['outcome'], extra: Partial<TaskResult> = {}): TaskResult => ({
       task: task.name,
       dueAt,
@@ -626,10 +735,21 @@ export class Scheduler {
 
           const cache = this.#cache();
 
-          if (reason !== 'test' && task.definition.onOneServer) {
-            const lock = cache.lock(`schedule:${task.name}:${new Date(dueAt).toISOString().slice(0, 16)}`, ONE_SERVER_SECONDS);
+          const stopping = async () => {
+            logger.info(`Skipped ${task.name}: the scheduler is stopping (withoutOverlapping)`);
 
-            if (!(await lock.get())) {
+            return await skip('overlapping');
+          };
+
+          // A run of a stopping scheduler must not take the minute from a scheduler that stays.
+          if (task.definition.overlapSeconds !== undefined && stops !== this.#stops) return await stopping();
+
+          let oneServer: Lock | undefined;
+
+          if (reason !== 'test' && task.definition.onOneServer) {
+            oneServer = cache.lock(`schedule:${task.name}:${new Date(dueAt).toISOString().slice(0, 16)}`, ONE_SERVER_SECONDS);
+
+            if (!(await oneServer.get())) {
               logger.debug(`Skipped ${task.name}: another server runs it`);
 
               return await skip('other-server');
@@ -640,13 +760,19 @@ export class Scheduler {
 
           if (task.definition.overlapSeconds !== undefined) {
             overlap = cache.lock(`schedule:overlap:${task.name}`, task.definition.overlapSeconds);
-            if (!(await overlap.get())) {
+            const taken = await this.#takeOverlap(overlap, stops);
+
+            if (taken === 'stopping') {
+              if (oneServer) await this.#free(oneServer);
+
+              return await stopping();
+            }
+
+            if (taken === 'held') {
               logger.info(`Skipped ${task.name}: its previous run has not finished (withoutOverlapping)`);
 
               return await skip('overlapping');
             }
-
-            this.#held.add(overlap);
           }
 
           try {
