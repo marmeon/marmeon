@@ -371,3 +371,29 @@ describe('a log sink that fails at boot', () => {
     },
   );
 });
+
+describe('the logger at boot', () => {
+  it('is not resolved when no warning is due, so a logger that cannot be built does not stop the start', async () => {
+    let resolutions = 0;
+    const app = await createApplication(
+      { root: import.meta.dirname, discover: false, providers: [MailServiceProvider] },
+      {
+        env: { LOG_LEVEL: 'silent', NODE_ENV: 'production', MAIL_DRIVER: 'array', MAIL_FROM_ADDRESS: 'team@app.test' },
+        override: (container) => {
+          container.singleton(Logger, () => {
+            resolutions++;
+            throw new Error('logger cannot be built');
+          });
+        },
+      },
+    );
+
+    expect(resolutions).toBe(0);
+
+    // The shutdown flushes the error reports, which need a logger: bind one that can be built.
+    const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => quiet };
+
+    app.container.instance(Logger, quiet);
+    await app.shutdown();
+  });
+});
