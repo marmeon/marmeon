@@ -87,10 +87,10 @@ describe.each(drivers)('SocialAccountStore on %s', (driver) => {
     const other = await created(2, socialUser({ provider: 'github', id: 'gh-2' }));
 
     // Another user's id leaves the row where it is.
-    expect(await removeLinkById(connections, 2, mine.id)).toBe(false);
+    expect(await removeLinkById(connections, 2, mine.id, 'github')).toBe(false);
     expect((await store.forUser(1)).map((record) => record.id)).toEqual([mine.id]);
-    expect(await removeLinkById(connections, 1, mine.id)).toBe(true);
-    expect(await removeLinkById(connections, 1, mine.id)).toBe(false);
+    expect(await removeLinkById(connections, 1, mine.id, 'github')).toBe(true);
+    expect(await removeLinkById(connections, 1, mine.id, 'github')).toBe(false);
     expect((await store.forUser(2)).map((record) => record.id)).toEqual([other.id]);
   });
 
@@ -491,6 +491,17 @@ describe.each(drivers)('SocialAccountStore on %s', (driver) => {
     expect(await store.remove(1, 'github', async () => true)).toMatchObject({ ok: false, error: { kind: 'not-found' } });
     expect(await store.remove(2, 'gitlab', async () => true)).toMatchObject({ ok: false, error: { kind: 'not-found' } });
     expect(await store.forUser(1)).toHaveLength(1);
+  });
+
+  it('hands the remaining accounts to otherMethod oldest first, not in the order of their providers', async () => {
+    const gitlab = await created(1, socialUser({ provider: 'gitlab', id: 'gl-1' }));
+    const github = await created(1);
+    const bitbucket = await created(1, socialUser({ provider: 'bitbucket', id: 'bb-1' }));
+    const seen: (readonly unknown[])[] = [];
+
+    expect(await store.remove(1, 'github', async (remaining) => (seen.push(remaining), true))).toMatchObject({ ok: true });
+    expect(github.id).toBeGreaterThan(gitlab.id);
+    expect(seen).toEqual([[gitlab, bitbucket]]);
   });
 
   it('rolls the removal back when otherMethod says no for the remaining accounts', async () => {
