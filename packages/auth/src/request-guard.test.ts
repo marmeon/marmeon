@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { Container } from '@marmeon/core';
+import { Container, errorCodeOf, REDACTED } from '@marmeon/core';
 import { Gate } from './gate.ts';
+import { SERVED_ROUTE, servedRouteOf, type Auth } from './auth.ts';
+import { missingMiddleware } from './guard-stamp.ts';
 import {
   bindRequestGuard,
   markNamingMiddleware,
@@ -223,5 +225,71 @@ describe("the guard a route's middleware list names", () => {
     routeGuardOf(list);
     routeGuardOf(list);
     expect(reads).toBe(1);
+  });
+});
+
+describe('describing the route a request is served by', () => {
+  it('has nothing before the router dispatched one', () => {
+    expect(newRequestGuard().describeRoute()).toBeUndefined();
+  });
+
+  it('gives the methods, the pattern and the name of a named route', () => {
+    const request = newRequestGuard();
+
+    request.served({ methods: ['POST'], path: '/act/:action', routeName: 'act' });
+    expect(request.describeRoute()).toBe('POST /act/:action (act)');
+  });
+
+  it('leaves the name out of an unnamed route and joins its methods', () => {
+    const request = newRequestGuard();
+
+    request.served({ methods: ['GET', 'HEAD'], path: '/x', routeName: undefined });
+    expect(request.describeRoute()).toBe('GET|HEAD /x');
+  });
+
+  it('describes the registered route of a generated one', () => {
+    const request = newRequestGuard();
+    const registered = { methods: ['GET'], path: '/settings', routeName: 'settings' };
+
+    request.served({ methods: ['GET'], path: '/en/settings', routeName: 'settings.en', generatedFrom: registered });
+    expect(request.describeRoute()).toBe('GET /settings (settings)');
+  });
+
+  it('masks a token-like segment of the pattern', () => {
+    const request = newRequestGuard();
+    const token = 'ab'.repeat(20);
+
+    request.served({ methods: ['POST'], path: `/hooks/${token}/run`, routeName: undefined });
+    expect(request.describeRoute()).toBe(`POST /hooks/${REDACTED}/run`);
+  });
+});
+
+describe('the error of a missing middleware', () => {
+  it('names the call, what it needs, the route and the middleware, with the code A13', () => {
+    const error = missingMiddleware('auth.endSignIn()', 'a signed-in user', 'authenticate()', 'POST /x (y)');
+
+    expect(error.message).toBe(
+      '[marmeon:A13] auth.endSignIn() needs a signed-in user — put the route POST /x (y) behind authenticate().',
+    );
+    expect(errorCodeOf(error)).toBe('A13');
+  });
+
+  it('names no route when the call runs outside a request', () => {
+    expect(missingMiddleware('auth.endSignIn()', 'a signed-in user', 'authenticate()', undefined).message).toBe(
+      '[marmeon:A13] auth.endSignIn() needs a signed-in user — put the route behind authenticate().',
+    );
+  });
+});
+
+describe('the route of an Auth that cannot describe it', () => {
+  it('is no route, so the refusal is still thrown', () => {
+    expect(servedRouteOf({} as unknown as Auth)).toBeUndefined();
+    expect(
+      servedRouteOf({
+        [SERVED_ROUTE]: () => {
+          throw new Error('no route');
+        },
+      } as unknown as Auth),
+    ).toBeUndefined();
   });
 });

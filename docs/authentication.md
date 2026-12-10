@@ -593,6 +593,8 @@ variables as `passwordTimeoutSeconds`, `resetMinutes`, `resetThrottleSeconds` an
 
 In your own code, `auth.passwordRecentlyConfirmed(within?)` answers the same question for the current session: `true` when a password, a passkey or a [linked provider](oauth.md#confirming-with-a-provider) confirmed inside the sign-in and within `within`, a [`Duration`](time.md#spans-of-time) (default `AUTH_PASSWORD_TIMEOUT_SECONDS`). A session with no usable confirmation time is `false`, never `true`.
 
+A method that needs a recent confirmation (`updatePassword()`, `endSignIn()`) throws error [A13](errors.md#server-error-codes) on a route without `confirmedPassword()`, and its message names the route and the middleware it misses.
+
 The confirmation page posts the password to `auth.checkPassword(password)`, which checks it and notes the time. A right password also
 gives the session a new id (its data stays, and so do the counts of the password checks): a session id that leaked before the
 confirmation does not reach the window it opens. A client that sends cookies back, as a browser does, follows on its own; a test
@@ -1157,7 +1159,7 @@ The list leaves out a sign-in whose session is over: one that has been idle long
 
 `auth.endSignIn(id)` signs the user out of one of them. It returns a `Result`: `missing` for an id that is unknown, malformed or
 another user's (the same answer for all three), and `current` for the browser that asks, which signs out with `signOut()`. The route
-must be behind [`confirmedPassword()`](#sudo-mode): without a recent confirmation (a password, a passkey or a provider) `endSignIn()` throws, because a stolen session
+must be behind [`confirmedPassword()`](#sudo-mode): without a recent confirmation (a password, a passkey or a provider) `endSignIn()` throws (error A13), because a stolen session
 cookie must not be able to sign its owner out everywhere else. An account with neither a password nor a passkey cannot end a
 sign-in yet.
 

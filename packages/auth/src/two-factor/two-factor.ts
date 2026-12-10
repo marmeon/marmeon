@@ -14,7 +14,9 @@ import {
   PENDING_MAX_FAILURES,
   READ_PENDING,
   RECORD_PENDING_FAILURE,
+  servedRouteOf,
 } from '../auth.ts';
+import { missingMiddleware } from '../guard-stamp.ts';
 import { claimTransaction, refuseInTransaction } from '../mysql.ts';
 import { logQuietly } from '../quiet-log.ts';
 import { writeAuth } from '../session-keys.ts';
@@ -592,7 +594,7 @@ export class TwoFactor {
 
   /**
    * For an action of your own that weighs as much as changing a factor (a new e-mail address, an API token): throws unless this
-   * session proved a second factor within the last 15 minutes, on an account that has one; an account without a factor passes.
+   * session proved a second factor within the last 15 minutes, on an account that has one (error A13); an account without a factor passes.
    * `action` is named in the error message. Put the route behind `confirmedSecondFactor()` to send a stale session to the page
    * that asks again. See `docs/two-factor-authentication.md#changing-the-factors`.
    */
@@ -605,7 +607,7 @@ export class TwoFactor {
   async #requireUser(method: string): Promise<AuthUser> {
     const user = await this.#auth.user();
 
-    if (!user) throw new Error(`twoFactor.${method}() needs a signed-in user — put the route behind authenticate().`);
+    if (!user) throw missingMiddleware(`twoFactor.${method}()`, 'a signed-in user', 'authenticate()', servedRouteOf(this.#auth));
 
     return user;
   }
@@ -614,8 +616,11 @@ export class TwoFactor {
     const user = await this.#requireUser(method);
 
     if (!this.#auth.passwordRecentlyConfirmed())
-      throw new Error(
-        `twoFactor.${method}() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().`,
+      throw missingMiddleware(
+        `twoFactor.${method}()`,
+        'a recent confirmation (a password or a passkey)',
+        'confirmedPassword()',
+        servedRouteOf(this.#auth),
       );
 
     return user;
@@ -627,8 +632,11 @@ export class TwoFactor {
       (await this.#state.factors(userId)).length > 0 &&
       !secondFactorProvenWithin(this.#session, FACTOR_CHANGE_MAX_AGE_SECONDS, this.#now(), this.#names)
     ) {
-      throw new Error(
-        `twoFactor.${call} needs a second factor proven within 15 minutes on an account that has one — put the route behind confirmedSecondFactor().`,
+      throw missingMiddleware(
+        `twoFactor.${call}`,
+        'a second factor proven within 15 minutes on an account that has one',
+        'confirmedSecondFactor()',
+        servedRouteOf(this.#auth),
       );
     }
   }

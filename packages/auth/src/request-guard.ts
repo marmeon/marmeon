@@ -129,8 +129,11 @@ const WIRED = new WeakSet<Router>();
 export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER): void {
   if (WIRED.has(router)) return;
   WIRED.add(router);
-  router.beforeMiddleware((_route, pipeline, resolve) => {
+  router.beforeMiddleware((route, pipeline, resolve) => {
     const found = routeGuardOf(pipeline, resolve);
+
+    // Before the early return: a route with no naming middleware is the case a missing-middleware error (A13) describes.
+    resolve(RequestGuard).served(route);
 
     if (found === undefined) return;
     if ('conflict' in found) return refuse(found.conflict);
