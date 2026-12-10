@@ -45,6 +45,7 @@ import {
   lookupPackage,
   isFile,
   nodeModulesWithin,
+  NOT_SHOWN,
   packageScope,
   printable,
   readPackageAt,
@@ -52,6 +53,8 @@ import {
   refusalMessage,
   resolveNodeEntry,
   resolveTypes,
+  shownName,
+  shownPath,
   runtimeConditions,
   splitSpecifier,
   type FoundPackage,
@@ -87,6 +90,32 @@ export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonl
   loadable(pkg);
 
   return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
+}
+
+/** What Node appends to a `main` that names no file, in its order. */
+const MAIN_COMPLETIONS = ['.js', '.json', '.node', '/index.js', '/index.json', '/index.node'] as const;
+
+/**
+ * Why a package without `exports` Node uses cannot be loaded from the file discovery takes, or `undefined`: Node completes a `main`
+ * (`a` to `a.js`, a folder to its `index.js`) and falls back to `index.js`, where discovery takes only the file the package.json names.
+ */
+function mainRefusal(pkg: PackageInfo, entry: string | undefined): string | undefined {
+  if (hasExports(pkg.json)) return undefined;
+  if (entry === undefined) {
+    return `${pkg.name} has neither "exports" that Node uses nor a "main" that names its entry, so Node would load its index.js; discovery takes only the entry the package.json names. Add "main" with the file and its extension, or "exports".`;
+  }
+
+  if (isFileAfterLinks(entry)) return undefined;
+  const main = shownPath(String(pkg.json.main));
+  const missing = `${pkg.name} has no "exports" that Node uses, and its "main" ${main === NOT_SHOWN ? main : `(${main})`} names no file in the package`;
+  const completion = MAIN_COMPLETIONS.find((suffix) => isFileAfterLinks(entry + suffix));
+
+  if (completion === undefined) return `${missing}. Build the package, or point "main" at a file that exists.`;
+  // A folder written with its slash ("lib/") is completed to "lib/index.js", not "lib//index.js".
+  const found = String(pkg.json.main).endsWith('/') ? completion.replace(/^\//, '') : completion;
+  const completed = main === NOT_SHOWN ? `it with "${found}"` : `${main} to "${String(pkg.json.main)}${found}"`;
+
+  return `${missing}, but Node would complete ${completed}; discovery loads only the file "main" names. Name the file with its extension in "main", or add "exports".`;
 }
 
 function typesEntryOf(pkg: PackageInfo, subpath: string, jsEntry: string): string | undefined {
@@ -240,9 +269,15 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       const typesEntry = jsEntry && typesEntryOf(pkg, subpath, jsEntry);
 
       if (!jsEntry || !typesEntry) continue;
-      // Listed (and imported at boot) only when one of its classes is injected: a subpath without any — the React adapter's
-      // `./table`, whose optional peer an app without tables does not install — is never loaded on the server.
-      const module = () => moduleIndex(pathToFileURL(jsEntry).href);
+      // Listed (and imported at boot) only when its types declare a class — any exported class, injected or not: a subpath without
+      // one — the React adapter's `./table`, whose optional peer an app without tables does not install — is never loaded on the server.
+      const module = () => {
+        const refused = mainRefusal(pkg, jsEntry);
+
+        if (refused) throw new DiscoveryError(refused);
+
+        return moduleIndex(pathToFileURL(jsEntry).href);
+      };
 
       for (const [publicName, location] of reader.read(typesEntry, pkg).exports) {
         const params = reader.read(location.file, pkg).classes.get(location.name);
@@ -256,6 +291,9 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     }
 
     for (const provider of marmeonField(pkg)?.providers ?? []) {
+      const refused = mainRefusal(pkg, rootEntry);
+
+      if (refused) throw new DiscoveryError(refused);
       const typesEntry = rootEntry && typesEntryOf(pkg, '.', rootEntry);
       const entry = typesEntry ? reader.read(typesEntry, pkg) : undefined;
 
@@ -888,7 +926,7 @@ function selfReference(
 
     if (ownName && !self) {
       throw new DiscoveryError(
-        `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
+        `Cannot inject ${where}: ${pkg.name} imports its own name ${shownName(packageName)} but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
       );
     }
 
@@ -910,7 +948,7 @@ function selfReference(
 
   if (nearer.selfName === packageName && Object.hasOwn(nearer.json, 'exports') && hasExports(nearer.json)) {
     throw new DiscoveryError(
-      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package "${printable(packageName)}" and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
+      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
     );
   }
 
@@ -956,7 +994,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       const listed = listsAtRunTime(pkg, packageName);
       const unlisted = () =>
         new DiscoveryError(
-          `Cannot inject ${where}: ${pkg.name} does not list "${printable(packageName)}" in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
+          `Cannot inject ${where}: ${pkg.name} does not list ${shownName(packageName)} in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
         );
 
       if (!self && !listed && packageName !== pkg.name && packageName !== pkg.selfName) throw unlisted();
@@ -1003,7 +1041,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
             if (!hasPackageJson) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')} for "${printable(packageName)}", which has no package.json; discovery does not follow it.`,
+                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')} for "${packageName}", which has no package.json; discovery does not follow it.`,
               );
             }
 
@@ -1033,7 +1071,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
                   ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
                   : 'is not installed';
 
-            throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+            throw new DiscoveryError(`Cannot inject ${where}: package ${shownName(packageName)} ${why}.`);
           }
         }
 
@@ -1054,6 +1092,12 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
   if (!declared || !reader.read(declared.file, home).values.has(declared.name)) {
     throw new DiscoveryError(`Cannot inject ${where}: "${type}" is only a type — the package needs to export a token for it.`);
+  }
+
+  if (!hasExports(home.json)) {
+    const refused = mainRefusal(home, jsEntryOf(home, '.', conditions));
+
+    if (refused) throw new DiscoveryError(`Cannot inject ${where}: ${refused}`);
   }
 
   const ref = publicRef(home, declared, reader, conditions);

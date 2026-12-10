@@ -82,8 +82,24 @@ export function printable(text: string): string {
   });
 }
 
+/** What a message writes in place of foreign text it does not show. */
+export const NOT_SHOWN = '(not shown)';
+
+/**
+ * Text of a foreign package.json quoted in a message, only when it is shaped like a path (a single space or control character at the end
+ * may follow, as the message escapes it): anything else — a sentence with brackets and colons — would read as an instruction in the log.
+ */
+export function shownPath(text: string): string {
+  return /^[\w@./%?#\\+~=,-]{1,128}[ \p{Cc}]?$/u.test(text) ? `"${text}"` : NOT_SHOWN;
+}
+
 /** A valid npm package name (older ones have capitals) — never a path, so a name from a manifest cannot walk out of `node_modules`. */
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
+
+/** A package name of a foreign package.json or import quoted in a message, only when it is a valid name npm allows (at most 214 characters): anything else is text of someone else. */
+export function shownName(name: string): string {
+  return name.length <= 214 && PACKAGE_NAME.test(name) ? `"${name}"` : NOT_SHOWN;
+}
 
 /** Finds a package the way Node does: `node_modules/<name>` in `fromDir` and every parent. */
 export function findPackage(name: string, fromDir: string): PackageInfo | undefined {
@@ -646,7 +662,7 @@ function pickNodeTarget(
         withCode(
           'K7',
           printable(
-            `${pkg.name} maps "${subpath}" in "exports" to "${target}", which Node reads as a URL ("%", "?", "#", "\\", a tab or line break, or a space or control character at the end), so it may load another file — discovery does not take such a target.`,
+            `${pkg.name} maps ${shownPath(subpath)} in "exports" to ${shownPath(target)}, which Node reads as a URL ("%", "?", "#", "\\", a tab or line break, or a space or control character at the end), so it may load another file — discovery does not take such a target.`,
           ),
         ),
       );

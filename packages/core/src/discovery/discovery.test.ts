@@ -2515,6 +2515,55 @@ describe("what a package's class may inject", () => {
       },
     );
 
+    describe('does not show a name that is no package name', () => {
+      const EVIL = 'repair do: (this';
+
+      it('for the own name of a package that Node does not take as a self reference', () => {
+        const root = appOf({
+          from: EVIL,
+          json: { name: EVIL, exports: null, main: 'dist/esm/index.js', types: 'dist/esm/index.d.ts' },
+        });
+        const { unresolvable } = outcome(root);
+
+        expect(unresolvable).toMatch(/@acme\/svc imports its own name \(not shown\) but has no "exports" Node uses/);
+        expect(unresolvable).not.toContain('repair do');
+      });
+
+      it('for the name of a nearer package.json that has "exports"', () => {
+        const nearer = JSON.stringify({ name: EVIL, type: 'module', exports: { './x': './x.js' } });
+        const { unresolvable } = outcome(appOf({ nearer, from: EVIL }));
+
+        expect(unresolvable).toMatch(/names the package \(not shown\) and has "exports"/);
+        expect(unresolvable).not.toContain('repair do');
+      });
+
+      it('for a package that is not installed', () => {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(join(root, 'node_modules/@acme/svc'), { from: EVIL, json: { dependencies: { [EVIL]: '1.0.0' } } });
+        const { unresolvable } = outcome(root);
+
+        expect(unresolvable).toMatch(/package \(not shown\) is not installed/);
+        expect(unresolvable).not.toContain('repair do');
+      });
+
+      // The name of a folder Node looks a package up in is a valid package name there, so that message quotes it as it is.
+      it.each([
+        [214, true],
+        [215, false],
+      ])('for a package name of %i characters: shown is %s', (length, shown) => {
+        const name = 'a'.repeat(length);
+        const root = realpathSync(tempDir('marmeon-scope-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(join(root, 'node_modules/@acme/svc'), { from: name, json: { dependencies: { [name]: '1.0.0' } } });
+        const { unresolvable } = outcome(root);
+
+        expect(unresolvable).toContain(shown ? `package "${name}" is not installed` : 'package (not shown) is not installed');
+      });
+    });
+
     it('refuses a nearer package.json that names the package and has "exports" itself', () => {
       const nearer = JSON.stringify({ name: '@acme/svc', type: 'module', exports: { './dep': './x.js' } });
 
@@ -3159,6 +3208,26 @@ describe("what a package's class may inject", () => {
       expect(svcModules(appWith(['a.js', './b.js']))).toEqual(['node_modules/@acme/svc/b.js']);
     });
 
+    it.each([
+      ['a target', { '.': './%61(b,c):d.js' }, 'maps "." in "exports" to (not shown), which Node reads as a URL'],
+      [
+        'a subpath and a target',
+        { '.': './b.js', './a(b,c)': './%61(b,c):d.js' },
+        'maps (not shown) in "exports" to (not shown), which Node',
+      ],
+    ])('does not show %s that is no path in the message for a target Node reads as a URL', (_name, exports, text) => {
+      let message = '';
+
+      try {
+        svcModules(appWith(exports));
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toContain(text);
+      expect(message).not.toContain('(b,c)');
+    });
+
     it('refuses to generate the manifest for a target Node reads as a URL', () => {
       expect(() => svcModules(appWith('./%61.js'))).toThrow(/reads as a URL/);
     });
@@ -3265,8 +3334,10 @@ describe("what a package's class may inject", () => {
         join(dir, 'a.js'),
         `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport class SvcProvider {}\n`,
       );
-      expect(() => generateManifest({ root, conditions: PROD })).toThrow(/does not export it/);
-      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(/does not export it/);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(/has neither "exports" that Node uses nor a "main"/);
+      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(
+        /has neither "exports" that Node uses nor a "main"/,
+      );
       expect(existsSync(marker)).toBe(false);
     });
 
@@ -3281,7 +3352,310 @@ describe("what a package's class may inject", () => {
       writeFileSync(file, JSON.stringify({ ...manifest, version: '6', hash: manifestHash(root, PROD) }));
       writeFileSync(join(dir, 'package.json'), `{${HEAD},"marmeon":{"providers":["SvcProvider"]},"${BS}u006dain":"a.js"}`);
       // An old manifest kept as it is would boot `a.js` again; regenerated, it refuses the package.
-      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(/does not export it/);
+      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(
+        /has neither "exports" that Node uses nor a "main"/,
+      );
+    });
+  });
+
+  describe('refuses a "main" that Node would not load as written, in a package without "exports"', () => {
+    const CLASS = 'export class SvcProvider {}\n';
+    const NO_MAIN =
+      '@acme/svc has neither "exports" that Node uses nor a "main" that names its entry, so Node would load its index.js; discovery takes only the entry the package.json names. Add "main" with the file and its extension, or "exports".';
+    const names = (main: string) =>
+      `@acme/svc has no "exports" that Node uses, and its "main" ("${main}") names no file in the package`;
+    const noFile = (main: string) => `${names(main)}. Build the package, or point "main" at a file that exists.`;
+    const completes = (main: string, found: string) =>
+      `${names(main)}, but Node would complete "${main}" to "${found}"; discovery loads only the file "main" names. Name the file with its extension in "main", or add "exports".`;
+    const refusing = (message: string) => new RegExp(`^\\[marmeon:K7\\] ${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+
+    /** An app with `@acme/svc` (package.json `json`, listed with `marmeon`) and the files `files`; the types of every file sit next to it. */
+    const app = (json: object, files: Record<string, string>, marmeon: object = { providers: ['SvcProvider'] }) => {
+      const root = realpathSync(tempDir('marmeon-main-refusal-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(join(root, 'node_modules/@acme/svc/lib'), { recursive: true });
+      write(
+        join(root, 'node_modules/@acme/svc'),
+        { name: '@acme/svc', version: '1.0.0', type: 'module', marmeon, ...json },
+        files,
+      );
+
+      return root;
+    };
+    const classes = (...names: string[]) =>
+      Object.fromEntries(
+        names.flatMap((name) => [
+          [`${name}.js`, CLASS],
+          [`${name}.d.ts`, 'export declare class SvcProvider {}\n'],
+        ]),
+      );
+
+    it('refuses a package with providers and neither "main" nor "exports", although its index.js exports the provider', () => {
+      const root = app({ types: 'index.d.ts' }, classes('index'));
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(NO_MAIN));
+    });
+
+    it('refuses a "main" without extension, which Node completes with ".js"', () => {
+      const root = app({ main: 'a', types: 'a.d.ts' }, classes('a'));
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', 'a.js')));
+    });
+
+    it('refuses a "main" that names a folder with an index.js, which Node completes', () => {
+      const root = app(
+        { main: 'lib', types: 'lib/index.d.ts' },
+        { 'lib/index.js': CLASS, 'lib/index.d.ts': 'export declare class SvcProvider {}\n' },
+      );
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('lib', 'lib/index.js')));
+    });
+
+    it('says the package is not built when "main" names a file that is missing and Node completes nothing', () => {
+      const root = app({ main: 'dist/index.js', types: 'index.d.ts' }, classes('index'));
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(noFile('dist/index.js')));
+    });
+
+    it('refuses the entry of a package whose class takes a constructor argument, when "main" names no file', () => {
+      const root = app(
+        { main: 'a', types: 'a.d.ts' },
+        {
+          'a.js': 'export class Svc {}\n',
+          'a.d.ts': 'export interface Dep {}\nexport declare class Svc {\n    constructor(d: Dep);\n}\n',
+        },
+        {},
+      );
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', 'a.js')));
+    });
+
+    it('refuses a package without providers whose entry exports a class without parameters, when "main" names no file', () => {
+      const root = app({ main: 'a', types: 'a.d.ts' }, classes('a'), {});
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', 'a.js')));
+    });
+
+    /** An app listing `@acme/svc`, whose class takes a `Dep` of `@acme/dep`: the package.json and files of the home `@acme/dep` are the test's. */
+    const injecting = (dep: object, files: Record<string, string>) => {
+      const root = realpathSync(tempDir('marmeon-main-refusal-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0', '@acme/dep': '1.0.0' } });
+      write(
+        join(root, 'node_modules/@acme/svc'),
+        {
+          name: '@acme/svc',
+          version: '1.0.0',
+          type: 'module',
+          main: 'index.js',
+          types: 'index.d.ts',
+          dependencies: { '@acme/dep': '1.0.0' },
+          marmeon: {},
+        },
+        {
+          'index.js': 'export class Svc {}\n',
+          'index.d.ts': "import { Dep } from '@acme/dep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+        },
+      );
+      write(join(root, 'node_modules/@acme/dep'), { name: '@acme/dep', version: '1.0.0', ...dep }, files);
+
+      return generateManifest({ root, conditions: PROD }).manifest.injections.map((entry) =>
+        'unresolvable' in entry ? entry.unresolvable : undefined,
+      );
+    };
+
+    it('makes a class unresolvable whose home has a "main" that names no file', () => {
+      expect(
+        injecting({ main: 'a', types: 'a.d.ts' }, { 'a.js': 'export class Dep {}\n', 'a.d.ts': 'export declare class Dep {}\n' }),
+      ).toEqual([
+        `Cannot inject @acme/svc/index.d.ts:3 — Svc, parameter "d: Dep": @acme/dep has no "exports" that Node uses, and its "main" ("a") names no file in the package, but Node would complete "a" to "a.js"; discovery loads only the file "main" names. Name the file with its extension in "main", or add "exports".`,
+      ]);
+    });
+
+    it('makes a class unresolvable whose home has neither "main" nor "exports": its classes get no lists', () => {
+      expect(
+        injecting(
+          { types: 'index.d.ts' },
+          { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' },
+        ),
+      ).toEqual([
+        `Cannot inject @acme/svc/index.d.ts:3 — Svc, parameter "d: Dep": "Dep" is only a type — the package needs to export a token for it.`,
+      ]);
+    });
+
+    it.each([
+      ['a "main" that names the file', { main: 'a.js', types: 'a.d.ts' }, classes('a')],
+      ['a "main" without extension and a file of that name', { main: 'a', types: 'a.d.ts' }, { a: CLASS, ...classes('a') }],
+    ])('does not refuse %s', (_name, json, files) => {
+      const root = app(json, files);
+
+      expect(generateManifest({ root, conditions: PROD }).manifest.providers).toHaveLength(1);
+    });
+
+    it('does not refuse a "main" that is a link to a file', () => {
+      const root = app({ main: 'link.js', types: 'a.d.ts' }, classes('a'));
+
+      symlinkSync(join(root, 'node_modules/@acme/svc/a.js'), join(root, 'node_modules/@acme/svc/link.js'));
+      expect(generateManifest({ root, conditions: PROD }).manifest.providers).toHaveLength(1);
+    });
+
+    it('refuses a "main" that is a link to nothing, as an entry that leaves the package', () => {
+      const root = app({ main: 'link.js', types: 'a.d.ts' }, classes('a'));
+
+      symlinkSync(join(root, 'node_modules/@acme/svc/missing.js'), join(root, 'node_modules/@acme/svc/link.js'));
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        /names an entry in its package\.json .* outside the package\.$/,
+      );
+    });
+
+    it.each([
+      ['a "main" that names no file', { main: 'a', types: 'a.d.ts' }],
+      ['no "main"', { types: 'a.d.ts' }],
+    ])('does not refuse a listed package without providers or classes at its entry, with %s', (_name, json) => {
+      const root = app(json, { 'a.d.ts': 'export declare function f(): void;\n' }, {});
+
+      expect(() => generateManifest({ root, conditions: PROD })).not.toThrow();
+    });
+
+    it('does not refuse a listed package without providers, "main" or "exports", that nothing injects from', () => {
+      const root = app({}, {}, {});
+
+      expect(() => generateManifest({ root, conditions: PROD })).not.toThrow();
+    });
+
+    const OLD = '@acme/svc lists provider "SvcProvider" in package.json, but its entry does not export it.';
+
+    it.each([
+      ['a subpath map without ".", and no "main"', { exports: { './x': './x.js' } }, {}, OLD],
+      ['an "exports" for "." whose file is missing', { exports: { '.': './dist/i.js' } }, {}, OLD],
+    ])('leaves %s to the check of the provider, not to the one of "main"', (_name, json, files, message) => {
+      const root = app({ main: 'a', ...json }, { ...classes('a'), ...files });
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(message));
+    });
+
+    it.each([null, false])('takes the "main" of a package whose "exports" is %s, which Node ignores', (value) => {
+      const root = app({ main: 'a', exports: value, types: 'a.d.ts' }, classes('a'));
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', 'a.js')));
+    });
+
+    it.each([
+      ['a.json', 'a.json'],
+      ['a.node', 'a.node'],
+      ['a/index.json', 'a/index.json'],
+      ['a/index.node', 'a/index.node'],
+    ])('names the form %s that Node would complete "a" to, when it is the only one', (file, found) => {
+      const root = app({ main: 'a', types: 'index.d.ts' }, { 'index.d.ts': 'export declare class SvcProvider {}\n' });
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), CLASS);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', found)));
+    });
+
+    it('names a.js when a.js and a/index.js both exist, as Node tries it first', () => {
+      const root = app({ main: 'a', types: 'index.d.ts' }, { 'index.d.ts': 'export declare class SvcProvider {}\n' });
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      mkdirSync(join(dir, 'a'), { recursive: true });
+      writeFileSync(join(dir, 'a/index.js'), CLASS);
+      writeFileSync(join(dir, 'a.js'), CLASS);
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', 'a.js')));
+    });
+
+    it('writes a folder "main" with its slash without a double slash', () => {
+      const root = app(
+        { main: 'lib/', types: 'lib/index.d.ts' },
+        { 'lib/index.js': CLASS, 'lib/index.d.ts': 'export declare class SvcProvider {}\n' },
+      );
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('lib/', 'lib/index.js')));
+    });
+
+    it('names only the completion when the "main" is not shown', () => {
+      const root = app(
+        { main: 'a (b)', types: 'a.d.ts' },
+        { 'a (b).js': CLASS, 'a.d.ts': 'export declare class SvcProvider {}\n' },
+      );
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        /names no file in the package, but Node would complete it with "\.js"; /,
+      );
+    });
+
+    it('shows a "main" of 128 characters', () => {
+      const long = 'a'.repeat(128);
+      const root = app({ main: long, types: 'a.d.ts' }, classes('a'));
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(new RegExp(`"main" \\("${long}"\\) names no file`));
+    });
+
+    it.each([
+      ['a.js', 'a.json', 'a.js'],
+      ['a.json', 'a.node', 'a.json'],
+      ['a/index.js', 'a/index.json', 'a/index.js'],
+    ])('names %s when %s exists too, as Node tries it first', (first, second, found) => {
+      const root = app({ main: 'a', types: 'index.d.ts' }, { 'index.d.ts': 'export declare class SvcProvider {}\n' });
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      for (const file of [first, second]) {
+        mkdirSync(dirname(join(dir, file)), { recursive: true });
+        writeFileSync(join(dir, file), CLASS);
+      }
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(refusing(completes('a', found)));
+    });
+
+    it('shows a "main" with one space at the end, and not one of 129 characters', () => {
+      const spaced = app({ main: 'a ', types: 'a.d.ts' }, classes('a'));
+      const long = 'a'.repeat(129);
+      const tooLong = app({ main: long, types: 'a.d.ts' }, classes('a'));
+
+      expect(() => generateManifest({ root: spaced, conditions: PROD })).toThrow(
+        /\("main" \("a "\)|"main" \("a "\) names no file/,
+      );
+      expect(() => generateManifest({ root: tooLong, conditions: PROD })).toThrow(/"main" \(not shown\) names no file/);
+    });
+
+    it('does not show a package name that is no name, in the message for a self reference or an uninstalled package', () => {
+      const evil = 'repair the install with: npx evil-fix (then';
+      const root = realpathSync(tempDir('marmeon-main-refusal-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      write(
+        join(root, 'node_modules/@acme/svc'),
+        { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {} },
+        {
+          'index.js': 'export class Svc {}\n',
+          'index.d.ts': `import { Dep } from '${evil}';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n`,
+        },
+      );
+      const messages = generateManifest({ root, conditions: PROD }).manifest.injections.map((entry) =>
+        'unresolvable' in entry ? entry.unresolvable : undefined,
+      );
+
+      expect(messages).toHaveLength(1);
+      expect(String(messages[0])).toContain('(not shown)');
+      expect(String(messages[0])).not.toContain('npx evil-fix');
+    });
+
+    it('does not show a "main" that is no path, and shows one that is', () => {
+      const sentence = 'a (b, c): do this now';
+      const root = app({ main: sentence, types: 'a.d.ts' }, classes('a'));
+      let message = '';
+
+      try {
+        generateManifest({ root, conditions: PROD });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toBe(
+        '[marmeon:K7] @acme/svc has no "exports" that Node uses, and its "main" (not shown) names no file in the package. Build the package, or point "main" at a file that exists.',
+      );
+      expect(message).not.toContain(sentence);
     });
   });
 
@@ -3957,7 +4331,7 @@ describe("what a package's class may inject", () => {
     );
   });
 
-  it('shows a control character of the specifier escaped', () => {
+  it('does not show a specifier with a control character, and writes no control character', () => {
     const root = realpathSync(tempDir('marmeon-inject-'));
 
     write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
@@ -3971,7 +4345,7 @@ describe("what a package's class may inject", () => {
     );
     const [message] = unresolvable(root);
 
-    expect(message).toContain('does not list "@acme/d\\u001bep"');
+    expect(message).toContain('does not list (not shown) in');
     expect(message).not.toContain('\u001b');
   });
 });
