@@ -2402,6 +2402,113 @@ describe("what a package's class may inject", () => {
       'unresolvable' in entry ? entry.unresolvable : undefined,
     );
 
+  describe('a subpath of exports whose target Node reads as a URL', () => {
+    const injects = (root: string) =>
+      generateManifest({ root, conditions: PROD }).manifest.injections.map((entry) =>
+        'inject' in entry ? entry.inject : undefined,
+      );
+
+    it('starts when a home package maps a subpath that nobody imports to a URL form, and binds the injection to "."', () => {
+      const { root } = appWith({ dependencies: { '@acme/dep': '1.0.0' } });
+
+      dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), {
+        exports: { './raw': './raw.txt?raw', '.': './index.js' },
+      });
+      expect(unresolvable(root)).toEqual([undefined]);
+      expect(modules(root).some((path) => path.endsWith('/@acme/dep/index.js'))).toBe(true);
+      const depIndex = modules(root).findIndex((path) => path.endsWith('/@acme/dep/index.js'));
+
+      expect(injects(root)).toEqual([[[depIndex, 'Dep']]]);
+    });
+
+    it('starts when a home package nests the exports of a subpath that nobody imports deeper than 32 levels', () => {
+      const { root } = appWith({ dependencies: { '@acme/dep': '1.0.0' } });
+      let deep: unknown = './index.js';
+
+      for (let level = 0; level < 40; level++) deep = { import: deep };
+      dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), {
+        exports: { './deep': deep, '.': './index.js' },
+      });
+      expect(unresolvable(root)).toEqual([undefined]);
+    });
+
+    it('starts when a listed package maps a subpath that is not its entry to a URL form', () => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svc(join(root, 'node_modules/@acme/svc'), {
+        exports: { '.': './index.js', './raw': './raw.txt?raw' },
+        dependencies: { '@acme/dep': '1.0.0' },
+      });
+      dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'));
+      expect(unresolvable(root)).toEqual([undefined]);
+    });
+
+    it('does not list a class that only a subpath Node reads as a URL exports, and does not stop the start', () => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      write(
+        join(root, 'node_modules/@acme/svc'),
+        {
+          name: '@acme/svc',
+          version: '1.0.0',
+          type: 'module',
+          marmeon: {},
+          exports: { '.': './index.js', './raw': './raw.txt?raw' },
+        },
+        {
+          'index.js': 'export {};\n',
+          'index.d.ts': 'export {};\n',
+          'raw.txt': 'export class Svc {}\n',
+          'raw.txt.d.ts': 'export declare class Svc {}\n',
+        },
+      );
+      const { manifest } = generateManifest({ root, conditions: PROD });
+
+      expect(manifest.injections).toEqual([]);
+      expect(manifest.modules.some((path) => path.includes('raw.txt'))).toBe(false);
+    });
+
+    it('still refuses the entry of a listed package that is a URL form', () => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svc(join(root, 'node_modules/@acme/svc'), { exports: { '.': './index.js?raw' }, marmeon: { providers: ['Svc'] } });
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(/\[marmeon:K7\] .*reads as a URL/);
+    });
+
+    it('starts when a listed package without providers maps "." to a URL form, and writes no module of it', () => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svc(join(root, 'node_modules/@acme/svc'), { exports: { '.': './index.js?v=1', './b': './b.js' } });
+      expect(() => generateManifest({ root, conditions: PROD })).not.toThrow();
+      expect(modules(root).some((path) => path.includes('@acme/svc'))).toBe(false);
+    });
+
+    it('still takes a target outside the package of a subpath that is only searched as an error', () => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svc(join(root, 'node_modules/@acme/svc'), { exports: { '.': './index.js', './out': '../x.js' } });
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(/lies outside the package/);
+    });
+
+    it('does not bind a class to a subpath Node reads as a URL that an injected class imports, and starts', () => {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svc(join(root, 'node_modules/@acme/svc'), { dependencies: { '@acme/dep': '1.0.0' } }, '@acme/dep/raw');
+      dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), {
+        exports: { '.': './index.js', './raw': './index.js?raw' },
+      });
+      expect(unresolvable(root)).toEqual([
+        expect.stringMatching(/^Cannot inject .*maps "\.\/raw" in "exports" to .*reads as a URL/),
+      ]);
+    });
+  });
+
   it.each(['dependencies', 'peerDependencies', 'optionalDependencies'] as const)(
     'resolves a class of a package listed in %s',
     async (key) => {
@@ -3334,23 +3441,33 @@ describe("what a package's class may inject", () => {
       expect(svcModules(appWith(['a.js', './b.js']))).toEqual(['node_modules/@acme/svc/b.js']);
     });
 
-    it.each([
-      ['a target', { '.': './%61(b,c):d.js' }, 'maps "." in "exports" to (not shown), which Node reads as a URL'],
-      [
-        'a subpath and a target',
-        { '.': './b.js', './a(b,c)': './%61(b,c):d.js' },
-        'maps (not shown) in "exports" to (not shown), which Node',
-      ],
-    ])('does not show %s that is no path in the message for a target Node reads as a URL', (_name, exports, text) => {
+    it.each([['a target', { '.': './%61(b,c):d.js' }, 'maps "." in "exports" to (not shown), which Node reads as a URL']])(
+      'does not show %s that is no path in the message for a target Node reads as a URL',
+      (_name, exports, text) => {
+        let message = '';
+
+        try {
+          svcModules(appWith(exports));
+        } catch (error) {
+          message = (error as Error).message;
+        }
+
+        expect(message).toContain(text);
+        expect(message).not.toContain('(b,c)');
+      },
+    );
+
+    it('does not show a subpath and a target that is no path in the message for a subpath Node reads as a URL', () => {
+      const exports = { '.': './b.js', './a(b,c)': './%61(b,c):d.js' };
       let message = '';
 
       try {
-        svcModules(appWith(exports));
+        resolveNodeEntry(pkg(exports), './a(b,c)', PROD);
       } catch (error) {
         message = (error as Error).message;
       }
 
-      expect(message).toContain(text);
+      expect(message).toContain('maps (not shown) in "exports" to (not shown), which Node');
       expect(message).not.toContain('(b,c)');
     });
 
@@ -4810,7 +4927,7 @@ describe('a hostile package.json and its declarations', () => {
       let deep: unknown = './index.js';
 
       for (let level = 0; level < 20_000; level++) deep = nest(deep);
-      const { app } = appWith({ exports: deep });
+      const { app } = appWith({ exports: deep, marmeon: { providers: ['A'] } });
 
       expect(() => generateManifest({ root: app, conditions: PROD })).toThrow(
         /^\[marmeon:K7\] The "exports" of hostile nest deeper than 32 levels/,

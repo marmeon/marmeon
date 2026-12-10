@@ -587,6 +587,14 @@ export function resolveTypes(pkg: PackageInfo, subpath: string, jsEntry: string)
   return existsSync(sibling) ? sibling : undefined;
 }
 
+/**
+ * The K7 for one subpath whose target discovery does not take (a URL form that may load another file, a nesting beyond the limit).
+ * It is no fault of the package as a whole: a caller that searches the subpaths for a class, or reads the entry of a package without
+ * providers, skips the subpath; one that loads the file lets it stand, or turns it into the `DiscoveryError` of a class that cannot be
+ * injected. A K7 about the whole package (JSON in `exports`, a package.json Node refuses) stays a plain `Error`.
+ */
+export class SubpathRefusal extends Error {}
+
 /** How deep `exports` may nest conditions and fallback lists: real packages use a handful of levels, a hostile one would overflow the stack. */
 const MAX_EXPORTS_DEPTH = 32;
 
@@ -594,7 +602,7 @@ function pickTarget(target: unknown, conditions: readonly string[], packageName:
   if (typeof target === 'string') return target;
   if (typeof target !== 'object' || target === null) return undefined;
   if (depth >= MAX_EXPORTS_DEPTH) {
-    throw new Error(
+    throw new SubpathRefusal(
       withCode(
         'K7',
         `The "exports" of ${packageName} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`,
@@ -698,7 +706,7 @@ function pickNodeTarget(
     if (READ_AS_URL.test(target)) {
       // Node resolves the target as a URL first: one that leaves the package that way, for every importer, is a target it refuses.
       if (refusedByUrl(target, pkg)) throw new InvalidTarget(target, true);
-      throw new Error(
+      throw new SubpathRefusal(
         withCode(
           'K7',
           printable(
@@ -714,7 +722,7 @@ function pickNodeTarget(
   if (target === null) return null;
   if (typeof target !== 'object') throw new InvalidTarget(target);
   if (depth >= MAX_EXPORTS_DEPTH) {
-    throw new Error(
+    throw new SubpathRefusal(
       withCode(
         'K7',
         `The "exports" of ${pkg.name} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`,

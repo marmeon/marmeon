@@ -55,6 +55,7 @@ import {
   refusalMessage,
   resolveNodeEntry,
   resolveTypes,
+  SubpathRefusal,
   shownName,
   shownPath,
   runtimeConditions,
@@ -92,6 +93,26 @@ export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonl
   loadable(pkg);
 
   return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
+}
+
+/**
+ * The JS and types entry of a subpath that a search for a class walks over: `undefined` for a subpath that has no JS entry or no
+ * declaration file, or whose target discovery does not take (see {@link SubpathRefusal}). Discovery loads nothing from it then, and a class that only it exports is not found.
+ */
+function searchedEntries(
+  pkg: PackageInfo,
+  subpath: string,
+  conditions: readonly string[],
+): { readonly js: string; readonly types: string } | undefined {
+  try {
+    const js = jsEntryOf(pkg, subpath, conditions);
+    const types = js && typesEntryOf(pkg, subpath, js);
+
+    return js && types ? { js, types } : undefined;
+  } catch (cause) {
+    if (cause instanceof SubpathRefusal) return undefined;
+    throw cause;
+  }
 }
 
 /** What Node appends to a `main` that names no file, in its order. */
@@ -257,7 +278,14 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       checkExportKeys(pkg, ui as PackageUiField);
     }
 
-    const rootEntry = jsEntryOf(pkg, '.', conditions);
+    // Strict only where discovery loads the entry (a package with providers); otherwise "." is a subpath like any other that is searched.
+    let rootEntry: string | undefined;
+
+    try {
+      rootEntry = jsEntryOf(pkg, '.', conditions);
+    } catch (cause) {
+      if (!(cause instanceof SubpathRefusal) || (ui?.providers.length ?? 0) > 0) throw cause;
+    }
 
     names.push(pkg.name);
 
@@ -275,10 +303,10 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     const seen = new Set<string>();
 
     for (const subpath of exportedSubpaths(pkg)) {
-      const jsEntry = jsEntryOf(pkg, subpath, conditions);
-      const typesEntry = jsEntry && typesEntryOf(pkg, subpath, jsEntry);
+      const entries = searchedEntries(pkg, subpath, conditions);
 
-      if (!jsEntry || !typesEntry) continue;
+      if (!entries) continue;
+      const { js: jsEntry, types: typesEntry } = entries;
       // Listed (and imported at boot) only when its types declare a class — any exported class, injected or not: a subpath without
       // one — the React adapter's `./table`, whose optional peer an app without tables does not install — is never loaded on the server.
       const module = () => {
@@ -1097,8 +1125,17 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
         }
       }
 
-      const js = jsEntryOf(home, subpath, conditions);
-      const types = js && typesEntryOf(home, subpath, js);
+      let js: string | undefined;
+      let types: string | undefined;
+
+      try {
+        js = jsEntryOf(home, subpath, conditions);
+        types = js && typesEntryOf(home, subpath, js);
+      } catch (cause) {
+        // A subpath whose target discovery does not take: the class is not bound, and the start goes on.
+        if (cause instanceof SubpathRefusal) throw new DiscoveryError(`Cannot inject ${where}: ${withoutCode(cause.message)}`);
+        throw cause;
+      }
 
       declared = types ? reader.read(types, home).exports.get(name) : undefined;
     }
@@ -1135,10 +1172,11 @@ function publicRef(
   conditions: readonly string[],
 ): PublicRef | undefined {
   for (const subpath of exportedSubpaths(pkg)) {
-    const js = jsEntryOf(pkg, subpath, conditions);
-    const types = js && typesEntryOf(pkg, subpath, js);
+    const entries = searchedEntries(pkg, subpath, conditions);
 
-    if (!js || !types) continue;
+    if (!entries) continue;
+    const { js, types } = entries;
+
     for (const [exportName, location] of reader.read(types, pkg).exports) {
       if (location.file === declared.file && location.name === declared.name) {
         return { url: pathToFileURL(js).href, exportName };
