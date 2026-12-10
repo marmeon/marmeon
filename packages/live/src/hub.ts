@@ -1,7 +1,7 @@
 import { outsideTransaction, type Logger, type Redactor } from '@marmeon/core';
 import { guardedLog } from '@marmeon/core/internal';
 import type { LiveHint } from '@marmeon/http';
-import type { LiveBackend, LiveMessage } from './backend.ts';
+import { errorText, type LiveBackend, type LiveMessage } from './backend.ts';
 import { monotonicNow } from './monotonic.ts';
 import { ACCOUNT_PREFIX } from './signer.ts';
 
@@ -407,7 +407,7 @@ export class LiveHub {
       stream.close();
       guardedLog(() =>
         this.#logger.error('A live stream could not start (the live backend failed)', {
-          exception: this.#redactor.text(String(error)),
+          exception: this.#redactor.text(errorText(error)),
         }),
       );
 

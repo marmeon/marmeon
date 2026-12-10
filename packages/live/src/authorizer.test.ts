@@ -249,3 +249,47 @@ describe('a logger that fails does not change the 503 of a stream that cannot st
     },
   );
 });
+
+describe('an error that cannot be printed still gets its log line', () => {
+  // The throttle is per process: these years come after every earlier case, so the file runs unshuffled.
+  it.each([
+    {
+      name: 'a sign-in check',
+      year: 2060,
+      message: 'A live stream could not check its sign-in; refused with 503',
+      audience: { check: async () => Promise.reject(Object.create(null)) } as LiveAudience,
+      authorizer: undefined,
+    },
+    {
+      name: 'an authorizer',
+      year: 2061,
+      message: 'A live stream could not authorize its channels; refused with 503',
+      audience: undefined,
+      authorizer: { allows: () => Promise.reject(Object.create(null)) } as LiveAuthorizer,
+    },
+  ])(
+    '$name that fails with a value without a text answers 503 and is logged once a minute',
+    async ({ year, message, audience, authorizer }) => {
+      const hub = hubOf();
+      const logged: { message: string; context: unknown }[] = [];
+      const logger: Logger = { ...silent, error: (text, context) => void logged.push({ message: text, context }) };
+
+      await hub.listen();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(new Date(`${year}-01-01T00:00:00Z`));
+        const controller = controllerOf(hub, authorizer, audience, logger);
+
+        for (const connection of ['tab-a-0001', 'tab-b-0001']) {
+          const response = await controller.handle(request(`connection=${connection}&${pair('team.1')}`));
+
+          expect([response.status, response.headers.get('retry-after')]).toEqual([503, '5']);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(logged).toEqual([{ message, context: { exception: '[object Object]' } }]);
+    },
+  );
+});
