@@ -44,6 +44,7 @@ import {
   findFoundPackage,
   findPackage,
   lookupPackage,
+  packageScope,
   printable,
   resolveExports,
   runtimeConditions,
@@ -2414,6 +2415,449 @@ describe("what a package's class may inject", () => {
       expect(unresolvable).toMatch(/does not list "@acme\/svc"/);
       expect(inject).toBeUndefined();
       expect(modules.some((path) => path.includes('svc/node_modules/'))).toBe(false);
+    });
+  });
+
+  describe('decides a self reference by the package.json nearest the importing file, as Node does', () => {
+    const BS = String.fromCharCode(92);
+    const exportsOf = (esm: string) => ({
+      '.': { types: `./${esm}/index.d.ts`, default: `./${esm}/index.js` },
+      './dep': { types: './dep.d.ts', default: './dep.js' },
+    });
+    const exports = exportsOf('dist/esm');
+    const DEP = { 'dep.js': 'export class Dep {}\n', 'dep.d.ts': 'export declare class Dep {}\n' };
+    const tshy = '{"type":"module"}';
+    /** The package.json of a second `@acme/svc`, which is no package of the owner's. */
+    const copyJson = { name: '@acme/svc', version: '2.0.0', type: 'module', exports };
+
+    /** Files of `@acme/svc` itself: its class in `dist/esm`, which imports `from`, and the `dep` of the package. */
+    function files(from: string, esm = 'dist/esm') {
+      return {
+        [`${esm}/index.js`]: 'export class Svc {}\n',
+        [`${esm}/index.d.ts`]: `import { Dep } from '${from}';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n`,
+        ...DEP,
+      };
+    }
+
+    /** Writes a package at `dir`; `nearer` is the text of `dist/esm/package.json`, `nearerDir` makes that a folder. */
+    function svcAt(
+      dir: string,
+      options: { nearer?: string; dist?: string; nearerDir?: boolean; from?: string; json?: object; esm?: string } = {},
+    ) {
+      const { nearer, dist, nearerDir, from = '@acme/svc/dep', json = {}, esm = 'dist/esm' } = options;
+
+      mkdirSync(join(dir, esm), { recursive: true });
+      write(
+        dir,
+        { name: '@acme/svc', version: '1.0.0', type: 'module', exports: exportsOf(esm), marmeon: {}, ...json },
+        files(from, esm),
+      );
+      if (nearer !== undefined) writeFileSync(join(dir, esm, 'package.json'), nearer);
+      if (dist !== undefined) writeFileSync(join(dir, 'dist/package.json'), dist);
+      if (nearerDir) mkdirSync(join(dir, esm, 'package.json'));
+    }
+
+    /** An app that lists `@acme/svc`, installed beside it; `copy` puts a second `@acme/svc` where `copy` says (below the package, or below `dist`). */
+    function appOf(options: Parameters<typeof svcAt>[1] & { copy?: 'pkg' | 'dist' } = {}) {
+      const root = realpathSync(tempDir('marmeon-scope-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svcAt(dir, options);
+      if (options.copy) write(join(dir, options.copy === 'dist' ? 'dist' : '', 'node_modules/@acme/svc'), copyJson, DEP);
+
+      return root;
+    }
+
+    const outcome = (root: string) => {
+      const { manifest } = generateManifest({ root, conditions: PROD });
+      const [entry] = manifest.injections;
+
+      return {
+        unresolvable: entry && 'unresolvable' in entry ? entry.unresolvable : undefined,
+        inject: entry && 'inject' in entry ? entry.inject : undefined,
+        modules: manifest.modules,
+      };
+    };
+    const outer = 'node_modules/@acme/svc/dep.js';
+    const bindsOuter = (root: string) => {
+      const { unresolvable, inject, modules } = outcome(root);
+
+      expect(unresolvable).toBeUndefined();
+      expect(modules).toContain(outer);
+      expect(inject).toEqual([[modules.indexOf(outer), 'Dep']]);
+      expect(modules.some((path) => path.includes('svc/node_modules/'))).toBe(false);
+    };
+    const refuses = (root: string, reason: RegExp) => {
+      const { unresolvable, inject, modules } = outcome(root);
+
+      expect(unresolvable).toMatch(reason);
+      expect(inject).toBeUndefined();
+      expect(modules.some((path) => path.includes('svc/node_modules/'))).toBe(false);
+    };
+
+    it.each([
+      ['a copy in the node_modules of the package (tshy)', { nearer: tshy, copy: 'pkg' }],
+      ['a copy in the node_modules of dist (tshy)', { nearer: tshy, copy: 'dist' }],
+      ['an empty package.json', { nearer: '{}', copy: 'pkg' }],
+      [
+        'a package.json that names the package but has no "exports"',
+        { nearer: '{"name":"@acme/svc","type":"module"}', copy: 'pkg' },
+      ],
+      ['a package.json in dist, not in dist/esm', { dist: tshy, copy: 'pkg' }],
+    ] as const)(
+      'does not bind a self reference to the package when a nearer package.json is there, with %s',
+      (_name, options) => {
+        refuses(appOf(options), /does not list "@acme\/svc"/);
+      },
+    );
+
+    it('refuses a nearer package.json that names the package and has "exports" itself', () => {
+      const nearer = JSON.stringify({ name: '@acme/svc', type: 'module', exports: { './dep': './x.js' } });
+
+      refuses(appOf({ nearer }), /second "exports" in a package/);
+      refuses(
+        appOf({ nearer: '{"name":"@acme/svc","type":"module","exports":{"./other":"./x.js"}}' }),
+        /second "exports" in a package/,
+      );
+    });
+
+    it.each([
+      ['a name that is no string', '{"name":1,"type":"module"}'],
+      ['broken JSON', '{"type":"module",}'],
+    ])('names a nearer package.json that Node refuses: %s', (_name, nearer) => {
+      refuses(
+        appOf({ nearer }),
+        /Node refuses @acme\/svc\/dist\/esm\/package\.json, the package\.json nearest the importing file: /,
+      );
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'refuses to decide by a nearer package.json it cannot read',
+      () => {
+        const root = appOf({ nearer: tshy });
+        const file = join(root, 'node_modules/@acme/svc/dist/esm/package.json');
+
+        chmodSync(file, 0o000);
+        onTestFinished(() => chmodSync(file, 0o644));
+        refuses(
+          root,
+          /@acme\/svc\/dist\/esm\/package\.json, the package\.json nearest the importing file, cannot be read \(EACCES\)\./,
+        );
+      },
+    );
+
+    it('refuses to decide by a nearer package.json that is a link to itself', () => {
+      const root = appOf({ nearer: tshy });
+      const file = join(root, 'node_modules/@acme/svc/dist/esm/package.json');
+
+      rmSync(file);
+      symlinkSync(file, file);
+      refuses(
+        root,
+        /@acme\/svc\/dist\/esm\/package\.json, the package\.json nearest the importing file, cannot be read \(ELOOP\)\./,
+      );
+    });
+
+    it('binds a listed dependency of the owner to the first copy Node finds, from the folder of the importing file', () => {
+      const root = realpathSync(tempDir('marmeon-scope-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+      const dep = (at: string, version: string) =>
+        write(
+          at,
+          { name: '@acme/dep', version, type: 'module', main: 'index.js', types: 'index.d.ts' },
+          {
+            'index.js': 'export class Dep {}\n',
+            'index.d.ts': 'export declare class Dep {}\n',
+          },
+        );
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svcAt(dir, { nearer: tshy, from: '@acme/dep', json: { dependencies: { '@acme/dep': '1.0.0' } } });
+      dep(join(dir, 'dist/node_modules/@acme/dep'), '2.0.0');
+      dep(join(root, 'node_modules/@acme/dep'), '1.0.0');
+      const { unresolvable, modules } = outcome(root);
+
+      expect(unresolvable).toBeUndefined();
+      expect(modules).toContain('node_modules/@acme/svc/dist/node_modules/@acme/dep/index.js');
+      expect(modules).not.toContain('node_modules/@acme/dep/index.js');
+    });
+
+    it.each([
+      ['in the node_modules of the package', 'pkg', '{"name":1}'],
+      ['in the node_modules of the package, broken JSON', 'pkg', '{"type":"module",}'],
+      ['in the node_modules of dist', 'dist', '{"name":1}'],
+      ['in the node_modules of dist, broken JSON', 'dist', '{"type":"module",}'],
+    ] as const)('reads no copy of the package the owner does not list, whatever it holds: %s', (_name, copy, text) => {
+      const root = appOf({ nearer: tshy });
+      const at = join(root, 'node_modules/@acme/svc', copy === 'dist' ? 'dist' : '', 'node_modules/@acme/svc');
+
+      mkdirSync(at, { recursive: true });
+      writeFileSync(join(at, 'package.json'), text);
+      refuses(root, /does not list "@acme\/svc"/);
+    });
+
+    it.each([
+      ['{"name":1}', 'it is not a string'],
+      ['{"type":"module",}', 'it is no JSON'],
+    ])('reads no copy of the package that the workspace links beside the owner, whatever it holds: %s', (text) => {
+      const top = realpathSync(tempDir('marmeon-scope-'));
+      const app = join(top, 'apps/app');
+
+      writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+      write(app, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svcAt(join(top, 'packages/svc'), { nearer: tshy });
+      mkdirSync(join(app, 'node_modules/@acme'), { recursive: true });
+      symlinkSync(join(top, 'packages/svc'), join(app, 'node_modules/@acme/svc'), 'dir');
+      mkdirSync(join(top, 'node_modules/@acme/svc'), { recursive: true });
+      writeFileSync(join(top, 'node_modules/@acme/svc/package.json'), text);
+      refuses(app, /does not list "@acme\/svc"/);
+    });
+
+    it('stops at the first node_modules folder of the package, as Node does, though it holds no package.json', () => {
+      const root = appOf({ nearer: tshy });
+
+      mkdirSync(join(root, 'node_modules/@acme/svc/dist/node_modules/@acme/svc'), { recursive: true });
+      writeFileSync(join(root, 'node_modules/@acme/svc/dist/node_modules/@acme/svc/dep.js'), 'export class Dep {}\n');
+      refuses(root, /does not list "@acme\/svc"/);
+      // The same for a listed name: Node uses the folder, discovery does not go on to a copy further out.
+      const listedRoot = realpathSync(tempDir('marmeon-scope-'));
+      const dir = join(listedRoot, 'node_modules/@acme/svc');
+
+      write(listedRoot, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svcAt(dir, { nearer: tshy, from: '@acme/dep', json: { dependencies: { '@acme/dep': '1.0.0' } } });
+      mkdirSync(join(dir, 'dist/node_modules/@acme/dep'), { recursive: true });
+      write(
+        join(listedRoot, 'node_modules/@acme/dep'),
+        { name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' },
+        { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' },
+      );
+      const { unresolvable, modules } = outcome(listedRoot);
+
+      expect(unresolvable).toMatch(
+        /Node uses @acme\/svc\/dist\/node_modules\/@acme\/dep for "@acme\/dep", which has no package.json/,
+      );
+      expect(modules).not.toContain('node_modules/@acme/dep/index.js');
+    });
+
+    it('ends the way to the scope at a node_modules folder with no scope, and at the root without one', () => {
+      const pkg = realpathSync(tempDir('marmeon-scope-'));
+
+      mkdirSync(join(pkg, 'node_modules/x/y'), { recursive: true });
+      mkdirSync(join(pkg, 'lib'), { recursive: true });
+      expect(packageScope(join(pkg, 'node_modules/x/y'), pkg)).toBeUndefined();
+      writeFileSync(join(pkg, 'package.json'), '{}');
+      expect(packageScope(join(pkg, 'node_modules/x/y'), pkg)).toBeUndefined();
+      expect(packageScope(join(pkg, 'lib'), pkg)).toBe(pkg);
+      writeFileSync(join(pkg, 'node_modules/package.json'), '{}');
+      expect(packageScope(join(pkg, 'node_modules/x/y'), pkg)).toBeUndefined();
+    });
+
+    it('takes the scope of the real folder of the declaration file, not of the link it lies behind', () => {
+      const root = realpathSync(tempDir('marmeon-scope-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svcAt(dir, { esm: 'real/esm', nearer: tshy });
+      writeFileSync(join(dir, 'real/package.json'), tshy);
+      rmSync(join(dir, 'real/esm/package.json'));
+      mkdirSync(join(dir, 'dist'), { recursive: true });
+      symlinkSync(join(dir, 'real/esm'), join(dir, 'dist/esm'), 'dir');
+      write(
+        dir,
+        { name: '@acme/svc', version: '1.0.0', type: 'module', exports: exportsOf('dist/esm'), marmeon: {} },
+        files('@acme/svc/dep', 'real/esm'),
+      );
+      write(join(dir, 'node_modules/@acme/svc'), copyJson, DEP);
+      refuses(root, /does not list "@acme\/svc"/);
+    });
+
+    it('binds the owner itself when the folder Node finds in dist is a link to the package, which does not list itself', () => {
+      const root = appOf({ nearer: tshy });
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      mkdirSync(join(dir, 'dist/node_modules/@acme'), { recursive: true });
+      symlinkSync(dir, join(dir, 'dist/node_modules/@acme/svc'), 'dir');
+      bindsOuter(root);
+    });
+
+    it('does not repeat the text of a nearer package.json that is no JSON, which may quote a secret', () => {
+      const secret = ['npm', '_', 'SecretValue0123456789'].join('');
+      const root = appOf({ nearer: `${secret} is no json` });
+      const { unresolvable } = outcome(root);
+
+      expect(unresolvable).toMatch(/Node refuses .*: it is no JSON\./);
+      expect(JSON.stringify(unresolvable)).not.toContain(secret);
+    });
+
+    describe('a copy of a listed dependency below the package', () => {
+      const listedDep = (text: string, folder = 'dist') => {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+        const esm = `${folder}/esm`;
+        const at = join(dir, folder, 'node_modules/@acme/dep');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(dir, { esm, nearer: tshy, from: '@acme/dep', json: { dependencies: { '@acme/dep': '1.0.0' } } });
+        mkdirSync(at, { recursive: true });
+        writeFileSync(join(at, 'package.json'), text);
+
+        return { root, at };
+      };
+
+      it('refuses a folder of the package that Node looks the dependency up in when it cannot be resolved (ELOOP)', () => {
+        const { root, at } = listedDep('{}');
+
+        rmSync(at, { recursive: true });
+        symlinkSync(at, at);
+        const { unresolvable } = outcome(root);
+
+        expect(unresolvable).toMatch(/a folder Node looks the package up in, cannot be read \(ELOOP\)\./);
+      });
+
+      it('goes on to the copy beside the owner when the entry in dist is a file, not a folder, as Node does', () => {
+        const { root, at } = listedDep('{}');
+
+        rmSync(at, { recursive: true });
+        writeFileSync(at, 'a file');
+        write(
+          join(root, 'node_modules/@acme/dep'),
+          { name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' },
+          { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' },
+        );
+        const { unresolvable, modules } = outcome(root);
+
+        expect(unresolvable).toBeUndefined();
+        expect(modules).toContain('node_modules/@acme/dep/index.js');
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'stops the start for a package.json of the copy that it cannot read',
+        () => {
+          const { root, at } = listedDep('{}');
+
+          chmodSync(join(at, 'package.json'), 0o000);
+          onTestFinished(() => chmodSync(join(at, 'package.json'), 0o644));
+          expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+            /\[marmeon:K7\] The package.json of @acme\/dep \(.*dist\/node_modules\/@acme\/dep\/package\.json\) cannot be read as JSON: EACCES\./,
+          );
+        },
+      );
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'refuses a copy whose folder cannot be searched, so its package.json cannot be looked at',
+        () => {
+          const { root, at } = listedDep('{}');
+
+          chmodSync(at, 0o000);
+          onTestFinished(() => chmodSync(at, 0o755));
+          const { unresolvable } = outcome(root);
+
+          expect(unresolvable).toMatch(/@acme\/svc\/dist\/node_modules\/@acme\/dep\/package\.json cannot be read \(EACCES\)\./);
+        },
+      );
+
+      it('is read as the lookup of Node finds it: a package.json Node refuses stops the start, naming the path and the reason', () => {
+        const { root } = listedDep('{"name":1}');
+
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+          /^\[marmeon:K7\] The package.json of @acme\/dep \(.*dist[\\/]node_modules[\\/]@acme[\\/]dep[\\/]package\.json\) is one Node refuses to load: its "name" is not a string\.$/,
+        );
+        expect(existsSync(join(root, '.marmeon'))).toBe(false);
+      });
+
+      it.each(['{"name":1}', '{"x":'])(
+        'has the folder names it lies in written as escapes in the message, not as control characters (%s)',
+        (text) => {
+          const { root } = listedDep(text, `dist${String.fromCharCode(27)}x`);
+          let message = '';
+
+          try {
+            generateManifest({ root, conditions: PROD });
+          } catch (error) {
+            message = (error as Error).message;
+          }
+
+          expect(message).toContain(`dist${BS}u001bx`);
+          expect(message).not.toContain(String.fromCharCode(27));
+        },
+      );
+
+      it('does not quote the text of a package.json that is no JSON', () => {
+        const secret = ['npm', '_', 'SecretValue0123456789'].join('');
+        const { root } = listedDep(`${secret} is no json`);
+        let message = '';
+        let cause: Error | undefined;
+
+        try {
+          generateManifest({ root, conditions: PROD });
+        } catch (error) {
+          message = (error as Error).message;
+          cause = (error as Error).cause as Error | undefined;
+        }
+
+        expect(message).toMatch(/cannot be read as JSON: it is no JSON\./);
+        expect(message).not.toContain(secret);
+        // A parser quotes only the start of the text.
+        expect(String(cause?.message ?? '')).not.toContain(secret.slice(0, 8));
+      });
+    });
+
+    it('binds a self reference to the package when the nearer package.json is only a type marker and no copy exists (tshy)', () => {
+      bindsOuter(appOf({ nearer: tshy }));
+    });
+
+    it('binds a self reference to the package when no nearer package.json exists, though a copy is below it', () => {
+      bindsOuter(appOf({ copy: 'pkg' }));
+    });
+
+    it('skips a nearer package.json that is a folder, as Node does', () => {
+      bindsOuter(appOf({ nearerDir: true, copy: 'pkg' }));
+    });
+
+    it('does not take a key written with an escape for the name of a nearer package.json', () => {
+      bindsOuter(appOf({ nearer: `{"${BS}u006eame":"@acme/svc","type":"module","exports":{"./dep":"./x.js"}}` }));
+    });
+
+    describe('in a workspace, where the app links the package from outside node_modules', () => {
+      /** `packages/svc` is linked into `apps/app/node_modules`; `hoisted` links it into the workspace's `node_modules` too. */
+      function workspace(options: { nearer?: string; hoisted?: boolean }) {
+        const top = realpathSync(tempDir('marmeon-scope-'));
+        const app = join(top, 'apps/app');
+
+        writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+        write(app, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(join(top, 'packages/svc'), options);
+        for (const base of options.hoisted ? [app, top] : [app]) {
+          mkdirSync(join(base, 'node_modules/@acme'), { recursive: true });
+          symlinkSync(join(top, 'packages/svc'), join(base, 'node_modules/@acme/svc'), 'dir');
+        }
+
+        return app;
+      }
+
+      const home = 'packages/svc/dep.js';
+
+      it('does not find the package from the real path of the importing file when no copy of it is installed (tshy)', () => {
+        const { unresolvable, inject } = outcome(workspace({ nearer: tshy }));
+
+        expect(unresolvable).toMatch(/package "@acme\/svc" is not installed/);
+        expect(inject).toBeUndefined();
+      });
+
+      it('binds the self reference to the package when the workspace links it too (tshy)', () => {
+        const { unresolvable, inject, modules } = outcome(workspace({ nearer: tshy, hoisted: true }));
+
+        expect(unresolvable).toBeUndefined();
+        expect(inject!.map(([module]) => modules[module]!.endsWith(home))).toEqual([true]);
+      });
+
+      it('binds the self reference to the package when no nearer package.json exists', () => {
+        const { unresolvable, inject, modules } = outcome(workspace({}));
+
+        expect(unresolvable).toBeUndefined();
+        expect(inject!.map(([module]) => modules[module]!.endsWith(home))).toEqual([true]);
+      });
     });
   });
 

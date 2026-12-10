@@ -231,8 +231,17 @@ from a file without a declaration file, is not followed, so that class gets no i
 relative import that leads out of the package stops the start with `K7`. Every parameter
 must be a class or a token, as the [service container](container.md#constructor-injection) page explains.
 When the app derives the lists from the `.d.ts` files at start, a class or token from another package resolves only when your package
-lists that package in `dependencies`, `peerDependencies` or `optionalDependencies`; a peer is the copy the app provides when your package is linked from a workspace, and the copy installed beside it otherwise. An import of your package's own name resolves to the package itself when its `exports` is a string or an object. Node compares keys as written, so only the last `name` key counts, and a key written with an escape is no `name`. From a package your package does not list, the
-class gets no injection list; building it fails with `K3` naming the reason. A class of another package that yours injects gets its list the same way, judged by what its own package lists, though the app does not list that package and none of its providers register. A list that `marmeon package:build` embeds names the
+lists that package in `dependencies`, `peerDependencies` or `optionalDependencies`; a peer is the copy the app provides when your package is linked from a workspace, and the copy installed beside it otherwise. From a package your package does not list, the class gets no injection list; building it fails with `K3` naming the reason. Discovery takes the folder of a class's `.d.ts` for the folder of the importing file, so keep a declaration beside its JavaScript, as `tsc` writes it.
+
+An import of your package's own name resolves to the package itself when the package.json nearest that file has an `exports` that is a string or an object, and names your package. Node compares keys as written, so only the last `name` key counts, and a key written with an escape is no `name`. Otherwise Node looks the import up through `node_modules`, starting in that file's folder, like any other, and a copy other than your package itself is used only if your package lists it. The cases that need care:
+
+- A package.json nearer than the root, such as one a build writes into `dist/esm` with only `type`, decides instead of the root one.
+- A nearer package.json that has `exports` and names your package makes the class unresolvable: discovery does not follow a second `exports`.
+- A nearer package.json that Node refuses or that cannot be read makes every class unresolvable that has a parameter imported by a package name, whichever package that is.
+- A folder `node_modules/<name>` in your package without a package.json, or one that cannot be read, makes the class unresolvable.
+- If the root package.json has no usable `exports`, an import of your own name makes the class unresolvable, as Node would look it up through `node_modules`.
+
+A class of another package that yours injects gets its list the same way, judged by what its own package lists, though the app does not list that package and none of its providers register. A list that `marmeon package:build` embeds names the
 module's own imports, which Node resolves like any import. A class in a `browser`
 glob gets no list, so no injection code reaches a client bundle. `marmeon package:build` also marks a controller that answers with an
 [island](deferred-props.md#the-islands-route); a package built before that mark existed answers an island's request with a 404 until

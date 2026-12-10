@@ -43,7 +43,12 @@ import {
   exportedSubpaths,
   hasExports,
   lookupPackage,
+  isFile,
+  nodeModulesWithin,
+  packageScope,
   printable,
+  readPackageAt,
+  readScopePackageJson,
   refusalMessage,
   resolveExports,
   resolveTypes,
@@ -831,6 +836,87 @@ function fromApp(app: string, path: string): string {
   return inside.split(sep).join('/') || '.';
 }
 
+/**
+ * Decides by the package.json nearest the importing file, as Node does, not by the package root's; the file is taken to lie in the
+ * folder of its `.d.ts`. `importer` is the folder where the `node_modules` search starts. Refuses what discovery cannot follow: a
+ * folder that does not lie in the package or cannot be resolved, a nearer package.json that cannot be read or that Node refuses, and one
+ * that names the package and has `exports` itself.
+ */
+function selfReference(
+  packageName: string,
+  location: Location,
+  pkg: FoundPackage,
+  where: string,
+): { self: boolean; importer: string } {
+  const shown = (file: string) => `${pkg.name}/${relative(pkg.dir, file).split(sep).join('/')}`;
+  let importer: string;
+
+  try {
+    importer = realpathSync.native(dirname(location.file));
+  } catch {
+    throw new DiscoveryError(`Cannot inject ${where}: the folder of the declaration file cannot be resolved.`);
+  }
+
+  if (importer !== pkg.dir && !isInside(pkg.dir, importer)) {
+    throw new DiscoveryError(
+      `Cannot inject ${where}: the folder of the declaration file does not lie in ${pkg.name}, so Node's lookup from it cannot be followed.`,
+    );
+  }
+
+  const unreadable = (cause: unknown, file: string) => {
+    const { code } = cause as { code?: string };
+
+    return new DiscoveryError(
+      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, cannot be read (${printable(code ?? 'unknown')}).`,
+    );
+  };
+  let scope: string | undefined;
+
+  try {
+    scope = packageScope(importer, pkg.dir);
+  } catch (cause) {
+    throw unreadable(cause, join((cause as { dir: string }).dir, 'package.json'));
+  }
+
+  if (scope === undefined) return { self: false, importer };
+
+  if (scope === pkg.dir) {
+    // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` Node uses (a string or an object).
+    // The name is compared as Node reads it (`selfName`), not as `JSON.parse` does.
+    const ownName = pkg.selfName === packageName;
+    const self = ownName && Object.hasOwn(pkg.json, 'exports') && hasExports(pkg.json);
+
+    if (ownName && !self) {
+      throw new DiscoveryError(
+        `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
+      );
+    }
+
+    return { self, importer };
+  }
+
+  const file = join(scope, 'package.json');
+  let nearer: ReturnType<typeof readScopePackageJson>;
+
+  try {
+    nearer = readScopePackageJson(file);
+  } catch (cause) {
+    if ('code' in (cause as object)) throw unreadable(cause, file);
+
+    throw new DiscoveryError(
+      `Cannot inject ${where}: Node refuses ${shown(file)}, the package.json nearest the importing file: ${printable((cause as Error).message)}.`,
+    );
+  }
+
+  if (nearer.selfName === packageName && Object.hasOwn(nearer.json, 'exports') && hasExports(nearer.json)) {
+    throw new DiscoveryError(
+      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package "${printable(packageName)}" and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
+    );
+  }
+
+  return { self: false, importer };
+}
+
 /** Resolves a constructor parameter type, as written in `location.file`, to a public runtime export. */
 function resolveDependency(type: string, location: Location, pkg: FoundPackage, context: ResolveContext): PublicRef {
   const { reader, conditions, where } = context;
@@ -860,56 +946,103 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` Node uses (a string or an object).
-      // The name is compared as Node reads it (`selfName`), not as `JSON.parse` does.
-      const ownName = pkg.selfName === packageName;
-      const self = ownName && Object.hasOwn(pkg.json, 'exports') && hasExports(pkg.json);
-
-      if (ownName && !self) {
-        throw new DiscoveryError(
-          `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" Node uses (none, null, a boolean or a number), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
-        );
-      }
-
+      const { self, importer } = selfReference(packageName, location, pkg, where);
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
       // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
-      // owner's own node_modules also links its dev copy.
-      if (!self && !listsAtRunTime(pkg, packageName)) {
-        throw new DiscoveryError(
+      // owner's own node_modules also links its dev copy. Node's lookup may end at the owner itself (identity: its real path, decided
+      // before anything is read) or at a copy, which is read strictly only when the owner lists the name. A name the owner does not list is
+      // refused without a lookup, unless it is the owner's own name (as `name` or as Node reads it), which the lookup may find.
+      const listed = listsAtRunTime(pkg, packageName);
+      const unlisted = () =>
+        new DiscoveryError(
           `Cannot inject ${where}: ${pkg.name} does not list "${printable(packageName)}" in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
         );
-      }
 
-      const peerOnly =
-        !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
-        !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
-      // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
-      // workspace that lies below a folder named node_modules is not installed.
-      const { limit } = context.bound;
-      const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
-      const installed = owned.split(sep).includes('node_modules');
-      const looked = self
-        ? undefined
-        : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+      if (!self && !listed && packageName !== pkg.name && packageName !== pkg.selfName) throw unlisted();
 
-      if (looked) {
-        const { found, stopped, above, outside, installedAt } = looked;
+      if (!self) {
+        const peerOnly =
+          Object.hasOwn(ownRecord(pkg.json, 'peerDependencies'), packageName) &&
+          !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
+          !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
+        // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
+        // workspace that lies below a folder named node_modules is not installed.
+        const { limit } = context.bound;
+        const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
+        const installed = owned.split(sep).includes('node_modules');
+        let found: FoundPackage | undefined;
+        let near: string | undefined;
 
-        if (!found) {
-          const why = stopped
-            ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
-            : above && outside
-              ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
-              : above
-                ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
-                : 'is not installed';
+        try {
+          near = nodeModulesWithin(packageName, importer, pkg.dir);
+        } catch (cause) {
+          const { code, dir } = cause as { code?: string; dir: string };
 
-          throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+          throw new DiscoveryError(
+            `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, dir).split(sep).join('/')}, a folder Node looks the package up in, cannot be read (${printable(code ?? 'unknown')}).`,
+          );
         }
 
-        context.reached.set(found.dir, found);
-        home = found;
+        if (near !== undefined) {
+          // Node takes the first `node_modules/<name>` that is a folder, and discovery follows it or refuses; it never goes on to look further.
+          if (near === pkg.dir) {
+            found = pkg;
+          } else if (!listed) {
+            throw unlisted();
+          } else {
+            let hasPackageJson: boolean;
+
+            try {
+              hasPackageJson = isFile(join(near, 'package.json'));
+            } catch (cause) {
+              throw new DiscoveryError(
+                `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')}/package.json cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
+              );
+            }
+
+            if (!hasPackageJson) {
+              throw new DiscoveryError(
+                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')} for "${printable(packageName)}", which has no package.json; discovery does not follow it.`,
+              );
+            }
+
+            found = readPackageAt(packageName, near);
+          }
+        } else {
+          let looked;
+
+          try {
+            // The lookup reads what it finds. A copy the owner does not list is not the owner's to have read: whatever it holds (Node never
+            // loads it), the answer is that the owner does not list it, never a start error about its file.
+            looked = lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+          } catch (cause) {
+            if (listed) throw cause;
+            throw unlisted();
+          }
+
+          const { stopped, above, outside, installedAt } = looked;
+
+          found = looked.found;
+          if (!found) {
+            const why = stopped
+              ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
+              : above && outside
+                ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
+                : above
+                  ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
+                  : 'is not installed';
+
+            throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+          }
+        }
+
+        if (found.dir !== pkg.dir) {
+          if (!listed) throw unlisted();
+
+          context.reached.set(found.dir, found);
+          home = found;
+        }
       }
 
       const js = jsEntryOf(home, subpath, conditions);

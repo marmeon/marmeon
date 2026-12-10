@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { withCode } from '../error-codes.ts';
 import { isInside } from './contain.ts';
@@ -268,7 +268,7 @@ function parseNodePackageJson(bytes: Uint8Array, lenient: boolean): NodeRead {
 
 /** The K7 message for a package.json that Node refuses to load, for the package `name` whose file is `file`. */
 export function refusalMessage(name: string, file: string, reason: string): string {
-  return withCode('K7', `The package.json of ${name} (${file}) is one Node refuses to load: ${printable(reason)}.`);
+  return withCode('K7', `The package.json of ${name} (${printable(file)}) is one Node refuses to load: ${printable(reason)}.`);
 }
 
 /** With `lenient`, a package.json that Node refuses to load is returned with its `refused` reason instead of thrown. */
@@ -286,20 +286,113 @@ function readPackage(name: string, candidate: string, lenient = false): FoundPac
   } catch (cause) {
     if (cause instanceof NodeRefusal) throw new Error(refusalMessage(name, candidate, cause.message), { cause });
 
-    throw new Error(
-      withCode(
-        'K7',
-        `The package.json of ${name} (${candidate}) cannot be read as JSON: ${printable(cause instanceof Error ? cause.message : String(cause))}`,
-      ),
-      { cause },
-    );
+    // The text of a parser error quotes the file, which may be someone else's: only the code or the fact that it is no JSON is said.
+    const why = cause instanceof SyntaxError ? 'it is no JSON' : ((cause as NodeJS.ErrnoException).code ?? 'unknown error');
+
+    const message = withCode('K7', `The package.json of ${name} (${printable(candidate)}) cannot be read as JSON: ${why}.`);
+
+    // The SyntaxError holds the text of the file and causes get printed: only an error of the file system stays as the cause.
+    throw cause instanceof SyntaxError ? new Error(message) : new Error(message, { cause });
   }
 
   if (json === undefined) {
-    throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) is not a JSON object.`));
+    throw new Error(withCode('K7', `The package.json of ${name} (${printable(candidate)}) is not a JSON object.`));
   }
 
   return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex'), refused, selfName };
+}
+
+/**
+ * The folder of the package.json Node takes as the scope of a file in `from`: the nearest folder from `from` up to `stop` (which `from`
+ * lies in, or is) whose `package.json` is a file. A folder named `package.json` is skipped, as Node does, and the way ends at a
+ * `node_modules` folder with no scope. Throws an `Error` with the `code` of `statSync` and the `dir` for any failure but ENOENT/ENOTDIR;
+ * `undefined` when the chain ends at `stop` or the root without a package.json.
+ */
+export function packageScope(from: string, stop: string): string | undefined {
+  for (let dir = from; ; dir = dirname(dir)) {
+    if (basename(dir) === 'node_modules') return undefined;
+
+    try {
+      if (statSync(join(dir, 'package.json')).isFile()) return dir;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir });
+    }
+
+    if (dir === stop || dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
+ * Reads the package.json of a scope: its parsed view and the name Node compares for a self reference. Throws an `Error` whose message
+ * is the reason Node, or discovery, refuses it (it is no JSON, Node refuses it, no object), and an `Error` with a `code` when the
+ * file cannot be read. The text of a parser error is not repeated: it quotes the file, and the reason lands in the manifest.
+ */
+export function readScopePackageJson(file: string): { json: PackageJson; selfName: string | undefined } {
+  let bytes: Buffer;
+
+  try {
+    bytes = readFileSync(file);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code ?? 'unknown';
+
+    throw Object.assign(new Error(`it cannot be read (${code})`, { cause }), { code });
+  }
+
+  let read: NodeRead;
+
+  try {
+    read = readPackageJson(bytes);
+  } catch {
+    throw new Error('it is no JSON');
+  }
+
+  if (read.refused !== undefined) throw new Error(read.refused);
+  if (read.json === undefined) throw new Error('it is not a JSON object');
+
+  return { json: read.json, selfName: read.selfName };
+}
+
+/**
+ * The first folder `node_modules/<name>` from `fromDir` up to below `stopDir` (`fromDir` lies in `stopDir`), as Node finds it: the first
+ * that is a folder, whatever it holds. Returns its real path, `undefined` when there is none. Reads nothing in it. Throws an `Error`
+ * with the `code` of `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer:
+ * nothing is judged by `distrust`.
+ */
+export function nodeModulesWithin(name: string, fromDir: string, stopDir: string): string | undefined {
+  if (!PACKAGE_NAME.test(name)) return undefined;
+
+  for (let dir = fromDir; dir !== stopDir && dirname(dir) !== dir; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name);
+
+    try {
+      if (statSync(candidate).isDirectory()) return realDir(candidate);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir: candidate });
+    }
+  }
+
+  return undefined;
+}
+
+/** Whether `file` is a file, following links; a missing path is no file. Throws what `statSync` throws otherwise. */
+export function isFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw cause;
+  }
+}
+
+/** {@link readPackage} for the package in `dir`, read strictly. */
+export function readPackageAt(name: string, dir: string): FoundPackage {
+  return readPackage(name, join(dir, 'package.json'));
 }
 
 /** Where discovery looks: the app, and the workspace root above it that no lookup passes. */
