@@ -892,7 +892,8 @@ describe('the manifest and the package.json of a package in the workspace', () =
     const manifest = () => JSON.parse(readFileSync(manifestPath(app, PROD), 'utf8')) as { sources: string[]; modules: string[] };
 
     expect((await loadDiscoveredPackages({ root: app, conditions: PROD })).regenerated).toBe(true);
-    expect(manifest().sources).toEqual(['a/package.json', 'b/package.json']);
+    // After the packages: the `a/dist/package.json` that the lookup for the importing file of `a` found missing.
+    expect(manifest().sources).toEqual(['a/package.json', 'b/package.json', 'a/dist/package.json']);
     expect(manifest().modules).toContain('b/dist/index.js');
 
     writeFileSync(join(app, 'b/package.json'), entry('other'));
@@ -2936,6 +2937,201 @@ describe("what a package's class may inject", () => {
       expect(packageScope(join(pkg, 'lib'), pkg)).toBe(pkg);
       writeFileSync(join(pkg, 'node_modules/package.json'), '{}');
       expect(packageScope(join(pkg, 'node_modules/x/y'), pkg)).toBeUndefined();
+    });
+
+    describe('writes the manifest again when a package.json nearer than the package root changes, in a package of the workspace', () => {
+      /** The package lies in the app (a workspace package), linked into its node_modules; a second `@acme/svc` in its own node_modules is what a nearer package.json would send Node to. */
+      function workspaceApp(options: Parameters<typeof svcAt>[1] = {}, extra: Record<string, string> = {}) {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const dir = join(root, 'pkgs/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': 'link:./pkgs/svc', ...extra } });
+        svcAt(dir, options);
+        write(join(dir, 'node_modules/@acme/svc'), copyJson, DEP);
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(dir, join(root, 'node_modules/@acme/svc'), 'dir');
+
+        return { root, dir, nearer: join(dir, 'dist/esm/package.json') };
+      }
+
+      const load = async (root: string) => (await loadDiscoveredPackages({ root, conditions: PROD })).regenerated;
+      const entry = (root: string) =>
+        (JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { injections: object[] }).injections[0];
+
+      const NAMES_PACKAGE = JSON.stringify({ name: '@acme/svc', type: 'module', exports: { './dep': './x.js' } });
+      const sources = (root: string) =>
+        (JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { sources: string[] }).sources;
+
+      it('does not write it again when nothing changed', async () => {
+        const { root } = workspaceApp({ nearer: tshy });
+
+        expect(await load(root)).toBe(true);
+        expect(sources(root)).toContain('pkgs/svc/dist/esm/package.json');
+        expect(await load(root)).toBe(false);
+      });
+
+      it('after the package.json that made a class unresolvable is deleted', async () => {
+        const { root, nearer } = workspaceApp({ nearer: tshy });
+
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toHaveProperty('unresolvable');
+        rmSync(nearer);
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toHaveProperty('inject');
+        expect(await load(root)).toBe(false);
+      });
+
+      it('after one is added in a folder the lookup found without one', async () => {
+        const { root, nearer } = workspaceApp();
+
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toHaveProperty('inject');
+        writeFileSync(nearer, tshy);
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toHaveProperty('unresolvable');
+        expect(await load(root)).toBe(false);
+      });
+
+      it('after one is added in a folder nearer than the scope the lookup found', async () => {
+        const { root, dir } = workspaceApp({ esm: 'dist/esm/sub', dist: tshy });
+
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(/does not list "@acme\/svc"/) });
+        expect(sources(root)).toContain('pkgs/svc/dist/esm/sub/package.json');
+        writeFileSync(join(dir, 'dist/esm/sub/package.json'), NAMES_PACKAGE);
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(/second "exports" in a package/) });
+        expect(await load(root)).toBe(false);
+      });
+
+      it('lists a package.json once when it is the root of another package the walk reached', async () => {
+        const inner = JSON.stringify({ name: '@acme/inner', type: 'module' });
+        const { root } = workspaceApp({ esm: 'inner', nearer: inner }, { '@acme/inner': 'link:./pkgs/svc/inner' });
+
+        symlinkSync(join(root, 'pkgs/svc/inner'), join(root, 'node_modules/@acme/inner'), 'dir');
+        expect(await load(root)).toBe(true);
+        const listed = sources(root).filter((file) => file === 'pkgs/svc/inner/package.json');
+
+        expect(listed).toEqual(['pkgs/svc/inner/package.json']);
+        expect(await load(root)).toBe(false);
+      });
+
+      it('stays fresh while a folder named package.json is skipped, and the class still binds', async () => {
+        const { root } = workspaceApp({ nearerDir: true });
+
+        expect(await load(root)).toBe(true);
+        expect(entry(root)).toHaveProperty('inject');
+        expect(await load(root)).toBe(false);
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'stays fresh while a nearer package.json cannot be read, and the class stays unresolvable',
+        async () => {
+          const { root, nearer } = workspaceApp({ nearer: tshy });
+
+          chmodSync(nearer, 0o000);
+          onTestFinished(() => chmodSync(nearer, 0o644));
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringContaining('cannot be read (EACCES)') });
+          expect(await load(root)).toBe(false);
+          chmodSync(nearer, 0o644);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toHaveProperty('unresolvable');
+        },
+      );
+
+      it('does not list the nearer package.json of a package in node_modules, which an install changes with the lockfile', async () => {
+        const root = appOf({ nearer: tshy });
+
+        expect(await load(root)).toBe(true);
+        expect(sources(root)).toEqual([]);
+        expect(await load(root)).toBe(false);
+      });
+
+      describe('refuses a nearer package.json that is a link discovery cannot watch, and looks again until it is fixed', () => {
+        const NOT_WATCHED = /is not watched: a link in its path dangles or leads out of the workspace/;
+
+        it('when it dangles', async () => {
+          const { root, dir, nearer } = workspaceApp();
+
+          symlinkSync('../../later.json', nearer);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(NOT_WATCHED) });
+          expect(sources(root)).toContain('pkgs/svc/dist/esm/package.json');
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(NOT_WATCHED) });
+          // Its target appears: Node reads it now, and so does the next start.
+          writeFileSync(join(dir, 'later.json'), tshy);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(/does not list "@acme\/svc"/) });
+          expect(await load(root)).toBe(false);
+        });
+
+        it('when it dangles, until the link is deleted', async () => {
+          const { root, nearer } = workspaceApp();
+
+          symlinkSync('../../later.json', nearer);
+          expect(await load(root)).toBe(true);
+          expect(await load(root)).toBe(true);
+          rmSync(nearer);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toHaveProperty('inject');
+          expect(await load(root)).toBe(false);
+        });
+
+        it('when it leads to a file outside the workspace, until the link is deleted', async () => {
+          const { root, nearer } = workspaceApp();
+          const outside = join(realpathSync(tempDir('marmeon-scope-')), 'package.json');
+
+          writeFileSync(outside, tshy);
+          symlinkSync(outside, nearer);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(NOT_WATCHED) });
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(NOT_WATCHED) });
+          rmSync(nearer);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toHaveProperty('inject');
+          expect(await load(root)).toBe(false);
+        });
+
+        it('when it leads outside the workspace, until a regular file takes its place', async () => {
+          const { root, nearer } = workspaceApp();
+          const outside = join(realpathSync(tempDir('marmeon-scope-')), 'package.json');
+
+          writeFileSync(outside, tshy);
+          symlinkSync(outside, nearer);
+          expect(await load(root)).toBe(true);
+          rmSync(nearer);
+          writeFileSync(nearer, tshy);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(/does not list "@acme\/svc"/) });
+          expect(await load(root)).toBe(false);
+        });
+
+        it('but lists and watches a link to a file inside the package', async () => {
+          const { root, dir, nearer } = workspaceApp();
+
+          writeFileSync(join(dir, 'real.json'), '{"type":"module"}');
+          symlinkSync('../../real.json', nearer);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(/does not list "@acme\/svc"/) });
+          expect(sources(root)).toContain('pkgs/svc/dist/esm/package.json');
+          expect(await load(root)).toBe(false);
+          writeFileSync(join(dir, 'real.json'), NAMES_PACKAGE);
+          expect(await load(root)).toBe(true);
+          expect(entry(root)).toMatchObject({ unresolvable: expect.stringMatching(/second "exports" in a package/) });
+        });
+      });
+
+      it('after its bytes change', async () => {
+        const { root, nearer } = workspaceApp({ nearer: tshy });
+
+        expect(await load(root)).toBe(true);
+        writeFileSync(nearer, '{"type":"module","description":"a"}');
+        expect(await load(root)).toBe(true);
+        expect(await load(root)).toBe(false);
+      });
     });
 
     it('takes the scope of the real folder of the declaration file, not of the link it lies behind', () => {

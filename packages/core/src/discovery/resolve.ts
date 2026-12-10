@@ -349,13 +349,15 @@ function readPackage(name: string, candidate: string, lenient = false): FoundPac
  * The folder of the package.json Node takes as the scope of a file in `from`: the nearest folder from `from` up to `stop` (which `from`
  * lies in, or is) whose `package.json` is a file. A folder named `package.json` is skipped, as Node does, and the way ends at a
  * `node_modules` folder with no scope. Throws an `Error` with the `code` of `statSync` and the `dir` for any failure but ENOENT/ENOTDIR;
- * `undefined` when the chain ends at `stop` or the root without a package.json.
+ * `undefined` when the chain ends at `stop` or the root without a package.json. `probed` is called with every package.json path the
+ * way looked at, the one it stopped at included, so a caller can tell when one of them appears, changes or goes.
  */
-export function packageScope(from: string, stop: string): string | undefined {
+export function packageScope(from: string, stop: string, probed?: (file: string) => void): string | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
     if (basename(dir) === 'node_modules') return undefined;
 
     try {
+      probed?.(join(dir, 'package.json'));
       if (statSync(join(dir, 'package.json')).isFile()) return dir;
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code;

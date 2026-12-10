@@ -182,10 +182,12 @@ export interface Manifest {
   /**
    * `package.json` files, relative to the app's real path, of the packages the dependency walk reaches that live in the app's workspace
    * outside `node_modules` (a workspace package, a `link:` inside the workspace), with or without a `marmeon` field; a package outside the
-   * workspace is not listed. Their change makes the manifest stale.
+   * workspace is not listed. Their change makes the manifest stale. It also lists the package.json files below such a package's root that
+   * the lookup for the importing file of a class read, among them those absent when the manifest was written, and one reached through a
+   * link discovery cannot watch, which may lead out of the workspace and is listed with a digest no file produces.
    */
   readonly sources: readonly string[];
-  /** Over the bytes of the files in `sources`: differs when one of them changes or is deleted. */
+  /** Over the bytes of the files in `sources`: differs when one of them changes, is deleted, or appears where there was none. */
   readonly sourcesHash: string;
   /**
    * The folders the package lookup judged by `distrust` while generating (passed or stopped at), relative to the app's real path,
@@ -223,6 +225,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const judged = new Map<string, Distrust | undefined>();
   const { ordered, visited, dropped } = walk(root, judged);
   const reached = new Map<string, FoundPackage>();
+  const nearer = new Map<string, string | undefined>();
   const bound = { app: realRoot(root), limit: workspaceRoot(root), judged };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
 
@@ -256,7 +259,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
           throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
         }
 
-        const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound, found });
+        const ref = resolveDependency(param.type, location, pkg, { reached, nearer, reader, conditions, where, bound, found });
 
         return [moduleIndex(ref.url), ref.exportName];
       });
@@ -362,10 +365,11 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     injections,
     providers,
     ...(dropped.length > 0 ? { dropped } : {}),
-    ...workspaceSources(root, [
-      ...visited,
-      ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir)),
-    ]),
+    ...workspaceSources(
+      root,
+      [...visited, ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir))],
+      nearer,
+    ),
     ...judgedFolders(root, judged),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
@@ -885,6 +889,8 @@ function firstOptional(params: readonly { optional: boolean }[]): number {
 interface ResolveContext {
   /** Collects the packages resolution reads the `package.json` of, by directory: they decide `sources` too. */
   readonly reached: Map<string, FoundPackage>;
+  /** Collects the package.json files below a package root that deciding a self reference looked at, by path, with the digest of the bytes it read (`undefined`: none; `LINK_DIGEST`: reached through a link discovery cannot watch, not read): they decide `sources` too. */
+  readonly nearer: Map<string, string | undefined>;
   readonly reader: DeclarationReader;
   readonly conditions: readonly string[];
   readonly where: string;
@@ -916,6 +922,9 @@ function fromApp(app: string, path: string): string {
   return inside.split(sep).join('/') || '.';
 }
 
+/** The digest of a nearer package.json that is a link discovery cannot watch: not a hash, so no read of a file matches it. */
+const LINK_DIGEST = 'link';
+
 /**
  * Decides by the package.json nearest the importing file, as Node does, not by the package root's; the file is taken to lie in the
  * folder of its `.d.ts`. `importer` is the folder where the `node_modules` search starts. Refuses what discovery cannot follow: a
@@ -927,6 +936,8 @@ function selfReference(
   location: Location,
   pkg: FoundPackage,
   where: string,
+  nearer: Map<string, string | undefined>,
+  limit: string,
 ): { self: boolean; importer: string } {
   const shown = (file: string) => `${pkg.name}/${relative(pkg.dir, file).split(sep).join('/')}`;
   let importer: string;
@@ -951,12 +962,38 @@ function selfReference(
     );
   };
   let scope: string | undefined;
+  let failure: unknown;
+  const probed: string[] = [];
 
   try {
-    scope = packageScope(importer, pkg.dir);
+    // Every file the way looked at decides the outcome, whether it was there or not. The package root's own is left out: the owner is
+    // always among the packages the walk visited or resolution reached, so it is a source already.
+    scope = packageScope(importer, pkg.dir, (file) => {
+      if (dirname(file) === pkg.dir) return;
+      nearer.set(file, undefined);
+      probed.push(file);
+    });
   } catch (cause) {
-    throw unreadable(cause, join((cause as { dir: string }).dir, 'package.json'));
+    failure = cause;
   }
+
+  // In a workspace package a file that is watched must be one a link cannot lead out of: a dangling link, or one to a file outside the
+  // workspace, would keep the manifest fresh while Node follows the target. Packages in `node_modules` are not watched at all.
+  if (isWorkspaceFile(limit, join(pkg.dir, 'package.json'))) {
+    const refused = probed.filter((file) => !isWorkspaceFile(limit, file));
+
+    // Listed with a digest no read produces: while the link stays, a start finds the entry is no workspace file and looks again; once it is
+    // deleted or replaced by a file, the digest differs and the start looks again too.
+    for (const file of refused) nearer.set(file, LINK_DIGEST);
+
+    if (refused[0] !== undefined) {
+      throw new DiscoveryError(
+        `Cannot inject ${where}: ${shownPath(relative(pkg.dir, refused[0]).split(sep).join('/'))} in ${pkg.name} is not watched: a link in its path dangles or leads out of the workspace, so a change to its target would go unseen; remove the link or point it into the workspace.`,
+      );
+    }
+  }
+
+  if (failure !== undefined) throw unreadable(failure, join((failure as { dir: string }).dir, 'package.json'));
 
   if (scope === undefined) return { self: false, importer };
 
@@ -976,10 +1013,17 @@ function selfReference(
   }
 
   const file = join(scope, 'package.json');
-  let nearer: ReturnType<typeof readScopePackageJson>;
+  let found: ReturnType<typeof readScopePackageJson>;
+
+  // The digest comes before the parse: an edit in between leaves older bytes hashed, so the manifest is stale at the next start, never fresh.
+  try {
+    nearer.set(file, fileDigest(readFileSync(file)));
+  } catch {
+    // Unreadable stays `undefined`; the read below names why.
+  }
 
   try {
-    nearer = readScopePackageJson(file);
+    found = readScopePackageJson(file);
   } catch (cause) {
     if ('code' in (cause as object)) throw unreadable(cause, file);
 
@@ -988,7 +1032,7 @@ function selfReference(
     );
   }
 
-  if (nearer.selfName === packageName && Object.hasOwn(nearer.json, 'exports') && hasExports(nearer.json)) {
+  if (found.selfName === packageName && Object.hasOwn(found.json, 'exports') && hasExports(found.json)) {
     throw new DiscoveryError(
       `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
     );
@@ -1026,7 +1070,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      const { self, importer } = selfReference(packageName, location, pkg, where);
+      const { self, importer } = selfReference(packageName, location, pkg, where, context.nearer, context.bound.limit);
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
       // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
@@ -1312,8 +1356,16 @@ function isWorkspaceFile(boundary: string, file: string): boolean {
   }
 }
 
-/** The `sources` and `sourcesHash` of a manifest: the packages of the walk that lie in the app's workspace, hashed from the bytes the walk parsed. */
-function workspaceSources(root: string, visited: readonly FoundPackage[]): Pick<Manifest, 'sources' | 'sourcesHash'> {
+/**
+ * The `sources` and `sourcesHash` of a manifest: the packages of the walk that lie in the app's workspace, hashed from the bytes the walk
+ * parsed; then the package.json files nearer than a package root that `selfReference` looked at (some absent), hashed from the bytes it read,
+ * and those reached through a link it cannot watch, listed with `LINK_DIGEST` although they may lead out of the workspace.
+ */
+function workspaceSources(
+  root: string,
+  visited: readonly FoundPackage[],
+  nearer: ReadonlyMap<string, string | undefined>,
+): Pick<Manifest, 'sources' | 'sourcesHash'> {
   const sources: string[] = [];
 
   // No package reached, nothing to place; the workspace is not searched again here.
@@ -1330,12 +1382,25 @@ function workspaceSources(root: string, visited: readonly FoundPackage[]): Pick<
     digests.push(pkg.digest);
   }
 
+  // The package.json files nearer than a package root that a self reference was decided by, or found missing: edited, added or removed, the
+  // decision may differ. One reached through a link discovery cannot watch is listed even outside the workspace, so the start looks again.
+  for (const [file, digest] of nearer) {
+    if (digest !== LINK_DIGEST && !isWorkspaceFile(boundary, file)) continue;
+    const entry = relative(base, file).split(sep).join('/');
+
+    if (sources.includes(entry)) continue;
+    sources.push(entry);
+    digests.push(digest);
+  }
+
   return { sources, sourcesHash: combineDigests(digests) };
 }
 
 /**
  * Changes whenever one of the listed `package.json` files does. `undefined` when an entry is not what generation writes — not a string,
- * not a `package.json`, or leading out of the workspace: such an entry is never read, and the manifest counts as stale.
+ * not a `package.json`, or leading out of the workspace: such an entry is never read, and the manifest counts as stale. Generation itself
+ * lists a nearer package.json reached through a link that dangles or leads out of the workspace, so the manifest is stale at every start
+ * until the link is fixed.
  */
 function currentSourcesHash(root: string, sources: unknown): string | undefined {
   if (!Array.isArray(sources)) return undefined;
