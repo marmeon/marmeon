@@ -511,10 +511,9 @@ export function prepare({
     // unnoticed. Without the step it is appended with the placeholder; with it, the placeholder naming every hardening pull request
     // goes under its heading (an earlier one is replaced, not doubled), and check-release refuses the comment until it is deleted.
     const text = upgradingText ?? upgradingBase ?? '';
-    const heading = new RegExp(
-      `^## Upgrading to ${releaseOf(version).replace(/\./g, '\\.')} from \\d+\\.\\d+\\.\\d+[ \\t]*$`,
-      'm',
-    ).exec(text);
+    const heading = new RegExp(`^## Upgrading to ${RegExp.escape(releaseOf(version))} from \\d+\\.\\d+\\.\\d+[ \\t]*$`, 'm').exec(
+      text,
+    );
 
     if (heading) {
       const start = heading.index;
