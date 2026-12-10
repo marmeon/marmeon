@@ -1,5 +1,5 @@
-import { existsSync, globSync, readFileSync } from 'node:fs';
-import { join, matchesGlob, relative, sep } from 'node:path';
+import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Application } from '@marmeon/core';
 import {
@@ -26,6 +26,7 @@ import {
 } from '@marmeon/http/internal';
 import { Router, type RouteDefinition } from '@marmeon/router';
 import { isControllerClass } from '@marmeon/router/internal';
+import { definingFiles } from './function-source.ts';
 
 /** Where the generated routes and views live, relative to the app root. Committed, like `bootstrap/database.d.ts`. */
 export const ROUTES_FILE = 'bootstrap/routes.ts';
@@ -49,8 +50,6 @@ interface Located {
 export class RouteTypes {
   readonly #app: Application;
   readonly #router: Router;
-  /** The names of the controller classes some file of the app declares, set by `#locateControllers`. */
-  #declared = new Set<string>();
 
   constructor(app: Application, router: Router) {
     this.#app = app;
@@ -69,7 +68,7 @@ export class RouteTypes {
 
     named.sort((a, b) => (a.routeName < b.routeName ? -1 : 1));
 
-    const controllers = await this.#locateControllers(named);
+    const { located: controllers, unexported } = await this.#locateControllers(named);
     const imports = new Map<Function, string>();
     const aliases = new Set<string>();
     const importLines: string[] = [];
@@ -81,8 +80,10 @@ export class RouteTypes {
       const located = controllers.get(action);
 
       if (!located) {
-        // A class no file of the app declares comes from a package, which the app cannot export: nothing for it to fix.
-        if (!this.#declared.has(action.name)) continue;
+        // Reported only when V8 places the class in a file of the app. One from a package, from a folder with its own
+        // `package.json`, or of unknown origin gets no warning: the app cannot export it, and a warning without proof
+        // would be false.
+        if (!unexported.has(action)) continue;
         warnings.push(
           `Route [${route.routeName}]: ${action.name || 'its controller'} is not exported by any file of the app — useForm('${route.routeName}', …) has no fields.`,
         );
@@ -270,11 +271,16 @@ export class RouteTypes {
   }
 
   /**
-   * Which file exports each controller class. The router only holds the class objects, so: find the app's files
-   * that declare a class of that name, import them (already loaded — the routes imported them) and compare
-   * identities. Two modules with a `ShowController` each are told apart.
+   * Which file exports each controller class, and which classes the app defines without exporting them. The router
+   * only holds the class objects, so: find the app's files that declare a class of that name (a cheap prefilter),
+   * import them (already loaded — the routes imported them) and compare identities. Two modules with a
+   * `ShowController` each are told apart. A class no file exports is `unexported` only when V8 says an app file
+   * defines it, outside any folder with its own `package.json` and inside the app root after symlinks; a same-named
+   * class of a package does not qualify.
    */
-  async #locateControllers(routes: readonly RouteDefinition[]): Promise<Map<Function, Located>> {
+  async #locateControllers(
+    routes: readonly RouteDefinition[],
+  ): Promise<{ located: Map<Function, Located>; unexported: Set<Function> }> {
     const wanted = new Map<string, Function[]>();
 
     for (const { action } of routes) {
@@ -287,18 +293,25 @@ export class RouteTypes {
 
     const located = new Map<Function, Located>();
 
-    this.#declared = new Set();
-    if (wanted.size === 0) return located;
+    const unexported = new Set<Function>();
+
+    if (wanted.size === 0) return { located, unexported };
 
     const files = globSync('**/*.ts', { cwd: this.#app.root, exclude: (path: string) => IGNORED.test(path) })
       .filter((file) => !file.endsWith('.d.ts') && !file.endsWith('.test.ts'))
       .map((file) => join(this.#app.root, file));
 
+    const declaredNames = new Set<string>();
+    const declarations = [...wanted.keys()].map((name) => ({
+      name,
+      pattern: new RegExp(`\\bclass\\s+${RegExp.escape(name)}(?![\\w$])`),
+    }));
+
     for (const file of files) {
       const text = readFileSync(file, 'utf8');
-      const declared = [...wanted.keys()].filter((name) => new RegExp(`\\bclass\\s+${name}\\b`).test(text));
+      const declared = declarations.filter(({ pattern }) => pattern.test(text)).map(({ name }) => name);
 
-      for (const name of declared) this.#declared.add(name);
+      for (const name of declared) declaredNames.add(name);
       const names = declared.filter(() => /\bexport\b/.test(text));
 
       if (names.length === 0) continue;
@@ -310,8 +323,54 @@ export class RouteTypes {
       }
     }
 
-    return located;
+    const candidates = [...wanted.entries()].flatMap(([name, classes]) =>
+      declaredNames.has(name) ? classes.filter((fn) => !located.has(fn)) : [],
+    );
+
+    if (candidates.length === 0) return { located, unexported };
+    const realRoot = realpathSync.native(this.#app.root);
+    const appFiles = new Set<string>();
+
+    for (const file of files) {
+      try {
+        appFiles.add(realpathSync.native(file));
+      } catch {
+        // unreadable: not proven to be an app file
+      }
+    }
+
+    for (const [fn, path] of await definingFiles(candidates)) {
+      if (path === undefined) continue;
+      try {
+        const real = realpathSync.native(path);
+
+        if (appFiles.has(real) && !leavesApp(realRoot, real)) unexported.add(fn);
+      } catch {
+        // no proof: no warning
+      }
+    }
+
+    return { located, unexported };
   }
+}
+
+/**
+ * Whether `file` is no proof of a class of the app: it lies outside `root` (a symlink out of the app), or a folder
+ * between it and `root` (the root excluded) has its own `package.json`.
+ */
+function leavesApp(root: string, file: string): boolean {
+  const outside = (path: string) => {
+    const below = relative(root, path);
+
+    return below.startsWith('..') || isAbsolute(below);
+  };
+
+  if (outside(file)) return true;
+  for (let dir = dirname(file); dir !== root && !outside(dir); dir = dirname(dir)) {
+    if (existsSync(join(dir, 'package.json'))) return true;
+  }
+
+  return false;
 }
 
 /** The names `<namespace>::<view>` of a package's views. */
