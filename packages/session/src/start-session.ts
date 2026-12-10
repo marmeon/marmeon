@@ -118,6 +118,24 @@ export class StartSession {
       try {
         try {
           settled = await this.#session.settle({ until: lock?.until });
+
+          // On a route that blocks, a save that gave up or was overtaken is a failed save: the session cookie stays (no new id),
+          // what the request bound is expired, and the answer is the error. What ended stays ended: its endings run.
+          if (lock !== undefined && settled.outcome === 'not-written' && (settled.abandoned || settled.overtaken)) {
+            const route = ctx.route?.routeName ?? ctx.route?.path;
+
+            settled = {
+              outcome: 'failed',
+              ended: settled.ended,
+              rotation: false,
+              expire: this.#session.boundCookies,
+              error: new Error(
+                settled.abandoned
+                  ? `Route ${route} gave up saving the session: other requests of the same session kept writing it, or its lock was about to run out — nothing of this request was saved`
+                  : `Route ${route} could not save the session: another request rewrote it in a form this version cannot read — nothing of this request was saved`,
+              ),
+            };
+          }
         } catch (error) {
           // The settlement itself threw (a programming error): nothing of the new session holds, and the browser keeps no id of it.
           this.#expireCookies(ctx, cookie, this.#session.boundCookies, true);

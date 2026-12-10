@@ -946,7 +946,7 @@ describe('Session', () => {
 
       session.regenerate();
 
-      expect(await session.settle()).toEqual({ outcome: 'not-written', ended: [oldId], abandoned: false });
+      expect(await session.settle()).toEqual({ outcome: 'not-written', ended: [oldId], abandoned: false, overtaken: false });
       expect(session.ended).toEqual([oldId]);
     });
 
@@ -1018,7 +1018,7 @@ describe('Session', () => {
       const empty = new Session(store, config, plainSessionCodec);
 
       await empty.start(undefined);
-      expect(await empty.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: false });
+      expect(await empty.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: false, overtaken: false });
 
       const filled = new Session(store, config, plainSessionCodec);
 
@@ -1035,7 +1035,7 @@ describe('Session', () => {
 
       await contended.start(id);
       contended.put('visits', 2);
-      expect(await contended.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: true });
+      expect(await contended.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: true, overtaken: false });
     });
   });
 
@@ -1214,7 +1214,7 @@ describe('Session', () => {
 
       await session.start(id);
       session.put('visits', 2);
-      expect(await session.settle({ until })).toEqual({ outcome: 'not-written', ended: [], abandoned: true });
+      expect(await session.settle({ until })).toEqual({ outcome: 'not-written', ended: [], abandoned: true, overtaken: false });
 
       return writes;
     };
