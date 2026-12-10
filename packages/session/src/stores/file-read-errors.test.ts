@@ -1,11 +1,11 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CacheServiceProvider } from '@marmeon/cache';
+import { Cache, CacheServiceProvider, type Lock } from '@marmeon/cache';
 import { createApplication, defineModule } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { Controller, HttpServiceProvider } from '@marmeon/http';
+import { cacheControl, Controller, HttpServiceProvider } from '@marmeon/http';
 import type { HttpContext } from '@marmeon/router';
 import { createHttpKernel } from '@marmeon/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -124,6 +124,8 @@ class MarkController extends Controller {
 const routes = openRoutes((Route) => {
   Route.get('/start', VisitController);
   Route.get('/again', ReadController);
+  Route.middleware(cacheControl('public, s-maxage=600')).get('/cached', ReadController);
+  Route.middleware(cacheControl('public, s-maxage=600')).get('/cached-blocked', ReadController).block({ lock: 5, wait: 0.05 });
   Route.post('/plain', MarkController);
   Route.post('/blocked', MarkController).block({ lock: 5, wait: 1 });
 });
@@ -261,6 +263,7 @@ describe('a request whose session file cannot be read', () => {
       kernel,
       headers,
       real,
+      container: booted.container,
       directory,
       key: sessionKey(id),
       file: join(directory, sessionKey(id)),
@@ -281,6 +284,7 @@ describe('a request whose session file cannot be read', () => {
 
       expect(response.status).toBe(500);
       expect(sessionCookies(response)).toEqual([]);
+      expect(response.headers.get('cache-control') ?? '(none)').toMatch(/private/);
       failing.clear();
       expect((await real.read(key))!.data).toContain('"visits":1');
       const next = await kernel.request('/again', { headers });
@@ -291,6 +295,70 @@ describe('a request whose session file cannot be read', () => {
     } finally {
       await shutdown();
     }
+  });
+
+  it('keeps the 500 of a route a shared cache may store private, when the request brought a session cookie', async () => {
+    const { kernel, headers, file, shutdown } = await boot();
+
+    try {
+      failing.set(`readFile:${file}`, 'EACCES');
+      const response = await kernel.request('/cached', { headers });
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control') ?? '(none)').toMatch(/private/);
+      expect(response.headers.get('cache-control')).not.toMatch(/s-maxage/);
+    } finally {
+      await shutdown();
+    }
+  });
+
+  describe('a route that block()s and is cached publicly', () => {
+    it('answers 423 private when the session is busy', async () => {
+      const { kernel, headers, key, container, shutdown } = await boot();
+
+      try {
+        await container.make(Cache).lock(`session:${key}`, 5).get(); // another request holds the session
+        const response = await kernel.request('/cached-blocked', { headers });
+
+        expect(response.status).toBe(423);
+        expect(response.headers.get('cache-control') ?? '(none)').toMatch(/private/);
+      } finally {
+        await shutdown();
+      }
+    });
+
+    it('answers 500 private when the session is busy and cannot be read', async () => {
+      const { kernel, headers, key, file, container, shutdown } = await boot();
+
+      try {
+        await container.make(Cache).lock(`session:${key}`, 5).get();
+        failing.set(`readFile:${file}`, 'EACCES');
+        const response = await kernel.request('/cached-blocked', { headers });
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get('cache-control') ?? '(none)').toMatch(/private/);
+      } finally {
+        await shutdown();
+      }
+    });
+
+    it('answers 500 private when the lock store fails before the session is read', async () => {
+      const { kernel, headers, container, shutdown } = await boot();
+
+      try {
+        vi.spyOn(container.make(Cache), 'lock').mockReturnValue({
+          get: async () => {
+            throw Object.assign(new Error('ECONNREFUSED: injected, lock'), { code: 'ECONNREFUSED' });
+          },
+        } as unknown as Lock);
+        const response = await kernel.request('/cached-blocked', { headers });
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get('cache-control') ?? '(none)').toMatch(/private/);
+      } finally {
+        await shutdown();
+      }
+    });
   });
 
   it.each(['/plain', '/blocked'])(
@@ -310,7 +378,7 @@ describe('a request whose session file cannot be read', () => {
         expect(
           response.headers.getSetCookie().filter((header) => header.startsWith('bound_one=') && /Max-Age=0/i.test(header)),
         ).toHaveLength(1);
-        expect(response.headers.get('cache-control')).toContain('private');
+        expect(response.headers.get('cache-control') ?? '(none)').toMatch(/private/);
         failing.clear();
         const stored = (await real.read(key))!;
 
