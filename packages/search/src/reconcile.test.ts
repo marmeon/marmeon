@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ReadResult } from './search.ts';
-import { MAX_WRITES, reconcile, sameRead, type ReconcileSteps } from './reconcile.ts';
+import { MAX_WRITES, reconcile, sameRead, unvouched, type ReconcileSteps } from './reconcile.ts';
 
 function result(title: string, { removed = [] as Array<number | string> } = {}): ReadResult {
   return { documents: [{ key: 1, locale: null, fields: { title }, filters: {} }], removed, failed: [] };
@@ -458,6 +458,31 @@ describe('when a write fails', () => {
 
     expect(error).toBeInstanceOf(AggregateError);
     expect((error as AggregateError).errors).toEqual([writeError, deleteError]);
+  });
+});
+
+describe('unvouched()', () => {
+  it('has a key that is removed in the read again', () => {
+    expect(unvouched(result('A'), result('A', { removed: [7] }))).toEqual([7]);
+  });
+
+  it('has a key whose document differs in the read again or is missing there', () => {
+    expect(unvouched(result('A'), result('B'))).toEqual([1]);
+    expect(unvouched(result('A'), { documents: [], removed: [], failed: [] })).toEqual([1]);
+  });
+
+  it('has not a key whose document is the same, filters in another order included', () => {
+    const doc = (filters: Record<string, string>): ReadResult => ({
+      documents: [{ key: 1, locale: null, fields: { title: 'T' }, filters }],
+      removed: [],
+      failed: [],
+    });
+
+    expect(unvouched(doc({ a: 'x', b: 'y' }), doc({ b: 'y', a: 'x' }))).toEqual([]);
+  });
+
+  it('has not a key that only the read again has a document for', () => {
+    expect(unvouched({ documents: [], removed: [], failed: [] }, result('A'))).toEqual([]);
   });
 });
 

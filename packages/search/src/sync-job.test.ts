@@ -345,7 +345,7 @@ describe('the job marmeon.search.sync', () => {
     };
 
     await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
-      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(writes).toBe(3);
     expect(await driver.documents('pages')).toEqual([]);
@@ -366,7 +366,7 @@ describe('the job marmeon.search.sync', () => {
     };
 
     await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
-      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(driver.calls.at(-1)).toMatchObject({ method: 'delete' });
     expect(await driver.documents('pages')).toEqual([]);
@@ -389,7 +389,7 @@ describe('the job marmeon.search.sync', () => {
     await expect(
       app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context(timeout.signal)),
     ).rejects.toThrow(
-      'The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
     expect(await driver.documents('pages')).toEqual([]);
@@ -407,7 +407,7 @@ describe('the job marmeon.search.sync', () => {
         .make(SyncSearchDocuments)
         .handle({ index: 'pages', keys: [1] }, context(timeout.signal, SyncSearchDocuments.tries)),
     ).rejects.toThrow(
-      /ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for\./,
+      /ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for\./,
     );
   });
 
@@ -428,7 +428,7 @@ describe('the job marmeon.search.sync', () => {
         .make(SyncSearchDocuments)
         .handle({ index: 'pages', keys: [1] }, context(undefined, SyncSearchDocuments.tries)),
     ).rejects.toThrow(
-      /the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for\./,
+      /the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for\./,
     );
   });
 
@@ -450,7 +450,7 @@ describe('the job marmeon.search.sync', () => {
 
     app.container.instance(Clock, clock);
     await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
-      'The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
   });
@@ -465,7 +465,7 @@ describe('the job marmeon.search.sync', () => {
     await expect(
       app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context(timeout.signal)),
     ).rejects.toThrow(
-      'The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
   });
@@ -491,7 +491,7 @@ describe('the job marmeon.search.sync', () => {
     const job = app.container.make(SyncSearchDocuments);
 
     await expect(job.handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
-      'The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The job for "pages" ran out of time after writing its rows; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
   });
@@ -518,7 +518,7 @@ describe('the job marmeon.search.sync', () => {
 
     // The second round takes 24 of the 34 seconds so far, and another 24 fits the 60 seconds; counted from the start it would be 34.
     await expect(job.handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
-      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for.',
+      `The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails; the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for.`,
     );
     expect(writes).toBe(3);
   });
@@ -676,16 +676,16 @@ describe('failed()', () => {
 
     expect((error as Error).message).toMatch(/ran out of time/);
     expect(await driver.documents('pages')).not.toEqual([]);
-    // failed() does not read the source: it deletes whatever the row became.
+    // When failed() cannot read the rows, it deletes the documents of all its keys.
     hooks.onSource = () => {
-      throw new Error('failed() read the source');
+      throw new Error('the database is down');
     };
 
     await job.failed(payload, error as Error, last());
     expect(await driver.documents('pages')).toEqual([]);
   });
 
-  it('deletes the document of a row that includes() refuses now, and does not read the source', async () => {
+  it('deletes the document of a row that includes() refuses now', async () => {
     const { app, connections, driver, job } = await indexed(['Title']);
 
     await sql`update pages set title = 'hidden' where id = 1`.execute(connections.get());
@@ -703,9 +703,6 @@ describe('failed()', () => {
     expect((error as Error).message).toBe('the search service is down');
     expect(await driver.documents('pages')).not.toEqual([]);
     driver.delete = remove;
-    hooks.onSource = () => {
-      throw new Error('failed() read the source');
-    };
 
     await job.failed(payload, error as Error, last());
     expect(await driver.documents('pages')).toEqual([]);
@@ -787,11 +784,284 @@ describe('failed()', () => {
     expect(driver.calls).toHaveLength(calls);
   });
 
-  it('deletes every key for an error it does not know (fail closed)', async () => {
-    const { driver, job } = await indexed(['One', 'Two']);
+  it("writes the rows' state for an error it does not know, and deletes the rows that are gone or refused", async () => {
+    const { connections, driver, job } = await indexed(['One', 'Two', 'Three']);
+
+    await sql`delete from pages where id = 2`.execute(connections.get());
+    await sql`update pages set title = 'hidden' where id = 3`.execute(connections.get());
+    await job.failed({ index: 'pages', keys: [1, 2, 3] }, new Error('x'), last());
+    expect((await driver.documents('pages')).map((document) => document.key)).toEqual([1]);
+  });
+
+  it('keeps the document a later job of the row wrote while the failed job waited', async () => {
+    const { app, connections, driver, job } = await indexed(['Title']);
+    const store = driver.upsert.bind(driver);
+
+    await sql`update pages set title = 'Changed' where id = 1`.execute(connections.get());
+    driver.upsert = async () => {
+      throw new Error('the search service is down');
+    };
+
+    const error = await job.handle(payload, last()).catch((thrown: unknown) => thrown as Error);
+
+    expect((error as Error).message).toBe('the search service is down');
+    // A later job of the row ran in the backoff time and succeeded.
+    driver.upsert = store;
+    await sql`update pages set title = 'Newer' where id = 1`.execute(connections.get());
+    await app.container.make(SyncSearchDocuments).handle(payload, context());
+    const calls = driver.calls.length;
+
+    await job.failed(payload, error as Error, last());
+    expect((await driver.documents('pages')).map((document) => document.fields)).toEqual([{ title: 'Newer' }]);
+    expect(driver.calls.slice(calls).filter((call) => call.method === 'delete')).toEqual([]);
+  });
+
+  it('deletes the document of the row the database matched for a key in another spelling', async () => {
+    const { app, driver, job } = await indexed(['Title']);
+    const spelled = { index: 'pages', keys: ['1'] };
+
+    // The last attempt failed before it read the rows.
+    hooks.onSource = () => {
+      throw new Error('the database is down');
+    };
+
+    const error = await app.container
+      .make(SyncSearchDocuments)
+      .handle(spelled, last())
+      .catch((thrown: unknown) => thrown as Error);
+
+    hooks.onSource = undefined;
+    expect((error as Error).message).toBe('the database is down');
+    expect(await driver.documents('pages')).not.toEqual([]);
+    driver.calls.length = 0;
+    await job.failed(spelled, error as Error, last());
+    expect(await driver.documents('pages')).toEqual([]);
+    expect(driver.calls.some((call) => call.method === 'delete' && call.keys.includes(1))).toBe(true);
+  });
+
+  it("deletes the matched row's document too when the write of its last round fails", async () => {
+    const { driver, job } = await indexed(['Title']);
+    const remove = driver.delete.bind(driver);
+    let deletes = 0;
+
+    driver.delete = async (index, keys) => {
+      if (deletes++ === 0) throw new Error('the search service is down');
+      await remove(index, keys);
+    };
+
+    await expect(job.failed({ index: 'pages', keys: ['1'] }, new Error('x'), last())).resolves.toBeUndefined();
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('deletes only what the read again no longer vouches for, and keeps the rest', async () => {
+    const { connections, driver, job } = await indexed(['One', 'Two']);
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      await sql`update pages set title = 'Two changed' where id = 2`.execute(connections.get());
+    };
 
     await job.failed({ index: 'pages', keys: [1, 2] }, new Error('x'), last());
+    expect((await driver.documents('pages')).map((document) => document.fields)).toEqual([{ title: 'One' }]);
+    expect(driver.calls.at(-1)).toMatchObject({ method: 'delete', keys: [2] });
+  });
+
+  it('still deletes the documents of all its keys when it cannot read the rows', async () => {
+    const { driver, job } = await indexed(['One', 'Two']);
+
+    hooks.onSource = () => {
+      throw new Error('the database is down');
+    };
+
+    await expect(job.failed({ index: 'pages', keys: [1, 2] }, new Error('x'), last())).resolves.toBeUndefined();
     expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('still deletes the documents of all its keys when the read again fails', async () => {
+    const { driver, job } = await indexed(['One', 'Two']);
+    let reads = 0;
+
+    hooks.onSource = () => {
+      if (++reads > 1) throw new Error('the database is down');
+    };
+
+    await expect(job.failed({ index: 'pages', keys: [1, 2] }, new Error('x'), last())).resolves.toBeUndefined();
+    expect(reads).toBe(2);
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('still deletes the documents of all its keys when the write of its last round fails', async () => {
+    const { connections, driver, job } = await indexed(['Title']);
+
+    await sql`update pages set title = 'Changed' where id = 1`.execute(connections.get());
+    driver.upsert = async () => {
+      throw new Error('the search service is down');
+    };
+
+    await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('writes the state to the target of a running rebuild and then to the index', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+    await rebuilding(app, driver).failed(payload, new Error('x'), last());
+    expect(driver.calls.map((call) => [call.method, call.index])).toEqual([
+      ['upsert', 'pages_next'],
+      ['upsert', 'pages'],
+    ]);
+  });
+
+  it('deletes what the read again no longer vouches for in the target and the index', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      if (index.name === 'pages') await sql`update pages set title = 'Changed' where id = 1`.execute(connections.get());
+    };
+
+    await rebuilding(app, driver).failed(payload, new Error('x'), last());
+    expect(driver.calls.map((call) => [call.method, call.index, call.keys])).toEqual([
+      ['upsert', 'pages_next', [1]],
+      ['upsert', 'pages', [1]],
+      ['delete', 'pages_next', [1]],
+      ['delete', 'pages', [1]],
+    ]);
+  });
+
+  it('reads again after its signal aborted during the write, and resolves when the rows still vouch for it', async () => {
+    const { driver, job } = await indexed(['Title']);
+    const timeout = new AbortController();
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      timeout.abort();
+    };
+
+    await expect(
+      job.failed(payload, new Error('x'), context(timeout.signal, SyncSearchDocuments.tries)),
+    ).resolves.toBeUndefined();
+    expect((await driver.documents('pages')).map((document) => document.fields)).toEqual([{ title: 'Title' }]);
+    expect(driver.calls.filter((call) => call.method === 'delete')).toEqual([]);
+  });
+
+  /** A failed() whose first write lands after a later job removed the row's document: the row is unpublished, the job of it deleted the document. */
+  async function removedBetweenReadAndWrite(then: (driver: MemoryDriver) => void) {
+    const started = await indexed(['Public']);
+    const { connections, driver, job } = started;
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await sql`update pages set title = 'hidden' where id = 1`.execute(connections.get());
+      await job.handle(payload, context());
+      await store(index, documents);
+      then(driver);
+    };
+
+    return started;
+  }
+
+  it('deletes the document it wrote for a row a later job removed meanwhile, also after its signal aborted', async () => {
+    const timeout = new AbortController();
+    const { driver, job } = await removedBetweenReadAndWrite(() => timeout.abort());
+
+    await expect(
+      job.failed(payload, new Error('x'), context(timeout.signal, SyncSearchDocuments.tries)),
+    ).resolves.toBeUndefined();
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('names the document it wrote for a row a later job removed meanwhile when it cannot delete it', async () => {
+    const { driver, job } = await removedBetweenReadAndWrite((driver) => {
+      driver.delete = async () => {
+        throw new Error('the search service is down');
+      };
+    });
+
+    await expect(job.failed(payload, new Error('x'), last())).rejects.toMatchObject({
+      message:
+        'The job for "pages" failed for good and could not delete the documents it had to delete; a document it wrote itself can stay, even one that a later job removed or that includes() refuses now, until the next search.index() of its row or a rebuild (for a deleted row only with a driver that has swap()): the search service is down',
+    });
+    expect((await driver.documents('pages')).map((document) => document.fields)).toEqual([{ title: 'Public' }]);
+  });
+
+  it('deletes in the target and the index and writes no further after its signal aborted between the two writes', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+    const timeout = new AbortController();
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      timeout.abort();
+    };
+
+    await rebuilding(app, driver).failed(payload, new Error('x'), context(timeout.signal, SyncSearchDocuments.tries));
+    expect(driver.calls.map((call) => [call.method, call.index, call.keys])).toEqual([
+      ['upsert', 'pages_next', [1]],
+      ['delete', 'pages_next', [1]],
+      ['delete', 'pages', [1]],
+    ]);
+  });
+
+  it('starts no upsert once its signal aborted during the delete of its write, in the index', async () => {
+    const { connections, driver, job } = await indexed(['One', 'Two']);
+    const timeout = new AbortController();
+    const remove = driver.delete.bind(driver);
+
+    await sql`delete from pages where id = 2`.execute(connections.get());
+    driver.delete = async (index, keys) => {
+      await remove(index, keys);
+      timeout.abort();
+    };
+
+    driver.calls.length = 0;
+    await job.failed({ index: 'pages', keys: [1, 2] }, new Error('x'), context(timeout.signal, SyncSearchDocuments.tries));
+    expect(driver.calls.map((call) => [call.method, call.index, call.keys])).toEqual([
+      ['delete', 'pages', [2]],
+      ['delete', 'pages', [1, 2]],
+    ]);
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('starts no upsert once its signal aborted during the delete of its write, in the rebuild target', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'One')`.execute(connections.get());
+    const timeout = new AbortController();
+    const remove = driver.delete.bind(driver);
+    const job = rebuilding(app, driver);
+
+    driver.delete = async (index, keys) => {
+      await remove(index, keys);
+      if (index.name === 'pages_next' && keys.length === 1) timeout.abort();
+    };
+
+    await job.failed({ index: 'pages', keys: [1, 2] }, new Error('x'), context(timeout.signal, SyncSearchDocuments.tries));
+    expect(driver.calls.map((call) => [call.method, call.index, call.keys])).toEqual([
+      ['delete', 'pages_next', [2]],
+      ['delete', 'pages_next', [1, 2]],
+      ['delete', 'pages', [1, 2]],
+    ]);
+  });
+
+  it('starts no write when its signal aborted while it read the rows', async () => {
+    const { driver, job } = await indexed(['Title']);
+    const timeout = new AbortController();
+    const calls = driver.calls.length;
+
+    hooks.onSource = () => timeout.abort();
+    await expect(job.failed(payload, new Error('x'), context(timeout.signal, SyncSearchDocuments.tries))).rejects.toThrow(
+      /ran out of time before it deleted the documents of its keys/,
+    );
+    expect(driver.calls).toHaveLength(calls);
   });
 
   it('deletes in the target and the index when the last attempt gave up and the target write failed', async () => {
@@ -854,13 +1124,39 @@ describe('failed()', () => {
       await remove(index, keys);
     };
 
+    let reads = 0;
+
+    hooks.onSource = () => void reads++;
     await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
     expect(driver.calls.map((call) => [call.method, call.index])).toEqual([['delete', 'pages_next']]);
+    // The index is gone: nothing is read again.
+    expect(reads).toBe(1);
+  });
+
+  it('is no failure when the index is gone at its upsert, and reads the rows once', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+    const job = rebuilding(app, driver);
+    const store = driver.upsert.bind(driver);
+    let reads = 0;
+
+    driver.upsert = async (index, documents) => {
+      if (index.name === 'pages') throw new SearchSyncError('no such index', 'index_not_found');
+      await store(index, documents);
+    };
+
+    hooks.onSource = () => void reads++;
+    await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
+    expect(driver.calls.map((call) => [call.method, call.index])).toEqual([['upsert', 'pages_next']]);
+    expect(reads).toBe(1);
   });
 
   it('is a failure when the driver reports another code', async () => {
-    const { driver, job } = await indexed(['Title']);
+    const { connections, driver, job } = await indexed(['Title']);
 
+    // The write of the round is a delete, and the fallback tries the same delete again.
+    await sql`delete from pages where id = 1`.execute(connections.get());
     driver.delete = async () => {
       throw new SearchSyncError('the service answered 500', 'internal');
     };
@@ -897,8 +1193,9 @@ describe('failed()', () => {
   });
 
   it('names a cause that is no Error by its text', async () => {
-    const { driver, job } = await indexed(['Title']);
+    const { connections, driver, job } = await indexed(['Title']);
 
+    await sql`delete from pages where id = 1`.execute(connections.get());
     driver.delete = () => Promise.reject('a plain string' as never);
     await expect(job.failed(payload, new Error('x'), last())).rejects.toThrow(/: a plain string$/);
   });
@@ -926,7 +1223,7 @@ describe('failed()', () => {
     };
 
     await expect(job.failed(payload, new Error('x'), last())).rejects.toThrow(
-      /could not delete the documents of its keys; a document can stay until the next search\.index\(\) of its row, or a rebuild \(for a deleted row only with a driver that has swap\(\)\): the target is down$/,
+      /could not delete the documents it had to delete; a document it wrote itself can stay, even one that a later job removed or that includes\(\) refuses now, until the next search\.index\(\) of its row or a rebuild \(for a deleted row only with a driver that has swap\(\)\): the target is down$/,
     );
     expect(driver.calls.map((call) => [call.method, call.index])).toEqual([['delete', 'pages']]);
   });
@@ -1013,6 +1310,41 @@ describe('failed()', () => {
     expect(await driver.documents('pages')).toEqual([]);
   });
 
+  it('writes the row back when the last attempt failed reading it again', async () => {
+    const { connections, driver, job } = await indexed(['Title']);
+    const store = driver.upsert.bind(driver);
+
+    await sql`update pages set title = 'Changed' where id = 1`.execute(connections.get());
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      hooks.onSource = () => {
+        throw new Error('the database is down');
+      };
+    };
+
+    const error = await job.handle(payload, last()).catch((thrown: unknown) => thrown as Error);
+
+    hooks.onSource = undefined;
+    driver.upsert = store;
+    expect((error as Error).message).toBe('the database is down');
+    await job.failed(payload, error as Error, last());
+    expect((await driver.documents('pages')).map((document) => document.fields)).toEqual([{ title: 'Changed' }]);
+  });
+
+  it('deletes only the spelling it was given when it cannot read the rows for a key in another spelling', async () => {
+    const { driver, job } = await indexed(['Title']);
+    const spelled = { index: 'pages', keys: ['1'] };
+
+    hooks.onSource = () => {
+      throw new Error('the database is down');
+    };
+
+    driver.calls.length = 0;
+    await job.failed(spelled, new Error('x'), last());
+    expect(driver.calls.map((call) => [call.method, call.keys])).toEqual([['delete', ['1']]]);
+    expect((await driver.documents('pages')).map((document) => document.key)).toEqual([1]);
+  });
+
   it('does nothing for an index no one has the name of any more', async () => {
     const { driver, job } = await indexed(['Title']);
     const calls = driver.calls.length;
@@ -1025,15 +1357,18 @@ describe('failed()', () => {
     const { driver, job } = await indexed(['Title']);
     const calls = driver.calls.length;
     const aborted = new AbortController();
+    let reads = 0;
 
+    hooks.onSource = () => void reads++;
     aborted.abort();
     await expect(job.failed(payload, new Error('x'), context(aborted.signal, SyncSearchDocuments.tries))).rejects.toMatchObject({
       message: expect.stringMatching(
-        /could not delete the documents of its keys; a document can stay until the next search\.index\(\)/,
+        /could not delete the documents it had to delete; a document can stay until the next search\.index\(\)/,
       ),
       cause: { message: expect.stringMatching(/ran out of time before it deleted the documents of its keys/) },
     });
     expect(driver.calls).toHaveLength(calls);
+    expect(reads).toBe(0);
   });
 
   describe('through the queue', () => {

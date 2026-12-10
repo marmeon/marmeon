@@ -98,8 +98,8 @@ export async function reconcile(first: ReadResult, steps: ReconcileSteps): Promi
   }
 }
 
-/** The distinct keys of the lists, in the order they first appear. */
-function keysOf(...lists: readonly (readonly SearchKey[])[]): ReadonlyMap<string, SearchKey> {
+/** @internal The distinct keys of the lists, in the order they first appear. */
+export function keysOf(...lists: readonly (readonly SearchKey[])[]): ReadonlyMap<string, SearchKey> {
   const keys = new Map<string, SearchKey>();
 
   for (const list of lists) for (const key of list) if (!keys.has(keyId(key))) keys.set(keyId(key), key);
@@ -181,13 +181,8 @@ async function clearAfter(
   throw cause();
 }
 
-/**
- * Deletes the keys of `again` that are removed, and the keys whose document in `found` (the last one written) differs from `again` or
- * is missing there: a missing document beats a stale one. A row that came back or changed meanwhile stays out until the next index().
- * Then throws `exhausted()`; an `AggregateError` of both when the delete fails.
- */
-async function giveUp(steps: ReconcileSteps, found: ReadResult, again: ReadResult): Promise<never> {
-  const error = steps.exhausted();
+/** @internal The keys whose documents must go after `found` was written and the rows then read `again`: removed in `again`, or with a document in `found` that differs from `again` or is missing there. */
+export function unvouched(found: ReadResult, again: ReadResult): SearchKey[] {
   const current = new Map(again.documents.map((document) => [keyId(document.key), documentShape(document)]));
   const removed = new Map(again.removed.map((key) => [keyId(key), key]));
 
@@ -197,12 +192,24 @@ async function giveUp(steps: ReconcileSteps, found: ReadResult, again: ReadResul
     if (current.get(id) !== documentShape(document)) removed.set(id, document.key);
   }
 
-  if (removed.size > 0) {
+  return [...removed.values()];
+}
+
+/**
+ * Deletes the keys of `again` that are removed, and the keys whose document in `found` (the last one written) differs from `again` or
+ * is missing there: a missing document beats a stale one. A row that came back or changed meanwhile stays out until the next index().
+ * Then throws `exhausted()`; an `AggregateError` of both when the delete fails.
+ */
+async function giveUp(steps: ReconcileSteps, found: ReadResult, again: ReadResult): Promise<never> {
+  const error = steps.exhausted();
+  const removed = unvouched(found, again);
+
+  if (removed.length > 0) {
     // Only a delete is a further write: with nothing to delete, the hook has nothing to stop.
     steps.beforeRewrite?.();
 
     try {
-      await steps.write({ documents: [], removed: [...removed.values()], failed: [] });
+      await steps.write({ documents: [], removed, failed: [] });
     } catch (writeError) {
       throw new AggregateError(
         [error, writeError],
