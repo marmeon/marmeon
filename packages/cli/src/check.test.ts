@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { marmeon, repo } from './__fixtures__/cli.js';
@@ -231,6 +232,38 @@ describe('marmeon check', { timeout: 90_000 }, () => {
 
     expect(code).toBe(0);
     expect(JSON.parse(stdout).checks[0]).toMatchObject({ name: 'types', status: 'skipped', reason: 'no tsconfig.json' });
+  });
+
+  describe('ending', () => {
+    const preload = pathToFileURL(join(import.meta.dirname, '__fixtures__/exit-log-preload.mjs')).href;
+
+    // Without a call of process.exit() in any process: it can deadlock in Node's exit path, and a hung check is a hung CI job.
+    const commands: [string, string[], string][] = [
+      ['check', ['--only=types', '--json', '--skip=boot,readiness'], 'types'],
+      ['doctor', ['--only=node', '--json'], 'node'],
+    ];
+
+    it.each(
+      commands.flatMap(([command, args, name]) =>
+        (
+          [
+            ['in the launcher process (source condition)', `--conditions=@marmeon/source --import=${preload}`],
+            ['in a child of the launcher (no source condition)', `--import=${preload}`],
+          ] as const
+        ).map(([where, options]) => [command, where, args, name, options] as const),
+      ),
+    )('ends %s by itself, without process.exit(), %s', (command, _where, args, name, options) => {
+      const root = app({});
+      const log = join(root, 'exit.log');
+
+      rmSync(join(root, 'tsconfig.json'));
+      writeFileSync(log, '');
+      const { code, stdout } = marmeon(root, [command, ...args], { NODE_OPTIONS: options, EXIT_LOG: log }, 60_000);
+
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout).checks[0]).toMatchObject({ name });
+      expect(readFileSync(log, 'utf8')).toBe('');
+    });
   });
 
   it('runs only the checks --only names, and not the ones --skip names', () => {

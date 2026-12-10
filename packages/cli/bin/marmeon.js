@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { inWorkspace } from './workspace.js';
 
 const SOURCE_CONDITION = '@marmeon/source';
+// How long a process that is done may take to end by itself before `process.exit()` ends it (see `endSoon`).
+const EXIT_GRACE_MS = 500;
 const [command, ...rest] = process.argv.slice(2);
 
 // A companion of `marmeon dev` (the queue worker, the scheduler — `startMarmeon`): when the channel to its server closes, the server
@@ -50,11 +52,64 @@ if (process.env.MARMEON_CHILD === '1') {
     });
 
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
-    child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+    child.on('exit', (code, signal) => {
+      process.exitCode = code ?? (signal ? 1 : 0);
+      endSoon();
+    });
   } else {
     if (command === 'start') compileCache();
     await runHere(args, command);
   }
+}
+
+/**
+ * The report is written: from here on the process only waits to end, and app code that is still running (a timer, a socket) must
+ * not change it. The exit code is fixed against every exit app code can take (a `beforeExit` or `exit` listener, even one
+ * registered later, or `process.exit(n)`), stdout goes to stderr (a late `console.log` stays out of the `--json` document), and an
+ * error nobody caught is reported without its text (it may hold a secret that the checks' handlers mask only while a check runs).
+ * Returns the writer of the real stdout, to flush it.
+ */
+function holdReport() {
+  const code = process.exitCode ?? 0;
+  const write = process.stdout.write;
+
+  // Both wrappers are needed: a process that ends by itself runs the `exit` listeners through `process.emit`, and a
+  // `process.exit(n)` inside an `exit` listener ends at once through `process.reallyExit(n)`, before the reset after `emit`. `exitCode` itself cannot be locked (it is not configurable). `finally`: a listener that
+  // throws after setting the code must not skip the reset.
+  const emit = process.emit;
+
+  process.emit = function (event, ...args) {
+    try {
+      return emit.call(this, event, ...args);
+    } finally {
+      if (event === 'exit') process.exitCode = code;
+    }
+  };
+
+  const reallyExit = process.reallyExit;
+
+  process.reallyExit = () => reallyExit.call(process, code);
+  process.stdout.write = (...args) => process.stderr.write(...args);
+  console.log = console.info = console.debug = console.error;
+  const late = () =>
+    void process.stderr.write('marmeon: app code failed after the report was written; its message is not shown\n');
+
+  process.on('uncaughtException', late);
+  process.on('unhandledRejection', late);
+
+  return write;
+}
+
+/**
+ * Lets the process end by itself with `process.exitCode`, and ends it with `process.exit()` only if something still keeps it
+ * alive after a grace period (a timer or socket of the app). `process.exit()` right away can deadlock in Node: it stops the
+ * platform's worker threads before the isolate is torn down, and a V8 background compile job may still wait for a garbage
+ * collection of the main thread. A process that ends by itself tears the isolate down first. The direct `process.exit()` calls that
+ * remain are on purpose: `marmeon dev` refuses a wrong call before `node --watch` starts: no app code has run, and the process
+ * ends before the child is spawned. A cluster worker must end at once, as its channel to the primary would keep it alive.
+ */
+function endSoon() {
+  setTimeout(() => process.exit(), EXIT_GRACE_MS).unref();
 }
 
 /** Node's compile cache for `marmeon start`, unless Node runs one already (`NODE_COMPILE_CACHE`) or it is turned off. */
@@ -142,7 +197,9 @@ async function runHere(args, launch) {
   process.exitCode = await run(args, process.cwd(), launch);
   // `marmeon check` and `marmeon doctor` ran app code and checks of packages: one that left a timer or a socket open must not keep the report waiting.
   if (args[0] === 'check' || args[0] === 'doctor') {
-    process.stderr.write('', () => process.stdout.write('', () => process.exit()));
+    const write = holdReport();
+
+    process.stderr.write('', () => write.call(process.stdout, '', () => endSoon()));
   }
 
   // A worker of `marmeon start --workers=N` that could not start (its app failed to boot): its channel to the primary would keep it
