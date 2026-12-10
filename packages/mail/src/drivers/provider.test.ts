@@ -1,7 +1,7 @@
 import { createApplication, Logger, type LogContext, type ServiceProviderClass } from '@marmeon/core';
 import { FetchServiceProvider, HttpClient } from '@marmeon/fetch';
 import { HttpClientFake } from '@marmeon/fetch/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { Mailer, MailServiceProvider, MailTransport, type Mailable, type MailDriverFactory } from '../index.ts';
 import { POSTMARK_TEST_TOKEN_WARNING } from '../config.ts';
 import { PostmarkTransport } from './postmark.ts';
@@ -11,6 +11,38 @@ const TOKEN = ['pm', 'server', 'token', '0123456789'].join('-');
 const ENDPOINT = 'https://api.postmarkapp.com/email';
 const KEY = ['re', 'test', 'key', '0123456789'].join('_');
 const RESEND_ENDPOINT = 'https://api.resend.com/emails';
+
+/**
+ * A log method that fails the way a bad sink does: it throws, or returns a promise that rejects. A plain function, not a `vi.fn`:
+ * a spy attaches a handler to the promise it returns, which would hide the unhandled rejection.
+ */
+function brokenSink(mode: 'throws' | 'rejects') {
+  const sink = Object.assign(
+    () => {
+      sink.calls++;
+      if (mode === 'throws') throw new Error('logger down');
+
+      return Promise.reject(new Error('logger down'));
+    },
+    { calls: 0 },
+  );
+
+  return sink;
+}
+
+/** The rejections nobody handled until the test ends; read it after `settle()`. */
+function collectUnhandledRejections(): unknown[] {
+  const seen: unknown[] = [];
+  const collect = (reason: unknown) => void seen.push(reason);
+
+  process.on('unhandledRejection', collect);
+  onTestFinished(() => void process.off('unhandledRejection', collect));
+
+  return seen;
+}
+
+/** Lets a rejection that nobody handled surface (Node reports it after the microtasks of the turn). */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 class Welcome implements Mailable {
   envelope() {
@@ -301,4 +333,41 @@ describe("Postmark's test token in a protected app", () => {
     expect(await warningsWith({ NODE_ENV: 'development', MAIL_POSTMARK_TOKEN: 'POSTMARK_API_TEST' })).toEqual([]);
     expect(await warningsWith({ NODE_ENV: 'production', MAIL_POSTMARK_TOKEN: TOKEN })).toEqual([]);
   });
+});
+
+describe('a log sink that fails at boot', () => {
+  // Each protected boot warning on its own: the sender is set except where its default is the warning.
+  const cases: [string, Record<string, string>][] = [
+    ['the log mailer', { MAIL_DRIVER: 'log', MAIL_FROM_ADDRESS: 'team@app.test' }],
+    [
+      'the Postmark test token',
+      { MAIL_DRIVER: 'postmark', MAIL_POSTMARK_TOKEN: 'POSTMARK_API_TEST', MAIL_FROM_ADDRESS: 'team@app.test' },
+    ],
+    ['the default sender', { MAIL_DRIVER: 'array' }],
+  ];
+
+  it.each(cases.flatMap(([name, env]) => (['throws', 'rejects'] as const).map((mode) => [mode, name, env] as const)))(
+    'does not stop the start or leave a rejection behind when it %s on the warning about %s',
+    async (mode, name, env) => {
+      const sink = brokenSink(mode);
+      const rejections = collectUnhandledRejections();
+      const logger: Logger = { debug() {}, info() {}, warn: sink, error() {}, child: () => logger };
+      const app = await createApplication(
+        { root: import.meta.dirname, discover: false, providers: [MailServiceProvider, FetchServiceProvider] },
+        {
+          env: { LOG_LEVEL: 'silent', NODE_ENV: 'production', ...env },
+          override: (container) => {
+            container.instance(HttpClient, new HttpClientFake());
+            container.instance(Logger, logger);
+          },
+        },
+      );
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+
+      expect(sink.calls, name).toBe(1);
+      expect(rejections).toEqual([]);
+    },
+  );
 });

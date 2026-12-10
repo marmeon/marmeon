@@ -3,21 +3,53 @@ import { DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
 import { SessionServiceProvider } from '@marmeon/session';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AuthConfig, AuthServiceProvider } from './index.ts';
 import { PRIVATE_REGISTRATION_OFF_WARNING } from './config.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
+/**
+ * A log method that fails the way a bad sink does: it throws, or returns a promise that rejects. A plain function, not a `vi.fn`:
+ * a spy attaches a handler to the promise it returns, which would hide the unhandled rejection.
+ */
+function brokenSink(mode: 'throws' | 'rejects') {
+  const sink = Object.assign(
+    () => {
+      sink.calls++;
+      if (mode === 'throws') throw new Error('logger down');
+
+      return Promise.reject(new Error('logger down'));
+    },
+    { calls: 0 },
+  );
+
+  return sink;
+}
+
+/** The rejections nobody handled until the test ends; read it after `settle()`. */
+function collectUnhandledRejections(): unknown[] {
+  const seen: unknown[] = [];
+  const collect = (reason: unknown) => void seen.push(reason);
+
+  process.on('unhandledRejection', collect);
+  onTestFinished(() => void process.off('unhandledRejection', collect));
+
+  return seen;
+}
+
+/** Lets a rejection that nobody handled surface (Node reports it after the microtasks of the turn). */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** Boots auth with `env` and returns the app and what was logged as a warning about private registration. */
-async function boot(env: Record<string, string>): Promise<{ app: Application; warnings: string[] }> {
+async function boot(env: Record<string, string>, sink?: () => unknown): Promise<{ app: Application; warnings: string[] }> {
   // The boot warning asks the process's environment, which the test sets next to the `env` the configuration reads.
   vi.stubEnv('NODE_ENV', env.NODE_ENV ?? 'test');
   const warnings: string[] = [];
   const logger: Logger = {
     debug() {},
     info() {},
-    warn: (message: string, _context?: LogContext) => void warnings.push(message),
+    warn: sink ?? ((message: string, _context?: LogContext) => void warnings.push(message)),
     error() {},
     child: () => logger,
   };
@@ -123,6 +155,27 @@ describe('AUTH_PRIVATE_REGISTRATION', () => {
     expect((await boot({ NODE_ENV: 'development', AUTH_PRIVATE_REGISTRATION: 'false' })).warnings).toEqual([]);
     expect((await boot({ NODE_ENV: 'test', AUTH_PRIVATE_REGISTRATION: 'false' })).warnings).toEqual([]);
   });
+});
+
+describe('a log sink that fails at boot', () => {
+  it.each(['throws', 'rejects'] as const)(
+    'does not stop the start or leave a rejection behind when it %s on the registration warning',
+    async (mode) => {
+      const sink = brokenSink(mode);
+      const rejections = collectUnhandledRejections();
+      // https:// keeps the session's cookie warning out: the sink sees the one of auth only.
+      const { app } = await boot(
+        { NODE_ENV: 'production', APP_URL: 'https://example.com', AUTH_PRIVATE_REGISTRATION: 'false' },
+        sink,
+      );
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+
+      expect(sink.calls).toBe(1);
+      expect(rejections).toEqual([]);
+    },
+  );
 });
 
 describe('AUTH_UNVERIFIED_DAYS', () => {

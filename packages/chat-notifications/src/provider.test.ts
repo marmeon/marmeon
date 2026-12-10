@@ -13,13 +13,45 @@ import { HttpClientFake } from '@marmeon/fetch/testing';
 import { JobRegistry, Queue, QueueServiceProvider } from '@marmeon/queue';
 import { TestClock } from '@marmeon/core/testing';
 import { QueueFake } from '@marmeon/queue/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { CHAT_LOG_WARNING } from './config.ts';
 import type { ChatDriverContext, ChatDriverFactory } from './driver.ts';
 import { ChatDeliveryError, ChatError, ChatSetupError } from './errors.ts';
 import { SendQueuedChatMessage } from './job.ts';
 import { ChatNotifier } from './notifier.ts';
 import { ChatServiceProvider, importQueue, WEBHOOK_PATTERNS } from './provider.ts';
+
+/**
+ * A log method that fails the way a bad sink does: it throws, or returns a promise that rejects. A plain function, not a `vi.fn`:
+ * a spy attaches a handler to the promise it returns, which would hide the unhandled rejection.
+ */
+function brokenSink(mode: 'throws' | 'rejects') {
+  const sink = Object.assign(
+    () => {
+      sink.calls++;
+      if (mode === 'throws') throw new Error('logger down');
+
+      return Promise.reject(new Error('logger down'));
+    },
+    { calls: 0 },
+  );
+
+  return sink;
+}
+
+/** The rejections nobody handled until the test ends; read it after `settle()`. */
+function collectUnhandledRejections(): unknown[] {
+  const seen: unknown[] = [];
+  const collect = (reason: unknown) => void seen.push(reason);
+
+  process.on('unhandledRejection', collect);
+  onTestFinished(() => void process.off('unhandledRejection', collect));
+
+  return seen;
+}
+
+/** Lets a rejection that nobody handled surface (Node reports it after the microtasks of the turn). */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 // webhook addresses are joined at run time
@@ -480,6 +512,24 @@ describe('ChatServiceProvider: the warning', () => {
     expect(await warningsWith({ NODE_ENV: 'development' })).toEqual([]);
     expect(await warningsWith({ NODE_ENV: 'production', CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${slackUrl}` })).toEqual([]);
   });
+});
+
+describe('ChatServiceProvider: a log sink that fails at boot', () => {
+  it.each(['throws', 'rejects'] as const)(
+    'does not stop the start or leave a rejection behind when it %s on the warning',
+    async (mode) => {
+      const sink = brokenSink(mode);
+      const rejections = collectUnhandledRejections();
+      const logger: Logger = { debug() {}, info() {}, warn: sink, error() {}, child: () => logger };
+      const app = await boot({ env: { NODE_ENV: 'production' }, logger });
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+
+      expect(sink.calls).toBe(1);
+      expect(rejections).toEqual([]);
+    },
+  );
 });
 
 describe('ChatServiceProvider: the notifier', () => {

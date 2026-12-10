@@ -8,7 +8,7 @@ import {
   type Resolver,
   type ServiceProvider,
 } from '@marmeon/core';
-import { collectDrivers, withCode } from '@marmeon/core/internal';
+import { collectDrivers, guardedLog, withCode } from '@marmeon/core/internal';
 import { devOnly } from '@marmeon/core/dev';
 import type { HttpClient } from '@marmeon/fetch';
 import {
@@ -249,13 +249,15 @@ export class MailServiceProvider implements ServiceProvider {
       app.container.make(queue.JobRegistry).add([SendQueuedMail], '@marmeon/mail', { framework: true });
 
     // Production on the log mailer: no mail goes out, and the log gets only recipients and subjects — said once, at boot.
-    if (config.protected && config.driver === 'log') app.container.make(Logger).warn(LOG_MAILER_WARNING, { driver: 'log' });
+    const logger = app.container.make(Logger);
+
+    if (config.protected && config.driver === 'log') guardedLog(() => logger.warn(LOG_MAILER_WARNING, { driver: 'log' }));
     if (config.protected && config.driver === 'postmark' && config.postmark.token.trim() === POSTMARK_TEST_TOKEN) {
-      app.container.make(Logger).warn(POSTMARK_TEST_TOKEN_WARNING, { driver: 'postmark' });
+      guardedLog(() => logger.warn(POSTMARK_TEST_TOKEN_WARNING, { driver: 'postmark' }));
     }
 
     if (config.protected && config.fromDefaulted)
-      app.container.make(Logger).warn(fromDefaultWarning(config.driver), { driver: config.driver });
+      guardedLog(() => logger.warn(fromDefaultWarning(config.driver), { driver: config.driver }));
     if (config.previews) await registerPreviews(app);
   }
 
