@@ -808,6 +808,64 @@ export class Hangs { static check = 'hangs'; static phase = 'run' as const; stat
     expect(reportOf(stdout, 'boot').status).toBe('passed');
   });
 
+  describe('after the report', () => {
+    const late = (body: string, extra = '') => `${PROBE}
+export class Late { static check = 'late'; static phase = 'run' as const; handle() { ${body} } }
+(ProbeProvider as { checks?: unknown }).checks = [Late];
+${extra}`;
+
+    it('keeps a late console.log of the app off the --json document', () => {
+      const probe = late("setInterval(() => console.log('heartbeat'), 100); return [];");
+      const { code, stdout, stderr } = check(app({ probe }), ['--only=late,boot', '--json']);
+
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject({ ok: true, exitCode: 0 });
+      expect(stderr).toContain('heartbeat');
+    });
+
+    it('prints no error text of an uncaught error that comes late, and keeps the exit code of the report', () => {
+      const secret = ['password', 'hunter2'].join('=');
+      const probe = late(`setTimeout(() => { throw new Error('lost ${secret}'); }, 150); return [];`);
+      const { code, stdout, stderr } = check(app({ probe }), ['--only=late', '--json']);
+
+      expect(JSON.parse(stdout).exitCode).toBe(0);
+      expect(code).toBe(0);
+      expect(stderr).not.toContain('hunter2');
+      expect(stderr).not.toContain('lost');
+      expect(stderr).toContain('app code failed after the report was written');
+    });
+
+    it('keeps the exit code of the report although an exit listener registered after it sets another', () => {
+      const probe = late(
+        "setTimeout(() => process.on('exit', () => { process.exitCode = 0; }), 100); return [{ severity: 'error' as const, message: 'broken' }];",
+      );
+      const { code, stdout } = check(app({ probe }), ['--only=late', '--json']);
+
+      expect(JSON.parse(stdout).exitCode).toBe(1);
+      expect(code).toBe(1);
+    });
+
+    it('keeps the exit code of the report although a later exit listener sets another and then throws', () => {
+      const probe = late(
+        "process.on('beforeExit', () => process.on('exit', () => { process.exitCode = 0; throw new Error('after'); })); return [{ severity: 'error' as const, message: 'broken' }];",
+      );
+      const { code, stdout } = check(app({ probe }), ['--only=late', '--json']);
+
+      expect(JSON.parse(stdout).exitCode).toBe(1);
+      expect(code).toBe(1);
+    });
+
+    it("keeps the exit code of the report although the app's beforeExit ends the process with 0", () => {
+      const probe = late(
+        "process.on('beforeExit', () => process.exit(0)); return [{ severity: 'error' as const, message: 'broken' }];",
+      );
+      const { code, stdout } = check(app({ probe }), ['--only=late', '--json']);
+
+      expect(JSON.parse(stdout).exitCode).toBe(1);
+      expect(code).toBe(1);
+    });
+  });
+
   it('records an unhandled rejection, masked and without a stack, on the check that was running', () => {
     const probe = `${PROBE}
 export class Leaks { static check = 'leaks'; static phase = 'run' as const; async handle() { Promise.reject(new Error('lost password=hunter2 postgres://u:s3cret@h/db')); await new Promise((resolve) => setTimeout(resolve, 100)); return []; } }
