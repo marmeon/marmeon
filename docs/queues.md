@@ -118,13 +118,15 @@ commits), and a `sync` job, a `sync` batch or flow, or a unique job is refused w
 Inside `connections.transaction()`, the `database` driver's writes on the transaction's connection run one after the other:
 `queue.dispatch()` and `queue.batch()` without `using()`, and writes through `queue.using(trx)`, whether `trx` or a handle
 derived from it, such as `trx.withSchema()`, is passed. A batch or flow that the database refuses takes back only its own rows,
-also next to dispatches in a `Promise.all`, in any combination. Two batches or flows without `using()` in one `Promise.all` run
-one after the other, too. A plugin that starts a write without `await` is the exception
+also next to dispatches and other batches or flows you start at the same time. Two batches or flows without `using()` started
+together run one after the other, too. Start such writes together with `Promise.allSettled()`, not `Promise.all()`:
+`Promise.all()` rejects at the first refusal while the other writes still run, and the transaction must not go on or end before
+all of them have settled. A plugin that starts a write without `await` is the exception
 ([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
 flow is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too.
 
-A worker's claims are not part of this order. Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
-A dispatch that you start beside it in a `Promise.all` can run while its savepoint is open. Then the rollback of the nested
+A worker's claims and the writes of the failed-job store are not part of this order. Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
+A dispatch that you start beside it at the same time can run while its savepoint is open. Then the rollback of the nested
 transaction takes the job back, and `JobQueued` still fires after the outer commit. The dispatch still resolves with its id, and
 the lock of a unique job stays until `uniqueFor` runs out, so the same unique dispatch is skipped until then. Await a nested
 transaction before you dispatch next to it.

@@ -2890,7 +2890,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     });
 
     it(
-      'runs two batches without using() in one Promise.all inside a transaction one after the other',
+      'runs two batches without using() started together inside a transaction one after the other',
       { timeout: 90_000 },
       async () => {
         const { h, queue, close } = await harness(kind);
