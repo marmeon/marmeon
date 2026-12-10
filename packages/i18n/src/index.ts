@@ -12,7 +12,7 @@ import {
   type Container,
   type ServiceProvider,
 } from '@marmeon/core';
-import { canonicalTimeZone, packageTexts, PreferredLocale } from '@marmeon/core/internal';
+import { canonicalTimeZone, guardedLog, packageTexts, PreferredLocale } from '@marmeon/core/internal';
 import {
   editableResponse,
   HttpError,
@@ -724,11 +724,13 @@ export class I18nServiceProvider implements ServiceProvider {
     const { skipped } = await loadLangFiles(app.root, app.container.make(Catalog), locales);
 
     if (skipped.length > 0) {
-      app.container
-        .make(Logger)
-        .debug(`Language files of locales not in APP_LOCALES (${locales.supported.join(', ')}) are not loaded`, {
+      const logger = app.container.make(Logger);
+
+      guardedLog(() =>
+        logger.debug(`Language files of locales not in APP_LOCALES (${locales.supported.join(', ')}) are not loaded`, {
           files: skipped,
-        });
+        }),
+      );
     }
 
     const router = app.container.make(Router);

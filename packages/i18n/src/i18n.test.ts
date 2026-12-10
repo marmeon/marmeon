@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { ConfigError, createApplication, defineModule, type Container } from '@marmeon/core';
+import { ConfigError, createApplication, defineModule, Logger, type Container } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import type { StandardOptions } from '@marmeon/router';
 import { abort, Controller, defineRequest, HttpServiceProvider, view, type ContextOf, type HttpContext } from '@marmeon/http';
@@ -9,7 +9,7 @@ import { password } from '@marmeon/auth';
 import { Session, SessionServiceProvider } from '@marmeon/session';
 import * as v from 'valibot';
 import { rules as r } from '@marmeon/validation';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Catalog, I18nServiceProvider, LocalePreference, Locales, trans, Translator, Translators } from './index.ts';
 import { createTranslator, CurrentLocale } from './translator.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -307,6 +307,58 @@ describe('the request locale (SetLocale)', () => {
     });
 
     expect(naive.en).toEqual({ locale: 'de', greeting: 'Hallo en1' });
+  });
+});
+
+/** A log sink that is down for one line: its `warn` and `debug` throw, or return a promise that rejects. Collects the lines it failed on. */
+function downSink(failure: 'throws' | 'rejects', line: string) {
+  const sink = {
+    lines: [] as string[],
+    debug(message: string): Promise<void> {
+      return sink.write(message);
+    },
+    info() {},
+    warn(message: string): Promise<void> {
+      return sink.write(message);
+    },
+    error() {},
+    child: () => sink,
+    write(message: string): Promise<void> {
+      if (message !== line) return Promise.resolve();
+      sink.lines.push(message);
+      if (failure === 'throws') throw new Error('log sink down');
+
+      return Promise.reject(new Error('log sink down'));
+    },
+  };
+
+  return sink;
+}
+
+/** Collects the rejections nobody handled until the test ends. */
+function unhandledRejections(): unknown[] {
+  const seen: unknown[] = [];
+  const collect = (reason: unknown) => void seen.push(reason);
+
+  process.on('unhandledRejection', collect);
+  onTestFinished(() => void process.off('unhandledRejection', collect));
+
+  return seen;
+}
+
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+describe('the language-file notice with a log sink that is down', () => {
+  it.each(['throws', 'rejects'] as const)('files outside APP_LOCALES: the start goes on when the sink %s', async (failure) => {
+    const line = 'Language files of locales not in APP_LOCALES (en, de) are not loaded';
+    const sink = downSink(failure, line);
+    const seen = unhandledRejections();
+    const { application } = await boot({ override: (container) => container.instance(Logger, sink as unknown as Logger) });
+
+    await settle();
+    expect(sink.lines).toEqual([line]);
+    expect(seen).toEqual([]);
+    expect(application.container.make(Catalog).locales().sort()).toEqual(['de', 'en']);
   });
 });
 

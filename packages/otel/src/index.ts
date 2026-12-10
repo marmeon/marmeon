@@ -91,23 +91,27 @@ export class OtelServiceProvider implements ServiceProvider {
 
     // The specification asks for a warning, and for the value to count as `false`.
     if (config.sdkDisabledUnrecognised) {
-      logger.warn('OTEL_SDK_DISABLED is neither "true" nor "false": spans stay on. Only "true" disables them.');
+      guardedLog(() => logger.warn('OTEL_SDK_DISABLED is neither "true" nor "false": spans stay on. Only "true" disables them.'));
     }
 
     if (config.disabled) return;
     const api = await loadOtelApi();
 
     if (!sdkRegistered(api)) {
-      logger.debug(
-        'No OpenTelemetry SDK is registered — no spans. Start one before the app boots (docs/observability.md#starting-the-sdk).',
+      guardedLog(() =>
+        logger.debug(
+          'No OpenTelemetry SDK is registered — no spans. Start one before the app boots (docs/observability.md#starting-the-sdk).',
+        ),
       );
 
       return;
     }
 
     if (!contextPropagates(api)) {
-      logger.warn(
-        'OpenTelemetry has no context manager: spans are recorded, but never nested (a query is not the child of its request). NodeSDK registers one; with a bare TracerProvider, register AsyncLocalStorageContextManager.',
+      guardedLog(() =>
+        logger.warn(
+          'OpenTelemetry has no context manager: spans are recorded, but never nested (a query is not the child of its request). NodeSDK registers one; with a bare TracerProvider, register AsyncLocalStorageContextManager.',
+        ),
       );
     }
 
