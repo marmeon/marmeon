@@ -1177,7 +1177,7 @@ export async function publishOwnMigrations(
 
   try {
     dir = fileURLToPath(packageRoot);
-    json = parsePackageJson(readFileSync(join(dir, 'package.json'), 'utf8'));
+    json = parsePackageJson(readFileSync(join(dir, 'package.json')));
   } catch {
     return unreadable();
   }

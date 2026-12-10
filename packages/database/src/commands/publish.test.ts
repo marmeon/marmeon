@@ -1653,6 +1653,42 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
     expect(written(root)).toEqual([]);
   });
 
+  it('reads a package.json that starts with a byte order mark, as Node does', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = packageRoot('@marmeon/a');
+    const file = join(fileURLToPath(source), 'package.json');
+
+    writeFileSync(
+      file,
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"name":"@marmeon/a","version":"1.0.0","main":"index.js"}')]),
+    );
+    const { code, lines } = await own(root, source);
+
+    expect(lines.filter((line) => line.startsWith('✗'))).toEqual([]);
+    expect(code).toBe(0);
+    expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
+  });
+
+  it('refuses a package whose package.json is no UTF-8, which Node refuses to load', async () => {
+    const root = makeApp({ name: '@acme/other' });
+    const source = packageRoot('@marmeon/a');
+    const file = join(fileURLToPath(source), 'package.json');
+
+    writeFileSync(
+      file,
+      Buffer.concat([
+        Buffer.from('{"name":"@marmeon/a","version":"1.0.0","description":"'),
+        Buffer.from([0xff]),
+        Buffer.from('"}'),
+      ]),
+    );
+    expect(await own(root, source)).toEqual({
+      code: 1,
+      lines: ['✗ The package.json of the package that runs this command cannot be read.'],
+    });
+    expect(written(root)).toEqual([]);
+  });
+
   it('refuses a package whose package.json is no object', async () => {
     const root = makeApp({ name: '@acme/other' });
     const source = packageRoot('@marmeon/a');
@@ -1795,7 +1831,7 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
   it('refuses a package.json without a valid package name, and a root that is no file: URL', async () => {
     const root = makeApp({ name: '@acme/other' });
 
-    for (const name of ['../x', '', 'a b', 5, undefined]) {
+    for (const name of ['../x', '', 'a b', undefined]) {
       const home = tempDir('marmeon-own-package-');
 
       writeFileSync(join(home, 'package.json'), JSON.stringify({ name }));
@@ -1804,6 +1840,15 @@ describe('publishOwnMigrations: the make:*-table command of a package', () => {
       expect(code, String(name)).toBe(1);
       expect(lines).toEqual(['✗ The package.json of the package that runs this command has no valid package name.']);
     }
+
+    // A name that is no string is one Node refuses to load, so the file counts as unreadable.
+    const home = tempDir('marmeon-own-package-');
+
+    writeFileSync(join(home, 'package.json'), JSON.stringify({ name: 5 }));
+    expect(await own(root, pathToFileURL(`${home}/`))).toEqual({
+      code: 1,
+      lines: ['✗ The package.json of the package that runs this command cannot be read.'],
+    });
 
     const remote = await own(root, new URL('https://example.com/pkg/'));
 

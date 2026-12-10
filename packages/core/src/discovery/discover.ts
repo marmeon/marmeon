@@ -44,6 +44,7 @@ import {
   hasExports,
   lookupPackage,
   printable,
+  refusalMessage,
   resolveExports,
   resolveTypes,
   runtimeConditions,
@@ -57,7 +58,7 @@ import {
  * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
  * may name modules this core would not import.
  */
-const MANIFEST_VERSION = '7';
+const MANIFEST_VERSION = '8';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -72,7 +73,14 @@ function contained(pkg: PackageInfo, entry: string | undefined): string | undefi
   return entry;
 }
 
-function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+/** Throws K7 for a package whose package.json Node refuses to load: nothing discovery loads may come from one. */
+function loadable(pkg: PackageInfo & { readonly refused?: string }): void {
+  if (pkg.refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), pkg.refused));
+}
+
+export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+  loadable(pkg);
+
   return contained(pkg, resolveExports(pkg, subpath, conditions));
 }
 
@@ -555,7 +563,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
-    const { found, stopped, above, outside, installedAt } = lookupPackage(dep, from, bound);
+    // Lenient: a package.json Node refuses to load is refused only where Node loads the package (a listed package with a `marmeon` field, or the home of an injected class).
+    const { found, stopped, above, outside, installedAt } = lookupPackage(dep, from, bound, { lenient: true });
 
     if (!found && above === true && who) {
       const why = stopped
@@ -614,6 +623,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     }
 
     report(who);
+    // A listed package with a `marmeon` field that Node refuses to load stops here, before anything reads its surfaces.
+    if (listed.has(pkg.dir) && pkg.refused !== undefined && Object.hasOwn(pkg.json, 'marmeon')) loadable(pkg);
     // Security invariant: a package the app does not list, and a second copy of one it does, is walked for the order only. Its
     // `marmeon` field is never parsed and its providers, pages and texts never register; a module of it is imported only as the
     // home of a class or token that an injected class of a listed package names, and only when that owner lists the package in
@@ -689,6 +700,7 @@ function unregisteredProviders({
   // A name the app lists under `dependencies`, `optionalDependencies` or `peerDependencies` is the app's own business, found or not: only a name listed under `devDependencies` alone gets a notice.
   const qualifies = (to: FoundPackage) =>
     !listed.has(to.dir) &&
+    to.refused === undefined &&
     !appLists.has(to.name) &&
     !(listedAs.has(to.name) && listedAs.get(to.name) !== to.dir) &&
     listsProviders(to.json);

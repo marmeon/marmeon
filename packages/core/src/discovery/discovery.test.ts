@@ -31,16 +31,19 @@ import {
   distrustReason,
   fileDigest,
   generateManifest,
+  jsEntryOf,
   loadDiscoveredPackages,
   manifestHash,
   manifestPath,
   marmeonField,
   packageSurfaces,
+  packageTexts,
   writeManifest,
 } from './discover.ts';
 import {
   findFoundPackage,
   findPackage,
+  lookupPackage,
   printable,
   resolveExports,
   runtimeConditions,
@@ -2589,6 +2592,373 @@ describe("what a package's class may inject", () => {
       writeFileSync(join(dir, 'package.json'), `{${HEAD},"marmeon":{"providers":["SvcProvider"]},"${BS}u006dain":"a.js"}`);
       // An old manifest kept as it is would boot `a.js` again; regenerated, it refuses the package.
       await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(/does not export it/);
+    });
+  });
+
+  describe('reads the bytes of package.json the way Node does', () => {
+    const BS = String.fromCharCode(92);
+    const CLASS = 'export class SvcProvider {}\n';
+    const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+    const HEAD = '"name":"@acme/svc","version":"1.0.0","type":"module","types":"index.d.ts"';
+    const REFUSES = 'is one Node refuses to load: ';
+    const lone = `${BS}ud800`;
+
+    /** An app with `@acme/svc`, whose package.json is `bytes` as they are, and the files `index.js`, `a.js`, `b.js`. */
+    const appWithBytes = (bytes: Buffer) => {
+      const root = realpathSync(tempDir('marmeon-bytes-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'package.json'), bytes);
+      for (const file of ['index', 'a', 'b']) {
+        writeFileSync(join(dir, `${file}.js`), CLASS);
+        writeFileSync(join(dir, `${file}.d.ts`), 'export declare class SvcProvider {}\n');
+      }
+
+      return { root, dir };
+    };
+    /** The members as a package.json with the head of this block in front, as UTF-8 text; `headless` leaves the head out. */
+    const members = (text: string, headless = false) => Buffer.from(`{${headless ? '' : `${HEAD},`}${text}}`);
+    const read = (bytes: Buffer) => findFoundPackage('@acme/svc', appWithBytes(bytes).root);
+    /** The package.json text without name and type, so that the members under test are the only ones of their key. */
+    const bare = (text: string) => members(text, true);
+
+    it('reads a package.json with one byte order mark before the brace', () => {
+      const { root, dir } = appWithBytes(Buffer.concat([BOM, members('"exports":"./a.js"')]));
+      const found = findFoundPackage('@acme/svc', root);
+
+      expect(found && resolveExports(found, '.', PROD)?.slice(dir.length + 1)).toBe('a.js');
+    });
+
+    it('registers the provider of a package.json with a byte order mark', () => {
+      const { root } = appWithBytes(Buffer.concat([BOM, members('"marmeon":{"providers":["SvcProvider"]},"main":"a.js"')]));
+      const { manifest } = generateManifest({ root, conditions: PROD });
+
+      expect(manifest.providers).toEqual([[manifest.modules.indexOf('node_modules/@acme/svc/a.js'), 'SvcProvider']]);
+    });
+
+    it('refuses two byte order marks as JSON, as Node does', () => {
+      expect(() => read(Buffer.concat([BOM, BOM, members('"main":"a.js"')]))).toThrow(/cannot be read as JSON/);
+    });
+
+    it.each([
+      ['a lone surrogate in a description', `"description":"x${lone}"`],
+      ['a lone surrogate in a nested key', `"x":{"y${lone}":1}`],
+      ['a lone surrogate in a list of exports', `"exports":["./a.js","${lone}"]`],
+      ['a lone surrogate in an object value of exports', `"exports":{".":"./a.js","x":"${lone}"}`],
+      ['a lone surrogate in an object of imports', `"imports":{"#a":"./a.js","#b":"${lone}"}`],
+      ['an escaped key "name" with a number: Node does not decode keys', `"${BS}u006eame":1`],
+      ['an escaped key "type" with null', `"${BS}u0074ype":null`],
+      ['an escaped key "exports" with a lone surrogate', `"${BS}u0065xports":"${lone}"`],
+      ['an imports that is a number', '"imports":1'],
+      ['an exports that is a number, beside a main', '"exports":1,"main":"a.js"'],
+      ['an exports string that starts with a brace, then an object', '"exports":"{x","exports":{".":"./b.js"}'],
+      ['an imports that is the string "{}"', '"imports":"{}"'],
+    ])('reads a package.json with %s', (_name, text) => {
+      const found = read(bare(`"name":"@acme/svc","type":"module",${text}`));
+
+      expect(found).toBeDefined();
+      expect(found?.refused).toBeUndefined();
+      // `JSON.parse` takes an escaped key for the plain one, so the `json` of the view has the number.
+      expect(found?.json.name).toBe(text.includes(`${BS}u006eame`) ? 1 : '@acme/svc');
+    });
+
+    it('reads the object that follows an exports string that starts with a brace, as Node does', () => {
+      const { root, dir } = appWithBytes(bare('"name":"@acme/svc","exports":"{x","exports":{".":"./b.js"}'));
+      const found = findFoundPackage('@acme/svc', root);
+
+      expect(found && resolveExports(found, '.', PROD)?.slice(dir.length + 1)).toBe('b.js');
+    });
+
+    it.each([
+      ['an empty name', bare('"name":"","type":"module"')],
+      ['an unknown type', bare('"name":"@acme/svc","type":"foo"')],
+    ])('reads a package.json with %s', (_name, bytes) => {
+      const found = read(bytes);
+
+      expect(found?.refused).toBeUndefined();
+      expect(found?.json.name).toBe(JSON.parse(bytes.toString()).name);
+    });
+
+    it.each([
+      [
+        'a byte that is no UTF-8 in a description',
+        Buffer.concat([Buffer.from(`{${HEAD},"description":"`), Buffer.from([0xff]), Buffer.from('"}')]),
+      ],
+      [
+        'a surrogate encoded as three bytes in main',
+        Buffer.concat([Buffer.from(`{${HEAD},"main":"`), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from('"}')]),
+      ],
+      ['an overlong slash', Buffer.concat([Buffer.from(`{${HEAD},"main":"`), Buffer.from([0xc0, 0xaf]), Buffer.from('"}')])],
+      [
+        'a sequence that stops short',
+        Buffer.concat([Buffer.from(`{${HEAD},"description":"`), Buffer.from([0xe2, 0x82]), Buffer.from('"}')]),
+      ],
+    ])('refuses a package.json with %s', (_name, bytes) => {
+      expect(() => read(bytes)).toThrow(`${REFUSES}it is not valid UTF-8.`);
+    });
+
+    it('words the refusal of invalid UTF-8 in full', () => {
+      expect(() =>
+        read(Buffer.concat([Buffer.from(`{${HEAD},"description":"`), Buffer.from([0xff]), Buffer.from('"}')])),
+      ).toThrow(/^\[marmeon:K7\] The package\.json of @acme\/svc \(.*\) is one Node refuses to load: it is not valid UTF-8\.$/);
+    });
+
+    it('words the refusal of a name that is no string in full', () => {
+      expect(() => read(bare('"name":1'))).toThrow(
+        /^\[marmeon:K7\] The package\.json of @acme\/svc \(.*\) is one Node refuses to load: its "name" is not a string\.$/,
+      );
+    });
+
+    it.each([
+      ['name', '1'],
+      ['name', 'null'],
+      ['name', '{}'],
+      ['type', 'null'],
+      ['type', '1'],
+    ])('refuses a package.json whose "%s" is %s', (key, value) => {
+      const text = key === 'name' ? `"name":${value},"type":"module"` : `"name":"@acme/svc","type":${value}`;
+
+      expect(() => read(bare(text))).toThrow(`${REFUSES}its "${key}" is not a string.`);
+    });
+
+    it.each([
+      ['a name of another kind after a string', '"name":"x","name":1', 'name'],
+      ['a name of another kind before a string', '"name":1,"name":"x"', 'name'],
+    ])('refuses a package.json with %s', (_name, text, key) => {
+      expect(() => read(bare(`${text},"type":"module"`))).toThrow(`${REFUSES}its "${key}" is not a string.`);
+    });
+
+    const surrogate = (key: string) => `its "${key}" holds a lone surrogate escape (a ${BS}uD800–${BS}uDFFF without its pair)`;
+
+    it.each([
+      ['name', `"name":"pkg${lone}","type":"module"`],
+      ['name', `"name":"pkg${lone}","name":"@acme/svc","type":"module"`],
+      ['name', `"name":"@acme/svc","name":"pkg${lone}","type":"module"`],
+      ['type', `"name":"@acme/svc","type":"${lone}"`],
+      ['exports', `"name":"@acme/svc","exports":"${lone}"`],
+      ['exports', `"name":"@acme/svc","exports":"${lone}","exports":"./a.js"`],
+      ['exports', `"name":"@acme/svc","exports":"${lone}","exports":{".":"./a.js"}`],
+      ['imports', `"name":"@acme/svc","imports":"${lone}"`],
+      ['imports', `"name":"@acme/svc","imports":"${lone}","imports":"x"`],
+      ['imports', `"name":"@acme/svc","imports":"x","imports":"${lone}"`],
+    ])('refuses a package.json with a lone surrogate escape in "%s": %s', (key, text) => {
+      expect(() => read(bare(text))).toThrow(`${REFUSES}${surrogate(key)}.`);
+    });
+
+    it.each([
+      ['an "exports" that is "{x"', 'exports', '"exports":"{x"'],
+      ['an "exports" that is "["', 'exports', '"exports":"["'],
+      ['a last "exports" that is "{x", after an object', 'exports', '"exports":{".":"./a.js"},"exports":"{x"'],
+      ['an "exports" that is "{x", then null', 'exports', '"exports":"{x","exports":null'],
+      ['an "imports" that is "{x"', 'imports', '"imports":"{x"'],
+    ])('refuses a package.json with %s, which Node reads as JSON and is no JSON', (_name, key, text) => {
+      expect(() => read(bare(`"name":"@acme/svc",${text}`))).toThrow(
+        `${REFUSES}its "${key}" is a string that starts with "{" or "[", which Node reads as JSON, and it is no JSON.`,
+      );
+    });
+
+    describe('where Node does not load the package, a package.json it refuses is no start error', () => {
+      const FORMS: [string, string | Buffer][] = [
+        [
+          'bytes that are no UTF-8',
+          Buffer.concat([
+            Buffer.from('{"name":"@acme/x","version":"1.0.0","description":"'),
+            Buffer.from([0xfc]),
+            Buffer.from('"}'),
+          ]),
+        ],
+        [
+          'a byte order mark and bytes that are no UTF-8',
+          Buffer.concat([
+            BOM,
+            Buffer.from('{"name":"@acme/x","version":"1.0.0","description":"'),
+            Buffer.from([0xfc]),
+            Buffer.from('"}'),
+          ]),
+        ],
+        ['a type that is null', '"name":"@acme/x","version":"1.0.0","type":null'],
+        ['a lone surrogate in type', `"name":"@acme/x","version":"1.0.0","type":"${lone}"`],
+        ['an exports string that is no JSON', '"name":"@acme/x","version":"1.0.0","exports":"{x"'],
+        ['an imports string that is no JSON', '"name":"@acme/x","version":"1.0.0","imports":"{x"'],
+        ['a name of 1 beside an escaped "x"', `"${BS}u006eame":"x","name":1,"version":"1.0.0"`],
+      ];
+      const bytesOf = (form: string | Buffer) => (typeof form === 'string' ? Buffer.from(`{${form}}`) : form);
+
+      /** Writes the package `name` (with `providers` as class names when given) under `root`; `json` is its package.json as bytes or an object. */
+      const lay = (root: string, name: string, json: object | Buffer, cls?: string) => {
+        const dir = join(root, 'node_modules', name);
+
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), Buffer.isBuffer(json) ? json : JSON.stringify(json));
+        writeFileSync(join(dir, 'index.js'), `export class ${cls ?? 'Unused'} {}\n`);
+        writeFileSync(join(dir, 'index.d.ts'), `export declare class ${cls ?? 'Unused'} {}\n`);
+
+        return dir;
+      };
+      const pkg = (name: string, cls: string, extra: object = {}) => ({
+        name,
+        version: '1.0.0',
+        type: 'module',
+        main: 'index.js',
+        types: 'index.d.ts',
+        marmeon: { providers: [cls] },
+        ...extra,
+      });
+      const providersOf = (root: string) => {
+        const { manifest } = generateManifest({ root, conditions: PROD });
+
+        return manifest.providers.map(([, name]) => name);
+      };
+
+      it.each(FORMS)('starts when a package that a listed one depends on has %s and no "marmeon" field', (_name, form) => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/lib-a': '1.0.0' } });
+        lay(root, '@acme/lib-a', pkg('@acme/lib-a', 'LibA', { dependencies: { '@acme/x': '1.0.0' } }), 'LibA');
+        lay(root, '@acme/x', bytesOf(form));
+
+        expect(providersOf(root)).toEqual(['LibA']);
+      });
+
+      it.each(FORMS)('starts when the app lists a package that has %s and no "marmeon" field', (_name, form) => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/lib-a': '1.0.0', '@acme/x': '1.0.0' } });
+        lay(root, '@acme/lib-a', pkg('@acme/lib-a', 'LibA'), 'LibA');
+        lay(root, '@acme/x', bytesOf(form));
+
+        expect(providersOf(root)).toEqual(['LibA']);
+      });
+
+      it('refuses a package the app lists with a "marmeon" field when Node refuses its package.json', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/x': '1.0.0' } });
+        lay(root, '@acme/x', Buffer.from(`{"name":"@acme/x","type":null,"marmeon":{"providers":["X"]}}`), 'X');
+
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+          /^\[marmeon:K7\] The package\.json of @acme\/x \(.*\) is one Node refuses to load: its "type" is not a string\.$/,
+        );
+      });
+
+      it('does not register the providers of a package Node refuses that the app does not list, and does not throw', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/lib-a': '1.0.0' } });
+        lay(root, '@acme/lib-a', pkg('@acme/lib-a', 'LibA', { dependencies: { '@acme/x': '1.0.0' } }), 'LibA');
+        lay(root, '@acme/x', Buffer.from(`{"name":"@acme/x","type":null,"marmeon":{"providers":["X"]}}`), 'X');
+
+        const { manifest } = generateManifest({ root, conditions: PROD });
+
+        expect(manifest.providers.map(([, name]) => name)).toEqual(['LibA']);
+        // No notice either: it would advise to add a package that then refuses the start.
+        expect((manifest.dropped ?? []).join('\n')).not.toMatch(/@acme\/x/);
+      });
+
+      it('refuses a class injected from a package Node refuses, which a listed provider lists in its dependencies', () => {
+        const { root } = appWith({ dependencies: { '@acme/dep': '1.0.0' } });
+
+        writeFileSync(
+          join(root, 'node_modules/@acme/dep/package.json'),
+          `{"name":"@acme/dep","version":"1.0.0","type":null,"main":"index.js","types":"index.d.ts"}`,
+        );
+
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+          /is one Node refuses to load: its "type" is not a string\./,
+        );
+      });
+
+      it('keeps the order of the walk through a package Node refuses: the listed package behind it comes first', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/c': '1.0.0', '@acme/b': '1.0.0' } });
+        lay(root, '@acme/c', pkg('@acme/c', 'ProviderC', { dependencies: { '@acme/a': '1.0.0' } }), 'ProviderC');
+        lay(root, '@acme/a', Buffer.from(`{"name":"@acme/a","type":null,"dependencies":{"@acme/b":"1.0.0"}}`));
+        lay(root, '@acme/b', pkg('@acme/b', 'ProviderB'), 'ProviderB');
+
+        expect(providersOf(root)).toEqual(['ProviderB', 'ProviderC']);
+      });
+
+      it('refuses the surfaces of a listed package with a "marmeon" field that Node refuses, though it lists no providers', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/x': '1.0.0' } });
+        const dir = lay(
+          root,
+          '@acme/x',
+          Buffer.from(
+            '{"name":"@acme/x","version":"1.0.0","type":null,"exports":{"./lang/*":"./lang/*"},"marmeon":{"namespace":"x","lang":"./lang/*"}}',
+          ),
+        );
+
+        mkdirSync(join(dir, 'lang'));
+        writeFileSync(join(dir, 'lang/en.json'), '{}');
+        expect(() => packageTexts({ root, conditions: PROD })).toThrow(
+          /is one Node refuses to load: its "type" is not a string\./,
+        );
+        expect(() => packageSurfaces({ root, conditions: PROD })).toThrow(/is one Node refuses to load/);
+        expect(() => generateManifest({ root, conditions: PROD })).toThrow(/is one Node refuses to load/);
+      });
+
+      it('names the first reason when Node refuses a package.json for two', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/x': '1.0.0' } });
+        lay(root, '@acme/x', Buffer.from('{"type":null,"name":1}'));
+
+        expect(lookupPackage('@acme/x', root, undefined, { lenient: true }).found?.refused).toBe('its "type" is not a string');
+      });
+
+      it('keeps the structure of a package.json that is no UTF-8: its dependencies are still walked', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/c': '1.0.0', '@acme/b': '1.0.0' } });
+        lay(root, '@acme/c', pkg('@acme/c', 'ProviderC', { dependencies: { '@acme/a': '1.0.0' } }), 'ProviderC');
+        lay(
+          root,
+          '@acme/a',
+          Buffer.concat([
+            Buffer.from('{"name":"@acme/a","description":"'),
+            Buffer.from([0xfc]),
+            Buffer.from('","dependencies":{"@acme/b":"1.0.0"}}'),
+          ]),
+        );
+        lay(root, '@acme/b', pkg('@acme/b', 'ProviderB'), 'ProviderB');
+
+        expect(lookupPackage('@acme/a', root, undefined, { lenient: true }).found?.json.dependencies).toEqual({
+          '@acme/b': '1.0.0',
+        });
+        expect(providersOf(root)).toEqual(['ProviderB', 'ProviderC']);
+      });
+
+      it('refuses to take an entry of a package whose package.json Node refuses, whatever walked to it', () => {
+        const root = realpathSync(tempDir('marmeon-refused-'));
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/x': '1.0.0' } });
+        lay(root, '@acme/x', Buffer.from('{"name":"@acme/x","type":null,"main":"index.js","types":"index.d.ts"}'), 'X');
+        const found = lookupPackage('@acme/x', root, undefined, { lenient: true }).found!;
+
+        expect(found.refused).toBe('its "type" is not a string');
+        expect(() => jsEntryOf(found, '.', PROD)).toThrow(/is one Node refuses to load: its "type" is not a string\./);
+      });
+    });
+
+    it('does not boot the manifest of an older core, which read a package.json that Node refuses', async () => {
+      const { root, dir } = appWithBytes(members('"marmeon":{"providers":["SvcProvider"]},"main":"a.js"'));
+
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      // As version 7 wrote it: the hash is the current one, so nothing but the version tells the file apart from a fresh one.
+      const file = manifestPath(root, PROD);
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+
+      writeFileSync(file, JSON.stringify({ ...manifest, version: '7', hash: manifestHash(root, PROD) }));
+      writeFileSync(
+        join(dir, 'package.json'),
+        `{"name":"pkg${lone}","version":"1.0.0","type":"module","marmeon":{"providers":["SvcProvider"]},"main":"a.js"}`,
+      );
+      await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(`${REFUSES}${surrogate('name')}.`);
     });
   });
 
