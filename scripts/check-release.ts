@@ -459,18 +459,30 @@ function jobsOf(workflow: string): Map<string, string> {
   return jobs;
 }
 
-/** The steps of a job: its `steps:` list cut at the `- ` items. */
+/**
+ * The steps of a job: the list of its own `steps:` key (at the job's key column, 4) cut at the `- ` items; a `steps:` nested in
+ * another key is no list of steps. The list may sit at the indent of `steps:` itself; it ends at the first non-blank line
+ * indented less, or indented the same and not an item, so a job key after the steps never counts as part of the last step.
+ */
 export function stepsOf(job: string): string[] {
   const lines = job.split('\n');
-  const start = lines.findIndex((line) => /^\s+steps:\s*$/.test(line));
+  const start = lines.findIndex((line) => /^ {4}steps:\s*$/.test(line));
 
   if (start < 0) return [];
-  const item = /^(\s*)- /.exec(lines.slice(start + 1).find((line) => /^\s*- /.test(line)) ?? '');
+  const indent = lines[start]!.length - lines[start]!.trimStart().length;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => {
+    const deep = line.length - line.trimStart().length;
+
+    return line.trim() !== '' && (deep < indent || (deep === indent && !line.trimStart().startsWith('- ')));
+  });
+  const body = end < 0 ? rest : rest.slice(0, end);
+  const item = /^(\s*)- /.exec(body.find((line) => /^\s*- /.test(line)) ?? '');
 
   if (!item) return [];
   const steps: string[] = [];
 
-  for (const line of lines.slice(start + 1)) {
+  for (const line of body) {
     if (line.startsWith(`${item[1]}- `)) steps.push(`${line}\n`);
     else if (steps.length > 0) steps[steps.length - 1] += `${line}\n`;
   }
@@ -487,9 +499,9 @@ export function runScripts(text: string): string[] {
     const key = /^(\s*)(?:- )?run:\s*(.*)$/.exec(line);
 
     if (!key) continue;
-    const indent = key[1]!.length + (line.trimStart().startsWith('- ') ? 2 : 0);
+    const indent = blockHeaderColumn(line);
 
-    if (!/^[|>][+-]?\d?$/.test(key[2]!.trim())) {
+    if (indent === undefined) {
       scripts.push(key[2]!);
       continue;
     }
@@ -555,15 +567,24 @@ export function movesTheTree(text: string): boolean {
   );
 }
 
+/** A command that continues on the next line (`\`) as one line, to look for a flag on it. */
+const joined = (text: string) => text.replace(/\\\r?\n/g, ' ');
+
+/** The commands of the draft step, line by line. */
+const DRAFT_SCRIPT = [
+  'node scripts/release-notes.ts "$VERSION" > "$RUNNER_TEMP/release-notes.md"',
+  'gh release create "v$VERSION" --draft --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --latest="$LATEST" --prerelease="$PRERELEASE"',
+];
+
 /** 4 · the release workflow. */
 export function checkWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/release.yml');
 
   if (!existsSync(file)) return ['.github/workflows/release.yml is missing'];
-  const problems: string[] = [];
-  const workflow = readFileSync(file, 'utf8');
-  const code = workflow.replace(/(^|\s)#.*$/gm, '$1'); // comments say what must not happen — read only the YAML
+  const workflow = yamlText(readFileSync(file, 'utf8'));
+  const code = codeOf(workflow); // comments say what must not happen — read only the YAML
   const where = 'release.yml';
+  const problems: string[] = textProblems(where, workflow);
 
   if (hidesKeys(code))
     problems.push(`${where}: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text`);
@@ -601,8 +622,6 @@ export function checkWorkflow(repository: string): string[] {
     problems.push(
       `${where}: pnpm stage or release:stage — pnpm would run in the job that holds the OIDC token; the tarballs the build job packed are staged with "npm stage publish"`,
     );
-  // A command may continue on the next line (`\`): join them before looking for the flag.
-  const joined = (text: string) => text.replace(/\\\r?\n/g, ' ');
 
   for (const line of joined(code).split('\n')) {
     if (/\bgh\s+release\s+create\b/.test(line) && (!DRAFT.test(line) || NOT_DRAFT.test(line))) {
@@ -631,9 +650,9 @@ export function checkWorkflow(repository: string): string[] {
       `${where}: a workflow input — the dist-tag (--tag) and the prerelease flag come from the release-guard outputs alone, nothing the person starting the run types`,
     );
   for (const line of joined(code).split('\n')) {
-    if (/(?<![\w-])--tag(?!="\$DIST_TAG"(?=\s|$))/.test(line) && !/^\s*#/.test(line))
+    if (/(?<![\w-])--tag(?!="\$DIST_TAG"(?=[ \t]|$))/.test(line) && !/^[ \t]*#/.test(line))
       problems.push(`${where}: "${line.trim()}" sets a --tag other than --tag="$DIST_TAG" — the dist-tag is the guard's output`);
-    if (/(?<![\w-])--prerelease(?!="\$PRERELEASE"(?=\s|$))/.test(line) && !/^\s*#/.test(line))
+    if (/(?<![\w-])--prerelease(?!="\$PRERELEASE"(?=[ \t]|$))/.test(line) && !/^[ \t]*#/.test(line))
       problems.push(
         `${where}: "${line.trim()}" sets a --prerelease other than --prerelease="$PRERELEASE" — the flag is the guard's output`,
       );
@@ -644,7 +663,7 @@ export function checkWorkflow(repository: string): string[] {
   if (/^\s*(?:- )?cache:|\bactions\/cache\b/m.test(code))
     problems.push(`${where}: a cache — a store another workflow wrote could carry code into the job that holds the OIDC token`);
   // setup-node restores a pnpm store by itself when package.json names pnpm (`package-manager-cache` defaults to true), without any `cache:` key.
-  for (const chunk of code.split(/^(?=\s*- )/m)) {
+  for (const chunk of blank(code).split(/^(?=\s*- )/m)) {
     if (!/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/setup-node@/m.test(chunk)) continue;
     const withBlock = /^(\s*)with:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(chunk)?.[2] ?? '';
 
@@ -668,10 +687,7 @@ export function checkWorkflow(repository: string): string[] {
   }
 
   for (const script of runScripts(code)) {
-    if (
-      /(?<!\|)\|(?!\|)/.test(script.replace(/^\s*#.*$/gm, '')) &&
-      !/^\s*set -o pipefail\s*$/.test(script.trim().split('\n')[0] ?? '')
-    ) {
+    if (/(?<!\|)\|(?!\|)/.test(script) && !/^\s*set -o pipefail\s*$/.test(script.trim().split('\n')[0] ?? '')) {
       problems.push(
         `${where}: a run script with a pipe ("${script.trim().split('\n')[0]}") must start with "set -o pipefail" — else a failing git ls-remote | cut reads as success and the step goes on to tag`,
       );
@@ -699,7 +715,7 @@ export function checkWorkflow(repository: string): string[] {
   const jobs = jobsOf(code);
   /** The jobs another job waits for: `needs: a`, `needs: [a, b]`. */
   const needsOf = (body: string) =>
-    (/^\s+needs:\s*(.+?)\s*$/m.exec(body)?.[1] ?? '')
+    (/^ {4}needs:\s*(.+?)\s*$/m.exec(blank(body))?.[1] ?? '')
       .replace(/[[\]]/g, '')
       .split(',')
       .map((job) => job.trim())
@@ -737,9 +753,9 @@ export function checkWorkflow(repository: string): string[] {
   const needs = (key: string) => `needs.${buildName}.outputs.${key}`;
   /** `KEY: ${{ source }}` in a step's env. */
   const env = (step: string, key: string, source: string) =>
-    new RegExp(`^\\s*${key}:\\s*\\$\\{\\{\\s*${RegExp.escape(source)}\\s*\\}\\}\\s*$`, 'm').test(step);
-  const checkoutOf = (step: string) => /["']?\buses["']?\s*:\s*actions\/checkout\b/.test(step);
-  const usesOf = (step: string) => /^\s*(?:- )?["']?uses["']?\s*:\s*(\S+)/m.exec(step)?.[1];
+    new RegExp(`^\\s*${key}:\\s*\\$\\{\\{\\s*${RegExp.escape(source)}\\s*\\}\\}\\s*$`, 'm').test(blank(step));
+  const checkoutOf = (step: string) => /["']?\buses["']?\s*:\s*actions\/checkout\b/.test(blank(step));
+  const usesOf = (step: string) => /^\s*(?:- )?["']?uses["']?\s*:\s*(\S+)/m.exec(blank(step))?.[1];
   /** The lines of a step's scripts, trimmed, without the empty ones. */
   const linesOf = (step: string) =>
     runScripts(step)
@@ -750,12 +766,13 @@ export function checkWorkflow(repository: string): string[] {
   /** The artifact the build job uploads and the staging job downloads: its name and where it lies. */
   const ARTIFACT = { name: 'tarballs', path: '${{ runner.temp }}/tarballs' };
   const artifactWith = (step: string) =>
-    new RegExp(`^\\s*name:\\s*${ARTIFACT.name}\\s*$`, 'm').test(step) &&
-    new RegExp(`^\\s*path:\\s*${RegExp.escape(ARTIFACT.path)}\\s*$`, 'm').test(step);
+    new RegExp(`^\\s*name:\\s*${ARTIFACT.name}\\s*$`, 'm').test(blank(step)) &&
+    new RegExp(`^\\s*path:\\s*${RegExp.escape(ARTIFACT.path)}\\s*$`, 'm').test(blank(step));
 
   for (const [name, body] of jobs) {
-    const own = /^ {4}["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/m.exec(body);
-    const grants = own === null ? [] : grantsAt(body, own.index + own[0].length, own[1], 4);
+    const keys = blank(body);
+    const own = /^ {4}["']?permissions["']?[ \t]*:[ \t]*(\S.*)?$/m.exec(keys);
+    const grants = own === null ? [] : grantsAt(keys, own.index + own[0].length, own[1], 4);
 
     if (own === null || grants.length === 0)
       problems.push(
@@ -778,14 +795,14 @@ export function checkWorkflow(repository: string): string[] {
     const stages = name === stagingName;
     const builds = name === buildName;
     const releases = name === releaseName;
-    const oidc = grants.includes('id-token: write') || /^\s+["']?id-token["']?\s*:\s*["']?write["']?\s*$/m.test(body);
-    const environment = /^ {4}environment:\s*["']?([\w.-]+)["']?\s*(#.*)?$/m.exec(body)?.[1];
+    const oidc = grants.includes('id-token: write');
+    const environment = /^ {4}environment:\s*["']?([\w.-]+)["']?[ \t]*(#.*)?$/m.exec(keys)?.[1];
 
     if (stages && environment !== ENVIRONMENT)
       problems.push(
         `${where}: the job "${name}" stages without "environment: ${ENVIRONMENT}" — npm trusts the staging only from that environment, whose branch policy keeps other branches out`,
       );
-    if (!stages && /^ {4}environment:/m.test(body))
+    if (!stages && /^ {4}environment:/m.test(keys))
       problems.push(`${where}: the job "${name}" has an "environment:" — only the staging job enters ${ENVIRONMENT}`);
     if (stages && !oidc)
       problems.push(
@@ -795,7 +812,7 @@ export function checkWorkflow(repository: string): string[] {
       problems.push(
         `${where}: the job "${name}" has "id-token: write" but stages nothing — only the staging job gets the OIDC token`,
       );
-    for (const [, scope] of body.matchAll(/^\s+["']?([\w-]+)["']?\s*:\s*["']?write\b/gm)) {
+    for (const [, scope] of keys.matchAll(/^\s+["']?([\w-]+)["']?\s*:\s*["']?write\b/gm)) {
       if (!stages && !releases)
         problems.push(
           `${where}: the job "${name}" asks for "${scope}: write" — only the staging job (id-token) and the job after it (contents) may write`,
@@ -813,7 +830,7 @@ export function checkWorkflow(repository: string): string[] {
     const steps = stepsOf(body);
 
     for (const step of steps) {
-      if (checkoutOf(step) && !/^\s*persist-credentials:\s*false\s*$/m.test(step)) {
+      if (checkoutOf(step) && !/^\s*persist-credentials:\s*false\s*$/m.test(blank(step))) {
         problems.push(
           `${where}: the job "${name}" checks out without "persist-credentials: false" — else the token sits in .git/config for every script that follows`,
         );
@@ -827,11 +844,11 @@ export function checkWorkflow(repository: string): string[] {
     }
 
     if (stages) {
-      if (!/runs-on:\s*ubuntu-latest/.test(body))
+      if (!/^ {4}runs-on:\s*ubuntu-latest\s*$/m.test(keys))
         problems.push(
           `${where}: the job "${name}" must run on a GitHub-hosted runner (ubuntu-latest) — trusted publishing needs one`,
         );
-      if (!/^ {4}timeout-minutes:\s*25\s*$/m.test(body)) {
+      if (!/^ {4}timeout-minutes:\s*25\s*$/m.test(keys)) {
         problems.push(
           `${where}: the job "${name}" has "timeout-minutes: 25" — no attempt starts after 780 seconds and one takes 310 at most (3 tries of 60 and 2 waits of 10 and 60 for the packument, 60 for the POST): 780 + 310 s and 2 minutes of setup fit in 25 minutes with room for the signing`,
         );
@@ -859,7 +876,6 @@ export function checkWorkflow(repository: string): string[] {
         for (const script of runScripts(step)) {
           // The trust check names npm in exactly these places (the audience, the exchange path, the hint of its error); nothing else may.
           const forbidden = joined(script)
-            .replace(/^\s*#.*$/gm, '')
             .split('npm:registry.npmjs.org')
             .join('')
             .split('/-/npm/v1/oidc/token/exchange/package/')
@@ -895,7 +911,7 @@ export function checkWorkflow(repository: string): string[] {
         problems.push(
           `${where}: the job "${name}" downloads the artifact "${ARTIFACT.name}" to ${ARTIFACT.path} — the one the build job uploads`,
         );
-      const nodeVersion = /^\s*node-version:\s*(\S+)\s*$/m.exec(setup ?? '')?.[1];
+      const nodeVersion = /^\s*node-version:\s*(\S+)\s*$/m.exec(blank(setup ?? ''))?.[1];
       const nvmrc = existsSync(join(repository, '.nvmrc')) ? readFileSync(join(repository, '.nvmrc'), 'utf8').trim() : undefined;
 
       if (nodeVersion === undefined || (nvmrc !== undefined && nodeVersion !== nvmrc)) {
@@ -1011,7 +1027,7 @@ export function checkWorkflow(repository: string): string[] {
         (!env(stage, 'SUMS', needs('sums')) ||
           !env(stage, 'VERSION', needs('version')) ||
           !env(stage, 'DIST_TAG', needs('dist-tag')) ||
-          !/^\s*TARBALLS:\s*\$\{\{\s*runner\.temp\s*\}\}\/tarballs\s*$/m.test(stage))
+          !/^\s*TARBALLS:\s*\$\{\{\s*runner\.temp\s*\}\}\/tarballs\s*$/m.test(blank(stage)))
       ) {
         problems.push(
           `${where}: the job "${name}" takes SUMS, VERSION and DIST_TAG of the staging from the build job's outputs (${needs('sums')}, .version, .dist-tag)`,
@@ -1019,7 +1035,9 @@ export function checkWorkflow(repository: string): string[] {
       }
 
       // The environment of the one step that runs npm: these variables and no other (NODE_OPTIONS, a proxy or a registry would reach the token).
-      const envKeys = [...(/^(\s*)env:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(stage ?? '')?.[2] ?? '').matchAll(/^\s*([\w-]+):/gm)]
+      const envKeys = [
+        ...(/^(\s*)env:\s*\n((?:\1\s+\S.*(?:\n|$))*)/m.exec(blank(stage ?? ''))?.[2] ?? '').matchAll(/^\s*([\w-]+):/gm),
+      ]
         .map((match) => match[1]!)
         .sort();
       const allowed = ['DIST_TAG', 'NPM_CONFIG_GLOBALCONFIG', 'NPM_CONFIG_USERCONFIG', 'SUMS', 'TARBALLS', 'VERSION'];
@@ -1027,15 +1045,15 @@ export function checkWorkflow(repository: string): string[] {
       if (
         stage !== undefined &&
         (envKeys.join() !== allowed.join() ||
-          !/^\s*NPM_CONFIG_USERCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-userconfig\s*$/m.test(stage) ||
-          !/^\s*NPM_CONFIG_GLOBALCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-globalconfig\s*$/m.test(stage))
+          !/^\s*NPM_CONFIG_USERCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-userconfig\s*$/m.test(blank(stage)) ||
+          !/^\s*NPM_CONFIG_GLOBALCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-globalconfig\s*$/m.test(blank(stage)))
       ) {
         problems.push(
           `${where}: the job "${name}" stages with the env ${allowed.join(', ')} and no other (NPM_CONFIG_USERCONFIG and NPM_CONFIG_GLOBALCONFIG are two different files that do not exist, \${{ runner.temp }}/no-userconfig and /no-globalconfig; npm refuses one file for both) — npm reads its settings, a proxy and a registry among them, from the environment and from npmrc files`,
         );
       }
 
-      if ((body.match(/^\s*env:/gm) ?? []).length !== 1)
+      if ((keys.match(/^\s*env:/gm) ?? []).length !== 1)
         problems.push(
           `${where}: the job "${name}" has an env: besides the one of the staging step — a job or other step could set NODE_OPTIONS or a proxy for npm`,
         );
@@ -1047,7 +1065,7 @@ export function checkWorkflow(repository: string): string[] {
           !new RegExp(
             `^\\s+outputs:\\s*\\n(?:\\s+\\w[\\w-]*:.*\\n)*?\\s+${key}:\\s*\\$\\{\\{\\s*steps\\.guard\\.outputs\\.${key}\\s*\\}\\}\\s*$`,
             'm',
-          ).test(body)
+          ).test(keys)
         ) {
           problems.push(
             `${where}: the job "${name}" hands the guard's "${key}" on as an output (steps.guard.outputs.${key}) — the staging and the release job work on it`,
@@ -1059,7 +1077,7 @@ export function checkWorkflow(repository: string): string[] {
         !new RegExp(
           `^\\s+outputs:\\s*\\n(?:\\s+\\w[\\w-]*:.*\\n)*?\\s+sums:\\s*\\$\\{\\{\\s*steps\\.pack\\.outputs\\.sums\\s*\\}\\}\\s*$`,
           'm',
-        ).test(body)
+        ).test(keys)
       ) {
         problems.push(
           `${where}: the job "${name}" hands the hash of SHA512SUMS on as the output "sums" (steps.pack.outputs.sums) — the staging job checks the tarballs against it`,
@@ -1069,7 +1087,7 @@ export function checkWorkflow(repository: string): string[] {
       const guard = steps.findIndex(
         (step) =>
           runScripts(step).some((script) => script.trim() === 'node scripts/release-guard.ts') &&
-          /^\s*(?:- )?id:\s*guard\s*$/m.test(step),
+          /^\s*(?:- )?id:\s*guard\s*$/m.test(blank(step)),
       );
       const [install, check, pack] = [
         /\bpnpm\s+install\b/,
@@ -1129,7 +1147,7 @@ export function checkWorkflow(repository: string): string[] {
 
         const checkout = steps.slice(0, guard).find(checkoutOf);
 
-        if (!checkout || !/^\s*fetch-depth:\s*0\s*$/m.test(checkout))
+        if (!checkout || !/^\s*fetch-depth:\s*0\s*$/m.test(blank(checkout)))
           problems.push(
             `${where}: the job "${name}" checks out with "fetch-depth: 0" before the guard — the guard needs the history to find the release commit`,
           );
@@ -1149,7 +1167,7 @@ export function checkWorkflow(repository: string): string[] {
 
         if (
           pack >= 0 &&
-          (!/^\s*(?:- )?id:\s*pack\s*$/m.test(packStep) || !env(packStep, 'COMMIT', 'steps.guard.outputs.commit'))
+          (!/^\s*(?:- )?id:\s*pack\s*$/m.test(blank(packStep)) || !env(packStep, 'COMMIT', 'steps.guard.outputs.commit'))
         ) {
           problems.push(
             `${where}: the job "${name}" packs in the step with the id "pack" and takes COMMIT of it from the guard's output (steps.guard.outputs.commit)`,
@@ -1161,7 +1179,7 @@ export function checkWorkflow(repository: string): string[] {
         if (
           !usesOf(upload)?.startsWith('actions/upload-artifact@') ||
           !artifactWith(upload) ||
-          !/^\s*retention-days:\s*1\s*$/m.test(upload)
+          !/^\s*retention-days:\s*1\s*$/m.test(blank(upload))
         ) {
           problems.push(
             `${where}: the job "${name}" ends by uploading the artifact "${ARTIFACT.name}" from ${ARTIFACT.path} with "retention-days: 1" — the staging job downloads it`,
@@ -1178,13 +1196,13 @@ export function checkWorkflow(repository: string): string[] {
     }
 
     if (releases) {
-      if (!/^\s+contents:\s*write\s*$/m.test(body))
+      if (!/^\s+contents:\s*write\s*$/m.test(keys))
         problems.push(`${where}: the job "${name}" needs "contents: write" for the tag and the draft`);
       const first = steps[0] ?? '';
 
       if (
         !checkoutOf(first) ||
-        !new RegExp(`^\\s*ref:\\s*\\$\\{\\{\\s*${RegExp.escape(needs('commit'))}\\s*\\}\\}\\s*$`, 'm').test(first)
+        !new RegExp(`^\\s*ref:\\s*\\$\\{\\{\\s*${RegExp.escape(needs('commit'))}\\s*\\}\\}\\s*$`, 'm').test(blank(first))
       ) {
         problems.push(
           `${where}: the job "${name}" starts by checking out the release commit (ref: \${{ ${needs('commit')} }}) — the guard's, not the branch head`,
@@ -1193,9 +1211,9 @@ export function checkWorkflow(repository: string): string[] {
 
       for (const [index, step] of steps.entries()) {
         if (index === 0) continue;
-        const uses = /^\s*(?:- )?["']?uses["']?\s*:\s*(\S+)/m.exec(step)?.[1];
+        const uses = usesOf(step);
 
-        if (uses !== undefined && (!uses.startsWith('actions/setup-node@') || /^\s*cache:/m.test(step))) {
+        if (uses !== undefined && (!uses.startsWith('actions/setup-node@') || /^\s*cache:/m.test(blank(step)))) {
           problems.push(
             `${where}: the job "${name}" uses ${uses} — besides the checkout only actions/setup-node (without a cache): this job holds the write token`,
           );
@@ -1224,7 +1242,10 @@ export function checkWorkflow(repository: string): string[] {
       if (
         tag >= 0 &&
         draft >= 0 &&
-        (steps.length !== 4 || tag !== 2 || draft !== 3 || !/["']?\buses["']?\s*:\s*actions\/setup-node@/.test(steps[1] ?? ''))
+        (steps.length !== 4 ||
+          tag !== 2 ||
+          draft !== 3 ||
+          !/["']?\buses["']?\s*:\s*actions\/setup-node@/.test(blank(steps[1] ?? '')))
       ) {
         problems.push(
           `${where}: the job "${name}" has exactly four steps — the checkout, actions/setup-node, the tag, the draft: it holds the write token and runs nothing else`,
@@ -1296,6 +1317,16 @@ export function checkWorkflow(repository: string): string[] {
 
         if (!DRAFT.test(draftLine))
           problems.push(`${where}: the job "${name}" drafts the GitHub release (gh release create … --draft)`);
+
+        const draftScript = runScripts(draftStep)
+          .flatMap((script) => script.split('\n'))
+          .map((line) => line.trim())
+          .filter((line) => line !== '');
+
+        if (draftScript.join('\n') !== DRAFT_SCRIPT.join('\n'))
+          problems.push(
+            `${where}: the job "${name}" drafts with exactly these commands, one per line: ${DRAFT_SCRIPT.map((line) => `\`${line}\``).join(', ')} — a quote that spans two lines or another command would change what is published`,
+          );
       }
 
       // The write token reaches the tag and the draft step only — not another step, not the job's or the workflow's env.
@@ -1458,16 +1489,18 @@ export function checkCiWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/ci.yml');
 
   if (!existsSync(file)) return ['.github/workflows/ci.yml is missing'];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
-  const problems: string[] = [];
+  const text = yamlText(readFileSync(file, 'utf8'));
+  const code = codeOf(text);
+  const keys = blank(code);
+  const problems: string[] = textProblems('ci.yml', text, true);
 
-  for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
+  for (const [, action] of keys.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
     if (!/@[0-9a-f]{40}$/.test(action!))
       problems.push(`ci.yml: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
   }
 
   // A checkout leaves the token in .git/config for every later step, unless it is told not to.
-  for (const chunk of code.split(/^(?=\s*- )/m)) {
+  for (const chunk of keys.split(/^(?=\s*- )/m)) {
     if (!/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk)) continue;
     if (!/^\s*persist-credentials:\s*false\s*$/m.test(chunk))
       problems.push(
@@ -1475,7 +1508,7 @@ export function checkCiWorkflow(repository: string): string[] {
       );
   }
 
-  for (const chunk of code.split(/^(?=\s*- )/m)) {
+  for (const chunk of keys.split(/^(?=\s*- )/m)) {
     if (
       /^\s*(?:- )?["']?uses["']?\s*:\s*actions\/cache\/save@/m.test(chunk) &&
       !/^\s*(?:- )?if:.*github\.ref == 'refs\/heads\/main'/m.test(chunk)
@@ -1502,23 +1535,23 @@ export function checkCiWorkflow(repository: string): string[] {
       'ci.yml: actions/cache — a pull request would write the cache; use actions/cache/restore, and actions/cache/save only on main',
     );
   // The workflow reads the contents and nothing else: no job asks for more (zizmor uploads no SARIF, so it needs no write grant).
-  if (defaultGrantsOf(code)?.join() !== 'contents: read')
+  if (defaultGrantsOf(keys)?.join() !== 'contents: read')
     problems.push(
       'ci.yml: the workflow\'s default "permissions:" must be exactly "contents: read" — a wider default reaches every job',
     );
   // Keys a reader cannot match as text (an explicit `? key`, an escaped quoted key) would hide a rule above; a top-level env or a ZIZMOR_ variable would reach the zizmor action.
   if (hidesKeys(code))
     problems.push('ci.yml: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text');
-  if (/^["']?env["']?\s*:/m.test(code) || /\bZIZMOR_/.test(code))
+  if (/^["']?env["']?\s*:/m.test(keys) || /\bZIZMOR_/.test(code))
     problems.push(
       'ci.yml: an env for the whole workflow or a ZIZMOR_ variable — it would reach the zizmor action and could switch its audits off; set variables on the step that needs them',
     );
-  const extra = grantsOf(code).filter((grant) => grant !== 'contents: read');
+  const extra = grantsOf(keys).filter((grant) => grant !== 'contents: read');
 
   if (extra.length > 0)
     problems.push(`ci.yml: a job asks for more than "contents: read" (${extra.join(', ')}) — the workflow is read-only`);
   // The job named "zizmor": the action pinned by SHA, an exact version (the local part compares against it), no SARIF upload.
-  const zizmor = [...jobsOf(code).values()].find((job) => /^\s+name:\s*zizmor\s*$/m.test(job));
+  const zizmor = [...jobsOf(keys).values()].find((job) => /^\s+name:\s*zizmor\s*$/m.test(job));
   const action =
     zizmor === undefined
       ? undefined
@@ -1602,8 +1635,10 @@ export function checkLabelWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/pr-label.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/pr-label.yml is missing`];
-  const problems: string[] = [];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
+  const text = yamlText(readFileSync(file, 'utf8'));
+  const problems: string[] = textProblems(where, text);
+  const code = codeOf(text);
+  const keys = blank(code);
 
   const events = eventsOf(code);
 
@@ -1614,7 +1649,7 @@ export function checkLabelWorkflow(repository: string): string[] {
   }
 
   const types = /^ {4}types:\s*\[([^\]]*)\]\s*$/m
-    .exec(code)?.[1]
+    .exec(keys)?.[1]
     ?.split(',')
     .map((type) => type.trim());
 
@@ -1624,10 +1659,10 @@ export function checkLabelWorkflow(repository: string): string[] {
     );
   }
 
-  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+  if (!/^permissions:\s*\{\}\s*$/m.test(keys))
     problems.push(`${where}: the workflow's "permissions:" must be "{}" — the labels are in the event, the job needs no token`);
-  if (/^[ \t]+permissions:/m.test(code)) problems.push(`${where}: a job asks for permissions — it needs none`);
-  if (/["']?\buses["']?\s*:/.test(code))
+  if (/^[ \t]+permissions:/m.test(keys)) problems.push(`${where}: a job asks for permissions — it needs none`);
+  if (/["']?\buses["']?\s*:/.test(keys))
     problems.push(
       `${where}: a "uses:" step (a checkout or an action) — the check runs on untrusted pull requests and needs neither`,
     );
@@ -1640,9 +1675,9 @@ export function checkLabelWorkflow(repository: string): string[] {
       );
   }
 
-  if (!/^\s+name:\s*release label\s*$/m.test(code))
+  if (!/^\s+name:\s*release label\s*$/m.test(keys))
     problems.push(`${where}: the job must be named "release label" — that name is the required status check of the ruleset`);
-  if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(code)) {
+  if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(keys)) {
     problems.push(`${where}: LABELS must be "\${{ toJSON(github.event.pull_request.labels.*.name) }}" in env`);
   }
 
@@ -1657,7 +1692,7 @@ export function checkLabelWorkflow(repository: string): string[] {
   }
 
   const wanted = CATEGORIES.map((category) => category.label).join(' ');
-  const listed = /^\s+CATEGORIES:\s*(.*?)\s*$/m.exec(code)?.[1];
+  const listed = /^\s+CATEGORIES:\s*(.*?)\s*$/m.exec(keys)?.[1];
 
   if (listed !== wanted)
     problems.push(`${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`);
@@ -1707,8 +1742,10 @@ export function checkCanaryWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/kysely-canary.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/kysely-canary.yml is missing`];
-  const problems: string[] = [];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
+  const text = yamlText(readFileSync(file, 'utf8'));
+  const problems: string[] = textProblems(where, text);
+  const code = codeOf(text);
+  const keys = blank(code);
 
   const events = eventsOf(code);
 
@@ -1718,9 +1755,9 @@ export function checkCanaryWorkflow(repository: string): string[] {
     );
   }
 
-  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+  if (!/^permissions:\s*\{\}\s*$/m.test(keys))
     problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
-  const grants = grantsOf(code);
+  const grants = grantsOf(keys);
   const extra = grants.filter((grant) => grant !== 'contents: read');
 
   if (extra.length > 0)
@@ -1730,7 +1767,7 @@ export function checkCanaryWorkflow(repository: string): string[] {
       `${where}: the job must say "permissions: contents: read" — the checkout needs it, and the workflow's own permissions are empty`,
     );
 
-  for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
+  for (const [, action] of keys.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
     if (!/@[0-9a-f]{40}$/.test(action!))
       problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
     if (!/^(?:actions\/(?:checkout|setup-node)|pnpm\/action-setup)@/.test(action!)) {
@@ -1740,7 +1777,7 @@ export function checkCanaryWorkflow(repository: string): string[] {
     }
   }
 
-  for (const chunk of code.split(/^(?=\s*- )/m)) {
+  for (const chunk of keys.split(/^(?=\s*- )/m)) {
     if (
       /^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk) &&
       !/^\s*persist-credentials:\s*false\s*$/m.test(chunk)
@@ -1770,7 +1807,9 @@ export function checkCanaryWorkflow(repository: string): string[] {
 
   // The workflow may read pnpm-workspace.yaml (the age gate) but not change it: a deleted setting would be an override with no flag in it.
   for (const script of runScripts(code)) {
-    for (const line of script.split('\n').filter((candidate) => candidate.includes('pnpm-workspace'))) {
+    for (const line of joined(script)
+      .split('\n')
+      .filter((candidate) => candidate.includes('pnpm-workspace'))) {
       if (
         />\s*\S*pnpm-workspace|\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i|--in-place)|\b(?:tee|rm|mv|cp|truncate|ed|install|ln)\s|\b(?:perl|ruby|python3?)\b[^|;&]*\s-[a-zA-Z]*i/.test(
           line,
@@ -1790,7 +1829,7 @@ export function checkCanaryWorkflow(repository: string): string[] {
   }
 
   // Any key about a cache (an action's `cache` input too: pnpm/action-setup can restore and save one), except the setup-node switch that turns it off.
-  for (const [, key, value] of code.matchAll(/^\s*(?:- )?["']?([\w-]*cache[\w-]*)["']?\s*:\s*(.*)$/gm)) {
+  for (const [, key, value] of keys.matchAll(/^\s*(?:- )?["']?([\w-]*cache[\w-]*)["']?\s*:\s*(.*)$/gm)) {
     if (!(key === 'package-manager-cache' && value!.trim() === 'false'))
       problems.push(`${where}: "${key}: ${value!.trim()}" — the canary may not read or write a cache`);
   }
@@ -1866,7 +1905,216 @@ function yamlLines(text: string): string[] {
 
 /** The text of a workflow as {@link CODEQL_SHAPE} lists it: no comments, no blank lines, no trailing blanks, the SHAs as `<sha>`. */
 function shapeOf(code: string): string[] {
-  return yamlLines(code).map((line) => line.replace(/@[0-9a-f]{40}\b/g, '@<sha>'));
+  return yamlLines(code).map(maskShas);
+}
+
+/** A full SHA as `@<sha>`. A literal `@<sha>` in the file is a movable ref name: it must not read as a pinned SHA, so it stays unequal to the shape. */
+function maskShas(line: string): string {
+  return line.replaceAll('@<sha>', '@<sha, literal>').replace(/@[0-9a-f]{40}\b/g, '@<sha>');
+}
+
+/** A workflow's text as YAML reads it: one leading BOM dropped, every CRLF a line feed. What stays (a lone CR, a later BOM) is for the checks to refuse. */
+function yamlText(text: string): string {
+  return text.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
+}
+
+/**
+ * Refuses a file with a character outside tab, line feed and printable ASCII (after {@link yamlText}). YAML reads U+0085, U+2028,
+ * U+2029 and a lone carriage return as line breaks, so text a comment strip drops could start a line for the parser. For the
+ * workflows compared against a shape or read line by line (`codeql.yml` and its config, `scorecard.yml`).
+ */
+function nonAsciiProblems(where: string, text: string): string[] {
+  const line = text.split('\n').findIndex((each) => /[^\x20-\x7e\t]/.test(each));
+
+  return line === -1
+    ? []
+    : [
+        `${where}:${line + 1}: a character outside printable ASCII or a carriage return without a line feed — YAML reads some of them (U+0085, U+2028, U+2029, a lone CR) as a line break, so a comment could hide a line`,
+      ];
+}
+
+/**
+ * Refuses a character that the comment strips read differently from YAML or bash. JavaScript's `.` stops at a line feed, a carriage
+ * return, U+2028 and U+2029 but not at U+0085, which YAML reads as a line break; a no-break or other Unicode space (and a vertical
+ * tab, a form feed) is no space to YAML or bash, and a lone carriage return or a byte order mark after the start is read in ways
+ * the checks do not follow. Text behind one of them could be a step or a command the checks never read. These workflows may keep
+ * other non-ASCII text in their comments.
+ */
+function lineBreakProblems(where: string, text: string): string[] {
+  return /[\u0085\u2028\u2029\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\v\f\r\uFEFF]/.test(text)
+    ? [
+        `${where}: a character that is no plain line break or space for YAML and bash (U+0085, U+2028, U+2029, a carriage return without a line feed, a no-break or other Unicode space, a form feed, a vertical tab, a byte order mark after the start of the file) — a comment could hide a line`,
+      ]
+    : [];
+}
+
+/** The one block scalar header of a script: `run: |`, a `-` or `+` allowed, a `- ` before an item key. */
+const PLAIN_BLOCK_HEADER = /^( *)(- )?run: \|[+-]?[ \t]*$/;
+
+/** The one block scalar header of a text: `options: >-` (the options of a service container). */
+const TEXT_BLOCK_HEADER = /^( *)options: >-[ \t]*$/;
+
+/**
+ * A line that may open a block scalar in any form: it ends in `|` or `>` (an indentation or chomping indicator allowed) behind a space,
+ * with or without a trailing `# comment`. The line need not be a key: a tag, an anchor, a quoted key or an item without a key ends so too.
+ */
+const ANY_BLOCK_HEADER = /[ \t][|>][+\-\d]*[ \t]*(?:#.*)?$/;
+
+/** The column of the key of a `run: |` header (what a body line must be indented deeper than), or `undefined` for any other line. */
+function blockHeaderColumn(line: string): number | undefined {
+  const header = PLAIN_BLOCK_HEADER.exec(line);
+
+  return header ? header[1]!.length + (header[2] ? 2 : 0) : undefined;
+}
+
+/** A workflow without its comments (a `#` after a space or tab or at the start of a line): what the checks read for the commands it runs. */
+function codeOf(text: string): string {
+  return text.replace(/(^|[ \t])#.*$/gm, '$1');
+}
+
+/**
+ * A text as the key rules read it: the body of every block scalar emptied, so a line a script or an `options:` holds is no key of the
+ * workflow (a `needs:`, an `env:`, a `permissions:` line of a heredoc). The scripts themselves are read from the text with its bodies.
+ */
+export function blank(text: string): string {
+  const lines = text.split('\n');
+  let block: number | undefined;
+
+  for (const [index, line] of lines.entries()) {
+    if (block !== undefined && line.length - line.trimStart().length > block) {
+      lines[index] = '';
+      continue;
+    }
+
+    if (line.trim() === '') continue;
+    const header = /^( *)(- )?[\w-]+: [|>][+-]?[ \t]*$/.exec(line);
+
+    block = header ? header[1]!.length + (header[2] ? 2 : 0) : undefined;
+  }
+
+  return lines.join('\n');
+}
+
+/** A quote or a `[` a line opens and does not close. */
+function opensUnclosed(line: string): boolean {
+  let quote: string | undefined;
+  let depth = 0;
+
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+
+    if (quote === '"' && char === '\\') index++;
+    else if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === '[') depth++;
+    else if (char === ']') depth--;
+  }
+
+  return quote !== undefined || depth > 0;
+}
+
+/**
+ * Refuses a `#` the comment strip `(^|[ \t])#.*$` could read differently from YAML or bash, and any spelling of YAML the checks
+ * do not follow: the rules read the text line by line, so a line that continues another, a key of another form or a script in a form
+ * `runScripts` does not find would hide text from them. Outside a block scalar every line is a comment, blank or `key: value` (one
+ * key per line, an item may lead with `- `), or a port item such as `- 8080:80` directly under `ports:` or another port item. A
+ * value starts no anchor, tag or double quote (its escapes spell text the checks do not read), holds a `{` only as `{}` or inside
+ * `${{ … }}`, opens no quote or `[` it does not close, and starts a `[` only for a list of plain words. An inline comment follows
+ * a plain `key: value` only. A block scalar takes no `#` after a space; a comment sits above its step as a YAML comment. The only
+ * block scalar headers are `run: |` (with `-` or `+` allowed), only as the run key of a step (`- run: |` at the item, `run: |`
+ * under it), and, in `ci.yml` only, `options: >-`; any other key or form is refused.
+ */
+function commentProblems(where: string, text: string, options: boolean): string[] {
+  const lines = text.split('\n');
+  let block: number | undefined;
+  let ports = false;
+  /**
+   * `undefined` before the first item of a `steps:` list, then the column of its `- `; back to `undefined` at a line indented
+   * less than 4, or at 4 without `- `, where the list ends.
+   */
+  let items: number | undefined;
+  let listing = false;
+
+  for (const [index, line] of lines.entries()) {
+    const at = `${where}:${index + 1}`;
+
+    if (block !== undefined && line.length - line.trimStart().length > block) {
+      if (/[ \t]#/.test(line))
+        return [
+          `${at}: a "#" after a space inside a block scalar — a script or text reads it as content, the checks would drop it; put the comment above the step as a YAML comment`,
+        ];
+      continue;
+    }
+
+    if (line.trim() === '' || line.trim().startsWith('#')) continue;
+
+    const deep = line.length - line.trimStart().length;
+
+    if (deep < 4 || (deep === 4 && !line.trimStart().startsWith('- '))) {
+      items = undefined;
+      listing = false;
+    }
+
+    if (/^ {4}steps:\s*$/.test(line)) listing = true;
+    else if (listing && line.trimStart().startsWith('- ')) {
+      items = line.length - line.trimStart().length;
+      listing = false;
+    }
+
+    const script = PLAIN_BLOCK_HEADER.exec(line);
+    const stepKey = script !== null && script[1]!.length === (script[2] ? items : items === undefined ? undefined : items + 2);
+
+    if (script !== null && !stepKey)
+      return [
+        `${at}: a "run: |" that is no key of a step — "run: |" only as the run key of a step ("- run: |" at the item, or "run: |" under it), never under "with:", "env:" or "matrix:"`,
+      ];
+    block = blockHeaderColumn(line) ?? (options ? TEXT_BLOCK_HEADER.exec(line)?.[1]!.length : undefined);
+    if (block !== undefined) continue;
+    if (ANY_BLOCK_HEADER.test(line))
+      return [
+        `${at}: a block scalar header other than "run: |" (with "-" or "+"), or "options: >-" in ci.yml — the checks could not find the script or read the key it holds`,
+      ];
+
+    const comment = /(^|[ \t])#/.exec(line);
+    const code = comment ? line.slice(0, comment.index) : line;
+    const value = /^ *(?:- )?[\w-]+:(?: (.*))?$/.exec(code);
+    const port = /^ *- [\d.:]+$/.test(code);
+
+    if (!value && !(port && ports))
+      return [
+        `${at}: a line that is no "key: value", no comment and no port item like "- 8080:80" under "ports:" — a line that continues another, an explicit or quoted key, a document marker or a flow collection could hide text from the checks`,
+      ];
+    ports = port || /^ *ports:$/.test(code);
+    const rest = value?.[1]?.trim() ?? '';
+
+    if (/^[&!]/.test(rest)) return [`${at}: an anchor or a tag at the start of a value — the checks read plain text`];
+    if (rest.startsWith('"'))
+      return [
+        `${at}: a double-quoted value — its escapes (\\x3e, \\u…) can spell text the checks do not read; use a plain or single-quoted value`,
+      ];
+    if (rest.startsWith('[') && !/^\[[\w.-]+(?:, [\w.-]+)*\]$/.test(rest))
+      return [`${at}: a "[" value that is no list of plain words — a flow sequence could hold a key the checks do not read`];
+    if (
+      rest
+        .replace(/\$\{\{.*?\}\}/g, '')
+        .replaceAll('{}', '')
+        .includes('{')
+    )
+      return [`${at}: a "{" in a value outside "\${{ … }}" and "{}" — a flow mapping could hold a key the checks do not read`];
+    if (comment && !/^ *(?:- )?[\w-]+: [\w./@:-]+[ \t]*$/.test(code))
+      return [
+        `${at}: a "#" after more than a plain "key: value" — the checks cannot tell a comment from text of a string, a command or a flow collection`,
+      ];
+    if (opensUnclosed(code)) return [`${at}: a quote or "[" that the line does not close — the checks read one line at a time`];
+  }
+
+  return [];
+}
+
+/** The refusals the five workflows read with a comment strip (release, ci, pr-label, kysely-canary, api-label) get: odd line breaks and spaces, and a `#` that may not be a comment. */
+function textProblems(where: string, text: string, options = false): string[] {
+  return [...lineBreakProblems(where, text), ...commentProblems(where, text, options)];
 }
 
 const CODEQL_CONFIG = './.github/codeql/codeql-config.yml';
@@ -1926,8 +2174,9 @@ export function checkCodeqlWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/codeql.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/codeql.yml is missing`];
-  const problems: string[] = [];
-  const code = yamlLines(readFileSync(file, 'utf8')).join('\n');
+  const text = yamlText(readFileSync(file, 'utf8'));
+  const problems: string[] = nonAsciiProblems(where, text);
+  const code = yamlLines(text).join('\n');
 
   const events = eventsOf(code);
 
@@ -2038,7 +2287,7 @@ export function checkCodeqlWorkflow(repository: string): string[] {
   if (languages !== 'actions,javascript-typescript')
     problems.push(`${where}: the matrix must be exactly javascript-typescript and actions (found ${languages || 'none'})`);
 
-  const shape = shapeOf(readFileSync(file, 'utf8'));
+  const shape = shapeOf(text);
 
   if (shape.length !== CODEQL_SHAPE.length || shape.some((line, index) => line !== CODEQL_SHAPE[index])) {
     const first = shape.findIndex((line, index) => line !== CODEQL_SHAPE[index]);
@@ -2052,7 +2301,10 @@ export function checkCodeqlWorkflow(repository: string): string[] {
 
   if (!existsSync(config)) problems.push(`${where}: .github/codeql/codeql-config.yml is missing`);
   else {
-    problems.push(...configProblems(yamlLines(readFileSync(config, 'utf8'))));
+    const configText = yamlText(readFileSync(config, 'utf8'));
+
+    problems.push(...nonAsciiProblems('codeql-config.yml', configText));
+    problems.push(...configProblems(yamlLines(configText)));
   }
 
   return problems;
@@ -2115,12 +2367,15 @@ export function checkScorecardWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/scorecard.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/scorecard.yml is missing`];
-  const shape = shapeOf(readFileSync(file, 'utf8'));
+  const text = yamlText(readFileSync(file, 'utf8'));
+  const ascii = nonAsciiProblems(where, text);
+  const shape = shapeOf(text);
 
-  if (shape.length === SCORECARD_SHAPE.length && shape.every((line, index) => line === SCORECARD_SHAPE[index])) return [];
+  if (shape.length === SCORECARD_SHAPE.length && shape.every((line, index) => line === SCORECARD_SHAPE[index])) return ascii;
   const first = shape.findIndex((line, index) => line !== SCORECARD_SHAPE[index]);
 
   return [
+    ...ascii,
     `${where}: differs from the expected shape at "${(shape[first] ?? 'the end of the file').trim()}" — the triggers (never a pull request), the permissions, the actions (each pinned by its full SHA), their inputs, an env, a default or a container are all listed; a deliberate change goes into SCORECARD_SHAPE too`,
   ];
 }
@@ -2131,8 +2386,10 @@ export function checkApiLabelWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/api-label.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/api-label.yml is missing`];
-  const problems: string[] = [];
-  const code = readFileSync(file, 'utf8').replace(/(^|\s)#.*$/gm, '$1');
+  const text = yamlText(readFileSync(file, 'utf8'));
+  const problems: string[] = textProblems(where, text);
+  const code = codeOf(text);
+  const keys = blank(code);
 
   const events = eventsOf(code);
 
@@ -2143,7 +2400,7 @@ export function checkApiLabelWorkflow(repository: string): string[] {
   }
 
   const types = /^ {4}types:\s*\[([^\]]*)\]\s*$/m
-    .exec(code)?.[1]
+    .exec(keys)?.[1]
     ?.split(',')
     .map((type) => type.trim());
 
@@ -2153,10 +2410,10 @@ export function checkApiLabelWorkflow(repository: string): string[] {
     );
   }
 
-  if (!/^permissions:\s*\{\}\s*$/m.test(code))
+  if (!/^permissions:\s*\{\}\s*$/m.test(keys))
     problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
   // Every job's `permissions:` may grant `contents: read` and nothing else.
-  const grants = grantsOf(code);
+  const grants = grantsOf(keys);
   const extra = grants.filter((grant) => grant !== 'contents: read');
 
   if (extra.length > 0)
@@ -2166,7 +2423,7 @@ export function checkApiLabelWorkflow(repository: string): string[] {
       `${where}: the job must say "permissions: contents: read" — the checkout needs it, and the workflow's own permissions are empty`,
     );
 
-  for (const [, action] of code.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
+  for (const [, action] of keys.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
     if (!/@[0-9a-f]{40}$/.test(action!))
       problems.push(`${where}: "${action}" is not pinned to a commit — every action is pinned by its full SHA`);
     if (!/^actions\/(?:checkout|setup-node)@/.test(action!))
@@ -2175,7 +2432,7 @@ export function checkApiLabelWorkflow(repository: string): string[] {
       );
   }
 
-  for (const chunk of code.split(/^(?=\s*- )/m)) {
+  for (const chunk of keys.split(/^(?=\s*- )/m)) {
     if (/^\s*(?:- )?["']?uses["']?\s*:\s*actions\/checkout@/m.test(chunk)) {
       if (!/^\s*persist-credentials:\s*false\s*$/m.test(chunk))
         problems.push(
@@ -2217,9 +2474,9 @@ export function checkApiLabelWorkflow(repository: string): string[] {
 
   if (scripts.length !== 1)
     problems.push(`${where}: exactly one run script, "node scripts/api-label.ts" (found ${scripts.length})`);
-  if (!/^\s+name:\s*api label\s*$/m.test(code))
+  if (!/^\s+name:\s*api label\s*$/m.test(keys))
     problems.push(`${where}: the job must be named "api label" — that name is the required status check of the ruleset`);
-  if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(code)) {
+  if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(keys)) {
     problems.push(`${where}: LABELS must be "\${{ toJSON(github.event.pull_request.labels.*.name) }}" in env`);
   }
 

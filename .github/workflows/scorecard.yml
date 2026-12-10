@@ -1,5 +1,5 @@
 # The OpenSSF Scorecard: how well the repository follows supply-chain practices (pinned actions, reviewed changes, a security
-# policy, signed releases, …), scored on every push to main, once a week and when the branch protection changes. The result is
+# policy, signed releases, ...), scored on every push to main, once a week and when the branch protection changes. The result is
 # published to the public Scorecard API (the badge in the README, deps.dev and Socket read it from there) and uploaded to code
 # scanning, where only maintainers see it. Not a required check; it never runs on a pull request.
 #

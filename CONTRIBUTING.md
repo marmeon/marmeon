@@ -1152,6 +1152,7 @@ CodeQL (`.github/workflows/codeql.yml`, configured by `.github/codeql/codeql-con
 workflows with the `security-extended` queries, on every pull request, on every push to `main` and once a week. It is not a
 required check; its alerts show in the repository's Security tab, which only maintainers see. The job that uploads them runs no
 step of the repository — no install, no build — and `pnpm check-release` holds that shape.
+`codeql.yml` and its config are printable ASCII (a CRLF line end and one leading byte order mark pass): `pnpm check-release` compares the workflow with a shape line by line and reads the config line by line.
 
 A false positive is dismissed on GitHub with its reason, never suppressed in the code. A real finding becomes its own `fix`
 pull request; one an attacker can exploit goes through a private advisory first ([SECURITY.md](SECURITY.md)).
@@ -1160,7 +1161,7 @@ pull request; one an attacker can exploit goes through a private advisory first 
 
 `.github/workflows/scorecard.yml` runs the [OpenSSF Scorecard](https://scorecard.dev) on every push to `main`, once a week and
 when the branch protection changes, publishes the score to the public Scorecard API (the README's badge) and uploads the SARIF to
-code scanning. It is not a required check. Publishing limits the job: no top-level `env` or `defaults`, no container, only approved actions.
+code scanning. It is not a required check. Publishing limits the job: no top-level `env` or `defaults`, no container, only approved actions. The file is printable ASCII, like `codeql.yml`.
 
 ### The workflows: zizmor
 
@@ -1175,6 +1176,7 @@ days (the install policy's wait for npm packages — change both together).
 installed version differs from the one in `ci.yml`. Without zizmor installed the part is skipped (exit 75), never green. Fix a
 finding first; ignore one only inline, with `# zizmor: ignore[<audit>] <reason>` on the same line (a comment above does not count), never by line
 number in `zizmor.yml`. `pnpm check-release` holds `ci.yml` to the shape the job relies on.
+In the workflows `pnpm check-release` reads with a comment strip (`release.yml`, `ci.yml`, `pr-label.yml`, `api-label.yml`, `kysely-canary.yml`) a Unicode space, a vertical tab, a form feed, a line separator, a lone carriage return or a byte order mark after the first character is refused anywhere in the file. Outside a block scalar every line is a comment, blank, `key: value` or a port item such as `- 8080:80` under `ports:` (one key per line; no anchors, tags or flow mappings, no double-quoted value, a `[` only for a list of plain words), and a `#` after a space follows a plain value only. A quote or `[` that a line opens must close on that line; a `{` is allowed only as `{}` or inside `${{ … }}`. The only block scalars are `run: |` (with an optional `-` or `+`, and only as the `run` key of a step, never as an input under `with:`) and, in `ci.yml` only, `options: >-`; the key rules read the workflow without the bodies of its block scalars, so a line of a script is no key. A `#` after a space is refused in them: write a comment in a script above its step as a YAML comment.
 
 ## Comments
 
