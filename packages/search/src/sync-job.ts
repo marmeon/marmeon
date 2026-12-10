@@ -182,7 +182,8 @@ export class SyncSearchDocuments {
 
   /**
    * Writes `found` to the target of a running rebuild (when there is one), then to the index, and stops at the first error. With a
-   * `signal`, an aborted one stops it between the two writes. Returns false when the index is gone: nothing is left to keep.
+   * `signal`, an aborted one stops it between the two writes. The target is written first and a failure of it throws. Returns false when
+   * the index is gone; the target, if any, was written then or is gone too.
    */
   async #writeAll(
     target: IndexInfo | undefined,
@@ -209,7 +210,8 @@ export class SyncSearchDocuments {
   /**
    * One round: writes the rows' state once and deletes what the rows read again no longer vouch for. `keys` is `undefined` when the
    * index holds what the rows vouch for (or there is no index); otherwise the keys whose documents must go. The signal stops the
-   * upserts of the state, never a read that has started (an abort before the call reads nothing); once the first upsert began (`wrote`), no delete is stopped by it, because a document the round
+   * upserts of the state, never a read that has started (an abort before the call reads nothing). When the index is gone but a rebuild target
+   * was written, the round still reads again and deletes from the target what the rows no longer vouch for; once the first upsert began (`wrote`), no delete is stopped by it, because a document the round
    * wrote must go when the rows no longer vouch for it. Never throws.
    */
   async #lastRound(
@@ -238,7 +240,10 @@ export class SyncSearchDocuments {
 
       if (job.signal.aborted) return { keys: all, wrote };
       wrote = true;
-      if (!(await this.#writeAll(target, info, found, job.signal))) return { keys: undefined, wrote };
+      const live = await this.#writeAll(target, info, found, job.signal);
+
+      // Without a target nothing is left to keep; with one, the target holds what the round wrote and the second read still checks it.
+      if (!live && target === undefined) return { keys: undefined, wrote };
 
       const again = await this.#reader.read(Index, payload.keys, { tolerant: true });
 

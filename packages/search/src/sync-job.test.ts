@@ -1129,11 +1129,27 @@ describe('failed()', () => {
     hooks.onSource = () => void reads++;
     await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
     expect(driver.calls.map((call) => [call.method, call.index])).toEqual([['delete', 'pages_next']]);
-    // The index is gone: nothing is read again.
+    // The index is gone, but the target was written: it reads once more to check it.
+    expect(reads).toBe(2);
+  });
+
+  it('is no failure when the index is gone at its upsert, with a driver that has no swap(), and reads the rows once', async () => {
+    const { connections, driver, job } = await indexed(['Title']);
+    const store = driver.upsert.bind(driver);
+    let reads = 0;
+
+    await sql`update pages set title = 'Changed' where id = 1`.execute(connections.get());
+    driver.upsert = async (index, documents) => {
+      if (index.name === 'pages') throw new SearchSyncError('no such index', 'index_not_found');
+      await store(index, documents);
+    };
+
+    hooks.onSource = () => void reads++;
+    await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
     expect(reads).toBe(1);
   });
 
-  it('is no failure when the index is gone at its upsert, and reads the rows once', async () => {
+  it('keeps the document it wrote in the rebuild target when the index is gone and the row is unchanged', async () => {
     const { app, connections, driver } = await start();
 
     await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
@@ -1148,8 +1164,56 @@ describe('failed()', () => {
 
     hooks.onSource = () => void reads++;
     await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
+    // It reads again to check the target, finds the same state, and deletes nothing.
     expect(driver.calls.map((call) => [call.method, call.index])).toEqual([['upsert', 'pages_next']]);
+    expect(reads).toBe(2);
+    expect((await driver.documents('pages_next')).map((document) => document.key)).toEqual([1]);
+  });
+
+  for (const [name, change] of [
+    ['deleted', 'delete from pages where id = 1'],
+    ['changed', "update pages set title = 'Other' where id = 1"],
+  ] as const)
+    it(`deletes from the rebuild target the document it wrote when the index is gone and the row ${name} meanwhile`, async () => {
+      const { app, connections, driver } = await start();
+
+      await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+      const job = rebuilding(app, driver);
+      const store = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        if (index.name === 'pages') {
+          await sql.raw(change).execute(connections.get());
+          throw new SearchSyncError('no such index', 'index_not_found');
+        }
+
+        await store(index, documents);
+      };
+
+      await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
+      expect(driver.calls.map((call) => [call.method, call.index])).toEqual([
+        ['upsert', 'pages_next'],
+        ['delete', 'pages_next'],
+        ['delete', 'pages'],
+      ]);
+      expect(await driver.documents('pages_next')).toEqual([]);
+    });
+
+  it('is no failure when the index is gone at its upsert, with a driver that has swap() and no rebuild target, and reads the rows once', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
+    const job = rebuilding(app, driver, async () => undefined);
+    let reads = 0;
+
+    driver.upsert = async () => {
+      throw new SearchSyncError('no such index', 'index_not_found');
+    };
+
+    hooks.onSource = () => void reads++;
+    await expect(job.failed(payload, new Error('x'), last())).resolves.toBeUndefined();
     expect(reads).toBe(1);
+    expect(driver.calls).toEqual([]);
   });
 
   it('is a failure when the driver reports another code', async () => {
