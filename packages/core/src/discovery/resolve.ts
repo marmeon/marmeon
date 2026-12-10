@@ -119,17 +119,24 @@ function installedFrom(name: string, dir: string): boolean {
 }
 
 /**
- * The `exports` of a package.json text (already valid JSON) the way Node reads it, or `undefined` when Node has none. Node compares the
- * top-level keys as written, without decoding them, and takes the last `exports` whose value starts with `"`, `{` or `[`: it skips a
- * repeat that is `null`, a boolean or a number, which `JSON.parse` would take instead.
+ * The top-level members of a package.json text (valid JSON) that Node reads, as the text of their value: one entry per key of
+ * `firsts`, `undefined` when Node has none. Node compares the top-level keys as written, without decoding them, and takes the last one
+ * of that name whose value starts with a character of `firsts[key]` and is `usable`: it skips a repeat of another kind, which
+ * `JSON.parse` would take instead. The value itself is decoded as JSON.
  */
-function exportsAsNodeReads(text: string): unknown {
+function topLevelAsNodeReads(
+  text: string,
+  firsts: Readonly<Record<string, string>>,
+  usable: (key: string, raw: string) => boolean,
+): Record<string, string | undefined> {
+  const found: Record<string, string | undefined> = Object.fromEntries(Object.keys(firsts).map((key) => [key, undefined]));
   let depth = 0;
-  let found: string | undefined;
-  let open: { start: number } | undefined;
+  let open: { key: string; start: number } | undefined;
 
   const close = (end: number) => {
-    if (open) found = text.slice(open.start, end).trim();
+    const raw = open && text.slice(open.start, end).trim();
+
+    if (open && usable(open.key, raw!)) found[open.key] = raw;
     open = undefined;
   };
 
@@ -141,14 +148,12 @@ function exportsAsNodeReads(text: string): unknown {
 
       while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
       const after = text.slice(end + 1).trimStart();
+      const key = text.slice(at + 1, end);
 
-      if (
-        depth === 1 &&
-        after.startsWith(':') &&
-        text.slice(at + 1, end) === 'exports' &&
-        /^["{[]/.test(after.slice(1).trimStart())
-      ) {
-        open = { start: text.length - after.length + 1 };
+      if (depth === 1 && after.startsWith(':') && Object.hasOwn(firsts, key)) {
+        const value = after.slice(1).trimStart();
+
+        if (firsts[key]!.includes(value[0]!)) open = { key, start: text.length - after.length + 1 };
       }
 
       at = end;
@@ -159,18 +164,44 @@ function exportsAsNodeReads(text: string): unknown {
     } else if (char === ',' && depth === 1) close(at);
   }
 
-  return found === undefined ? undefined : JSON.parse(found);
+  return found;
+}
+
+/**
+ * A package.json text parsed, with the `exports` and `main` values Node takes from it, or `undefined` when its JSON is no object. Throws what
+ * `JSON.parse` throws for text that is no JSON. `exports` is the last one whose value is a string, an object or a list. `main` is the
+ * last one whose value is a string that is well-formed (`""` counts: it ends in no entry); Node skips a value with a lone surrogate
+ * escape. Not `JSON.parse` alone, which keeps the last of a repeated key whatever its value, or decodes an escaped key such as
+ * `"\u006dain"`, which Node reads as written. Both are always own properties (`undefined` when Node has none), so a polluted
+ * `Object.prototype.main` or `.exports` is never read through the prototype chain.
+ */
+export function parsePackageJson(text: string): PackageJson | undefined {
+  const json: unknown = JSON.parse(text);
+
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return undefined;
+  const { exports: _exports, main: _main, ...rest } = json as Record<string, unknown>;
+  const { exports, main } = topLevelAsNodeReads(
+    text,
+    { exports: '"{[', main: '"' },
+    (key, raw) => key !== 'main' || (JSON.parse(raw) as string).isWellFormed(),
+  );
+
+  return {
+    ...rest,
+    exports: exports === undefined ? undefined : JSON.parse(exports),
+    main: main === undefined ? undefined : JSON.parse(main),
+  };
 }
 
 function readPackage(name: string, candidate: string): FoundPackage {
   let found: string;
-  let json: unknown;
+  let json: PackageJson | undefined;
   let bytes: Buffer;
 
   try {
     found = realpathSync.native(dirname(candidate));
     bytes = readFileSync(join(found, 'package.json'));
-    json = JSON.parse(bytes.toString('utf8'));
+    json = parsePackageJson(bytes.toString('utf8'));
   } catch (cause) {
     throw new Error(
       withCode(
@@ -181,16 +212,11 @@ function readPackage(name: string, candidate: string): FoundPackage {
     );
   }
 
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) {
+  if (json === undefined) {
     throw new Error(withCode('K7', `The package.json of ${name} (${candidate}) is not a JSON object.`));
   }
 
-  // Not `json.exports` itself: a repeated key lets `JSON.parse` keep a value Node ignores. The `exports` is always an own property
-  // (`undefined` when Node has none), so a polluted `Object.prototype.exports` is never read through the prototype chain.
-  const { exports: _parsed, ...rest } = json as Record<string, unknown>;
-  const seen = { ...rest, exports: exportsAsNodeReads(bytes.toString('utf8')) };
-
-  return { name, dir: found, json: seen as PackageInfo['json'], digest: createHash('sha256').update(bytes).digest('hex') };
+  return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex') };
 }
 
 /** Where discovery looks: the app, and the workspace root above it that no lookup passes. */

@@ -291,7 +291,7 @@ export async function exportedClasses(
   try {
     entry = resolveExports(pkg, '.', runtimeConditions());
   } catch {
-    // a foreign package.json can nest `exports` deep enough to overflow the resolver, or hold a `main` that is no string
+    // a foreign package.json can nest `exports` deep enough to overflow the resolver
     return { reason: 'its package.json names no usable entry' };
   }
 
