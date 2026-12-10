@@ -878,6 +878,7 @@ account, with `not-found` when the user has none at the provider, or with `last-
 always asks `otherMethod(remaining)`, with the user's remaining accounts, so the caller decides what counts as a way in: a password, a
 passkey, or an account at a provider that is still active. A passkey removed at the same moment is outside that lock; the
 [password reset](passwords.md) remains the way back in.
+Two unlinks of one user at once queue behind each other on every driver, and the second decides on what the first left: `not-found` when the first took the same account, `last-method` only when `otherMethod` says no for the accounts that remain. The locked rows are only that user's; on MySQL the lock also holds the index gap next to them, so a link of another user that sorts there waits until the unlink ends.
 
 Every read and delete by user checks the user of the rows the database matched, on every driver: `'05'` is not user 5, and a call with a form that
 the database still matches to the user's rows (a number as text with a leading zero, a uuid in another case on a `uuid` column) is refused with an

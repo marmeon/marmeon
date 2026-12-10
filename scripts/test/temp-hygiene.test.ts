@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { abandonedRuns, leftovers, start } from './temp-hygiene.ts';
+import { abandonedRuns, leftovers, mayRemove, start } from './temp-hygiene.ts';
 import { tempDir } from './temp-dir.js';
 
 describe("the test run's temporary directory", () => {
@@ -61,6 +61,122 @@ describe("the test run's temporary directory", () => {
       else process.env.TMPDIR = outer.tmp;
       process.env.MARMEON_WORKSPACE_TMPDIR = outer.workspace;
     }
+  });
+
+  describe('an abandoned entry that is not ours to remove', () => {
+    /** Runs `start` over `base` and its teardown (which must not throw), restores the outer environment, and returns what `start` warned. */
+    function startIn(base: string, workspaceBase: string): string[] {
+      const outer = { tmp: process.env.TMPDIR, workspace: process.env.MARMEON_WORKSPACE_TMPDIR };
+      const warnings: string[] = [];
+      const teardown = start(base, workspaceBase, (line) => warnings.push(line));
+
+      try {
+        expect(() => teardown()).not.toThrow();
+      } finally {
+        if (outer.tmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = outer.tmp;
+        process.env.MARMEON_WORKSPACE_TMPDIR = outer.workspace;
+      }
+
+      return warnings;
+    }
+
+    const gonePid = () => spawnSync(process.execPath, ['-e', '']).pid;
+
+    it('leaves a link named like an abandoned run, and what it points to', () => {
+      const base = tempDir('marmeon-hygiene-');
+      const target = tempDir('marmeon-hygiene-target-');
+      const link = join(base, `marmeon-run-${gonePid()}-x`);
+
+      writeFileSync(join(target, 'keep'), '');
+      symlinkSync(target, link);
+      expect(startIn(base, join(base, '.tmp'))).toEqual([]);
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(target, 'keep'))).toBe(true);
+    });
+
+    it('leaves a file named like an abandoned run', () => {
+      const base = tempDir('marmeon-hygiene-');
+      const file = join(base, `marmeon-run-${gonePid()}-x`);
+
+      writeFileSync(file, '');
+      expect(startIn(base, join(base, '.tmp'))).toEqual([]);
+      expect(existsSync(file)).toBe(true);
+    });
+
+    it('decides: a foreign owner says no, an own directory yes, a link no, a missing uid checks the kind only', () => {
+      const dir = { isDirectory: () => true, uid: 1000 };
+      const link = { isDirectory: () => false, uid: 1000 };
+
+      expect(mayRemove(dir, 1001)).toBe(false);
+      expect(mayRemove(dir, 1000)).toBe(true);
+      expect(mayRemove(link, 1000)).toBe(false);
+      expect(mayRemove(dir, undefined)).toBe(true);
+      expect(mayRemove(link, undefined)).toBe(false);
+    });
+
+    it.skipIf(typeof process.getuid !== 'function')(
+      'leaves an own-looking directory whose owner is someone else, without a warning',
+      () => {
+        const base = tempDir('marmeon-hygiene-');
+        const dir = join(base, `marmeon-run-${gonePid()}-x`);
+
+        mkdirSync(dir);
+        const spy = vi.spyOn(process, 'getuid').mockReturnValue(process.getuid!() + 1);
+        let warnings: string[];
+
+        try {
+          warnings = startIn(base, join(base, '.tmp'));
+        } finally {
+          spy.mockRestore();
+        }
+
+        expect(warnings).toEqual([]);
+        expect(existsSync(dir)).toBe(true);
+      },
+    );
+
+    it('removes an own abandoned directory in the workspace base, and leaves a link of that pattern there', () => {
+      const base = tempDir('marmeon-hygiene-');
+      const workspaceBase = join(base, '.tmp');
+      const target = tempDir('marmeon-hygiene-target-');
+      const pid = gonePid();
+
+      mkdirSync(join(workspaceBase, `marmeon-run-${pid}-a`), { recursive: true });
+      symlinkSync(target, join(workspaceBase, `marmeon-run-${pid}-b`));
+      expect(startIn(base, workspaceBase)).toEqual([]);
+      expect(existsSync(join(workspaceBase, `marmeon-run-${pid}-a`))).toBe(false);
+      expect(lstatSync(join(workspaceBase, `marmeon-run-${pid}-b`)).isSymbolicLink()).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'warns with the path, and does not throw, when an own abandoned directory cannot be removed',
+      () => {
+        const base = tempDir('marmeon-hygiene-');
+        const stuck = join(base, `marmeon-run-${gonePid()}-x`);
+
+        const inner = join(stuck, 'inner');
+
+        mkdirSync(inner, { recursive: true });
+        writeFileSync(join(inner, 'file'), '');
+        chmodSync(inner, 0o500);
+
+        try {
+          const warnings = startIn(base, join(base, '.tmp'));
+
+          // The code is the platform's (EACCES, ENOTEMPTY …); the rest of the line is fixed.
+          const prefix = `temp-hygiene: could not remove ${stuck}: `;
+
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]?.startsWith(prefix)).toBe(true);
+          expect(warnings[0]?.slice(prefix.length)).toMatch(/^E[A-Z]+$/);
+        } finally {
+          chmodSync(inner, 0o700);
+        }
+
+        expect(existsSync(stuck)).toBe(true);
+      },
+    );
   });
 
   describe('a pid the system cannot vouch for', () => {

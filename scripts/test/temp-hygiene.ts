@@ -5,13 +5,16 @@
  * processes write there at the same time.)
  *
  * A run killed before its teardown leaves `marmeon-run-<pid>-…`: the next run removes it once the system reports that process
- * gone (`ESRCH`); a name whose pid is not canonical or not valid stays.
+ * gone (`ESRCH`); a name whose pid is not canonical or not valid stays. Only a real directory of the user running the tests goes
+ * (`lstat`: no link, file or other kind; `uid` equal to `process.getuid()` where that exists) — a foreign entry in a shared
+ * `/tmp` is not ours, and a link is never followed; such an entry stays without a message. An abandoned entry that cannot be
+ * examined, or an own directory that cannot be removed, is a warning on stderr, not a failure of the run's setup.
  *
  * Kept until the end on purpose: only the bundle measurements' workspace (`marmeon-bundle-<checkout>`,
  * `packages/react/src/__fixtures__/bundle.ts`). The worker databases of `createTestApp` live in the app's `storage/`: a
  * `marmeon-test-*.sqlite` file here is a leftover. CONTRIBUTING.md, "The test suites against real services".
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -60,6 +63,36 @@ export function abandonedRuns(entries: readonly string[], isAlive = alive): stri
   });
 }
 
+/** What `mayRemove` reads from `lstatSync`'s result. */
+export interface EntryStats {
+  isDirectory(): boolean;
+  uid: number;
+}
+
+/**
+ * Whether an abandoned run's entry may be removed: a real directory (an `lstat` result, so a link says no) owned by `uid`. Without
+ * a `uid` (no `process.getuid`, Windows) only the kind is checked.
+ */
+export function mayRemove(stats: EntryStats, uid: number | undefined): boolean {
+  return stats.isDirectory() && (uid === undefined || stats.uid === uid);
+}
+
+/** Removes each abandoned run in `dir` that `mayRemove` allows; an entry that cannot be examined, or an own directory that cannot be removed, is a warning, not a failure. */
+function removeAbandoned(dir: string, warn: (line: string) => void): void {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+
+  for (const name of abandonedRuns(readdirSync(dir))) {
+    const path = join(dir, name);
+
+    try {
+      if (mayRemove(lstatSync(path), uid)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue;
+      warn(`temp-hygiene: could not remove ${path}: ${(error as NodeJS.ErrnoException | undefined)?.code ?? String(error)}`);
+    }
+  }
+}
+
 /** Removes `run`; what it held that is not run-scoped is what a test left behind. */
 function sweep(run: string): string[] {
   try {
@@ -73,16 +106,20 @@ export function setup(): () => void {
   return start(tmpdir(), WORKSPACE_TMP);
 }
 
-/** `setup` with the two directories the run's own go into (the tests of this file pass their own). */
-export function start(base: string, workspaceBase: string): () => void {
+/**
+ * `setup` with the two directories the run's own go into (the tests of this file pass their own). `warn` receives one line per
+ * abandoned entry that could not be examined or own directory that could not be removed (default: stderr); links, files and foreign entries stay without a message.
+ */
+export function start(
+  base: string,
+  workspaceBase: string,
+  warn: (line: string) => void = (line) => void process.stderr.write(`${line}\n`),
+): () => void {
   const before = process.env.TMPDIR;
   const beforeWorkspace = process.env.MARMEON_WORKSPACE_TMPDIR;
 
-  for (const name of abandonedRuns(readdirSync(base))) rmSync(join(base, name), { recursive: true, force: true, maxRetries: 3 });
-  if (existsSync(workspaceBase)) {
-    for (const name of abandonedRuns(readdirSync(workspaceBase)))
-      rmSync(join(workspaceBase, name), { recursive: true, force: true, maxRetries: 3 });
-  }
+  removeAbandoned(base, warn);
+  if (existsSync(workspaceBase)) removeAbandoned(workspaceBase, warn);
 
   const run = mkdtempSync(join(base, `marmeon-run-${process.pid}-`));
 
