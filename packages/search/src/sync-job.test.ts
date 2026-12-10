@@ -121,6 +121,148 @@ function context(signal = new AbortController().signal, attempt = 1): JobContext
   };
 }
 
+describe('the job marmeon.search.sync when the read again fails', () => {
+  it('deletes the documents of its write and fails the attempt with the error of the read', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const store = driver.upsert.bind(driver);
+    const error = new Error('database down');
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      // The read after this write fails.
+      hooks.onSource = () => {
+        throw error;
+      };
+    };
+
+    await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toBe(error);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    expect(await driver.documents('pages')).toEqual([]);
+  });
+
+  it('starts no delete that would outlast its timeout, and fails with both errors', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const clock = new TestClock();
+
+    clock.freeze();
+    const store = driver.upsert.bind(driver);
+    const error = new Error('database down');
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      clock.travel(35);
+      hooks.onSource = () => {
+        throw error;
+      };
+    };
+
+    app.container.instance(Clock, clock);
+    const failure = await app.container
+      .make(SyncSearchDocuments)
+      .handle({ index: 'pages', keys: [1] }, context())
+      .catch((caught: unknown) => caught);
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors[0]).toBe(error);
+    expect((failure as AggregateError).errors[1]).toBeInstanceOf(Error);
+    expect((failure as AggregateError).errors[1]).not.toBe(error);
+    expect((failure as AggregateError).errors[1]).not.toBeInstanceOf(AggregateError);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
+  }, 60_000);
+
+  it('starts no delete when the clock passed the timeout while the read again failed, though the write was fast', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const clock = new TestClock();
+
+    clock.freeze();
+    const error = new Error('database down');
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      hooks.onSource = () => {
+        // The read itself is what takes the 70 seconds, and the job is not aborted.
+        clock.travel(70);
+        throw error;
+      };
+    };
+
+    app.container.instance(Clock, clock);
+    const failure = await app.container
+      .make(SyncSearchDocuments)
+      .handle({ index: 'pages', keys: [1] }, context())
+      .catch((caught: unknown) => caught);
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors[0]).toBe(error);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
+  }, 60_000);
+
+  it('deletes and fails with the error of the read when the read again took 20 seconds', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const clock = new TestClock();
+
+    clock.freeze();
+    const error = new Error('database down');
+    const store = driver.upsert.bind(driver);
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      hooks.onSource = () => {
+        clock.travel(20);
+        throw error;
+      };
+    };
+
+    app.container.instance(Clock, clock);
+    await expect(app.container.make(SyncSearchDocuments).handle({ index: 'pages', keys: [1] }, context())).rejects.toBe(error);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+  }, 60_000);
+
+  it('starts no delete after a further write that applied, threw and ran past the timeout, and fails with both errors', async () => {
+    const { app, connections, driver } = await start();
+
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const clock = new TestClock();
+
+    clock.freeze();
+    const store = driver.upsert.bind(driver);
+    const timeout = new Error('timeout after applying');
+    let writes = 0;
+
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      writes++;
+      if (writes === 1) {
+        await sql`update pages set title = 'Title 1' where id = 1`.execute(connections.get());
+
+        return;
+      }
+
+      clock.travel(70);
+      throw timeout;
+    };
+
+    app.container.instance(Clock, clock);
+    const failure = await app.container
+      .make(SyncSearchDocuments)
+      .handle({ index: 'pages', keys: [1] }, context())
+      .catch((caught: unknown) => caught);
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors[0]).toBe(timeout);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'upsert']);
+  }, 60_000);
+});
+
 describe('the job marmeon.search.sync', () => {
   it('ends with the newest state when the jobs of an old and a new state run in swapped order', async () => {
     const { app, connections, queue, search, driver } = await start();

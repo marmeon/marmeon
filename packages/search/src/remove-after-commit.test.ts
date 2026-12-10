@@ -12,6 +12,9 @@ import { MemoryDriver } from './test-helpers/memory-driver.ts';
 /** How often `source()` was called. */
 const reads = { pages: 0 };
 
+/** While set, `source()` reads a table that does not exist, as a database that fails after the write would. */
+const failing = { source: false };
+
 interface PageRow {
   id: number;
   slug: string;
@@ -28,6 +31,7 @@ class PageIndex extends SearchIndex<PageRow> {
 
   source(db: Database) {
     reads.pages++;
+    if (failing.source) return (db as unknown as Connection<any>).selectFrom('pages_missing').select(['id' as never]) as never;
 
     return (db as unknown as Connection<{ pages: PageRow }>)
       .selectFrom('pages')
@@ -48,6 +52,7 @@ class PageIndex extends SearchIndex<PageRow> {
 const closing: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
+  failing.source = false;
   for (const close of closing.splice(0)) await close();
 });
 
@@ -293,3 +298,169 @@ describe.each(drivers)('Search.remove() that gives up on rows that keep changing
     expect(await titles(driver)).toEqual([]);
   });
 });
+
+describe.each(drivers)(
+  'Search.index() and remove() after the commit when the read again or a further write fails (%s)',
+  (name) => {
+    it('deletes the documents it wrote when toDocument() throws in the read again, so a row that includes() refuses is not findable', async () => {
+      const { search, driver, db } = await start(name);
+
+      await insertPage(db, 1);
+      await insertPage(db, 2);
+      const upsert = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        // Row 1 stops belonging and row 2 cannot be turned into a document: the read again throws.
+        await sql`update pages set published = ${false} where id = 1`.execute(db);
+        await sql`update pages set title = 'broken' where id = 2`.execute(db);
+      };
+
+      await expect(search.index(PageIndex, [1, 2])).rejects.toThrow('broken toDocument');
+      expect(await titles(driver)).toEqual([]);
+    });
+
+    it('deletes the documents it wrote when the database fails in the read again, and throws the error of the database', async () => {
+      const { search, driver, db } = await start(name);
+
+      await insertPage(db, 1);
+      await insertPage(db, 2);
+      const upsert = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        failing.source = true;
+      };
+
+      const error = await search.index(PageIndex, [1, 2]).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(AggregateError);
+      expect(String((error as Error).message)).toMatch(/pages_missing/);
+      expect(await titles(driver)).toEqual([]);
+      expect(driver.calls.at(-1)?.method).toBe('delete');
+    });
+
+    it('deletes the document of the row that changed between two writes when the further write applies and then throws, and keeps the one that did not', async () => {
+      const { search, driver, db } = await start(name);
+      const timeout = new Error('timeout after applying');
+
+      await insertPage(db, 1, 'T0');
+      await insertPage(db, 2, 'Stays');
+      const upsert = driver.upsert.bind(driver);
+      let writes = 0;
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        writes++;
+        if (writes === 1) await sql`update pages set title = 'T1' where id = 1`.execute(db);
+        else throw timeout;
+      };
+
+      await expect(search.index(PageIndex, [1, 2])).rejects.toBe(timeout);
+      expect(writes).toBe(2);
+      expect(await titles(driver)).toEqual(['Stays']);
+    });
+
+    it('deletes the document of a row that was refused meanwhile when the first upsert applies and then throws', async () => {
+      const { search, driver, db } = await start(name);
+      const timeout = new Error('timeout after applying');
+
+      await insertPage(db, 1);
+      const upsert = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        // Another call unpublished the row and indexed it while this write was in flight; the document of the older read landed after.
+        await sql`update pages set published = ${false} where id = 1`.execute(db);
+        throw timeout;
+      };
+
+      await expect(search.index(PageIndex, 1)).rejects.toBe(timeout);
+      expect(await titles(driver)).toEqual([]);
+    });
+
+    it('writes no further delete when the first upsert throws and the row still vouches for its document', async () => {
+      const { search, driver, db } = await start(name);
+      const timeout = new Error('timeout');
+      const upsert = driver.upsert.bind(driver);
+
+      await insertPage(db, 1);
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        throw timeout;
+      };
+
+      await expect(search.index(PageIndex, 1)).rejects.toBe(timeout);
+      expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
+      expect(await titles(driver)).toEqual(['Title 1']);
+    });
+
+    it('deletes after the commit when the read again fails in a transaction, and the transaction() call throws', async () => {
+      const { search, driver, connections, db } = await start(name);
+
+      await insertPage(db, 1);
+      await insertPage(db, 2);
+      const upsert = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        failing.source = true;
+      };
+
+      await expect(connections.transaction(() => search.index(PageIndex, [1, 2]))).rejects.toThrow(/pages_missing/);
+      expect(await titles(driver)).toEqual([]);
+      expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    });
+
+    it('writes only the delete and throws the error of the read when remove() cannot read the rows after its delete', async () => {
+      const { search, driver, db } = await start(name);
+
+      await insertPage(db, 1);
+      await search.index(PageIndex, 1);
+      const remove = driver.delete.bind(driver);
+
+      driver.delete = async (index, keys) => {
+        await remove(index, keys);
+        failing.source = true;
+      };
+
+      await expect(search.remove(PageIndex, 1)).rejects.toThrow(/pages_missing/);
+      expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    });
+
+    it('keeps the document it wrote back when its upsert applies and throws and the row still vouches for it', async () => {
+      const { search, driver, db } = await start(name);
+      const timeout = new Error('timeout after applying');
+
+      await insertPage(db, 1);
+      await search.index(PageIndex, 1);
+      const upsert = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        throw timeout;
+      };
+
+      await expect(search.remove(PageIndex, 1)).rejects.toBe(timeout);
+      expect(await titles(driver)).toEqual(['Title 1']);
+    });
+
+    it('still deletes the document it wrote back when the read after that write fails', async () => {
+      const { search, driver, db } = await start(name);
+
+      await insertPage(db, 1);
+      await search.index(PageIndex, 1);
+      const upsert = driver.upsert.bind(driver);
+
+      driver.upsert = async (index, documents) => {
+        await upsert(index, documents);
+        failing.source = true;
+      };
+
+      // The row exists, so remove() writes it back after its delete; the read after that write fails.
+      await expect(search.remove(PageIndex, 1)).rejects.toThrow(/pages_missing/);
+      expect(await titles(driver)).toEqual([]);
+    });
+  },
+);

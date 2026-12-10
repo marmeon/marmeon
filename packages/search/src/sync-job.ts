@@ -124,13 +124,14 @@ export class SyncSearchDocuments {
         lasted = now - roundStarted;
         roundStarted = now;
       },
+      subject: `the job for "${payload.index}"`,
       // Another job of the same rows may have read an older state and written it after this one: reading again after the write, and
       // writing again while the rows changed, leaves the state of the last write in the index.
       read: () => this.#reader.read(Index, payload.keys, { tolerant: true }),
       // No further write that would outlast the timeout is started, the delete of a last round included: a worker ends a job that runs
       // well past it, and every job it holds. The next attempt reads the rows anew and removes what this one left; after the last attempt failed() deletes the documents of the keys.
       beforeRewrite: () => {
-        if (now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
+        if (this.#clock.now() - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
       },
       exhausted: () => {
         exhausted = new Error(

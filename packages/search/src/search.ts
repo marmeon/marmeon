@@ -606,7 +606,13 @@ export class Search {
    * Postgres (`docs/full-text-search.md#postgres`) and rows that change at each of three writes after the commit throw an `Error`.
    * Rows that change at each of the three writes first lose the documents the last read found gone, refused by `includes()`
    * or changed, so such a row is missing until the next `index()`; if that delete fails too, the call throws an `AggregateError` of
-   * both errors. Outside a transaction, with a driver that writes after the commit, every batch is tried first, then one failure is
+   * both errors. A read again that throws after a write, once the transaction has committed, first deletes the documents of that write, then throws its
+   * error, so the row is missing until the next `index()`, a valid row too when the database only failed for a moment. A write after the
+   * commit that fails may have landed. If it or the write before it holds a document, the call reads the rows once more and deletes
+   * the documents of those writes that the rows no longer vouch for; if that read throws too, it deletes all of them. A write with no
+   * document to check, or for whose keys the rows still vouch for the documents of both writes, throws its error as it is. When the read or a delete fails too,
+   * the call throws an `AggregateError` of the errors. Outside a transaction, with a driver that writes after the commit, every
+   * batch is tried first, then one failure is
    * thrown as it is and several as an `AggregateError`.
    * In a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, a driver that writes in the transaction is called after the commit,
    * in a transaction of search's own. What fails then, the errors of the read included, is thrown by the `transaction()` call that
@@ -646,6 +652,7 @@ export class Search {
           // that lands after this one would otherwise leave the older state in the index.
           await afterCommit(async () => {
             await reconcile(first, {
+              subject: `search.index() of "${info.name}"`,
               write: (found) => write(driver, info, found),
               read: () => this.#parts.reader.read(Index, batch),
               exhausted: () =>
@@ -821,9 +828,10 @@ export class Search {
    * runs, so a row that still exists and belongs comes back. With a driver that writes after the commit, `remove()` reads the rows
    * again after its delete and writes such a row back too. That read throws what `index()` throws, for example a `TypeError` for a
    * key in another spelling or a broken `toDocument()`, or the error of `source()` or the database; the delete is written by then.
-   * Rows that change at each of three writes throw an `Error`, after the delete of the documents the last read found gone, refused or changed; if that delete fails too, the batch throws an `AggregateError` of both errors. When the call throws after it wrote a document back, it deletes the
-   * documents of the batch again, so a row that still exists and belongs is missing until the next `index()`; if that delete fails
-   * too, the batch throws an `AggregateError` of both errors. Outside a transaction every batch is tried first, then one failure
+   * Rows that change at each of three writes throw an `Error`, after the delete of the documents the last read found gone, refused or changed; if that delete fails too, the batch throws an `AggregateError` of both errors.
+   * When the read after a write-back throws, the call deletes the document it wrote back, so a row that still exists and belongs is missing until the next `index()`.
+   * A write-back that fails is handled as in `index()`: its document stays only when the rows still vouch for it and for the document written before it, if any.
+   * If a delete or the read fails too, the batch throws an `AggregateError` of the errors. Outside a transaction every batch is tried first, then one failure
    * is thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that
    * writes in the transaction, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for `"about"` removes
    * nothing. An unregistered index or an invalid key is a `TypeError`. In a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, a
@@ -855,38 +863,18 @@ export class Search {
         // document of a row that exists.
         try {
           await afterCommit(async () => {
-            let wroteBack = false;
-
-            try {
-              await reconcile(
-                { documents: [], removed: batch, failed: [] },
-                {
-                  write: (found) => {
-                    if (found.documents.length > 0) wroteBack = true;
-
-                    return write(driver, info, found);
-                  },
-                  read: () => this.#parts.reader.read(Index, batch),
-                  exhausted: () =>
-                    new Error(
-                      `The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.remove() wrote them after the commit; call it again.`,
-                    ),
-                },
-              );
-            } catch (error) {
-              // A write-back that could not be confirmed may be stale (the row changed meanwhile): when unsure, remove; the next index() brings a row that belongs back.
-              if (!wroteBack) throw error;
-              try {
-                await driver.delete(info, batch);
-              } catch (deleteError) {
-                throw new AggregateError(
-                  [error, deleteError],
-                  'search.remove() could not confirm the documents it wrote back, and deleting them again failed.',
-                );
-              }
-
-              throw error;
-            }
+            await reconcile(
+              { documents: [], removed: batch, failed: [] },
+              {
+                subject: `search.remove() of "${info.name}"`,
+                write: (found) => write(driver, info, found),
+                read: () => this.#parts.reader.read(Index, batch),
+                exhausted: () =>
+                  new Error(
+                    `The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.remove() wrote them after the commit; call it again.`,
+                  ),
+              },
+            );
           });
         } catch (error) {
           failures.push(error);
