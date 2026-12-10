@@ -1,15 +1,16 @@
 import type { Clock, StandardSchemaV1 } from '@marmeon/core';
 import type { JobContext } from '@marmeon/queue';
 import * as v from 'valibot';
-import type { SearchDriver } from './driver.ts';
+import type { SearchDriver, SearchKey } from './driver.ts';
 import { SearchSyncError } from './drivers/meilisearch/client.ts';
 import type { IndexInfo, SearchIndexes } from './registry.ts';
+import type { SearchIndexClass } from './search-index.ts';
 import { BATCH_SIZE, MAX_KEY_LENGTH, write, type IndexReader, type ReadResult, type SyncPayload } from './search.ts';
-import { MAX_WRITES, reconcile, type ReconcileSteps } from './reconcile.ts';
+import { MAX_WRITES, keysOf, reconcile, sameRead, unvouched, type ReconcileSteps } from './reconcile.ts';
 
 /** What a failed attempt says about the rest: it cannot know whether another attempt follows (the sync connection runs one, a lost claim runs more). */
 const WHAT_FOLLOWS =
-  'the next attempt, if any, reads the rows anew; after the last one the job deletes the documents of its keys unless the index holds only what the rows vouch for';
+  "the next attempt, if any, reads the rows anew; after the last one the job writes the rows' state once more, or deletes the documents of its keys when it cannot, unless the index already holds only what the rows vouch for";
 
 const key = v.union([
   v.pipe(
@@ -32,11 +33,8 @@ const vouched = new WeakSet<Error>();
 
 /**
  * The framework job behind `search.index()` and `search.remove()` on a driver that writes through the queue: reads the rows of its
- * keys through the index's `source()` when it runs and writes their documents or removes them, then reads them again and writes
- * again while they changed (at most three writes, then a delete of the documents it cannot vouch for), so the index ends with the rows' state, also when two jobs overlap. While a
- * rebuild fills a target of its own (a driver with `swap()`), every write goes to that target first, so the swap loses no change.
- * After its last attempt `failed()` deletes the documents of its keys, in the target of a running rebuild too, unless the last attempt left the index in a state its rows vouch for.
- * Carries only keys, never text. A driver error retries the job. See `docs/full-text-search.md#keeping-the-index-current`.
+ * keys when it runs and writes their documents, or removes them. After its last attempt `failed()` writes the rows' state once more,
+ * or deletes the documents of its keys when it cannot. See `docs/full-text-search.md#keeping-the-index-current`.
  */
 export class SyncSearchDocuments {
   static readonly job = 'marmeon.search.sync';
@@ -70,13 +68,17 @@ export class SyncSearchDocuments {
   }
 
   /**
-   * Writes to a rebuild target and returns what failed, if anything: the write to the index itself must happen either way. A target
+   * Writes to a rebuild target and returns what failed, if anything: `handle()` writes the index itself either way. A target
    * that the Meilisearch driver reports gone was swapped in or discarded meanwhile, so the index written next is the live one: that is
    * no failure. Any other error is returned, and the attempt fails once its rounds wrote the index, so a next attempt reads the target anew.
    */
-  async #writeTarget(target: IndexInfo, found: ReadResult): Promise<unknown> {
+  async #writeTarget(
+    target: IndexInfo,
+    found: Pick<ReadResult, 'documents' | 'removed'>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     try {
-      await write(this.#driver, target, found);
+      await this.#put(target, found, signal);
 
       return undefined;
     } catch (error) {
@@ -129,7 +131,7 @@ export class SyncSearchDocuments {
       // writing again while the rows changed, leaves the state of the last write in the index.
       read: () => this.#reader.read(Index, payload.keys, { tolerant: true }),
       // No further write that would outlast the timeout is started, the delete of a last round included: a worker ends a job that runs
-      // well past it, and every job it holds. The next attempt reads the rows anew and removes what this one left; after the last attempt failed() deletes the documents of the keys.
+      // well past it, and every job it holds. The next attempt reads the rows anew and removes what this one left; after the last attempt failed() writes the rows' state once more.
       beforeRewrite: () => {
         if (this.#clock.now() - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
       },
@@ -169,31 +171,108 @@ export class SyncSearchDocuments {
     }
   }
 
+  /** `write()`, except that a `signal` aborted while the delete ran keeps the upsert from starting. */
+  async #put(info: IndexInfo, found: Pick<ReadResult, 'documents' | 'removed'>, signal?: AbortSignal): Promise<void> {
+    if (signal === undefined) return write(this.#driver, info, found);
+
+    if (found.removed.length > 0) await this.#driver.delete(info, found.removed);
+    if (signal.aborted) throw new Error('The job ran out of time between its writes.');
+    if (found.documents.length > 0) await this.#driver.upsert(info, found.documents);
+  }
+
   /**
-   * After the last attempt: deletes the documents of all keys, in the target of a running rebuild first and then in the index, because a
-   * document the rows no longer vouch for is worse than a missing one (the next `search.index()` of a row brings it back). Does nothing
-   * when the last attempt ended in a state the index vouches for and within its timeout (the worker reports an attempt that ran past it
-   * with an error of its own, and then the keys are deleted), or when no index has the name. A failed delete throws, after the index was
-   * tried too.
+   * Writes `found` to the target of a running rebuild (when there is one), then to the index, and stops at the first error. With a
+   * `signal`, an aborted one stops it between the two writes. The target is written first and a failure of it throws. Returns false when
+   * the index is gone; the target, if any, was written then or is gone too.
    */
-  async failed(payload: SyncPayload, error: Error, job: JobContext): Promise<void> {
-    const Index = this.#indexes.get(payload.index);
+  async #writeAll(
+    target: IndexInfo | undefined,
+    info: IndexInfo,
+    found: Pick<ReadResult, 'documents' | 'removed'>,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const failure = target === undefined ? undefined : await this.#writeTarget(target, found, signal);
 
-    // The failure of handle() is already in the failed jobs.
-    if (Index === undefined || vouched.has(error)) return;
+    if (failure !== undefined) throw failure;
+    if (signal?.aborted) throw new Error('The job ran out of time between its writes.');
 
-    const info = this.#indexes.info(Index);
+    try {
+      await this.#put(info, found, signal);
+    } catch (error) {
+      if (error instanceof SearchSyncError && error.code === 'index_not_found') return false;
+
+      throw error;
+    }
+
+    return true;
+  }
+
+  /**
+   * One round: writes the rows' state once and deletes what the rows read again no longer vouch for. `keys` is `undefined` when the
+   * index holds what the rows vouch for (or there is no index); otherwise the keys whose documents must go. The signal stops the
+   * upserts of the state, never a read that has started (an abort before the call reads nothing). When the index is gone but a rebuild target
+   * was written, the round still reads again and deletes from the target what the rows no longer vouch for; once the first upsert began (`wrote`), no delete is stopped by it, because a document the round
+   * wrote must go when the rows no longer vouch for it. Never throws.
+   */
+  async #lastRound(
+    Index: SearchIndexClass,
+    info: IndexInfo,
+    payload: SyncPayload,
+    job: JobContext,
+  ): Promise<{ readonly keys: readonly SearchKey[] | undefined; readonly wrote: boolean }> {
+    if (job.signal.aborted) return { keys: payload.keys, wrote: false };
+
+    let found: ReadResult;
+
+    try {
+      found = await this.#reader.read(Index, payload.keys, { tolerant: true });
+    } catch {
+      // No read: the keys as given.
+      return { keys: payload.keys, wrote: false };
+    }
+
+    const all = [...keysOf(payload.keys, found.removed).values()];
+    let wrote = false;
+
+    try {
+      const name = this.#driver.swap === undefined ? undefined : await this.#target(payload.index);
+      const target: IndexInfo | undefined = name === undefined ? undefined : { ...info, name };
+
+      if (job.signal.aborted) return { keys: all, wrote };
+      wrote = true;
+      const live = await this.#writeAll(target, info, found, job.signal);
+
+      // Without a target nothing is left to keep; with one, the target holds what the round wrote and the second read still checks it.
+      if (!live && target === undefined) return { keys: undefined, wrote };
+
+      const again = await this.#reader.read(Index, payload.keys, { tolerant: true });
+
+      if (sameRead(found, again)) return { keys: undefined, wrote };
+      const stale = unvouched(found, again);
+
+      if (stale.length === 0) return { keys: undefined, wrote };
+      await this.#writeAll(target, info, { documents: [], removed: stale });
+
+      return { keys: undefined, wrote };
+    } catch {
+      // Any doubt after the read: the documents of all keys go, the stored spellings too.
+      return { keys: all, wrote };
+    }
+  }
+
+  /** Deletes the documents of `keys`, in the target of a running rebuild first and then in the index; a failure throws once both were tried. */
+  async #deleteAll(index: string, info: IndexInfo, keys: readonly SearchKey[], job: JobContext, wrote: boolean): Promise<void> {
     const failures: unknown[] = [];
     let stopped = false;
     const remove = async (from: IndexInfo): Promise<void> => {
-      if (job.signal.aborted) {
+      if (!wrote && job.signal.aborted) {
         stopped = true;
 
         return;
       }
 
       try {
-        await write(this.#driver, from, { documents: [], removed: payload.keys });
+        await write(this.#driver, from, { documents: [], removed: keys });
       } catch (writeError) {
         // No index of that name: no document of it either.
         if (writeError instanceof SearchSyncError && writeError.code === 'index_not_found') return;
@@ -204,7 +283,7 @@ export class SyncSearchDocuments {
 
     if (this.#driver.swap !== undefined) {
       try {
-        const target = await this.#target(payload.index);
+        const target = await this.#target(index);
 
         if (target !== undefined) await remove({ ...info, name: target });
       } catch (targetError) {
@@ -213,15 +292,30 @@ export class SyncSearchDocuments {
     }
 
     await remove(info);
-    if (stopped)
-      failures.push(new Error(`The job for "${payload.index}" ran out of time before it deleted the documents of its keys.`));
+    if (stopped) failures.push(new Error(`The job for "${index}" ran out of time before it deleted the documents of its keys.`));
     if (failures.length === 0) return;
 
     // The worker logs only the message, so it names each cause.
     const causes = failures.map((failure) => (failure instanceof Error ? failure.message : String(failure))).join('; ');
-    const message = `The job for "${payload.index}" failed for good and could not delete the documents of its keys; a document can stay until the next search.index() of its row, or a rebuild (for a deleted row only with a driver that has swap()): ${causes}`;
+    const message = `The job for "${index}" failed for good and could not delete the documents it had to delete; ${wrote ? 'a document it wrote itself can stay, even one that a later job removed or that includes() refuses now, until the next search.index() of its row or a rebuild' : 'a document can stay until the next search.index() of its row, or a rebuild'} (for a deleted row only with a driver that has swap()): ${causes}`;
 
     if (failures.length === 1) throw new Error(message, { cause: failures[0] });
     throw new AggregateError(failures, message);
+  }
+
+  /**
+   * After the last attempt: writes the rows' state once more and deletes what the rows no longer vouch for, or deletes the documents of
+   * its keys when it cannot. See `docs/full-text-search.md#keeping-the-index-current`.
+   */
+  async failed(payload: SyncPayload, error: Error, job: JobContext): Promise<void> {
+    const Index = this.#indexes.get(payload.index);
+
+    // The failure of handle() is already in the failed jobs.
+    if (Index === undefined || vouched.has(error)) return;
+
+    const info = this.#indexes.info(Index);
+    const { keys, wrote } = await this.#lastRound(Index, info, payload, job);
+
+    if (keys !== undefined) await this.#deleteAll(payload.index, info, keys, job, wrote);
   }
 }
