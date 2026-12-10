@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
@@ -141,5 +141,159 @@ describe.skipIf(process.platform === 'win32')('a folder that another user owns',
 
     expect(after.regenerated).toBe(true);
     expect(after.dropped.join()).toContain(reason(STRANGER + 1));
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the folders the package lookup judged', () => {
+  /** An app linked to `store/a/node_modules/pa`, which injects `pb` from `store/a/node_modules/pb`: the way to `pb` passes `store/a`. */
+  function stored() {
+    const top = realpathSync(tempDir('marmeon-folders-'));
+    const root = join(top, 'app');
+
+    write(root, { name: 'app', type: 'module', dependencies: { pa: '1.0.0' } });
+    writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+    injecting(join(top, 'store/a/node_modules/pa'), 'pa', 'pb');
+    dependency(join(top, 'store/a/node_modules/pb'), 'pb');
+    mkdirSync(join(root, 'node_modules'), { recursive: true });
+    symlinkSync(join(top, 'store/a/node_modules/pa'), join(root, 'node_modules/pa'), 'dir');
+
+    return { root, folder: join(top, 'store/a') };
+  }
+
+  // The manifest file, not the warning: the app says a dropped line once per process.
+  const load = async (root: string) => {
+    const { regenerated } = await loadDiscoveredPackages({ root, conditions: PROD });
+    const manifest = JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as {
+      dropped?: string[];
+      injections: object[];
+    };
+
+    return {
+      regenerated,
+      dropped: manifest.dropped ?? [],
+      unresolvable: manifest.injections.filter((entry) => 'unresolvable' in entry).length,
+    };
+  };
+
+  it('write the manifest again when a folder the way passed is now owned by another user', async () => {
+    const { root, folder } = stored();
+    const before = await load(root);
+
+    expect(before.dropped).toEqual([]);
+    expect(before.unresolvable).toBe(0);
+    ownedByStranger(folder);
+    const after = await load(root);
+
+    expect(after.regenerated).toBe(true);
+    expect(after.dropped.join()).toContain(reason(STRANGER));
+  });
+
+  it('write the manifest again when a folder the search stopped at is trusted again', async () => {
+    const { root, folder } = stored();
+
+    owners.set(folder, STRANGER);
+    const stopped = await load(root);
+
+    expect(stopped.dropped.join()).toContain(reason(STRANGER));
+    owners.delete(folder);
+    const after = await load(root);
+
+    expect(after.regenerated).toBe(true);
+    expect(after.dropped).toEqual([]);
+    expect(after.unresolvable).toBe(0);
+    expect((await load(root)).regenerated).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'write the manifest again when the reason a folder is refused changes from open to owner',
+    async () => {
+      const { root, folder } = stored();
+
+      chmodSync(folder, 0o777);
+      onTestFinished(() => chmodSync(folder, 0o755));
+      expect((await load(root)).dropped.join()).toContain('which everyone can write to');
+      chmodSync(folder, 0o755);
+      ownedByStranger(folder);
+      const after = await load(root);
+
+      expect(after.regenerated).toBe(true);
+      expect(after.dropped.join()).toContain(reason(STRANGER));
+    },
+  );
+
+  it('write the manifest again when the user of an owning stranger changes, the kind of refusal staying the same', async () => {
+    const { root, folder } = stored();
+
+    ownedByStranger(folder);
+    expect((await load(root)).dropped.join()).toContain(reason(STRANGER));
+    ownedByStranger(folder, STRANGER + 1);
+    const after = await load(root);
+
+    expect(after.regenerated).toBe(true);
+    expect(after.dropped.join()).toContain(reason(STRANGER + 1));
+  });
+
+  /** `pa` lists `pb` as a peer and injects it, with no `dependencies`: only the lookup of the injection reaches `pb`. */
+  function peerStored() {
+    const { root, folder } = stored();
+
+    write(
+      join(folder, 'node_modules/pa'),
+      {
+        name: 'pa',
+        version: '1.0.0',
+        type: 'module',
+        main: 'index.js',
+        types: 'index.d.ts',
+        marmeon: {},
+        peerDependencies: { pb: '1.0.0' },
+      },
+      {
+        'index.js': 'export class Svc {}\n',
+        'index.d.ts': "import { Dep } from 'pb';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+      },
+    );
+
+    return { root, folder };
+  }
+
+  it('write the manifest again when only the lookup of an injection passed the folder', async () => {
+    const { root, folder } = peerStored();
+    const manifestFile = () =>
+      JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { modules: string[]; injections: object[] };
+
+    await load(root);
+    expect(manifestFile().modules.join()).toContain('store/a/node_modules/pb/index.js');
+    ownedByStranger(folder);
+    const after = await load(root);
+
+    expect(after.regenerated).toBe(true);
+    expect(after.unresolvable).toBe(1);
+    expect(JSON.stringify(manifestFile().injections)).toContain(reason(STRANGER));
+    expect(manifestFile().modules.join()).not.toContain('store/a/node_modules/pb/index.js');
+  });
+
+  it('write the manifest again when only the walk passed the folder', async () => {
+    const { root, folder } = stored();
+
+    write(
+      join(folder, 'node_modules/pa'),
+      {
+        name: 'pa',
+        version: '1.0.0',
+        type: 'module',
+        main: 'index.js',
+        types: 'index.d.ts',
+        marmeon: {},
+        dependencies: { pb: '1.0.0' },
+      },
+      { 'index.js': 'export class Svc {}\n', 'index.d.ts': 'export declare class Svc {}\n' },
+    );
+    expect((await load(root)).dropped).toEqual([]);
+    ownedByStranger(folder);
+    const after = await load(root);
+
+    expect(after.regenerated).toBe(true);
+    expect(after.dropped.join()).toContain(`pa depends on pb (the search stopped at ../store/a, ${reason(STRANGER)})`);
   });
 });

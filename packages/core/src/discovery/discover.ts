@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
-import { type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
+import { appOwner, distrust, type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
 import {
   checkExportKeys,
   isNamespace,
@@ -165,6 +165,13 @@ export interface Manifest {
   /** Over the bytes of the files in `sources`: differs when one of them changes or is deleted. */
   readonly sourcesHash: string;
   /**
+   * The folders the package lookup judged by `distrust` while generating (passed or stopped at), relative to the app's real path,
+   * `/`-separated like `sources`. The app judges them again at every start.
+   */
+  readonly folders: readonly string[];
+  /** Over the verdicts for the folders in `folders`: differs when one of them is now judged otherwise. */
+  readonly foldersHash: string;
+  /**
    * One line per package with a dependency that is installed but out of reach of discovery, and one per package with service providers
    * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
    */
@@ -190,9 +197,10 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const names: string[] = [];
   // Before the walk reads anything: an edit while it runs leaves a hash of older bytes, so the manifest is stale at the next start, never fresh.
   const hash = manifestHash(root, conditions);
-  const { ordered, visited, dropped } = walk(root);
+  const judged = new Map<string, Distrust | undefined>();
+  const { ordered, visited, dropped } = walk(root, judged);
   const reached = new Map<string, FoundPackage>();
-  const bound = { app: realRoot(root), limit: workspaceRoot(root) };
+  const bound = { app: realRoot(root), limit: workspaceRoot(root), judged };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
 
   const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
@@ -328,6 +336,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       ...visited,
       ...[...reached.values()].filter((pkg) => !visited.some((seen) => seen.dir === pkg.dir)),
     ]),
+    ...judgedFolders(root, judged),
   };
   const unresolvable = injections.filter((entry) => 'unresolvable' in entry).length;
 
@@ -592,11 +601,14 @@ function walkDependencies(root: string): PackageInfo[] {
  * per package with a dependency that is installed but out of reach of the lookup (above the app's workspace, behind a folder it refuses, or
  * beyond the install tree of a package linked from outside it), then one per unlisted package with service providers that a package lists in its `dependencies`.
  */
-function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
+function walk(
+  root: string,
+  judged?: Map<string, Distrust | undefined>,
+): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
   const rootJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   // Nothing is looked up above the app's workspace: a name that is not installed nearer stays absent.
   const { limit, refused } = workspaceLookup(root);
-  const bound = { app: realRoot(root), limit };
+  const bound = { app: realRoot(root), limit, ...(judged ? { judged } : {}) };
   const seen = new Set<string>();
   const ordered: FoundPackage[] = [];
   const visited: FoundPackage[] = [];
@@ -1169,6 +1181,7 @@ export function manifestHash(root: string, conditions: readonly string[]): strin
     // copy of the app hashes alike only where its way up is refused at the same folder for the same reason, a foreign owner's user id included.
     .update('\0')
     .update(refused === undefined ? '' : JSON.stringify(refused.because));
+  // Not hashed here: `folders` in the manifest holds the folders the lookup judged, and `foldersHash` is checked against them at every start (`foldersFresh`).
 
   return hash.digest('hex').slice(0, 16);
 }
@@ -1309,6 +1322,51 @@ function sourcesFresh(root: string, manifest: Manifest): boolean {
   return current !== undefined && current === manifest.sourcesHash;
 }
 
+/** The `folders` and `foldersHash` of a manifest: what the package lookup judged, with the verdicts it used. */
+function judgedFolders(
+  root: string,
+  judged: ReadonlyMap<string, Distrust | undefined>,
+): Pick<Manifest, 'folders' | 'foldersHash'> {
+  const base = realRoot(root);
+  const folders: string[] = [];
+  const verdicts: (Distrust | undefined)[] = [];
+
+  for (const [dir, verdict] of judged) {
+    folders.push(relative(base, dir).split(sep).join('/'));
+    verdicts.push(verdict);
+  }
+
+  return { folders, foldersHash: verdictsHash(verdicts) };
+}
+
+function verdictsHash(verdicts: readonly (Distrust | undefined)[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify(verdicts.map((verdict) => verdict ?? null)))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** The verdicts for `folders` now. `undefined` when `folders` is not what generation writes: such a manifest counts as stale. */
+function currentFoldersHash(root: string, folders: unknown): string | undefined {
+  if (!Array.isArray(folders)) return undefined;
+  const base = realRoot(root);
+  const owner = appOwner(base);
+  const verdicts: (Distrust | undefined)[] = [];
+
+  for (const entry of folders) {
+    if (typeof entry !== 'string') return undefined;
+    verdicts.push(distrust(resolvePath(base, entry), owner));
+  }
+
+  return verdictsHash(verdicts);
+}
+
+function foldersFresh(root: string, manifest: Manifest): boolean {
+  const current = currentFoldersHash(root, manifest.folders);
+
+  return current !== undefined && current === manifest.foldersHash;
+}
+
 /** The digest of one file's bytes, as {@link combineDigests} takes it. */
 export function fileDigest(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -1424,7 +1482,8 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     options.force === true ||
     manifest?.hash !== expected ||
     manifest.version !== MANIFEST_VERSION ||
-    !sourcesFresh(options.root, manifest);
+    !sourcesFresh(options.root, manifest) ||
+    !foldersFresh(options.root, manifest);
 
   // Use what was just generated — re-reading the file could see another process's write.
   if (regenerated) manifest = discover();

@@ -1281,6 +1281,63 @@ describe('where discovery looks for packages', () => {
       ]);
     });
 
+    describe('the folders its lookup judged', () => {
+      /** The workspace `top` with `@acme/opt` hoisted in it, and an app linked to `shared/lib`, which injects it. */
+      function sharedLib() {
+        const top = realpathSync(tempDir('marmeon-bounded-'));
+
+        writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+        dependency(join(top, 'node_modules/@acme/opt'), '@acme/opt');
+        injecting(join(top, 'shared/lib'), '@acme/lib', '@acme/opt');
+        const root = join(top, 'project/app');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/lib': '*' } });
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(join(top, 'shared/lib'), join(root, 'node_modules/@acme/lib'), 'dir');
+
+        return { top, root };
+      }
+
+      const manifestOf = (root: string) =>
+        JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')) as { dropped?: string[]; folders?: string[] };
+
+      it.skipIf(unavailable)('are judged again at every start, so a folder that became open stops the package', async () => {
+        const { top, root } = sharedLib();
+
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(manifestOf(root).dropped ?? []).toEqual([]);
+        chmodSync(join(top, 'shared'), 0o777);
+        onTestFinished(() => chmodSync(join(top, 'shared'), 0o755));
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(manifestOf(root).dropped?.join()).toContain('which everyone can write to');
+      });
+
+      it('leave the manifest fresh when nothing changed', async () => {
+        const { root } = sharedLib();
+
+        await loadDiscoveredPackages({ root, conditions: PROD });
+        expect(manifestOf(root).folders).toEqual(expect.arrayContaining(['../../shared']));
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(false);
+      });
+
+      it.each([
+        ['is missing', undefined],
+        ['holds a non-string entry', [1]],
+      ])('make a manifest whose list %s stale', async (_name, folders) => {
+        const { root } = sharedLib();
+        const file = manifestPath(root, PROD);
+
+        await loadDiscoveredPackages({ root, conditions: PROD });
+        const manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+
+        if (folders === undefined) delete manifest.folders;
+        else manifest.folders = folders;
+        writeFileSync(file, JSON.stringify(manifest));
+        expect((await loadDiscoveredPackages({ root, conditions: PROD })).regenerated).toBe(true);
+        expect(Array.isArray(manifestOf(root).folders)).toBe(true);
+      });
+    });
+
     it('does not run a package from above the app that a linked package outside the workspace asks for', async () => {
       const top = realpathSync(tempDir('marmeon-bounded-'));
       const marker = join(top, 'ran');

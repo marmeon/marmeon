@@ -418,6 +418,11 @@ export interface LookupBound {
   readonly app: string;
   /** Real path of the workspace root: the app or a folder above it, vetted where it is computed. */
   readonly limit: string;
+  /**
+   * Every folder `lookupPackage` judged by `distrust` in this generation, with its verdict. The first verdict is reused, so the record is
+   * what the lookup used.
+   */
+  readonly judged?: Map<string, Distrust | undefined>;
 }
 
 /**
@@ -457,8 +462,17 @@ export function lookupPackage(
     // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
     (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
 
+  const judge = (dir: string): Distrust | undefined => {
+    if (bound.judged?.has(dir)) return bound.judged.get(dir);
+    const verdict = distrust(dir, owner);
+
+    bound.judged?.set(dir, verdict);
+
+    return verdict;
+  };
+
   for (let dir = start; ; dir = dirname(dir)) {
-    const refused = dir !== start && !vetted(dir) ? distrust(dir, owner) : undefined;
+    const refused = dir !== start && !vetted(dir) ? judge(dir) : undefined;
 
     if (refused)
       return {
