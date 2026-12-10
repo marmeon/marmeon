@@ -73,6 +73,7 @@ export interface CacheEntry {
  * The entries behind a cache (memory, file, database, redis). Every operation that decides on what is stored — `add`,
  * `increment` — is one atomic step of the store, never read-then-write in the cache above it. Expiry is the store's: it reads
  * the time from its {@link Clock} (Redis from its own clock, `PX`). The locks are a {@link LockStore}, beside it in a {@link CacheDriver}.
+ * A store that cannot read an entry throws: an unreadable entry never counts as absent (`read`, `add`, `increment`).
  */
 export interface CacheStore {
   /** The entry, if present and not expired. */
@@ -103,7 +104,8 @@ export interface CacheStore {
 
 /**
  * The locks behind `cache.lock()`, `withoutOverlapping`, `onOneServer()` and unique jobs. Every operation is one atomic step of
- * the store — across processes, when the app runs on more than one. See `docs/drivers.md#cache-drivers`.
+ * the store — across processes, when the app runs on more than one. A store that cannot read a lock throws: an unreadable lock
+ * never counts as free. See `docs/drivers.md#cache-drivers`.
  */
 export interface LockStore {
   /** Takes the lock `name` for `owner` until `expires` if it is free, expired, or already `owner`'s — atomically. Whether it did. */

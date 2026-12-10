@@ -72,6 +72,14 @@ pnpm marmeon migrate
 @marmeon/cache`: when your app has the migration already, it writes nothing and ends with exit code 0. The migration creates the
 tables on the cache's connection, `CACHE_CONNECTION`. See [the framework's tables](migrations.md#the-frameworks-tables).
 
+### A file the cache cannot read
+
+When the `file` driver cannot read the file of an entry or a lock (no permission, a failing disk, too many open files), the
+call throws, as the `database` and `redis` drivers do when they cannot answer. A lock is then not taken, `add()` stores nothing
+and a counter does not start over. A file that reads but holds no valid entry, such as an empty one that a power loss can
+leave behind, counts as absent, and the next write replaces it. A file that `cache:prune` cannot read or remove, or whose
+guard stays busy, stays; `cache:prune` still deletes the other expired files and then ends with the first such error.
+
 ### Cache drivers
 
 A package or an app can bring a cache driver of its own, such as one for DynamoDB. Its provider lists it in `static cacheDrivers`,

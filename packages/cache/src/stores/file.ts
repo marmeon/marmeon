@@ -25,6 +25,9 @@ function hasValue(entry: CacheEntry): boolean {
  *
  * What decides on the stored value — `add`, `increment`, locks — runs under a per-key guard: a `<hash>.guard` file
  * created with `open(…, 'wx')`, which the file system grants to one process at a time. Locks live in `locks/`.
+ *
+ * A file it cannot read (anything but a missing one) makes the call throw, as an unreachable database or Redis does; a file
+ * that reads but holds no valid entry counts as absent.
  */
 export class FileStore implements CacheStore, LockStore {
   readonly #directory: string;
@@ -127,9 +130,12 @@ export class FileStore implements CacheStore, LockStore {
   /**
    * Removes expired entry and lock files, each under its guard (an `add`, `increment` or lock at the same moment waits).
    * A plain `put` that replaces an entry right while it is checked can lose that new value — a cache miss, nothing worse.
+   * A file it cannot read or remove, or whose guard stays busy, stays; the other expired files are still pruned, and the first
+   * such error is thrown at the end.
    */
   async prune(): Promise<number> {
     let removed = 0;
+    let failure: unknown;
 
     for (const [directory, test] of [
       [this.#directory, ENTRY],
@@ -138,18 +144,25 @@ export class FileStore implements CacheStore, LockStore {
       for (const name of await readdir(directory)) {
         if (!test.test(name)) continue;
         const file = join(directory, name);
-        const gone = await this.#guarded(file, async () => {
-          const entry = await this.#readFile(file);
 
-          if (!entry || this.#isAlive(entry)) return false;
-          await rm(file, { force: true });
+        try {
+          const gone = await this.#guarded(file, async () => {
+            const entry = await this.#readFile(file);
 
-          return true;
-        });
+            if (!entry || this.#isAlive(entry)) return false;
+            await rm(file, { force: true });
 
-        if (gone) removed++;
+            return true;
+          });
+
+          if (gone) removed++;
+        } catch (error) {
+          failure ??= error;
+        }
       }
     }
+
+    if (failure !== undefined) throw failure;
 
     return removed;
   }
@@ -159,10 +172,21 @@ export class FileStore implements CacheStore, LockStore {
   }
 
   async #readFile(file: string): Promise<CacheEntry | undefined> {
+    let text: string;
+
     try {
-      return JSON.parse(await readFile(file, 'utf8')) as CacheEntry;
+      text = await readFile(file, 'utf8');
+    } catch (error) {
+      if ((error as { code?: unknown }).code === 'ENOENT') return undefined; // A missing file is a free key or lock.
+      // Unreadable (no permission, a failing disk, too many open files) is not absent: a held lock would go to a second owner.
+      throw error;
+    }
+
+    try {
+      return JSON.parse(text) as CacheEntry;
     } catch {
-      return undefined; // absent (or unreadable: counts as absent, the next write replaces it)
+      // Not JSON (an empty file after a power loss, say): absent, and the next write replaces it.
+      return undefined;
     }
   }
 
