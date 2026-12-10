@@ -265,8 +265,7 @@ compares the version the request read. When another request wrote the session in
 this request's changes key by key: what this request changed wins, everything else stays. Flash messages are merged by their ids,
 so none is lost and none comes back. A request that loses 64 races in a row saves nothing and logs a warning that names the
 route. So does one that is still losing after 10 seconds. On a route without `block()` the request answers as usual. A
-`block()` request answers 500 when it gives up (after 64 lost rounds, after 2 seconds, or sooner when its lock is about to run out:
-a flood of requests of one session must not keep a request saving past its lock). It answers 500 too when another request
+`block()` request answers 500 when it gives up (after 64 lost rounds, or after 2 seconds, where the request holds the lock of its session until it has saved and a flood must not keep the lock that long). It answers 500 too when another request
 rewrote the session in a form it cannot read, a newer format during a rollout for one. The error it reports names the route. The
 answer is that of any failed save (see [when saving a sign-in or sign-out fails](#when-saving-a-sign-in-or-sign-out-fails)). Only
 the saving of the session is lost: what the route did otherwise, in the database for one, stays.
@@ -315,12 +314,31 @@ export default defineRoutes((Route) => {
 });
 ```
 
-`block({ lock, wait })` holds the lock for at most `lock`, 10 seconds by default, and waits at most `wait` for it,
-by default as long. A request that waits longer answers 423 with `Retry-After`. A request without a session cookie locks nothing.
+`block({ lock, wait })` waits at most `wait` for the lock, by default as long as `lock`. A request that waits longer answers 423 with `Retry-After`. A request without a session cookie locks nothing.
 The lock needs the cache's atomic locks: without `@marmeon/cache`, the route fails with an error that says so. The starter kit
 blocks the password change and "sign out other devices".
 
-A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, or sooner when its lock is about to run out: its changes to the session are not saved and it answers 500, and the error it reports names the route. The session cookie stays, the cookies the request bound to the session expire, and the answer is private. The warning is for routes without `block()`.
+A running request keeps its lock and renews it every third of `lock`. `lock`, 10 seconds by default, only sets how long the lock of a request that crashed, or whose process stopped, stays.
+
+A request that hangs holds its session's lock as long as the process lives. The other blocked requests of that session answer 423 after `wait`. No other session and no other route is affected.
+
+A blocked request saves its session only while it holds the lock, and checks that in the cache right before the write. When it has lost the lock, the request answers with an error and saves nothing. The lock is lost when another holder took it, when the cache failed for longer than two thirds of `lock`, or when the cache could not confirm the lock right before the write. What the browser sees depends on the request:
+
+- A request that writes back its session: the error, nothing saved, and the browser keeps its session cookie.
+- A sign-in, or a sign-out of a stored session: the error, and the old session ids are destroyed. The browser drops the session cookie.
+- A sign-out of a request without a stored session: it usually has nothing to write and works as usual.
+
+A write can still land after the lock ended in these cases. The version check then merges the write instead of overwriting.
+
+- The event loop is blocked for longer than the lock lasts.
+- A write takes longer than what is left of the lock: a slow session store, or a cache that fails while the write runs.
+- The lock is taken away in the moment between the check and the write.
+- The lock is taken away while a renewal runs (force-released, evicted, or lost in a cache restart), and another request takes and frees it before the renewal arrives: the renewal takes it back without noticing.
+- The servers' clocks differ and the cache is the `file` or `database` cache.
+
+The lock also lives as long as the request does, while the request is still reading its body. Someone who holds a session cookie can keep that session's blocked routes busy by sending a body slowly, until the server's request timeout (about 300 seconds) ends the request. The other blocked requests of that session answer 423 meanwhile.
+
+A blocked request that keeps losing the race to write the session (see [how sessions are stored](#how-sessions-are-stored)) gives up after 2 seconds, so a flood of requests does not hold the lock of its session for long. Its changes to the session are not saved and it answers 500, and the error it reports names the route. The session cookie stays, the cookies the request bound to the session expire, and the answer is private. The warning is for routes without `block()`.
 
 ## Signing out while requests run
 

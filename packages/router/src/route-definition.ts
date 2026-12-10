@@ -179,7 +179,7 @@ export class RouteDefinition<TContext extends object = any> {
   /**
    * Runs the route's requests one at a time per session: `StartSession` holds an atomic lock (needs
    * `@marmeon/cache`) from loading the session until it is saved. A second request of the same browser waits up to
-   * `wait` (then 423, default: as long as `lock`); a crashed request's lock expires after `lock` (default 10 s). Both are seconds, or
+   * `wait` (then 423, default: as long as `lock`); a running request renews its lock; a crashed request's lock expires after `lock` (default 10 s). Both are seconds, or
    * `{ seconds: 5 }`. See docs/routing.md#one-request-at-a-time.
    *
    * ```ts

@@ -1013,6 +1013,212 @@ describe('Session', () => {
       await expect(session.save()).rejects.toBe(failure);
     });
 
+    describe('with a block() lease', () => {
+      const LOST = /lost its Route\.block\(\) lock/;
+      /** A lease that holds while `flag.held` is true, and confirms while `flag.confirmed` is. */
+      const leaseOf = (flag: { held: boolean; confirmed?: boolean }) => ({
+        held: () => flag.held,
+        confirm: async () => flag.confirmed ?? true,
+      });
+
+      /** A session of `store` with a lease that holds while `flag.held` is true. */
+      async function leased(store: SessionStore, held = true) {
+        const flag = { held };
+        const session = new Session(store, config, plainSessionCodec);
+
+        session.holdLease(leaseOf(flag));
+
+        return { session, flag };
+      }
+
+      const seeded = async (store: MemorySessionStore) =>
+        (await request(store, undefined, (session) => session.put('visits', 1))).id;
+      const counting = (store: SessionStore, counts: { writes: number; destroys: number }) =>
+        wrapped(store, {
+          destroy: async (key) => (counts.destroys++, store.destroy(key)),
+          write: async (key, data, options) => (counts.writes++, store.write(key, data, options)),
+        });
+
+      it('a lost lease writes nothing: a loaded session fails before its first write', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const counts = { writes: 0, destroys: 0 };
+        const { session } = await leased(counting(store, counts), false);
+
+        await session.start(id);
+        session.put('visits', 2);
+
+        const settled = await session.settle();
+
+        expect(settled).toMatchObject({ outcome: 'failed', rotation: false, ended: [] });
+        expect(settled.outcome === 'failed' && (settled.error as Error).message).toMatch(LOST);
+        expect(session.abandoned).toBe(false);
+        expect(counts.writes).toBe(0);
+        expect(await stored(store, id)).toMatchObject({ visits: 1 });
+      });
+
+      it('a lease that is held but not confirmed by the store writes nothing', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const counts = { writes: 0, destroys: 0 };
+        const session = new Session(counting(store, counts), config, plainSessionCodec);
+
+        session.holdLease(leaseOf({ held: true, confirmed: false }));
+        await session.start(id);
+        session.put('visits', 2);
+
+        expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false });
+        expect(counts.writes).toBe(0);
+      });
+
+      it('a lease whose confirmation throws counts as lost', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const counts = { writes: 0, destroys: 0 };
+        const session = new Session(counting(store, counts), config, plainSessionCodec);
+
+        session.holdLease({
+          held: () => true,
+          confirm: async () => {
+            throw new Error('cache down');
+          },
+        });
+        await session.start(id);
+        session.put('visits', 2);
+
+        expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false });
+        expect(counts.writes).toBe(0);
+      });
+
+      it('a lease lost after a lost race stops before the next round', async () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const flag = { held: true };
+        let writes = 0;
+        const busy = wrapped(store, {
+          write: async () => {
+            writes++;
+            flag.held = false;
+
+            return 'conflict';
+          },
+        });
+        const session = new Session(busy, config, plainSessionCodec);
+
+        session.holdLease(leaseOf(flag));
+        await session.start(id);
+        session.put('visits', 2);
+
+        expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false });
+        expect(writes).toBe(1);
+      });
+
+      it('a sign-in with a lost lease still destroys the old id, and writes no new id: failed, with the old id ended', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const counts = { writes: 0, destroys: 0 };
+        const { session } = await leased(counting(store, counts), false);
+
+        await session.start(id);
+        session.regenerate();
+        session.put('visits', 2);
+        const newKey = sessionKey(session.id);
+
+        const settled = await session.settle();
+
+        expect(settled).toMatchObject({ outcome: 'failed', rotation: true, ended: [id] });
+        expect(settled.outcome === 'failed' && (settled.error as Error).message).toMatch(LOST);
+        expect(counts).toEqual({ writes: 0, destroys: 1 });
+        expect(await store.read(sessionKey(id))).toBeUndefined();
+        expect(await store.read(newKey)).toBeUndefined();
+      });
+
+      it('a sign-out with a lost lease destroys the stored session all the same: failed, the id ended, the new id not written', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const counts = { writes: 0, destroys: 0 };
+        const { session } = await leased(counting(store, counts), false);
+
+        await session.start(id);
+        session.invalidate();
+        const newKey = sessionKey(session.id);
+
+        expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: true, ended: [id] });
+        expect(counts).toEqual({ writes: 0, destroys: 1 });
+        expect(await store.read(sessionKey(id))).toBeUndefined();
+        expect(await store.read(newKey)).toBeUndefined();
+      });
+
+      it('a lease lost after the old id was destroyed: the old id ended, the new id is not written', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const flag = { held: true };
+        let writes = 0;
+        const watched = wrapped(store, {
+          destroy: async (key) => {
+            await store.destroy(key);
+            flag.held = false;
+          },
+          write: async (key, data, options) => (writes++, store.write(key, data, options)),
+        });
+        const session = new Session(watched, config, plainSessionCodec);
+
+        session.holdLease(leaseOf(flag));
+        await session.start(id);
+        session.regenerate();
+        session.put('visits', 2);
+        const newKey = sessionKey(session.id);
+
+        expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: true, ended: [id] });
+        expect(writes).toBe(0);
+        expect(await store.read(newKey)).toBeUndefined();
+      });
+
+      it('a new session (cookie id unknown to the store) with a lost lease writes nothing', async () => {
+        const store = new MemorySessionStore();
+        const counts = { writes: 0, destroys: 0 };
+        const { session } = await leased(counting(store, counts), false);
+
+        await session.start('a'.repeat(40));
+        session.put('visits', 1);
+
+        expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false, ended: [] });
+        expect(counts.writes).toBe(0);
+      });
+
+      it('save() on a blocked route with a lost lease rejects with the error and writes nothing', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const counts = { writes: 0, destroys: 0 };
+        const { session } = await leased(counting(store, counts), false);
+
+        await session.start(id);
+        session.put('visits', 2);
+
+        await expect(session.save()).rejects.toThrow(LOST);
+        expect(counts.writes).toBe(0);
+      });
+
+      it('a held lease writes as before', async () => {
+        const store = new MemorySessionStore();
+        const id = await seeded(store);
+        const { session } = await leased(store);
+
+        await session.start(id);
+        session.put('visits', 2);
+
+        expect(await session.settle()).toEqual({ outcome: 'written', ended: [] });
+        expect(await stored(store, id)).toMatchObject({ visits: 2 });
+      });
+
+      it('takes one lease: a second holdLease() throws', async () => {
+        const { session } = await leased(new MemorySessionStore());
+
+        expect(() => session.holdLease(leaseOf({ held: true }))).toThrow(/one lease/);
+      });
+    });
+
     it('reports written, not-written and abandoned like save() answers', async () => {
       const store = new MemorySessionStore();
       const empty = new Session(store, config, plainSessionCodec);
@@ -1190,7 +1396,7 @@ describe('Session', () => {
     expect(JSON.parse((await store.read(sessionKey(id)))!.data)).toMatchObject({ visits: 1 });
   });
 
-  it('a flood of writers stops a write-back: after 10 s, after 2 s on a block() route (its `until` is finite) — never later than 64 rounds', async () => {
+  it('a flood of writers stops a write-back: after 10 s, after 2 s while a block() lease is held — never later than 64 rounds', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0);
     // Every look at the clock is a second later, so the time limits are reached after a few rounds, with no waiting.
     let now = 0;
@@ -1198,7 +1404,7 @@ describe('Session', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => (now += 1_000));
     const store = new MemorySessionStore();
     const { id } = await request(store, undefined, (session) => session.put('visits', 1));
-    const rounds = async (until?: number) => {
+    const rounds = async (lease?: { held(): boolean; confirm(): Promise<boolean> }) => {
       let writes = 0;
       const busy = wrapped(store, {
         read: async (key) => {
@@ -1212,19 +1418,16 @@ describe('Session', () => {
       });
       const session = new Session(busy, config, plainSessionCodec);
 
+      if (lease) session.holdLease(lease);
       await session.start(id);
       session.put('visits', 2);
-      expect(await session.settle({ until })).toEqual({ outcome: 'not-written', ended: [], abandoned: true, overtaken: false });
+      expect(await session.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: true, overtaken: false });
 
       return writes;
     };
 
     expect(await rounds()).toBe(10); // the 10 s ceiling
-    expect(await rounds(now + 1e9)).toBe(2); // a block() route: 2 s, its lock is far away
-    expect(await rounds(now + 3_000)).toBeLessThan(2); // the end of its lock comes first
-    // Not a time to go by: the 10 s ceiling is all there is.
-    expect(await rounds(Number.NaN)).toBe(10);
-    expect(await rounds(Infinity)).toBe(10);
+    expect(await rounds({ held: () => true, confirm: async () => true })).toBe(2); // a block() route: 2 s
   });
 
   it('counts the ceiling from settle(), not from when the session was started: a request that ran for a minute still lands', async () => {

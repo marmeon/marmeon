@@ -55,5 +55,5 @@ export default defineRoutes((Route) => {
     .authorize(everyone)
     .get(`/auth/${PROVIDER}/callback`, OAuthCallbackController)
     .name('oauth.callback')
-    .block({ lock: { minutes: 1 }, wait: { seconds: 10 } });
+    .block();
 });
