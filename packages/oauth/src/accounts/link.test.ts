@@ -370,6 +370,7 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       const lastCall = vi.mocked(removeLinkById).mock.calls.at(-1)!;
 
       expect(lastCall[1]).toBe(1);
+      expect(lastCall[3]).toBe('github');
     });
 
     it('throws and logs, and dispatches no event, when the link just written was already gone at the take-out', async () => {

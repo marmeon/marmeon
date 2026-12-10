@@ -347,7 +347,7 @@ export class SocialAccounts {
     let removed: boolean;
 
     try {
-      removed = await removeLinkById(this.#connections, userId, id);
+      removed = await removeLinkById(this.#connections, userId, id, provider);
     } catch (error) {
       this.#logger.error(
         'A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it',
