@@ -115,6 +115,48 @@ commits), and a `sync` job, a `sync` batch or flow, or a unique job is refused w
 `trx.withPlugin()`) is not bound, so it counts as a transaction you began yourself. The
 [transactions](transactions.md#what-joins-a-transaction) page explains the transaction context.
 
+The `database` driver's writes through `queue.using(trx)` run one after the other, whether `trx` or a handle derived from it, such as
+`trx.withSchema()`, is passed. A batch or flow that the database refuses takes back only its own rows, also next to dispatches in
+a `Promise.all`. A plugin that starts a write without `await` is the exception
+([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
+flow is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too.
+
+A worker's claims are not part of this order. Neither is a `queue.dispatch()` or `queue.batch()` without `using()` inside
+`connections.transaction()`: await a batch or flow before you dispatch next to it, in any combination.
+
+#### Dispatching from a plugin of the handle
+
+A Kysely plugin on the handle you pass to `queue.using()` sees the statements of the queue's writes. A write through
+`queue.using()` that such a plugin starts belongs to the write it was started from, with or without `await`:
+
+- It runs at once, inside that write, and the outer write waits for it before it ends.
+- Writes that one write started run one after the other, through one handle in the order they were started. A refused batch
+  takes back only its own rows, not a dispatch the plugin started beside it.
+- Statements of the outer write that run while a child you did not await is still sending are not ordered with it. A refusal of
+  such a child's batch or flow takes back what the outer write sent in the meantime.
+- A refusal of the outer batch or flow takes it back too, even when its own promise had resolved.
+- A write the plugin starts when the savepoint of the outer write is already over is not taken back by a refusal.
+- On PostgreSQL, a failing dispatch of the plugin makes the outer batch or flow fail too, with the error of the aborted
+  transaction and not its own cause. A batch or flow of the plugin has a savepoint of its own and does not.
+- A timer started from the plugin that keeps dispatching holds the outer write up until it stops.
+- A write on another transaction holds the outer write up until a statement running there right now is over, such as an open
+  stream.
+
+> [!WARNING]
+> Await every write a plugin starts.
+
+Some writes wait for ever:
+
+- A write that waits for the promise of the write it was started from.
+- A write that waits for a write the same outer write started after it: those run one after the other.
+- A write that the outer write waits for but that was started elsewhere, such as a timer that was already running. The queue
+  does not recognise it.
+- A write on another transaction behind a statement there that waits for a lock the outer transaction holds. On MySQL it ends
+  with the lock wait timeout.
+
+Such a write holds up only its own transaction, not the ones that come after it on the same connection. In a test with an
+isolated connection it holds up the rest of that test.
+
 ### Secrets in payloads
 
 The `jobs` and `failed_jobs` tables, and Redis, are a database: a reset link or a signed URL in a payload is a secret at rest.

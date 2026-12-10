@@ -10,6 +10,7 @@ import {
   type QueryResult,
   type TransactionSettings,
 } from 'kysely';
+import { forgetConnectionKey } from './connection-key-state.ts';
 import { markEndedIsolation } from './deadlock.ts';
 import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
@@ -343,6 +344,8 @@ export class MarmeonDriver implements Driver {
 
     this.#holderOf.delete(connection);
     this.#ended.delete(connection);
+    // A pinned connection (an isolated test) stays one transaction for as long as it is pinned.
+    if (connection !== this.#pinned) forgetConnectionKey(connection);
     let leftOpen = false;
 
     try {

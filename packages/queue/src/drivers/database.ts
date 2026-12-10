@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { SystemClock, type Clock } from '@marmeon/core';
-import type { Connection } from '@marmeon/database';
+import type { Connection, Transaction } from '@marmeon/database';
 import type { MysqlColumnShape, MysqlTableShape } from '@marmeon/database/internal';
 import {
   applyBatchEvent,
@@ -175,22 +176,27 @@ interface Modules {
   readonly requireDriver: (typeof import('@marmeon/database/internal'))['requireDriver'];
   readonly requireMysqlTables: (typeof import('@marmeon/database/internal'))['requireMysqlTables'];
   readonly retryDeadlock: (typeof import('@marmeon/database/internal'))['retryDeadlock'];
+  readonly transactionConnectionKey: (typeof import('@marmeon/database/internal'))['transactionConnectionKey'];
 }
 type ModuleCache = { modules?: Promise<Modules> };
 type Used = DatabaseQueueConnection & Modules;
 
-async function use(connection: () => Promise<DatabaseQueueConnection>, cache: ModuleCache): Promise<Used> {
+function modulesOf(cache: ModuleCache): Promise<Modules> {
   // Imported here, not at the top: @marmeon/database is an optional peer of the queue.
-  cache.modules ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(
+  return (cache.modules ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(
     ([module, internal]) => ({
       sql: module.sql,
       isUniqueViolation: module.isUniqueViolation,
       requireDriver: internal.requireDriver,
       requireMysqlTables: internal.requireMysqlTables,
       retryDeadlock: internal.retryDeadlock,
+      transactionConnectionKey: internal.transactionConnectionKey,
     }),
-  );
-  const [resolved, modules] = await Promise.all([connection(), cache.modules]);
+  ));
+}
+
+async function use(connection: () => Promise<DatabaseQueueConnection>, cache: ModuleCache): Promise<Used> {
+  const [resolved, modules] = await Promise.all([connection(), modulesOf(cache)]);
 
   return { ...resolved, ...modules };
 }
@@ -1214,18 +1220,92 @@ export const COMPOSITION_TABLE_SHAPES: readonly MysqlTableShape[] = [
 ];
 
 /**
- * The last write of a driver on each transaction of an app: they run one after the other, since a savepoint takes back every statement sent
- * while it is open. A write must not start another write of the queue on the same transaction from inside itself: it would wait for itself.
+ * The last write of the `database` driver on each physical connection of a transaction of an app, keyed by `transactionConnectionKey` of
+ * `@marmeon/database/internal` (`trx`, every handle derived from it and a savepoint transaction on it share one turn): the writes run one after the
+ * other, since a savepoint takes back every statement sent on the connection while it is open, whatever handle sent it. A run sends SQL only.
+ *
+ * A write that starts in the call chain of a running write on the same connection (from a plugin of a handle, say), with or without `await`, belongs
+ * to that write: {@link running} knows the writes in progress in the current context, so it runs at once, inside the savepoint of the write, and the
+ * write waits for it (a {@link Hold} keeps it as a child) before it releases or rolls back its savepoint; `serially` waits again before the chain goes
+ * on, as a precaution. A child that turns out to run on another connection is waited for until its connection is known. A refusal of
+ * the write takes the child back with it, even when the child had resolved, unless the child starts after the savepoint is over (from the result
+ * of its release or rollback). A child that itself waits for the promise of the write it belongs to would
+ * wait for ever, as would one that the write waits for but that was started elsewhere (a timer that was already running): neither is recognised.
+ * Children of one write run one after the other, each behind the one before it on the innermost write that is still going; through one handle in the
+ * order they were started. A child that waits for a child the same write started after it waits for ever. A child that nobody awaits sends statements beside those of its write, which cannot be ordered: a refusal of its unit takes back what the write
+ * sent meanwhile.
  */
 const units = new WeakMap<object, Promise<unknown>>();
+
+/**
+ * A write in progress on a connection. `ended` is set when it is over, so that a context that outlives it (a timer) goes through the chain again;
+ * `children` are the writes started in its call chain that it has not yet waited for.
+ */
+interface Hold {
+  readonly key: object;
+  readonly children: Set<Promise<unknown>>;
+  /** The last child started in its call chain: the next one waits for it, so that children run one after the other too. */
+  tail?: Promise<unknown>;
+  ended: boolean;
+}
+
+/** The writes of {@link serially} in progress in the current asynchronous context. */
+const running = new AsyncLocalStorage<readonly Hold[]>();
+
+/** Waits for the children of `hold`, also for those that start while it waits; a child's own failure is its caller's to handle. */
+async function settleChildren(hold: Hold): Promise<void> {
+  while (hold.children.size > 0) {
+    const pending = [...hold.children];
+
+    await Promise.allSettled(pending);
+    for (const child of pending) hold.children.delete(child);
+  }
+}
+
+/** Whether `db` is a transaction: the one a driver writes through is ordered by its connection. */
+function isTransaction(db: Connection<any>): db is Transaction<any> {
+  return (db as { isTransaction?: boolean }).isTransaction === true;
+}
+
 /** Savepoint names are unique in the process. */
 let savepoints = 0;
 
-function serially<R>(transaction: object, run: () => Promise<R>): Promise<R> {
-  const result = (units.get(transaction) ?? Promise.resolve()).then(run);
+function serially<R>(key: object, run: (hold: Hold) => Promise<R>): Promise<R> {
+  const holds = running.getStore() ?? [];
+  const hold: Hold = { key, children: new Set(), ended: false };
+  const inside = async (): Promise<R> => {
+    try {
+      const done = await run(hold);
+
+      await settleChildren(hold);
+
+      return done;
+    } catch (error) {
+      await settleChildren(hold);
+      throw error;
+    } finally {
+      hold.ended = true;
+    }
+  };
+
+  // Started by a write on this connection that is still going: it belongs to the innermost one, and runs inside it, after the child that came before it.
+  const outer = holds.findLast((candidate) => candidate.key === key && !candidate.ended);
+
+  if (outer !== undefined) {
+    const child =
+      outer.tail === undefined
+        ? running.run([...holds, hold], inside)
+        : outer.tail.then(() => running.run([...holds, hold], inside));
+
+    outer.tail = child.catch(() => {});
+
+    return child;
+  }
+
+  const result = (units.get(key) ?? Promise.resolve()).then(() => running.run([...holds, hold], inside));
 
   units.set(
-    transaction,
+    key,
     result.catch(() => {}),
   );
 
@@ -1427,7 +1507,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** MySQL: the check of the shape of the tables of batches and results, kept once it passed. */
   #compositionChecked: Promise<void> | undefined;
   /** The transaction of the app this driver writes through (`using(trx)`), if it is one. */
-  #transaction: object | undefined;
+  #transaction: Transaction<any> | undefined;
 
   /**
    * `connection`: resolved on first use (the driver is built before the database package boots).
@@ -1472,7 +1552,7 @@ export class DatabaseQueueDriver implements QueueDriver {
       },
     );
 
-    if ((db as { isTransaction?: boolean }).isTransaction === true) driver.#transaction = db;
+    if (isTransaction(db)) driver.#transaction = db;
 
     return driver;
   }
@@ -1894,19 +1974,65 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /**
-   * Runs a write in its turn on the transaction this driver writes through (`using(trx)`): a unit that runs in a savepoint (see {@link #within}) would
-   * take back a write that lands inside it, so writes and units on one transaction run one after the other. On any other connection `run` starts at once.
+   * Runs `run` in its turn on the physical connection of `handle`, a transaction: whichever handle of it a write goes through (`trx` or one derived
+   * from it), it waits for the write that runs on that connection, unless it starts in the call chain of that write, with or without `await`: then it
+   * belongs to that write, runs at once inside it (inside the savepoint, if that write is a unit), and the write waits for it before it ends (see
+   * {@link serially}). A refusal to find the connection rejects, and `run` does not start.
+   * Every call takes the same two awaits, with no shortcut once the key is known: calls on one handle then keep their order.
+   */
+  #ordered<R>(handle: Transaction<any>, run: (hold: Hold) => Promise<R>): Promise<R> {
+    // Before the first await, while the context is still the caller's: the writes in progress there get this one as a child.
+    const links = (running.getStore() ?? [])
+      .filter((hold) => !hold.ended)
+      .map((parent) => {
+        let detach!: () => void;
+        const detached = new Promise<void>((resolve) => (detach = resolve));
+
+        return { parent, detach, detached };
+      });
+    let result!: Promise<R>;
+
+    result = (async () => {
+      const { transactionConnectionKey } = await modulesOf(this.#cache);
+      const key = await transactionConnectionKey(handle);
+
+      // A write on another connection is none of the parent's business: the parent waits for it no longer, now that the connection is known.
+      for (const link of links) if (link.parent.key !== key) link.detach();
+
+      return serially(key, run);
+    })();
+
+    for (const { parent, detached } of links) {
+      const child = Promise.race([result, detached]);
+
+      // Its failure is the caller's to handle: the parent only waits for it to be over.
+      child.catch(() => {});
+      parent.children.add(child);
+    }
+
+    return result;
+  }
+
+  /**
+   * Runs a write in its turn on the connection of the transaction this driver writes through (`using(trx)`, with `trx` or a handle derived from it): a unit
+   * that runs in a savepoint (see {@link #within}) would take back a write that lands inside it, so the writes and units of drivers made by `using()` on
+   * one connection run one after the other. Writes of a driver that was not made by `using()`, and `reserve`, do not take part. On any other connection
+   * `run` starts at once.
    */
   #turn<R>(run: () => Promise<R>): Promise<R> {
-    return this.#transaction === undefined ? run() : serially(this.#transaction, run);
+    return this.#transaction === undefined ? run() : this.#ordered(this.#transaction, run);
   }
 
   /**
    * Runs `work` in a transaction of its own, or, inside the transaction of the app, in a savepoint of it: a statement the database refuses
    * (a trigger, a constraint) or a `QueueError` after the first write takes back that work only, and the app's transaction stays usable.
-   * On a driver that writes through a transaction handle (`using(trx)`), its writes on that transaction run one after the other, and a statement the
-   * app sends on that transaction while a unit runs is inside its savepoint; on the app's own connection, `Connections` refuses two transactions at the
-   * same time. A connection that is no transaction gets one of its own.
+   * On a driver that writes through a transaction handle (`using(trx)`, with `trx` or a handle derived from it), its writes on the connection of that
+   * transaction run one after the other, and a statement the app sends on that transaction while a unit runs is inside its savepoint, so a refusal of
+   * the unit takes it back too; on the app's own connection, `Connections` refuses two transactions at the same time. A connection that is no
+   * transaction gets one of its own.
+   * What a plugin starts in the call chain of the unit while the savepoint is open, on this connection, ends inside the savepoint, or is taken
+   * back with it. Statements the unit sends while a child that nobody awaited is still sending are not ordered with it: a refusal of the child's unit
+   * takes them back.
    */
   async #within<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
     // Every write of batches, flows and results goes through here.
@@ -1917,23 +2043,25 @@ export class DatabaseQueueDriver implements QueueDriver {
     if (connection.driver === 'mysql' && !joinsTransaction(connection)) return ownTransaction(used, work);
     // `connections.transaction()` inside another transaction of its connection is a savepoint.
     if (connection.transaction) return connection.transaction(() => work(connection.db));
-    const transaction = connection.db as { isTransaction?: boolean };
+    const { db: handle } = connection;
 
-    if (!connection.inTransaction?.() || transaction.isTransaction !== true)
-      return connection.db.transaction().execute((trx) => work(trx));
+    if (!connection.inTransaction?.() || !isTransaction(handle)) return handle.transaction().execute((trx) => work(trx));
     const { sql, db } = await use(async () => connection, this.#cache);
 
-    return serially(connection.db, async () => {
+    return this.#ordered(handle, async (hold) => {
       const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
 
       await sql`savepoint ${name}`.execute(db);
       try {
         const done = await work(db);
 
+        // What a plugin started in the call chain without waiting for it ends inside this savepoint, or is taken back with it.
+        await settleChildren(hold);
         await sql`release savepoint ${name}`.execute(db);
 
         return done;
       } catch (error) {
+        await settleChildren(hold);
         // The outer transaction goes on, so the work is taken back; a failure of the rollback itself leaves the original error the one that is thrown.
         await sql`rollback to savepoint ${name}`.execute(db).catch(() => {});
         throw error;
