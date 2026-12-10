@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
 import { isInside } from './contain.ts';
 import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
@@ -464,7 +465,8 @@ export function findFoundPackage(name: string, fromDir: string, bound?: LookupBo
 
 /**
  * Resolves `subpath` through a package's `exports` field — first match in the
- * object's key order, like Node. Subpath patterns (`./*`) are not supported yet.
+ * object's key order. Subpath patterns (`./*`) are not supported yet. This is the reading of the surfaces and of the `types` condition:
+ * the first string in a list, `null` skipped. What Node imports goes through {@link resolveNodeEntry}.
  */
 export function resolveExports(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   const resolved = selectExportsTarget(pkg, subpath, conditions);
@@ -492,14 +494,20 @@ export function selectExportsTarget(pkg: PackageInfo, subpath: string, condition
     exports !== null &&
     !Array.isArray(exports) &&
     Object.keys(exports).some((key) => key.startsWith('.'));
-  const target = isSubpathMap ? (exports as Record<string, unknown>)[subpath] : subpath === '.' ? exports : undefined;
+  const target = isSubpathMap
+    ? Object.hasOwn(exports, subpath)
+      ? (exports as Record<string, unknown>)[subpath]
+      : undefined
+    : subpath === '.'
+      ? exports
+      : undefined;
 
   return pickTarget(target, conditions, pkg.name, 0);
 }
 
 /** All explicit subpaths a package exports (`.`, `./testing`, …). */
 export function exportedSubpaths(pkg: PackageInfo): string[] {
-  const { exports } = pkg.json;
+  const exports = nodeExports(pkg);
 
   if (typeof exports === 'object' && exports !== null && !Array.isArray(exports)) {
     const keys = Object.keys(exports).filter((key) => key.startsWith('.') && !key.includes('*'));
@@ -557,4 +565,187 @@ function pickTarget(target: unknown, conditions: readonly string[], packageName:
   }
 
   return undefined;
+}
+
+/** The segments Node refuses in a target after its leading `./`: `.`, `..`, `node_modules`, also percent-encoded; an empty segment is allowed. */
+const INVALID_SEGMENT =
+  /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))(\\|\/|$)/i;
+
+/**
+ * What the URL Node builds from a target changes: `\` becomes `/`, `?` and `#` start a query or fragment, `%XX` is decoded, a tab and
+ * line breaks vanish, a control character or a space at the end is cut.
+ */
+// eslint-disable-next-line no-control-regex -- the control characters are the point
+const READ_AS_URL = /[%?#\\\t\n\r]|[\x00-\x20]$/;
+
+/** A folder name no package.json can name, so a URL target that climbs to it ends in a folder the importer decides. */
+const ROOT_TOKEN = randomUUID().replaceAll('-', '');
+
+/**
+ * Whether Node refuses the URL it builds from `target` for every importer, so that a list skips it. Node checks that the URL stays in
+ * the folder of the package.json it was built against: for a bare import that is `node_modules/<name>/`, for a self reference the real
+ * folder. Both must be left. A target that climbs above a folder no package.json can name (`ROOT_TOKEN`) lands in a place the importer
+ * decides, and a target that climbs out and back into a folder of the same name stays in the package: neither is refused.
+ */
+function refusedByUrl(target: string, pkg: PackageInfo): boolean {
+  const inside = `/${ROOT_TOKEN}/node_modules/${pkg.name}/`;
+  const bare = new URL(target, `file://${inside}package.json`).pathname;
+
+  if (bare.startsWith(inside) || !bare.startsWith(`/${ROOT_TOKEN}/`)) return false;
+  const own = pathToFileURL(join(pkg.dir, 'package.json'));
+  const self = new URL(target, own);
+
+  return !self.pathname.startsWith(new URL('./', own).pathname);
+}
+
+/** Node's `ERR_INVALID_PACKAGE_TARGET`: a list skips it, the top of the lookup keeps the target. Never leaves this module. */
+class InvalidTarget {
+  readonly target: unknown;
+  /** Node refuses the target only after it built a URL from it: the top of the lookup takes nothing then. */
+  readonly viaUrl: boolean;
+
+  constructor(target: unknown, viaUrl = false) {
+    this.target = target;
+    this.viaUrl = viaUrl;
+  }
+}
+
+/** `exports` as Node reads it: a string that starts with `{` or `[` is JSON (Node parses it once, the whole value only). */
+function nodeExports(pkg: PackageInfo): unknown {
+  const { exports } = pkg.json;
+
+  if (typeof exports !== 'string' || (!exports.startsWith('{') && !exports.startsWith('['))) return exports;
+  try {
+    return JSON.parse(exports) as unknown;
+  } catch {
+    throw new Error(
+      withCode(
+        'K7',
+        printable(
+          `${pkg.name} has an "exports" string that starts with "{" or "[", which Node reads as JSON, and it is no JSON.`,
+        ),
+      ),
+    );
+  }
+}
+
+/** Node's `resolvePackageTarget` for a subpath without a pattern: the target, `null` (Node exports nothing), or `undefined` (no condition matched). */
+function pickNodeTarget(
+  target: unknown,
+  conditions: readonly string[],
+  pkg: PackageInfo,
+  subpath: string,
+  depth: number,
+): string | null | undefined {
+  if (typeof target === 'string') {
+    if (!target.startsWith('./') || INVALID_SEGMENT.test(target.slice(2))) throw new InvalidTarget(target);
+    if (READ_AS_URL.test(target)) {
+      // Node resolves the target as a URL first: one that leaves the package that way, for every importer, is a target it refuses.
+      if (refusedByUrl(target, pkg)) throw new InvalidTarget(target, true);
+      throw new Error(
+        withCode(
+          'K7',
+          printable(
+            `${pkg.name} maps "${subpath}" in "exports" to "${target}", which Node reads as a URL ("%", "?", "#", "\\", a tab or line break, or a space or control character at the end), so it may load another file — discovery does not take such a target.`,
+          ),
+        ),
+      );
+    }
+
+    return target;
+  }
+
+  if (target === null) return null;
+  if (typeof target !== 'object') throw new InvalidTarget(target);
+  if (depth >= MAX_EXPORTS_DEPTH) {
+    throw new Error(
+      withCode(
+        'K7',
+        `The "exports" of ${pkg.name} nest deeper than ${MAX_EXPORTS_DEPTH} levels, so its entry cannot be resolved.`,
+      ),
+    );
+  }
+
+  if (Array.isArray(target)) {
+    if (target.length === 0) return null;
+    let last: InvalidTarget | null | undefined;
+
+    for (const entry of target as unknown[]) {
+      let picked: string | null | undefined;
+
+      try {
+        picked = pickNodeTarget(entry, conditions, pkg, subpath, depth + 1);
+      } catch (cause) {
+        if (!(cause instanceof InvalidTarget)) throw cause;
+        last = cause;
+        continue;
+      }
+
+      if (picked === undefined) continue;
+      if (picked === null) {
+        last = null;
+        continue;
+      }
+
+      return picked;
+    }
+
+    if (last instanceof InvalidTarget) throw last;
+
+    return last;
+  }
+
+  for (const [condition, value] of Object.entries(target)) {
+    if (condition === 'default' || conditions.includes(condition)) {
+      const picked = pickNodeTarget(value, conditions, pkg, subpath, depth + 1);
+
+      if (picked !== undefined) return picked;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * The target Node takes for `subpath` under `conditions`, as written in the file. Node refuses a target that is invalid outside a list
+ * (or that no entry in a list saves): the string is returned as written then, so the callers' checks judge it; any other refusal is
+ * `undefined`. A target Node reads as a URL throws K7, unless Node refuses it for every importer: a list skips it then, and the top of
+ * the lookup takes nothing.
+ */
+export function selectNodeTarget(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+  const exports = nodeExports(pkg);
+
+  if (!hasExports({ exports })) {
+    return subpath === '.' && typeof pkg.json.main === 'string' && pkg.json.main ? pkg.json.main : undefined;
+  }
+
+  const isSubpathMap =
+    typeof exports === 'object' &&
+    exports !== null &&
+    !Array.isArray(exports) &&
+    Object.keys(exports).some((key) => key.startsWith('.'));
+  const target = isSubpathMap
+    ? Object.hasOwn(exports, subpath)
+      ? (exports as Record<string, unknown>)[subpath]
+      : undefined
+    : subpath === '.'
+      ? exports
+      : undefined;
+
+  try {
+    return pickNodeTarget(target, conditions, pkg, subpath, 0) ?? undefined;
+  } catch (cause) {
+    if (cause instanceof InvalidTarget) return typeof cause.target === 'string' && !cause.viaUrl ? cause.target : undefined;
+    throw cause;
+  }
+}
+
+/** The file Node imports for `subpath` of a package (see {@link selectNodeTarget}); refuses a package whose package.json Node refuses to load. */
+export function resolveNodeEntry(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
+  const { refused } = pkg as PackageInfo & { readonly refused?: string };
+
+  if (refused !== undefined) throw new Error(refusalMessage(pkg.name, join(pkg.dir, 'package.json'), refused));
+  const resolved = selectNodeTarget(pkg, subpath, conditions);
+
+  return resolved ? resolve(pkg.dir, resolved) : undefined;
 }

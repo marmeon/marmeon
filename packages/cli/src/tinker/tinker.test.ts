@@ -418,6 +418,37 @@ describe('the jobs a provider lists in a tinker session', () => {
   const marking = (marker: string) =>
     `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'x'); export const Queue = Object.freeze({ key: Symbol('Queue'), name: 'Queue' });\n`;
 
+  it('takes the entry Node imports for a list in "exports": the target Node refuses is skipped', async () => {
+    const root = tempDir('marmeon-tinker-own-');
+    const { Mailer } = await installOwnPackage(root, 'mail', ['Mailer']);
+
+    writeFileSync(
+      join(root, 'node_modules/@marmeon/mail/package.json'),
+      JSON.stringify({ name: '@marmeon/mail', type: 'module', exports: ['a.js', './index.js'] }),
+    );
+    const tinker = new TinkerSession(await ownApp(root, (container) => container.instance(Mailer, {})));
+
+    await tinker.open();
+    expect(availability(tinker).mail).toBe(true);
+  });
+
+  it('leaves mail unavailable, and loads nothing, for an "exports" target Node reads as a URL', async () => {
+    const root = tempDir('marmeon-tinker-own-');
+    const marker = join(root, 'loaded');
+
+    await installOwnPackage(root, 'mail', [], { code: '' });
+    const dir = join(root, 'node_modules/@marmeon/mail');
+
+    writeFileSync(join(dir, 'a.js'), marking(marker).replace('Queue', 'Mailer'));
+    writeFileSync(join(dir, '%61.js'), marking(marker).replace('Queue', 'Mailer'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@marmeon/mail', type: 'module', exports: './%61.js' }));
+    const tinker = new TinkerSession(await ownApp(root));
+
+    await tinker.open();
+    expect(existsSync(marker)).toBe(false);
+    expect(availability(tinker).mail).toBe(false);
+  });
+
   it('leaves jobs unavailable, and open() unrejected, when a listed package throws as it loads', async () => {
     const root = tempDir('marmeon-tinker-own-');
 

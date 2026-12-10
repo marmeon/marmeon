@@ -50,7 +50,7 @@ import {
   readPackageAt,
   readScopePackageJson,
   refusalMessage,
-  resolveExports,
+  resolveNodeEntry,
   resolveTypes,
   runtimeConditions,
   splitSpecifier,
@@ -86,7 +86,7 @@ function loadable(pkg: PackageInfo & { readonly refused?: string }): void {
 export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonly string[]): string | undefined {
   loadable(pkg);
 
-  return contained(pkg, resolveExports(pkg, subpath, conditions));
+  return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
 }
 
 function typesEntryOf(pkg: PackageInfo, subpath: string, jsEntry: string): string | undefined {

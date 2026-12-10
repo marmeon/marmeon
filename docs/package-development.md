@@ -226,6 +226,9 @@ what to inject come from the build: `marmeon package:build` writes them into the
 at start from the `.d.ts` files, for the classes that the package's entry and its other `exports` subpaths export.
 The app imports, when it starts, the module that each injected class comes from. A class that several subpaths of `exports`, `"."` included, export comes
 from the first of them in the order of `exports`, so list `"."` first when a subpath needs an optional or browser-only dependency.
+The app takes the file it imports for a subpath by Node's rules, not the `types` condition and not the surfaces.
+In a list, Node skips a target it refuses and takes the next one.
+A string `exports` that starts with `{` or `[` is read as JSON.
 An import that the entry or a subpath exports again is followed when it is relative and inside the package. An import from another package, or
 from a file without a declaration file, is not followed, so that class gets no injection list (`K3` when the class is first built). A
 relative import that leads out of the package stops the start with `K7`. Every parameter

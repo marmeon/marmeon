@@ -9,7 +9,7 @@ import {
   findPackage,
   importPackage,
   isInside,
-  resolveExports,
+  resolveNodeEntry,
   runtimeConditions,
   withCode,
 } from '@marmeon/core/internal';
@@ -88,7 +88,7 @@ async function ownExport(root: string, listed: ReadonlySet<string>, pkg: string,
     const found = findPackage(pkg, root);
 
     if (!found) return 'missing';
-    const entry = resolveExports(found, '.', runtimeConditions());
+    const entry = resolveNodeEntry(found, '.', runtimeConditions());
 
     if (!entry || !belongsTo(resolve(found.dir), resolve(entry))) return 'unloadable';
     const real = realpathSync.native(entry);

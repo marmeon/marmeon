@@ -18,7 +18,7 @@ import {
   importPackage,
   isInside,
   printable,
-  resolveExports,
+  resolveNodeEntry,
   runtimeConditions,
   withCode,
 } from '@marmeon/core/internal';
@@ -289,9 +289,9 @@ export async function exportedClasses(
   let entry: string | undefined;
 
   try {
-    entry = resolveExports(pkg, '.', runtimeConditions());
+    entry = resolveNodeEntry(pkg, '.', runtimeConditions());
   } catch {
-    // a foreign package.json can nest `exports` deep enough to overflow the resolver
+    // The entry cannot be resolved: a target Node reads as a URL, an `exports` nested too deep, or a package.json Node does not load.
     return { reason: 'its package.json names no usable entry' };
   }
 

@@ -46,8 +46,11 @@ import {
   lookupPackage,
   packageScope,
   printable,
+  exportedSubpaths,
   resolveExports,
+  resolveNodeEntry,
   runtimeConditions,
+  selectExportsTarget,
   splitSpecifier,
   type PackageInfo,
 } from './resolve.ts';
@@ -2996,6 +2999,168 @@ describe("what a package's class may inject", () => {
       expect(manifest.modules.filter((path) => path.startsWith('node_modules/@acme/svc/'))).toEqual([
         'node_modules/@acme/svc/a.js',
       ]);
+    });
+  });
+
+  describe('resolves the entry Node imports the way Node does', () => {
+    const BS = String.fromCharCode(92);
+    const TAB = String.fromCharCode(9);
+    const CLASS = 'export class SvcProvider {}\n';
+    const pkg = (exports: unknown): PackageInfo => ({ name: '@acme/svc', dir: '/pkg', json: { exports } });
+    /** The file `resolveNodeEntry` takes for `.` from `exports`, relative to the package. */
+    const nodeEntryOf = (exports: unknown) => resolveNodeEntry(pkg(exports), '.', PROD)?.slice('/pkg/'.length) ?? 'none';
+
+    it.each([
+      // Node reads a string that starts with "{" or "[" as JSON.
+      ['a string with a JSON object', '{"default":"./b.js"}', 'b.js'],
+      ['a string with a JSON subpath map', '{".":"./b.js"}', 'b.js'],
+      ['a string with a JSON list', '["./b.js"]', 'b.js'],
+      // In a list, Node skips a target it refuses, and takes the next one.
+      ['a list with a target that has no "./"', ['a.js', './b.js'], 'b.js'],
+      ['a list with a condition that has no "./"', [{ default: 'a.js' }, './b.js'], 'b.js'],
+      ['a list with a target that leaves the package', ['./../x.js', './b.js'], 'b.js'],
+      ['a list with a target through node_modules', ['./node_modules/x.js', './b.js'], 'b.js'],
+      ['a list with a condition that is null', [{ node: null, default: './c.js' }, './b.js'], 'b.js'],
+      ['a list with a condition that is a number', [{ node: 1, default: './c.js' }, './b.js'], 'b.js'],
+      // Node exports nothing for null, also in a condition that matched.
+      ['a condition that is null', { node: null, default: './b.js' }, 'none'],
+      ['a condition that is an empty list', { node: [], default: './b.js' }, 'none'],
+      ['a condition that is a list of null', { node: [null], default: './b.js' }, 'none'],
+      ['an empty list', [], 'none'],
+      // Targets Node accepts, and guards that stay.
+      ['a target with a space inside', './a b.js', 'a b.js'],
+      ['a target with a letter with an accent', './é.js', 'é.js'],
+      ['a target with an empty segment', './a//b.js', 'a/b.js'],
+      ['a list with an empty string first', ['', './b.js'], 'b.js'],
+      ['a list with a number first', [1, './b.js'], 'b.js'],
+      ['a list with null first', [null, './b.js'], 'b.js'],
+      ['an empty condition object', { node: {}, default: './b.js' }, 'b.js'],
+      // Targets Node refuses in a list, also after its URL step (a hidden `..` leaves the package), spelled out or encoded.
+      ['a list with a target whose ".." ends in a space', ['./.. ', './b.js'], 'b.js'],
+      ['a list with a target whose ".." ends in a query', ['./..?x', './b.js'], 'b.js'],
+      ['a list with a target whose ".." ends in a fragment', ['./..#x', './b.js'], 'b.js'],
+      ['a list with a tab inside a ".."', [`./.${TAB}./x.js`, './b.js'], 'b.js'],
+      ['a list with a tab before a ".."', [`./${TAB}../x.js`, './b.js'], 'b.js'],
+      ['a list with a line break inside a ".."', ['./.\n./x.js', './b.js'], 'b.js'],
+      ['a list with a ".." that climbs to a folder no importer shares', [`./.${TAB}./p/x.js`, './b.js'], 'b.js'],
+      ['a top-level target Node refuses after its URL step: nothing is taken', './..?x', 'none'],
+      ['a list with an encoded ".."', ['./%2e%2e/x.js', './b.js'], 'b.js'],
+      ['a list with an encoded "." in capitals', ['./%2E/x.js', './b.js'], 'b.js'],
+      ['a list with node_modules in capitals', ['./Node_Modules/x.js', './b.js'], 'b.js'],
+      ['a list with node_modules half encoded', ['./%4eode_modules/x.js', './b.js'], 'b.js'],
+      ['a list with ".." between backslashes', [`./a${BS}..${BS}x.js`, './b.js'], 'b.js'],
+      ['a list with a target that starts with ".."', ['../x.js', './b.js'], 'b.js'],
+      ['a list with a target that starts with a dot but no slash', ['.x.js', './b.js'], 'b.js'],
+      // Node refuses this target; discovery keeps the target for the containment check.
+      ['a top-level target without "./"', 'a.js', 'a.js'],
+      ['a condition target without "./"', { node: 'a.js', default: './b.js' }, 'a.js'],
+    ])('takes %s', (_name, exports, file) => {
+      expect(nodeEntryOf(exports)).toBe(file);
+    });
+
+    it.each([
+      ['a percent-encoded letter', './%61.js'],
+      ['a query', './a.js?x'],
+      ['a fragment', './a.js#x'],
+      ['a backslash', `./a${BS}b.js`],
+      ['a space at the end', './a.js '],
+      ['a tab', `./a${TAB}.js`],
+      ['an encoded space', './a%20b.js'],
+      ['an encoded slash', './a%2fb.js'],
+      ['an encoded letter in a list, which is not skipped', ['./%61.js', './b.js']],
+      ['a ".." that leaves the package and comes back under its folder name', `./.${TAB}./svc/x.js`],
+      ['the same in a list, which does not skip it', [`./.${TAB}./svc/x.js`, './b.js']],
+      ['the same with line breaks and the scope of the name', ['./.\n./.\n./@acme/svc/x.js', './b.js']],
+      ['the same with an encoded ".." and a tab', ['./%2e%' + TAB + '2e/svc/x.js', './b.js']],
+      ['the same with backslashes', [`./.${TAB}.${BS}svc${BS}x.js`, './b.js']],
+      ['a ".." that leaves the folder of the name and comes back through the real folder', [`./.${TAB}./pkg/x.js`, './b.js']],
+      ['a ".." that climbs above every folder and falls into a folder p', ['./' + `.${TAB}./`.repeat(4) + 'p/x.js', './b.js']],
+      ['a ".." that climbs above every folder', ['./.\n./.\n./.\n./.\n./.\n./.\n./x.js', './b.js']],
+      ['a line break', './a\n.js'],
+      ['a carriage return', './a\r.js'],
+      ['a control character at the end', './a.js\x01'],
+    ])('refuses %s, which Node reads as a URL', (_name, exports) => {
+      expect(() => nodeEntryOf(exports)).toThrow(/reads as a URL/);
+    });
+
+    it('takes the subpath `./extra` of a string `exports` with a subpath map', () => {
+      const exports = '{".":"./a.js","./extra":"./b.js"}';
+
+      expect(resolveNodeEntry(pkg(exports), './extra', PROD)).toBe('/pkg/b.js');
+      expect(resolveNodeEntry(pkg(exports), './other', PROD)).toBeUndefined();
+    });
+
+    it.each([resolveNodeEntry, resolveExports])('does not take a subpath from Object.prototype', (resolveEntry) => {
+      const prototype = Object.prototype as Record<string, unknown>;
+
+      prototype['.'] = './a.js';
+      try {
+        expect(resolveEntry(pkg({ './extra': './b.js' }), '.', PROD)).toBeUndefined();
+      } finally {
+        delete prototype['.'];
+      }
+    });
+
+    it('lists the subpaths of a string `exports` that holds a subpath map', () => {
+      expect(exportedSubpaths(pkg('{".":"./a.js","./extra":"./b.js"}'))).toEqual(['.', './extra']);
+    });
+
+    it('refuses a string `exports` that starts with "{" and is no JSON', () => {
+      expect(() => nodeEntryOf('{x')).toThrow(/is no JSON/);
+    });
+
+    it('refuses a package whose package.json Node refuses to load', () => {
+      const refused = { ...pkg('./a.js'), refused: 'its "type" is no string' };
+
+      expect(() => resolveNodeEntry(refused, '.', PROD)).toThrow(/one Node refuses to load/);
+    });
+
+    it('keeps the reading of the surfaces and of `types`: a list takes its first string, and null does not stop a condition', () => {
+      expect(selectExportsTarget(pkg(['a.js', './b.js']), '.', PROD)).toBe('a.js');
+      expect(selectExportsTarget(pkg({ node: null, default: './b.js' }), '.', PROD)).toBe('./b.js');
+    });
+
+    /** An app with `@acme/svc` listing its provider, whose package.json has `exports` and the files `a.js`, `b.js` (the class only in `b.js`). */
+    const appWith = (exports: unknown) => {
+      const root = realpathSync(tempDir('marmeon-node-entry-'));
+      const dir = join(root, 'node_modules/@acme/svc');
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/svc',
+          version: '1.0.0',
+          type: 'module',
+          exports,
+          marmeon: { providers: ['SvcProvider'] },
+        }),
+      );
+      writeFileSync(join(dir, 'a.js'), 'export {};\n');
+      writeFileSync(join(dir, 'b.js'), CLASS);
+      writeFileSync(join(dir, 'a.d.ts'), 'export {};\n');
+      writeFileSync(join(dir, 'b.d.ts'), 'export declare class SvcProvider {}\n');
+
+      return root;
+    };
+    const svcModules = (root: string) =>
+      generateManifest({ root, conditions: PROD }).manifest.modules.filter((path) => path.startsWith('node_modules/@acme/svc/'));
+
+    it('registers the provider from the file a string `exports` with JSON names', () => {
+      expect(svcModules(appWith('{"default":"./b.js"}'))).toEqual(['node_modules/@acme/svc/b.js']);
+    });
+
+    it('registers the provider from the main entry of a string `exports` that holds a subpath map', () => {
+      expect(svcModules(appWith('{".":"./b.js","./extra":"./a.js"}'))).toEqual(['node_modules/@acme/svc/b.js']);
+    });
+
+    it('registers the provider from the file a list takes after a target Node refuses', () => {
+      expect(svcModules(appWith(['a.js', './b.js']))).toEqual(['node_modules/@acme/svc/b.js']);
+    });
+
+    it('refuses to generate the manifest for a target Node reads as a URL', () => {
+      expect(() => svcModules(appWith('./%61.js'))).toThrow(/reads as a URL/);
     });
   });
 
