@@ -4,7 +4,8 @@
  * it, with the list. Then the directory goes, whatever it holds. (Per run, not a count of `os.tmpdir()` before and after: other
  * processes write there at the same time.)
  *
- * A run killed before its teardown leaves `marmeon-run-<pid>-…`: the next run removes it once that process is gone.
+ * A run killed before its teardown leaves `marmeon-run-<pid>-…`: the next run removes it once the system reports that process
+ * gone (`ESRCH`); a name whose pid is not canonical or not valid stays.
  *
  * Kept until the end on purpose: only the bundle measurements' workspace (`marmeon-bundle-<checkout>`,
  * `packages/react/src/__fixtures__/bundle.ts`). The worker databases of `createTestApp` live in the app's `storage/`: a
@@ -29,24 +30,31 @@ export function leftovers(entries: readonly string[]): string[] {
   return entries.filter((name) => name.startsWith('marmeon-') && !RUN_SCOPED.some((pattern) => pattern.test(name))).sort();
 }
 
-/** Whether the process `pid` still runs (a signal 0 reaches it, or it is someone else's). */
+/**
+ * Only the operating system's "no such process" (`ESRCH`) says a process is gone; a pid it cannot be asked about, or any other
+ * error, counts as alive.
+ */
 function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid < 1 || pid > 2 ** 31 - 1) return true;
+
   try {
     process.kill(pid, 0);
 
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return (error as NodeJS.ErrnoException | undefined)?.code !== 'ESRCH';
   }
 }
 
 /**
- * The directories of runs that never reached their teardown (killed, crashed): named after their process, removed once it is gone. A
- * directory whose process still runs — another `pnpm test` right now — is left alone.
+ * The directories of runs that never reached their teardown (killed, crashed): named after their process, removed once the system
+ * reports that process gone (`ESRCH`). A directory whose process still runs — another `pnpm test` right now — is left alone. So is
+ * one whose name carries a pid that is not canonical (leading zero, more than ten digits), and, with the default check, one whose
+ * pid the system cannot vouch for (beyond 2^31 − 1, the largest value `process.kill` accepts, or any answer but `ESRCH`).
  */
 export function abandonedRuns(entries: readonly string[], isAlive = alive): string[] {
   return entries.filter((name) => {
-    const pid = /^marmeon-run-(\d+)-/.exec(name)?.[1];
+    const pid = /^marmeon-run-([1-9]\d{0,9})-/.exec(name)?.[1];
 
     return pid !== undefined && !isAlive(Number(pid));
   });
