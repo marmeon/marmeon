@@ -38,6 +38,9 @@ export const ONE_SERVER_SECONDS = 3600;
  */
 export const JOB_UNIQUE_FOR = 3600;
 
+/** How long `releaseHeld()` waits for lock requests that do not answer; the same grace `schedule:work` gives the exit. */
+const RELEASE_WAIT_MS = 2000;
+
 const runs = channels.tracing('schedule.task');
 
 /** A task of the schedule, ready to run. */
@@ -194,7 +197,7 @@ export class Scheduler {
   /** Overlap locks of runs in progress — freed when the process must stop before they end. */
   readonly #held = new Set<Lock>();
   /** Overlap locks being taken right now: `releaseHeld()` waits for them, so none is taken behind its back. */
-  readonly #acquiring = new Set<Promise<unknown>>();
+  readonly #acquiring = new Map<Promise<unknown>, Lock>();
   /** Counts the `releaseHeld()` calls: a run that began before one never takes its overlap lock after it. */
   #stops = 0;
 
@@ -504,15 +507,59 @@ export class Scheduler {
   /**
    * @internal Frees the overlap locks of runs still going — when the process stops before they end (they end with it). A
    * run that began earlier and has not taken its lock yet (a slow `when()`, a slow lock store) skips instead of taking it,
-   * and this waits for the lock requests already under way, so that no such run holds a lock once it resolves. A lock that
-   * cannot be freed (the store fails) stays until it expires; that is logged as a warning.
+   * and this waits for the lock requests already under way, so that no such run holds a lock once it resolves — unless the
+   * wait (`waitMs`, 2 seconds) ends first: a store that does not answer cannot hold the stop. A lock that cannot be freed
+   * (the store fails, or does not answer) stays until it expires; both are logged as a warning. A lock that a request
+   * still gets after the wait is given back if that comes before the process ends.
    */
-  async releaseHeld(): Promise<void> {
+  async releaseHeld(waitMs: number = RELEASE_WAIT_MS): Promise<void> {
     this.#stops++;
     const locks = [...this.#held];
 
     this.#held.clear();
-    await Promise.all([Promise.allSettled([...this.#acquiring]), ...locks.map((lock) => this.#free(lock))]);
+    const requests = new Set<Lock>();
+    const releases = new Set<Lock>();
+    const track = (work: Promise<unknown>, lock: Lock, pending: Set<Lock>) => {
+      pending.add(lock);
+
+      return work.then(
+        () => void pending.delete(lock),
+        () => void pending.delete(lock),
+      );
+    };
+    const settled = Promise.all([
+      ...[...this.#acquiring].map(([work, lock]) => track(work, lock, requests)),
+      ...locks.map((lock) => track(this.#free(lock), lock, releases)),
+    ]);
+    let timer: NodeJS.Timeout | undefined;
+    // Not unref'd: when the hanging call holds no handle, this timer is what keeps the process alive until the warning and
+    // the shutdown after it. It is cleared below, so it lives `waitMs` at most.
+    const expired = new Promise<'expired'>((resolve) => {
+      timer = setTimeout(() => resolve('expired'), waitMs);
+    });
+
+    try {
+      if ((await Promise.race([settled.then(() => 'settled' as const), expired])) === 'expired') {
+        // Built inside the try: an app's redaction pattern that throws must not keep the stop from going on.
+        try {
+          const named = (pending: Set<Lock>, one: string, many: string) =>
+            `${pending.size} ${pending.size === 1 ? one : many} (${[...pending].map((lock) => this.#redactor.text(lock.name)).join(', ')})`;
+          const parts: string[] = [];
+
+          if (requests.size > 0)
+            parts.push(
+              `${named(requests, 'lock request', 'lock requests')} did not answer within ${waitMs} ms: a lock ${requests.size === 1 ? 'it' : 'they'} still get${requests.size === 1 ? 's' : ''} is given back if that comes before the process ends and its release answers, otherwise it stays until it expires`,
+            );
+          if (releases.size > 0)
+            parts.push(
+              `${named(releases, 'release', 'releases')} did not answer within ${waitMs} ms: ${releases.size === 1 ? 'the lock stays' : 'the locks stay'} until ${releases.size === 1 ? 'it expires' : 'they expire'}`,
+            );
+          this.#logger.warn(`The scheduler stopped without waiting any longer: ${parts.join('; ')}`);
+        } catch {}
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -636,7 +683,7 @@ export class Scheduler {
       return 'stopping' as const;
     })();
 
-    this.#acquiring.add(taking);
+    this.#acquiring.set(taking, lock);
     try {
       return await taking;
     } finally {

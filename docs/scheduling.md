@@ -185,7 +185,7 @@ hour.
 ### No overlapping runs
 
 `withoutOverlapping()` skips a run while the previous one still runs, on any server. The lock expires after 24 hours, or after
-the [span](time.md#spans-of-time) you pass, `withoutOverlapping({ expiresAfter: { minutes: 30 } })`, so a scheduler that crashed cannot block the task forever. `schedule:work` frees the locks of runs still going when `--stop-timeout` runs out. A run that has not taken its lock by then skips with `overlapping` instead of taking it, if it gets that far before the process ends. `schedule:run` and `schedule:test` free the lock when the run ends, but not when you stop them: an aborted process leaves its lock, and it expires as above. `s.job()` takes no `withoutOverlapping()`: queuing a job never overlaps, and the type error
+the [span](time.md#spans-of-time) you pass, `withoutOverlapping({ expiresAfter: { minutes: 30 } })`, so a scheduler that crashed cannot block the task forever. `schedule:work` frees the locks of runs still going when `--stop-timeout` runs out. A run that has not taken its lock by then skips with `overlapping` instead of taking it, if it gets that far before the process ends. A cache that does not answer holds the stop for 2 seconds at most: the log says so, a lock whose request answers later is given back if the process still runs, and a lock whose release does not answer stays until it expires as above. `schedule:run` and `schedule:test` free the lock when the run ends, but not when you stop them: an aborted process leaves its lock, and it expires as above. `s.job()` takes no `withoutOverlapping()`: queuing a job never overlaps, and the type error
 says so. Runs of the job itself that must not overlap use the job's [middleware](queues.md#job-middleware).
 
 ### The cache they need
@@ -235,7 +235,7 @@ pnpm marmeon schedule:work
 
 Its first line names its tasks and the environment it assumed, such as `Running the schedule every minute: 3 tasks (session:prune,
 cache:prune, queue:prune-failed --hours=168) — in production (APP_ENV=production)`. On `SIGTERM` or `SIGINT` it starts no new run, gives
-the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600 (24 days; a blank `--stop-timeout=` is refused, not 0), then ends and frees their locks.
+the runs still going `--stop-timeout` seconds, 30 by default and at most 2073600 (24 days; a blank `--stop-timeout=` is refused, not 0), then ends and frees their locks, waiting at most 2 seconds for the cache.
 
 | Command | What it does |
 | --- | --- |

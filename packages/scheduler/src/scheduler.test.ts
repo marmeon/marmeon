@@ -1504,6 +1504,94 @@ describe('withoutOverlapping', () => {
     await one.app.shutdown();
   });
 
+  const unanswered = (entries: readonly { level: string; message: string }[]) =>
+    entries.filter((entry) => entry.level === 'warn' && entry.message.includes('did not answer'));
+
+  it('releaseHeld stops waiting for a lock request that never answers, frees the other locks and says so; a lock that comes late goes back', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { one, shared, answer, runs } = await holdingAndHanging(async () => true);
+      let resolved = false;
+      const releasing = one.scheduler.releaseHeld().then(() => (resolved = true));
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(unanswered(one.log.entries)).toEqual([]);
+      expect(await shared.lockOwner('schedule:overlap:a')).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resolved, 'releaseHeld still waits for the lock request that never answers').toBe(true);
+      await releasing;
+      expect(unanswered(one.log.entries)).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining(
+            '1 lock request (schedule:overlap:b) did not answer within 2000 ms: a lock it still gets is given back',
+          ),
+        }),
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // The request answers after the stop: the run still gives the lock back and skips.
+      answer.resolve();
+      one.gate.open();
+      expect((await Promise.all(runs.map((run) => run.done))).map((result) => result.outcome).sort()).toEqual(['ran', 'skipped']);
+      expect(await shared.lockOwner('schedule:overlap:b')).toBeUndefined();
+      await one.app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releaseHeld stops waiting for a release() that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { one, answer, runs } = await holdingAndHanging(
+        async () => true,
+        (name, free) => (name.includes('schedule:overlap:a') ? new Promise<boolean>(() => {}) : free()),
+      );
+      let resolved = false;
+      const releasing = one.scheduler.releaseHeld().then(() => (resolved = true));
+
+      answer.resolve();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(resolved, 'releaseHeld still waits for the release() that never answers').toBe(true);
+      await releasing;
+      expect(unanswered(one.log.entries)).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining(
+            '1 release (schedule:overlap:a) did not answer within 2000 ms: the lock stays until it expires',
+          ),
+        }),
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+      // The run of `a` ends in the hanging release(): only the run that skipped is awaited.
+      expect(await runs[1]!.done).toMatchObject({
+        outcome: 'skipped',
+        skipped: 'overlapping',
+      });
+      one.gate.open();
+      await one.app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releaseHeld that settles within the bound logs no warning and leaves no timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { one, answer, runs } = await holdingAndHanging(async () => true);
+      const releasing = one.scheduler.releaseHeld();
+
+      answer.resolve();
+      await releasing;
+      expect(unanswered(one.log.entries)).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      one.gate.open();
+      await Promise.all(runs.map((run) => run.done));
+      await one.app.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a stopping scheduler leaves the minute of an onOneServer() task to a scheduler that stays', async () => {
     const shared = new MemoryStore();
     const filter = Promise.withResolvers<void>();
