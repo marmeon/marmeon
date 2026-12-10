@@ -1211,7 +1211,7 @@ describe("marmeon publish: what counts as the app's, what counts as used, what i
     expect(await run(root)).toMatchObject([{ severity: 'error' }]);
   });
 
-  it('prints escapes in place of the control characters of a package.json that is no JSON', async () => {
+  it('does not print the text of a package.json that is no JSON', async () => {
     const root = makeApp();
 
     writeFileSync(
@@ -1222,7 +1222,8 @@ describe("marmeon publish: what counts as the app's, what counts as used, what i
       const { lines } = await publish(root, ['@acme/perm'], options);
 
       expect(lines.join('\n')).toContain('[marmeon:K7]');
-      expect(lines.join('\n')).toContain('\\u001b]8;;http');
+      expect(lines.join('\n')).toContain('it is no JSON');
+      expect(lines.join('\n')).not.toContain('evil.test');
       expect(lines.join('\n')).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     }
 
