@@ -104,8 +104,9 @@ export default defineConfig({ plugins: [marmeon(), react()], build: { sourcemap:
 The server build gets its maps in `dist/server/`, where nothing serves them. The browser build writes them next to its files in
 `dist/client/assets/`, and the server sends every file there, `.map` files included, to anyone who asks for its URL. `true` adds the
 `sourceMappingURL` comment, so a browser's developer tools find the map. `'hidden'` leaves the comment out but still writes the
-file, and it is served as well. To keep the maps private, upload them to your error tracker and delete the `.map` files from
-`dist/client/assets/` before you deploy.
+file, and it is served as well. `marmeon build` also writes a `.map.br` next to each map, and a `.map.gz` when it comes out
+smaller, and the server sends those under their own URLs. To keep the maps private, upload them to your error tracker and delete
+every `.map`, `.map.br` and `.map.gz` file from `dist/client/assets/` before you deploy.
 
 ### Packages with an entry
 
