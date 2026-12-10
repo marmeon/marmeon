@@ -183,12 +183,12 @@ export class StartSession {
         // Also when the browser's copy was sealed with a key that is retired since: the cookie must not outlive that key.
         if (this.#session.id !== id || ctx.cookies.isStale(cookie))
           ctx.cookies.set(cookie, this.#session.id, { secure, sameSite });
-      } else if (settled.outcome === 'not-written' && settled.abandoned) {
-        this.#logger.warn(
-          'The session was not saved: other requests of the same session kept writing it until this request gave up — Route.block() serialises such a route',
-          {
-            route: ctx.route?.routeName ?? ctx.route?.path,
-          },
+      } else if (settled.outcome === 'not-written' && (settled.abandoned || settled.overtaken)) {
+        this.#warn(
+          settled.abandoned
+            ? 'The session was not saved: other requests of the same session kept writing it until this request gave up — Route.block() serialises such a route'
+            : 'The session was not saved: another request rewrote it in a form this version cannot read (a newer app version during a rollout, or a changed SESSION_ENCRYPT or APP_KEY). The stored session is left as it is.',
+          { route: ctx.route?.routeName ?? ctx.route?.path },
         );
       }
 
@@ -234,16 +234,25 @@ export class StartSession {
   }
 
   /** Masked by the app's Redactor: the names its packages add (this one's cookie) count too. */
-  /** Never throws, also for a logger that throws or rejects: what it reports (a deletion, the store's error) must not depend on logging. */
   #report(message: string, error: unknown): void {
     try {
       const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
-      const written: unknown = this.#logger.warn(message, { exception: redactor.text(String(error)) });
+
+      this.#warn(message, { exception: redactor.text(String(error)) });
+    } catch {
+      // the entry is lost; the effect it reports stands
+    }
+  }
+
+  /** Never throws, also for a logger that throws or rejects: a log line must not change the answer or end the process. */
+  #warn(message: string, context: Record<string, unknown>): void {
+    try {
+      const written: unknown = this.#logger.warn(message, context);
 
       if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function')
         (written as PromiseLike<unknown>).then(undefined, () => {});
     } catch {
-      // the entry is lost; the effect it reports stands
+      // the entry is lost; what it reports stands
     }
   }
 
@@ -289,7 +298,7 @@ export class StartSession {
       // Masked by the app's Redactor: the names its packages add (this one's cookie) count too.
       const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
 
-      this.#logger.warn('Session garbage collection failed', { exception: redactor.text(String(error)) });
+      this.#warn('Session garbage collection failed', { exception: redactor.text(String(error)) });
     }
   }
 }

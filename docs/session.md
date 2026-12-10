@@ -264,9 +264,8 @@ from `@marmeon/session`: the stores index sessions by it, which is how a user's 
 compares the version the request read. When another request wrote the session in between, the store reads it again and applies
 this request's changes key by key: what this request changed wins, everything else stays. Flash messages are merged by their ids,
 so none is lost and none comes back. A request that loses 64 races in a row saves nothing and logs a warning that names the
-route. So does one that is still losing after 10 seconds. On a route without `block()` the request answers as usual. A
-`block()` request answers 500 when it gives up (after 64 lost rounds, or after 2 seconds, where the request holds the lock of its session until it has saved and a flood must not keep the lock that long). It answers 500 too when another request
-rewrote the session in a form it cannot read, a newer format during a rollout for one. The error it reports names the route. The
+route. So does one that is still losing after 10 seconds. A request that finds another request has rewritten the session in a form it cannot read (a newer format during a rollout, for one) also saves nothing and logs the warning. It leaves the stored session as it is. On a route without `block()` the request answers as usual. A
+`block()` request answers 500 when it gives up (after 64 lost rounds, or after 2 seconds, where the request holds the lock of its session until it has saved and a flood must not keep the lock that long). It answers 500 too when it finds the session rewritten like that. The error it reports names the route. The
 answer is that of any failed save (see [when saving a sign-in or sign-out fails](#when-saving-a-sign-in-or-sign-out-fails)). Only
 the saving of the session is lost: what the route did otherwise, in the database for one, stays.
 
