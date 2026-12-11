@@ -11,9 +11,12 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { startServer } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
+import { collectUnhandledRejections, settle, type SinkFailure } from './test-helpers/failing-logger.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 const logged: { message: string; context: LogContext }[] = [];
+// How `error` of the logger fails after it wrote its line; `undefined`: it does not.
+let errorFailure: SinkFailure | undefined;
 
 class MemoryLogger implements Logger {
   debug(): void {}
@@ -21,6 +24,8 @@ class MemoryLogger implements Logger {
   warn(): void {}
   error(message: string, context: LogContext = {}): void {
     logged.push({ message, context });
+    if (errorFailure === 'throws') throw new Error('log sink down');
+    if (errorFailure === 'rejects') return Promise.reject(new Error('log sink down')) as unknown as void;
   }
 
   child(): Logger {
@@ -51,6 +56,7 @@ beforeAll(() => {
 const cleanups: (() => unknown)[] = [];
 
 afterEach(async () => {
+  errorFailure = undefined;
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -311,6 +317,24 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     expect(client.received()).toBe('');
     expect(logged.map((entry) => entry.message)).toContain('The server could not answer a request');
     expect(JSON.stringify(logged)).toContain('WRITE-HEAD-FAILED');
+  });
+
+  it('a log sink that rejects on the report of a listener that rejects does not change the end of the connection', async () => {
+    logged.length = 0;
+    errorFailure = 'rejects';
+    const rejections = collectUnhandledRejections();
+    const client = await serve(mode, (response) => {
+      response.writeHead = () => {
+        throw new Error('WRITE-HEAD-FAILED');
+      };
+    });
+
+    client.socket.write(get('/second'));
+    await client.closed;
+    await settle();
+    expect(client.received()).toBe('');
+    expect(logged.map((entry) => entry.message)).toContain('The server could not answer a request');
+    expect(rejections).toEqual([]);
   });
 
   it('HEAD leaves a stream of the app alone', async () => {

@@ -5,7 +5,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import { join } from 'node:path';
 import { Application, environment, errorCodeOf, Logger } from '@marmeon/core';
-import { CLUSTER_WORKER } from '@marmeon/core/internal';
+import { CLUSTER_WORKER, guardedLog, guardedWarn } from '@marmeon/core/internal';
 import { ServerConfig, startServer, ViteSetupError } from '@marmeon/server';
 import { refuseUndecidedRoutes, heldOnLoopback, shadowedLocalhost, startLastError } from '@marmeon/server/internal';
 import { RouteAccessError } from '@marmeon/router';
@@ -228,13 +228,13 @@ export class ServeCommand {
       const { port, host } = this.#app.container.make(ServerConfig);
       const beside = await heldOnLoopback(port, host);
 
-      if (beside) logger.warn(beside);
+      if (beside) guardedWarn(logger, beside);
       const shadow = await shadowedLocalhost(port, host);
 
-      if (shadow) logger.warn(shadow);
+      if (shadow) guardedWarn(logger, shadow);
     }
 
-    logger.info(`Starting ${count} worker${count === 1 ? '' : 's'} (node:cluster, primary ${process.pid})`);
+    guardedLog(() => logger.info(`Starting ${count} worker${count === 1 ? '' : 's'} (node:cluster, primary ${process.pid})`));
     for (let n = 0; n < count; n++) fork();
     await finished;
 

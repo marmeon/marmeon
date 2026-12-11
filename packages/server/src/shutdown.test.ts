@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createApplication, defineModule, Logger } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { AfterResponse, HttpServiceProvider } from '@marmeon/http';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { startServer } from './kernel.ts';
@@ -115,6 +116,46 @@ describe('stopping the server', () => {
     await running.close();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Work after responses still ran 200 ms after the server closed'));
     await app.shutdown();
+  });
+
+  it.each(SINK_FAILURES)('a log sink that %s on the drain-timeout warning does not stop close()', async (failure) => {
+    const rejections = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const app = await createApplication(
+      {
+        root,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+        modules: [
+          defineModule({
+            name: 'hanging',
+            apiRoutes: openRoutes((Route) => Route.post('/hang', HangController)),
+          }),
+        ],
+      },
+      { env: { APP_KEY: generateKey() }, override: (container) => container.instance(Logger, logger) },
+    );
+    const running = await startServer({
+      app,
+      ssrEntry: 'ssr.ts',
+      host: '127.0.0.1',
+      port: 0,
+      mode: 'development',
+      drainTimeoutMs: 200,
+    });
+    const { port } = running.server.address() as AddressInfo;
+
+    try {
+      await fetch(`http://127.0.0.1:${port}/api/hang`, { method: 'POST' });
+      await running.close();
+      await settle();
+      expect(running.server.listening).toBe(false);
+      expect(logger.calls.warn).toEqual(['Work after responses still ran 200 ms after the server closed; shutting down anyway']);
+      expect(rejections).toEqual([]);
+    } finally {
+      await running.close().catch(() => {});
+      await app.shutdown();
+    }
   });
 
   it('SERVER_SHUTDOWN_DELAY_SECONDS: /up/ready 503 at once, requests still answered for the delay (connection: close), then the drain', async () => {

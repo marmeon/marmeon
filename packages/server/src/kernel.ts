@@ -21,7 +21,7 @@ import {
   type Container,
   type CurrentRequest,
 } from '@marmeon/core';
-import { environmentChecks, messageBase, runWithRequest, trace, withCode } from '@marmeon/core/internal';
+import { environmentChecks, guardedLog, guardedWarn, messageBase, runWithRequest, trace, withCode } from '@marmeon/core/internal';
 import { channels, type HttpRequestMessage, type PageSummary } from '@marmeon/core/diagnostics';
 import {
   AfterResponse,
@@ -349,10 +349,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const conflicts = router.routeConflicts();
 
     if (conflicts.length > 0) {
-      logger.warn(
-        withCode(
-          'H15',
-          `${conflicts.length === 1 ? 'A route' : `${conflicts.length} routes`} never answer${conflicts.length === 1 ? 's' : ''}:\n${conflicts.map((conflict) => `  ${describeRouteConflict(conflict, (route) => redactor.path(route.path, route.path))}`).join('\n')}`,
+      guardedLog(() =>
+        logger.warn(
+          withCode(
+            'H15',
+            `${conflicts.length === 1 ? 'A route' : `${conflicts.length} routes`} never answer${conflicts.length === 1 ? 's' : ''}:\n${conflicts.map((conflict) => `  ${describeRouteConflict(conflict, (route) => redactor.path(route.path, route.path))}`).join('\n')}`,
+          ),
         ),
       );
     }
@@ -696,16 +698,20 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // An exception handler from before reporters: its `report()` is not called any more, which TypeScript does not say.
       if (!warnedAboutReport && typeof (handler as { report?: unknown }).report === 'function') {
         warnedAboutReport = true;
-        logger.warn(
-          'The ExceptionHandler has a report() method, which is not called any more: move it into an error reporter (static errorReporters of a service provider, docs/errors.md#reporting).',
+        guardedLog(() =>
+          logger.warn(
+            'The ExceptionHandler has a report() method, which is not called any more: move it into an error reporter (static errorReporters of a service provider, docs/errors.md#reporting).',
+          ),
         );
       }
 
       giveToReporters(error, failed);
     } catch (failure) {
-      logger.warn('Reporting an error failed', {
-        exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
-      });
+      guardedLog(() =>
+        logger.warn('Reporting an error failed', {
+          exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
+        }),
+      );
     }
   };
 
@@ -717,9 +723,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     try {
       giveToReporters(error, request, phase);
     } catch (failure) {
-      logger.warn('Reporting an error failed', {
-        exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
-      });
+      guardedLog(() =>
+        logger.warn('Reporting an error failed', {
+          exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
+        }),
+      );
     }
   };
 
@@ -1235,7 +1243,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           () => undefined,
           // Masked like text: a message may quote a connection URL or a token — the log context's keys alone would not catch it.
           (error: unknown) => {
-            logger.error('A terminate hook failed', { exception: redactor.text(String(error)) });
+            guardedLog(() => logger.error('A terminate hook failed', { exception: redactor.text(String(error)) }));
             reportLate(error, request, 'terminate');
           },
         );
@@ -1268,9 +1276,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
             // A boundary: deferred work runs outside of any transaction, also one still open around this request.
             await outsideTransaction(work);
           } catch (error) {
-            logger.error('Deferred work failed', {
-              exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
-            });
+            guardedLog(() =>
+              logger.error('Deferred work failed', {
+                exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+              }),
+            );
             reportLate(error, request, 'after-response');
           }
         }
@@ -1677,12 +1687,15 @@ export async function startServer({
   const reportUnanswered = (error: unknown) => {
     const redactor = app.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
 
-    app.container
-      .make(Logger)
-      .child({ channel: 'http' })
-      .error('The server could not answer a request', {
-        exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
-      });
+    // The child logger is built inside the guard: a sink that fails to make one must not turn a failed answer into a rejection.
+    guardedLog(() =>
+      app.container
+        .make(Logger)
+        .child({ channel: 'http' })
+        .error('The server could not answer a request', {
+          exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+        }),
+    );
   };
   let closeVite: (() => Promise<void>) | undefined;
   let kernel: HttpKernel;
@@ -1748,31 +1761,46 @@ export async function startServer({
     ]);
 
     clearTimeout(timer);
-    if (!settled)
-      app.container
-        .make(Logger)
-        .warn(`Work after responses still ran ${drainTimeoutMs} ms after the server closed; shutting down anyway`);
+    if (!settled) {
+      const logger = app.container.make(Logger);
+
+      guardedLog(() =>
+        logger.warn(`Work after responses still ran ${drainTimeoutMs} ms after the server closed; shutting down anyway`),
+      );
+    }
   };
 
   // Every interface beside a program on 127.0.0.1 (macOS): said before listening — a cluster's primary said it for its workers.
   const beside = cluster.isWorker ? undefined : await heldOnLoopback(port, host);
 
-  if (beside) app.container.make(Logger).warn(beside);
+  if (beside) {
+    const logger = app.container.make(Logger);
+
+    guardedWarn(logger, beside);
+  }
+
   // 127.0.0.1 beside a program on `::`/`::1`: `localhost` may reach that program — said before listening (a worker only names 127.0.0.1).
   const shadow = await shadowedLocalhost(port, host);
 
-  if (shadow && !cluster.isWorker) app.container.make(Logger).warn(shadow);
+  if (shadow && !cluster.isWorker) {
+    const logger = app.container.make(Logger);
+
+    guardedWarn(logger, shadow);
+  }
 
   // Before the port accepts connections: what the app needs ready for its first request (the live backend's subscription).
   try {
-    if (app.container.has(ServerServing))
+    if (app.container.has(ServerServing)) {
+      const logger = app.container.make(Logger);
+
       await app.container
         .make(ServerServing)
         .begin((deadlineMs) =>
-          app.container
-            .make(Logger)
-            .warn(`A start-up task did not finish within ${deadlineMs} ms; the server starts without waiting for it`),
+          guardedLog(() =>
+            logger.warn(`A start-up task did not finish within ${deadlineMs} ms; the server starts without waiting for it`),
+          ),
         );
+    }
   } catch (error) {
     await closeVite?.();
     throw error;
@@ -1794,11 +1822,13 @@ export async function startServer({
       const serving = mode === 'development' ? "Vite's dev server" : 'the build';
       const named = app.container.has(EnvironmentConfig) ? app.container.make(EnvironmentConfig).app : undefined;
 
-      app.container
-        .make(Logger)
-        .info(
+      const logger = app.container.make(Logger);
+
+      guardedLog(() =>
+        logger.info(
           `Marmeon in ${environment.describe(process.env, named)} on http://${shownHost(host, shadow !== undefined)}:${listening} (${serving}; ${routes} routes, ${app.modules.length} modules${packages})`,
-        );
+        ),
+      );
       resolve({ server, port: listening, close });
     });
   });
