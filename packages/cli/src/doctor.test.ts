@@ -836,10 +836,10 @@ export class ProbeProvider { boot(app: { container: { instance(token: unknown, v
 
   describe('when doctor itself throws', () => {
     const marker = ['st', 'ray', 'k3v9q0d2mz'].join('_');
-    // The registry of the booted app throws when `migrations` asks it for `migrate:status`; boot() runs in the run phase only, so the build app still finds the real command.
-    const shadowed = (extra = '') => {
-      const registry = new URL('./command.ts', import.meta.url).href;
-      const shadow = `import { CommandRegistry } from '${registry}';\nclass Shadow { ${extra}boot(app: { container: { instance(token: unknown, value: unknown): void } }) { app.container.instance(CommandRegistry, { get() { throw new Error('registry ${marker}'); } }); } }\nvoid Promise.reject(new Error('load ${marker}'));\nawait new Promise((resolve) => setTimeout(resolve, 100));\n`;
+    // A provider replaces the registry of the checks with one that throws when `boot` asks it which checks exist.
+    const shadowed = (message = `registry ${marker}`) => {
+      const registry = new URL('./check/registry.ts', import.meta.url).href;
+      const shadow = `import { CheckRegistry } from '${registry}';\nclass Shadow { register(container: { instance(token: unknown, value: unknown): void }) { container.instance(CheckRegistry, { all() { throw new Error('${message}'); } }); } }\nvoid Promise.reject(new Error('load ${marker}'));\nawait new Promise((resolve) => setTimeout(resolve, 100));\n`;
       const root = migrated();
 
       writeFileSync(
@@ -855,7 +855,7 @@ export class ProbeProvider { boot(app: { container: { instance(token: unknown, v
     };
 
     it("writes the document with the app's patterns, the failures that came before, and exit 3, and shows no stack", () => {
-      const { code, stdout, stderr } = doctor(shadowed(), ['--only=migrations', '--json']);
+      const { code, stdout, stderr } = doctor(shadowed(), ['--only=boot', '--json']);
       const document = JSON.parse(stdout);
 
       expect(code).toBe(3);
@@ -869,7 +869,7 @@ export class ProbeProvider { boot(app: { container: { instance(token: unknown, v
     });
 
     it('prints the failures that came before, then the error, in the text report, and exits 3', () => {
-      const { code, stdout, stderr } = doctor(shadowed(), ['--only=migrations']);
+      const { code, stdout, stderr } = doctor(shadowed(), ['--only=boot']);
 
       expect(code).toBe(3);
       expect(stderr).toContain('marmeon doctor failed: registry [redacted]');
@@ -879,19 +879,37 @@ export class ProbeProvider { boot(app: { container: { instance(token: unknown, v
       expect(stdout + stderr).not.toMatch(/\n\s+at /);
     });
 
-    it('keeps the finding of a check that ran before the error, and exits 1', () => {
-      const down =
-        "static health = [class Down { static check = 'cache-down'; handle() { throw new Error('connect failed'); } }]; ";
-      const { code, stdout } = doctor(shadowed(down), ['--only=readiness,migrations', '--json']);
-      const document = JSON.parse(stdout);
+    it('indents the lines after the first of an error, so they cannot pass for lines of the report', () => {
+      const { stderr } = doctor(shadowed('registry\\n✓ boot\\n\\nPassed (exit 0).'), ['--only=boot']);
 
-      expect(code).toBe(1);
-      expect(document).toMatchObject({ ok: false, exitCode: 1 });
-      expect(names(stdout)).toEqual(['readiness']);
-      expect(reportOf(stdout, 'readiness').status).toBe('failed');
-      expect(document.warnings.at(-1)).toMatch(/^marmeon doctor failed: .*registry \[redacted\]/);
-      expect(stdout).not.toContain(marker);
+      expect(stderr).toContain('registry\n  ✓ boot\n  \n  Passed (exit 0).');
+      expect(stderr).not.toMatch(/^✓ boot$/m);
     });
+  });
+
+  it('masks an error of the migrations check with what a provider added to the redactor in boot()', () => {
+    const marker = ['boot', 'k3v9q0d2mz'].join('_');
+    const registry = new URL('./command.ts', import.meta.url).href;
+    const shadow = `import { Redactor } from '@marmeon/core';\nimport { CommandRegistry } from '${registry}';\nclass Shadow { boot(app: { container: { instance(token: unknown, value: unknown): void; make(token: unknown): Redactor } }) { app.container.make(Redactor).addPatterns(/\\bboot_[a-z0-9]{10}\\b/); app.container.instance(CommandRegistry, { get() { throw new Error('registry ${marker}'); } }); } }\n`;
+    const root = migrated();
+
+    writeFileSync(
+      join(root, 'bootstrap/app.ts'),
+      shadow +
+        readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace(
+          'defineApplication({',
+          'defineApplication({ providers: [Shadow],',
+        ),
+    );
+    const { code, stdout, stderr } = doctor(root, ['--only=migrations', '--json']);
+
+    expect(code).toBe(3);
+    expect(reportOf(stdout, 'migrations')).toMatchObject({
+      status: 'error',
+      reason: expect.stringContaining('registry [redacted]'),
+    });
+    expect(stdout + stderr).not.toContain(marker);
+    expect(stdout + stderr).not.toMatch(/\n\s+at /);
   });
 
   it('masks a pending migration with the patterns of the app', () => {

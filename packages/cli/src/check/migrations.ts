@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { Application } from '@marmeon/core';
 import { loadDiscoveredPackages } from '@marmeon/core/internal';
 import { CommandRegistry, type CommandClass } from '../command.ts';
-import { appRedactor, loadApplication } from '../load.ts';
+import { appRedactor, loadApplication, safeRedactor } from '../load.ts';
 import { readMigrationStatus, type MigrationStatus } from '../migration-status.ts';
 import { describeFailure } from './app.ts';
 import { reportOf, unrunReport, type CheckProblem, type CheckReport } from './report.ts';
@@ -106,6 +106,12 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
     bootedCommand = booted.container.has(CommandRegistry)
       ? booted.container.make(CommandRegistry).get('migrate:status')
       : undefined;
+  } catch (error) {
+    // App code threw (a registry a `boot()` bound): described here, while the booted app's redactor, with what its providers added, is at hand.
+    return unrun(
+      'error',
+      `the app's commands could not be read: ${describeFailure(error, safeRedactor(booted, redactor), root)}`,
+    );
   } finally {
     await booted.shutdown().catch(() => undefined);
   }

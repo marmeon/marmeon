@@ -1023,6 +1023,14 @@ Application.prototype.shutdown = async function () { throw new Error('shutdown $
         expect(stdout + stderr).not.toMatch(/\n\s+at /);
       });
 
+      it('indents the lines after the first, so they cannot pass for lines of the report', () => {
+        const multiline = probe.replace(`'shutdown ${marker}'`, "'shutdown\\n✓ boot\\n\\nPassed (exit 0).'");
+        const { stderr } = check(masked(app({ probe: multiline })), ['--only=nope']);
+
+        expect(stderr).toContain('shutdown\n  ✓ boot\n  \n  Passed (exit 0).');
+        expect(stderr).not.toMatch(/^✓ boot$/m);
+      });
+
       it('keeps the failures that came before, masked, and says them after the shutdown', () => {
         const before = `${probe}
 void Promise.reject(new Error('load ${marker}'));
@@ -1038,6 +1046,65 @@ await new Promise((resolve) => setTimeout(resolve, 100));
         expect(stderr.indexOf('shutdown [redacted]')).toBeLessThan(stderr.indexOf('load [redacted]'));
         expect(stdout + stderr).not.toContain(marker);
         expect(stdout + stderr).not.toMatch(/\n\s+at /);
+      });
+    });
+
+    it('masks what the app checks threw after the boot with what a provider added to the redactor in boot()', () => {
+      const bootMarker = ['boot', 'k3v9q0d2mz'].join('_');
+      const registry = new URL('./check/registry.ts', import.meta.url).href;
+      // The fourth call is the one of `runAppChecks` after the app booted (the command asks twice before, `runAppChecks` once).
+      const probe = `import { Redactor } from '@marmeon/core';
+import { CheckRegistry } from '${registry}';
+${PROBE}
+let calls = 0;
+(ProbeProvider as { prototype: { register?: unknown; boot?: unknown } }).prototype.register = (container: { instance(token: unknown, value: unknown): void }) =>
+  container.instance(CheckRegistry, { all() { if (++calls === 4) throw new Error('registry ${bootMarker}'); return []; } });
+(ProbeProvider as { prototype: { boot?: unknown } }).prototype.boot = (app: { container: { make(token: unknown): Redactor } }) => { app.container.make(Redactor).addPatterns(/\\bboot_[a-z0-9]{10}\\b/); };
+`;
+      // `boot` has its report by then; `readiness` is the check that did not run, and says why.
+      const { stdout, stderr } = check(app({ probe }), ['--only=boot,readiness', '--json']);
+
+      expect(reportOf(stdout, 'readiness')).toMatchObject({
+        status: 'error',
+        reason: expect.stringContaining('registry [redacted]'),
+      });
+      expect(stdout + stderr).not.toContain(bootMarker);
+    });
+
+    describe('when the run of the app checks throws with no report left to carry it', () => {
+      const registry = new URL('./check/registry.ts', import.meta.url).href;
+
+      it('says it as a warning after the boot report exists, and exits 3', () => {
+        // The fourth call is the one of `runAppChecks` after the app booted: `boot` has its report by then.
+        const probe = `import { CheckRegistry } from '${registry}';
+${PROBE}
+let calls = 0;
+(ProbeProvider as { prototype: { register?: unknown } }).prototype.register = (container: { instance(token: unknown, value: unknown): void }) =>
+  container.instance(CheckRegistry, { all() { if (++calls === 4) throw new Error('registry ${marker}'); return []; } });
+`;
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=boot', '--json']);
+        const document = JSON.parse(stdout);
+
+        expect(code).toBe(3);
+        expect(document).toMatchObject({ ok: false, exitCode: 3 });
+        expect(reportOf(stdout, 'boot').status).toBe('passed');
+        expect(document.warnings).toEqual([expect.stringMatching(/^marmeon check failed: .*registry \[redacted\]/)]);
+        expect(stdout + stderr).not.toContain(marker);
+      });
+
+      it('says it as a warning when no app check is selected and the shutdown of the app throws, and exits 3', () => {
+        const probe = `import { Application } from '@marmeon/core';
+${PROBE}
+Application.prototype.shutdown = async function () { throw new Error('shutdown ${marker}'); };
+`;
+        // `foo` is skipped, so the app loads, and no check of it runs: the shutdown of the command is the last step.
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=packages', '--skip=foo', '--json']);
+        const document = JSON.parse(stdout);
+
+        expect(code).toBe(3);
+        expect(document).toMatchObject({ ok: false, exitCode: 3 });
+        expect(document.warnings).toEqual([expect.stringMatching(/^marmeon check failed: .*shutdown \[redacted\]/)]);
+        expect(stdout + stderr).not.toContain(marker);
       });
     });
 

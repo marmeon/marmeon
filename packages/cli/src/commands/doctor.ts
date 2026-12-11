@@ -191,7 +191,7 @@ export class DoctorCommand {
                   unrunReport(
                     name,
                     'error',
-                    `the packages of the app could not be discovered: ${describeFailure(discovered, await appRedactor(root), root)}`,
+                    `the packages of the app could not be discovered: ${describeFailure(discovered, used ?? (await appRedactor(root)), root)}`,
                     0,
                   ),
                 );
