@@ -39,7 +39,7 @@ import {
   type SignInVia,
 } from './events.ts';
 import { Hasher } from './hashing.ts';
-import { RequestGuard } from './guard-stamp.ts';
+import { missingMiddleware, RequestGuard } from './guard-stamp.ts';
 import { readAuth, writeAuth, type AuthSessionKeys, type PendingSecondFactor } from './session-keys.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { GuardNames } from './guard-names.ts';
@@ -64,6 +64,21 @@ export const PENDING_SECONDS = 300;
 
 /** Reads the pending state (package-internal, for `TwoFactor`): the account it names, and how often a factor failed. `undefined` when none waits or it ran out. */
 export const READ_PENDING = Symbol('marmeon.auth.readPending');
+
+/** Describes the route this request is served by, for the missing-middleware errors of `Passkeys`, `TwoFactor` and `EmailChange` (package-internal). */
+export const SERVED_ROUTE = Symbol('marmeon.auth.servedRoute');
+
+/**
+ * The route `auth` serves, for a missing-middleware error. Never throws: an `Auth` that cannot describe its route (a hand-built one) gives
+ * `undefined`, so the refusal is thrown without the label instead of being lost.
+ */
+export function servedRouteOf(auth: Auth): string | undefined {
+  try {
+    return auth[SERVED_ROUTE]();
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Checks this session against the account, in the transaction of the caller. Shared with other packages through `@marmeon/auth/internal`:
@@ -372,6 +387,11 @@ export class Auth {
     return pending === undefined ? undefined : { factors: pending.factors };
   }
 
+  /** @internal */
+  [SERVED_ROUTE](): string | undefined {
+    return this.#route.describeRoute();
+  }
+
   /**
    * @internal
    * The waiting sign-in, if it is still good: `undefined` without one, `'expired'` when it ran out or its account is gone or changed its
@@ -666,15 +686,18 @@ export class Auth {
    * Signs the user out of one of the browsers listed by `signIns()`: from its next request on, that browser is a guest, and its
    * remember-me cookie signs nobody in again. Only the user's own sign-ins can be ended — an id of anybody else's is `missing`, like
    * an unknown or malformed one. `current`: that is this browser's — end it with `signOut()`. Throws without a recent confirmation, a
-   * password or a passkey (put the route behind `confirmedPassword()`): a stolen session cookie must not be able to sign its owner out
+   * password or a passkey (error A13: put the route behind `confirmedPassword()`): a stolen session cookie must not be able to sign its owner out
    * everywhere else.
    */
   async endSignIn(id: string): Promise<Result<void, { readonly kind: 'missing' } | { readonly kind: 'current' }>> {
     const user = await this.#requireUser('endSignIn');
 
     if (!this.passwordRecentlyConfirmed())
-      throw new Error(
-        'auth.endSignIn() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().',
+      throw missingMiddleware(
+        'auth.endSignIn()',
+        'a recent confirmation (a password or a passkey)',
+        'confirmedPassword()',
+        this[SERVED_ROUTE](),
       );
     if (id === this.#ownSignIn()?.id) return err({ kind: 'current' });
     if (!(await this.#guard.signIns().end(idOf(user), id))) return err({ kind: 'missing' });
@@ -687,15 +710,18 @@ export class Auth {
    * Sets a new password for the signed-in user, together with a new session key. Every other session ends (their fingerprint no
    * longer matches) and every remember-me token is dropped — this device's too; this session stays.
    * With `AUTH_REVOKE_TOKENS_ON_PASSWORD_CHANGE=true`, every API token of the user is revoked in the transaction of the new hash.
-   * Throws without a recent confirmation, a password or a passkey (put the route behind `confirmedPassword()`): a stolen session
+   * Throws without a recent confirmation, a password or a passkey (error A13: put the route behind `confirmedPassword()`): a stolen session
    * cookie must not be able to take the account over by choosing a password.
    */
   async updatePassword(password: string): Promise<void> {
     const user = await this.#requireUser('updatePassword');
 
     if (!this.passwordRecentlyConfirmed())
-      throw new Error(
-        'auth.updatePassword() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().',
+      throw missingMiddleware(
+        'auth.updatePassword()',
+        'a recent confirmation (a password or a passkey)',
+        'confirmedPassword()',
+        this[SERVED_ROUTE](),
       );
     const verified = this.#requireVerified();
     const hash = await this.#hasher.make(password);
@@ -1488,7 +1514,7 @@ export class Auth {
   async #requireUser(method: string): Promise<AuthUser> {
     const user = await this.user();
 
-    if (!user) throw new Error(`auth.${method}() needs a signed-in user — put the route behind authenticate().`);
+    if (!user) throw missingMiddleware(`auth.${method}()`, 'a signed-in user', 'authenticate()', this[SERVED_ROUTE]());
 
     return user;
   }

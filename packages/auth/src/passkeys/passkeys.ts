@@ -7,7 +7,16 @@ import { ClientInfo } from '@marmeon/http';
 import { CookieJar } from '@marmeon/router';
 import { Session, SessionConfig } from '@marmeon/session';
 import { claimRefused, type AccountSessions } from '../account-sessions.ts';
-import { ACCOUNT_STILL_CLAIMED, type Auth, CLAIM_ACCOUNT, DROP_REMEMBER_TOKEN, READ_PENDING, SIGN_IN_VERIFIED } from '../auth.ts';
+import {
+  ACCOUNT_STILL_CLAIMED,
+  type Auth,
+  CLAIM_ACCOUNT,
+  DROP_REMEMBER_TOKEN,
+  READ_PENDING,
+  servedRouteOf,
+  SIGN_IN_VERIFIED,
+} from '../auth.ts';
+import { missingMiddleware } from '../guard-stamp.ts';
 import { claimTransaction, refuseInTransaction } from '../mysql.ts';
 import { writeAuth } from '../session-keys.ts';
 import type { AuthConfig } from '../config.ts';
@@ -778,7 +787,7 @@ export class Passkeys {
   async #requireUser(method: string): Promise<AuthUser> {
     const user = await this.#auth.user();
 
-    if (!user) throw new Error(`passkeys.${method}() needs a signed-in user — put the route behind authenticate().`);
+    if (!user) throw missingMiddleware(`passkeys.${method}()`, 'a signed-in user', 'authenticate()', servedRouteOf(this.#auth));
 
     return user;
   }
@@ -787,8 +796,11 @@ export class Passkeys {
     const user = await this.#requireUser(method);
 
     if (!this.#auth.passwordRecentlyConfirmed())
-      throw new Error(
-        `passkeys.${method}() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().`,
+      throw missingMiddleware(
+        `passkeys.${method}()`,
+        'a recent confirmation (a password or a passkey)',
+        'confirmedPassword()',
+        servedRouteOf(this.#auth),
       );
 
     return user;
@@ -800,8 +812,11 @@ export class Passkeys {
       (await this.#state.factors(userId)).length > 0 &&
       !secondFactorProvenWithin(this.#session, FACTOR_CHANGE_MAX_AGE_SECONDS, this.#now(), this.#names)
     ) {
-      throw new Error(
-        `passkeys.${method}() needs a second factor proven within 15 minutes on an account that has one — put the route behind confirmedSecondFactor().`,
+      throw missingMiddleware(
+        `passkeys.${method}()`,
+        'a second factor proven within 15 minutes on an account that has one',
+        'confirmedSecondFactor()',
+        servedRouteOf(this.#auth),
       );
     }
   }

@@ -1,3 +1,4 @@
+import { redactText } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 
 /** The names an app guard stamps: the session guard and the token guard of the app. A package guard can have neither name. */
@@ -16,6 +17,24 @@ export const refuse = (message: string): never => {
 };
 
 /**
+ * A refusal for a call that needs a middleware the route lacks (error A13). `route` is {@link RequestGuard.describeRoute}, `undefined`
+ * outside a request. See docs/errors.md#server-error-codes.
+ */
+export function missingMiddleware(call: string, needs: string, middleware: string, route: string | undefined): Error {
+  return new Error(
+    withCode('A13', `${call} needs ${needs} — put the route${route === undefined ? '' : ` ${route}`} behind ${middleware}.`),
+  );
+}
+
+/** The part of a route definition the label of {@link RequestGuard.describeRoute} reads. */
+type ServedRoute = {
+  readonly methods: readonly string[];
+  readonly path: string;
+  readonly routeName: string | undefined;
+  readonly generatedFrom?: ServedRoute | undefined;
+};
+
+/**
  * The guard a request's route acts for, set by the first middleware that signs a user in or checks one (`authenticate()` stamps
  * `web`, `authenticate('api')` `api`, a package guard's `authenticate()` its own name) and read by every middleware and the `Gate`
  * after it. Whoever reads it decides on the stamp, so a sudo window or a policy of one guard never opens a route of another; a package guard's
@@ -29,6 +48,7 @@ export class RequestGuard {
   #authenticated: string | undefined;
   /** The guards whose policies decided on this request while the route had no stamp. */
   readonly #judged = new Set<string>();
+  #served: ServedRoute | undefined;
 
   // The container builds a class nobody bound, on its own and for every caller: a gate and a middleware would each get an empty stamp and
   // every check would open. So only `bindRequestGuard()` can make one, and an unbound `RequestGuard` fails where it is asked for.
@@ -37,6 +57,24 @@ export class RequestGuard {
       throw new TypeError(
         'RequestGuard is made by the container binding of the auth package only: register AuthServiceProvider (or a package guard) to bind it.',
       );
+  }
+
+  /** The route the router dispatched this request to; only the declared route is ever described, never the request's own path or query. */
+  served(route: ServedRoute): void {
+    this.#served = route;
+  }
+
+  /**
+   * The served route as the code declares it (methods, pattern with secrets masked, name), or `undefined` outside a request. Never the
+   * request's path, query or parameters: an error message reaches logs and reporters, and those can carry tokens.
+   */
+  describeRoute(): string | undefined {
+    const served = this.#served;
+
+    if (served === undefined) return undefined;
+    const shown = served.generatedFrom ?? served;
+
+    return `${shown.methods.join('|')} ${redactText(shown.path)}${shown.routeName ? ` (${shown.routeName})` : ''}`;
   }
 
   /** The guard of the route, or `undefined` while no middleware has named one. */

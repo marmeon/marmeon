@@ -296,6 +296,7 @@ const routes = openRoutes((Route) => {
     .middleware(twoFactor({ setup: 'test.setup', verify: 'test.verify', maxAge: { minutes: 1 } }))
     .post('/area-fresh', Page);
   Route.middleware(authenticate()).middleware(confirmedPassword()).post('/sudo', Page);
+  Route.middleware(authenticate()).post('/x/:method', PasskeyController);
   Route.post('/tf/challenge', ChallengeController);
 });
 
@@ -479,7 +480,10 @@ describe('Passkeys: registering', () => {
     const booted = await boot();
     const guest = booted.browser();
 
-    expect(await guest.pk('options')).toMatchObject({ thrown: expect.stringContaining('needs a signed-in user') });
+    expect(await guest.pk('options')).toEqual({
+      thrown:
+        '[marmeon:A13] passkeys.registrationOptions() needs a signed-in user — put the route POST /pk/:method behind authenticate().',
+    });
   });
 
   it('asks the password in the same form for the first factor', async () => {
@@ -2011,8 +2015,13 @@ describe('Passkeys: as a step-up', () => {
     const booted = await boot();
     const b = booted.browser();
 
-    expect(await b.pk('step-up-options')).toMatchObject({ thrown: expect.stringContaining('signed-in user') });
-    expect(await b.pk('step-up', { passkey: { id: 'x' } })).toMatchObject({ thrown: expect.stringContaining('signed-in user') });
+    expect(await b.pk('step-up-options')).toEqual({
+      thrown:
+        '[marmeon:A13] passkeys.stepUpOptions() needs a signed-in user — put the route POST /pk/:method behind authenticate().',
+    });
+    expect(await b.pk('step-up', { passkey: { id: 'x' } })).toEqual({
+      thrown: '[marmeon:A13] twoFactor.stepUp() needs a signed-in user — put the route POST /pk/:method behind authenticate().',
+    });
   });
 
   it('keeps the purposes apart, in both directions within one session', async () => {
@@ -2266,6 +2275,36 @@ describe('Passkeys: changing the factors of an account that has one', () => {
     expect(await b.pk('remove', { id: 1, password: 'secret' })).toMatchObject(needsProof);
     expect(await b.pk('release', { id: 2, password: 'secret' })).toMatchObject(needsProof);
     expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(2);
+  });
+
+  it('names the call, the missing middleware and the route in the error of a removal that lacks a confirmation or a proof', async () => {
+    const booted = await boot();
+    const { b } = await enrolled(booted);
+
+    await b.pk('forget-confirmed');
+    expect(await b.pk('remove', { id: 1, password: 'secret' })).toEqual({
+      thrown:
+        '[marmeon:A13] passkeys.remove() needs a recent confirmation (a password or a passkey) — put the route POST /pk/:method behind confirmedPassword().',
+    });
+    await b.pk('set-confirmed', { value: Math.floor(Date.now() / 1000) });
+    await b.pk('forget-proof');
+    expect(await b.pk('remove', { id: 1, password: 'secret' })).toEqual({
+      thrown:
+        '[marmeon:A13] passkeys.remove() needs a second factor proven within 15 minutes on an account that has one — put the route POST /pk/:method behind confirmedSecondFactor().',
+    });
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(1);
+  });
+
+  it('names a route that has authenticate() but not confirmedPassword() as the one to change', async () => {
+    const booted = await boot();
+    const { b } = await enrolled(booted);
+
+    await b.pk('forget-confirmed');
+    expect(await b.send('/x/remove', { id: 1, password: 'secret' })).toEqual({
+      thrown:
+        '[marmeon:A13] passkeys.remove() needs a recent confirmation (a password or a passkey) — put the route POST /x/:method behind confirmedPassword().',
+    });
+    expect(await rows(booted, PASSKEYS_TABLE)).toHaveLength(1);
   });
 
   it('allows all of it once a factor was proven lately, and the boundary is fifteen minutes', async () => {

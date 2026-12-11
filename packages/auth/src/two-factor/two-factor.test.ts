@@ -1398,6 +1398,22 @@ describe('TwoFactor: changing the factors of an account that has one', () => {
     expect(await b.tf('status')).toMatchObject({ settingUpTotp: false });
   });
 
+  it('names the missing confirmedPassword() and the route when the confirmation ran out', async () => {
+    const clock = new TestClock();
+
+    clock.freeze();
+    const booted = await boot({}, { clock });
+    const b = booted.browser();
+
+    await b.login();
+    clock.travel({ seconds: 901 });
+    expect(await b.tf('begin')).toEqual({
+      thrown:
+        '[marmeon:A13] twoFactor.begin() needs a recent confirmation (a password or a passkey) — put the route POST /tf/:method behind confirmedPassword().',
+    });
+    expect(await b.tf('status')).toMatchObject({ settingUpTotp: false });
+  });
+
   it('refuses to show a setup again, to make recovery codes and to turn the authenticator off', async () => {
     const booted = await boot();
     const { b } = await enable(booted);
@@ -1432,9 +1448,8 @@ describe('TwoFactor: changing the factors of an account that has one', () => {
 
     await setProof(b, secondsAgo(25 * 3600));
     expect(await b.tf('recent-proof')).toMatchObject({
-      thrown: expect.stringContaining(
-        "twoFactor.requireRecentProof('changeEmail') needs a second factor proven within 15 minutes",
-      ),
+      thrown:
+        "[marmeon:A13] twoFactor.requireRecentProof('changeEmail') needs a second factor proven within 15 minutes on an account that has one — put the route POST /tf/:method behind confirmedSecondFactor().",
     });
     await setProof(b, secondsAgo(60));
     expect(await b.tf('recent-proof')).toEqual({ ok: true });
@@ -1537,8 +1552,8 @@ describe('TwoFactor: turning off', () => {
   it('needs a signed-in user', async () => {
     const booted = await boot();
 
-    expect(await booted.browser().tf('disable', { password: 'secret' })).toMatchObject({
-      thrown: expect.stringContaining('signed-in user'),
+    expect(await booted.browser().tf('disable', { password: 'secret' })).toEqual({
+      thrown: '[marmeon:A13] twoFactor.disable() needs a signed-in user — put the route POST /tf/:method behind authenticate().',
     });
   });
 });

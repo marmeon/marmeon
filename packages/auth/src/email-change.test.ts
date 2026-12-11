@@ -293,7 +293,9 @@ describe('EmailChange.request()', () => {
     const first = await browser(1);
 
     world.factors = true; // after the sign-in: an account with a factor does not get past the login helper
-    expect((await first.request('new@example.com')).threw).toMatch(/second factor/);
+    expect((await first.request('new@example.com')).threw).toBe(
+      '[marmeon:A13] emailChange.request() needs a second factor proven within 15 minutes on an account that has one — put the route POST /act behind confirmedSecondFactor().',
+    );
     expect(await rows()).toEqual([]);
     expect(world.delivered).toEqual([]);
     await first.prove();
@@ -378,7 +380,9 @@ describe('EmailChange.request()', () => {
     const { browser, rows } = await boot();
     const nobody = await browser(0);
 
-    expect((await nobody.request('new@example.com')).threw).toMatch(/needs a signed-in user/);
+    expect((await nobody.request('new@example.com')).threw).toBe(
+      '[marmeon:A13] emailChange.request() needs a signed-in user — put the route POST /act behind authenticate().',
+    );
     expect((await nobody.confirm('1', 'x'.repeat(43))).threw).toMatch(/needs a signed-in user/);
     expect(await rows()).toEqual([]);
   });

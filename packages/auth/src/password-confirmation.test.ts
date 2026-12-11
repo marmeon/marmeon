@@ -71,6 +71,10 @@ class Act extends Controller {
           await this.#auth.updatePassword('a new password');
 
           return { ok: true };
+        case 'end-sign-in':
+          await this.#auth.endSignIn('x');
+
+          return { ok: true };
         case 'who':
           return { id: (await this.#auth.user())?.id ?? null };
         default:
@@ -83,7 +87,7 @@ class Act extends Controller {
 }
 
 const routes = openRoutes((Route) => {
-  Route.post('/act/:action', Act);
+  Route.post('/act/:action', Act).name('act');
 });
 
 async function boot() {
@@ -164,10 +168,27 @@ describe('Auth: a new password needs a fresh proof', () => {
     const before = users.hash;
 
     expect(await stolen.act('password')).toEqual({
-      threw: expect.stringMatching(/updatePassword\(\) needs a recent confirmation.*confirmedPassword\(\)/s),
+      threw:
+        '[marmeon:A13] auth.updatePassword() needs a recent confirmation (a password or a passkey) — put the route POST /act/:action (act) behind confirmedPassword().',
     });
     expect(users.hash).toBe(before);
     expect(users.key).toBeNull();
+  });
+
+  it('names the missing middleware and the declared route, never the request path or query, when a sign-in is ended', async () => {
+    const { browser } = await boot();
+    const stolen = browser();
+    const token = 'ab'.repeat(20);
+
+    await stolen.act('as');
+    expect(await stolen.act(`end-sign-in?token=${token}`)).toEqual({
+      threw:
+        '[marmeon:A13] auth.endSignIn() needs a recent confirmation (a password or a passkey) — put the route POST /act/:action (act) behind confirmedPassword().',
+    });
+    expect(await browser().act(`end-sign-in?token=${token}`)).toEqual({
+      threw:
+        '[marmeon:A13] auth.endSignIn() needs a signed-in user — put the route POST /act/:action (act) behind authenticate().',
+    });
   });
 
   it('changes it after the password was confirmed', async () => {

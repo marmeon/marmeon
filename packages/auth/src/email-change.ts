@@ -2,7 +2,8 @@ import { RateLimiter } from '@marmeon/cache';
 import { Clock, commitAnyway, err, EventDispatcher, ok, type Result } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { Session } from '@marmeon/session';
-import { ACCOUNT_STILL_CLAIMED, Auth, CLAIM_ACCOUNT, VERIFIED_SESSION_KEY } from './auth.ts';
+import { ACCOUNT_STILL_CLAIMED, Auth, CLAIM_ACCOUNT, servedRouteOf, VERIFIED_SESSION_KEY } from './auth.ts';
+import { missingMiddleware } from './guard-stamp.ts';
 import { claimTransaction, readCommittedTransaction, refuseInTransaction } from './mysql.ts';
 import { AuthConfig } from './config.ts';
 import { EmailChangeStore } from './email-changes.ts';
@@ -103,7 +104,7 @@ export class EmailChange {
 
   /**
    * Asks for `email` as the signed-in user's address. Throws without a signed-in user, and where the account has a second factor that
-   * this session did not prove within fifteen minutes (put the route behind `confirmedSecondFactor()`). The password is checked by
+   * this session did not prove within fifteen minutes (error A13: put the route behind `confirmedSecondFactor()`). The password is checked by
    * `Auth.checkPassword()`, so a wrong one counts against the throttle and the `err` is its.
    *
    * With private registration (the default) the change is stored and `deliver` called in one transaction — the same two steps for a free
@@ -131,8 +132,11 @@ export class EmailChange {
         APP_GUARD_NAMES,
       )
     ) {
-      throw new Error(
-        'emailChange.request() needs a second factor proven within 15 minutes on an account that has one — put the route behind confirmedSecondFactor().',
+      throw missingMiddleware(
+        'emailChange.request()',
+        'a second factor proven within 15 minutes on an account that has one',
+        'confirmedSecondFactor()',
+        servedRouteOf(this.#auth),
       );
     }
 
@@ -265,7 +269,8 @@ export class EmailChange {
   async #requireUser(method: string) {
     const user = await this.#auth.user();
 
-    if (!user) throw new Error(`emailChange.${method}() needs a signed-in user — put the route behind authenticate().`);
+    if (!user)
+      throw missingMiddleware(`emailChange.${method}()`, 'a signed-in user', 'authenticate()', servedRouteOf(this.#auth));
 
     return user;
   }
