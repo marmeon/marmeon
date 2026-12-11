@@ -184,6 +184,7 @@ interface Modules {
   readonly requireMysqlTables: (typeof import('@marmeon/database/internal'))['requireMysqlTables'];
   readonly retryDeadlock: (typeof import('@marmeon/database/internal'))['retryDeadlock'];
   readonly transactionConnectionKey: (typeof import('@marmeon/database/internal'))['transactionConnectionKey'];
+  readonly withinTransactionLevel: (typeof import('@marmeon/database/internal'))['withinTransactionLevel'];
 }
 type ModuleCache = { modules?: Promise<Modules> };
 type Used = DatabaseQueueConnection & Modules;
@@ -198,6 +199,7 @@ function modulesOf(cache: ModuleCache): Promise<Modules> {
       requireMysqlTables: internal.requireMysqlTables,
       retryDeadlock: internal.retryDeadlock,
       transactionConnectionKey: internal.transactionConnectionKey,
+      withinTransactionLevel: internal.withinTransactionLevel,
     }),
   ));
 }
@@ -2060,6 +2062,11 @@ export class DatabaseQueueDriver implements QueueDriver {
    * What a plugin starts in the call chain of the unit while the savepoint is open, on this connection, ends inside the savepoint, or is taken
    * back with it. Statements the unit sends while a child that nobody awaited is still sending are not ordered with it: a refusal of the child's unit
    * takes them back.
+   * Through `using(trx)` the savepoint is the database connection's own level (`marmeon_savepoint_<n>`, set and ended by the driver, not seen by plugins).
+   * A commit of the transaction around it (or of a nested level) while the unit runs sends nothing, rolls the transaction back and throws D24, and the unit
+   * keeps nothing; a rollback ends silently, and what the unit sends afterwards is refused. If the transaction ended before the savepoint was set, the unit is
+   * refused and writes nothing. A transaction opened beside the unit, or a unit started beside a nested transaction() it is not inside, is refused too.
+   * A transaction of no Marmeon driver gets a savepoint of the queue's own, which Marmeon cannot guard.
    */
   async #within<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
     // Every write of batches, flows and results goes through here.
@@ -2094,26 +2101,41 @@ export class DatabaseQueueDriver implements QueueDriver {
     const { db: handle } = connection;
 
     if (!connection.inTransaction?.() || !isTransaction(handle)) return handle.transaction().execute((trx) => work(trx));
-    const { sql, db } = await use(async () => connection, this.#cache);
+    const { sql, db, withinTransactionLevel } = await use(async () => connection, this.#cache);
 
     return ordered(this.#handleKey(handle), async (hold) => {
-      const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
+      const inside = async (): Promise<R> => {
+        try {
+          const done = await work(db);
 
-      await sql`savepoint ${name}`.execute(db);
-      try {
-        const done = await work(db);
+          // What a plugin started in the call chain without waiting for it ends inside this level, or is taken back with it.
+          await settleChildren(hold);
 
-        // What a plugin started in the call chain without waiting for it ends inside this savepoint, or is taken back with it.
-        await settleChildren(hold);
-        await sql`release savepoint ${name}`.execute(db);
+          return done;
+        } catch (error) {
+          await settleChildren(hold);
+          throw error;
+        }
+      };
+      // A transaction of no Marmeon driver: Marmeon cannot see or refuse its commit, so the unit gets a savepoint of the queue's own.
+      const raw = async (): Promise<R> => {
+        const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
 
-        return done;
-      } catch (error) {
-        await settleChildren(hold);
-        // The outer transaction goes on, so the work is taken back; a failure of the rollback itself leaves the original error the one that is thrown.
-        await sql`rollback to savepoint ${name}`.execute(db).catch(() => {});
-        throw error;
-      }
+        await sql`savepoint ${name}`.execute(db);
+        try {
+          const done = await inside();
+
+          await sql`release savepoint ${name}`.execute(db);
+
+          return done;
+        } catch (error) {
+          // The outer transaction goes on, so the work is taken back; a failure of the rollback itself leaves the original error the one that is thrown.
+          await sql`rollback to savepoint ${name}`.execute(db).catch(() => {});
+          throw error;
+        }
+      };
+
+      return withinTransactionLevel(handle, inside, raw);
     });
   }
 
