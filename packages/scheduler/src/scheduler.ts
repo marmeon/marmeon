@@ -563,7 +563,7 @@ export class Scheduler {
   }
 
   /**
-   * Gives `lock` back after a stop or a failed request. A store that fails here leaves it until it expires: the log says so,
+   * Gives `lock` back after a stop, a failed request or a run. A store that fails here leaves it until it expires: the log says so,
    * and a logger that throws changes nothing.
    */
   async #free(lock: Lock): Promise<void> {
@@ -792,7 +792,7 @@ export class Scheduler {
           } finally {
             if (overlap) {
               this.#held.delete(overlap);
-              await overlap.release();
+              await this.#free(overlap);
             }
           }
         } catch (error) {
