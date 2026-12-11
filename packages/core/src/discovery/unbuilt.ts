@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { DiscoveryError } from './error.ts';
-import { inNodeModules, NOT_SHOWN, shownPath } from './resolve.ts';
+import { inNodeModules, installedPathText } from './resolve.ts';
 
 /**
  * Whether `file` is not there: only a missing entry (`ENOENT`) counts, any other failure is left to the read that follows.
@@ -77,7 +77,7 @@ function fromRoot(root: string, path: string): string {
 
 /** The path as written when it is path-shaped; the path of a package is foreign text. */
 function shownFile(path: string): string {
-  return shownPath(path) === NOT_SHOWN ? NOT_SHOWN : path;
+  return installedPathText(path);
 }
 
 /** Written as is when safe to paste into a shell, otherwise in single quotes. */

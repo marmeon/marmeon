@@ -260,6 +260,49 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     worklist.push({ home, declared, ref });
   };
 
+  // The entry pairs of a package and the classes each exports, read once per package: a class without a JavaScript file for its
+  // declaration asks for them, and a package of many subpaths and classes would otherwise read them once per class. A failure is kept
+  // with the pair (or the package), so the class that asks gets it.
+  const pairsOf = new Map<
+    string,
+    readonly { readonly entry: EntryPair; readonly exported: ReadonlySet<string> | Error }[] | Error
+  >();
+  const entriesOf = (pkg: FoundPackage) => {
+    let pairs = pairsOf.get(pkg.dir);
+
+    if (pairs) return pairs;
+
+    try {
+      const seenPairs = new Set<string>();
+      const list: { entry: EntryPair; exported: ReadonlySet<string> | Error }[] = [];
+
+      for (const subpath of exportedSubpaths(pkg)) {
+        const entry = searchedEntries(pkg, subpath, conditions);
+
+        // A types file that is missing exports nothing; any other failure to read it stays a failure of the answer.
+        if (!entry || isMissingFile(entry.types) || seenPairs.has(`${entry.js}\0${entry.types}`)) continue;
+        seenPairs.add(`${entry.js}\0${entry.types}`);
+
+        try {
+          list.push({
+            entry,
+            exported: new Set([...reader.read(entry.types, pkg).exports.values()].map((one) => `${one.file}#${one.name}`)),
+          });
+        } catch (cause) {
+          list.push({ entry, exported: cause as Error });
+        }
+      }
+
+      pairs = list;
+    } catch (cause) {
+      pairs = cause as Error;
+    }
+
+    pairsOf.set(pkg.dir, pairs);
+
+    return pairs;
+  };
+
   /** Records the injection list of the class `location` of `pkg`, or why it has none. */
   const derive = (pkg: FoundPackage, location: Location, params: readonly ParamInfo[], target: ExportRef, entry: EntryPair) => {
     const required = params.slice(0, firstOptional(params));
@@ -270,19 +313,19 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     const found = (...args: Parameters<typeof enqueue>) => void resolved.push(args);
     let scripted: ScriptFolder | undefined;
     const script = () =>
-      (scripted ??= scriptFolder(pkg.dir, location.file, entry, () =>
-        exportedSubpaths(pkg).flatMap((subpath) => {
-          const other = searchedEntries(pkg, subpath, conditions);
+      (scripted ??= scriptFolder(pkg.dir, location.file, entry, () => {
+        const pairs = entriesOf(pkg);
+        const key = `${location.file}#${location.name}`;
 
-          // A types file that is missing exports nothing; any other failure to read it stays a failure of the answer.
-          if (!other || (other.js === entry.js && other.types === entry.types) || isMissingFile(other.types)) return [];
-          const exported = [...reader.read(other.types, pkg).exports.values()].some(
-            (one) => one.file === location.file && one.name === location.name,
-          );
+        if (pairs instanceof Error) throw pairs;
 
-          return exported ? [other] : [];
-        }),
-      ));
+        return pairs.flatMap(({ entry: other, exported }) => {
+          if (other.js === entry.js && other.types === entry.types) return [];
+          if (exported instanceof Error) throw exported;
+
+          return exported.has(key) ? [other] : [];
+        });
+      }));
 
     try {
       const inject = required.map((param): ExportRef => {
@@ -998,44 +1041,60 @@ const LINK_DIGEST = 'link';
 /** The folder discovery takes the importing file of a declaration to lie in, or why it takes none. */
 type ScriptFolder = { readonly folder: string } | { readonly refused: 'link' | 'unresolved' | 'pairs' };
 
-/** `service.d.ts` stands for `service.js`, `.d.mts` for `.mjs`, `.d.cts` for `.cjs`; any other declaration file stands for none. */
-function standInName(declaration: string): string | undefined {
+/**
+ * The names of the JavaScript files a declaration file stands for: `service.d.ts` for `service.js`, `service.mjs` or `service.cjs`,
+ * whichever of them exist (a build with `.mjs` or `.cjs` files writes `.d.ts` beside them); `.d.mts` for `.mjs`, `.d.cts` for `.cjs`.
+ * Any other declaration file stands for none.
+ */
+function standInNames(declaration: string): readonly string[] {
   const match = /^(.+)\.d\.([cm]?)ts$/.exec(basename(declaration));
 
-  return match ? `${match[1]}.${match[2]}js` : undefined;
+  if (!match) return [];
+
+  return match[2] === '' ? [`${match[1]}.js`, `${match[1]}.mjs`, `${match[1]}.cjs`] : [`${match[1]}.${match[2]}js`];
 }
 
 /**
- * The folder of the JavaScript file that `declaration` stands for, or why none can be told. The file is looked for where a build with
- * `declarationDir` puts it (the folder of the types entry becomes the folder of the JS entry: `dist/types/svc/service.d.ts` is looked up
- * from `dist/esm/svc`), then beside the declaration. A file that is a link counts with the folder of its target. `backed` is true when
- * such a file was found. Without one (JS bundled into the entry), the folder of the JS entry is taken and `backed` is false.
+ * The folder of the JavaScript file that `declaration` stands for (see {@link standInNames}), or why none can be told. The file is looked
+ * for where a build with `declarationDir` puts it (the folder of the types entry becomes the folder of the JS entry:
+ * `dist/types/svc/service.d.ts` is looked up from `dist/esm/svc`), then beside the declaration. A file that is a link counts with the
+ * folder of its target. `backed` is true when such a file was found. Without one (JS bundled into the entry), the folder of the JS entry is
+ * taken and `backed` is false. Files of one place that lie in different folders (links) leave the folder unresolved.
  */
 function standInFolder(
   pkgDir: string,
   declaration: string,
   entry: EntryPair,
 ): { readonly folder: string; readonly backed: boolean } | { readonly refused: 'link' | 'unresolved' } {
-  const name = standInName(declaration);
+  const names = standInNames(declaration);
 
   try {
-    if (name !== undefined) {
-      const mirror = resolvePath(dirname(entry.js), relative(dirname(entry.types), dirname(declaration)), name);
-      const beside = join(dirname(declaration), name);
-      const judged = [...new Set([mirror, beside])].map((file): { folder?: string; refused?: 'link' } => {
-        // A mirror outside the package is no file of it; a link that leaves it, dangles or loops, or a folder that cannot be read, is refused.
-        if (!belongsTo(pkgDir, file)) return {};
-        if (!entryInside(pkgDir, file)) return { refused: 'link' };
-        if (!isFile(file)) return {};
+    if (names.length > 0) {
+      const mirror = resolvePath(dirname(entry.js), relative(dirname(entry.types), dirname(declaration)));
+      const places = [...new Set([mirror, dirname(declaration)])].map((dir) => {
+        const folders = new Set<string>();
 
-        return { folder: dirname(realpathSync.native(file)) };
+        for (const name of names) {
+          const file = join(dir, name);
+
+          // A mirror outside the package is no file of it; a link that leaves it, dangles or loops, or a folder that cannot be read, is refused.
+          if (!belongsTo(pkgDir, file)) continue;
+          if (!entryInside(pkgDir, file)) return { refused: 'link' as const };
+          if (isFile(file)) folders.add(dirname(realpathSync.native(file)));
+        }
+
+        return { folders };
       });
-      const refused = judged.find((one) => one.refused)?.refused;
+      const refused = places.find((place) => 'refused' in place);
 
-      if (refused) return { refused };
-      const present = judged.find((one) => one.folder !== undefined);
+      if (refused) return { refused: refused.refused! };
+      const present = places.find((place) => place.folders !== undefined && place.folders.size > 0);
 
-      if (present) return { folder: present.folder!, backed: true };
+      if (present?.folders) {
+        if (present.folders.size > 1) return { refused: 'unresolved' };
+
+        return { folder: [...present.folders][0]!, backed: true };
+      }
     }
 
     return { folder: dirname(realpathSync.native(entry.js)), backed: false };
@@ -1279,7 +1338,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
             if (!hasPackageJson) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: Node uses ${shownIn(pkg, near.at, limit)} for "${packageName}", which has no package.json; discovery does not follow it.`,
+                `Cannot inject ${where}: Node uses ${shownIn(pkg, near.at, limit)} for ${shownName(packageName)}, which has no package.json; discovery does not follow it.`,
               );
             }
 

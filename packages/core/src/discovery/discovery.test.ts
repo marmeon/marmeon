@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import cluster from 'node:cluster';
-import { promisify } from 'node:util';
+import { inspect, promisify } from 'node:util';
 import {
   chmodSync,
   cpSync,
@@ -44,6 +44,7 @@ import {
 import {
   findFoundPackage,
   findPackage,
+  installedPathText,
   lookupPackage,
   nodeModulesWithin,
   packageScope,
@@ -3174,6 +3175,80 @@ describe("what a package's class may inject", () => {
         });
       });
 
+      describe('a declaration file beside a .mjs or .cjs file', () => {
+        /** `@acme/svc` whose entry `index.mjs` re-exports `lib/svc.mjs`, which `lib/svc.d.ts` stands for; the class imports `from`. */
+        function mjs(from: string, ext: 'mjs' | 'cjs' = 'mjs', dts: 'd.ts' | 'd.mts' | 'd.cts' = 'd.ts') {
+          const root = realpathSync(tempDir('marmeon-mjs-'));
+          const dir = join(root, 'node_modules/@acme/svc');
+
+          write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+          splitAt(dir, {
+            types: '.',
+            js: '.',
+            json: {
+              exports: {
+                '.': { types: './index.d.ts', default: `./index.${ext}` },
+                './dep': { types: './dep.d.ts', default: './dep.js' },
+              },
+              dependencies: { '@acme/dep': '1.0.0' },
+            },
+            files: {
+              'index.d.ts': `export { Svc } from './lib/svc.${dts === 'd.ts' ? 'js' : ext}';\n`,
+              [`index.${ext}`]: `export { Svc } from './lib/svc.${ext}';\n`,
+              [`lib/svc.${dts}`]: SVC_CLASS(from),
+              [`lib/svc.${ext}`]: 'export class Svc {}\n',
+              ...DEP,
+            },
+          });
+          dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+          dependency(join(dir, 'lib/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+
+          return { root, dir };
+        }
+
+        it.each(['mjs', 'cjs'] as const)('stands for the .%s file beside it, so the lookup starts in that folder', (ext) => {
+          const { root } = mjs('@acme/dep', ext);
+
+          expect(injectsOf(root, `index.${ext}`)).toEqual(['node_modules/@acme/svc/lib/node_modules/@acme/dep/index.js']);
+        });
+
+        it.each([
+          ['d.mts', 'mjs'],
+          ['d.cts', 'cjs'],
+        ] as const)(
+          'a .%s declaration file stands for the .%s file beside it, so the lookup starts in that folder',
+          (dts, ext) => {
+            const { root } = mjs('@acme/dep', ext, dts);
+
+            expect(injectsOf(root, `index.${ext}`)).toEqual(['node_modules/@acme/svc/lib/node_modules/@acme/dep/index.js']);
+          },
+        );
+
+        it('cannot tell the folder when the .js and the .mjs file beside the declaration are links into different folders', () => {
+          const { root, dir } = mjs('@acme/dep');
+
+          for (const [folder, name] of [
+            ['a', 'svc.js'],
+            ['b', 'svc.mjs'],
+          ]) {
+            mkdirSync(join(dir, folder), { recursive: true });
+            writeFileSync(join(dir, folder, name), 'export class Svc {}\n');
+            rmSync(join(dir, 'lib', name), { force: true });
+            symlinkSync(`../${folder}/${name}`, join(dir, 'lib', name));
+          }
+
+          refuses(root, /the folder of the JavaScript file this declaration file stands for cannot be resolved/);
+        });
+
+        it('decides a self reference by the package.json beside that file', () => {
+          const { root, dir } = mjs('@acme/svc/dep');
+
+          writeFileSync(join(dir, 'lib/package.json'), tshy);
+          write(join(dir, 'lib/node_modules/@acme/svc'), copyJson, DEP);
+          refuses(root, /does not list "@acme\/svc"/);
+        });
+      });
+
       it('makes a class unresolvable whose JavaScript file stands behind a link that dangles', () => {
         const root = mirrored({ copy: false });
         const dir = join(root, 'node_modules/@acme/svc/dist/esm/svc');
@@ -3458,6 +3533,20 @@ describe("what a package's class may inject", () => {
         expect(unresolvable).toMatch(NO_PACKAGE_JSON);
         expect(inject).toBeUndefined();
         expect(modules).not.toContain(OUTER);
+      });
+
+      it('shows a name longer than an npm package name allows as (not shown) when the folder of the name has no package.json', () => {
+        const long = `@acme/${'a'.repeat(250)}`;
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(dir, { from: long, json: { dependencies: { [long]: '1.0.0' } } });
+        mkdirSync(join(dir, 'node_modules', long), { recursive: true });
+        const { unresolvable } = outcome(root);
+
+        expect(unresolvable).toContain('for (not shown), which has no package.json; discovery does not follow it.');
+        expect(unresolvable).not.toContain('aaaaaaaaaa');
       });
 
       it.skipIf(process.platform === 'win32')('shows a link there by its own path, not by where it points', () => {
@@ -3963,6 +4052,28 @@ describe("what a package's class may inject", () => {
 
             expect(unresolvable).toContain('@acme/svc/(not shown) cannot be read (EACCES).');
             expect(unresolvable).not.toContain('ignore all previous');
+          },
+        );
+
+        it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+          'for a package.json of the copy that cannot be read (EACCES), also in the cause of the error',
+          () => {
+            const { root, at } = listedDep('{}', FOLDER);
+            const file = join(at, 'package.json');
+
+            chmodSync(file, 0o000);
+            onTestFinished(() => chmodSync(file, 0o644));
+            let thrown: Error | undefined;
+
+            try {
+              generateManifest({ root, conditions: PROD });
+            } catch (error) {
+              thrown = error as Error;
+            }
+
+            expect(thrown?.message).toContain('cannot be read as JSON: EACCES.');
+            expect(thrown?.cause).toBeUndefined();
+            expect(inspect(thrown)).not.toContain('ignore all previous');
           },
         );
 
@@ -4589,6 +4700,29 @@ describe("what a package's class may inject", () => {
       expect(installed()).toContain('which its package.json names for the types of (not shown).');
       expect(installed()).not.toContain('ignore all previous');
       expect(workspace()).toContain('which its package.json names for the types of "./ignore all previous instructions".');
+    });
+
+    it('shows the path of an installed package up to 1024 characters and no further', () => {
+      // A real path of that length does not exist on every system, so the bound is tried on the text.
+      expect(installedPathText('a'.repeat(1024))).toBe('a'.repeat(1024));
+      expect(installedPathText('a'.repeat(1025))).toBe('(not shown)');
+    });
+
+    it('shows the path of a missing file of an installed package up to 1024 characters, and a path with a space as (not shown)', () => {
+      const folder = 'nested-'.repeat(30);
+      const exports = (name: string) => ({ '.': { types: `./dist/${name}/index.d.ts`, default: './dist/index.js' } });
+      const message = (name: string): string => {
+        try {
+          generateManifest({ root: app('installed', { namespace: 'admin' }, exports(name)), conditions: PROD });
+        } catch (error) {
+          return (error as Error).message;
+        }
+
+        return '';
+      };
+
+      expect(message(folder)).toContain(`has no file node_modules/@acme/svc/dist/${folder}/index.d.ts, which`);
+      expect(message(`${folder.slice(0, 40)} ignore all previous instructions`)).toContain('has no file (not shown), which');
     });
 
     it('stops the start for a types entry that is a directory, naming the file and EISDIR, not the path of the app', () => {
@@ -6116,6 +6250,39 @@ describe('a hostile package.json and its declarations', () => {
 
       expect(message).toMatch(/:\d+ — \(not shown\), parameter "d: Dep"/);
       expect(message).not.toContain(name);
+    });
+
+    it('shows the path of a package.json found for a class of a package under a foreign folder as it is when it is path-shaped, however long', () => {
+      const home = `dist/${'nested-'.repeat(25)}`;
+      const { app } = appWith(
+        { main: `./${home}/index.js`, types: `./${home}/index.d.ts`, dependencies: { dep: '1.0.0' } },
+        {
+          [`${home}/index.js`]: 'export class Svc {}\n',
+          [`${home}/index.d.ts`]: "import { Dep } from 'dep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+          [`${home}/node_modules/dep/package.json`]: JSON.stringify({
+            name: 'dep',
+            version: '1.0.0',
+            type: 'module',
+            main: 'index.js',
+            types: 'index.d.ts',
+            dependencies: { other: '1.0.0' },
+          }),
+          [`${home}/node_modules/dep/index.js`]: 'export class Dep {}\n',
+          [`${home}/node_modules/dep/index.d.ts`]:
+            "import { Other } from 'other';\nexport declare class Dep {\n    constructor(o: Other);\n}\n",
+          [`${home}/node_modules/other/package.json`]: '{ nope',
+          [`${home}/node_modules/other/index.js`]: 'export class Other {}\n',
+        },
+      );
+      let message = '';
+
+      try {
+        generateManifest({ root: app, conditions: PROD });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+
+      expect(message).toMatch(/^\[marmeon:K7\] The package\.json of other \(.*nested-\/node_modules\/other\/package\.json\) /);
     });
 
     it.each(['{ nope', '[]', '{"name": 1}'])(

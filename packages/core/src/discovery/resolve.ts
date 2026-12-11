@@ -93,6 +93,19 @@ export function shownPath(text: string): string {
   return /^[\w@./%?#\\+~=,-]{1,128}[ \p{Cc}]?$/u.test(text) ? `"${text}"` : NOT_SHOWN;
 }
 
+/**
+ * Whether `text` is path-shaped for an installed package: the characters of {@link shownPath}, up to 1024 of them. A pnpm store path
+ * (`node_modules/.pnpm/@scope+name@1.2.3_peer…/node_modules/@scope/name/…`) is often longer than 128, and a copy cannot be told apart without it.
+ */
+function shownInstalledPath(text: string): boolean {
+  return /^[\w@./%?#\\+~=,-]{1,1024}[ \p{Cc}]?$/u.test(text);
+}
+
+/** `text` as `shownFile` and `installedLabel` write a path of an installed package: as it is when path-shaped, else {@link NOT_SHOWN}. */
+export function installedPathText(text: string): string {
+  return shownInstalledPath(text) ? text : NOT_SHOWN;
+}
+
 /** A valid npm package name (older ones have capitals) — never a path, so a name from a manifest cannot walk out of `node_modules`. */
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
 
@@ -136,7 +149,7 @@ export function inNodeModules(path: string): boolean {
 function installedLabel(limit: string, path: string): string {
   const shown = path === limit || isInside(limit, path) ? relative(limit, path).split(sep).join('/') : path;
 
-  return shownPath(shown) === NOT_SHOWN ? NOT_SHOWN : shown;
+  return installedPathText(shown);
 }
 
 /** The folder that holds the outermost `node_modules` `dir` lies in; `dir` itself when it lies in none. */
@@ -369,7 +382,8 @@ function readPackage(name: string, candidate: string, lenient = false, shown?: s
     );
 
     // The SyntaxError holds the text of the file and causes get printed: only an error of the file system stays as the cause.
-    throw cause instanceof SyntaxError ? new Error(message) : new Error(message, { cause });
+    // With `shown` the path is hidden on purpose, and the error of the file system names it in full: only the code stays.
+    throw cause instanceof SyntaxError || shown !== undefined ? new Error(message) : new Error(message, { cause });
   }
 
   if (json === undefined) {
