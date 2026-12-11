@@ -154,6 +154,11 @@ substitute: the flag reaches that one process and none of its children, and `mar
   `marmeon build` stops with a message that names `@acme/status-board`, the missing `dist/index.d.ts` and
   `marmeon package:build packages/status-board` ([build packages before the app](#build-packages-before-the-app)). With the build,
   `pnpm start` answers `{"origin":"dist", …}`.
+- **`route:types` reads `dist/` without the variable.** Run it as `pnpm marmeon route:types`, also with `--check`. Called bare, it
+  loads the package's `dist/` as `build` does, and writes `bootstrap/routes.ts` from the routes of the last package build. Without a
+  `dist/` it stops with the same message as `build`: `Could not start the application: [marmeon:K7] @acme/status-board has no file …`, naming `marmeon package:build packages/status-board`. `marmeon dev` and
+  `marmeon build` run `route:types` themselves, with the environment they got, so `pnpm marmeon dev` writes the file from the source
+  and `pnpm build` from `dist/`.
 - **A forgotten variable runs a stale `dist/` and says nothing.** `marmeon dev` without it loads the package's `dist/`, the build of the last
   time you made one. The page above then answers `dist`, and the output has no warning. Without a `dist/` the same call stops with
   `Could not start the application`.

@@ -1694,7 +1694,7 @@ names the guard's remember-me cookie; the session cookie is the one every guard 
 A guard has no API tokens, no change of address and no e-mail confirmation, and its streams are not part of the live package's
 audience. Two-factor authentication is there when the guard is defined with `twoFactor` ([for a guard of a package](two-factor-authentication.md#for-a-guard-of-a-package)); passkeys are there when it is defined with `passkeys` as well ([for a guard of a package](passkeys.md#for-a-guard-of-a-package)). A service that ends a guard's sessions
 (`end()`) never touches the app's `sessions` rows, tokens or links: it ends the guard's own sign-ins, replaces the account's
-session key and tells the live streams of the guard's account. Ending the sessions of every account of a guard
+session key and announces the account's end, which closes none of the guard's streams, since they are not part of the audience. Ending the sessions of every account of a guard
 (`endEveryone()`) is not available yet: the guard's `AccountSessions` has no such method, and calling it anyway throws.
 
 Two things stay with you. The framework cannot see whether the `UserProvider` of a package reads a table of its own, so a
@@ -1870,7 +1870,7 @@ the API tokens once the app has a `UserProvider`, the change-of-address links wh
 or contains the `TwoFactorStore`, and the passkeys with the `PasskeyServiceProvider`. A store of your own keeps its own table, and
 readiness waits for none of ours: an app that wants no reset links or no API tokens binds a store of its own for them
 (`container.singleton(AccessTokenStore, MyTokens)`), because with a `UserProvider` the default stores count as used. Readiness is also red
-while a column that holds a secret (`token_hash`, `validator_hash`, `secret`, `code_hash`) lacks its `secret()` mark, as in a table made by hand.
+while a column that holds a secret (`token_hash`, `validator_hash`, `secret`, `code_hash`) is left without its `secret()` mark by the migrations.
 
 From 0.3 there is no automatic way to the tables of the starter kit and to `sign_ins`; see the [upgrade guide](../UPGRADING.md).
 

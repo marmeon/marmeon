@@ -119,6 +119,23 @@ The provider reads it from `app.modules`. A setting of the whole app goes into `
 `phase` and `override` belong to the options of `createApplication()`. The same works for the framework's other extensible types, such as `SharedProps` of
 `@marmeon/http/page` for a prop on every page.
 
+A package can also declare a flash message, in `FlashData` of `@marmeon/http/page`, where an app declares its own
+([flash data](responses.md#flash-data-and-flash-messages)). Put the declaration in the package's entry, next to its exports, so the
+types the app loads carry it:
+
+```ts title="src/index.ts"
+declare module '@marmeon/http/page' {
+  interface FlashData {
+    'status.toast': { kind: 'success' | 'error'; message: string };
+  }
+}
+```
+
+Every key of the app and of the packages it uses lands in this one interface, so prefix the key with the package's name or topic
+(`status.toast`, not `toast`). Two declarations of one key with different types fail the app's type check with `TS2717`. Once
+a package declares a key, a flash key that nobody declared is a compile error, the app's own among them: without any declaration
+every string is allowed. An app that flashes its own keys declares them next to the package's.
+
 A page name with `::` (`package::Page`) belongs to a package: an app's page files may not contain it, and
 `marmeon route:types` fails when one does (see [where pages live](pages.md#where-pages-live)).
 
