@@ -329,7 +329,8 @@ export class DatabaseSignIns extends SignInStore {
   async endEveryone(): Promise<number> {
     const db = this.#db();
 
-    // MySQL: the plain delete scans the table in primary-key order, the order in which `endAll()` locks, and MySQL refuses a subquery on the table a statement writes.
+    // MySQL: the plain delete scans the table in primary-key order, the order of rows `endAll()` uses too, but it takes each row before its `user_id` index entry while `endAll()` takes the
+    // index entry first, so the two can still deadlock and InnoDB rolls one side back. MySQL refuses a subquery on the table a statement writes.
     if (onMysql(this.#connections)) return Number((await db.deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
 
     // Other drivers: the ids are locked in id order, like the per-account deletes do on Postgres.
@@ -664,7 +665,9 @@ export class DatabaseSignIns extends SignInStore {
   /**
    * Runs `read` for the row of a remember-me selector so that MySQL takes the row lock (by its primary key) first: the id is read plainly through the selector index, and
    * `read(id)` then locks or deletes by that id, with the selector still in its conditions. A locking read or a delete through the selector index takes that index's record
-   * first and the row second; `#removeAllOf` locks the rows first and needs the index records when it deletes, so the two would deadlock.
+   * first and the row second; the deletes that follow (`end()`, `forgetToken()`) take the row first and its index records when they delete, so those two orders are opposite to the
+   * locking read of `#removeAllOf`, which takes the `user_id` index entry first and the row second. A transaction that locked a sign-in and then deletes it can deadlock with the end of the
+   * account's sign-ins at any isolation level.
    * The lookup takes no lock below SERIALIZABLE; at REPEATABLE READ inside a transaction of the app it reads that transaction's snapshot. At SERIALIZABLE it share-locks the selector's
    * index record, so there the two orders meet again. Inside a transaction of the app a lookup that finds nothing (a token written after the snapshot) runs `read(undefined)`, the
    * read through the selector, which takes the index record first again. Where the orders meet, InnoDB rolls one side back: a transaction of the app, or the end of the account's sign-ins. The revocation after a copied cookie (`#removeAllOf`)
@@ -690,22 +693,21 @@ export class DatabaseSignIns extends SignInStore {
   /**
    * Deletes every sign-in of the user in one step and answers the ids it deleted, so that of two requests removing the same row only one finds its id.
    * Postgres and MySQL lock the user's rows in id order before they delete them (SQLite has one writer and no row locks). Postgres locks in the order its plan delivers the rows, and after an update a sequential scan (the pruning's) and an
-   * index scan deliver one account's rows in opposite order; so one statement selects the ids `for update` in id order and deletes those; `keep` is left out of the selection there.
+   * index scan deliver one account's rows in opposite order; so one statement selects the ids `for update` in id order and deletes those except `keep`, which is locked with the rest: a caller that touches it next (`dropToken()`) then asks for a lock it holds.
    * MySQL has no `returning`: it locks the user's rows with a covering locking read through the `user_id` index, in id order (a read that reads what is committed now, at
-   * any isolation level; `keep` is locked here, not deleted), then deletes them one by one by primary key in that order, in one transaction. A delete of all the ids in one statement can scan the whole table on
+   * any isolation level; `keep` is locked here too, not deleted), then deletes them one by one by primary key in that order, in one transaction. A delete of all the ids in one statement can scan the whole table on
    * MySQL and, at REPEATABLE READ or SERIALIZABLE (at READ COMMITTED InnoDB releases the rows that do not match), hold every row of other accounts until the commit. Inside a transaction of the app at REPEATABLE READ or SERIALIZABLE the gaps around the account's index entries stay locked until its commit. A request that comes second waits for the first one's commit and reads no rows.
    */
   async #removeAllOf(userId: number | string, keep?: string): Promise<readonly string[]> {
     const db = this.#db();
 
     if (!onMysql(this.#connections)) {
-      let mine = db.selectFrom(this.#table).select('id').where('user_id', '=', userId);
+      const mine = db.selectFrom(this.#table).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate();
+      let removal = db.deleteFrom(this.#table).where('id', 'in', mine);
 
-      if (keep !== undefined) mine = mine.where('id', '!=', keep);
+      if (keep !== undefined) removal = removal.where('id', '!=', keep);
 
-      return (
-        await db.deleteFrom(this.#table).where('id', 'in', mine.orderBy('id', 'asc').forUpdate()).returning('id').execute()
-      ).map((signIn) => signIn.id);
+      return (await removal.returning('id').execute()).map((signIn) => signIn.id);
     }
 
     return mysqlTransaction(this.#connections, async () => {

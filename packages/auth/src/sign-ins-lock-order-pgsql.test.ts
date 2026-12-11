@@ -18,8 +18,8 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
   // The same case, so that the order of the ids does not depend on the collation.
   const LO = 'b'.repeat(22);
   const HI = 'y'.repeat(22);
-  // The sign-in `endAll()` keeps in the case that names one: it is neither of the pair, and a statement that skips it locks the pair in the same order.
-  const KEPT = 'm'.repeat(22);
+  // The sign-in `endAll()` keeps in the cases that name one: not one of the pair, and the lowest id, so that a statement locking in id order meets it first.
+  const KEPT = 'a'.repeat(22);
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections('pgsql', undefined, () => clock.now()));
@@ -88,6 +88,7 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
       name: 'endAll() and the delete of prune()',
       tokens: 'none',
       kept: false,
+      holds: 'second',
       deleted: 2,
       travel: WINDOW.maxSeconds + 1,
       first: (store: DatabaseSignIns) => withoutScans(connections, SEQ, () => store.prune(WINDOW, 30)),
@@ -97,6 +98,7 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
       name: 'endAll() and the clearing of expired tokens by prune()',
       tokens: 'both',
       kept: false,
+      holds: 'second',
       deleted: 2,
       travel: 120,
       first: (store: DatabaseSignIns) => withoutScans(connections, SEQ, () => store.prune(WINDOW, 30)),
@@ -106,6 +108,7 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
       name: 'endAll() and endEveryone()',
       tokens: 'none',
       kept: false,
+      holds: 'second',
       deleted: 2,
       travel: 0,
       first: (store: DatabaseSignIns) => withoutScans(connections, SEQ, () => store.endEveryone()),
@@ -115,6 +118,7 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
       name: 'the revocation after a copied cookie and endEveryone()',
       tokens: 'second',
       kept: false,
+      holds: 'second',
       deleted: 2,
       travel: 0,
       first: (store: DatabaseSignIns) => withoutScans(connections, SEQ, () => store.endEveryone()),
@@ -124,10 +128,29 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
       name: 'endAll() but one sign-in and the delete of prune()',
       tokens: 'none',
       kept: true,
+      holds: 'second',
       deleted: 3,
       travel: WINDOW.maxSeconds + 1,
       first: (store: DatabaseSignIns) => withoutScans(connections, SEQ, () => store.prune(WINDOW, 30)),
       second: (store: DatabaseSignIns) => withoutScans(connections, INDEX, () => store.endAll(1, KEPT)),
+    },
+    {
+      name: 'endAll() but one sign-in followed by dropToken() of that one, in one transaction, and endEveryone()',
+      tokens: 'none',
+      kept: true,
+      // endEveryone() waits for the kept sign-in, the transaction takes the pair and then asks for the kept one: without a lock on it from the start, each waits for the other.
+      holds: 'kept',
+      deleted: 3,
+      travel: 0,
+      first: (store: DatabaseSignIns) => withoutScans(connections, SEQ, () => store.endEveryone()),
+      second: (store: DatabaseSignIns) =>
+        withoutScans(connections, INDEX, async () => {
+          const ended = await store.endAll(1, KEPT);
+
+          await store.dropToken(1, KEPT);
+
+          return ended;
+        }),
     },
   ] as const;
 
@@ -147,7 +170,7 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
       clock.travel(one.travel);
       const [x, y] = await queueBehind(
         connections,
-        holding(second),
+        holding(one.holds === 'kept' ? KEPT : second),
         () => one.first(store),
         () => one.second(store, copied),
       );
