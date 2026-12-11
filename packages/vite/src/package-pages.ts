@@ -221,7 +221,8 @@ function entryModuleId(surface: PackageSurface, file: string, which: 'client' | 
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 
-    throw missingEntryError({ name: surface.package, dir: surface.dir }, file, `its ${which} entry`, root);
+    // No workspace limit here: only a package below node_modules counts as someone else's.
+    throw missingEntryError({ name: surface.package, dir: surface.dir }, file, `its ${which} entry`, root, undefined);
   }
 }
 

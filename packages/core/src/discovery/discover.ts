@@ -58,6 +58,7 @@ import {
   resolveNodeEntry,
   resolveTypes,
   SubpathRefusal,
+  shownForeignPath,
   shownName,
   shownPath,
   runtimeConditions,
@@ -241,8 +242,9 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       throw missingEntryError(
         pkg,
         typesEntry,
-        `the types of ${installedPackage(bound.limit, pkg.dir) ? shownPath(subpath) : `"${printable(subpath)}"`}`,
+        `the types of ${!belongsTo(bound.limit, pkg.dir) ? shownPath(subpath) : `"${printable(subpath)}"`}`,
         root,
+        bound.limit,
       );
 
     return reader.read(typesEntry, pkg);
@@ -488,14 +490,22 @@ const SHOWN_KEY = /^[A-Za-z_$][\w$]{0,63}$/;
 /** A type reference a message may repeat: dotted identifiers, as `Clock` or `mail.Mailer`; a comment or space inside is foreign text. */
 const SHOWN_TYPE = /^[A-Za-z_$][\w$]{0,63}(?:\.[A-Za-z_$][\w$]{0,63}){0,7}$/;
 
+/** An export name a message may repeat: identifier-shaped (ASCII, at most 64 characters; an export may be a string, `export { A as "…" }`), else `(not shown)`. */
+function shownExport(name: string): string {
+  return SHOWN_KEY.test(name) ? `"${name}"` : NOT_SHOWN;
+}
+
 /**
- * `path` as the package shows it in a message (`name/relative/path`). An installed package is someone else's, so the path shows only when
- * it is path-shaped, else `name/(not shown)`; a package of the workspace shows its own path.
+ * `path` as the package shows it in a message (`name/relative/path`). Text under a folder is the app's own when it lies inside the
+ * workspace `limit` and in no `node_modules` there; anything else (installed, or outside the workspace) is someone else's. A package
+ * whose folder lies outside the workspace's own folders shows the path only when it is path-shaped, else `name/(not shown)`; a package
+ * whose folder lies inside the workspace shows its own path (what lies below `node_modules/<name>` there is a package name, checked by
+ * the package-name rule).
  */
 function shownIn(pkg: Pick<PackageInfo, 'name' | 'dir'>, path: string, limit: string): string {
   const rel = relative(pkg.dir, path).split(sep).join('/');
 
-  return `${pkg.name}/${installedPackage(limit, pkg.dir) && shownPath(rel) === NOT_SHOWN ? NOT_SHOWN : printable(rel)}`;
+  return `${pkg.name}/${!belongsTo(limit, pkg.dir) && shownPath(rel) === NOT_SHOWN ? NOT_SHOWN : printable(rel)}`;
 }
 
 function shownType(text: string | undefined): string {
@@ -768,11 +778,11 @@ function walk(
 
     if (!found && above === true && who) {
       const why = stopped
-        ? `the search stopped at ${fromApp(bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
+        ? `the search stopped at ${shownFolder(bound, stopped.at)}, ${distrustReason(stopped.because)}`
         : outside
-          ? `it lies beyond ${fromApp(bound.app, installedAt!)}, where ${who.name} is installed`
+          ? `it lies beyond ${shownFolder(bound, installedAt!)}, where ${who.name} is installed`
           : refused
-            ? `the search stopped at ${fromApp(bound.app, refused.at)}, ${distrustReason(refused.because)}`
+            ? `the search stopped at ${shownFolder(bound, refused.at)}, ${distrustReason(refused.because)}`
             : `it lies above ${fromApp(bound.app, bound.limit)}, the app's workspace`;
 
       who.unreached.push(`${dep} (${why})`);
@@ -1023,6 +1033,16 @@ export function distrustReason(refused: Distrust): string {
     case 'unreadable':
       return `whose owner and permissions cannot be read (${printable(refused.code)})`;
   }
+}
+
+/**
+ * {@link fromApp}, for a message and the manifest's `dropped` notes: a folder outside the workspace's own folders is someone else's,
+ * and shows only when path-shaped (see `shownForeignPath`), else `(not shown)`.
+ */
+function shownFolder(bound: { app: string; limit: string }, path: string): string {
+  const text = fromApp(bound.app, path);
+
+  return belongsTo(bound.limit, path) ? text : shownForeignPath(bound.limit, path, text);
 }
 
 /** `path` relative to the app, with `/`: the manifest holds no absolute path, it is copied between machines. */
@@ -1361,9 +1381,9 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
           found = looked.found;
           if (!found) {
             const why = stopped
-              ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stopped.at)}, ${distrustReason(stopped.because)}`
+              ? `is not found: the lookup stopped at ${shownFolder(context.bound, stopped.at)}, ${distrustReason(stopped.because)}`
               : above && outside
-                ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
+                ? `is not installed where ${pkg.name} is installed (${shownFolder(context.bound, installedAt!)}); a package linked from outside the workspace is looked up only there`
                 : above
                   ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
                   : 'is not installed';
@@ -1840,10 +1860,33 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   }
 
   // Where the test's importer loaded a module (docs/vite.md#packages-of-your-workspace), a mock may leave out what discovery needs.
-  const file = (module: number) => relative(options.root, resolvePath(options.root, manifest!.modules[module]!));
+  // A module in the workspace's own folders shows its path as it is; one installed or outside the workspace (a package linked from
+  // elsewhere) is someone else's and shows only when it is path-shaped. The text shown is the one judged: the real path, relative to the
+  // app's real folder. A file that cannot be resolved counts as someone else's.
+  let limit: string | undefined;
+  const file = (module: number) => {
+    const path = resolvePath(options.root, manifest!.modules[module]!);
+    const app = realRoot(options.root);
+    let real: string | undefined;
+
+    try {
+      real = realpathSync.native(path);
+    } catch {
+      real = undefined;
+    }
+
+    limit ??= workspaceRoot(options.root);
+    if (real !== undefined) {
+      const shown = relative(app, real);
+
+      return belongsTo(limit, real) ? shown : shownForeignPath(limit, real, shown);
+    }
+
+    return shownForeignPath(limit, undefined, relative(app, path));
+  };
   const missing = ([module, name]: ExportRef) =>
     new DiscoveryError(
-      `${file(module)} has no export "${name}", which the app's packages need to boot. If a test mocks it, the mock must export it.`,
+      `${file(module)} has no export ${shownExport(name)}, which the app's packages need to boot. If a test mocks it, the mock must export it.`,
     );
   const resolve = (ref: ExportRef) => {
     const value = modules[ref[0]]![ref[1]];
@@ -1858,7 +1901,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
   // An undefined injected value refuses while the lists are written, for routed modules only: unrouted targets are not checked here.
   const refuse = (ref: ExportRef) =>
     new DiscoveryError(
-      `${file(ref[0])} ${routed[ref[0]] ? `exports "${ref[1]}", which is no class, so it cannot be a service provider. If a test mocks it, the mock must export the provider class.` : `lists "${ref[1]}" as a service provider, but the module has no export of that name that is a class. Fix the package, or report it to its author.`}`,
+      `${file(ref[0])} ${routed[ref[0]] ? `exports ${shownExport(ref[1])}, which is no class, so it cannot be a service provider. If a test mocks it, the mock must export the provider class.` : `lists ${shownExport(ref[1])} as a service provider, but the module has no export of that name that is a class. Fix the package, or report it to its author.`}`,
     );
   const unusable = () => manifest!.providers.find((ref) => !isConstructor(resolve(ref)));
   let bad = unusable();
@@ -1889,7 +1932,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
 
       if (target === null || (typeof target !== 'object' && typeof target !== 'function')) {
         throw new DiscoveryError(
-          `${file(ref[0])} exports "${ref[1]}", which is no object or function, so it cannot take an injection list. If a test mocks it, the mock must export the class.`,
+          `${file(ref[0])} exports ${shownExport(ref[1])}, which is no object or function, so it cannot take an injection list. If a test mocks it, the mock must export the class.`,
         );
       }
     }
