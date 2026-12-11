@@ -73,7 +73,7 @@ jobs:
           fetch-depth: 0 # the guard finds the release commit and the previous tag in the history
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false # the action's default restores a pnpm store by itself
@@ -117,7 +117,7 @@ jobs:
           name: tarballs
           path: ${{ runner.temp }}/tarballs
       # npm 11.15 or later stages. Keep the version the one in .nvmrc (the Node that built the tarballs): check-release compares them.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.10.0
           package-manager-cache: false # the action's default restores a pnpm store by itself
@@ -274,7 +274,7 @@ jobs:
         with:
           ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false # the action's default restores a pnpm store by itself
