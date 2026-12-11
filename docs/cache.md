@@ -164,6 +164,13 @@ symbol reads `null` until it is overwritten or expires. A `file` entry without a
 `add()` calls at once, exactly one stores its value. Two processes that count at once never lose a count. A new key of
 `increment()` gets the time to live, and an existing one keeps its expiry, so a window does not start over with every hit.
 
+The `file` driver decides `add()`, `increment()` and locks under a guard per key. A process that stands still inside it for more
+than 2 seconds (a blocked event loop, a stopped or frozen machine) loses the guard to a waiting one: its change then fails, and
+it decides again on the new state, so it never writes on a stale read. A call that keeps losing or waiting for 10 seconds
+throws "stayed busy". The driver needs a file system with hard links; without them `add()` and locks on a key that does not
+exist yet throw, so put the cache folder on one that has them or use the `database` or `redis` driver. `cache:prune` also sweeps the
+leftovers of a guard a crashed process was building.
+
 `remember()` is no lock: when two requests miss at once, both compute the value. When the work must run only once, take a lock.
 
 ### Counters

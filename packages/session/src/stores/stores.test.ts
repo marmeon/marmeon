@@ -1,4 +1,4 @@
-import { readdir, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AesGcmEncrypter } from '@marmeon/encryption';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -210,9 +210,45 @@ describe.each(storeKinds)('the %s session store', (kind) => {
       await utimes(join(target.directory, name), 0, 0);
     }
 
-    expect(await store.gc(1)).toBe(2);
+    expect(await store.gc(1)).toBe(1); // the expired session; the leftover `.tmp` is not a session
     expect((await readdir(target.directory)).sort()).toEqual([fresh, ...foreign].sort());
   });
+
+  it.runIf(kind === 'file')(
+    'sweeps the folders a crash left half built for a guard (gc), without counting them as sessions',
+    async () => {
+      const { store, target } = await open();
+
+      if (target.kind !== 'file') return;
+      const at = (...names: string[]) => join(target.directory, ...names);
+      const age = (path: string) => utimes(path, 0, 0);
+      const freshNew = `${key()}.guard.${crypto.randomUUID()}.new`;
+      const staleNew = `${key()}.guard.${crypto.randomUUID()}.new`;
+      // A guard whose holder died long ago (`<key>.guard/<token>/<a record>`), one still young, and an old file where an earlier version's guard sat.
+      const [dead, young, earlier] = [key(), key(), key()];
+      const token = crypto.randomUUID();
+      const foreign = [`${key()}.guard.break`, `${key()}.guard.${crypto.randomUUID()}.stale`];
+
+      await mkdir(at(`${dead}.guard`, token), { recursive: true });
+      await writeFile(at(`${dead}.guard`, token, 'record'), 'x');
+      await mkdir(at(`${young}.guard`, token), { recursive: true });
+      await writeFile(at(`${earlier}.guard`), 'x');
+      for (const name of [staleNew, freshNew, ...foreign]) await mkdir(at(name, 'inside'), { recursive: true });
+      for (const path of [
+        at(`${dead}.guard`, token, 'record'),
+        at(`${dead}.guard`, token),
+        at(`${dead}.guard`),
+        at(`${earlier}.guard`),
+      ])
+        await age(path);
+      for (const name of [staleNew, ...foreign]) await age(at(name));
+
+      expect(await store.gc(3600)).toBe(0);
+      expect((await readdir(target.directory)).sort()).toEqual(
+        [`${young}.guard`, `${earlier}.guard`, freshNew, ...foreign].sort(),
+      );
+    },
+  );
 
   it('never leaves a session behind that a destroy raced — 50 write-backs and destroys at once', async () => {
     const { store } = await open();

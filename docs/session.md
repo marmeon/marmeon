@@ -195,6 +195,13 @@ Cookies are sent without Secure: APP_URL is not https:// — the session cookie 
 The `database` driver needs `@marmeon/database`, and the `redis` driver `@marmeon/redis`. A driver whose package is missing stops
 the app at start-up with the command that installs it.
 
+The `file` driver lets one process write a session at a time, across the processes of one machine. A process that stands still
+inside its write (a blocked event loop, a frozen virtual machine) for more than two seconds, while another process waits for the
+same session, loses its turn: the other takes over, and the first one compares the version again instead of overwriting what the
+other wrote. A sign-out waits for a write of the same session that is running. A call that does not get the session's turn within
+10 seconds, `destroy` included, fails with "stayed busy"; the clean-up gives up after 1 second. A sign-out also fails when the disk
+has no room left for the guard's folders, and the session stays valid until it does. The driver needs a file system with hard links.
+
 ### The `database` driver
 
 The table belongs to your app, and a command writes its migration:
@@ -229,6 +236,8 @@ signed in" ([remember me](authentication.md#remember-me)).
 
 A session expires `SESSION_LIFETIME_MINUTES` minutes after its last request, whatever the cookie says (`SessionConfig.lifetimeMinutes`). A sign-in also ends `AUTH_SESSION_MAX_HOURS` hours after it began, however active the user is; [how long a sign-in lasts](authentication.md#how-long-a-sign-in-lasts) lists every lifetime, and [sign-ins](authentication.md#sign-ins) lists the browsers a user is signed in on, with any session driver. Expired sessions of the `file` and `database` drivers are
 deleted after the response of 2 in 100 requests, as `SESSION_LOTTERY` says. The `redis` driver needs no clean-up. A session file the process cannot inspect or delete ends the clean-up with an error, after the other expired files are deleted; `session:prune` reports the error.
+The `file` driver deletes an expired session under the session's turn, so a request that is still writing it cannot bring it
+back. A session that stays busy for 1 second is an error of the run in the same way.
 
 On a busy app, run the clean-up on a schedule instead. When the app's scheduler runs `session:prune`, requests stop drawing the
 lottery by themselves:
