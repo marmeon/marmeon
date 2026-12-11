@@ -20,6 +20,7 @@ import { MAX_FLOW_CHILDREN } from '../composition.ts';
 import {
   BatchRefusedError,
   type BatchSettlement,
+  type FailedJob,
   type NewBatch,
   type QueueComposition,
   type ReservedJob,
@@ -29,7 +30,7 @@ import {
 } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { gatedAfterSavepoint, gatedAtStatement, turns, type Plugin } from '../__fixtures__/gates.ts';
-import { DatabaseQueueDriver } from './database.ts';
+import { DatabaseFailedJobStore, DatabaseQueueDriver } from './database.ts';
 
 // The conformance suite of the composition contract: one table of scenarios that every driver which composes has to pass unchanged.
 // A driver that gets the capability turns its flag on in COMPOSES; the table is not copied.
@@ -2830,6 +2831,87 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       } finally {
         await close();
       }
+    });
+
+    const seeded = (uuid: string): FailedJob => ({
+      uuid,
+      connection: 'default',
+      queue: 'q',
+      job: 'J',
+      payload: '{}',
+      exception: 'boom',
+      failedAt: 1,
+    });
+    const storeWrites = [
+      ['records a failed job', (store, row, fresh) => store.record(seeded(fresh)), 'record'],
+      ['forgets a failed job', (store, row) => store.forget(row.uuid), 'forget'],
+      ['forgets a failed job that is unchanged', (store, row) => store.forgetIfUnchanged(row), 'forgetIfUnchanged'],
+      ['flushes the failed jobs', (store) => store.flush(), 'flush'],
+      ['prunes the failed jobs', (store) => store.prune(Date.now() + 60_000), 'prune'],
+    ] as const satisfies readonly (readonly [
+      string,
+      (store: DatabaseFailedJobStore, row: FailedJob, fresh: string) => Promise<unknown>,
+      string,
+    ])[];
+
+    describe.each(['using', 'ambient'] as const)('a batch %s is taken back', (unitSide) => {
+      it.each(storeWrites)(
+        `keeps the write of the failed-job store that %s without using() while a batch ${unitSide === 'using' ? 'through using(trx)' : 'without using()'} is taken back`,
+        { timeout: 90_000 },
+        async (_name, write, which) => {
+          const { queue, close } = await harness(kind);
+
+          try {
+            const internal = await import('@marmeon/database/internal');
+            const store = new DatabaseFailedJobStore(databaseQueueConnection(queue.connections!, 'default', kind, internal));
+            const row = seeded(crypto.randomUUID());
+            const fresh = crypto.randomUUID();
+
+            // Seeds the row the writes below act on.
+            await store.record(row);
+            await refuseExplode(queue.connections!.get(), kind);
+            let settledWhileOpen: boolean | undefined;
+            let outcomes: PromiseSettledResult<unknown>[] = [];
+
+            await queue.connections!.transaction(async (trx) => {
+              let release!: () => void;
+              const open = new Promise<void>((resolve) => (release = resolve));
+              const { gate, driver } = await unitOf(unitSide, queue, trx, () => open);
+              const unit = refusedBatch(driver);
+
+              await Promise.race([
+                gate.reached,
+                unit.then(() => {
+                  throw new Error('the unit ended before its savepoint');
+                }),
+              ]);
+              let settled = false;
+              const started = write(store, row, fresh);
+
+              void started.then(
+                () => (settled = true),
+                () => (settled = true),
+              );
+              await turns(trx, 50);
+              settledWhileOpen = settled;
+              release();
+              outcomes = await Promise.allSettled([unit, started]);
+            });
+            expect(settledWhileOpen).toBe(false);
+            expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
+            expect((outcomes[0] as PromiseRejectedResult).reason).toMatchObject({ message: expect.stringMatching(/refused/) });
+            const result = (outcomes[1] as PromiseFulfilledResult<unknown>).value;
+
+            if (which === 'record') expect(await store.find(fresh)).toBeDefined();
+            else {
+              expect(result).toBe(which === 'flush' || which === 'prune' ? 1 : true);
+              expect(await store.find(row.uuid)).toBeUndefined();
+            }
+          } finally {
+            await close();
+          }
+        },
+      );
     });
 
     it.each([

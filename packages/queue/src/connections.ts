@@ -620,7 +620,7 @@ export class QueueConnections {
 
 /**
  * @internal The connection the database queue and the failed-job store write through: `connection` of `connections`, joining its transactions.
- * `transactionKey` is the key the queue driver orders its writes inside a transaction by; the failed-job store does not use it.
+ * `transactionKey` is the key the queue driver and the `database` failed-job store order their writes inside a transaction by.
  */
 export function databaseQueueConnection(
   connections: Connections,

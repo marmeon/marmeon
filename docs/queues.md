@@ -125,7 +125,8 @@ all of them have settled. A plugin that starts a write without `await` is the ex
 ([below](#dispatching-from-a-plugin-of-the-handle)). A statement of your own that you send on the transaction while a batch or
 flow is being written lands inside its savepoint, and a refusal of the batch or flow takes it back too.
 
-A worker's claims and the writes of the failed-job store are not part of this order. Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
+The writes of the `database` failed-job store (recording, forgetting, flushing and pruning) are part of this order; a worker's claims are not.
+Neither is a nested `connections.transaction()` of your own: it is a savepoint too.
 A dispatch that you start beside it at the same time can run while its savepoint is open. Then the rollback of the nested
 transaction takes the job back, and `JobQueued` still fires after the outer commit. The dispatch still resolves with its id, and
 the lock of a unique job stays until `uniqueFor` runs out, so the same unique dispatch is skipped until then. Await a nested

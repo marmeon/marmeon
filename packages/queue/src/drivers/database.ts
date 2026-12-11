@@ -128,7 +128,7 @@ export interface DatabaseQueueConnection {
   readonly transaction?: <R>(work: () => Promise<R>, options?: { readonly isolationLevel?: 'read committed' }) => Promise<R>;
   /**
    * The key of the physical connection of the transaction the current call chain runs in on this connection (`ambientConnectionKey` of
-   * `@marmeon/database/internal`), or `undefined` outside one. The driver orders its writes inside that transaction by it, together with those
+   * `@marmeon/database/internal`), or `undefined` outside one. The driver and the `database` failed-job store order their writes inside that transaction by it, together with those
    * through `using(trx)` on the same connection. It throws like `inTransaction` once that transaction has finished. Without it, writes that join a
    * transaction of the app run unordered.
    */
@@ -1230,8 +1230,8 @@ export const COMPOSITION_TABLE_SHAPES: readonly MysqlTableShape[] = [
  * The last write of the `database` driver on each physical connection of a transaction of an app, keyed by `transactionConnectionKey` of
  * `@marmeon/database/internal` (`trx`, every handle derived from it and a savepoint transaction on it share one turn) or, for a write that joins
  * `connections.transaction()` without a handle, by `ambientConnectionKey` (the same key): the writes run one after the other, since a savepoint takes
- * back every statement sent on the connection while it is open, whatever handle sent it. A run sends SQL only. The queue orders only its own
- * writes: a savepoint of the app's own `connections.transaction()` is not part of the turn.
+ * back every statement sent on the connection while it is open, whatever handle sent it. A run sends SQL only. The queue driver and the `database` failed-job store order their
+ * writes (a worker's claims are not part of it): a savepoint of the app's own `connections.transaction()` is not part of the turn.
  *
  * A write that starts in the call chain of a running write on the same connection (from a plugin of a handle, say), with or without `await`, belongs
  * to that write: {@link running} knows the writes in progress in the current context, so it runs at once, inside the savepoint of the write, and the
@@ -1317,6 +1317,51 @@ function serially<R>(key: object, run: (hold: Hold) => Promise<R>): Promise<R> {
     key,
     result.catch(() => {}),
   );
+
+  return result;
+}
+
+/**
+ * Runs `run` in its turn on the physical connection that `find` names, the one of a transaction: whichever handle of it a write goes through (`trx`
+ * or one derived from it), or none (a write that joins the transaction of the call chain), it waits for the write that runs on that connection, unless
+ * it starts in the call chain of that write, with or without `await`: then it belongs to that write, runs at once inside it (inside the savepoint, if
+ * that write is a unit), and the write waits for it before it ends (see {@link serially}). `find` answers `undefined` outside a transaction: `run`
+ * then starts at once, with no hold. A refusal to find the connection rejects, and `run` does not start.
+ * Calls through one finder take the same awaits, with no shortcut once the key is known, so they keep the order they started in. Calls through
+ * different finders (`#turn` and `#within`, a handle and none) promise no order between them, only that they never overlap.
+ */
+function ordered<R>(find: () => Promise<object>, run: (hold: Hold) => Promise<R>): Promise<R>;
+function ordered<R>(find: () => Promise<object | undefined>, run: (hold: Hold | undefined) => Promise<R>): Promise<R>;
+function ordered<R>(find: () => Promise<object | undefined>, run: (hold: Hold) => Promise<R>): Promise<R> {
+  // Before the first await, while the context is still the caller's: the writes in progress there get this one as a child.
+  const links = (running.getStore() ?? [])
+    .filter((hold) => !hold.ended)
+    .map((parent) => {
+      let detach!: () => void;
+      const detached = new Promise<void>((resolve) => (detach = resolve));
+
+      return { parent, detach, detached };
+    });
+  let result!: Promise<R>;
+
+  result = (async () => {
+    const key = await find();
+
+    // A write on another connection is none of the parent's business: the parent waits for it no longer, now that the connection is known.
+    for (const link of links) if (link.parent.key !== key) link.detach();
+    // Only the second overload's finder answers undefined, and its `run` takes undefined.
+    if (key === undefined) return (run as (hold: Hold | undefined) => Promise<R>)(undefined);
+
+    return serially(key, run);
+  })();
+
+  for (const { parent, detached } of links) {
+    const child = Promise.race([result, detached]);
+
+    // Its failure is the caller's to handle: the parent only waits for it to be over.
+    child.catch(() => {});
+    parent.children.add(child);
+  }
 
   return result;
 }
@@ -1982,51 +2027,6 @@ export class DatabaseQueueDriver implements QueueDriver {
     return this.#turn(() => this.#delete(job));
   }
 
-  /**
-   * Runs `run` in its turn on the physical connection that `find` names, the one of a transaction: whichever handle of it a write goes through (`trx`
-   * or one derived from it), or none (a write that joins the transaction of the call chain), it waits for the write that runs on that connection, unless
-   * it starts in the call chain of that write, with or without `await`: then it belongs to that write, runs at once inside it (inside the savepoint, if
-   * that write is a unit), and the write waits for it before it ends (see {@link serially}). `find` answers `undefined` outside a transaction: `run`
-   * then starts at once, with no hold. A refusal to find the connection rejects, and `run` does not start.
-   * Calls through one finder take the same awaits, with no shortcut once the key is known, so they keep the order they started in. Calls through
-   * different finders (`#turn` and `#within`, a handle and none) promise no order between them, only that they never overlap.
-   */
-  #ordered<R>(find: () => Promise<object>, run: (hold: Hold) => Promise<R>): Promise<R>;
-  #ordered<R>(find: () => Promise<object | undefined>, run: (hold: Hold | undefined) => Promise<R>): Promise<R>;
-  #ordered<R>(find: () => Promise<object | undefined>, run: (hold: Hold) => Promise<R>): Promise<R> {
-    // Before the first await, while the context is still the caller's: the writes in progress there get this one as a child.
-    const links = (running.getStore() ?? [])
-      .filter((hold) => !hold.ended)
-      .map((parent) => {
-        let detach!: () => void;
-        const detached = new Promise<void>((resolve) => (detach = resolve));
-
-        return { parent, detach, detached };
-      });
-    let result!: Promise<R>;
-
-    result = (async () => {
-      const key = await find();
-
-      // A write on another connection is none of the parent's business: the parent waits for it no longer, now that the connection is known.
-      for (const link of links) if (link.parent.key !== key) link.detach();
-      // Only the second overload's finder answers undefined, and its `run` takes undefined.
-      if (key === undefined) return (run as (hold: Hold | undefined) => Promise<R>)(undefined);
-
-      return serially(key, run);
-    })();
-
-    for (const { parent, detached } of links) {
-      const child = Promise.race([result, detached]);
-
-      // Its failure is the caller's to handle: the parent only waits for it to be over.
-      child.catch(() => {});
-      parent.children.add(child);
-    }
-
-    return result;
-  }
-
   /** The key of the connection of `handle`, a transaction: the finder of a write through `using(trx)`. */
   #handleKey(handle: Transaction<any>): () => Promise<object> {
     return async () => {
@@ -2048,7 +2048,7 @@ export class DatabaseQueueDriver implements QueueDriver {
    * transaction, and for `reserve`, `run` starts at once.
    */
   #turn<R>(run: () => Promise<R>): Promise<R> {
-    return this.#ordered(this.#transaction === undefined ? this.#ambientKey() : this.#handleKey(this.#transaction), () => run());
+    return ordered(this.#transaction === undefined ? this.#ambientKey() : this.#handleKey(this.#transaction), () => run());
   }
 
   /**
@@ -2072,7 +2072,7 @@ export class DatabaseQueueDriver implements QueueDriver {
     if (connection.transaction) {
       const transaction = connection.transaction;
 
-      return this.#ordered(this.#ambientKey(connection), (hold) =>
+      return ordered(this.#ambientKey(connection), (hold) =>
         transaction(async () => {
           if (hold === undefined) return work(connection.db);
 
@@ -2096,7 +2096,7 @@ export class DatabaseQueueDriver implements QueueDriver {
     if (!connection.inTransaction?.() || !isTransaction(handle)) return handle.transaction().execute((trx) => work(trx));
     const { sql, db } = await use(async () => connection, this.#cache);
 
-    return this.#ordered(this.#handleKey(handle), async (hold) => {
+    return ordered(this.#handleKey(handle), async (hold) => {
       const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
 
       await sql`savepoint ${name}`.execute(db);
@@ -2705,7 +2705,19 @@ export class DatabaseFailedJobStore implements FailedJobStore {
     return connection;
   }
 
-  async record(job: FailedJob): Promise<void> {
+  /** Runs a write in its turn on the connection of the transaction of the call chain (see {@link ordered}); outside one it starts at once. */
+  #turn<R>(run: () => Promise<R>): Promise<R> {
+    return ordered(
+      async () => (await this.#connection()).transactionKey?.(),
+      () => run(),
+    );
+  }
+
+  record(job: FailedJob): Promise<void> {
+    return this.#turn(() => this.#record(job));
+  }
+
+  async #record(job: FailedJob): Promise<void> {
     const connection = await this.#use();
     const { db, sql, driver } = connection;
 
@@ -2759,7 +2771,11 @@ export class DatabaseFailedJobStore implements FailedJobStore {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
-  async forget(uuid: string): Promise<boolean> {
+  forget(uuid: string): Promise<boolean> {
+    return this.#turn(() => this.#forget(uuid));
+  }
+
+  async #forget(uuid: string): Promise<boolean> {
     const { db, sql, driver } = await this.#use();
 
     onlyStrings(driver, [uuid], 'The uuid of a failed job');
@@ -2769,7 +2785,11 @@ export class DatabaseFailedJobStore implements FailedJobStore {
   }
 
   /** Removes the row of `job.uuid` only while it is still `job`: same `failedAt`, `payload` and `exception`. Not on `FailedJobStore`: `queue:retry` uses it for the built-in stores. */
-  async forgetIfUnchanged(job: FailedJob): Promise<boolean> {
+  forgetIfUnchanged(job: FailedJob): Promise<boolean> {
+    return this.#turn(() => this.#forgetIfUnchanged(job));
+  }
+
+  async #forgetIfUnchanged(job: FailedJob): Promise<boolean> {
     const { db, sql, driver } = await this.#use();
 
     onlyStrings(driver, [job.uuid], 'The uuid of a failed job');
@@ -2787,14 +2807,22 @@ export class DatabaseFailedJobStore implements FailedJobStore {
     return result.numAffectedRows === 1n;
   }
 
-  async flush(): Promise<number> {
+  flush(): Promise<number> {
+    return this.#turn(() => this.#flush());
+  }
+
+  async #flush(): Promise<number> {
     const { db, sql } = await this.#use();
     const result = await sql`delete from failed_jobs`.execute(db);
 
     return Number(result.numAffectedRows ?? 0n);
   }
 
-  async prune(before: number): Promise<number> {
+  prune(before: number): Promise<number> {
+    return this.#turn(() => this.#prune(before));
+  }
+
+  async #prune(before: number): Promise<number> {
     const { db, sql, driver } = await this.#use();
     const result = await sql`delete from failed_jobs where failed_at < ${asBigint(sql, driver, before)}`.execute(db);
 
