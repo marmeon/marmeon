@@ -83,8 +83,11 @@ export default function Show() {
 The component renders on the server with the page and hydrates in the browser. The app's Vite compiles the package like the app's own
 source, so the pieces work as they do for a component of the app:
 
-- A `<Link route="…">` or `useRoute()` in the package's compiled code puts that route name into the browser's route manifest, as if
-  the page had written it (see [Packages with pages or components](vite.md#packages-with-pages-or-components) for the compiled form the build reads).
+- The route names that the package's compiled code hands to `<Link route>`, `useRoute()`, `useAction()` or another hook that takes one go into the
+  browser's route manifest, as if the page had written them. Write the names out as the app does: [names written out](urls.md#names-written-out).
+  [Packages with pages or components](vite.md#packages-with-pages-or-components) shows the compiled form the build reads.
+  The package's own type check has no generated routes, so any name compiles there, `data` takes any fields and `query` takes any query.
+  Pass the values of a GET route as `query`, because `submit()` sends no body for a GET and drops `data`. The app's build still reads every name.
 - A stylesheet the component imports (`import './status-board.css'`) ships in the package's `dist` and lands in the chunk of the page
   that imports the component when a lazily loaded page does, not in the stylesheet every page loads. A component imported by a layout or the client
   entry puts its stylesheet into the first one. It must be finished CSS: the app's Tailwind does not see directives in it.
