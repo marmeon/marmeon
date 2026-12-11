@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { runAppChecks } from './app.ts';
 import { UNOWNED_FAILURE, type CheckReport } from './report.ts';
-import { strayWindow } from './strays.ts';
+import { strayWindow, UNSETTLED_WARNING } from './strays.ts';
 
 type Event = 'unhandledRejection' | 'uncaughtException';
 type Listener = (error: Error) => void;
@@ -35,7 +35,7 @@ describe('strayWindow', () => {
   it('returns the result of its work and the failures that came meanwhile, masked with the redactor it is given', async () => {
     const before = snapshot();
     const window = strayWindow('/srv/app');
-    const { result, warnings } = await window.watch(
+    const watched = await window.watch(
       async () => {
         for (const listener of added(before, 'uncaughtException')) listener(new Error(`lost ${marker}`));
 
@@ -44,7 +44,9 @@ describe('strayWindow', () => {
       async () => covered(),
     );
 
-    expect(result).toBe('done');
+    expect(watched).toMatchObject({ settled: true, result: 'done' });
+    const { warnings } = watched;
+
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(new RegExp(`^${UNOWNED_FAILURE}`));
     expect(warnings[0]).toContain('lost [redacted]');
@@ -103,6 +105,24 @@ describe('strayWindow', () => {
 
     expect(after.warnings).toHaveLength(1);
     expect(after.warnings[0]).toContain('after');
+  });
+
+  it('says that its work never finished when the loop runs empty first, and keeps the failures it held', async () => {
+    const before = snapshot();
+    const emptyBefore = process.listeners('beforeExit');
+    const watched = strayWindow('/srv/app').watch(
+      () => new Promise<never>(() => undefined),
+      async () => covered(),
+    );
+
+    for (const listener of added(before, 'uncaughtException')) listener(new Error(`lost ${marker}`));
+    // Called directly: an `emit` would reach the listeners of the test runner too.
+    for (const listener of process.listeners('beforeExit').filter((one) => !emptyBefore.includes(one))) listener(0);
+    const { settled, warnings } = await watched;
+
+    expect(settled).toBe(false);
+    expect(warnings).toEqual([expect.stringContaining('lost [redacted]'), UNSETTLED_WARNING]);
+    expect(process.listeners('beforeExit')).toEqual(emptyBefore);
   });
 
   it('takes its listeners off again, when the work resolves and when it rejects', async () => {

@@ -856,12 +856,12 @@ const timer = setInterval(() => {
 }, 50);
 `;
 
-    it('masks a failure that app code throws while tsc still runs, and exits 3', () => {
-      const probe = `${PROBE}
+    // The check `late` throws once the listener of runAppChecks has come off (the one of the command stays): the count is below its baseline.
+    const lateProbe = (message: string, extra = '') =>
+      `${PROBE}
 export class Late {
   static check = 'late'; static phase = 'run' as const;
   handle() {
-    // The listener of runAppChecks is on now. Throw once the count is below this baseline: it has come off (the one of the command stays).
     const baseline = process.listenerCount('uncaughtException');
     const started = Date.now();
     const timer = setInterval(() => {
@@ -869,7 +869,7 @@ export class Late {
       if (process.listenerCount('uncaughtException') < baseline || Date.now() - started > 20000) {
         clearInterval(timer);
         writeFileSync(new URL('./storage/thrown', import.meta.url), '1');
-        throw new Error('lost ${marker}');
+        throw new Error('${message}');
       }
     }, 10);
     timer.unref();
@@ -877,7 +877,10 @@ export class Late {
   }
 }
 (ProbeProvider as { checks?: unknown }).checks = [Late];
-`.replace('import { defineModule }', "import { writeFileSync } from 'node:fs';\nimport { defineModule }");
+${extra}`.replace('import { defineModule }', "import { writeFileSync } from 'node:fs';\nimport { Redactor, defineModule }");
+
+    it('masks a failure that app code throws while tsc still runs, and exits 3', () => {
+      const probe = lateProbe(`lost ${marker}`);
       const root = masked(app({ probe, tsc: TSC }));
       const { code, stdout, stderr } = check(root, ['--only=late,types', '--json']);
       const document = JSON.parse(stdout);
@@ -916,6 +919,73 @@ Application.prototype.shutdown = async function () { await new Promise((resolve)
       expect(document.warnings).toHaveLength(1);
       expect(document.warnings[0]).toMatch(/^Unhandled failure that belongs to no check: .*drain \[redacted\]/);
       expect(stdout + stderr).not.toContain(marker);
+    });
+
+    it('masks a failure after the app checks with what the providers added to the redactor in boot()', () => {
+      // Only the app that booted knows this pattern: the build app registers its providers and does not boot them.
+      const added = ['boot', 'k3v9q0d2mz'].join('_');
+      const probe = lateProbe(
+        `lost ${added}`,
+        '(ProbeProvider as { prototype: { boot?: unknown } }).prototype.boot = (app: { container: { make(token: unknown): Redactor } }) => { app.container.make(Redactor).addPatterns(/\\bboot_[a-z0-9]{10}\\b/); };',
+      );
+      const { code, stdout, stderr } = check(masked(app({ probe, tsc: TSC })), ['--only=late,types', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(3);
+      expect(reportOf(stdout, 'late')).toMatchObject({ status: 'passed', problems: [] });
+      expect(document.warnings).toHaveLength(1);
+      expect(document.warnings[0]).toMatch(/lost \[redacted\]/);
+      expect(stdout + stderr).not.toContain(added);
+    });
+
+    it('masks a failure that comes during boot() with the patterns that boot() adds before it', () => {
+      const added = ['tok', 'k3v9q0d2mz'].join('_');
+      // The rejection comes while the app boots, and the provider waits one real turn after it: the window never sees it.
+      const probe = `${PROBE}
+(ProbeProvider as { prototype: { boot?: unknown } }).prototype.boot = async (app: { container: { make(token: unknown): Redactor } }) => {
+  app.container.make(Redactor).addPatterns(/\\btok_[a-z0-9]{10}\\b/);
+  void Promise.reject(new Error('connect failed ${added}'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+};
+`.replace('import { defineModule }', 'import { Redactor, defineModule }');
+      const { stdout, stderr } = check(app({ probe }), ['--only=boot,foo', '--json']);
+      const boot = reportOf(stdout, 'boot');
+
+      expect(boot.status).toBe('failed');
+      expect(JSON.stringify(boot.problems)).toContain('connect failed [redacted]');
+      expect(stdout + stderr).not.toContain(added);
+    });
+
+    it('keeps the findings it has when a check that hangs ran out of time, and exits 1', () => {
+      const probe = `${PROBE}
+export class Done { static check = 'done'; static phase = 'build' as const; handle() { return [{ severity: 'error' as const, message: 'broken' }]; } }
+export class Stuck { static check = 'stuck'; static phase = 'run' as const; static timeout = { milliseconds: 100 }; handle() { return new Promise(() => {}); } }
+(ProbeProvider as { checks?: unknown }).checks = [Done, Stuck];
+`;
+      const { code, stdout } = check(app({ probe }), ['--only=done,stuck', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(1);
+      expect(reportOf(stdout, 'done')).toMatchObject({ status: 'failed', problems: [{ message: 'broken' }] });
+      expect(reportOf(stdout, 'stuck')).toMatchObject({ status: 'error', reason: 'took longer than 100 ms' });
+      expect(document.warnings).toEqual([]);
+    });
+
+    it('still writes its report when the app waits on a failure the window took, and exits 3', () => {
+      // The load waits on a timer that throws: the window takes the exception, the promise never settles and the loop runs empty.
+      const probe = `${PROBE}
+await new Promise((resolve) => setTimeout(() => { JSON.parse('{bad'); resolve(undefined); }, 10));
+`;
+      const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=boot', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(3);
+      expect(document).toMatchObject({ ok: false, exitCode: 3, checks: [] });
+      expect(document.warnings).toEqual([
+        expect.stringMatching(/^Unhandled failure that belongs to no check: /),
+        'The event loop ran empty while app code still waited, so the run ended there.',
+      ]);
+      expect(stderr).not.toMatch(/\n\s+at /);
     });
 
     describe('while the app loads', () => {

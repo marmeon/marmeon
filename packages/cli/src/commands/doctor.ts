@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Application } from '@marmeon/core';
+import { Application, type Redactor } from '@marmeon/core';
 import { environmentChecks, loadDiscoveredPackages } from '@marmeon/core/internal';
 import type { CommandInput } from '../command.ts';
 import { describeFailure, runAppChecks } from '../check/app.ts';
@@ -139,7 +139,9 @@ export class DoctorCommand {
     const strays = strayWindow(root);
     let build: Application | Error | undefined;
 
-    const { warnings: unownedWarnings } = await strays.watch(
+    // What masked the failures of the checks: the app that booted, with what its providers added in `boot()`.
+    let used: Redactor | undefined;
+    const watched = await strays.watch(
       async () => {
         build = appNames.length > 0 || statusNames.length > 0 ? await loadApplication(root, 'build') : undefined;
         if (build !== undefined && statusNames.length > 0) {
@@ -159,7 +161,7 @@ export class DoctorCommand {
 
           const loadedApp = build;
 
-          ({ unowned } = await strays.aside(() =>
+          ({ unowned, redactor: used } = await strays.aside(() =>
             runAppChecks({ root, build: loadedApp, selected: appNames, reports: appReports, warnings, accept }),
           ));
 
@@ -219,13 +221,19 @@ export class DoctorCommand {
             tools.set(name, await check.run(root, { status, boot: appReports.get('boot') }));
         }
       },
-      () => redactorAfter(build instanceof Application ? build : undefined, root, build !== undefined),
+      async () => used ?? (await redactorAfter(build instanceof Application ? build : undefined, root, build !== undefined)),
     );
+    const unownedWarnings = watched.warnings;
 
     warnings.push(...unownedWarnings);
     unowned += unownedWarnings.length;
 
-    const runs = selected.map((name): CheckRun => tools.get(name) ?? { report: appReports.get(name)! });
+    // A run that never finished has the reports it had by then.
+    const runs = selected.flatMap((name): CheckRun[] => {
+      const run = tools.get(name) ?? (appReports.has(name) ? { report: appReports.get(name)! } : undefined);
+
+      return run ? [run] : [];
+    });
     const reports = runs.map((run) => run.report);
     // A failure outside every check is no finding, but a run that had one did not finish cleanly.
     const exitCode = unowned > 0 && exitCodeOf(reports) === 0 ? 3 : exitCodeOf(reports);

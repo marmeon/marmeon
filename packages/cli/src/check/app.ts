@@ -210,7 +210,7 @@ async function runCheck(Check: AppCheckClass, app: Application, root: string): P
 
       await Promise.race([
         work.catch(() => undefined),
-        new Promise((resolveGrace) => (grace = setTimeout(resolveGrace, ABORT_GRACE)).unref()),
+        new Promise((resolveGrace) => (grace = setTimeout(resolveGrace, ABORT_GRACE))),
       ]);
       clearTimeout(grace);
 
@@ -295,7 +295,6 @@ async function quietly(shutdown: Promise<void>): Promise<void> {
   try {
     const expired = new Promise<void>((resolveTimeout) => {
       timer = setTimeout(resolveTimeout, SHUTDOWN_TIMEOUT);
-      timer.unref();
     });
 
     await Promise.race([shutdown, expired]);
@@ -332,7 +331,7 @@ export async function runAppChecks({
   reports,
   warnings,
   accept = () => true,
-}: AppChecksInput): Promise<{ readonly unowned: number }> {
+}: AppChecksInput): Promise<{ readonly unowned: number; readonly redactor: Redactor }> {
   const started = performance.now();
   const wants = (name: string) => selected.includes(name);
   let current: string | undefined;
@@ -341,7 +340,8 @@ export async function runAppChecks({
   let fallback: Redactor | undefined;
   // A failure that comes before the redactor of an app that did not load is known is kept raw, and belongs to no check.
   let early: unknown[] | undefined = build instanceof Error ? [] : undefined;
-  const strays: { readonly name: string | undefined; readonly text: string }[] = [];
+  // Kept raw and described at the end: the app that booted knows more patterns than the one that was active when the failure came.
+  const strays: { readonly name: string | undefined; readonly error: unknown }[] = [];
   let timedOut = false;
   // After a check ran out of time, a failure cannot be told from the one that check left behind: it has no owner.
   const onStray = (error: unknown) => {
@@ -351,10 +351,7 @@ export async function runAppChecks({
       return;
     }
 
-    strays.push({
-      name: timedOut ? undefined : current,
-      text: describeFailure(error, safeRedactor(active, fallback), root),
-    });
+    strays.push({ name: timedOut ? undefined : current, error });
   };
 
   process.on('unhandledRejection', onStray);
@@ -397,8 +394,7 @@ export async function runAppChecks({
   try {
     if (build instanceof Error) {
       fallback = await appRedactor(root);
-      for (const error of early ?? [])
-        strays.push({ name: undefined, text: describeFailure(error, safeRedactor(active, fallback), root) });
+      for (const error of early ?? []) strays.push({ name: undefined, error });
       early = undefined;
       current = 'boot';
       await failedToLoad(build);
@@ -440,8 +436,11 @@ export async function runAppChecks({
   }
 
   let unowned = 0;
+  // What masks the failures: the redactor of the app that booted, with the additions its providers made in `boot()`.
+  const redactor = safeRedactor(active, fallback);
 
-  for (const { name, text } of strays) {
+  for (const { name, error } of strays) {
+    const text = describeFailure(error, redactor, root);
     const report = name === undefined ? undefined : reports.get(name);
 
     if (!report) {
@@ -460,5 +459,5 @@ export async function runAppChecks({
       );
   }
 
-  return { unowned };
+  return { unowned, redactor };
 }

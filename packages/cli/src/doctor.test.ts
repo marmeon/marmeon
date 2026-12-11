@@ -723,6 +723,22 @@ class OwnProvider { static commands = [Own]; }`;
     expect(stdout + stderr).not.toContain(stray);
   });
 
+  it('still writes its report when the app waits on a failure the window took, and exits 3', () => {
+    // The load waits on a timer that throws: the window takes the exception, the promise never settles and the loop runs empty.
+    const wait = "await new Promise((resolve) => setTimeout(() => { JSON.parse('{bad'); resolve(undefined); }, 10));\n";
+    const root = app({ 'bootstrap/app.ts': wait + readFileSync(join(blank, 'bootstrap/app.ts'), 'utf8') });
+    const { code, stdout, stderr } = doctor(root, ['--only=boot', '--json']);
+    const document = JSON.parse(stdout);
+
+    expect(code).toBe(3);
+    expect(document).toMatchObject({ ok: false, exitCode: 3, checks: [] });
+    expect(document.warnings).toEqual([
+      expect.stringMatching(/^Unhandled failure that belongs to no check: /),
+      'The event loop ran empty while app code still waited, so the run ended there.',
+    ]);
+    expect(stderr).not.toMatch(/\n\s+at /);
+  });
+
   it('stops the child of migrations when doctor is interrupted, and reports the check as an error', async () => {
     const state = realpathSync(tempDir('marmeon-doctor-state-'));
     // The child leaves its pid and hangs; it ends by itself after a while, so a failing test leaves nothing behind.

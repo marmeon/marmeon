@@ -1,4 +1,4 @@
-import { Application } from '@marmeon/core';
+import { Application, type Redactor } from '@marmeon/core';
 import type { CommandInput } from '../command.ts';
 import { escapeControl, exitCodeOf, reportJson, unrunReport, type CheckReport } from '../check/report.ts';
 import { printReports } from '../check/print.ts';
@@ -39,7 +39,14 @@ export class CheckCommand {
       [...(only ?? []), ...(skip ?? [])].some((name) => !builtIn.includes(name));
     const strays = strayWindow(root);
     let loaded: Application | Error | undefined;
-    const { result, warnings: unownedWarnings } = await strays.watch(
+    // What masked the failures of the checks: the app that booted, with what its providers added in `boot()`.
+    let used: Redactor | undefined;
+    // What a run that never finishes still has: the warnings so far, and the tools and app checks that were done by then.
+    const held: string[] = [];
+    const finishedTools = new Map<string, CheckRun>();
+    const appReports = new Map<string, CheckReport>();
+    let appNames: string[] = [];
+    const watched = await strays.watch(
       async () => {
         const build = loads ? await loadApplication(root, 'build') : undefined;
 
@@ -62,7 +69,7 @@ export class CheckCommand {
 
           return EXIT_USAGE;
         };
-        const warnings: string[] = [];
+        const warnings = held;
         // An app that did not load cannot say which checks it adds: a name nobody knows is then no wrong call but a warning, and `boot` runs
         // so that the failure of the app is the result.
         const unknown = new Set<string>();
@@ -117,14 +124,23 @@ export class CheckCommand {
           agents: () => agentsCheck(root),
           packages: () => packagesCheck(root),
         };
-        const toolRuns = Promise.all(selected.filter((name) => tools.includes(name)).map(async (name) => runners[name]!()));
-        const appNames = selected.filter((name) => !tools.includes(name));
-        const appReports = new Map<string, CheckReport>();
+        const toolNames = selected.filter((name) => tools.includes(name));
+        const toolRuns = Promise.all(
+          toolNames.map(async (name) => {
+            const run = await runners[name]!();
+
+            finishedTools.set(name, run);
+
+            return run;
+          }),
+        );
+
+        appNames = selected.filter((name) => !tools.includes(name));
         let unowned = 0;
 
         try {
           if (appNames.length > 0 && build)
-            ({ unowned } = await strays.aside(() =>
+            ({ unowned, redactor: used } = await strays.aside(() =>
               runAppChecks({ root, build, selected: appNames, reports: appReports, warnings }),
             ));
           else if (build instanceof Application) await build.shutdown();
@@ -142,8 +158,22 @@ export class CheckCommand {
 
         return { runs, warnings, unowned };
       },
-      () => redactorAfter(loaded instanceof Application ? loaded : undefined, root, loaded !== undefined),
+      async () => used ?? (await redactorAfter(loaded instanceof Application ? loaded : undefined, root, loaded !== undefined)),
     );
+    // A run that never finished has the reports that were done by then (a finding still wins over the exit code 3).
+    const { result, warnings: unownedWarnings } = watched.settled
+      ? watched
+      : {
+          result: {
+            runs: [
+              ...[...finishedTools.values()],
+              ...appNames.filter((name) => appReports.has(name)).map((name): CheckRun => ({ report: appReports.get(name)! })),
+            ],
+            warnings: held,
+            unowned: 0,
+          },
+          warnings: watched.warnings,
+        };
 
     // A wrong call stays exit 2, and what failed while the app loaded is still said, masked.
     if (typeof result === 'number') {

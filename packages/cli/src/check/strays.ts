@@ -15,20 +15,27 @@ import { UNOWNED_FAILURE } from './report.ts';
 export interface StrayWindow {
   /**
    * Runs `work` with listeners for `unhandledRejection` and `uncaughtException` on. Returns its result and the failures that came
-   * meanwhile while no `aside` ran, as warnings masked with the redactor `redactor` gives (asked after `work` resolved, with the
-   * listeners still on). The listeners go one turn of the loop later, whatever `work` did; when `work` throws, that error
-   * propagates and the failures are dropped (the command's error report masks it).
+   * meanwhile while no `aside` ran, as warnings masked with the redactor `redactor` gives (asked after `work` ended, with the
+   * listeners still on). The listeners go one turn of the loop later, whatever `work` did. When the loop runs empty while `work`
+   * is pending, `settled` is false: `work` can never finish, and the warnings end
+   * with {@link UNSETTLED_WARNING}. When `work` throws, that error propagates and the failures are dropped; what masks it is
+   * the command's error report, which knows the core's lists only.
    */
-  watch<T>(
-    work: () => Promise<T>,
-    redactor: () => Promise<Redactor>,
-  ): Promise<{ readonly result: T; readonly warnings: readonly string[] }>;
+  watch<T>(work: () => Promise<T>, redactor: () => Promise<Redactor>): Promise<Watched<T>>;
   /**
    * Runs `work` (`runAppChecks`) with the window leaving every failure to the listeners of `work`, which record it on the running
    * check; without a running check it becomes a warning that has no owner.
    */
   aside<T>(work: () => Promise<T>): Promise<T>;
 }
+
+/** What `watch` returns: `work` finished, or the loop ran empty before it could. */
+export type Watched<T> =
+  | { readonly settled: true; readonly result: T; readonly warnings: readonly string[] }
+  | { readonly settled: false; readonly warnings: readonly string[] };
+
+/** The warning for a `work` that never finished: it names no cause, because none is known. */
+export const UNSETTLED_WARNING = 'The event loop ran empty while app code still waited, so the run ended there.';
 
 export function strayWindow(root: string): StrayWindow {
   let asideDepth = 0;
@@ -42,30 +49,36 @@ export function strayWindow(root: string): StrayWindow {
         asideDepth--;
       }
     },
-    async watch(work, redactor) {
+    async watch<T>(work: () => Promise<T>, redactor: () => Promise<Redactor>): Promise<Watched<T>> {
       const caught: unknown[] = [];
       const onStray = (error: unknown) => {
         if (asideDepth === 0) caught.push(error);
       };
-      let result: Awaited<ReturnType<typeof work>>;
+      let emptied!: () => void;
+      const loopEmpty = new Promise<void>((resolve) => (emptied = resolve));
+      let outcome: { readonly result: T } | undefined;
       let mask: Redactor;
 
       process.on('unhandledRejection', onStray);
       process.on('uncaughtException', onStray);
+      // The loop runs empty while `work` is pending only when what it waits on can never come.
+      process.once('beforeExit', emptied);
       try {
-        result = await work();
+        outcome = await Promise.race([work().then((result) => ({ result })), loopEmpty.then(() => undefined)]);
         mask = await redactor().catch(() => new Redactor());
       } finally {
+        process.off('beforeExit', emptied);
         // A rejection that is still on its way arrives in the next turn of the loop.
         await setImmediate();
         process.off('unhandledRejection', onStray);
         process.off('uncaughtException', onStray);
       }
 
-      return {
-        result,
-        warnings: caught.map((error) => UNOWNED_FAILURE + describeFailure(error, mask, root)),
-      };
+      const warnings = caught.map((error) => UNOWNED_FAILURE + describeFailure(error, mask, root));
+
+      return outcome
+        ? { settled: true, result: outcome.result, warnings }
+        : { settled: false, warnings: [...warnings, UNSETTLED_WARNING] };
     },
   };
 }
