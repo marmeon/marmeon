@@ -38,10 +38,8 @@ describe('the warnings of a boot', () => {
 
       expect(logger.calls.warn).toEqual(['<marker resolved>', '<marker stale>']);
       expect(unhandled).toEqual([]);
-      // A sink that threw leaves each line to stderr once; one that rejected may have written it, so the console stays silent.
-      expect(lines.filter((line) => line.includes('<marker'))).toEqual(
-        failure === 'throws' ? ['[warn] <marker resolved>', '[warn] <marker stale>'] : [],
-      );
+      // Whether the sink threw or rejected, each line goes to stderr once.
+      expect(lines.filter((line) => line.includes('<marker'))).toEqual(['[warn] <marker resolved>', '[warn] <marker stale>']);
     },
   );
 });

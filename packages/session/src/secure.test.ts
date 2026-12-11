@@ -1,7 +1,9 @@
 import { createApplication, Logger, type Container, type LogContext } from '@marmeon/core';
+import { CLUSTER_WORKER } from '@marmeon/core/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { CookieDefaults, HttpServiceProvider } from '@marmeon/http';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import cluster from 'node:cluster';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { insecureCookieWarning, SessionConfig } from './config.ts';
 import { SessionServiceProvider } from './provider.ts';
 
@@ -110,4 +112,54 @@ describe('a log sink that fails at boot', () => {
       expect(rejections).toEqual([]);
     },
   );
+
+  /** Boots in production on http:// with `sink` and returns what the console logger wrote to `console.error`. */
+  async function bootWritingToConsole(sink: ReturnType<typeof brokenSink>) {
+    const lines: string[] = [];
+    const spy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+
+    try {
+      const { app } = await boot({ NODE_ENV: 'production', APP_URL: 'http://example.com' }, sink);
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+    } finally {
+      spy.mockRestore();
+    }
+
+    return lines.filter((line) => line.includes(insecureCookieWarning('APP_URL')));
+  }
+
+  it('says the cookie warning once on stderr when the sink throws', async () => {
+    const sink = brokenSink('throws');
+
+    expect(await bootWritingToConsole(sink)).toHaveLength(1);
+    expect(sink.calls).toBe(1);
+  });
+
+  it('says the cookie warning once on stderr when the sink rejects', async () => {
+    const sink = brokenSink('rejects');
+
+    expect(await bootWritingToConsole(sink)).toHaveLength(1);
+    expect(sink.calls).toBe(1);
+  });
+
+  it('leaves the cookie warning to the primary in a cluster worker: no line, the sink is not called', async () => {
+    const before = process.env[CLUSTER_WORKER];
+    const wasWorker = cluster.isWorker;
+    const sink = brokenSink('throws');
+
+    process.env[CLUSTER_WORKER] = '1';
+    Object.defineProperty(cluster, 'isWorker', { value: true, configurable: true });
+    try {
+      expect(await bootWritingToConsole(sink)).toEqual([]);
+      expect(sink.calls).toBe(0);
+    } finally {
+      Object.defineProperty(cluster, 'isWorker', { value: wasWorker, configurable: true });
+      if (before === undefined) delete process.env[CLUSTER_WORKER];
+      else process.env[CLUSTER_WORKER] = before;
+    }
+  });
 });

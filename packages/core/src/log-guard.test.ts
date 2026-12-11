@@ -45,7 +45,7 @@ describe('guardedWarn', () => {
     expect(error.mock.calls).toEqual([['[warn] careful {"driver":"log"}']]);
   });
 
-  it('does not write the line again when the sink rejects, and leaves no unhandled rejection', async () => {
+  it('writes the line once to stderr when the sink rejects, and leaves no unhandled rejection', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const unhandled = collectUnhandledRejections();
     const logger = failingLogger('rejects');
@@ -53,7 +53,18 @@ describe('guardedWarn', () => {
     guardedWarn(logger, 'careful');
     await settle();
     expect(logger.calls.warn).toEqual(['careful']);
-    expect(error).not.toHaveBeenCalled();
+    expect(error.mock.calls).toEqual([['[warn] careful']]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('does not throw or leave a rejection when the sink rejects and the console throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('stderr closed');
+    });
+    const unhandled = collectUnhandledRejections();
+
+    expect(() => guardedWarn(failingLogger('rejects'), 'careful')).not.toThrow();
+    await settle();
     expect(unhandled).toEqual([]);
   });
 

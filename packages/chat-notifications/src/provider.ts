@@ -1,5 +1,5 @@
 import { Application, Clock, Logger, Redactor, type Container, type Resolver, type ServiceProvider } from '@marmeon/core';
-import { collectDrivers, guardedLog, withCode } from '@marmeon/core/internal';
+import { collectDrivers, guardedWarn, withCode } from '@marmeon/core/internal';
 import { HttpClient } from '@marmeon/fetch';
 import { BUILT_IN_CHAT_DRIVERS, CHAT_LOG_WARNING, ChatConfig, parseWebhooks } from './config.ts';
 import { checkWebhook } from './destination.ts';
@@ -207,7 +207,7 @@ export class ChatServiceProvider implements ServiceProvider {
     if (config.protected && config.driver === 'log') {
       const logger = container.make(Logger);
 
-      guardedLog(() => logger.warn(CHAT_LOG_WARNING, { driver: 'log' }));
+      guardedWarn(logger, CHAT_LOG_WARNING, { driver: 'log' });
     }
   }
 }

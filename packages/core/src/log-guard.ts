@@ -20,10 +20,17 @@ export function guardedLog(write: () => unknown): boolean {
 
 /**
  * Writes a warning an operator must not miss through `logger`, and through the console logger (stderr) when `logger.warn`
- * throws. A sink that rejects may have written the line already, so it is not written again; a sink that writes and then
- * throws gets the line twice, which is better than none. Never throws. For fixed texts without secrets: the console logger
- * does not redact the message.
+ * throws or returns a promise that rejects: a sink that is not connected yet fails before it writes. A sink that wrote the
+ * line and then fails gets it twice, which is better than none. Never throws and leaves no unhandled rejection. For fixed
+ * texts without secrets: the console logger does not redact the message.
  */
 export function guardedWarn(logger: Pick<Logger, 'warn'>, message: string, context?: LogContext): void {
-  if (!guardedLog(() => logger.warn(message, context))) guardedLog(() => new ConsoleLogger().warn(message, context));
+  const onConsole = () => void guardedLog(() => new ConsoleLogger().warn(message, context));
+
+  try {
+    // `Promise.resolve` adopts a thenable and takes any other value as done.
+    Promise.resolve(logger.warn(message, context)).catch(onConsole);
+  } catch {
+    onConsole();
+  }
 }

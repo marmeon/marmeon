@@ -12,7 +12,7 @@ import {
 } from '@marmeon/core';
 import type { ProviderMigrations } from '@marmeon/database';
 import { RateLimiter } from '@marmeon/cache';
-import { guardedLog, withCode } from '@marmeon/core/internal';
+import { guardedWarn, withCode } from '@marmeon/core/internal';
 import { LiveAudience } from '@marmeon/http';
 import { Session, SessionConfig } from '@marmeon/session';
 import { MiddlewarePriority, Router } from '@marmeon/router';
@@ -319,7 +319,7 @@ export class AuthServiceProvider implements ServiceProvider {
     if (environment.isProtected() && !config.privateRegistration) {
       const logger = app.container.make(Logger);
 
-      guardedLog(() => logger.warn(PRIVATE_REGISTRATION_OFF_WARNING, { privateRegistration: false }));
+      guardedWarn(logger, PRIVATE_REGISTRATION_OFF_WARNING, { privateRegistration: false });
     }
 
     // /up/ready is red until the tables of the stores in use have every column the stores need.

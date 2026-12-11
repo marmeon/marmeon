@@ -2081,10 +2081,10 @@ describe('the packages an app lists', () => {
       expect(sink.calls.warn).toEqual([HINT]);
     });
 
-    it('leaves it to a sink that rejects: not said on the console again, no unhandled rejection', async () => {
+    it('says it on the console once when the logger of the app rejects on it, with no unhandled rejection', async () => {
       const { lines, sink, unhandled } = await startWithFailingSink('rejects');
 
-      expect(lines.filter((line) => line.includes(HINT))).toEqual([]);
+      expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
       expect(sink.calls.warn).toEqual([HINT]);
       expect(unhandled).toEqual([]);
     });

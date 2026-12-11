@@ -13,7 +13,7 @@ import { HttpClientFake } from '@marmeon/fetch/testing';
 import { JobRegistry, Queue, QueueServiceProvider } from '@marmeon/queue';
 import { TestClock } from '@marmeon/core/testing';
 import { QueueFake } from '@marmeon/queue/testing';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CHAT_LOG_WARNING } from './config.ts';
 import type { ChatDriverContext, ChatDriverFactory } from './driver.ts';
 import { ChatDeliveryError, ChatError, ChatSetupError } from './errors.ts';
@@ -530,6 +530,42 @@ describe('ChatServiceProvider: a log sink that fails at boot', () => {
       expect(rejections).toEqual([]);
     },
   );
+});
+
+describe('ChatServiceProvider: the log warning when the log sink fails at boot', () => {
+  async function bootWritingToConsole(mode: 'throws' | 'rejects') {
+    const lines: string[] = [];
+    const sink = brokenSink(mode);
+    const logger: Logger = { debug() {}, info() {}, warn: sink, error() {}, child: () => logger };
+    const spy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+
+    try {
+      const app = await boot({ env: { NODE_ENV: 'production' }, logger });
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+    } finally {
+      spy.mockRestore();
+    }
+
+    return { sink, lines: lines.filter((line) => line.includes(CHAT_LOG_WARNING)) };
+  }
+
+  it('says it once on stderr when the sink throws', async () => {
+    const { sink, lines } = await bootWritingToConsole('throws');
+
+    expect(lines).toHaveLength(1);
+    expect(sink.calls).toBe(1);
+  });
+
+  it('says it once on stderr when the sink rejects', async () => {
+    const { sink, lines } = await bootWritingToConsole('rejects');
+
+    expect(lines).toHaveLength(1);
+    expect(sink.calls).toBe(1);
+  });
 });
 
 describe('ChatServiceProvider: the notifier', () => {
