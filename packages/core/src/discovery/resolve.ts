@@ -101,7 +101,11 @@ export function shownName(name: string): string {
   return name.length <= 214 && PACKAGE_NAME.test(name) ? `"${name}"` : NOT_SHOWN;
 }
 
-/** Finds a package the way Node does: `node_modules/<name>` in `fromDir` and every parent. */
+/**
+ * Finds a package in `node_modules/<name>` of `fromDir` and every parent: the first such folder that has a package.json, read strictly
+ * through its real path. Node stops at the first folder `node_modules/<name>` instead, so a folder without a package.json, or one this
+ * cannot look into, is passed over here but not by Node.
+ */
 export function findPackage(name: string, fromDir: string): PackageInfo | undefined {
   return findFoundPackage(name, fromDir);
 }
@@ -400,27 +404,35 @@ export function readScopePackageJson(file: string): { json: PackageJson; selfNam
 }
 
 /**
- * The first folder `node_modules/<name>` from `fromDir` up to below `stopDir` (`fromDir` lies in `stopDir`), as Node finds it: the first
- * that is a folder, whatever it holds. Returns its real path, `undefined` when there is none. Reads nothing in it. Throws an `Error`
- * with the `code` of `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer:
- * nothing is judged by `distrust`.
+ * The first folder `node_modules/<name>` from `fromDir` up to `stopDir` (`fromDir` lies in `stopDir`), `stopDir` itself only
+ * `withStop`, as Node finds it: the first that is a folder, whatever it holds. Returns `at`, the path as Node builds it (a link not
+ * followed), and `dir`, its real path; `undefined` when there is none. Reads nothing in it. Throws an `Error` with the `code` of
+ * `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer: nothing is judged
+ * by `distrust`.
  */
-export function nodeModulesWithin(name: string, fromDir: string, stopDir: string): string | undefined {
+export function nodeModulesWithin(
+  name: string,
+  fromDir: string,
+  stopDir: string,
+  { withStop = false }: { readonly withStop?: boolean } = {},
+): { readonly dir: string; readonly at: string } | undefined {
   if (!PACKAGE_NAME.test(name)) return undefined;
 
-  for (let dir = fromDir; dir !== stopDir && dirname(dir) !== dir; dir = dirname(dir)) {
+  for (let dir = fromDir; ; dir = dirname(dir)) {
+    if (dir === stopDir && !withStop) return undefined;
+
     const candidate = join(dir, 'node_modules', name);
 
     try {
-      if (statSync(candidate).isDirectory()) return realDir(candidate);
+      if (statSync(candidate).isDirectory()) return { dir: realDir(candidate), at: candidate };
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code;
 
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir: candidate });
     }
-  }
 
-  return undefined;
+    if (dir === stopDir || dirname(dir) === dir) return undefined;
+  }
 }
 
 /** Whether `file` is a file, following links; a missing path is no file. Throws what `statSync` throws otherwise. */

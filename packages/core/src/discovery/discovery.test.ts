@@ -45,6 +45,7 @@ import {
   findFoundPackage,
   findPackage,
   lookupPackage,
+  nodeModulesWithin,
   packageScope,
   printable,
   exportedSubpaths,
@@ -2938,6 +2939,150 @@ describe("what a package's class may inject", () => {
       expect(modules).not.toContain('node_modules/@acme/dep/index.js');
     });
 
+    describe("looks a dependency up in the package's own node_modules first, as Node does", () => {
+      const DEP_FILES = { 'index.js': 'export class Dep {}\n', 'index.d.ts': 'export declare class Dep {}\n' };
+      const depJson = { name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' };
+      const OUTER = 'node_modules/@acme/dep/index.js';
+      const OWN = 'node_modules/@acme/svc/node_modules/@acme/dep';
+
+      /** The app lists `@acme/svc` installed at `node_modules/@acme/svc`, with a complete `@acme/dep` beside it; `listed` is whether the owner lists it. */
+      function listedApp(listed = true) {
+        const root = realpathSync(tempDir('marmeon-scope-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svcAt(dir, { from: '@acme/dep', json: listed ? { dependencies: { '@acme/dep': '1.0.0' } } : {} });
+        write(join(root, 'node_modules/@acme/dep'), depJson, DEP_FILES);
+
+        return { root, dir, own: join(root, OWN) };
+      }
+
+      const NO_PACKAGE_JSON =
+        /Node uses @acme\/svc\/node_modules\/@acme\/dep for "@acme\/dep", which has no package.json; discovery does not follow it\./;
+
+      it('refuses a folder without package.json in the root node_modules of the package, not the copy further out', () => {
+        const { root, own } = listedApp();
+
+        mkdirSync(own, { recursive: true });
+        writeFileSync(join(own, 'index.js'), 'export class Dep {}\n');
+        writeFileSync(join(own, 'index.d.ts'), 'export declare class Dep {}\n');
+        const { unresolvable, inject, modules } = outcome(root);
+
+        expect(unresolvable).toMatch(NO_PACKAGE_JSON);
+        expect(inject).toBeUndefined();
+        expect(modules).not.toContain(OUTER);
+      });
+
+      it.skipIf(process.platform === 'win32')('shows a link there by its own path, not by where it points', () => {
+        const { root, own } = listedApp();
+        const store = join(root, 'store/dep');
+
+        mkdirSync(store, { recursive: true });
+        writeFileSync(join(store, 'index.js'), 'export class Dep {}\n');
+        mkdirSync(dirname(own), { recursive: true });
+        symlinkSync(store, own, 'dir');
+        const { unresolvable, inject, modules } = outcome(root);
+
+        expect(unresolvable).toMatch(NO_PACKAGE_JSON);
+        expect(inject).toBeUndefined();
+        expect(modules).not.toContain(OUTER);
+      });
+
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'makes the class unresolvable when the node_modules of the package cannot be read',
+        () => {
+          const { root, dir } = listedApp();
+          const locked = join(dir, 'node_modules');
+
+          mkdirSync(locked);
+          chmodSync(locked, 0o000);
+          onTestFinished(() => chmodSync(locked, 0o755));
+          const { unresolvable, modules } = outcome(root);
+
+          expect(unresolvable).toMatch(
+            /@acme\/svc\/node_modules\/@acme\/dep, a folder Node looks the package up in, cannot be read \(EACCES\)\./,
+          );
+          expect(modules).not.toContain(OUTER);
+        },
+      );
+
+      it('binds a complete copy in the node_modules of the package', () => {
+        const { root, own } = listedApp();
+
+        write(own, depJson, DEP_FILES);
+        const { unresolvable, inject, modules } = outcome(root);
+        const path = `${OWN}/index.js`;
+
+        expect(unresolvable).toBeUndefined();
+        expect(modules).toContain(path);
+        expect(inject).toEqual([[modules.indexOf(path), 'Dep']]);
+        expect(modules).not.toContain(OUTER);
+      });
+
+      it('goes on to the copy further out when what Node finds there is a file', () => {
+        const { root, own } = listedApp();
+
+        mkdirSync(dirname(own), { recursive: true });
+        writeFileSync(own, 'not a folder');
+        const { unresolvable, modules } = outcome(root);
+
+        expect(unresolvable).toBeUndefined();
+        expect(modules).toContain(OUTER);
+      });
+
+      it.skipIf(process.platform === 'win32')(
+        'goes on to the copy further out when what Node finds there is a dangling link',
+        () => {
+          const { root, own } = listedApp();
+
+          mkdirSync(dirname(own), { recursive: true });
+          symlinkSync(join(root, 'missing'), own, 'dir');
+          const { unresolvable, modules } = outcome(root);
+
+          expect(unresolvable).toBeUndefined();
+          expect(modules).toContain(OUTER);
+        },
+      );
+
+      it('says the owner does not list the name, reading nothing in the folder', () => {
+        const { root, own } = listedApp(false);
+
+        mkdirSync(own, { recursive: true });
+        writeFileSync(join(own, 'package.json'), '{"name":');
+        refuses(root, /does not list "@acme\/dep"/);
+      });
+
+      describe('nodeModulesWithin', () => {
+        it('ends at the stop folder without withStop, and looks in it with withStop', () => {
+          const top = realpathSync(tempDir('marmeon-scope-'));
+          const target = join(top, 'node_modules/@acme/dep');
+
+          mkdirSync(target, { recursive: true });
+          expect(nodeModulesWithin('@acme/dep', top, top)).toBeUndefined();
+          expect(nodeModulesWithin('@acme/dep', top, top, { withStop: true })).toEqual({ dir: target, at: target });
+          mkdirSync(join(top, 'lib'));
+          expect(nodeModulesWithin('@acme/dep', join(top, 'lib'), top)).toBeUndefined();
+          mkdirSync(join(top, 'lib/node_modules/@acme/dep'), { recursive: true });
+          expect(nodeModulesWithin('@acme/dep', join(top, 'lib'), top, { withStop: true })?.dir).toBe(
+            join(top, 'lib/node_modules/@acme/dep'),
+          );
+          rmSync(join(top, 'lib/node_modules'), { recursive: true });
+          expect(nodeModulesWithin('@acme/dep', join(top, 'lib'), top, { withStop: true })?.dir).toBe(target);
+        });
+
+        it.skipIf(process.platform === 'win32')('returns the path as Node builds it and the real path through a link', () => {
+          const top = realpathSync(tempDir('marmeon-scope-'));
+          const real = join(top, 'store/dep');
+          const at = join(top, 'node_modules/@acme/dep');
+
+          mkdirSync(real, { recursive: true });
+          mkdirSync(dirname(at), { recursive: true });
+          symlinkSync(real, at, 'dir');
+          expect(nodeModulesWithin('@acme/dep', top, top, { withStop: true })).toEqual({ dir: real, at });
+        });
+      });
+    });
+
     it('ends the way to the scope at a node_modules folder with no scope, and at the root without one', () => {
       const pkg = realpathSync(tempDir('marmeon-scope-'));
 
@@ -4784,6 +4929,55 @@ describe("what a package's class may inject", () => {
       await loadDiscoveredPackages({ root, conditions: PROD });
       expect(existsSync(appMarker)).toBe(true);
       expect(existsSync(devMarker)).toBe(false);
+    });
+
+    it("keeps the app's copy when the dev folder beside the owner has no package.json, the owner's own node_modules being left out", async () => {
+      const { root, devMarker, appMarker } = workspace(true);
+      const dev = join(dirname(root), '../packages/svc/node_modules/@acme/dep');
+
+      rmSync(join(dev, 'package.json'));
+      expect(unresolvable(root)).toEqual([undefined]);
+      expect(modules(root)).toContain('node_modules/@acme/dep/index.js');
+      expect(modules(root).some((path) => path.includes('packages/svc/node_modules'))).toBe(false);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(appMarker)).toBe(true);
+      expect(existsSync(devMarker)).toBe(false);
+    });
+
+    describe('refuses a folder without package.json in the own node_modules of the owner when the peer rule does not apply', () => {
+      const NO_PACKAGE_JSON =
+        /Node uses @acme\/svc\/node_modules\/@acme\/dep for "@acme\/dep", which has no package.json; discovery does not follow it\./;
+
+      it('for an installed owner that lists the name only as a peer', () => {
+        const root = realpathSync(tempDir('marmeon-inject-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svc(dir, { peerDependencies: { '@acme/dep': '1.0.0' } });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'app-ran'));
+        mkdirSync(join(dir, 'node_modules/@acme/dep'), { recursive: true });
+
+        expect(unresolvable(root)).toEqual([expect.stringMatching(NO_PACKAGE_JSON)]);
+        expect(modules(root)).not.toContain('node_modules/@acme/dep/index.js');
+      });
+
+      it('for an owner in the workspace that lists the name in "dependencies"', () => {
+        const top = realpathSync(tempDir('marmeon-inject-'));
+        const root = join(top, 'apps/app');
+
+        writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        svc(join(top, 'packages/svc'), { dependencies: { '@acme/dep': '1.0.0' } });
+        mkdirSync(join(top, 'packages/svc/node_modules/@acme/dep'), { recursive: true });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(top, 'app-ran'));
+        // The complete copy on the owner's way out, which the lookup would reach if it skipped the folder without package.json.
+        dependency(join(top, 'node_modules/@acme/dep'), '@acme/dep', join(top, 'outer-ran'));
+        mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+        symlinkSync(join(top, 'packages/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+
+        expect(unresolvable(root)).toEqual([expect.stringMatching(NO_PACKAGE_JSON)]);
+        expect(modules(root).filter((path) => path.includes('@acme/dep'))).toEqual([]);
+      });
     });
 
     it('is not found, and the dev copy not imported, when the app does not provide it', async () => {

@@ -1081,9 +1081,11 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
       // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
-      // owner's own node_modules also links its dev copy. Node's lookup may end at the owner itself (identity: its real path, decided
-      // before anything is read) or at a copy, which is read strictly only when the owner lists the name. A name the owner does not list is
-      // refused without a lookup, unless it is the owner's own name (as `name` or as Node reads it), which the lookup may find.
+      // owner's own node_modules also links its dev copy. Node's lookup inside the owner ends at the first folder of the name, the root's
+      // `node_modules` included (not for a peer of a workspace owner). That folder may be the owner itself (identity: its real path, decided
+      // before anything is read) or a copy, which is read strictly only when the owner lists the name. Beyond the owner, `lookupPackage`
+      // takes the first folder that has a package.json. A name the owner does not list is refused without a lookup, unless it is the
+      // owner's own name (as `name` or as Node reads it), which the lookup may find.
       const listed = listsAtRunTime(pkg, packageName);
       const unlisted = () =>
         new DiscoveryError(
@@ -1103,10 +1105,10 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
         const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
         const installed = owned.split(sep).includes('node_modules');
         let found: FoundPackage | undefined;
-        let near: string | undefined;
+        let near: { readonly dir: string; readonly at: string } | undefined;
 
         try {
-          near = nodeModulesWithin(packageName, importer, pkg.dir);
+          near = nodeModulesWithin(packageName, importer, pkg.dir, { withStop: !(peerOnly && !installed) });
         } catch (cause) {
           const { code, dir } = cause as { code?: string; dir: string };
 
@@ -1117,7 +1119,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
         if (near !== undefined) {
           // Node takes the first `node_modules/<name>` that is a folder, and discovery follows it or refuses; it never goes on to look further.
-          if (near === pkg.dir) {
+          if (near.dir === pkg.dir) {
             found = pkg;
           } else if (!listed) {
             throw unlisted();
@@ -1125,20 +1127,20 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
             let hasPackageJson: boolean;
 
             try {
-              hasPackageJson = isFile(join(near, 'package.json'));
+              hasPackageJson = isFile(join(near.dir, 'package.json'));
             } catch (cause) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')}/package.json cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
+                `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, near.at).split(sep).join('/')}/package.json cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
               );
             }
 
             if (!hasPackageJson) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')} for "${packageName}", which has no package.json; discovery does not follow it.`,
+                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near.at).split(sep).join('/')} for "${packageName}", which has no package.json; discovery does not follow it.`,
               );
             }
 
-            found = readPackageAt(packageName, near);
+            found = readPackageAt(packageName, near.dir);
           }
         } else {
           let looked;
