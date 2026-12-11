@@ -1,4 +1,5 @@
 import { Logger, token } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import {
   editableResponse,
   RequestNonce,
@@ -185,10 +186,12 @@ export function warnIfSharedNonce(logger: Logger, warned: Set<string>, path: str
   if (!/\bpublic\b|\bs-maxage\b/.test(cache)) return;
   if (warned.has(path) || warned.size > 100) return;
   warned.add(path);
-  logger.warn(
-    `${path} is cached publicly (Cache-Control: ${cache}) and carries a CSP nonce: a shared cache hands the same nonce to everybody, ` +
-      `and a script injected into the page could reuse it. ${remedy}`,
-    { path },
+  guardedLog(() =>
+    logger.warn(
+      `${path} is cached publicly (Cache-Control: ${cache}) and carries a CSP nonce: a shared cache hands the same nonce to everybody, ` +
+        `and a script injected into the page could reuse it. ${remedy}`,
+      { path },
+    ),
   );
 }
 

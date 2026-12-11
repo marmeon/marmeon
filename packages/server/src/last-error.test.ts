@@ -6,12 +6,21 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { createApplication, defineModule, defineSolutions, Logger, type Application, type LogContext } from '@marmeon/core';
+import {
+  createApplication,
+  defineModule,
+  defineSolutions,
+  ErrorSolutions,
+  Logger,
+  type Application,
+  type LogContext,
+} from '@marmeon/core';
 import { messageBase, withCode } from '@marmeon/core/internal';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { abort, HttpServiceProvider } from '@marmeon/http';
@@ -20,6 +29,13 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { createHttpKernel } from './kernel.ts';
 import { writeLastError, type LastErrorWriter } from './last-error.ts';
 import { ServerServiceProvider } from './provider.ts';
+import {
+  collectUnhandledRejections,
+  failingLogger,
+  settle,
+  SINK_FAILURES,
+  type FailingLogger,
+} from './test-helpers/failing-logger.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 const TOKEN = 'a1b2c3d4'.repeat(8);
@@ -77,7 +93,7 @@ class Lines implements Logger {
   }
 }
 
-async function boot(root: string, env: Record<string, string> = { NODE_ENV: 'development' }) {
+async function boot(root: string, env: Record<string, string> = { NODE_ENV: 'development' }, logger: Logger = new Lines()) {
   logged.length = 0;
   const application = await createApplication(
     {
@@ -86,15 +102,15 @@ async function boot(root: string, env: Record<string, string> = { NODE_ENV: 'dev
       providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, Solves],
       modules: [defineModule({ name: 'last-error', routes })],
     },
-    { env: { APP_KEY: generateKey(), ...env }, override: (container) => container.instance(Logger, new Lines()) },
+    { env: { APP_KEY: generateKey(), ...env }, override: (container) => container.instance(Logger, logger) },
   );
 
   return { application, kernel: createHttpKernel(application) };
 }
 
 /** What the development server does when it starts: boots the app and starts the writer. */
-async function serve(root: string, env?: Record<string, string>) {
-  const booted = await boot(root, env);
+async function serve(root: string, env?: Record<string, string>, logger?: Logger) {
+  const booted = await boot(root, env, logger);
   const writer = writeLastError(booted.application);
 
   writers.push(writer);
@@ -423,5 +439,61 @@ describe('the last-error file', () => {
     } finally {
       chmodSync(join(root, '.marmeon'), 0o700);
     }
+  });
+});
+
+describe('the last-error file when a failure cannot be printed', () => {
+  it('still names the failed write: a thrown value without a prototype prints as the fixed text', async () => {
+    const root = tempDir('marmeon-last-error-');
+    const logger = failingLogger('throws', []);
+    const booted = await boot(root, { NODE_ENV: 'development' }, logger);
+
+    booted.application.container.singleton(ErrorSolutions, (): never => {
+      throw Object.create(null);
+    });
+    const writer = writeLastError(booted.application);
+
+    writers.push(writer);
+    publish(booted.application, new Error('x'));
+    await writer.idle();
+    expect(logger.calls.warn).toEqual(['Writing .marmeon/last-error.md failed']);
+  });
+});
+
+describe.each(SINK_FAILURES)('the last-error file with a log sink that %s', (failure) => {
+  it('writes the next report after a failed write whose warning cannot be logged', async () => {
+    const root = tempDir('marmeon-last-error-');
+    const rejections = collectUnhandledRejections();
+    const logger: FailingLogger = failingLogger(failure, ['warn']);
+
+    writeFileSync(join(root, '.marmeon'), '');
+    const { application, writer } = await serve(root, undefined, logger);
+
+    publish(application, new Error('first error'));
+    await writer.idle();
+    expect(logger.calls.warn).toHaveLength(1);
+    expect(logger.calls.warn[0]).toContain('.marmeon/last-error.md');
+
+    rmSync(join(root, '.marmeon'));
+    publish(application, new Error('second error'));
+    await writer.idle();
+    expect(read(root)).toContain('second error');
+    await settle();
+    expect(rejections).toEqual([]);
+  });
+
+  it('writes the report and warns of nothing when only the announcement cannot be logged', async () => {
+    const root = tempDir('marmeon-last-error-');
+    const rejections = collectUnhandledRejections();
+    const logger: FailingLogger = failingLogger(failure, ['info']);
+    const { application, writer } = await serve(root, undefined, logger);
+
+    publish(application, new Error('only error'));
+    await writer.idle();
+    expect(read(root)).toContain('only error');
+    expect(logger.calls.info).toEqual(['The error report is in .marmeon/last-error.md']);
+    expect(logger.calls.warn).toEqual([]);
+    await settle();
+    expect(rejections).toEqual([]);
   });
 });

@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { SITEMAP_CACHE_MS, SITEMAP_FAILURE_MS, SITEMAP_LIMIT_URLS } from './sitemap.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 /** Records the warnings — the sitemap says what it left out. */
@@ -104,16 +105,17 @@ class LocalizedAboutController {
 
 const url = 'https://marmeon.example';
 
-async function boot({
+async function boot<L extends Logger = Recording>({
   routes,
   env = { APP_URL: url },
   urlLocales,
+  logger = new Recording() as unknown as L,
 }: {
   routes: RouteDefinitions;
   env?: Record<string, string>;
   urlLocales?: UrlLocales;
+  logger?: L;
 }) {
-  const logger = new Recording();
   const clock = new TestClock();
 
   clock.freeze();
@@ -1509,6 +1511,69 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
 
       expect(locs(xml)).toEqual([`${url}/de/about`, `${url}/en/about`]);
       expect(links(xml.split('<url>')[1]!)).toEqual([`de ${url}/de/about`, `en ${url}/en/about`, `x-default ${url}/about`]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+});
+
+describe.each(SINK_FAILURES)('/sitemap.xml with a log sink that %s', (failure) => {
+  it('leaves out an invalid entry and makes the file again from the new entries after the cache expires, though the warning cannot be written', async () => {
+    state.slugs = [{ params: { slug: '../admin' } }, { params: { slug: 'ok' } }];
+    const rejections = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { application, create, clock } = await boot({ routes: marked, logger });
+
+    try {
+      const kernel = create();
+      const response = await kernel.request('/sitemap.xml');
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/xml; charset=utf-8');
+      expect(locs(await response.text())).toEqual([`${url}/about`, `${url}/posts/ok`]);
+      expect(logger.calls.warn).toHaveLength(1);
+      expect(logger.calls.warn[0]).toContain('/posts/:slug');
+      state.slugs = [{ params: { slug: '../admin' } }, { params: { slug: 'next' } }];
+      clock.travel({ milliseconds: SITEMAP_CACHE_MS });
+      const again = await kernel.request('/sitemap.xml');
+
+      expect(again.status).toBe(200);
+      expect(locs(await again.text())).toEqual([`${url}/about`, `${url}/posts/next`]);
+      await settle();
+      expect(rejections).toEqual([]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('keeps a sitemap whose entry another route answers, though the warning cannot be written', async () => {
+    class PageController {
+      handle() {
+        return 'page';
+      }
+
+      sitemap(): SitemapEntries<{ path: string }> {
+        return [{ params: { path: 'about' } }, { params: { path: 'free' } }];
+      }
+    }
+    const rejections = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => {
+        Route.get('/about', () => 'about');
+        Route.fallback(PageController).sitemap();
+      }),
+      logger,
+    });
+
+    try {
+      const response = await create().request('/sitemap.xml');
+
+      expect(response.status).toBe(200);
+      expect(locs(await response.text())).toEqual([`${url}/free`]);
+      expect(logger.calls.warn.filter((line) => line.includes('is answered by another route or the framework'))).toHaveLength(1);
+      await settle();
+      expect(rejections).toEqual([]);
     } finally {
       await application.shutdown();
     }

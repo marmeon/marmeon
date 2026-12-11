@@ -319,6 +319,20 @@ describe.each(['production', 'development'] as const)('startServer in %s', (mode
     expect(JSON.stringify(logged)).toContain('WRITE-HEAD-FAILED');
   });
 
+  it('a listener that rejects with an error that cannot be printed is still logged, as such', async () => {
+    logged.length = 0;
+    const client = await serve(mode, (response) => {
+      response.writeHead = () => {
+        throw Object.create(null);
+      };
+    });
+
+    client.socket.write(get('/second'));
+    await client.closed;
+    expect(logged.map((entry) => entry.message)).toContain('The server could not answer a request');
+    expect(JSON.stringify(logged)).toContain('Unprintable error');
+  });
+
   it('a log sink that rejects on the report of a listener that rejects does not change the end of the connection', async () => {
     logged.length = 0;
     errorFailure = 'rejects';

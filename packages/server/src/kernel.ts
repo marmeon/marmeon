@@ -102,6 +102,7 @@ import { Hono, type Context, type Next } from 'hono';
 import { getPath } from 'hono/utils/url';
 import { overrideMethod } from './method-override.ts';
 import { islandOpenedByItself, islandRefusalMessage, refuseIslandRequest } from './island-gate.ts';
+import { printable } from './printable.ts';
 import { protocolGate } from './protocol-gate.ts';
 import { createProductionRenderer } from './production.ts';
 import { showedPackageDocument, unmarkPackageDocument } from './documents.ts';
@@ -493,14 +494,14 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     const target = new URL(url, base);
 
     if (target.origin !== base.origin) {
-      logger.error(`An island comes from this site, not from ${target.origin} (${redactor.text(url)})`);
+      guardedLog(() => logger.error(`An island comes from this site, not from ${target.origin} (${redactor.text(url)})`));
 
       return { status: 'exception', failure: {} };
     }
 
     // A path, as the page names it (`router.url()`): not a full URL, and not a path the parser folds into another host.
     if (sitePath(url) === undefined) {
-      logger.error(`An island is the path of a route of this site (${redactor.text(url)})`);
+      guardedLog(() => logger.error(`An island is the path of a route of this site (${redactor.text(url)})`));
 
       return { status: 'exception', failure: {} };
     }
@@ -518,7 +519,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       if (!showsDebug(parent.request)) return { status: 'exception', failure: { status: 404 } };
       const message = redactor.text(islandRefusalMessage('GET', target.pathname, route));
 
-      logger.error(message);
+      guardedLog(() => logger.error(message));
 
       return { status: 'exception', failure: { status: 404, message } };
     }
@@ -533,8 +534,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         const pageRoute = matched.get(parent.request);
 
         if (debug && pageRoute && sharedCacheWarnings.first(`island ${pageRoute.path} ${route.path}`)) {
-          logger.warn(
-            `The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
+          guardedLog(() =>
+            logger.warn(
+              `The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
+            ),
           );
         }
 
@@ -571,8 +574,10 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const response = await Promise.race([app.fetch(request, { parent }), timedOut]);
 
       if (response === 'timeout') {
-        logger.error(
-          `The island ${redactor.text(`${target.pathname}${target.search}`)} took longer than ${islandTimeoutMs} ms — it shows its error`,
+        guardedLog(() =>
+          logger.error(
+            `The island ${redactor.text(`${target.pathname}${target.search}`)} took longer than ${islandTimeoutMs} ms — it shows its error`,
+          ),
         );
 
         return {
@@ -586,9 +591,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
       return await regionResultOf(response);
     } catch (error) {
-      logger.error(`Resolving the island ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
-        exception: redactor.text(String(error)),
-      });
+      guardedLog(() =>
+        logger.error(`Resolving the island ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+          exception: redactor.text(printable(error)),
+        }),
+      );
 
       return { status: 'exception', failure: {} };
     }
@@ -640,9 +647,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
 
       return { status: 'unavailable', httpStatus: response.status };
     } catch (error) {
-      logger.error(`Resolving the layer base ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
-        exception: redactor.text(String(error)),
-      });
+      guardedLog(() =>
+        logger.error(`Resolving the layer base ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+          exception: redactor.text(printable(error)),
+        }),
+      );
 
       return { status: 'unavailable', httpStatus: 500 };
     }
@@ -785,7 +794,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // Building the error page failed too — most likely a shared prop (the database is down). Once more without
       // the request's scope, so with the error's own props only; server rendering failing is no reason (the browser
       // renders the page then). Only if even that fails: a plain answer rather than none.
-      logger.error('Rendering the error response failed', { exception: redactor.text(String(failure)) });
+      guardedLog(() => logger.error('Rendering the error response failed', { exception: redactor.text(printable(failure)) }));
       // The fallback page is the app's, rendered without the scope: a package document made earlier in this request is not the answer.
       if (scope?.has(RequestNonce)) unmarkPackageDocument(scope.make(RequestNonce));
       try {
@@ -875,9 +884,11 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         result.headers,
       );
     } catch (failure) {
-      logger.error('Rendering the development error page failed', {
-        exception: redactor.text(failure instanceof Error ? (failure.stack ?? failure.message) : String(failure)),
-      });
+      guardedLog(() =>
+        logger.error('Rendering the development error page failed', {
+          exception: redactor.text(printable(failure, true)),
+        }),
+      );
 
       return undefined;
     }
@@ -903,7 +914,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           headers: result.headers,
         });
     } catch (failure) {
-      logger.error('Rendering the error of an island failed', { exception: redactor.text(String(failure)) });
+      guardedLog(() => logger.error('Rendering the error of an island failed', { exception: redactor.text(printable(failure)) }));
     }
 
     return Response.json(
@@ -979,16 +990,18 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const run = async () => {
         await next();
         // Built only when it goes somewhere: with LOG_LEVEL=silent (or warn) neither the line nor its redacted path.
-        if (logger.enabled?.('info') === false) return;
-        const definition = matched.get(c.req.raw);
-        const route = definition && stands(definition).routeName;
+        guardedLog(() => {
+          if (logger.enabled?.('info') === false) return;
+          const definition = matched.get(c.req.raw);
+          const route = definition && stands(definition).routeName;
 
-        logger.info(
-          `${c.req.method} ${redactor.path(c.req.path, definition?.path ?? refusedBy.get(c.req.raw))} ${c.res.status}`,
-          route === undefined
-            ? { ms: Math.round(performance.now() - started) }
-            : { route, ms: Math.round(performance.now() - started) },
-        );
+          return logger.info(
+            `${c.req.method} ${redactor.path(c.req.path, definition?.path ?? refusedBy.get(c.req.raw))} ${c.res.status}`,
+            route === undefined
+              ? { ms: Math.round(performance.now() - started) }
+              : { route, ms: Math.round(performance.now() - started) },
+          );
+        });
       };
 
       // Traced only while something listens: otherwise no message is built at all.
@@ -1172,7 +1185,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
                 ? undefined
                 : "a layer's base is read-only — it renders under the layer for its deep link, beside the layer's own request: it cannot change the session, cookies or flash data, nor defer work after the response. Do that in the layer's own route or an action.";
 
-      readOnly.engage({ reason, strict: strictReadOnly, report: (message) => logger.error(message), ...(rule ? { rule } : {}) });
+      readOnly.engage({
+        reason,
+        strict: strictReadOnly,
+        report: (message) => void guardedLog(() => logger.error(message)),
+        ...(rule ? { rule } : {}),
+      });
       state.cookies.lock((what) => readOnly.permit(what));
       if (scope.has(AfterResponse)) scope.make(AfterResponse).lock((what) => readOnly.permit(what));
     }
@@ -1215,10 +1233,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const label = route && (route.routeName ?? `${request.method} ${route.path}`);
 
       if (kept.outcome === 'downgraded' && route && label && sharedCacheWarnings.first(label)) {
-        logger.warn(
-          privateByBase.has(request)
-            ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
-            : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
+        guardedLog(() =>
+          logger.warn(
+            privateByBase.has(request)
+              ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
+              : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
+          ),
         );
       }
     }
@@ -1243,7 +1263,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           () => undefined,
           // Masked like text: a message may quote a connection URL or a token — the log context's keys alone would not catch it.
           (error: unknown) => {
-            guardedLog(() => logger.error('A terminate hook failed', { exception: redactor.text(String(error)) }));
+            guardedLog(() => logger.error('A terminate hook failed', { exception: redactor.text(printable(error)) }));
             reportLate(error, request, 'terminate');
           },
         );
@@ -1262,7 +1282,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
         reason: `${request.method} ${shownPath} after its response headers were sent (a deferred prop, streamed with the page)`,
         rule: 'the response headers are out — a deferred prop streamed with the page cannot change the session, cookies or flash data, nor defer work after the response. Do that in the controller before it returns the page, or in an action.',
         strict: strictReadOnly,
-        report: (message) => logger.error(message),
+        report: (message) => void guardedLog(() => logger.error(message)),
       });
       state.cookies.lock((what) => readOnly.permit(what));
       if (scope.has(AfterResponse)) scope.make(AfterResponse).lock((what) => readOnly.permit(what));
@@ -1278,7 +1298,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
           } catch (error) {
             guardedLog(() =>
               logger.error('Deferred work failed', {
-                exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+                exception: redactor.text(printable(error, true)),
               }),
             );
             reportLate(error, request, 'after-response');
@@ -1483,10 +1503,12 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       // The header is the client's: its text is cut and quoted, never trusted.
       const named = JSON.stringify((forwarded.headers.get(PAGE_HEADER) ?? '').slice(0, 32));
 
-      logger.info(
-        withCode(
-          'H1',
-          `${forwarded.method} request of the page protocol names version ${named}, this server speaks ${[...SUPPORTED_PROTOCOLS].join(', ')} — answered 409 before any route ran`,
+      guardedLog(() =>
+        logger.info(
+          withCode(
+            'H1',
+            `${forwarded.method} request of the page protocol names version ${named}, this server speaks ${[...SUPPORTED_PROTOCOLS].join(', ')} — answered 409 before any route ran`,
+          ),
         ),
       );
 
@@ -1693,7 +1715,7 @@ export async function startServer({
         .make(Logger)
         .child({ channel: 'http' })
         .error('The server could not answer a request', {
-          exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+          exception: redactor.text(printable(error, true)),
         }),
     );
   };
