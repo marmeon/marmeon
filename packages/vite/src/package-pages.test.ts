@@ -2,7 +2,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'nod
 import { dirname, join } from 'node:path';
 import { mergeConfig, searchForWorkspaceRoot, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
-import { clientInputs, codeString, PACKAGE_ENTRY_MARK, packagePages, uiPackages } from './package-pages.ts';
+import { clientInputs, codeString, PACKAGE_ENTRY_MARK, packagePages, serverInputs, uiPackages } from './package-pages.ts';
 import { marmeon, PLUGIN_NAME } from './plugin.ts';
 import { routesModule } from './routes-module.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -381,5 +381,53 @@ describe('the inputs of the client build', () => {
 
     expect(input).toEqual({ index: `${link}/index.html` });
     expect([...names]).toEqual([[`${real}/index.html`, 'index']]);
+  });
+});
+
+describe('a package entry whose file is missing', () => {
+  const LINK = 'docs/package-workspace.md#build-packages-before-the-app';
+
+  /** An app with the workspace package `status-board` in `packages/status-board` (a `tsconfig.json`, no `dist/`). */
+  const unbuilt = () => {
+    const root = tree({ 'packages/status-board/tsconfig.json': '{}' });
+    const dir = join(root, 'packages/status-board');
+    const surface = { package: 'status-board', namespace: 'status', dir, views: {}, lang: {} };
+
+    return { root, dir, surface };
+  };
+
+  it('names the package and the command that builds it when the client entry is missing', () => {
+    const { root, dir, surface } = unbuilt();
+
+    expect(() => clientInputs(root, [{ ...surface, entry: { client: join(dir, 'dist/client.js') } }])).toThrow(
+      `[marmeon:K7] status-board has no file packages/status-board/dist/client.js, which its package.json names for its client entry. Build the package before the app: marmeon package:build packages/status-board (${LINK}).`,
+    );
+  });
+
+  it('names the package and the command that builds it when the server entry is missing', () => {
+    const { root, dir, surface } = unbuilt();
+    const packages = [{ ...surface, entry: { client: join(dir, 'dist/client.js') } }];
+
+    expect(() => serverInputs(root, join(root, 'src/ssr.ts'), packages, new Map([['status', join(dir, 'dist/ssr.js')]]))).toThrow(
+      `[marmeon:K7] status-board has no file packages/status-board/dist/ssr.js, which its package.json names for its server entry. Build the package before the app: marmeon package:build packages/status-board (${LINK}).`,
+    );
+  });
+
+  it('leaves another failure of the path as it is: a link to itself is ELOOP, not a missing build', () => {
+    const { root, dir, surface } = unbuilt();
+    const client = join(dir, 'dist/client.js');
+
+    mkdirSync(join(dir, 'dist'));
+    symlinkSync(client, client);
+    let thrown: unknown;
+
+    try {
+      clientInputs(root, [{ ...surface, entry: { client } }]);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect((thrown as NodeJS.ErrnoException).code).toBe('ELOOP');
+    expect(String(thrown)).not.toContain('[marmeon:K7]');
   });
 });

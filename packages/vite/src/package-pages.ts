@@ -5,6 +5,7 @@ import {
   isInside,
   isNamespace,
   isViewName,
+  missingEntryError,
   packageJsonText,
   type PackageSurface,
   packageSurfaces,
@@ -120,6 +121,17 @@ function moduleId(file: string): string {
   return normalizePath(realpathSync.native(file));
 }
 
+/** The module id of an entry file of a package: a file that does not exist is named with its package and the command that builds it. */
+function entryModuleId(surface: PackageSurface, file: string, which: 'client' | 'server', root: string): string {
+  try {
+    return normalizePath(realpathSync.native(file));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+
+    throw missingEntryError({ name: surface.package, dir: surface.dir }, file, `its ${which} entry`, root);
+  }
+}
+
 /** The client build's inputs and the name each entry's chunks take: `index` for the app's `index.html`, `pkg-<namespace>` for a package. */
 export function clientInputs(
   root: string,
@@ -139,7 +151,7 @@ export function clientInputs(
   const names = new Map<string, string>([[recorded, 'index']]);
 
   for (const surface of entryPackages(packages)) {
-    const file = moduleId(surface.entry!.client);
+    const file = entryModuleId(surface, surface.entry!.client, 'client', root);
 
     input[`pkg-${surface.namespace}`] = file;
     names.set(file, `pkg-${surface.namespace}`);
@@ -150,6 +162,7 @@ export function clientInputs(
 
 /** The server build's inputs: the app's `ssr` and `ssr-<namespace>` for each package with an entry (`serverEntries`: its file under the server's conditions), written as `dist/server/ssr-<namespace>.js`. */
 export function serverInputs(
+  root: string,
   appEntry: string,
   packages: readonly PackageSurface[],
   serverEntries: ReadonlyMap<string, string>,
@@ -160,7 +173,7 @@ export function serverInputs(
     const file = serverEntries.get(surface.namespace);
 
     if (file === undefined) throw new Error(`${surface.package} has no server entry for the build.`);
-    input[`ssr-${surface.namespace}`] = moduleId(file);
+    input[`ssr-${surface.namespace}`] = entryModuleId(surface, file, 'server', root);
   }
 
   return input;

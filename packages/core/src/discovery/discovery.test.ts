@@ -3797,6 +3797,92 @@ describe("what a package's class may inject", () => {
     });
   });
 
+  describe('a listed package whose types entry is missing', () => {
+    const LINK = 'docs/package-workspace.md#build-packages-before-the-app';
+    const refusing = (message: string) => new RegExp(`^\\[marmeon:K7\\] ${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+    const names = (what: string) =>
+      `@acme/svc has no file packages/svc/dist/index.d.ts, which its package.json names for ${what}.`;
+    const json = (marmeon: object, exports: object = { '.': { types: './dist/index.d.ts', default: './dist/index.js' } }) => ({
+      name: '@acme/svc',
+      version: '1.0.0',
+      type: 'module',
+      marmeon,
+      exports,
+    });
+
+    /** An app that lists `@acme/svc`, which lives in `packages/svc` (a workspace package, linked) or in `node_modules` (installed), without a `dist/`. */
+    const app = (where: 'workspace' | 'installed', marmeon: object = { providers: ['SvcProvider'] }, exports?: object) => {
+      const root = realpathSync(tempDir('marmeon-unbuilt-discovery-'));
+
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      if (where === 'installed') {
+        write(join(root, 'node_modules/@acme/svc'), json(marmeon, exports));
+
+        return root;
+      }
+
+      write(join(root, 'packages/svc'), json(marmeon, exports), { 'tsconfig.json': '{}' });
+      mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+      symlinkSync(join(root, 'packages/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+
+      return root;
+    };
+
+    it('names the package, the file and the command that builds it, for a package of the workspace', () => {
+      const root = app('workspace');
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        refusing(`${names('the types of "."')} Build the package before the app: marmeon package:build packages/svc (${LINK}).`),
+      );
+    });
+
+    it('says to install the package again for a copy below node_modules', () => {
+      const root = app('installed');
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        /^\[marmeon:K7\] @acme\/svc has no file node_modules\/@acme\/svc\/dist\/index\.d\.ts, which its package\.json names for the types of "\.". Its installed copy is incomplete: install the package again\.$/,
+      );
+    });
+
+    it('reaches a package without providers through the subpath loop', () => {
+      const root = app('workspace', { namespace: 'admin' });
+
+      expect(() => generateManifest({ root, conditions: PROD })).toThrow(
+        /^\[marmeon:K7\] @acme\/svc has no file packages\/svc\/dist\/index\.d\.ts, /,
+      );
+    });
+
+    it('leaves a types entry that is a directory to the read that follows (EISDIR)', () => {
+      const root = app('workspace');
+
+      mkdirSync(join(root, 'packages/svc/dist/index.d.ts'), { recursive: true });
+      let thrown: unknown;
+
+      try {
+        generateManifest({ root, conditions: PROD });
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect((thrown as NodeJS.ErrnoException).code).toBe('EISDIR');
+      expect(String(thrown)).not.toContain('[marmeon:K7]');
+    });
+
+    it('starts when the entry resolves to the sources, although dist/ is missing', () => {
+      const root = app(
+        'workspace',
+        { providers: ['SvcProvider'] },
+        {
+          '.': { '@marmeon/source': './src/index.ts', types: './dist/index.d.ts', default: './dist/index.js' },
+        },
+      );
+
+      mkdirSync(join(root, 'packages/svc/src'), { recursive: true });
+      writeFileSync(join(root, 'packages/svc/src/index.ts'), 'export class SvcProvider {}\n');
+      expect(() => generateManifest({ root, conditions: DEV })).not.toThrow();
+    });
+  });
+
   describe('refuses a "main" that Node would not load as written, in a package without "exports"', () => {
     const CLASS = 'export class SvcProvider {}\n';
     const NO_MAIN =

@@ -2,7 +2,7 @@
 
 ## Introduction
 
-A package that lives in your app's repository can run from its sources, with no build in between. This page sets up the condition, the setting and the environment variable that make it work, and lists what to watch for.
+A package that lives in your app's repository can run from its sources, with no build in between. This page sets up the condition, the setting and the environment variable that make it work, lists what to watch for and shows how your app's build builds the packages first.
 
 ## A package in your app's workspace
 
@@ -151,8 +151,9 @@ substitute: the flag reaches that one process and none of its children, and `mar
 
 - **`build` and `start` get no variable.** They check and serve what you ship, so run them as the app's own scripts, `pnpm build` and
   `pnpm start`. Build the package first with `pnpm marmeon package:build packages/status-board --clean`. Without its `dist/`,
-  `marmeon build` stops with `Could not start the application: ENOENT` and the path of `dist/index.d.ts`. With it, `pnpm start` answers
-  `{"origin":"dist", …}`.
+  `marmeon build` stops with a message that names `@acme/status-board`, the missing `dist/index.d.ts` and
+  `marmeon package:build packages/status-board` ([build packages before the app](#build-packages-before-the-app)). With the build,
+  `pnpm start` answers `{"origin":"dist", …}`.
 - **A forgotten variable runs a stale `dist/` and says nothing.** `marmeon dev` without it loads the package's `dist/`, the build of the last
   time you made one. The page above then answers `dist`, and the output has no warning. Without a `dist/` the same call stops with
   `Could not start the application`.
@@ -192,3 +193,31 @@ Every command now runs the package's sources, `marmeon start` included, so nothi
 TypeScript, and `pnpm deploy` breaks it: it copies the package without applying `publishConfig.exports`, so the copy's `exports` still
 name `./src/index.ts`. With `files` set to `dist`, the copy has no `src/` and the deployed app cannot load the package. With `src` in `files`, Node refuses
 the TypeScript under `node_modules`. Use the condition when the package is deployed with the app.
+
+## Build packages before the app
+
+`marmeon start`, and the app load, the route types and the manifest of `marmeon build`, take what each package's `exports` names without
+`@marmeon/source`, its build, unless `NODE_OPTIONS` sets the condition. Do not set it in an image or on a server. The Vite step of
+`marmeon build` never adds the condition, so with or without `NODE_OPTIONS` it needs the build of every package that has an entry. So
+your app's build script builds its workspace packages first.
+
+```json title="package.json"
+{
+  "scripts": {
+    "build": "marmeon package:build packages/status-board --clean && marmeon build"
+  }
+}
+```
+
+With several packages, name each one in a `package:build` and put a package before those that depend on it. Where a deploy runs
+`marmeon build` itself instead of your script, run the same `marmeon package:build` before it.
+
+A package without its build stops the start at the file it needs. The message names the package and the file. For a package of your workspace with a `tsconfig.json` it also names the command that builds it:
+
+```text
+Could not start the application: [marmeon:K7] @acme/status-board has no file packages/status-board/dist/index.d.ts, which its package.json names for the types of ".". Build the package before the app: marmeon package:build packages/status-board (docs/package-workspace.md#build-packages-before-the-app).
+```
+
+A package that the start does not read, one with only an `entry`, stops at the Vite step of `marmeon build` instead, with
+`[marmeon:K7] …` and the same command. A package of your workspace without a `tsconfig.json` gets no command. For a copy of a package
+below `node_modules`, the message says to install the package again, because a build of yours cannot fix it.

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { Redactor } from '@marmeon/core';
+import { errorCodeOf, Redactor } from '@marmeon/core';
 import {
   declaredServerModules,
   DISCOVERY_SAID,
@@ -148,6 +148,14 @@ export class BuildCommand {
           output.error(
             `Not built: ${count(problems.imports.length, 'import brings', 'imports bring')} server code into the browser.`,
           );
+
+        return 1;
+      }
+
+      // A refusal whose own message carries K7, such as a workspace package without its build: it names its fix. A K7 only in a cause
+      // does not count (the outer message may quote a secret, and `errorCodeOf` of a copy without the cause reads the message alone).
+      if (error instanceof Error && errorCodeOf(new Error(error.message)) === 'K7') {
+        output.error(new Redactor().text(error.message));
 
         return 1;
       }
