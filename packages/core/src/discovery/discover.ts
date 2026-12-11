@@ -54,6 +54,7 @@ import {
   readPackageAt,
   readScopePackageJson,
   refusalMessage,
+  installedPackage,
   resolveNodeEntry,
   resolveTypes,
   SubpathRefusal,
@@ -232,7 +233,13 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
 
   // Judged here, not in `typesEntryOf`: `derive()` reaches that too, and its catch of a DiscoveryError would turn this stop into a later K3.
   const readTypes = (pkg: PackageInfo, typesEntry: string, subpath: string) => {
-    if (isMissingFile(typesEntry)) throw missingEntryError(pkg, typesEntry, `the types of "${subpath}"`, root);
+    if (isMissingFile(typesEntry))
+      throw missingEntryError(
+        pkg,
+        typesEntry,
+        `the types of ${installedPackage(bound.limit, pkg.dir) ? shownPath(subpath) : `"${printable(subpath)}"`}`,
+        root,
+      );
 
     return reader.read(typesEntry, pkg);
   };
@@ -260,7 +267,10 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
 
     try {
       const inject = required.map((param): ExportRef => {
-        const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
+        // A declaration file is foreign input: the class name (identifiers may hold invisible characters), the parameter and the type are
+        // shown only when identifier-shaped, the file only when path-shaped.
+        const name = SHOWN_KEY.test(location.name) ? location.name : NOT_SHOWN;
+        const where = `${shownIn(pkg, location.file, bound.limit)}:${param.line} — ${name}, parameter ${shownParameter(param)}`;
 
         if (!param.type) {
           throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
@@ -402,8 +412,31 @@ export const MARMEON_KEYS = [
   'lang',
 ] as const;
 const CLASS_NAME = /^[A-Za-z_$][\w$]*$/;
-/** A key the message may repeat: short and identifier-shaped, so a hostile `package.json` cannot put text of its own into it. */
+/** An identifier a message may repeat — a `package.json` key, or a parameter or class name from a declaration file: ASCII, at most 64 characters, so foreign text cannot ride along in it. */
 const SHOWN_KEY = /^[A-Za-z_$][\w$]{0,63}$/;
+/** A type reference a message may repeat: dotted identifiers, as `Clock` or `mail.Mailer`; a comment or space inside is foreign text. */
+const SHOWN_TYPE = /^[A-Za-z_$][\w$]{0,63}(?:\.[A-Za-z_$][\w$]{0,63}){0,7}$/;
+
+/**
+ * `path` as the package shows it in a message (`name/relative/path`). An installed package is someone else's, so the path shows only when
+ * it is path-shaped, else `name/(not shown)`; a package of the workspace shows its own path.
+ */
+function shownIn(pkg: Pick<PackageInfo, 'name' | 'dir'>, path: string, limit: string): string {
+  const rel = relative(pkg.dir, path).split(sep).join('/');
+
+  return `${pkg.name}/${installedPackage(limit, pkg.dir) && shownPath(rel) === NOT_SHOWN ? NOT_SHOWN : printable(rel)}`;
+}
+
+function shownType(text: string | undefined): string {
+  return text !== undefined && SHOWN_TYPE.test(text) ? `"${text}"` : NOT_SHOWN;
+}
+
+/** The parameter by its name from the parser, with its type reference when that is identifier-shaped; anything else is foreign text. */
+function shownParameter(param: ParamInfo): string {
+  if (param.name === undefined || !SHOWN_KEY.test(param.name)) return NOT_SHOWN;
+
+  return param.type !== undefined && SHOWN_TYPE.test(param.type) ? `"${param.name}: ${param.type}"` : `"${param.name}"`;
+}
 
 /**
  * The `"marmeon"` field of a package, checked — `undefined` when it has none. `package.json` of a dependency is someone else's input:
@@ -946,7 +979,6 @@ function selfReference(
   nearer: Map<string, string | undefined>,
   limit: string,
 ): { self: boolean; importer: string } {
-  const shown = (file: string) => `${pkg.name}/${relative(pkg.dir, file).split(sep).join('/')}`;
   let importer: string;
 
   try {
@@ -965,7 +997,7 @@ function selfReference(
     const { code } = cause as { code?: string };
 
     return new DiscoveryError(
-      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, cannot be read (${printable(code ?? 'unknown')}).`,
+      `Cannot inject ${where}: ${shownIn(pkg, file, limit)}, the package.json nearest the importing file, cannot be read (${printable(code ?? 'unknown')}).`,
     );
   };
   let scope: string | undefined;
@@ -1035,13 +1067,13 @@ function selfReference(
     if ('code' in (cause as object)) throw unreadable(cause, file);
 
     throw new DiscoveryError(
-      `Cannot inject ${where}: Node refuses ${shown(file)}, the package.json nearest the importing file: ${printable((cause as Error).message)}.`,
+      `Cannot inject ${where}: Node refuses ${shownIn(pkg, file, limit)}, the package.json nearest the importing file: ${printable((cause as Error).message)}.`,
     );
   }
 
   if (found.selfName === packageName && Object.hasOwn(found.json, 'exports') && hasExports(found.json)) {
     throw new DiscoveryError(
-      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
+      `Cannot inject ${where}: ${shownIn(pkg, file, limit)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
     );
   }
 
@@ -1062,9 +1094,11 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   } else {
     const imported = file.imports.get(root!);
 
-    if (!imported) throw new DiscoveryError(`Cannot inject ${where}: "${root}" is not imported or declared.`);
+    if (!imported) throw new DiscoveryError(`Cannot inject ${where}: ${shownType(root)} is not imported or declared.`);
     if (imported.typeOnly) {
-      throw new DiscoveryError(`Cannot inject ${where}: "${root}" is imported with "import type" — it has no runtime value.`);
+      throw new DiscoveryError(
+        `Cannot inject ${where}: ${shownType(root)} is imported with "import type" — it has no runtime value.`,
+      );
     }
 
     const name = imported.imported === '*' ? member : imported.imported;
@@ -1099,11 +1133,8 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
           Object.hasOwn(ownRecord(pkg.json, 'peerDependencies'), packageName) &&
           !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
           !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
-        // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
-        // workspace that lies below a folder named node_modules is not installed.
         const { limit } = context.bound;
-        const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
-        const installed = owned.split(sep).includes('node_modules');
+        const installed = installedPackage(limit, pkg.dir);
         let found: FoundPackage | undefined;
         let near: { readonly dir: string; readonly at: string } | undefined;
 
@@ -1113,7 +1144,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
           const { code, dir } = cause as { code?: string; dir: string };
 
           throw new DiscoveryError(
-            `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, dir).split(sep).join('/')}, a folder Node looks the package up in, cannot be read (${printable(code ?? 'unknown')}).`,
+            `Cannot inject ${where}: ${shownIn(pkg, dir, context.bound.limit)}, a folder Node looks the package up in, cannot be read (${printable(code ?? 'unknown')}).`,
           );
         }
 
@@ -1130,17 +1161,17 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
               hasPackageJson = isFile(join(near.dir, 'package.json'));
             } catch (cause) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, near.at).split(sep).join('/')}/package.json cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
+                `Cannot inject ${where}: ${shownIn(pkg, join(near.at, 'package.json'), limit)} cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
               );
             }
 
             if (!hasPackageJson) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near.at).split(sep).join('/')} for "${packageName}", which has no package.json; discovery does not follow it.`,
+                `Cannot inject ${where}: Node uses ${shownIn(pkg, near.at, limit)} for "${packageName}", which has no package.json; discovery does not follow it.`,
               );
             }
 
-            found = readPackageAt(packageName, near.dir);
+            found = readPackageAt(packageName, near.dir, shownIn(pkg, join(near.at, 'package.json'), limit));
           }
         } else {
           let looked;
@@ -1195,7 +1226,9 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   }
 
   if (!declared || !reader.read(declared.file, home).values.has(declared.name)) {
-    throw new DiscoveryError(`Cannot inject ${where}: "${type}" is only a type — the package needs to export a token for it.`);
+    throw new DiscoveryError(
+      `Cannot inject ${where}: ${shownType(type)} is only a type — the package needs to export a token for it.`,
+    );
   }
 
   if (!hasExports(home.json)) {
@@ -1208,7 +1241,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
   if (!ref) {
     throw new DiscoveryError(
-      `Cannot inject ${where}: "${type}" is not exported by ${home.name}, so it cannot be imported from outside.`,
+      `Cannot inject ${where}: ${shownType(type)} is not exported by ${home.name}, so it cannot be imported from outside.`,
     );
   }
 
