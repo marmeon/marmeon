@@ -109,20 +109,21 @@ export function createSitemapEndpoints(
   },
 ): SitemapEndpoints {
   const clock = container.has(Clock) ? container.make(Clock) : { now: () => Date.now() };
-  const warn = (message: string): void => void guardedLog(() => logger.warn(message));
+  /** Whether the sink took the line (see `guardedLog`): a warning made once is marked done only then. */
+  const warn = (message: string): boolean => guardedLog(() => logger.warn(message));
   /** The routes already warned about, once each: the file is made every five minutes, a line each time would be noise. */
   const warned = new Set<RouteDefinition>();
   const warnOnce = (route: RouteDefinition, message: string): void => {
     if (warned.has(route)) return;
     warned.add(route);
-    warn(message);
+    if (!warn(message)) warned.delete(route);
   };
   /** The same for the `alternates` of an entry, apart from the warnings about the entry's parameters. */
   const warnedAlternates = new Set<RouteDefinition>();
   const warnAlternatesOnce = (route: RouteDefinition, message: string): void => {
     if (warnedAlternates.has(route)) return;
     warnedAlternates.add(route);
-    warn(message);
+    if (!warn(message)) warnedAlternates.delete(route);
   };
   /** The locale without a prefix, read when each file is made: the app may turn the mode on after the server was made. */
   let unprefixed: string | undefined;
@@ -317,9 +318,12 @@ export function createSitemapEndpoints(
 
         if (lost.length > 0 && !warnedDefault.has(route)) {
           warnedDefault.add(route);
-          warn(
-            `The version in the default locale without a prefix [${unprefixed}] and its x-default, if any, of a sitemap entry of ${route.methods.join('|')} ${route.path} are left out: another route or the framework answers its address. See docs/seo.md#sitemap-and-robotstxt.`,
-          );
+          if (
+            !warn(
+              `The version in the default locale without a prefix [${unprefixed}] and its x-default, if any, of a sitemap entry of ${route.methods.join('|')} ${route.path} are left out: another route or the framework answers its address. See docs/seo.md#sitemap-and-robotstxt.`,
+            )
+          )
+            warnedDefault.delete(route);
         }
 
         const listed = wanted.filter((locale) => !lost.includes(locale));
@@ -329,9 +333,12 @@ export function createSitemapEndpoints(
         if (claimed && paths.some((path, index) => !lost.includes(versions[index]) && claimed(route, decodeURIComponent(path)))) {
           if (!warnedClaimed.has(route)) {
             warnedClaimed.add(route);
-            warn(
-              `A sitemap entry of ${route.methods.join('|')} ${route.path} is answered by another route or the framework, so it is left out. See docs/seo.md#sitemap-and-robotstxt.`,
-            );
+            if (
+              !warn(
+                `A sitemap entry of ${route.methods.join('|')} ${route.path} is answered by another route or the framework, so it is left out. See docs/seo.md#sitemap-and-robotstxt.`,
+              )
+            )
+              warnedClaimed.delete(route);
           }
 
           continue;
@@ -360,9 +367,12 @@ export function createSitemapEndpoints(
 
           if (defaultTaken && lost.length === 0 && !warnedDefault.has(route)) {
             warnedDefault.add(route);
-            warn(
-              `The x-default of a sitemap entry of ${route.methods.join('|')} ${route.path} is left out: another route or the framework answers the address without a locale. See docs/seo.md#sitemap-and-robotstxt.`,
-            );
+            if (
+              !warn(
+                `The x-default of a sitemap entry of ${route.methods.join('|')} ${route.path} is left out: another route or the framework answers the address without a locale. See docs/seo.md#sitemap-and-robotstxt.`,
+              )
+            )
+              warnedDefault.delete(route);
           }
 
           alternates = [

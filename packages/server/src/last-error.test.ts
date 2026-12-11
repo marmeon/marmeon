@@ -497,3 +497,31 @@ describe.each(SINK_FAILURES)('the last-error file with a log sink that %s', (fai
     expect(rejections).toEqual([]);
   });
 });
+
+describe('the last-error file with a log sink that throws only on its first info line', () => {
+  it('announces the report with the next one', async () => {
+    const root = tempDir('marmeon-last-error-');
+    const written: string[] = [];
+    let asked = 0;
+    const logger = {
+      debug() {},
+      info: (message: string) => {
+        if (++asked === 1) throw new Error('log sink down');
+        written.push(message);
+      },
+      warn() {},
+      error() {},
+      child: () => logger,
+    } as unknown as Logger;
+    const { application, writer } = await serve(root, undefined, logger);
+
+    publish(application, new Error('first error'));
+    await writer.idle();
+    expect(written).toEqual([]);
+    publish(application, new Error('second error'));
+    await writer.idle();
+    publish(application, new Error('third error'));
+    await writer.idle();
+    expect(written).toEqual(['The error report is in .marmeon/last-error.md']);
+  });
+});

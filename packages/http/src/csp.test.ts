@@ -128,7 +128,8 @@ describe.each(['throws', 'rejects'] as const)('warnIfSharedNonce() with a log si
     expect(() => warnIfSharedNonce(logger, warned, '/public', response, 'Drop public.')).not.toThrow();
     await new Promise((resolve) => setImmediate(resolve));
     expect(asked).toBe(1);
-    expect([...warned]).toEqual(['/public']);
+    // A sink that threw did not take the line: the path stays open for the next response. A rejection after the call is accepted.
+    expect([...warned]).toEqual(failure === 'throws' ? [] : ['/public']);
     expect(seen).toEqual([]);
   });
 });
@@ -164,3 +165,31 @@ describe.each(['throws', 'rejects'] as const)(
     });
   },
 );
+
+describe('warnIfSharedNonce() with a log sink that throws only the first time', () => {
+  it('writes the warning on the next response, then once only', () => {
+    const written: string[] = [];
+    let asked = 0;
+    const warn = (message: string): void => {
+      asked++;
+      if (asked === 1) throw new Error('log sink down');
+      written.push(message);
+    };
+    const logger = { debug() {}, info() {}, warn, error() {}, child: () => logger } as unknown as Logger;
+    const warned = new Set<string>();
+
+    for (let index = 0; index < 3; index++) {
+      warnIfSharedNonce(
+        logger,
+        warned,
+        '/public',
+        new Response('x', { headers: { 'cache-control': 'public, max-age=60' } }),
+        'Drop public.',
+      );
+    }
+
+    expect(asked).toBe(2);
+    expect(written).toHaveLength(1);
+    expect([...warned]).toEqual(['/public']);
+  });
+});

@@ -186,13 +186,16 @@ export function warnIfSharedNonce(logger: Logger, warned: Set<string>, path: str
   if (!/\bpublic\b|\bs-maxage\b/.test(cache)) return;
   if (warned.has(path) || warned.size > 100) return;
   warned.add(path);
-  guardedLog(() =>
+  // Once per path: the mark is taken back when the sink did not take the line, so the next response tries again.
+  const taken = guardedLog(() =>
     logger.warn(
       `${path} is cached publicly (Cache-Control: ${cache}) and carries a CSP nonce: a shared cache hands the same nonce to everybody, ` +
         `and a script injected into the page could reuse it. ${remedy}`,
       { path },
     ),
   );
+
+  if (!taken) warned.delete(path);
 }
 
 /**

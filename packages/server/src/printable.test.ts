@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { printable } from './printable.ts';
+import { printable, printableMessage } from './printable.ts';
 
 const throwing = (property: 'message' | 'stack') => {
   const error = new Error('x');
@@ -42,5 +42,29 @@ describe('printable()', () => {
     expect(printable(throwing('message'))).toBe('Unprintable error');
     expect(printable(throwing('stack'), true)).toBe('Unprintable error');
     expect(printable(Object.create(null), true)).toBe('Unprintable error');
+  });
+});
+
+describe('printableMessage()', () => {
+  it('gives the message of an error and a thrown value as it prints', () => {
+    expect(printableMessage(new Error('boom'))).toBe('boom');
+    expect(printableMessage('a thrown string')).toBe('a thrown string');
+    expect(printableMessage(42)).toBe('42');
+  });
+
+  it('falls back for a failure that cannot be read or printed', () => {
+    const revoked = Proxy.revocable(new Error('x'), {});
+
+    revoked.revoke();
+    expect(printableMessage(throwing('message'))).toBe('Unprintable error');
+    expect(printableMessage(Object.create(null))).toBe('Unprintable error');
+    expect(printableMessage(revoked.proxy)).toBe('Unprintable error');
+  });
+
+  it('falls back for an error whose message prints as nothing', () => {
+    const failure = new Error('x');
+
+    Object.defineProperty(failure, 'message', { value: Object.create(null) });
+    expect(printableMessage(failure)).toBe('Unprintable error');
   });
 });

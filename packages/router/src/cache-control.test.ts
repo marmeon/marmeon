@@ -65,6 +65,15 @@ describe('SharedCacheWarnings', () => {
     for (let index = 1; index < 500; index++) warnings.first(`GET /${index}`);
     expect(warnings.first('GET /one-too-many')).toBe(false);
   });
+
+  it('is true again for a key that was forgotten', () => {
+    const warnings = new SharedCacheWarnings();
+
+    warnings.first('GET /a');
+    warnings.forget('GET /a');
+    expect(warnings.first('GET /a')).toBe(true);
+    expect(warnings.first('GET /a')).toBe(false);
+  });
 });
 
 describe('keptFromSharedCaches', () => {

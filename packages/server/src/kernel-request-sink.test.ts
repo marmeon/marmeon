@@ -1,7 +1,8 @@
-import { createApplication, defineModule, ErrorSolutions, Logger, Redactor, type Container } from '@marmeon/core';
+import { createApplication, defineModule, ErrorReports, ErrorSolutions, Logger, Redactor, type Container } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import {
   AfterResponse,
+  DefaultExceptionHandler,
   defer,
   ExceptionHandler,
   HttpServiceProvider,
@@ -145,6 +146,24 @@ const failingHandler = (fail: () => never) =>
       container.instance(ExceptionHandler, { render: fail });
     }
   };
+
+/** An exception handler from before reporters: it has a `report()`, which is not called any more. */
+class OldReportHandler {
+  register(container: Container) {
+    container.singleton(
+      ExceptionHandler,
+      class extends DefaultExceptionHandler {
+        report(): void {}
+      },
+    );
+  }
+}
+const reportersThrowing = (fail: () => never) =>
+  class ReportersThrowing {
+    register(container: Container) {
+      container.instance(ErrorReports, { report: fail, async flush() {} } as unknown as ErrorReports);
+    }
+  };
 const refuse = (): never => {
   throw new Error('refused');
 };
@@ -230,7 +249,14 @@ const routes = openRoutes((Route) => {
     .get('/items/:id', () => ({ ok: true }));
 });
 
-type Extra = { sharing?: boolean; solutions?: boolean; rendering?: boolean; hostile?: boolean };
+type Extra = {
+  reporterThrows?: () => never;
+  oldHandler?: boolean;
+  sharing?: boolean;
+  solutions?: boolean;
+  rendering?: boolean;
+  hostile?: boolean;
+};
 
 /** An application whose logger fails the way `failure` says on `levels`, and the kernel over it. */
 async function boot(
@@ -249,6 +275,8 @@ async function boot(
         EncryptionServiceProvider,
         HttpServiceProvider,
         ...(extra.solutions ? [failingSolutions(extra.hostile ? hostile : refuse)] : []),
+        ...(extra.oldHandler ? [OldReportHandler] : []),
+        ...(extra.reporterThrows ? [reportersThrowing(extra.reporterThrows)] : []),
         ...(extra.rendering ? [failingHandler(extra.hostile ? hostile : refuse)] : []),
       ],
       ...(extra.sharing ? { middleware: { web: [sharesAFailingProp(extra.hostile ? hostile : refuse)] } } : {}),
@@ -566,6 +594,116 @@ describe('a line whose error cannot be printed', () => {
       expect(lines.filter((entry) => entry.message === line || entry.message.startsWith(line))).toEqual([
         { message: expect.stringContaining(line), exception: 'Unprintable error' },
       ]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+});
+
+describe('a log sink that throws only on its first warning', () => {
+  /** Its first `warn` throws; what the later ones were given is kept. */
+  function failsOnce() {
+    const written: string[] = [];
+    let asked = 0;
+    const logger = {
+      debug() {},
+      info() {},
+      warn: (message: string) => {
+        if (++asked === 1) throw new Error('log sink down');
+        written.push(message);
+      },
+      error() {},
+      child: () => logger,
+    } as unknown as Logger;
+
+    return { logger, written };
+  }
+
+  const cases: { name: string; extra?: Extra; options?: KernelOptions; path: string; line: string }[] = [
+    { name: 'the warning about a public answer that sets a cookie', path: '/items/1', line: 'so it is sent as private' },
+    {
+      name: 'the warning about an island whose route starts the session',
+      options: { debug: true },
+      path: `/page?islands=${encodeURIComponent('/session-islands/echo')}`,
+      line: 'loads in the browser',
+    },
+    {
+      name: 'the warning about an exception handler with report()',
+      extra: { oldHandler: true },
+      path: '/fails',
+      line: 'has a report() method',
+    },
+  ];
+
+  it.each(cases)('is not lost for good: $name is written the next time it is due', async ({ extra, options, path, line }) => {
+    const { logger, written } = failsOnce();
+    const { application, kernel } = await boot('throws', [], extra, options, logger);
+
+    try {
+      for (let index = 0; index < 3; index++) await (await kernel.request(path)).text();
+      await kernel.settle();
+      expect(written.filter((message) => message.includes(line))).toHaveLength(1);
+    } finally {
+      await application.shutdown();
+    }
+  });
+});
+
+describe('the line "Reporting an error failed"', () => {
+  const unreadable = () => {
+    const failure = new Error('x');
+
+    Object.defineProperty(failure, 'message', {
+      get() {
+        throw new Error('getter');
+      },
+    });
+
+    return failure;
+  };
+  const cases: { name: string; thrown: () => unknown; exception: string }[] = [
+    { name: 'names a thrown string', thrown: () => 'the reporters said no', exception: 'the reporters said no' },
+    {
+      name: 'names the message of an error',
+      thrown: () => new Error('the reporters refused'),
+      exception: 'the reporters refused',
+    },
+    { name: 'is written for an error whose message cannot be read', thrown: unreadable, exception: 'Unprintable error' },
+  ];
+
+  // The error of a request (`reportError`) and the error of work after the response (`reportLate`) write the same line.
+  const paths = [
+    { way: 'an error of the request', path: '/fails', status: 500 },
+    { way: 'an error of work after the response', path: '/defer-hostile', status: 200 },
+  ];
+  const combos = paths.flatMap((way) => cases.map((one) => ({ ...way, ...one })));
+
+  it.each(combos)('$name, for $way', async ({ thrown, exception, path, status }) => {
+    const lines: { message: string; exception: unknown }[] = [];
+    const logger = {
+      debug() {},
+      info() {},
+      warn: (message: string, context: { exception?: unknown } = {}) =>
+        void lines.push({ message, exception: context.exception }),
+      error() {},
+      child: () => logger,
+    } as unknown as Logger;
+    const { application, kernel } = await boot(
+      'throws',
+      [],
+      {
+        reporterThrows: () => {
+          throw thrown();
+        },
+      },
+      {},
+      logger,
+    );
+
+    try {
+      expect((await kernel.request(path)).status).toBe(status);
+      await kernel.settle();
+      expect(lines).toEqual([{ message: 'Reporting an error failed', exception }]);
     } finally {
       await application.shutdown();
     }

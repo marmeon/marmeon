@@ -5,7 +5,7 @@ import { ErrorSolutions, Logger, Redactor, type Application } from '@marmeon/cor
 import { hostNameAllowed, devHosts } from '@marmeon/core/dev';
 import { channels, type ExceptionMessage } from '@marmeon/core/diagnostics';
 import { guardedLog } from '@marmeon/core/internal';
-import { printable } from './printable.ts';
+import { printableMessage } from './printable.ts';
 import { ServerConfig } from './provider.ts';
 
 /** Where the report goes, relative to the app's root. */
@@ -41,17 +41,9 @@ export function writeLastError(app: Application): LastErrorWriter {
   let latest: ExceptionMessage | undefined;
   let draining: Promise<void> | undefined;
 
-  /** A throwing `message` getter must not cost the line: it prints as 'Unprintable error'. */
-  const describeFailure = (failure: unknown): string => {
-    try {
-      return failure instanceof Error ? printable(failure.message) : printable(failure);
-    } catch {
-      return 'Unprintable error';
-    }
-  };
   const warn = (failure: unknown): void =>
     void guardedLog(() =>
-      logger.warn(`Writing ${LAST_ERROR_FILE} failed`, { exception: redactor.text(describeFailure(failure)) }),
+      logger.warn(`Writing ${LAST_ERROR_FILE} failed`, { exception: redactor.text(printableMessage(failure)) }),
     );
 
   // `.marmeon` must be a real directory: a link there would lead the file (and the removal) out of the app.
@@ -101,8 +93,8 @@ export function writeLastError(app: Application): LastErrorWriter {
       }
 
       if (!announced) {
-        announced = true;
-        guardedLog(() => logger.info(`The error report is in ${LAST_ERROR_FILE}`));
+        // Announced once: the mark stays unset when the sink did not take the line.
+        announced = guardedLog(() => logger.info(`The error report is in ${LAST_ERROR_FILE}`));
       }
     } catch (failure) {
       warn(failure);

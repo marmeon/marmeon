@@ -9,3 +9,12 @@ export function printable(error: unknown, withStack = false): string {
     return 'Unprintable error';
   }
 }
+
+/** The message of a failure for a log line: an `Error`'s `message`, else the value printed. Total, like {@link printable}. */
+export function printableMessage(failure: unknown): string {
+  try {
+    return failure instanceof Error ? String(failure.message) : String(failure);
+  } catch {
+    return 'Unprintable error';
+  }
+}

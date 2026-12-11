@@ -102,7 +102,7 @@ import { Hono, type Context, type Next } from 'hono';
 import { getPath } from 'hono/utils/url';
 import { overrideMethod } from './method-override.ts';
 import { islandOpenedByItself, islandRefusalMessage, refuseIslandRequest } from './island-gate.ts';
-import { printable } from './printable.ts';
+import { printable, printableMessage } from './printable.ts';
 import { protocolGate } from './protocol-gate.ts';
 import { createProductionRenderer } from './production.ts';
 import { showedPackageDocument, unmarkPackageDocument } from './documents.ts';
@@ -533,12 +533,17 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       if (startsSession(route)) {
         const pageRoute = matched.get(parent.request);
 
-        if (debug && pageRoute && sharedCacheWarnings.first(`island ${pageRoute.path} ${route.path}`)) {
-          guardedLog(() =>
+        const warnedKey = `island ${pageRoute?.path} ${route.path}`;
+
+        // Written once per page and island route: the mark is taken back when the sink did not take the line.
+        if (debug && pageRoute && sharedCacheWarnings.first(warnedKey)) {
+          const taken = guardedLog(() =>
             logger.warn(
               `The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
             ),
           );
+
+          if (!taken) sharedCacheWarnings.forget(warnedKey);
         }
 
         return { status: 'browser' };
@@ -706,8 +711,8 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     try {
       // An exception handler from before reporters: its `report()` is not called any more, which TypeScript does not say.
       if (!warnedAboutReport && typeof (handler as { report?: unknown }).report === 'function') {
-        warnedAboutReport = true;
-        guardedLog(() =>
+        // Written once: the mark stays unset when the sink did not take the line.
+        warnedAboutReport = guardedLog(() =>
           logger.warn(
             'The ExceptionHandler has a report() method, which is not called any more: move it into an error reporter (static errorReporters of a service provider, docs/errors.md#reporting).',
           ),
@@ -718,7 +723,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     } catch (failure) {
       guardedLog(() =>
         logger.warn('Reporting an error failed', {
-          exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
+          exception: redactor.text(printableMessage(failure)),
         }),
       );
     }
@@ -734,7 +739,7 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
     } catch (failure) {
       guardedLog(() =>
         logger.warn('Reporting an error failed', {
-          exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
+          exception: redactor.text(printableMessage(failure)),
         }),
       );
     }
@@ -1233,13 +1238,15 @@ export function createHttpKernel(application: Application, kernelOptions: Kernel
       const label = route && (route.routeName ?? `${request.method} ${route.path}`);
 
       if (kept.outcome === 'downgraded' && route && label && sharedCacheWarnings.first(label)) {
-        guardedLog(() =>
+        const taken = guardedLog(() =>
           logger.warn(
             privateByBase.has(request)
               ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
               : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
           ),
         );
+
+        if (!taken) sharedCacheWarnings.forget(label);
       }
     }
 
