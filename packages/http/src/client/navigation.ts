@@ -358,6 +358,12 @@ export class Navigator {
   readonly #render: NavigatorOptions['render'];
   readonly #events = new VisitEmitter();
   #inFlight: AbortController | undefined;
+  /**
+   * The visit in the foreground whose answer is not on screen yet: until it is, no other render fires the flash messages waiting.
+   * Released when its answer is on screen (`#show`, `#arrive` of a restore, a feature's render that carries its signal: `#handOff`)
+   * or when its request ends.
+   */
+  #awaited: AbortSignal | undefined;
   /** The page render under way (`#show`, `#arrive`): a later one, Back/Forward or leaving the document aborts it. */
   #drawing: AbortController | undefined;
   /** Requests in the background (`visit.async`): they die with the document's pages when it is left. */
@@ -477,7 +483,15 @@ export class Navigator {
         }
       },
       render: (page, renderOptions) => this.#render(page, renderOptions),
-      draw: (page, drawOptions) => this.#draw(page, drawOptions),
+      draw: async (page, drawOptions, visitSignal) => {
+        await this.#draw(page, drawOptions);
+        // A render dropped as stale leaves the messages in the inbox: they fire with the page that lands.
+        if (drawOptions.signal?.aborted) return;
+        // A token that is not the visit waiting (none waits, or another) counts as no token: what waits fires once nothing waits.
+        if (visitSignal === undefined || visitSignal.aborted || this.#awaited !== visitSignal) return this.#flushFlashWhenIdle();
+        this.#handOff(visitSignal);
+        this.#flushFlash();
+      },
       paint: (key, page) => (this.#hooks.paint ?? []).reduce((shown, paint) => paint(key, shown), page),
       setPage: (page) => this.#setPage(page),
       leave: () => this.#leave(),
@@ -487,12 +501,11 @@ export class Navigator {
       read: (response, readOptions, visit, callbacks) => this.#read(response, readOptions, visit, callbacks),
       fetchPage: (url, headers, signal) => this.#fetchPage(url, headers, signal),
       foreign: (response) => isForeign(response, this.#core.window),
-      flushFlash: () => this.#flushFlash(),
       flushFlashWhenIdle: () => this.#flushFlashWhenIdle(),
       pendingChanged: () => notify(this.#visitingListeners),
       visit: (from, url, visitOptions) => this.#visit(from, url, visitOptions),
-      show: (page, history, showOptions) => this.#show(page, history, showOptions),
-      restorePage: (page, key, position) => this.#restorePage(page, key, position),
+      show: (page, history, showOptions, visitSignal) => this.#show(page, history, showOptions, visitSignal),
+      restorePage: (page, key, position, visitSignal) => this.#restorePage(page, key, position, visitSignal),
       traverse: (state, own) => this.#traverse(state, own),
       own: () => this.#first('own') === true,
     } satisfies Partial<NavigatorCore> as Partial<Writable<NavigatorCore>> as Writable<NavigatorCore>;
@@ -625,7 +638,7 @@ export class Navigator {
     core.window.addEventListener('scroll', this.#onScroll, { capture: true, passive: true });
     core.started = true;
     this.#all('started');
-    this.#flushFlash();
+    this.#flushFlashWhenIdle();
 
     return () => {
       core.started = false;
@@ -907,7 +920,7 @@ export class Navigator {
           if (signal.aborted) return undefined;
           // What answers a layer's request — a layer, its close — needs the layers' code.
           if (pending.layer && !(await this.#needLayers(signal, request.url))) return undefined;
-          const answered = this.#first('response', response, pending, visit);
+          const answered = this.#first('response', response, pending, visit, signal);
 
           if (answered) return answered;
           page = await this.#read(response, { replace, failed: true, consented }, visit, options);
@@ -976,7 +989,7 @@ export class Navigator {
     options: PlaceOptions,
     signal: AbortSignal,
   ): Promise<PageObject | undefined> {
-    const placed = this.#first('place', from, page, options);
+    const placed = this.#first('place', from, page, options, signal);
 
     if (placed) return placed;
     const { method, replace, preserveScroll, preserveState, preserveUrl, hash } = options;
@@ -1076,6 +1089,12 @@ export class Navigator {
         return undefined;
       }
 
+      // What its answer brought (and what waited for it) fires over the new page — unless a newer visit waits for its own.
+      if (this.#mayFire(visitSignal)) {
+        if (visitSignal) this.#handOff(visitSignal);
+        this.#flushFlash();
+      }
+
       const arrived = preserveScroll ? core.scroll.current() : TOP;
 
       core.key = key;
@@ -1107,8 +1126,10 @@ export class Navigator {
     if (this.#drawing !== drawing) return;
     this.#drawing = undefined;
     this.#core.transitioning = false;
-    // An action's message that came in while it drew (after the render's flush): nothing else would fire it.
-    if (this.#inFlight === undefined) this.#releaseHeld();
+    // What waited while it drew (a revalidation's messages, an action's): fired now — the inbox unless a visit's answer is on its
+    // way, what actions held unless a visit is under way. Needed when a Back that only changes layers cut the draw short: it starts
+    // no draw of its own, and nothing else fires what waited.
+    this.#flushFlashWhenIdle();
   }
 
   // -- Back/Forward -----------------------------------------------------------------------------------------------------
@@ -1229,8 +1250,11 @@ export class Navigator {
     }
   }
 
-  /** Renders a page of the history and scrolls to where it was. */
-  async #arrive(page: PageObject, position: Scroll, owner: RegionOwner): Promise<void> {
+  /**
+   * Renders a page of the history and scrolls to where it was. `visitSignal`: the visit whose answer this shows; its messages fire
+   * with it.
+   */
+  async #arrive(page: PageObject, position: Scroll, owner: RegionOwner, visitSignal?: AbortSignal): Promise<void> {
     const core = this.#core;
     const drawing = this.#startDrawing();
 
@@ -1239,6 +1263,12 @@ export class Navigator {
       await this.#draw(core.paint(core.key!, page), { preserveState: false, owner, signal: drawing.signal }, 'traverse');
       // Another entry (or a visit) took the screen meanwhile: its scroll and its props are the ones that count.
       if (drawing.signal.aborted) return;
+      // Back/Forward fires what waits unless a visit still waits for its answer. A restore's answer (`visitSignal`) fires as that visit's page.
+      if (this.#mayFire(visitSignal)) {
+        if (visitSignal) this.#handOff(visitSignal);
+        this.#flushFlash();
+      }
+
       core.scroll.apply(position);
       core.props.load();
       this.#all('deferred');
@@ -1272,14 +1302,14 @@ export class Navigator {
 
       if (!page || signal.aborted) return undefined;
       // Signed out meanwhile? Then the server sent the login page — and the entry is the login page now.
-      await this.#restorePage(page, key, position);
+      await this.#restorePage(page, key, position, signal);
 
       return page;
     });
   }
 
   /** The entry `key` shows `page` now (the server's answer for an entry not in memory — a page where a layer was, too). */
-  async #restorePage(page: PageObject, key: string, position: Scroll): Promise<void> {
+  async #restorePage(page: PageObject, key: string, position: Scroll, visitSignal: AbortSignal): Promise<void> {
     const core = this.#core;
 
     core.history.replace(entry(page, key, position), page.url);
@@ -1291,7 +1321,7 @@ export class Navigator {
     core.cache.set(key, { page });
     this.#switchOwner(owner);
     this.#setPage(page);
-    await this.#arrive(page, position, owner);
+    await this.#arrive(page, position, owner, visitSignal);
   }
 
   readonly #onPageShow = (event: Event): void => {
@@ -1337,6 +1367,7 @@ export class Navigator {
     } else {
       this.#inFlight?.abort();
       this.#inFlight = controller;
+      this.#awaited = controller.signal;
       this.#setVisiting(visit);
     }
 
@@ -1354,6 +1385,7 @@ export class Navigator {
       return undefined;
     } finally {
       if (this.#inFlight === controller) this.#inFlight = undefined;
+      if (this.#awaited === controller.signal) this.#awaited = undefined;
       if (this.#visiting === visit) this.#setVisiting(undefined);
       this.#background.delete(controller);
       // Messages of an answer that did not land (moved on meanwhile, a failure page): they were taken — they fire anyway, once no
@@ -1563,16 +1595,31 @@ export class Navigator {
     this.#core.flash.deliver(this.#core.held.splice(0));
   }
 
-  // A visit or a draw under way: its end fires them instead.
-  #flushFlashWhenIdle(): void {
-    if (this.#inFlight !== undefined || this.#drawing !== undefined) return;
-    this.#flushFlash();
-    this.#releaseHeld();
+  /** The answer of visit `signal` is on screen (its page, a restore, a feature's render): nothing waits for it any more. */
+  #handOff(signal: AbortSignal): void {
+    if (this.#awaited === signal) this.#awaited = undefined;
+  }
+
+  /** Whether a page drawn for `visitSignal` may fire the inbox: no visit in the foreground waits for its answer, or `visitSignal` is that visit. */
+  #mayFire(visitSignal: AbortSignal | undefined): boolean {
+    const awaited = this.#awaited;
+
+    return awaited === undefined || awaited.aborted || awaited === visitSignal;
   }
 
   /**
-   * Renders — the owner on screen and what the features contribute (the layers) filled in — then fires what the rendered answer
-   * brought: the page's layout shows a toast over the new page, not the old. A page taking the screen (`how`: a visit's
+   * Fires what waits — unless a page is drawing (its draw, or its end, fires it): the inbox when no visit's answer is still on
+   * its way, what actions held once no visit is under way at all.
+   */
+  #flushFlashWhenIdle(): void {
+    if (this.#drawing !== undefined) return;
+    if (this.#mayFire(undefined)) this.#flushFlash();
+    if (this.#inFlight === undefined) this.#releaseHeld();
+  }
+
+  /**
+   * Renders — the owner on screen and what the features contribute (the layers) filled in. Its caller fires the messages: the
+   * page of a visit (`#show`, `#arrive`) when it may, any other render once nothing waits. A page taking the screen (`how`: a visit's
    * `push`/`replace`, Back/Forward's `traverse`; `keep`: it keeps its state) may be swapped in by a feature (`swap`: in a view
    * transition's update) — the history entry and the scroll follow once it is in.
    */
@@ -1581,8 +1628,6 @@ export class Navigator {
     const run = () => this.#render(page, { owner: this.#core.owner, layers: [], ...this.#extras(), ...options });
 
     await ((how && this.#first('swap', run, how, keep)) ?? run());
-    // A render dropped as stale leaves the messages in the inbox: they fire with the page that lands.
-    if (!options.signal?.aborted) this.#flushFlash();
   }
 
   #setVisiting(visit: Visit | undefined): void {

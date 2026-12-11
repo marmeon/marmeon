@@ -31,6 +31,8 @@ export interface PendingClose {
   /** The entries of the layers that close — forgotten: Forward asks the server again. */
   readonly forget: ReadonlySet<string>;
   readonly reload: LayerClose['reload'];
+  /** The visit whose answer closes it: the render that removes the layer shows that answer. */
+  readonly visitSignal?: AbortSignal;
   readonly done: () => void;
 }
 
@@ -188,10 +190,16 @@ export class LayerStack {
   /**
    * Where a visit's answer goes, when the layers take it: an answer that is a layer opens over the level it came from — or
    * replaces that layer in place when it is the same one (its key: a failed form) — and a reload of the page under the
-   * layers lands there. Undefined: not the layers' — the answer is shown as the page.
+   * layers lands there. Undefined: not the layers' — the answer is shown as the page. `visitSignal`: the visit whose answer this
+   * shows; its messages fire with it.
    * @internal
    */
-  place(from: LayerControl | undefined, page: PageObject, options: PlaceOptions): Promise<PageObject | undefined> | undefined {
+  place(
+    from: LayerControl | undefined,
+    page: PageObject,
+    options: PlaceOptions,
+    visitSignal: AbortSignal,
+  ): Promise<PageObject | undefined> | undefined {
     const { method, replace, preserveState, preserveUrl, partial } = options;
     const controls = this.controls;
 
@@ -199,7 +207,7 @@ export class LayerStack {
       // The page under the layers reloaded (a poll, deferred props, `reload({ only })`): it lands there, the layers and
       // their history entries stay.
       if (!from && controls.length > 0 && page.component === this.#core.page.component && (partial || replace || preserveUrl)) {
-        return this.#landPage(page, preserveState);
+        return this.#landPage(page, preserveState, visitSignal);
       }
 
       return undefined;
@@ -211,17 +219,19 @@ export class LayerStack {
       // The same layer — validation errors, a reload, the next step: in place. A GET that is no reload is a step of its own.
       const inPlace = replace || preserveUrl || partial || method !== 'get';
 
-      return this.#replace(at, page, { push: !inPlace, preserveState });
+      return this.#replace(at, page, { push: !inPlace, preserveState }, visitSignal);
     }
 
     // One more than the protocol allows: shown as a page.
-    if (at + 2 > MAX_LAYER_DEPTH) return this.#core.show(page, 'push', { preserveScroll: false, preserveState: false, hash: '' });
+    if (at + 2 > MAX_LAYER_DEPTH)
+      return this.#core.show(page, 'push', { preserveScroll: false, preserveState: false, hash: '' }, visitSignal);
 
-    return this.#open(at, page);
+    return this.#open(at, page, visitSignal);
   }
 
   /**
-   * `closeLayer()` answered a layer's request: close, then the visit ends on what is beneath (a success).
+   * `closeLayer()` answered a layer's request: close, then the visit ends on what is beneath (a success). `visitSignal`: the visit
+   * whose answer this shows; its messages fire with it.
    * @internal
    */
   async closed(
@@ -229,6 +239,7 @@ export class LayerStack {
     response: Response,
     visit: Visit,
     callbacks: VisitCallbacks,
+    visitSignal: AbortSignal,
   ): Promise<PageObject | undefined> {
     let close: LayerClose = { layers: 1 };
 
@@ -243,7 +254,7 @@ export class LayerStack {
     }
 
     if (!from || from.layer.closed) return undefined;
-    await this.#close(from.layer, close);
+    await this.#close(from.layer, close, visitSignal);
     const shown = this.controls.at(-1)?.layer.page ?? this.#core.page;
 
     this.#core.emit('success', callbacks.onSuccess, pageInfo(shown), visit);
@@ -368,11 +379,12 @@ export class LayerStack {
   }
 
   /**
-   * The layers changed, the page did not: rendered with the same page (kept as it is).
+   * The layers changed, the page did not: rendered with the same page (kept as it is). `visitSignal`: the visit whose answer this
+   * shows; its messages fire with it.
    * @internal
    */
-  async render(): Promise<void> {
-    await this.#core.draw(this.#core.paint(this.#core.key!, this.#core.page), { preserveState: true });
+  async render(visitSignal?: AbortSignal): Promise<void> {
+    await this.#core.draw(this.#core.paint(this.#core.key!, this.#core.page), { preserveState: true }, visitSignal);
   }
 
   /**
@@ -471,7 +483,7 @@ export class LayerStack {
       current.url !== base.url ||
       current.component !== loaded.component
     ) {
-      this.#core.flushFlash();
+      this.#core.flushFlashWhenIdle();
 
       return false;
     }
@@ -515,7 +527,7 @@ export class LayerStack {
       if (!page || signal.aborted) return undefined;
       if (!page.layer) {
         // A page now (signed out: the login page): the entry is that page.
-        await this.#core.restorePage(page, state.key, position);
+        await this.#core.restorePage(page, state.key, position, signal);
 
         return page;
       }
@@ -528,7 +540,7 @@ export class LayerStack {
 
       this.#core.history.replace(layerEntry(page, state.key, position, keys), page.url);
       this.controls.push(control);
-      await this.render();
+      await this.render(signal);
       this.loadDeferred(control);
 
       return page;
@@ -567,7 +579,7 @@ export class LayerStack {
     const removed = this.set(stack.layers);
 
     for (const key of closing?.forget ?? []) this.#core.cache.delete(key);
-    await this.render();
+    await this.render(closing?.visitSignal);
     if (!own)
       for (const control of this.controls)
         if (!before.has(control)) this.#core.fire('restored', control.layer.page, control.layer.entry, control.layer);
@@ -615,10 +627,10 @@ export class LayerStack {
   }
 
   /** The page under the layers, reloaded: in place — its entry and the layers' stay, nothing scrolls. */
-  async #landPage(page: PageObject, preserveState: boolean): Promise<PageObject> {
+  async #landPage(page: PageObject, preserveState: boolean, visitSignal: AbortSignal): Promise<PageObject> {
     updatePage(this.#core.cache, this.#core.key!, page);
     this.#core.setPage(page);
-    await this.#core.draw(this.#core.paint(this.#core.key!, page), { preserveState });
+    await this.#core.draw(this.#core.paint(this.#core.key!, page), { preserveState }, visitSignal);
     this.#core.props.load();
 
     return page;
@@ -628,7 +640,7 @@ export class LayerStack {
    * Opens a layer over level `at` (-1: the page) — what was over that level goes. A history entry of its own (Back closes
    * it), the scroll position stays: the page does not move under it.
    */
-  async #open(at: number, page: PageObject): Promise<PageObject> {
+  async #open(at: number, page: PageObject, visitSignal: AbortSignal): Promise<PageObject> {
     const wasTop = at === this.controls.length - 1;
 
     this.dismissFrom(at + 1);
@@ -653,7 +665,7 @@ export class LayerStack {
     this.#core.history.push(layerEntry(page, key, leaving, below), page.url);
     this.#core.scroll.set(key, leaving);
     this.controls.push(control);
-    await this.render();
+    await this.render(visitSignal);
     this.loadDeferred(control);
 
     return page;
@@ -667,6 +679,7 @@ export class LayerStack {
     at: number,
     page: PageObject,
     { push, preserveState }: { push: boolean; preserveState: boolean },
+    visitSignal: AbortSignal,
   ): Promise<PageObject> {
     this.dismissFrom(at + 1);
     const controls = this.controls;
@@ -706,13 +719,13 @@ export class LayerStack {
       this.loadDeferred(control);
     }
 
-    await this.render();
+    await this.render(visitSignal);
 
     return page;
   }
 
   /** Closes `layer` as {@link closeLayer} does — without asking (the server closed it: its form was saved). */
-  async #close(layer: Layer, close: LayerClose): Promise<void> {
+  async #close(layer: Layer, close: LayerClose, visitSignal?: AbortSignal): Promise<void> {
     const controls = this.controls;
     const index = controls.findIndex((control) => control.layer === layer);
 
@@ -731,7 +744,7 @@ export class LayerStack {
 
     if (back) {
       await new Promise<void>((done) => {
-        const pending: PendingClose = { target, forget, reload, done };
+        const pending: PendingClose = { target, forget, reload, visitSignal, done };
 
         this.#pendingClose = pending;
         this.#core.window.history.go!(-closing.length);
@@ -739,18 +752,23 @@ export class LayerStack {
         setTimeout(() => {
           if (this.#pendingClose !== pending) return;
           this.#pendingClose = undefined;
-          void this.#closeInPlace(keep, forget, reload).finally(done);
+          void this.#closeInPlace(keep, forget, reload, visitSignal).finally(done);
         }, CLOSE_TIMEOUT);
       });
 
       return;
     }
 
-    await this.#closeInPlace(keep, forget, reload);
+    await this.#closeInPlace(keep, forget, reload, visitSignal);
   }
 
   /** Closes every layer above `keep` by replacing the current entry with what stays. */
-  async #closeInPlace(keep: number, forget: ReadonlySet<string>, reload: LayerClose['reload']): Promise<void> {
+  async #closeInPlace(
+    keep: number,
+    forget: ReadonlySet<string>,
+    reload: LayerClose['reload'],
+    visitSignal?: AbortSignal,
+  ): Promise<void> {
     if (this.#core.left) return;
     // Over the neutral surface there is nothing to go back to: the base is visited — the server says what it shows.
     if (keep === 0 && this.#core.page.component === LAYER_BACKDROP) {
@@ -771,7 +789,7 @@ export class LayerStack {
       this.stateOf(top, position) ?? entry(this.#core.page, top, position),
       keep === 0 ? this.#core.page.url : this.controls[keep - 1]!.layer.page.url,
     );
-    await this.render();
+    await this.render(visitSignal);
     if (reload !== undefined) await this.reloadTop(reload);
   }
 
@@ -792,10 +810,12 @@ export const layers = /* @__PURE__ */ defineFeature(
     const stack = new LayerStack(host);
 
     host.history.field('layer', isLayerPosition);
-    host.on('response', (response, visit, event) =>
-      response.headers.get(LAYER_CLOSE_HEADER) === 'true' ? stack.closed(visit.from, response, event, visit.options) : undefined,
+    host.on('response', (response, visit, event, signal) =>
+      response.headers.get(LAYER_CLOSE_HEADER) === 'true'
+        ? stack.closed(visit.from, response, event, visit.options, signal)
+        : undefined,
     );
-    host.on('place', (from, page, options) => stack.place(from, page, options));
+    host.on('place', (from, page, options, signal) => stack.place(from, page, options, signal));
     host.on('extras', () => ({ layers: stack.list }));
     host.on('top', () => stack.controls.at(-1)?.layer.entry);
     host.on('state', (key, position) => stack.stateOf(key, position));

@@ -176,10 +176,21 @@ export interface FeatureHooks {
   visit(visit: PendingVisit): boolean | Promise<boolean> | void;
   /** The visit starts: what a feature adds to it (a page fetched ahead, a placeholder, patches, headers). */
   start(visit: PendingVisit): VisitPart | void;
-  /** The response of a visit, before it is read as a page: a feature answers it (a layer's close) — with the page it ends on. */
-  response(response: Response, visit: PendingVisit, event: Visit): Promise<PageObject | undefined> | void;
-  /** Where a visit's answer goes: a feature takes it (layers) — else it is the page. */
-  place(from: LayerControl | undefined, page: PageObject, options: PlaceOptions): Promise<PageObject | undefined> | void;
+  /**
+   * The response of a visit, before it is read as a page: a feature answers it (a layer's close) — with the page it ends on.
+   * `signal` is the visit's own: pass it to the renders that show this answer, so its messages fire with them.
+   */
+  response(response: Response, visit: PendingVisit, event: Visit, signal: AbortSignal): Promise<PageObject | undefined> | void;
+  /**
+   * Where a visit's answer goes: a feature takes it (layers) — else it is the page. `signal` is the visit's own: pass it to the
+   * renders that show this answer, so its messages fire with them.
+   */
+  place(
+    from: LayerControl | undefined,
+    page: PageObject,
+    options: PlaceOptions,
+    signal: AbortSignal,
+  ): Promise<PageObject | undefined> | void;
   /** The page of entry `key` as it is shown: features paint over it (optimistic patches), never into it. */
   paint(key: string, page: PageObject): PageObject;
   /** Unsaved changes on the levels `leaving` takes off the screen — but those in `ignore`. */

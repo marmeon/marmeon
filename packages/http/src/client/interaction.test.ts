@@ -314,7 +314,7 @@ describe('flash messages in the core', () => {
       expect(host.left).toBe(true);
       host.flash([toast('late', MESSAGE)]);
       expect(core.held).toEqual([]);
-      core.flushFlash();
+      core.flushFlashWhenIdle();
       navigator.on('flash', (message) => later.push(message.id));
       expect(later).toEqual([]);
     });
