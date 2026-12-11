@@ -57,7 +57,7 @@ import type { InstantVisit } from './features/instant.ts';
 import type { DevtoolsGlobal } from './features/devtools.ts';
 import type { LayerStack } from './features/layers.ts';
 import type { DeclaredRevalidation } from './features/revalidate-on-back.ts';
-import { FLASH, INBOX, takeFlash, type FlashListener } from './flash.ts';
+import { FLASH, HELD, INBOX, takeFlash, type FlashListener } from './flash.ts';
 import {
   entry,
   HistoryWriter,
@@ -413,6 +413,9 @@ export class Navigator {
       },
       get inbox() {
         return core.document(INBOX);
+      },
+      get held() {
+        return core.document(HELD);
       },
       key: undefined as string | undefined,
       left: false,
@@ -1104,6 +1107,8 @@ export class Navigator {
     if (this.#drawing !== drawing) return;
     this.#drawing = undefined;
     this.#core.transitioning = false;
+    // An action's message that came in while it drew (after the render's flush): nothing else would fire it.
+    if (this.#inFlight === undefined) this.#releaseHeld();
   }
 
   // -- Back/Forward -----------------------------------------------------------------------------------------------------
@@ -1552,9 +1557,17 @@ export class Navigator {
     this.#core.flash.deliver(this.#core.inbox.splice(0));
   }
 
-  // A visit or a draw under way: its draw, or its end, fires them instead.
+  /** Fires what actions held for a visit — only here, never by the render of another page. */
+  #releaseHeld(): void {
+    if (this.#core.held.length === 0 || this.#core.left) return;
+    this.#core.flash.deliver(this.#core.held.splice(0));
+  }
+
+  // A visit or a draw under way: its end fires them instead.
   #flushFlashWhenIdle(): void {
-    if (this.#inFlight === undefined && this.#drawing === undefined) this.#flushFlash();
+    if (this.#inFlight !== undefined || this.#drawing !== undefined) return;
+    this.#flushFlash();
+    this.#releaseHeld();
   }
 
   /**

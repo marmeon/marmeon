@@ -100,6 +100,8 @@ export interface FeatureHost {
   readonly flash: FlashChannel;
   /** Flash messages of answers on their way to the screen — fired once what they came with is rendered (a slot of the document). */
   readonly inbox: FlashMessage[];
+  /** Flash messages of actions that wait for the visit under way — no render of another page fires them (a slot of the document). */
+  readonly held: FlashMessage[];
   /** The asset version this tab runs. */
   readonly version: string | null;
   /** The package entry whose document this tab runs in — null: the app's. */

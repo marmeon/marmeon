@@ -295,14 +295,14 @@ describe('flash messages in the core', () => {
         isAction(init) ? answer('/users/1') : new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
       await withActions(navigator).action('/users/1/links/2', visits);
       expect(win.loads.some((load) => load.endsWith('/login'))).toBe(true);
-      // A listener that comes only now would get whatever waits in the inbox.
+      // A listener that comes only now would get whatever waits for it.
       const later: string[] = [];
 
       navigator.on('flash', (message) => later.push(message.id));
       expect(later).toEqual([]);
     });
 
-    it('a message that arrives after the document is left never reaches the inbox — a later flush fires nothing', async () => {
+    it('a message that arrives after the document is left is never held — a later flush fires nothing', async () => {
       const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
       const { navigator } = boot(win, page('/users/1/edit'));
       const core = navigator.use(defineFeature('test-core', (host) => host));
@@ -313,7 +313,7 @@ describe('flash messages in the core', () => {
       await navigator.visit('/people');
       expect(host.left).toBe(true);
       host.flash([toast('late', MESSAGE)]);
-      expect(core.inbox).toEqual([]);
+      expect(core.held).toEqual([]);
       core.flushFlash();
       navigator.on('flash', (message) => later.push(message.id));
       expect(later).toEqual([]);
@@ -356,6 +356,49 @@ describe('flash messages in the core', () => {
       await settle();
       expect(fired).toEqual(['action']);
       expect(win.log.indexOf('render /users/1/edit')).toBeLessThan(win.log.indexOf('flash action'));
+    });
+
+    it('a message that arrives after a page’s render flushed, before its draw ends (Back from memory), fires then — not with the next navigation', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+      const { navigator } = boot(win, page('/users/1/edit'));
+      const host = actionHost(navigator.use(defineFeature('test-core', (core) => core)));
+      const fired: string[] = [];
+
+      navigator.on('flash', (message) => fired.push(message.id));
+      win.handler = (url) => pageResponse(page(new URL(url).pathname));
+      await navigator.visit('/people');
+      // The scroll restore of a traversal runs after the render's flush, with the draw still open.
+      win.scrollTo = () => host.flash([toast('late', MESSAGE)]);
+      win.back();
+      await settle();
+      expect(navigator.page.url).toBe('/users/1/edit');
+      expect(fired).toEqual(['late']);
+    });
+
+    it('a message waiting for a visit survives the render of a background reload — it fires with the visit’s page', async () => {
+      const { win, fired, navigator } = tab(page('/a'));
+      const held = gate<Response>();
+
+      win.handler = (url, init) => {
+        if (isAction(init))
+          return new Response(null, {
+            status: 204,
+            headers: { [FLASH_HEADER]: encodeURIComponent(JSON.stringify([toast('action', MESSAGE)])) },
+          });
+
+        return new URL(url).pathname === '/b' ? held.promise : pageResponse(page('/a'));
+      };
+
+      const visiting = navigator.visit('/b');
+
+      await withActions(navigator).action('/a/links/2', { method: 'delete' });
+      await navigator.reload({ async: true, only: ['x'] });
+      expect(navigator.page.url).toBe('/a');
+      expect(fired).toEqual([]);
+      held.open(pageResponse(page('/b')));
+      await visiting;
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+      expect(navigator.page.url).toBe('/b');
     });
 
     it('the page that lands and the action both bring a message: the page’s fires first, then the action’s', async () => {

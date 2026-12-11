@@ -8,7 +8,7 @@ import { atOrigin, buildRequest, navigable } from './request.ts';
 
 type ActionsCore = Pick<
   FeatureHost,
-  'navigator' | 'window' | 'left' | 'leave' | 'flash' | 'fire' | 'inbox' | 'flushFlashWhenIdle'
+  'navigator' | 'window' | 'left' | 'leave' | 'flash' | 'fire' | 'held' | 'flushFlashWhenIdle'
 >;
 
 /** The host of one navigator's actions. */
@@ -38,10 +38,10 @@ export function actionHost(core: ActionsCore): ActionHost {
     visit: (url) => core.navigator.visit(url),
     request: (target, method, data) => buildRequest(target, method, data),
     confirm: (confirm) => core.navigator.confirm(confirm),
-    // Through the inbox: while a visit is under way, its messages fire with the page it lands, not on the page being left.
+    // Held while a visit is under way: its messages fire with the page it lands, not on the page being left or another's render.
     flash: (messages) => {
       if (core.left || messages.length === 0) return;
-      core.inbox.push(...messages);
+      core.held.push(...messages);
       core.flushFlashWhenIdle();
     },
   };
