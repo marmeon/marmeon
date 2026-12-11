@@ -2004,7 +2004,830 @@ export function checkUpgrading(
 /** The label check's events: only the one that gives a fork's code no token, on every change of the commits or the labels. */
 const LABEL_EVENT_TYPES = ['opened', 'reopened', 'synchronize', 'labeled', 'unlabeled'];
 
-/** ci.yml: every action pinned by its full commit SHA, so a moved tag changes no job; read-only; the zizmor job in its shape. */
+/** The findings of a tree check so far, and the ways to hold a map to a list: its place, its keys, its values. */
+function treeRules(where: string) {
+  const problems: string[] = [];
+  const mapIn = (what: string, node: YamlNode | undefined, why: string): YamlMap | undefined => {
+    if (node?.kind === 'map') return node;
+    problems.push(`${where}: ${what} is ${node === undefined ? 'missing' : `a ${node.kind}, not a map`} — ${why}`);
+
+    return undefined;
+  };
+  /** The map under `key`, silent when the key is not there: the key list of the parent reports that. */
+  const mapAt = (what: string, parent: YamlMap, key: string, why: string): YamlMap | undefined =>
+    parent.entries.has(key) ? mapIn(what, parent.entries.get(key), why) : undefined;
+  const keys = (
+    what: string,
+    map: YamlMap | undefined,
+    allowed: readonly string[],
+    why: string,
+    required?: readonly string[],
+  ) => {
+    if (map) problems.push(...keyProblems(where, what, map, allowed, why, required));
+  };
+  const values = (what: string, map: YamlMap | undefined, wanted: Readonly<Record<string, string>>, why: string) => {
+    if (map) problems.push(...valueProblems(where, what, map, wanted, why));
+  };
+  const exact = (what: string, map: YamlMap | undefined, wanted: Readonly<Record<string, string>>, why: string) => {
+    if (map) problems.push(...exactProblems(where, what, map, wanted, why));
+  };
+
+  return { problems, mapIn, mapAt, keys, values, exact };
+}
+
+type TreeRules = ReturnType<typeof treeRules>;
+
+/** The map without the `dropped` keys: a key that has a finding of its own is not reported a second time by the key list. */
+const without = (map: YamlMap, ...dropped: string[]): YamlMap => ({
+  ...map,
+  entries: new Map([...map.entries].filter(([key]) => !dropped.includes(key))),
+});
+
+const TREE_STEP_KEYS = ['name', 'id', 'if', 'uses', 'with', 'env', 'run'];
+const TREE_STEP_KEYS_WHY =
+  'a step key such as shell, working-directory, continue-on-error or timeout-minutes would change how the step runs or whether it runs at all';
+const TREE_ACTION_WHY = 'the step runs exactly this action with exactly these inputs';
+const TREE_SETUP_NODE_WHY =
+  'the Node of .nvmrc and no store restored by the action; a mirror or another input would change what runs';
+const TREE_PERMISSIONS_WHY = 'the scopes of a job are what its token can do';
+const LABELS_EXPRESSION = '${{ toJSON(github.event.pull_request.labels.*.name) }}';
+
+const labelsMessage = (where: string) => `${where}: LABELS must be "${LABELS_EXPRESSION}" in env`;
+const envOfJobMessage = (where: string) =>
+  `${where}: an env: of the job or the workflow — the step's own env is what its script reads; a list there would hide the step's`;
+const ciEnvMessage = (where: string) =>
+  `${where}: an env for the whole workflow or a ZIZMOR_ variable — it would reach the zizmor action and could switch its audits off; set variables on the step that needs them`;
+
+/** `list` as the words of a flow list such as `[a, b]`, or `undefined` for anything else. */
+function wordsOf(raw: string | undefined): string[] | undefined {
+  return raw !== undefined && FLOW_LIST.test(raw)
+    ? raw
+        .slice(1, -1)
+        .split(',')
+        .map((word) => word.trim())
+    : undefined;
+}
+
+/** Whether the `uses` of `step` is the plain form of one action (`action@<full SHA>`), and which action. */
+function actionOf(step: YamlMap): string | undefined {
+  const uses = valueOf(step.entries.get('uses'));
+
+  return uses !== undefined && ACTION_REF.test(uses) ? uses.slice(0, uses.indexOf('@')) : undefined;
+}
+
+/** A step of a fixed place: it must use `action`. */
+function usesProblems(r: TreeRules, where: string, what: string, step: YamlMap, action: string, why: string): void {
+  if (!(valueOf(step.entries.get('uses')) ?? '').startsWith(`${action}@`))
+    r.problems.push(
+      `${where}: ${what} uses ${valueOf(step.entries.get('uses')) ?? 'something that is no plain value'} — here ${action}: ${why}`,
+    );
+}
+
+/** The `with` of a checkout step: no credentials left behind, and only the inputs in `allowed`; `depth` also wants `fetch-depth: 0`. */
+function checkoutProblems(
+  r: TreeRules,
+  where: string,
+  what: string,
+  step: YamlMap,
+  allowed: readonly string[],
+  missing: string,
+  depth?: string,
+): void {
+  const node = step.entries.get('with');
+  const given = node === undefined ? undefined : r.mapIn(`the "with" of ${what}`, node, TREE_ACTION_WHY);
+
+  if (valueOf(given?.entries.get('persist-credentials')) !== 'false') r.problems.push(missing);
+  if (depth !== undefined && valueOf(given?.entries.get('fetch-depth')) !== '0') r.problems.push(depth);
+  r.keys(`the "with" of ${what}`, given, allowed, 'a repository, ref or path of its own would check out something else', []);
+}
+
+/** The `with` of a setup-node step: `.nvmrc` and no cache of the action; `cache:` and a switch other than `false` have `message`. */
+function setupNodeProblems(r: TreeRules, what: string, step: YamlMap, message: string): void {
+  const node = step.entries.get('with');
+  const given = node === undefined ? undefined : r.mapIn(`the "with" of ${what}`, node, TREE_SETUP_NODE_WHY);
+
+  if (valueOf(given?.entries.get('package-manager-cache')) !== 'false' || given?.entries.has('cache')) r.problems.push(message);
+  if (given === undefined) return;
+  const rest = without(given, 'cache', 'package-manager-cache');
+
+  r.keys(`the "with" of ${what}`, rest, ['node-version-file'], TREE_SETUP_NODE_WHY);
+  r.values(`the "with" of ${what}`, rest, { 'node-version-file': '.nvmrc' }, TREE_SETUP_NODE_WHY);
+}
+
+/** The steps of a job as maps; steps that are no list have a finding. */
+function stepMapsOf(r: TreeRules, where: string, name: string, job: YamlMap): YamlMap[] {
+  const node = job.entries.get('steps');
+  const items = listOf(node);
+
+  if (node !== undefined && items === undefined)
+    r.problems.push(`${where}: the job "${name}" has steps that are no list — the steps are read one by one`);
+
+  return (items ?? []).filter((item): item is YamlMap => item.kind === 'map');
+}
+
+interface ActionRules {
+  /** The actions a step may use, as `owner/name[/path]`. */
+  readonly actions: readonly string[];
+  readonly unknown: (what: string, uses: string) => string;
+  readonly checkoutInputs: readonly string[];
+  readonly checkoutMissing: string;
+  readonly setupNodeMessage: string;
+  /** The message for a cache save that is not main-only (`ci.yml`); without it the cache actions are not allowed. */
+  readonly cache?: { readonly saveMessage: string };
+  /** The env a step may have, as written; without it a step's env is not held to a list (`ci.yml`). */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/**
+ * The steps of the jobs `ci.yml` and the canary have: a step is a map with a known set of keys, it uses one of the listed actions
+ * in the plain form, and each action has the inputs it needs and no other. With `inputs` false only the key list and the action are held.
+ */
+function actionStepProblems(r: TreeRules, where: string, name: string, job: YamlMap, rules: ActionRules, inputs = true): void {
+  for (const [index, step] of stepMapsOf(r, where, name, job).entries()) {
+    const what = `step ${index + 1} of the job "${name}"`;
+
+    r.keys(what, step, TREE_STEP_KEYS, TREE_STEP_KEYS_WHY, []);
+    if (rules.cache !== undefined && step.entries.has('if') && actionOf(step) !== 'actions/cache/save')
+      r.problems.push(
+        `${where}: ${what} has an "if" — only the cache save has a condition (main only): a skipped step lets a required check pass without running`,
+      );
+    if (rules.env !== undefined && step.entries.has('env'))
+      r.exact(
+        `the env of ${what}`,
+        r.mapAt(`the env of ${what}`, step, 'env', 'the step reads exactly these variables'),
+        rules.env,
+        'a variable such as NODE_OPTIONS would change what the step runs, and the step has exactly these variables',
+      );
+    const action = actionOf(step);
+
+    if (action === undefined) continue;
+
+    if (!rules.actions.includes(action)) {
+      r.problems.push(rules.unknown(what, valueOf(step.entries.get('uses'))!));
+      continue;
+    }
+
+    if (!inputs) continue;
+    const withOf = (why: string) => r.mapAt(`the "with" of ${what}`, step, 'with', why);
+
+    if (action === 'actions/checkout') checkoutProblems(r, where, what, step, rules.checkoutInputs, rules.checkoutMissing);
+    else if (action === 'actions/setup-node') setupNodeProblems(r, what, step, rules.setupNodeMessage);
+    else if (action === 'pnpm/action-setup')
+      r.keys(what, step, ['uses'], 'pnpm/action-setup reads its version from package.json, nothing else configures it');
+    else if (action === 'actions/cache/restore')
+      r.keys(
+        `the "with" of ${what}`,
+        withOf('the store is restored from this key'),
+        ['path', 'key', 'restore-keys'],
+        'the restore reads one store',
+        [],
+      );
+    else if (action === 'actions/cache/save' && rules.cache) {
+      r.keys(
+        `the "with" of ${what}`,
+        withOf('the store is saved under this key'),
+        ['path', 'key'],
+        'the save writes one store',
+        [],
+      );
+
+      if (!MAIN_ONLY.includes(valueOf(step.entries.get('if')) ?? '')) r.problems.push(rules.cache.saveMessage);
+    }
+  }
+}
+
+/**
+ * The two conditions the step that saves the cache may have, written exactly so: only on main, or only on main and when the
+ * restore missed. Anything else (a `|| true`, another ref, no condition) would let a pull request write the cache.
+ */
+const MAIN_ONLY = [
+  "github.ref == 'refs/heads/main'",
+  "github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'",
+];
+
+/** The shape the two label checks share: the workflow's keys, the one event, `permissions: {}`, `concurrency`, one job of its keys. */
+function labelFrame(
+  r: TreeRules,
+  where: string,
+  tree: YamlMap,
+  frame: { readonly jobName: string; readonly jobKeys: readonly string[]; readonly permissionsMessage: string },
+): { job: YamlMap | undefined; steps: YamlMap[] } {
+  r.keys(
+    'the workflow',
+    without(tree, 'env'),
+    ['name', 'on', 'permissions', 'concurrency', 'jobs'],
+    'a key at the top (defaults, run-name) would reach the job, and the workflow has exactly these keys',
+  );
+  if (tree.entries.has('env')) r.problems.push(envOfJobMessage(where));
+  const on = r.mapAt('"on"', tree, 'on', 'the check starts from the pull_request event');
+
+  if (on) {
+    const events = [...on.entries.keys()];
+
+    if (events.join() !== 'pull_request') {
+      r.problems.push(
+        `${where}: "on:" must be exactly the pull_request event (found ${events.join(', ') || 'no event block'}) — pull_request_target and every other event would hand a fork's code a token`,
+      );
+    } else {
+      const pullRequest = r.mapAt('"pull_request"', on, 'pull_request', "its types are the check's triggers");
+
+      r.keys('"pull_request"', pullRequest, ['types'], 'a filter would skip the check for some pull requests', []);
+      const types = wordsOf(valueOf(pullRequest?.entries.get('types')));
+
+      if (!types || types.slice().sort().join() !== LABEL_EVENT_TYPES.slice().sort().join()) {
+        r.problems.push(
+          `${where}: the pull_request types must be [${LABEL_EVENT_TYPES.join(', ')}] — the check has to follow every push and every label change`,
+        );
+      }
+    }
+  }
+
+  if (tree.entries.has('permissions') && valueOf(tree.entries.get('permissions')) !== '{}')
+    r.problems.push(frame.permissionsMessage);
+  r.keys(
+    '"concurrency"',
+    r.mapAt('"concurrency"', tree, 'concurrency', 'one run per pull request'),
+    ['group', 'cancel-in-progress'],
+    'one run per pull request, the older one cancelled',
+    [],
+  );
+  const jobs = r.mapAt('"jobs"', tree, 'jobs', 'the one job is read by its keys');
+
+  if (jobs === undefined) return { job: undefined, steps: [] };
+  if (jobs.entries.size !== 1)
+    r.problems.push(`${where}: "jobs" holds ${jobs.entries.size} jobs — the check is one job, and a second would run beside it`);
+  const [name, node] = [...jobs.entries][0] ?? [];
+  const job = name === undefined ? undefined : r.mapIn(`the job "${name}"`, node, 'the check is one job');
+
+  if (job === undefined || name === undefined) return { job: undefined, steps: [] };
+  r.keys(
+    `the job "${name}"`,
+    without(job, 'env'),
+    frame.jobKeys,
+    'a key such as container, services, strategy, defaults or if would change what runs on the pull request, and the job has exactly these keys',
+  );
+  if (job.entries.has('env')) r.problems.push(envOfJobMessage(where));
+  if (valueOf(job.entries.get('name')) !== frame.jobName)
+    r.problems.push(`${where}: the job must be named "${frame.jobName}" — that name is the required status check of the ruleset`);
+  r.values(`the job "${name}"`, job, { 'runs-on': 'ubuntu-latest' }, "the job runs on GitHub's own runner");
+
+  return { job, steps: stepMapsOf(r, where, name, job) };
+}
+
+/** The env of the step that reads the labels: `LABELS` from the event, and for the release label check `CATEGORIES` as the rules list them. */
+function labelEnvProblems(r: TreeRules, where: string, what: string, step: YamlMap, categories: boolean): void {
+  const env = r.mapAt(`the env of ${what}`, step, 'env', 'the script reads its labels from here');
+
+  r.keys(
+    `the env of ${what}`,
+    env,
+    categories ? ['LABELS', 'CATEGORIES'] : ['LABELS'],
+    'the script reads exactly these variables; another one could change what it does',
+    [],
+  );
+  if (valueOf(env?.entries.get('LABELS')) !== LABELS_EXPRESSION) r.problems.push(labelsMessage(where));
+
+  if (categories) {
+    const wanted = CATEGORIES.map((category) => category.label).join(' ');
+    const listed = valueOf(env?.entries.get('CATEGORIES'));
+
+    if (listed !== wanted)
+      r.problems.push(
+        `${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`,
+      );
+  }
+}
+
+/**
+ * `pr-label.yml` read key by key: the keys of the workflow, the one job and its one step are exact lists, the event is exactly
+ * `pull_request` with the five types, the workflow holds no permission, no `uses` and no `env` of its own. `LABELS` and `CATEGORIES`
+ * are those of the step's own `env`, the one its script reads; an `env` of the job or the workflow is a finding. The checks on the text
+ * stay as a second layer (the shape of the error message, the script, the expressions and secrets, among other things).
+ */
+export function labelTreeProblems(where: string, tree: YamlMap): string[] {
+  const r = treeRules(where);
+  const { job, steps } = labelFrame(r, where, tree, {
+    jobName: 'release label',
+    jobKeys: ['name', 'runs-on', 'timeout-minutes', 'steps'],
+    permissionsMessage: `${where}: the workflow's "permissions:" must be "{}" — the labels are in the event, the job needs no token`,
+  });
+
+  if (job && steps.length !== 1)
+    r.problems.push(`${where}: the job has ${steps.length} steps — it has one, the script that counts the labels, and no action`);
+  const step = steps[0];
+
+  if (step) {
+    const what = 'step 1 of the job';
+
+    r.keys(
+      what,
+      step,
+      ['name', 'env', 'run'],
+      'the step runs exactly its own script: no action, and no key that changes how it runs, and it has exactly these keys',
+    );
+    labelEnvProblems(r, where, what, step, true);
+  }
+
+  return r.problems;
+}
+
+/**
+ * `api-label.yml` read key by key: the workflow as in {@link labelTreeProblems}, the one job with `contents: read` and exactly three
+ * steps: the checkout (`persist-credentials: false`, `fetch-depth: 0`), `actions/setup-node` (`.nvmrc`, no cache) and the script
+ * `node scripts/api-label.ts` with the `LABELS` of its own `env`. An `env` of the job or the workflow is a finding.
+ */
+export function apiLabelTreeProblems(where: string, tree: YamlMap): string[] {
+  const r = treeRules(where);
+  const { job, steps } = labelFrame(r, where, tree, {
+    jobName: 'api label',
+    jobKeys: ['name', 'runs-on', 'timeout-minutes', 'permissions', 'steps'],
+    permissionsMessage: `${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`,
+  });
+
+  if (job === undefined) return r.problems;
+  r.exact(
+    'the permissions of the job',
+    r.mapAt('the permissions of the job', job, 'permissions', TREE_PERMISSIONS_WHY),
+    { contents: 'read' },
+    TREE_PERMISSIONS_WHY,
+  );
+  if (steps.length !== 3)
+    r.problems.push(
+      `${where}: the job has ${steps.length} steps — it has three: the checkout, actions/setup-node and the script`,
+    );
+  const [checkout, setup, script] = steps;
+
+  if (checkout) {
+    const what = 'step 1 of the job';
+
+    r.keys(what, checkout, ['uses', 'with'], TREE_ACTION_WHY);
+    usesProblems(
+      r,
+      where,
+      what,
+      checkout,
+      'actions/checkout',
+      'the pull request is checked out, and the token is not left behind',
+    );
+    checkoutProblems(
+      r,
+      where,
+      what,
+      checkout,
+      ['persist-credentials', 'fetch-depth'],
+      `${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`,
+      `${where}: the checkout needs "fetch-depth: 0" — the script reads the base commit's api.md files`,
+    );
+  }
+
+  if (setup) {
+    const what = 'step 2 of the job';
+
+    r.keys(what, setup, ['uses', 'with'], TREE_ACTION_WHY);
+    usesProblems(r, where, what, setup, 'actions/setup-node', TREE_SETUP_NODE_WHY);
+    setupNodeProblems(
+      r,
+      what,
+      setup,
+      `${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — nothing is restored into a run of untrusted code`,
+    );
+  }
+
+  if (script) {
+    const what = 'step 3 of the job';
+
+    r.keys(
+      what,
+      script,
+      ['name', 'env', 'run'],
+      'the step runs exactly its own script: no action, and no key that changes how it runs, and it has exactly these keys',
+    );
+    labelEnvProblems(r, where, what, script, false);
+    r.values(
+      what,
+      script,
+      { run: 'node scripts/api-label.ts' },
+      'the one script the check runs, which loads only node:* and the snapshot next to it',
+    );
+  }
+
+  return r.problems;
+}
+
+const CI_ACTIONS = [
+  'actions/checkout',
+  'pnpm/action-setup',
+  'actions/setup-node',
+  'actions/cache/restore',
+  'actions/cache/save',
+  'zizmorcore/zizmor-action',
+];
+
+/** The jobs of `ci.yml` that have service containers: the database and queue jobs, never one that saves the cache. */
+const CI_SERVICE_JOBS = ['pack', 'pgsql-shards', 'redis', 'mysql-servers'];
+const CI_SERVICE_IMAGES = ['redis:8-alpine', 'postgres:18-alpine', '${{ matrix.image }}'];
+/** An image of the MySQL matrix: a version and the digest of the image, so that a moved tag changes nothing. */
+const MATRIX_IMAGE = /^mysql:\d+(?:\.\d+)*@sha256:[0-9a-f]{64}$/;
+/** A line of the `options` of a service: only the health check of the container. */
+const SERVICE_OPTION = /^--health-(?:cmd "[^"\\$`]*"|(?:interval|timeout) \d+s|retries \d+)$/;
+/** The `${{ … }}` expressions `ci.yml` may have, trimmed inside and in lower case; the matrix keys are the ones it has. */
+const CI_EXPRESSIONS = [
+  /^github\.ref$/,
+  /^github\.event\.pull_request\.base\.sha$/,
+  /^runner\.os$/,
+  /^hashFiles\('pnpm-lock\.yaml'\)$/,
+  /^matrix\.(?:shard|server|image)$/,
+  /^needs\.[a-z][a-z-]*\.result$/,
+  /^steps\.[a-z][a-z-]*\.outputs\.[a-z][a-z-]*$/,
+];
+
+/**
+ * Every `${{ … }}` of a scalar of the tree that is none of the {@link CI_EXPRESSIONS}, with the line of the scalar; `expression` is
+ * `undefined` for a `${{` that has no closing `}}` (reachable only in a block scalar).
+ */
+function foreignExpressions(node: YamlNode): { expression: string | undefined; line: number }[] {
+  if (node.kind === 'list') return node.items.flatMap(foreignExpressions);
+  if (node.kind === 'map') return [...node.entries.values()].flatMap(foreignExpressions);
+  const found = [...node.raw.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((match) => match[1]!.trim());
+  const open = node.raw.split('${{').length - 1 > found.length ? [undefined] : [];
+
+  return [...found.filter((expression) => !CI_EXPRESSIONS.some((allowed) => allowed.test(expression))), ...open].map(
+    (expression) => ({ expression, line: node.line }),
+  );
+}
+
+/** The jobs of `ci.yml` that have a matrix, and the one dimension of it. */
+const CI_MATRIX: Readonly<Record<string, string>> = { test: 'shard', 'pgsql-shards': 'shard', 'mysql-servers': 'include' };
+
+/** The `strategy` of a job of `ci.yml`: only where it is today, `fail-fast: false` and one matrix of the keys the file has. */
+function ciStrategyProblems(r: TreeRules, where: string, name: string, job: YamlMap): void {
+  const strategy = job.entries.get('strategy');
+
+  if (strategy === undefined) return;
+  const what = `the job "${name}"`;
+  const dimension = CI_MATRIX[name];
+
+  if (dimension === undefined) {
+    r.problems.push(
+      `${where}: ${what} has "strategy" — only ${Object.keys(CI_MATRIX).join(', ')} have a matrix: a matrix can feed an expression anywhere in the job`,
+    );
+
+    return;
+  }
+
+  const map = r.mapIn(`the strategy of ${what}`, strategy, 'the matrix is read key by key');
+
+  r.keys(
+    `the strategy of ${what}`,
+    map,
+    ['fail-fast', 'matrix'],
+    'a key such as max-parallel or continue-on-error would change which jobs fail the run',
+  );
+  r.values(`the strategy of ${what}`, map, { 'fail-fast': 'false' }, 'a failing shard must not hide the others');
+  const matrix = map?.entries.has('matrix')
+    ? r.mapIn(`the matrix of ${what}`, map.entries.get('matrix'), 'the matrix is read key by key')
+    : undefined;
+
+  r.keys(
+    `the matrix of ${what}`,
+    matrix,
+    [dimension],
+    'a matrix key of another spelling or a second dimension would reach `matrix.<key>` in an expression',
+  );
+  const node = matrix?.entries.get(dimension);
+
+  if (node === undefined) return;
+
+  if (dimension === 'shard') {
+    const shards = wordsOf(valueOf(node));
+
+    if (shards === undefined || shards.some((shard) => !/^\d+$/.test(shard)))
+      r.problems.push(
+        `${where}: the shard of the matrix of ${what} is no list of numbers such as [1, 2, 3] — a shard is a number of the test run`,
+      );
+
+    return;
+  }
+
+  const entries = listOf(node);
+
+  if (entries === undefined) {
+    r.problems.push(`${where}: the include of the matrix of ${what} is no list of entries — each entry is read key by key`);
+
+    return;
+  }
+
+  for (const entry of entries) {
+    const at = `an entry of the include of the matrix of ${what}`;
+    const map = r.mapIn(at, entry, 'each entry has a server and an image');
+
+    r.keys(
+      at,
+      map,
+      ['server', 'image'],
+      'a key of another spelling (an expression reads keys in any letter case) or a third key would reach `matrix.<key>`',
+    );
+    const image = map?.entries.get('image');
+
+    if (image !== undefined && !(image.kind === 'scalar' && MATRIX_IMAGE.test(image.raw)))
+      r.problems.push(
+        `${where}: the matrix of ${what} has the image "${valueOf(image) ?? `a ${image.kind}`}" — only mysql:<version>@sha256:<64 hex digits>: it becomes the image of a service container`,
+      );
+    const server = map?.entries.get('server');
+
+    if (server !== undefined && !(server.kind === 'scalar' && /^'\d+(?:\.\d+)*'$/.test(server.raw)))
+      r.problems.push(
+        `${where}: ${at} has the server "${valueOf(server) ?? `a ${server.kind}`}" — a quoted version such as '8.4'`,
+      );
+  }
+}
+
+/** The matrix and the service containers of a job of `ci.yml`: where they may be, which keys, which images, which options. */
+function ciServiceProblems(r: TreeRules, where: string, name: string, job: YamlMap): void {
+  const what = `the job "${name}"`;
+
+  ciStrategyProblems(r, where, name, job);
+
+  if (!job.entries.has('services')) return;
+  const saves = stepsOfList(job).some((step) => (valueOf(step.entries.get('uses')) ?? '').startsWith('actions/cache/save@'));
+
+  if (!CI_SERVICE_JOBS.includes(name) || saves)
+    r.problems.push(
+      `${where}: ${what} has "services" — only ${CI_SERVICE_JOBS.join(', ')} have service containers, and none that saves the cache: a container runs next to the checkout, on the job's network`,
+    );
+  const services = r.mapIn(`the services of ${what}`, job.entries.get('services'), 'the containers are read one by one');
+
+  for (const [service, node] of services?.entries ?? []) {
+    const at = `the service "${service}" of ${what}`;
+    const map = r.mapIn(at, node, 'the containers are read one by one');
+
+    r.keys(
+      at,
+      map,
+      ['image', 'env', 'ports', 'options'],
+      'a service key such as credentials, volumes or command would hand the container a secret or the host, and a service has an image, ports and options',
+      ['image', 'ports', 'options'],
+    );
+    const image = valueOf(map?.entries.get('image'));
+
+    if (map?.entries.has('image') && !CI_SERVICE_IMAGES.includes(image ?? ''))
+      r.problems.push(
+        `${where}: ${at} uses the image "${image ?? 'that is no plain value'}" — only ${CI_SERVICE_IMAGES.join(', ')}: a container image runs next to the build`,
+      );
+    const options = map?.entries.get('options');
+
+    if (options === undefined) continue;
+    if (options.kind !== 'scalar' || !options.block)
+      r.problems.push(`${where}: the options of ${at} are no block (options: >-) — each line is read on its own`);
+    else
+      for (const line of options.raw.split('\n').filter((each) => each.trim() !== '')) {
+        if (!SERVICE_OPTION.test(line.trim()))
+          r.problems.push(
+            `${where}: the options of ${at} have "${line.trim()}" — only --health-cmd, --health-interval, --health-timeout and --health-retries: an option such as --privileged or -v would give the container the host`,
+          );
+      }
+  }
+}
+
+/** The steps of a job as maps, without a finding for steps that are no list. */
+function stepsOfList(job: YamlMap): YamlMap[] {
+  return (listOf(job.entries.get('steps')) ?? []).filter((item): item is YamlMap => item.kind === 'map');
+}
+
+/**
+ * `ci.yml` read key by key: the keys of the workflow, the events (a choice of push, pull_request and workflow_dispatch, never
+ * `pull_request_target`), the keys of every job (no `uses`, `secrets`, `container`, `environment`, `env` or `defaults`; `runs-on`
+ * `ubuntu-latest`; `timeout-minutes` a number; `needs` and `if: always()` only together), the service containers (only in the jobs
+ * that have them today, never in one that saves the cache, with their keys, images and health options), the strategy (only the
+ * jobs that have a matrix, its keys and values exact, the images pinned by digest), the keys of every step (an `if` only on the cache save, as a skipped step lets a check pass unrun), the actions that may
+ * run and the inputs of each, with the conditions of the cache save. Every `${{ … }}` of every scalar, a script's included, is one
+ * of {@link CI_EXPRESSIONS}: a search for a secret would miss another spelling of it. The `zizmor` job is exactly one job of exactly two steps, the checkout with
+ * `persist-credentials: false` and the action with its audits on. The checks on the text stay as a second layer (the pins, the
+ * default permissions, the grants of the jobs, among other things).
+ */
+export function ciTreeProblems(where: string, tree: YamlMap): string[] {
+  const r = treeRules(where);
+
+  r.keys(
+    'the workflow',
+    without(tree, 'env'),
+    ['name', 'on', 'concurrency', 'permissions', 'jobs'],
+    'a key at the top (defaults, run-name) would reach every job, and the workflow has exactly these keys',
+  );
+  if (tree.entries.has('env')) r.problems.push(ciEnvMessage(where));
+  r.keys(
+    '"on"',
+    r.mapAt('"on"', tree, 'on', 'the events that start the workflow'),
+    ['push', 'pull_request', 'workflow_dispatch'],
+    "pull_request_target would run a fork's code in the context of main, and could write the cache of main",
+    [],
+  );
+  const jobs = r.mapAt('"jobs"', tree, 'jobs', 'the jobs are read one by one');
+  const rules: ActionRules = {
+    actions: CI_ACTIONS,
+    unknown: (what, uses) =>
+      `${where}: ${what} uses ${uses} — only ${CI_ACTIONS.join(', ')}: every other action would run code nobody reviewed next to the cache and the checkout`,
+    checkoutInputs: ['persist-credentials', 'fetch-depth'],
+    checkoutMissing: `${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout for every later step`,
+    setupNodeMessage: `${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — the store is restored by actions/cache/restore`,
+    cache: {
+      saveMessage: `${where}: an actions/cache/save step needs exactly "if: github.ref == 'refs/heads/main'", optionally with "&& steps.cache.outputs.cache-hit != 'true'" — only main writes the cache`,
+    },
+  };
+  const zizmors = [...(jobs?.entries ?? [])].filter(([, job]) => valueOf(mapOf(job)?.get('name')) === 'zizmor');
+
+  for (const [name, node] of jobs?.entries ?? []) {
+    const job = r.mapIn(`the job "${name}"`, node, 'the jobs are read one by one');
+
+    if (job === undefined) continue;
+    const what = `the job "${name}"`;
+    const condition = valueOf(job.entries.get('if'));
+
+    r.keys(
+      what,
+      job,
+      ['name', 'runs-on', 'timeout-minutes', 'strategy', 'services', 'needs', 'if', 'steps'],
+      'a job key such as uses, secrets, container, environment, env, defaults or continue-on-error would run another workflow, hand the job a token or a variable, or let a failing job count as passed, and a job has name, runs-on, timeout-minutes and steps',
+      ['name', 'runs-on', 'timeout-minutes', 'steps'],
+    );
+    r.values(what, job, { 'runs-on': 'ubuntu-latest' }, "the job runs on GitHub's own runner");
+    if (job.entries.has('timeout-minutes') && !/^\d+$/.test(valueOf(job.entries.get('timeout-minutes')) ?? ''))
+      r.problems.push(
+        `${where}: ${what} has a "timeout-minutes" that is no plain number of minutes — a job that never ends holds a runner`,
+      );
+    if (job.entries.has('if') && condition !== 'always()')
+      r.problems.push(
+        `${where}: ${what} has an "if" other than "always()" — a job that is skipped counts as passed, so a required check would pass without running`,
+      );
+    if (job.entries.has('needs') !== (condition === 'always()'))
+      r.problems.push(
+        `${where}: ${what} has ${job.entries.has('needs') ? '"needs" without "if: always()"' : '"if: always()" without "needs"'} — only an aggregator job, which waits for others and fails unless they passed, has both`,
+      );
+    ciServiceProblems(r, where, name, job);
+    actionStepProblems(r, where, name, job, rules, !zizmors.some(([zizmor]) => zizmor === name));
+  }
+
+  for (const { expression, line } of foreignExpressions(tree)) {
+    if (expression === undefined) {
+      r.problems.push(
+        `${where}:${line}: a "\${{" without a closing "}}" in a script — the rest of the text would be read as an expression, which cannot be held to the expressions ci.yml uses`,
+      );
+      continue;
+    }
+
+    r.problems.push(
+      `${where}:${line}: "\${{ ${expression} }}" is an expression ci.yml does not use — only the expressions the file has (github.ref, github.event.pull_request.base.sha, runner.os, hashFiles of the lockfile, matrix.shard, matrix.server, matrix.image, needs.<job>.result and steps.<id>.outputs.<name>, all in lower case), so that no secret or the token is read through another spelling`,
+    );
+  }
+
+  if (zizmors.length === 0)
+    r.problems.push(`${where}: no job named "zizmor" that uses zizmorcore/zizmor-action pinned by its full SHA`);
+  if (zizmors.length > 1) r.problems.push(`${where}: ${zizmors.length} jobs named "zizmor" — the one job is read by its name`);
+  const [name, node] = zizmors[0] ?? [];
+  const zizmor = mapOf(node) === undefined ? undefined : (node as YamlMap);
+
+  if (name !== undefined && zizmor !== undefined) {
+    const allowed = ['name', 'runs-on', 'timeout-minutes', 'steps'];
+    const other = [...zizmor.entries.keys()].filter((key) => !allowed.includes(key));
+
+    if (other.length > 0)
+      r.problems.push(
+        `${where}: the zizmor job has ${other.join(', ')} — it may only have ${allowed.join(', ')}, so that no finding is skipped or ignored`,
+      );
+    for (const key of allowed.filter((each) => !zizmor.entries.has(each)))
+      r.problems.push(
+        `${where}: the zizmor job lacks "${key}" — it may only have ${allowed.join(', ')}, so that no finding is skipped or ignored`,
+      );
+    if (zizmor.entries.has('runs-on') && valueOf(zizmor.entries.get('runs-on')) !== 'ubuntu-latest')
+      r.problems.push(`${where}: the zizmor job must run on "runs-on: ubuntu-latest"`);
+    const steps = stepMapsOf(r, where, name, zizmor);
+
+    if (steps.length !== 2) r.problems.push(`${where}: the zizmor job must have exactly two steps, the checkout and the action`);
+    const [checkout, action] = steps;
+    const first = mapOf(checkout?.entries.get('with'));
+
+    // The checkout is what zizmor reads: a repository, ref or path of its own would audit something else.
+    if (
+      checkout !== undefined &&
+      (actionOf(checkout) !== 'actions/checkout' ||
+        [...(first?.keys() ?? [])].join() !== 'persist-credentials' ||
+        valueOf(first?.get('persist-credentials')) !== 'false' ||
+        [...checkout.entries.keys()].join() !== 'uses,with')
+    ) {
+      r.problems.push(
+        `${where}: the first step of the zizmor job must be actions/checkout with exactly "persist-credentials: false" — a repository, ref or path would have zizmor audit something else`,
+      );
+    }
+
+    if (action !== undefined) {
+      const what = 'step 2 of the job "zizmor"';
+      const given = mapOf(action.entries.get('with'));
+      const wanted = { persona: 'regular', 'online-audits': 'true', 'advanced-security': 'false', annotations: 'true' };
+
+      r.keys(what, action, ['uses', 'with'], TREE_ACTION_WHY);
+      if (actionOf(action) !== 'zizmorcore/zizmor-action')
+        r.problems.push(
+          `${where}: ${what} uses ${valueOf(action.entries.get('uses')) ?? 'something that is no plain value'} — here zizmorcore/zizmor-action: the job runs the audits`,
+        );
+      for (const [key, value] of Object.entries(wanted)) {
+        if (valueOf(given?.get(key)) !== value)
+          r.problems.push(
+            `${where}: the zizmor action needs "${key}: ${value}"${key === 'advanced-security' ? ' — ci.yml holds no "security-events: write"' : ''}`,
+          );
+      }
+
+      if (!/^\d+\.\d+\.\d+$/.test(valueOf(given?.get('version')) ?? ''))
+        r.problems.push(
+          `${where}: the zizmor action needs an exact "version: X.Y.Z" — pnpm zizmor compares the installed version against it`,
+        );
+      const unknown = [...(given?.keys() ?? [])].filter((key) => key !== 'version' && !(key in wanted));
+
+      if (unknown.length > 0)
+        r.problems.push(
+          `${where}: the zizmor action has ${unknown.join(', ')} beyond version, persona, online-audits, advanced-security and annotations — each could hide findings`,
+        );
+    }
+  }
+
+  return r.problems;
+}
+
+/**
+ * `kysely-canary.yml` read key by key: the keys of the workflow, the events (exactly `schedule` and `workflow_dispatch`), the one
+ * job with exactly its keys and `contents: read`, the keys of every step, the `env` of a step (exactly `VERSION` from the resolve
+ * step's output), the three actions it may use and their inputs. The checks
+ * on the text stay as a second layer (no cache key, no expression, the pnpm settings, among other things).
+ */
+export function canaryTreeProblems(where: string, tree: YamlMap): string[] {
+  const r = treeRules(where);
+
+  r.keys(
+    'the workflow',
+    tree,
+    ['name', 'on', 'permissions', 'concurrency', 'jobs'],
+    'a key at the top (env, defaults, run-name) would reach the job, and the workflow has exactly these keys',
+  );
+  const on = r.mapAt('"on"', tree, 'on', 'the events that start the workflow');
+
+  if (on) {
+    const events = [...on.entries.keys()];
+
+    if (events.slice().sort().join() !== 'schedule,workflow_dispatch') {
+      r.problems.push(
+        `${where}: "on:" must be exactly schedule and workflow_dispatch (found ${events.join(', ') || 'no event block'}) — a pull request or a push would run the unreviewed version with its trigger`,
+      );
+    }
+  }
+
+  if (tree.entries.has('permissions') && valueOf(tree.entries.get('permissions')) !== '{}')
+    r.problems.push(`${where}: the workflow's "permissions:" must be "{}" — only the job reads the contents`);
+  r.keys(
+    '"concurrency"',
+    r.mapAt('"concurrency"', tree, 'concurrency', 'one run at a time'),
+    ['group', 'cancel-in-progress'],
+    'one run at a time',
+    [],
+  );
+  const jobs = r.mapAt('"jobs"', tree, 'jobs', 'the one job is read by its keys');
+
+  if (jobs === undefined) return r.problems;
+  if (jobs.entries.size !== 1)
+    r.problems.push(`${where}: "jobs" holds ${jobs.entries.size} jobs — the canary is one job, and a second would run beside it`);
+  const [name, node] = [...jobs.entries][0] ?? [];
+  const job = name === undefined ? undefined : r.mapIn(`the job "${name}"`, node, 'the canary is one job');
+
+  if (job === undefined || name === undefined) return r.problems;
+  r.keys(
+    `the job "${name}"`,
+    job,
+    ['name', 'runs-on', 'timeout-minutes', 'permissions', 'steps'],
+    'it runs a package nobody has reviewed, so a key such as container, services, env, defaults or if would change what it meets, and the job has exactly these keys',
+  );
+  r.values(`the job "${name}"`, job, { 'runs-on': 'ubuntu-latest' }, "the job runs on GitHub's own runner");
+  r.exact(
+    `the permissions of the job "${name}"`,
+    r.mapAt(`the permissions of the job "${name}"`, job, 'permissions', TREE_PERMISSIONS_WHY),
+    { contents: 'read' },
+    TREE_PERMISSIONS_WHY,
+  );
+  actionStepProblems(r, where, name, job, {
+    actions: ['actions/checkout', 'actions/setup-node', 'pnpm/action-setup'],
+    unknown: (_what, uses) =>
+      `${where}: "${uses}" — only actions/checkout, actions/setup-node and pnpm/action-setup; no action may save a cache here`,
+    checkoutInputs: ['persist-credentials'],
+    checkoutMissing: `${where}: an actions/checkout step without "persist-credentials: false" — the token would stay in the checkout`,
+    setupNodeMessage: `${where}: an actions/setup-node step needs "package-manager-cache: false" and no "cache:" — the run must not touch a cache`,
+    env: { VERSION: '${{ steps.kysely.outputs.version }}' },
+  });
+
+  return r.problems;
+}
+
+/**
+ * ci.yml: every action pinned by its full commit SHA, so a moved tag changes no job; read-only; the zizmor job in its shape. On a
+ * file the reader reads, {@link ciTreeProblems} holds the keys, the events, the actions and their inputs; the rules on the text
+ * are a second layer.
+ */
 export function checkCiWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/ci.yml');
 
@@ -2018,6 +2841,7 @@ export function checkCiWorkflow(repository: string): string[] {
   const refusal = readWorkflow('ci.yml', text, true);
 
   if (typeof refusal === 'string') problems.push(refusal);
+  else problems.push(...ciTreeProblems('ci.yml', refusal), ...actionRefProblems('ci.yml', refusal));
 
   for (const [, action] of keys.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
     if (!/@[0-9a-f]{40}$/.test(action!))
@@ -2067,10 +2891,7 @@ export function checkCiWorkflow(repository: string): string[] {
   // Keys a reader cannot match as text (an explicit `? key`, an escaped quoted key) would hide a rule above; a top-level env or a ZIZMOR_ variable would reach the zizmor action.
   if (hidesKeys(code))
     problems.push('ci.yml: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text');
-  if (/^["']?env["']?\s*:/m.test(keys) || /\bZIZMOR_/.test(code))
-    problems.push(
-      'ci.yml: an env for the whole workflow or a ZIZMOR_ variable — it would reach the zizmor action and could switch its audits off; set variables on the step that needs them',
-    );
+  if (/^["']?env["']?\s*:/m.test(keys) || /\bZIZMOR_/.test(code)) problems.push(ciEnvMessage('ci.yml'));
   const extra = grantsOf(keys).filter((grant) => grant !== 'contents: read');
 
   if (extra.length > 0)
@@ -2154,7 +2975,11 @@ export function checkCiWorkflow(repository: string): string[] {
   return [...new Set(problems)];
 }
 
-/** The pull request label check: its shape (it runs untrusted code, so it holds no token) and the label list. */
+/**
+ * The pull request label check: its shape (it runs untrusted code, so it holds no token) and the label list. On a file the reader
+ * reads, {@link labelTreeProblems} holds the keys and takes the labels from the step's own env; the rules on the text are a second layer
+ * for the rest, and the only ones for the label variables when the reader refuses the file.
+ */
 export function checkLabelWorkflow(repository: string): string[] {
   const where = 'pr-label.yml';
   const file = join(repository, '.github/workflows/pr-label.yml');
@@ -2167,6 +2992,7 @@ export function checkLabelWorkflow(repository: string): string[] {
   const refusal = readWorkflow(where, text);
 
   if (typeof refusal === 'string') problems.push(refusal);
+  else problems.push(...labelTreeProblems(where, refusal), ...actionRefProblems(where, refusal));
   const code = codeOf(text);
   const keys = blank(code);
 
@@ -2207,8 +3033,13 @@ export function checkLabelWorkflow(repository: string): string[] {
 
   if (!/^\s+name:\s*release label\s*$/m.test(keys))
     problems.push(`${where}: the job must be named "release label" — that name is the required status check of the ruleset`);
-  if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(keys)) {
-    problems.push(`${where}: LABELS must be "\${{ toJSON(github.event.pull_request.labels.*.name) }}" in env`);
+  // Only when the reader refused the file: this pattern takes the first `LABELS:` line anywhere, a job's env included, so on a file the
+  // reader reads the tree compares the env of the step itself and this would hide a wrong value behind a right one elsewhere.
+  if (
+    typeof refusal === 'string' &&
+    !/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(keys)
+  ) {
+    problems.push(labelsMessage(where));
   }
 
   const errorLine =
@@ -2224,7 +3055,7 @@ export function checkLabelWorkflow(repository: string): string[] {
   const wanted = CATEGORIES.map((category) => category.label).join(' ');
   const listed = /^\s+CATEGORIES:\s*(.*?)\s*$/m.exec(keys)?.[1];
 
-  if (listed !== wanted)
+  if (typeof refusal === 'string' && listed !== wanted)
     problems.push(`${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`);
 
   return [...new Set(problems)];
@@ -2265,7 +3096,8 @@ function defaultGrantsOf(code: string): string[] | undefined {
 
 /**
  * The Kysely canary runs the newest Kysely, which nobody has pinned or reviewed, on a schedule: it holds no token and no secret,
- * writes no cache (a cache it saved would reach the normal CI) and never runs for a pull request or a push.
+ * writes no cache (a cache it saved would reach the normal CI) and never runs for a pull request or a push. On a file the reader
+ * reads, {@link canaryTreeProblems} holds the keys, the events, the actions and their inputs; the rules on the text are a second layer.
  */
 export function checkCanaryWorkflow(repository: string): string[] {
   const where = 'kysely-canary.yml';
@@ -2279,6 +3111,7 @@ export function checkCanaryWorkflow(repository: string): string[] {
   const refusal = readWorkflow(where, text);
 
   if (typeof refusal === 'string') problems.push(refusal);
+  else problems.push(...canaryTreeProblems(where, refusal), ...actionRefProblems(where, refusal));
   const code = codeOf(text);
   const keys = blank(code);
 
@@ -3219,7 +4052,11 @@ export function checkScorecardWorkflow(repository: string): string[] {
   ];
 }
 
-/** The API label check: it checks out untrusted code, so it holds no token, installs nothing and runs one script of node-only imports. */
+/**
+ * The API label check: it checks out untrusted code, so it holds no token, installs nothing and runs one script of node-only imports.
+ * On a file the reader reads, {@link apiLabelTreeProblems} holds the keys, the three steps and the label variable; the rules on the text
+ * are a second layer for the rest, and the only ones for the label variable when the reader refuses the file.
+ */
 export function checkApiLabelWorkflow(repository: string): string[] {
   const where = 'api-label.yml';
   const file = join(repository, '.github/workflows/api-label.yml');
@@ -3232,6 +4069,7 @@ export function checkApiLabelWorkflow(repository: string): string[] {
   const refusal = readWorkflow(where, text);
 
   if (typeof refusal === 'string') problems.push(refusal);
+  else problems.push(...apiLabelTreeProblems(where, refusal), ...actionRefProblems(where, refusal));
   const code = codeOf(text);
   const keys = blank(code);
 
@@ -3320,8 +4158,13 @@ export function checkApiLabelWorkflow(repository: string): string[] {
     problems.push(`${where}: exactly one run script, "node scripts/api-label.ts" (found ${scripts.length})`);
   if (!/^\s+name:\s*api label\s*$/m.test(keys))
     problems.push(`${where}: the job must be named "api label" — that name is the required status check of the ruleset`);
-  if (!/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(keys)) {
-    problems.push(`${where}: LABELS must be "\${{ toJSON(github.event.pull_request.labels.*.name) }}" in env`);
+  // Only when the reader refused the file: this pattern takes the first `LABELS:` line anywhere, a job's env included, so on a file the
+  // reader reads the tree compares the env of the step itself and this would hide a wrong value behind a right one elsewhere.
+  if (
+    typeof refusal === 'string' &&
+    !/^\s+LABELS:\s*\$\{\{\s*toJSON\(github\.event\.pull_request\.labels\.\*\.name\)\s*\}\}\s*$/m.test(keys)
+  ) {
+    problems.push(labelsMessage(where));
   }
 
   // The merge commit's first parent is the base of the merge commit GitHub built last; `base.sha` may date from another moment than that commit.
