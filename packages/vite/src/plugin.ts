@@ -14,6 +14,7 @@ import {
   defaultServerConditions,
   searchForWorkspaceRoot,
   type Plugin,
+  type ResolvedConfig,
   type Rolldown,
   type UserConfig,
 } from 'vite';
@@ -196,6 +197,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
   const entries: MarmeonEntries = { ...DEFAULT_ENTRIES, ...options.entries };
   const api: MarmeonPluginApi = { entries, surfaces: [] };
   let packages: readonly PackageSurface[] = [];
+  let resolveLikeApp: ReturnType<ResolvedConfig['createResolver']> | undefined;
   let appRoot = process.cwd();
   let clientConditions: readonly string[] = [];
 
@@ -270,7 +272,17 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           include: installedModules(root, PREBUNDLED),
           ...(packages.length > 0 ? { exclude: ui.names } : {}),
           ...(entryPackages(packages).length > 0
-            ? { rolldownOptions: { plugins: [packageScan(resolve(root, entries.client), () => packages)] } }
+            ? {
+                rolldownOptions: {
+                  plugins: [
+                    packageScan(
+                      resolve(root, entries.client),
+                      () => packages,
+                      () => resolveLikeApp,
+                    ),
+                  ],
+                },
+              }
             : {}),
         };
       }
@@ -315,6 +327,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       return result;
     },
     configResolved(resolved) {
+      resolveLikeApp = resolved.createResolver();
       // The server serves `dist/client` under `/`: a path or relative `base` would build a site whose assets all 404.
       if (resolved.command === 'build' && !options.test && !isServableBase(resolved.base)) {
         throw new Error(

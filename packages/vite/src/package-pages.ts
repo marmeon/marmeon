@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import {
   belongsTo,
   isInside,
@@ -10,7 +10,10 @@ import {
   type PackageSurface,
   packageSurfaces,
 } from '@marmeon/core/internal';
-import { normalizePath, type Plugin, type Rolldown } from 'vite';
+import { normalizePath, type Plugin, type ResolvedConfig, type Rolldown } from 'vite';
+
+/** Vite's resolver of the client environment, which leaves the dependency scan's state alone. */
+type ResolveFn = ReturnType<ResolvedConfig['createResolver']>;
 
 /** A template carrying this comment is a package's own document: the plugin injects no app client into it. */
 export const PACKAGE_ENTRY_MARK = '<!--marmeon:package-entry-->';
@@ -106,11 +109,25 @@ export function packagePages(packages: () => readonly PackageSurface[]): Plugin 
   };
 }
 
+/** A bare specifier: a package name, not a relative or absolute path, a URL or a virtual module. */
+function isBare(source: string): boolean {
+  return /^[a-z0-9@_$-]/i.test(source) && !source.includes(':') && !isAbsolute(source);
+}
+
+/** Whether a file lies in one of the packages' directories, by the notion `virtual:marmeon/pages/<namespace>` applies. */
+function inPackage(file: string, packages: readonly PackageSurface[]): boolean {
+  return packages.some((surface) => isInside(surface.dir, file) && belongsTo(surface.dir, file));
+}
+
 /**
  * Has Vite's dependency scan in development follow the client entry and views of each package with an entry, starting from the
  * app's client entry (docs/vite.md#packages-with-pages-or-components).
  */
-export function packageScan(clientEntry: string, packages: () => readonly PackageSurface[]): Rolldown.Plugin {
+export function packageScan(
+  clientEntry: string,
+  packages: () => readonly PackageSurface[],
+  resolver: () => ResolveFn | undefined = () => undefined,
+): Rolldown.Plugin {
   const entry = normalizePath(clientEntry);
   let entryReal: string | undefined;
   let targets: Set<string> | undefined;
@@ -152,11 +169,34 @@ export function packageScan(clientEntry: string, packages: () => readonly Packag
 
       return { code: `${code}\n${[...found].map((file) => `import ${codeString(file)};`).join('\n')}\n` };
     },
-    resolveId(source, importer) {
-      // Vite's scan externalizes an absolute path that resolves to itself, so it would not follow these imports.
-      if (importer !== undefined && isEntry(importer) && targets?.has(source)) return { id: source };
+    async resolveId(source, importer) {
+      if (importer === undefined) return undefined;
 
-      return undefined;
+      // Vite's scan externalizes an absolute path that resolves to itself, so it would not follow these imports.
+      if (targets?.has(source) && isEntry(importer)) return { id: source };
+
+      // The scan keeps the first copy of a bare id it resolves, and the dev server then serves that copy to every module. A copy
+      // that only a package's own `node_modules` holds must not take the id away from the app's: where the app resolves the id to
+      // another file, the package's import stays out of the scan. Where the app cannot resolve it, or finds the same file, the
+      // scan goes on as usual (a dependency only the package has is pre-bundled).
+      if (targets === undefined || !isBare(source) || !inPackage(importer, packages())) return undefined;
+      const resolve = resolver();
+
+      if (resolve === undefined) return undefined;
+      // A throw (an `exports` map that lacks the subpath) must not abort the scan, which would pre-bundle nothing: an id that one of
+      // the two copies cannot serve stays out of the scan, whichever copy it is.
+      const attempt = async (from: string): Promise<{ file: string | undefined } | undefined> => {
+        try {
+          return { file: await resolve(source, from) };
+        } catch {
+          return undefined;
+        }
+      };
+      const [app, own] = await Promise.all([attempt(clientEntry), attempt(importer)]);
+
+      if (app === undefined || own === undefined) return { id: source, external: true };
+
+      return app.file !== undefined && app.file !== own.file ? { id: source, external: true } : undefined;
     },
   };
 }
