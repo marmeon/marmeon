@@ -218,18 +218,22 @@ describe.each(setCases)('the remember-me token of DatabaseSignIns on %s, on the 
     await signIns.consume(copied.cookie);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     let armed = true;
+    // MySQL deletes the rows one by one: the failure comes at the second delete, after the first has run.
     const flaky = new DatabaseSignIns(
       failingOnce(
         connections,
         () => armed,
         () => (armed = false),
+        driver === 'mysql' ? 2 : 1,
       ),
       new SystemClock(),
       optionsFor(own).signIns,
     );
+    const stored = await tokenColumns();
 
+    expect(stored).toHaveLength(2);
     await expect(flaky.consume(copied.cookie)).rejects.toThrow('connection lost');
-    expect(await rows()).toHaveLength(2);
+    expect(await tokenColumns(), 'the rows are as they were: nothing of the revocation stays').toEqual(stored);
     expect(await flaky.consume(copied.cookie)).toStrictEqual(err({ kind: 'stolen', userId: 1, reused: true }));
     expect(await rows()).toEqual([]);
     expect(await signIns.remembered(other.cookie)).toBe(false);
@@ -632,8 +636,9 @@ describe.each(setCases)('the remember-me token of DatabaseSignIns on %s, on the 
   });
 });
 
-/** Connections whose first delete that names `user_id` (or, on MySQL, the ids it locked) throws, once `armed()` says so: the statement that revokes a whole account. */
-function failingOnce(connections: Connections, armed: () => boolean, disarm: () => void): Connections {
+/** Connections whose `nth` delete that names `user_id` (or, on MySQL, one of the ids it locked) throws, once `armed()` says so: the statement that revokes a whole account. */
+function failingOnce(connections: Connections, armed: () => boolean, disarm: () => void, nth = 1): Connections {
+  let seen = 0;
   const wrap = (builder: any): any =>
     new Proxy(builder, {
       get(target, property) {
@@ -642,7 +647,7 @@ function failingOnce(connections: Connections, armed: () => boolean, disarm: () 
         if (typeof value !== 'function') return value;
         if (property === 'execute' || property === 'executeTakeFirst') {
           return (...args: unknown[]) => {
-            if (armed() && /["`]user_id["`]|["`]id["`] in \(/.test(String(target.compile().sql))) {
+            if (armed() && /["`]user_id["`]|["`]id["`] = /.test(String(target.compile().sql)) && ++seen === nth) {
               disarm();
               throw new Error('connection lost');
             }
