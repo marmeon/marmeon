@@ -301,6 +301,161 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       expect(left.map((row: { user_id: number | string }) => Number(row.user_id)).sort()).toEqual([2, 2, 3]);
     }, 30_000);
 
+    // A delete of `user_id = ?` can scan the whole table when the account owns most of it, and then locks every row of other accounts and the end of the table until the commit of
+    // the transaction of the app. endAll() locks the account's rows through the index and deletes them one by one by their id.
+    it.each([
+      ['every sign-in', false],
+      ['every sign-in but its own', true],
+    ] as const)(
+      "leaves another account's sign-ins and new sign-ins unlocked while a transaction of the app that called endAll() of %s is still open",
+      async (_name, keepOwn) => {
+        const store = new DatabaseSignIns(connections, clock);
+        const own = await store.create({ userId: 1, userAgent: undefined });
+
+        for (let n = 1; n < 30; n++) await store.create({ userId: 1, userAgent: undefined });
+        const theirs = await store.create({ userId: 2, userAgent: undefined });
+
+        await store.create({ userId: 2, userAgent: undefined });
+        await sql`analyze table sign_ins`.execute(db());
+        // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+        const explained = (
+          await sql<{
+            type: string;
+            key: string | null;
+          }>`explain format=traditional ${sql.raw(`delete from sign_ins where user_id = 1${keepOwn ? ` and id != '${own}'` : ''}`)}`.execute(
+            db(),
+          )
+        ).rows[0];
+        const message =
+          "These statistics no longer make the server leave the account's index for a delete of its sign-ins, so the test lacks the state the danger needs and must be rebuilt.";
+
+        if (keepOwn) expect(explained?.key, message).toBe('PRIMARY');
+        else expect(explained?.type, message).toBe('ALL');
+        const options = connections.options() as { url: string };
+        const second = new Connections({
+          connections: { default: { driver: 'mysql', url: options.url, poolMax: 1 } },
+          root: '/',
+          logger: silent,
+        });
+
+        try {
+          await connections.transaction(
+            async () => {
+              expect(await store.endAll(1, keepOwn ? own : undefined)).toBe(keepOwn ? 29 : 30);
+
+              // One transaction pins one connection, so the timeout is the one of these statements: a lock held by the first transaction ends it with errno 1205 after a second.
+              await second.transaction(async () => {
+                await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+                expect(await new DatabaseSignIns(second, clock).seen(2, theirs, true)).toBe(true);
+                await new DatabaseSignIns(second, clock).create({ userId: 3, userAgent: undefined });
+              });
+            },
+            { isolationLevel: 'repeatable read' },
+          );
+        } finally {
+          await second.destroy();
+        }
+
+        const left = await db().selectFrom(SIGN_INS_TABLE).select('user_id').execute();
+
+        expect(left.map((row: { user_id: number | string }) => Number(row.user_id)).sort()).toEqual(
+          keepOwn ? [1, 2, 2, 3] : [2, 2, 3],
+        );
+      },
+      30_000,
+    );
+
+    // The deadlock error is the one the driver throws, from the first delete of the account's rows: InnoDB does not promise which side of a real deadlock it picks.
+    describe("when InnoDB picks the end of the account's sign-ins as the deadlock victim", () => {
+      /** `connections`, except that the first `delete` that executes throws the deadlock error. */
+      const failingOnce = () => {
+        const state = { thrown: 0 };
+        const wrap = (target: any): any =>
+          new Proxy(target, {
+            get(object, key) {
+              const value = Reflect.get(object, key);
+
+              if (typeof value !== 'function') return value;
+              if (key === 'execute')
+                return async (...args: unknown[]) => {
+                  if (state.thrown === 0) {
+                    state.thrown++;
+                    throw Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), {
+                      errno: 1213,
+                      sqlState: '40001',
+                    });
+                  }
+
+                  return value.apply(object, args);
+                };
+
+              return (...args: unknown[]) => {
+                const result = value.apply(object, args);
+
+                return typeof result === 'object' && result !== null ? wrap(result) : result;
+              };
+            },
+          });
+        const proxied: Connections = new Proxy(connections, {
+          get(object, key) {
+            const value = Reflect.get(object, key);
+
+            if (typeof value !== 'function') return value;
+            if (key === 'get')
+              return (...args: unknown[]) => {
+                const database = value.apply(object, args);
+
+                return new Proxy(database, {
+                  get(handle, name) {
+                    const member = Reflect.get(handle, name);
+
+                    return name === 'deleteFrom'
+                      ? (...rest: unknown[]) => wrap(member.apply(handle, rest))
+                      : typeof member === 'function'
+                        ? member.bind(handle)
+                        : member;
+                  },
+                });
+              };
+
+            return value.bind(object);
+          },
+        });
+
+        return { proxied, state };
+      };
+      const accounts = async () => {
+        const store = new DatabaseSignIns(connections, clock);
+
+        for (let n = 0; n < 3; n++) await store.create({ userId: 1, userAgent: undefined });
+        await store.create({ userId: 2, userAgent: undefined });
+      };
+
+      it('runs endAll() again where it owns its transaction, and answers the full count', async () => {
+        await accounts();
+        const { proxied, state } = failingOnce();
+
+        expect(await new DatabaseSignIns(proxied, clock).endAll(1)).toBe(3);
+        expect(state.thrown).toBe(1);
+        expect(
+          (await db().selectFrom(SIGN_INS_TABLE).select('user_id').execute()).map((row: { user_id: number | string }) =>
+            Number(row.user_id),
+          ),
+        ).toEqual([2]);
+      });
+
+      it('lets the deadlock error reach the caller of endAll() inside a transaction of the app, which is not run again', async () => {
+        await accounts();
+        const { proxied, state } = failingOnce();
+
+        await expect(connections.transaction(() => new DatabaseSignIns(proxied, clock).endAll(1))).rejects.toMatchObject({
+          errno: 1213,
+        });
+        expect(state.thrown).toBe(1);
+        expect(await db().selectFrom(SIGN_INS_TABLE).select('id').execute()).toHaveLength(4);
+      });
+    });
+
     // A transaction of the app at REPEATABLE READ reads its snapshot first: a token that another connection issued after it is still found, as a locking read through the selector finds it.
     it.each(['consume', 'rebind', 'remembered', 'forgetToken'] as const)(
       'finds a token issued after the snapshot of a repeatable-read transaction of the app, in %s()',

@@ -323,39 +323,87 @@ export class DatabaseSignIns extends SignInStore {
   }
 
   async endAll(userId: AuthUserId, except?: string): Promise<number> {
-    let query = this.#db().deleteFrom(this.#table).where('user_id', '=', userId);
-
-    if (except !== undefined && ID.test(except)) query = query.where('id', '!=', except);
-
-    return Number((await query.executeTakeFirst()).numDeletedRows);
+    return (await this.#removeAllOf(userId, except !== undefined && ID.test(except) ? except : undefined)).length;
   }
 
   async endEveryone(): Promise<number> {
-    return Number((await this.#db().deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
+    const db = this.#db();
+
+    // MySQL: the plain delete scans the table in primary-key order, the order in which `endAll()` locks, and MySQL refuses a subquery on the table a statement writes.
+    if (onMysql(this.#connections)) return Number((await db.deleteFrom(this.#table).executeTakeFirst()).numDeletedRows);
+
+    // Other drivers: the ids are locked in id order, like the per-account deletes do on Postgres.
+    return Number(
+      (
+        await db
+          .deleteFrom(this.#table)
+          .where('id', 'in', db.selectFrom(this.#table).select('id').orderBy('id', 'asc').forUpdate())
+          .executeTakeFirst()
+      ).numDeletedRows,
+    );
   }
 
   async prune(window: SignInWindow, rememberMaxAgeDays: number): Promise<number> {
     const now = this.#clock.now();
+    const db = this.#db();
+    const tokenLimit = new Date(now - rememberMaxAgeDays * 86_400_000);
 
-    await this.#db()
+    // The conditions are written once per branch: a callback shared by both cannot be typed without `kysely`, and the contract suites run both branches.
+    // On Postgres the rows go in id order, which is the order the per-account deletes lock them in; a statement over the table that locks in the order of its plan deadlocks with
+    // them. MySQL refuses a subquery on the table a statement writes.
+    if (onMysql(this.#connections)) {
+      await db
+        .updateTable(this.#table)
+        .set({ ...NO_TOKEN, updated_at: new Date(now) })
+        .where(sql<boolean>`${sql.ref('remember_selector')} is not null`)
+        .where((eb) => eb.or([eb('remember_until', '<=', new Date(now)), eb('remember_created_at', '<=', tokenLimit)]))
+        .execute();
+      const result = await db
+        .deleteFrom(this.#table)
+        // Written positively, not as `not(alive)`: a null `remember_until` would make that null, and the row would stay.
+        .where((eb) =>
+          eb.and([
+            eb.or([eb('remember_until', 'is', null), eb('remember_until', '<=', new Date(now))]),
+            eb.or([eb('last_seen_at', '<=', lastSeenLimit(now, window)), eb('signed_in_at', '<=', signedInLimit(now, window))]),
+          ]),
+        )
+        .executeTakeFirst();
+
+      return Number(result.numDeletedRows);
+    }
+
+    await db
       .updateTable(this.#table)
       .set({ ...NO_TOKEN, updated_at: new Date(now) })
-      .where(sql<boolean>`${sql.ref('remember_selector')} is not null`)
-      .where((eb) =>
-        eb.or([
-          eb('remember_until', '<=', new Date(now)),
-          eb('remember_created_at', '<=', new Date(now - rememberMaxAgeDays * 86_400_000)),
-        ]),
+      .where(
+        'id',
+        'in',
+        db
+          .selectFrom(this.#table)
+          .select('id')
+          .where(sql<boolean>`${sql.ref('remember_selector')} is not null`)
+          .where((eb) => eb.or([eb('remember_until', '<=', new Date(now)), eb('remember_created_at', '<=', tokenLimit)]))
+          .orderBy('id', 'asc')
+          .forUpdate(),
       )
       .execute();
-    const result = await this.#db()
+    const result = await db
       .deleteFrom(this.#table)
-      // Written positively, not as `not(alive)`: a null `remember_until` would make that null, and the row would stay.
-      .where((eb) =>
-        eb.and([
-          eb.or([eb('remember_until', 'is', null), eb('remember_until', '<=', new Date(now))]),
-          eb.or([eb('last_seen_at', '<=', lastSeenLimit(now, window)), eb('signed_in_at', '<=', signedInLimit(now, window))]),
-        ]),
+      .where(
+        'id',
+        'in',
+        db
+          .selectFrom(this.#table)
+          .select('id')
+          // Written positively, as above.
+          .where((eb) =>
+            eb.and([
+              eb.or([eb('remember_until', 'is', null), eb('remember_until', '<=', new Date(now))]),
+              eb.or([eb('last_seen_at', '<=', lastSeenLimit(now, window)), eb('signed_in_at', '<=', signedInLimit(now, window))]),
+            ]),
+          )
+          .orderBy('id', 'asc')
+          .forUpdate(),
       )
       .executeTakeFirst();
 
@@ -620,8 +668,8 @@ export class DatabaseSignIns extends SignInStore {
    * The lookup takes no lock below SERIALIZABLE; at REPEATABLE READ inside a transaction of the app it reads that transaction's snapshot. At SERIALIZABLE it share-locks the selector's
    * index record, so there the two orders meet again. Inside a transaction of the app a lookup that finds nothing (a token written after the snapshot) runs `read(undefined)`, the
    * read through the selector, which takes the index record first again. Where the orders meet, InnoDB rolls one side back: a transaction of the app, or the end of the account's sign-ins. The revocation after a copied cookie (`#removeAllOf`)
-   * runs again where it owns its transaction; `endAll()` is one statement without a retry (`AccountSessions.end()`, a new password, signing out other devices) and fails with the deadlock error,
-   * and when the side InnoDB picks runs inside a transaction of the app, that whole transaction is rolled back. Other drivers call `read(undefined)`.
+   * runs again where it owns its transaction, and so does `endAll()` (always in `AccountSessions.end()`, and when signing out other devices outside a transaction of the app).
+   * Inside a transaction they join, the app's or the one a new password opens, neither runs again, the deadlock error reaches the caller, and when the side InnoDB picks runs there, that whole transaction is rolled back. Other drivers call `read(undefined)`.
    */
   async #byPrimaryKey<R>(selector: string, read: (id: string | undefined) => Promise<R>): Promise<R | undefined> {
     if (!onMysql(this.#connections)) return read(undefined);
@@ -641,22 +689,31 @@ export class DatabaseSignIns extends SignInStore {
 
   /**
    * Deletes every sign-in of the user in one step and answers the ids it deleted, so that of two requests removing the same row only one finds its id.
+   * Postgres and MySQL lock the user's rows in id order before they delete them (SQLite has one writer and no row locks). Postgres locks in the order its plan delivers the rows, and after an update a sequential scan (the pruning's) and an
+   * index scan deliver one account's rows in opposite order; so one statement selects the ids `for update` in id order and deletes those; `keep` is left out of the selection there.
    * MySQL has no `returning`: it locks the user's rows with a covering locking read through the `user_id` index, in id order (a read that reads what is committed now, at
-   * any isolation level), then deletes them one by one by primary key in that order, in one transaction. A delete of all the ids in one statement can scan the whole table on
-   * MySQL and lock every row of other accounts. Inside a transaction of the app at REPEATABLE READ or SERIALIZABLE the gaps around the account's index entries stay locked until its commit. A request that comes second waits for the first one's commit and reads no rows.
+   * any isolation level; `keep` is locked here, not deleted), then deletes them one by one by primary key in that order, in one transaction. A delete of all the ids in one statement can scan the whole table on
+   * MySQL and, at REPEATABLE READ or SERIALIZABLE (at READ COMMITTED InnoDB releases the rows that do not match), hold every row of other accounts until the commit. Inside a transaction of the app at REPEATABLE READ or SERIALIZABLE the gaps around the account's index entries stay locked until its commit. A request that comes second waits for the first one's commit and reads no rows.
    */
-  async #removeAllOf(userId: number | string): Promise<readonly string[]> {
+  async #removeAllOf(userId: number | string, keep?: string): Promise<readonly string[]> {
     const db = this.#db();
 
-    if (!onMysql(this.#connections))
-      return (await db.deleteFrom(this.#table).where('user_id', '=', userId).returning('id').execute()).map(
-        (signIn) => signIn.id,
-      );
+    if (!onMysql(this.#connections)) {
+      let mine = db.selectFrom(this.#table).select('id').where('user_id', '=', userId);
+
+      if (keep !== undefined) mine = mine.where('id', '!=', keep);
+
+      return (
+        await db.deleteFrom(this.#table).where('id', 'in', mine.orderBy('id', 'asc').forUpdate()).returning('id').execute()
+      ).map((signIn) => signIn.id);
+    }
 
     return mysqlTransaction(this.#connections, async () => {
       const ids = (
         await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute()
-      ).map((signIn) => signIn.id);
+      )
+        .map((signIn) => signIn.id)
+        .filter((id) => id !== keep);
 
       for (const id of ids) await db.deleteFrom(this.#table).where('id', '=', id).execute();
 
