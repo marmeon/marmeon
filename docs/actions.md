@@ -111,7 +111,7 @@ compile errors in `useAction()`:
 | `optimistic` | Patches of the page shown at once. See [optimistic updates](#optimistic-updates). |
 | `reload` | What reloads once the call succeeded. See [reloading](#reloading-after-an-action). |
 | `confirm` | Asks first. A no sends nothing, and the call ends `cancelled`. |
-| `key` | A newer call with the same key cancels the older one, so the last click of a toggle wins. |
+| `key` | A newer call with the same key cancels the older one, so the last click of a toggle wins. The server may have run the older call already: see [a stale save](#a-stale-save). |
 | `onRedirect` | `'visit'` follows the controller's redirect. By default it is only reported. |
 
 Calls run side by side, each with its own patches. A body with a file goes as `multipart/form-data`.
@@ -174,18 +174,39 @@ A controller that finds the record changed under the user answers with `conflict
 any failure. A `conflict` carries no flash messages: whatever the session holds stays for the next page. A form sent as a visit
 gets the same answer as `form.conflict` ([forms](forms.md#conflicts)).
 
-An autosave is an action with a `key`, so the latest call wins. On a conflict the action does not retry, and the page compares
-`current` with the draft the user typed:
+An autosave sends one save at a time. Each save sends the version that the last save returned. Do not give it a `key`. A newer
+call with the same key cancels the older one in the tab only. The server may already have saved the older call, and the version in
+its answer never reaches the page. The next save then sends the old version and ends `conflict` against the tab's own save, so the
+user reads that someone else saved. On a conflict the action does not retry, and the page compares `current` with the draft the
+user typed:
 
 ```tsx
 const save = useAction('notes.save', { note: note.id });
+const version = useRef(note.version);
+const next = useRef<string | undefined>(undefined);
+const saving = useRef(false);
 
 async function autosave(draft: string) {
-  const result = await save.submit({ key: `autosave:${note.id}`, data: { body: draft, version } });
-  if (result.kind === 'conflict') setTheirs(result.current);
-  else if (result.ok) setVersion(result.data.version);
+  next.current = draft;
+  if (saving.current) return;
+  saving.current = true;
+  while (next.current !== undefined) {
+    const body = next.current;
+    next.current = undefined;
+    const result = await save.submit({ data: { body, version: version.current } });
+    if (result.ok && result.kind === 'data') version.current = result.data.version;
+    else {
+      if (result.kind === 'conflict') setTheirs(result.current);
+      break;
+    }
+  }
+  saving.current = false;
 }
 ```
+
+A draft typed while a save is under way waits in `next`. A newer draft replaces it, so only the newest one goes out. Any answer
+other than data stops the loop, and the next draft starts it again. After a conflict, that draft still sends the old version and
+ends `conflict` again. Once the user has chosen between their draft and `current`, set `version.current` to `current.version`.
 
 ## Optimistic updates
 

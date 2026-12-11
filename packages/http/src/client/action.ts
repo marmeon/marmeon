@@ -54,7 +54,10 @@ export interface ActionOptions {
   name?: string;
   /** What the listing shows of it — default `data`. */
   input?: unknown;
-  /** A newer action with the same key cancels this one (a toggle clicked twice: the last click counts). Without one, actions run side by side. */
+  /**
+   * A newer action with the same key cancels this one (a toggle clicked twice: the last click counts). The server may have run it
+   * already, so an autosave sends one save at a time instead (`docs/actions.md#a-stale-save`). Without one, actions run side by side.
+   */
   key?: string;
   /** Aborts the action (it ends `cancelled`, its patches rolled back). */
   signal?: AbortSignal;
