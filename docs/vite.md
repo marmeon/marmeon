@@ -225,8 +225,9 @@ Vite compile it like the app's own source, in development, in `marmeon build` an
 sees its modules. For each such package the plugin
 
 - adds the package to `ssr.noExternal`, so server rendering bundles it and a stylesheet it imports does not reach Node;
-- adds it to `optimizeDeps.exclude` and its client entry to `optimizeDeps.entries`, so the dev server serves its modules through
-  the plugin chain instead of pre-bundling them;
+- adds it to `optimizeDeps.exclude`, so the dev server serves its modules through the plugin chain instead of pre-bundling them,
+  and has Vite's dependency scan follow its client entry and views from your client entry, so the dev server finds their browser
+  dependencies before the first visit;
 - lets the dev server serve its folder (`server.fs.allow`: added to your own list, or, when you set none, to the workspace the app lies in; `server.fs.deny` stays);
 - collects the route names its code writes out (`<Link route>`, `useRoute()`), so they reach the browser's route manifest like
   the app's own. Only declared packages count: the code of any other package in `node_modules` stays out. A package ships compiled JSX, so the build also reads the compiled form
@@ -234,11 +235,11 @@ sees its modules. For each such package the plugin
   `createElement` from `react`), with the component imported from `@marmeon/react` and the props written as an object literal. This needs ES module output:
   props built by a helper (`Object.assign`, `_objectSpread`) or CommonJS `require` calls are not read, and their route names are missing.
 
-Nothing is scanned: the plugin acts on the packages the app's dependencies declare, resolved from `package.json` alone. A package
-with a client entry also gets `virtual:marmeon/pages/<namespace>`, the same as `virtual:marmeon/pages` for the pages the package
-lists under `views`, keyed `<namespace>::<view>` (`status::entries/Edit`). A namespace no package declares, or a package without
-pages, is an error when the module is imported. The plugin checks each file again when it builds the module, so a file that has
-turned into a link out of the package is refused.
+Discovery does not search `node_modules`: the plugin acts on the packages the app's dependencies declare, and lists only the folders
+their `package.json` names. A package with a client entry also gets `virtual:marmeon/pages/<namespace>`, the same as
+`virtual:marmeon/pages` for the pages the package lists under `views`, keyed `<namespace>::<view>` (`status::entries/Edit`). A namespace
+no package declares, or a package without pages, is an error when the module is imported. The plugin checks each file again when
+it builds the module, so a file that has turned into a link out of the package is refused.
 
 Put the files that run in the browser (the client entry, the views, the components) under the package's `browser` globs, and ship
 them as compiled ESM with finished CSS: the app's Tailwind sees no directive inside it. Only packages the app lists count; a copy nested in another package is not read (see [discovery](modules.md#discovery)).

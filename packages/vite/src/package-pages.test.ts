@@ -1,8 +1,16 @@
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { mergeConfig, searchForWorkspaceRoot, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
+import { createServer, mergeConfig, searchForWorkspaceRoot, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
-import { clientInputs, codeString, PACKAGE_ENTRY_MARK, packagePages, serverInputs, uiPackages } from './package-pages.ts';
+import {
+  clientInputs,
+  codeString,
+  PACKAGE_ENTRY_MARK,
+  packagePages,
+  packageScan,
+  serverInputs,
+  uiPackages,
+} from './package-pages.ts';
 import { marmeon, PLUGIN_NAME } from './plugin.ts';
 import { routesModule } from './routes-module.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -92,7 +100,8 @@ describe('the packages that declare a namespace', () => {
 
     expect(config.ssr?.noExternal).toEqual(['status-board']);
     expect(config.optimizeDeps?.exclude).toEqual(['status-board']);
-    expect(config.optimizeDeps?.entries).toContain(join(root, 'node_modules/status-board/dist/client.js'));
+    expect(config.optimizeDeps?.rolldownOptions?.plugins).toEqual([expect.objectContaining({ name: 'marmeon:package-scan' })]);
+    expect(config.optimizeDeps?.entries).toEqual(configFor(appWith({}, { 'plain-lib': '*' }), {}).config.optimizeDeps?.entries);
     // `allow` replaces Vite's default, so the workspace comes back with the package folder; the deny list stays.
     expect(config.server?.fs?.allow).toEqual([searchForWorkspaceRoot(root), join(root, 'node_modules/status-board')]);
     expect(config.server?.fs?.deny).toContain('.env');
@@ -113,24 +122,20 @@ describe('the packages that declare a namespace', () => {
     expect(merged.server?.fs?.allow).not.toContain(searchForWorkspaceRoot(root));
   });
 
-  it('writes a client entry whose path holds glob characters as a glob that matches only that file', () => {
-    const odd = tree({
-      'package.json': { name: 'app', dependencies: { 'status-board': '*' } },
-      ...Object.fromEntries(
-        Object.entries(statusBoard).map(([path, content]) => [
-          path.replace('node_modules/status-board', 'pkgs/[a](b){c}/status-board'),
-          content,
-        ]),
-      ),
-    });
-    const home = join(odd, 'pkgs/[a](b){c}/status-board');
+  it('adds no scan plugin for a package that declares a namespace without an entry', () => {
+    const files = {
+      'node_modules/status-board/package.json': {
+        name: 'status-board',
+        type: 'module',
+        exports: './index.js',
+        marmeon: { namespace: 'status' },
+      },
+      'node_modules/status-board/index.js': 'export {};\n',
+    };
+    const optimize = configFor(appWith(files, { 'status-board': '*' }), {}).config.optimizeDeps;
 
-    mkdirSync(join(odd, 'node_modules'));
-    symlinkSync(home, join(odd, 'node_modules/status-board'), 'dir');
-    const entry = configFor(odd, {}).config.optimizeDeps?.entries as string[];
-
-    expect(entry).toContain(`${join(home, 'dist/client.js').replace(/[[\]{}()]/g, (char) => `\\${char}`)}`);
-    expect(entry.some((glob) => glob.includes('[a]'))).toBe(false);
+    expect(optimize).not.toHaveProperty('rolldownOptions');
+    expect(optimize?.exclude).toEqual(['status-board']);
   });
 
   it('leaves an app without such a package as it was, and a vitest config alone', () => {
@@ -429,5 +434,275 @@ describe('a package entry whose file is missing', () => {
 
     expect((thrown as NodeJS.ErrnoException).code).toBe('ELOOP');
     expect(String(thrown)).not.toContain('[marmeon:K7]');
+  });
+});
+
+const packageDep = (name: string, prefix = '') => ({
+  [`${prefix}node_modules/${name}/package.json`]: { name, type: 'module', main: 'index.js' },
+  [`${prefix}node_modules/${name}/index.js`]: 'export default 1;\n',
+});
+const DEPS = ['app', 'entry', 'view', 'nested', 'unused'].map((name) => `marmeon-scan-${name}-dep`);
+/** The package in `home`, and the dependencies its files import in the `node_modules` of `depsAt`. */
+const scanFiles = (home: string, depsAt: string) => ({
+  ...Object.assign({}, ...DEPS.filter((name) => name !== 'marmeon-scan-app-dep').map((name) => packageDep(name, depsAt))),
+  [`${home}/package.json`]: statusBoard['node_modules/status-board/package.json'],
+  [`${home}/dist/client.js`]: `import 'marmeon-scan-entry-dep';\nimport 'virtual:marmeon/pages/status';\n`,
+  [`${home}/dist/ssr.js`]: 'export {};\n',
+  [`${home}/dist/views/Index.js`]: `import 'marmeon-scan-view-dep';\nimport '../parts/helper.js';\n`,
+  [`${home}/dist/parts/helper.js`]: `import 'marmeon-scan-nested-dep';\n`,
+  [`${home}/dist/unused.js`]: `import 'marmeon-scan-unused-dep';\n`,
+});
+
+/** What the dev server's dependency scan found, without a request: each dependency's id with the file it was found at. */
+async function scannedSources(root: string): Promise<Record<string, string>> {
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    appType: 'custom',
+    plugins: [marmeon()],
+    server: { middlewareMode: true, hmr: false, ws: false },
+  });
+
+  try {
+    const optimizer = server.environments.client.depsOptimizer;
+
+    await optimizer?.scanProcessing;
+
+    return Object.fromEntries(Object.entries(optimizer?.metadata.discovered ?? {}).map(([id, info]) => [id, info.src ?? '']));
+  } finally {
+    await server.close();
+  }
+}
+
+const scanned = async (root: string): Promise<string[]> => Object.keys(await scannedSources(root)).sort();
+
+describe('the dependency scan of the dev server', () => {
+  // The flat layout: with pnpm's `.pnpm` folder the scan finds these files even without the plugin.
+  it("finds the dependencies of a package's views and client entry before any request", async () => {
+    const root = tree({
+      'package.json': { name: 'app', private: true, type: 'module', dependencies: { 'status-board': '*' } },
+      'bootstrap/client.tsx': `import 'marmeon-scan-app-dep';\n`,
+      ...packageDep('marmeon-scan-app-dep'),
+      ...scanFiles('node_modules/status-board', ''),
+    });
+
+    expect(await scanned(root)).toEqual([
+      'marmeon-scan-app-dep',
+      'marmeon-scan-entry-dep',
+      'marmeon-scan-nested-dep',
+      'marmeon-scan-view-dep',
+    ]);
+  });
+
+  describe("keeps the app's copy of a dependency when a package holds another in its own node_modules", () => {
+    const home = 'node_modules/status-board';
+    const base = {
+      'package.json': { name: 'app', private: true, type: 'module', dependencies: { 'status-board': '*' } },
+      ...packageDep('shared-dep'),
+      ...packageDep('shared-dep', `${home}/`),
+      ...packageDep('only-package-dep', `${home}/`),
+      [`${home}/package.json`]: statusBoard['node_modules/status-board/package.json'],
+      [`${home}/dist/client.js`]: `import 'shared-dep';\nimport 'only-package-dep';\nimport 'virtual:marmeon/pages/status';\n`,
+      [`${home}/dist/ssr.js`]: 'export {};\n',
+      [`${home}/dist/views/Index.js`]: `import 'shared-dep';\n`,
+    };
+    // The app reaches the dependency several imports below its client entry, the package's entry directly, so the package's copy
+    // is the first one the scan resolves unless the plugin steps in.
+    const deep = {
+      ...base,
+      'bootstrap/client.tsx': `import '../lib/a.ts';\n`,
+      'lib/a.ts': `import './b.ts';\n`,
+      'lib/b.ts': `import './c.ts';\n`,
+      'lib/c.ts': `import 'shared-dep';\n`,
+    };
+    const page = {
+      ...base,
+      'bootstrap/client.tsx': 'export {};\n',
+      'modules/blog/views/Index.tsx': `import '../../../lib/a.ts';\n`,
+      'lib/a.ts': `import './b.ts';\n`,
+      'lib/b.ts': `import './c.ts';\n`,
+      'lib/c.ts': `import 'shared-dep';\n`,
+    };
+
+    for (const [where, files] of Object.entries({ 'below the client entry': deep, 'in a page': page })) {
+      it(`imported ${where}, and still finds one only the package has`, async () => {
+        const root = tree(files);
+        const found = await scannedSources(root);
+
+        expect(found['shared-dep']).toBe(join(root, 'node_modules/shared-dep/index.js'));
+        expect(found['only-package-dep']).toBe(join(root, home, 'node_modules/only-package-dep/index.js'));
+      });
+    }
+  });
+
+  describe("keeps the scan going where it must not stand in the app's way", () => {
+    const home = 'node_modules/status-board';
+    const pkg = {
+      [`${home}/package.json`]: statusBoard['node_modules/status-board/package.json'],
+      [`${home}/dist/ssr.js`]: 'export {};\n',
+    };
+    const app = { 'package.json': { name: 'app', private: true, type: 'module', dependencies: { 'status-board': '*' } } };
+
+    it("scans the app's own dependencies when the package's copy of a dependency exports a subpath the app's copy lacks", async () => {
+      const exportsOf = (name: string, map: Record<string, string>) => ({ name, type: 'module', exports: map });
+      const root = tree({
+        ...app,
+        ...pkg,
+        ...packageDep('app-only-dep'),
+        'node_modules/shared-dep/package.json': exportsOf('shared-dep', { '.': './index.js' }),
+        'node_modules/shared-dep/index.js': 'export default 2;\n',
+        [`${home}/node_modules/shared-dep/package.json`]: exportsOf('shared-dep', { '.': './index.js', './sub': './sub.js' }),
+        [`${home}/node_modules/shared-dep/index.js`]: 'export default 1;\n',
+        [`${home}/node_modules/shared-dep/sub.js`]: 'export default 1;\n',
+        [`${home}/dist/client.js`]: `import 'shared-dep/sub';\nimport 'virtual:marmeon/pages/status';\n`,
+        [`${home}/dist/views/Index.js`]: 'export {};\n',
+        'bootstrap/client.tsx': `import 'app-only-dep';\nimport '../lib/a.ts';\n`,
+        'lib/a.ts': `import './b.ts';\n`,
+        'lib/b.ts': `import './c.ts';\n`,
+        'lib/c.ts': `import 'shared-dep';\n`,
+      });
+      const found = await scannedSources(root);
+
+      expect(found['app-only-dep']).toBe(join(root, 'node_modules/app-only-dep/index.js'));
+      expect(found['shared-dep']).toBe(join(root, 'node_modules/shared-dep/index.js'));
+      expect(found).not.toHaveProperty(['shared-dep/sub']);
+    });
+
+    it("scans the app's own dependencies when the app's copy of a dependency exports a subpath the package's copy lacks", async () => {
+      const exportsOf = (name: string, map: Record<string, string>) => ({ name, type: 'module', exports: map });
+      const root = tree({
+        ...app,
+        ...pkg,
+        ...packageDep('app-only-dep'),
+        'node_modules/shared-dep/package.json': exportsOf('shared-dep', { '.': './index.js', './sub': './sub.js' }),
+        'node_modules/shared-dep/index.js': 'export default 2;\n',
+        'node_modules/shared-dep/sub.js': 'export default 2;\n',
+        [`${home}/node_modules/shared-dep/package.json`]: exportsOf('shared-dep', { '.': './index.js' }),
+        [`${home}/node_modules/shared-dep/index.js`]: 'export default 1;\n',
+        [`${home}/dist/client.js`]: `import 'shared-dep/sub';\nimport 'virtual:marmeon/pages/status';\n`,
+        [`${home}/dist/views/Index.js`]: 'export {};\n',
+        'bootstrap/client.tsx': `import 'app-only-dep';\n`,
+      });
+
+      expect((await scannedSources(root))['app-only-dep']).toBe(join(root, 'node_modules/app-only-dep/index.js'));
+    });
+
+    it('leaves a module of the app alone that imports the copy of its own nested node_modules', async () => {
+      const root = tree({
+        ...app,
+        ...pkg,
+        ...packageDep('shared-dep'),
+        'sub/node_modules/shared-dep/package.json': { name: 'shared-dep', type: 'module', main: 'index.js' },
+        'sub/node_modules/shared-dep/index.js': 'export default 3;\n',
+        'sub/mod.ts': `import 'shared-dep';\n`,
+        [`${home}/dist/client.js`]: `import 'virtual:marmeon/pages/status';\n`,
+        [`${home}/dist/views/Index.js`]: 'export {};\n',
+        'bootstrap/client.tsx': `import '../sub/mod.ts';\n`,
+      });
+
+      expect((await scannedSources(root))['shared-dep']).toBe(join(root, 'sub/node_modules/shared-dep/index.js'));
+    });
+
+    it('follows a relative import of a package even where the app has a file at the same relative path', async () => {
+      const root = tree({
+        ...app,
+        ...pkg,
+        ...packageDep('only-package-dep', `${home}/`),
+        'parts/helper.js': 'export {};\n',
+        'bootstrap/client.tsx': 'export {};\n',
+        [`${home}/dist/client.js`]: `import 'virtual:marmeon/pages/status';\n`,
+        [`${home}/dist/views/Index.js`]: `import '../parts/helper.js';\n`,
+        [`${home}/dist/parts/helper.js`]: `import 'only-package-dep';\n`,
+      });
+
+      expect((await scannedSources(root))['only-package-dep']).toBe(join(root, home, 'node_modules/only-package-dep/index.js'));
+    });
+  });
+
+  it('follows a package linked from a folder whose name holds glob characters, with the app root reached through a link', async () => {
+    const home = 'pkgs/[a](b){c}/status-board';
+    const base = tree({
+      'app/package.json': { name: 'app', private: true, type: 'module', dependencies: { 'status-board': '*' } },
+      'app/bootstrap/client.tsx': `import 'marmeon-scan-app-dep';\n`,
+      ...packageDep('marmeon-scan-app-dep', 'app/'),
+      ...scanFiles(home, `${home}/`),
+    });
+
+    mkdirSync(join(base, 'app/node_modules'), { recursive: true });
+    symlinkSync(join(base, home), join(base, 'app/node_modules/status-board'), 'dir');
+    symlinkSync(join(base, 'app'), join(base, 'link'), 'dir');
+
+    expect(await scanned(join(base, 'link'))).toEqual([
+      'marmeon-scan-app-dep',
+      'marmeon-scan-entry-dep',
+      'marmeon-scan-nested-dep',
+      'marmeon-scan-view-dep',
+    ]);
+  });
+});
+
+describe('the scan plugin of a package', () => {
+  const surfaceOf = (root: string, views: Record<string, string>) =>
+    ({
+      package: 'status-board',
+      namespace: 'status',
+      dir: join(root, 'node_modules/status-board'),
+      entry: {
+        client: join(root, 'node_modules/status-board/dist/client.js'),
+        ssr: join(root, 'node_modules/status-board/dist/ssr.js'),
+      },
+      views,
+    }) as unknown as Parameters<typeof packageScan>[1] extends () => readonly (infer S)[] ? S : never;
+  const hook = (plugin: unknown, name: 'transform' | 'resolveId', ...args: unknown[]) =>
+    ((plugin as Record<string, (...args: unknown[]) => unknown>)[name] as (...args: unknown[]) => unknown)(...args);
+
+  it('imports nothing from a view that has turned into a link out of the package', async () => {
+    const root = appWith({ ...statusBoard, 'server/secret.js': 'export default 1;\n' });
+    const home = join(root, 'node_modules/status-board');
+    const view = join(home, 'dist/views/Index.js');
+    const out = join(home, 'dist/views/Out.js');
+    const clientEntry = join(root, 'bootstrap/client.tsx');
+
+    symlinkSync(join(root, 'server/secret.js'), out);
+    const plugin = packageScan(clientEntry, () => [surfaceOf(root, { Index: view, Out: out })]);
+
+    expect(hook(plugin, 'transform', 'export {};', clientEntry)).toEqual({
+      code: `export {};\nimport ${codeString(join(home, 'dist/client.js'))};\nimport ${codeString(view)};\n`,
+    });
+    expect(await hook(plugin, 'resolveId', out, clientEntry)).toBeUndefined();
+    expect(await hook(plugin, 'resolveId', join(root, 'server/secret.js'), clientEntry)).toBeUndefined();
+    expect(await hook(plugin, 'resolveId', view, clientEntry)).toEqual({ id: view });
+  });
+
+  it("imports nothing from a view that is a link into a package nested in the package's node_modules", async () => {
+    const root = appWith({ ...statusBoard, 'node_modules/status-board/node_modules/x/index.js': 'export default 1;\n' });
+    const home = join(root, 'node_modules/status-board');
+    const view = join(home, 'dist/views/Index.js');
+    const nested = join(home, 'dist/views/Nested.js');
+    const clientEntry = join(root, 'bootstrap/client.tsx');
+
+    symlinkSync(join(home, 'node_modules/x/index.js'), nested);
+    const plugin = packageScan(clientEntry, () => [surfaceOf(root, { Index: view, Nested: nested })]);
+
+    expect(hook(plugin, 'transform', 'export {};', clientEntry)).toEqual({
+      code: `export {};\nimport ${codeString(join(home, 'dist/client.js'))};\nimport ${codeString(view)};\n`,
+    });
+    expect(await hook(plugin, 'resolveId', join(home, 'node_modules/x/index.js'), clientEntry)).toBeUndefined();
+  });
+
+  it("acts on the app's client entry only", async () => {
+    const root = appWith({ ...statusBoard, 'node_modules/dep/index.js': 'export {};\n' });
+    const view = join(root, 'node_modules/status-board/dist/views/Index.js');
+    const clientEntry = join(root, 'bootstrap/client.tsx');
+    const dep = join(root, 'node_modules/dep/index.js');
+    const fresh = packageScan(clientEntry, () => [surfaceOf(root, { Index: view })]);
+
+    expect(await hook(fresh, 'resolveId', view, clientEntry)).toBeUndefined();
+    expect(hook(fresh, 'transform', 'export {};', dep)).toBeUndefined();
+    hook(fresh, 'transform', 'export {};', clientEntry);
+    expect(await hook(fresh, 'resolveId', view, dep)).toBeUndefined();
+    expect(await hook(fresh, 'resolveId', view, undefined)).toBeUndefined();
+    expect(await hook(fresh, 'resolveId', join(root, 'other.js'), clientEntry)).toBeUndefined();
   });
 });

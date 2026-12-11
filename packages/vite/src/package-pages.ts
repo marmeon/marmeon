@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import {
   belongsTo,
   isInside,
@@ -10,7 +10,10 @@ import {
   type PackageSurface,
   packageSurfaces,
 } from '@marmeon/core/internal';
-import { normalizePath, type Plugin } from 'vite';
+import { normalizePath, type Plugin, type ResolvedConfig, type Rolldown } from 'vite';
+
+/** Vite's resolver of the client environment, which leaves the dependency scan's state alone. */
+type ResolveFn = ReturnType<ResolvedConfig['createResolver']>;
 
 /** A template carrying this comment is a package's own document: the plugin injects no app client into it. */
 export const PACKAGE_ENTRY_MARK = '<!--marmeon:package-entry-->';
@@ -37,16 +40,14 @@ export function uiPackages(root: string, conditions: readonly string[]): readonl
   return packageSurfaces({ root, conditions });
 }
 
-/** The files and folders of the packages that get the app's plugin chain: names, real directories, client entries. */
+/** The names and real directories of the packages that get the app's plugin chain. */
 export function uiPackageSettings(packages: readonly PackageSurface[]): {
   names: string[];
   directories: string[];
-  clientEntries: string[];
 } {
   return {
     names: packages.map((surface) => surface.package),
     directories: packages.map((surface) => surface.dir),
-    clientEntries: packages.flatMap((surface) => (surface.entry === undefined ? [] : [surface.entry.client])),
   };
 }
 
@@ -104,6 +105,98 @@ export function packagePages(packages: () => readonly PackageSurface[]): Plugin 
       }
 
       return `export default {\n${entries.join('\n')}\n};\n`;
+    },
+  };
+}
+
+/** A bare specifier: a package name, not a relative or absolute path, a URL or a virtual module. */
+function isBare(source: string): boolean {
+  return /^[a-z0-9@_$-]/i.test(source) && !source.includes(':') && !isAbsolute(source);
+}
+
+/** Whether a file lies in one of the packages' directories, by the notion `virtual:marmeon/pages/<namespace>` applies. */
+function inPackage(file: string, packages: readonly PackageSurface[]): boolean {
+  return packages.some((surface) => isInside(surface.dir, file) && belongsTo(surface.dir, file));
+}
+
+/**
+ * Has Vite's dependency scan in development follow the client entry and views of each package with an entry, starting from the
+ * app's client entry (docs/vite.md#packages-with-pages-or-components).
+ */
+export function packageScan(
+  clientEntry: string,
+  packages: () => readonly PackageSurface[],
+  resolver: () => ResolveFn | undefined = () => undefined,
+): Rolldown.Plugin {
+  const entry = normalizePath(clientEntry);
+  let entryReal: string | undefined;
+  let targets: Set<string> | undefined;
+  const isEntry = (id: string): boolean => {
+    if (normalizePath(id) === entry) return true;
+
+    try {
+      entryReal ??= normalizePath(realpathSync.native(clientEntry));
+
+      return normalizePath(realpathSync.native(id)) === entryReal;
+    } catch {
+      return false;
+    }
+  };
+
+  return {
+    name: 'marmeon:package-scan',
+    transform(code, id) {
+      if (!isEntry(id)) return undefined;
+      const found = new Set<string>();
+
+      for (const surface of packages()) {
+        if (surface.entry === undefined) continue;
+
+        for (const file of [surface.entry.client, ...Object.values(surface.views)]) {
+          try {
+            const real = realpathSync.native(file);
+
+            // A file that has turned into a link out of the package must not have the scan read app code; `virtual:marmeon/pages/<namespace>` reports it.
+            if (isInside(surface.dir, real) && belongsTo(surface.dir, real)) found.add(normalizePath(real));
+          } catch {
+            // Unreadable: left out, the page module reports it.
+          }
+        }
+      }
+
+      targets = found;
+      if (found.size === 0) return undefined;
+
+      return { code: `${code}\n${[...found].map((file) => `import ${codeString(file)};`).join('\n')}\n` };
+    },
+    async resolveId(source, importer) {
+      if (importer === undefined) return undefined;
+
+      // Vite's scan externalizes an absolute path that resolves to itself, so it would not follow these imports.
+      if (targets?.has(source) && isEntry(importer)) return { id: source };
+
+      // The scan keeps the first copy of a bare id it resolves, and the dev server then serves that copy to every module. A copy
+      // that only a package's own `node_modules` holds must not take the id away from the app's: where the app resolves the id to
+      // another file, the package's import stays out of the scan. Where the app cannot resolve it, or finds the same file, the
+      // scan goes on as usual (a dependency only the package has is pre-bundled).
+      if (targets === undefined || !isBare(source) || !inPackage(importer, packages())) return undefined;
+      const resolve = resolver();
+
+      if (resolve === undefined) return undefined;
+      // A throw (an `exports` map that lacks the subpath) must not abort the scan, which would pre-bundle nothing: an id that one of
+      // the two copies cannot serve stays out of the scan, whichever copy it is.
+      const attempt = async (from: string): Promise<{ file: string | undefined } | undefined> => {
+        try {
+          return { file: await resolve(source, from) };
+        } catch {
+          return undefined;
+        }
+      };
+      const [app, own] = await Promise.all([attempt(clientEntry), attempt(importer)]);
+
+      if (app === undefined || own === undefined) return { id: source, external: true };
+
+      return app.file !== undefined && app.file !== own.file ? { id: source, external: true } : undefined;
     },
   };
 }
