@@ -875,6 +875,127 @@ describe('a package entry in a build, read as the app is', () => {
   }, 90_000);
 });
 
+/** An app that lists the workspace package `status-admin` (linked into `node_modules`, `tsconfig.json`, no `dist/`); `field` is its `marmeon` field. */
+function adminApp(
+  field: object = { namespace: 'admin', entry: { client: './client', ssr: './ssr' }, views: './views' },
+  files: Record<string, string> = {},
+): string {
+  const root = app({
+    files: {
+      'package.json': JSON.stringify({
+        name: 'fixture',
+        private: true,
+        type: 'module',
+        dependencies: { '@marmeon/fake': '*', 'status-admin': '*' },
+      }),
+      'packages/status-admin/package.json': JSON.stringify({
+        name: 'status-admin',
+        type: 'module',
+        exports: { './client': './dist/client.js', './ssr': './dist/ssr.js', './views/*': './dist/views/*.js' },
+        marmeon: field,
+      }),
+      'packages/status-admin/tsconfig.json': '{}',
+      ...files,
+    },
+  });
+
+  symlinkSync(join(root, 'packages/status-admin'), join(root, 'node_modules/status-admin'), 'dir');
+
+  return root;
+}
+
+describe('a package of the workspace without its build', () => {
+  const fix =
+    'Build the package before the app: marmeon package:build packages/status-admin (docs/package-workspace.md#build-packages-before-the-app).';
+  const refusal = (file: string, which: string) =>
+    `[marmeon:K7] status-admin has no file packages/status-admin/dist/${file}, which its package.json names for its ${which} entry. ${fix}`;
+
+  it('names the package, the missing file and the command that builds it — no raw ENOENT, no stack — and builds once the package is built', () => {
+    const root = adminApp();
+    const refused = build(root, '--no-typecheck');
+
+    expect(refused.code).toBe(1);
+    // The message itself starts the line: without the branch the CLI prints `✗ DiscoveryError: [marmeon:K7] …` and indented frames.
+    expect(refused.out).toContain(`✗ ${refusal('client.js', 'client')}\n`);
+    expect(refused.out).not.toContain('DiscoveryError');
+    expect(refused.out).not.toContain('Not built: [marmeon:K7]');
+    expect(refused.out).not.toContain('ENOENT');
+    expect(refused.out).not.toContain('realpath');
+    expect(refused.out).not.toMatch(/^\s+at /m);
+
+    // The client build passes with its entry; the server build then names the server entry.
+    write(root, { 'packages/status-admin/dist/client.js': 'export {};\n' });
+    const server = build(root, '--no-typecheck');
+
+    expect(server.code).toBe(1);
+    expect(server.out).toContain(`✗ ${refusal('ssr.js', 'server')}\n`);
+    expect(server.out).not.toContain('DiscoveryError');
+    expect(server.out).not.toMatch(/^\s+at /m);
+
+    write(root, {
+      'packages/status-admin/dist/ssr.js': "export const render = () => 'admin';\n",
+      'packages/status-admin/dist/views/Index.js': "export default 'admin page';\n",
+    });
+    const built = build(root, '--no-typecheck');
+
+    expect(built.out).toContain('Built dist/client and dist/server');
+    expect(built.code).toBe(0);
+  }, 90_000);
+
+  it('prints another K7 of the Vite step as its own message, without a stack', () => {
+    const root = adminApp({ namespace: 'Bad Name', entry: { client: './client', ssr: './ssr' }, views: './views' });
+    const refused = build(root, '--no-typecheck');
+
+    expect(refused.code).toBe(1);
+    expect(refused.out).toMatch(/^✗ \[marmeon:K7\] status-admin /m);
+    expect(refused.out).not.toContain('DiscoveryError');
+    expect(refused.out).not.toMatch(/^\s+at /m);
+  }, 90_000);
+
+  it('masks a secret that the message quotes from the package.json: the file a package names', () => {
+    const secret = ['s3cr', 'etPw'].join('');
+    const root = adminApp(undefined, {
+      'packages/status-admin/package.json': JSON.stringify({
+        name: 'status-admin',
+        type: 'module',
+        exports: {
+          './client': `./dist/password=${secret}/client.js`,
+          './ssr': './dist/ssr.js',
+          './views/*': './dist/views/*.js',
+        },
+        marmeon: { namespace: 'admin', entry: { client: './client', ssr: './ssr' }, views: './views' },
+      }),
+    });
+    const refused = build(root, '--no-typecheck');
+
+    expect(refused.code).toBe(1);
+    expect(refused.out).toMatch(/^✗ \[marmeon:K7\] status-admin has no file packages\/status-admin\/dist\/password=/m);
+    expect(refused.out).not.toContain(secret);
+  }, 90_000);
+
+  it('does not print the message of a wrapper that only has a K7 as its cause: the secret in it stays masked, through the rethrow', () => {
+    const secret = ['s3cr', 'etPw'].join('');
+    const root = adminApp(undefined, {
+      'vite.config.ts': [
+        "import { marmeon } from '@marmeon/vite';",
+        'const wrapper = {',
+        "  name: 'wrapper',",
+        '  config() {',
+        `    throw new Error('could not reach postgres://app:${secret}@db/app', { cause: new Error('[marmeon:K7] a refusal') });`,
+        '  },',
+        '};',
+        "export default { plugins: [wrapper, marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } })] };",
+      ].join('\n'),
+    });
+    const refused = build(root, '--no-typecheck');
+
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain('could not reach');
+    expect(refused.out).not.toContain(secret);
+    expect(refused.out).toContain('Error: could not reach');
+  }, 90_000);
+});
+
 describe('a build without a package entry', () => {
   it('keeps the chunking and the inputs it had, and writes no marmeon-entries.json', () => {
     const root = app();

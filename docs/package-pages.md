@@ -60,7 +60,7 @@ depend on the conditions in force and come when the build or the server reads th
 
 The app refuses only what it can see to be wrong: a missing `exports` key, a target outside the package or in its root, a name that is no view name,
 a folder below `views` or `lang` that cannot be read, views nested deeper than the limit, a shared namespace. A folder that does not exist yet (the package is not built) lists nothing, and an entry whose file does not exist
-yet is not an error here: the build and the server say so when they need the file.
+yet is not an error here: the build and the server say so when they need the file. The message names the package and the file, and what to do about it ([build packages before the app](package-workspace.md#build-packages-before-the-app)).
 
 ## Components on the app's pages
 

@@ -296,7 +296,7 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
           result.build = {
             outDir: 'dist/server',
             emptyOutDir: true,
-            rolldownOptions: { input: several ? serverInputs(ssrInput, packages, serverEntries) : { ssr: ssrInput } },
+            rolldownOptions: { input: several ? serverInputs(root, ssrInput, packages, serverEntries) : { ssr: ssrInput } },
           };
         } else {
           // `manifest`: the server reads it at start to preload each page's chunks (docs/vite.md#building).

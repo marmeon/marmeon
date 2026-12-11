@@ -26,6 +26,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
+import { isMissingFile, missingEntryError } from './unbuilt.ts';
 import { appOwner, distrust, type Distrust, findLockfile, trustedWay } from './trusted-folders.ts';
 import {
   checkExportKeys,
@@ -229,6 +230,12 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const bound = { app: realRoot(root), limit: workspaceRoot(root), judged };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
 
+  // Judged here, not in `typesEntryOf`: `derive()` reaches that too, and its catch of a DiscoveryError would turn this stop into a later K3.
+  const readTypes = (pkg: PackageInfo, typesEntry: string, subpath: string) => {
+    if (isMissingFile(typesEntry)) throw missingEntryError(pkg, typesEntry, `the types of "${subpath}"`, root);
+
+    return reader.read(typesEntry, pkg);
+  };
   const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
   // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
   // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
@@ -320,7 +327,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
         return moduleIndex(pathToFileURL(jsEntry).href);
       };
 
-      for (const [publicName, location] of reader.read(typesEntry, pkg).exports) {
+      for (const [publicName, location] of readTypes(pkg, typesEntry, subpath).exports) {
         const params = reader.read(location.file, pkg).classes.get(location.name);
         const key = `${location.file}#${location.name}`;
 
@@ -336,7 +343,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
 
       if (refused) throw new DiscoveryError(refused);
       const typesEntry = rootEntry && typesEntryOf(pkg, '.', rootEntry);
-      const entry = typesEntry ? reader.read(typesEntry, pkg) : undefined;
+      const entry = typesEntry ? readTypes(pkg, typesEntry, '.') : undefined;
 
       if (!rootEntry || !entry || !(entry.names.has(provider) || entry.opaque)) {
         throw new DiscoveryError(`${pkg.name} lists provider "${provider}" in package.json, but its entry does not export it.`);

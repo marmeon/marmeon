@@ -254,13 +254,13 @@ function marmeonWithout(smoke: WorkspaceTarget, args: string[]): { status: numbe
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
 
-/** A command that must end with a failure that names `dist/index.d.ts`, the file the package's `types` condition leads to. */
-function failsWithoutDist(smoke: WorkspaceTarget, args: string[], phrase = 'Could not start the application: ENOENT'): void {
+/** A command that must end with a failure that names the package, `dist/index.d.ts` (the file the package's `types` condition leads to) and the command that builds the package. */
+function failsWithoutDist(smoke: WorkspaceTarget, args: string[], phrase = `has no file ${PACKAGE}/dist/index.d.ts`): void {
   const { status, output } = marmeonWithout(smoke, args);
 
-  if (status === 0 || !output.includes(phrase) || !output.includes('dist/index.d.ts'))
+  if (status === 0 || !output.includes(phrase) || !output.includes(`marmeon package:build ${PACKAGE}`))
     throw new SmokeError(
-      `marmeon ${args.join(' ')} without the variable and without dist/ should fail on dist/index.d.ts (exit ${status}):\n${output}`,
+      `marmeon ${args.join(' ')} without the variable and without dist/ should fail on dist/index.d.ts and name the command that builds the package (exit ${status}):\n${output}`,
     );
 }
 
@@ -359,7 +359,7 @@ export async function prove(
 
   // Without dist/: the failures first, then the source.
   failsWithoutDist(smoke, ['migrate']);
-  failsWithoutDist(smoke, ['check', '--only=boot'], 'ENOENT');
+  failsWithoutDist(smoke, ['check', '--only=boot']);
   failsWithoutDist(smoke, ['build']);
   const types = join(app, 'tsconfig.json');
   const tsconfig = readFileSync(types, 'utf8');
