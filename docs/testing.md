@@ -304,7 +304,8 @@ A test app answers errors as production does: a page request that fails gets the
 short message. `debug: true` turns on the development error handling for one test app: the development error page for a page
 request that fails with a 5xx, and the exception and a solution in JSON errors. It shows what went wrong when a test fails with a
 500 you did not expect. The [error handling](errors.md#the-development-error-page) page shows what the development error page
-contains.
+contains. It also lets `/up/ready` say which check fails and why: without it, a red readiness answers `{"status":"failing"}` only
+(see [testing health checks](health.md#testing)).
 
 ## Testing in a browser
 
