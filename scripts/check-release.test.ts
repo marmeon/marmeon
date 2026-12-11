@@ -6340,6 +6340,27 @@ describe('checkCodeqlWorkflow — code scanning', () => {
     expect(problemsOfConfig(`${String.fromCharCode(0xfeff)}${realConfig}`)).toBe('');
   });
 
+  const notRegular = 'codeql.yml: .github/codeql/codeql-config.yml is not a regular file';
+
+  it('refuses a directory in the place of the config file', () => {
+    const directory = repositoryWithCodeql(real, null);
+
+    mkdirSync(join(directory, '.github/codeql/codeql-config.yml'));
+
+    expect(checkCodeqlWorkflow(directory)).toContain(notRegular);
+  });
+
+  it.skipIf(spawnSync('mkfifo', ['--help'], { stdio: 'ignore' }).error !== undefined)(
+    'refuses a FIFO in the place of the config file without blocking',
+    () => {
+      const directory = repositoryWithCodeql(real, null);
+
+      expect(spawnSync('mkfifo', [join(directory, '.github/codeql/codeql-config.yml')]).status).toBe(0);
+      expect(checkCodeqlWorkflow(directory)).toContain(notRegular);
+    },
+    20_000,
+  );
+
   it('wants the config file, with the security-extended suite', () => {
     expect(checkCodeqlWorkflow(repositoryWithCodeql(real, null)).join()).toContain('codeql-config.yml is missing');
     expect(
@@ -6899,6 +6920,24 @@ describe('checkWorkflowFiles — the known workflow files', () => {
 
     expect(check(directory).filter((problem) => problem === wanted)).toHaveLength(1);
   });
+
+  const hasMkfifo = spawnSync('mkfifo', ['--help'], { stdio: 'ignore' }).error === undefined;
+
+  it.skipIf(!hasMkfifo).each(Object.keys(WORKFLOW_CHECKS))(
+    'is part of check(): a FIFO in the place of %s does not block, and is named once',
+    (name) => {
+      const directory = repositoryOfPackages('0.1.2');
+      const file = join(directory, '.github', 'workflows', name);
+
+      mkdirSync(join(directory, '.github', 'workflows'), { recursive: true });
+      rmSync(file, { force: true });
+      expect(spawnSync('mkfifo', [file]).status).toBe(0);
+      const wanted = `.github/workflows/${name}: not a regular file (a symlink or a directory)`;
+
+      expect(check(directory).filter((problem) => problem === wanted)).toHaveLength(1);
+    },
+    20_000,
+  );
 
   it('is part of check(): an unknown workflow file is named', () => {
     const directory = repositoryOfPackages('0.1.2', { '.github/workflows/evil.yml': evil });

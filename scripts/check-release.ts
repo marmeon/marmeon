@@ -12,7 +12,7 @@
  * Each rule in full: CONTRIBUTING.md, "Pull requests and releases".
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { frameworkPackages, type FrameworkPackage } from './packages.ts';
@@ -1151,14 +1151,41 @@ export function releaseTreeProblems(where: string, tree: YamlMap, nvmrc: string 
   return problems;
 }
 
+/**
+ * The text of the regular file at `file`: opened once, checked with `fstat` on the descriptor it was opened as and read through it, so
+ * the file cannot change between the check and the read. `null` for a file that is not there (also a parent that is a file),
+ * `undefined` for anything else that is not a regular file (a directory, a FIFO); the open does not block on a FIFO. Every other error
+ * (EACCES …) is thrown: a check that cannot read its file does not pass it.
+ */
+export function readRegularFile(file: string): string | null | undefined {
+  let descriptor: number;
+
+  try {
+    descriptor = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw error;
+  }
+
+  try {
+    return fstatSync(descriptor).isFile() ? readFileSync(descriptor, 'utf8') : undefined;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 /** 4 · the release workflow. */
 export function checkWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/release.yml');
 
-  if (!existsSync(file)) return ['.github/workflows/release.yml is missing'];
+  const source = readRegularFile(file);
+
+  if (source === null) return ['.github/workflows/release.yml is missing'];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const workflow = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const workflow = yamlText(source);
   const code = codeOf(workflow); // comments say what must not happen — read only the YAML
   const where = 'release.yml';
   const problems: string[] = textProblems(where, workflow);
@@ -2877,10 +2904,12 @@ export function canaryTreeProblems(where: string, tree: YamlMap): string[] {
 export function checkCiWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/ci.yml');
 
-  if (!existsSync(file)) return ['.github/workflows/ci.yml is missing'];
+  const source = readRegularFile(file);
+
+  if (source === null) return ['.github/workflows/ci.yml is missing'];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const text = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const text = yamlText(source);
   const code = codeOf(text);
   const keys = blank(code);
   const problems: string[] = textProblems('ci.yml', text, true);
@@ -3030,10 +3059,12 @@ export function checkLabelWorkflow(repository: string): string[] {
   const where = 'pr-label.yml';
   const file = join(repository, '.github/workflows/pr-label.yml');
 
-  if (!existsSync(file)) return [`${where}: .github/workflows/pr-label.yml is missing`];
+  const source = readRegularFile(file);
+
+  if (source === null) return [`${where}: .github/workflows/pr-label.yml is missing`];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const text = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const text = yamlText(source);
   const problems: string[] = textProblems(where, text);
   const refusal = readWorkflow(where, text);
 
@@ -3149,10 +3180,12 @@ export function checkCanaryWorkflow(repository: string): string[] {
   const where = 'kysely-canary.yml';
   const file = join(repository, '.github/workflows/kysely-canary.yml');
 
-  if (!existsSync(file)) return [`${where}: .github/workflows/kysely-canary.yml is missing`];
+  const source = readRegularFile(file);
+
+  if (source === null) return [`${where}: .github/workflows/kysely-canary.yml is missing`];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const text = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const text = yamlText(source);
   const problems: string[] = textProblems(where, text);
   const refusal = readWorkflow(where, text);
 
@@ -3894,10 +3927,12 @@ export function checkCodeqlWorkflow(repository: string): string[] {
   const where = 'codeql.yml';
   const file = join(repository, '.github/workflows/codeql.yml');
 
-  if (!existsSync(file)) return [`${where}: .github/workflows/codeql.yml is missing`];
+  const source = readRegularFile(file);
+
+  if (source === null) return [`${where}: .github/workflows/codeql.yml is missing`];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const text = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const text = yamlText(source);
   const problems: string[] = nonAsciiProblems(where, text);
   const code = yamlLines(text).join('\n');
 
@@ -4022,9 +4057,12 @@ export function checkCodeqlWorkflow(repository: string): string[] {
 
   const config = join(repository, '.github/codeql/codeql-config.yml');
 
-  if (!existsSync(config)) problems.push(`${where}: .github/codeql/codeql-config.yml is missing`);
+  const configSource = readRegularFile(config);
+
+  if (configSource === null) problems.push(`${where}: .github/codeql/codeql-config.yml is missing`);
+  else if (configSource === undefined) problems.push(`${where}: .github/codeql/codeql-config.yml is not a regular file`);
   else {
-    const configText = yamlText(readFileSync(config, 'utf8'));
+    const configText = yamlText(configSource);
 
     problems.push(...nonAsciiProblems('codeql-config.yml', configText));
     problems.push(...configProblems(yamlLines(configText)));
@@ -4089,10 +4127,12 @@ export function checkScorecardWorkflow(repository: string): string[] {
   const where = 'scorecard.yml';
   const file = join(repository, '.github/workflows/scorecard.yml');
 
-  if (!existsSync(file)) return [`${where}: .github/workflows/scorecard.yml is missing`];
+  const source = readRegularFile(file);
+
+  if (source === null) return [`${where}: .github/workflows/scorecard.yml is missing`];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const text = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const text = yamlText(source);
   const ascii = nonAsciiProblems(where, text);
   const shape = shapeOf(text);
 
@@ -4114,10 +4154,12 @@ export function checkApiLabelWorkflow(repository: string): string[] {
   const where = 'api-label.yml';
   const file = join(repository, '.github/workflows/api-label.yml');
 
-  if (!existsSync(file)) return [`${where}: .github/workflows/api-label.yml is missing`];
+  const source = readRegularFile(file);
+
+  if (source === null) return [`${where}: .github/workflows/api-label.yml is missing`];
   // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
-  if (!statSync(file).isFile()) return [];
-  const text = yamlText(readFileSync(file, 'utf8'));
+  if (source === undefined) return [];
+  const text = yamlText(source);
   const problems: string[] = textProblems(where, text);
   const refusal = readWorkflow(where, text);
 
