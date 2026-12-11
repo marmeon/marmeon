@@ -12,7 +12,7 @@
  * Each rule in full: CONTRIBUTING.md, "Pull requests and releases".
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { frameworkPackages, type FrameworkPackage } from './packages.ts';
@@ -590,10 +590,15 @@ export function checkWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/release.yml');
 
   if (!existsSync(file)) return ['.github/workflows/release.yml is missing'];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const workflow = yamlText(readFileSync(file, 'utf8'));
   const code = codeOf(workflow); // comments say what must not happen — read only the YAML
   const where = 'release.yml';
   const problems: string[] = textProblems(where, workflow);
+  const refusal = readWorkflow(where, workflow);
+
+  if (typeof refusal === 'string') problems.push(refusal);
 
   if (hidesKeys(code))
     problems.push(`${where}: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text`);
@@ -1352,7 +1357,7 @@ export function checkWorkflow(repository: string): string[] {
   if (releaseName === undefined && /github\.token/.test(code))
     problems.push(`${where}: github.token without a release job — only the tag and draft steps after the staging get it`);
 
-  return problems;
+  return [...new Set(problems)];
 }
 
 /** 5 · `scripts/npm-trust.sh`. */
@@ -1555,10 +1560,15 @@ export function checkCiWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/ci.yml');
 
   if (!existsSync(file)) return ['.github/workflows/ci.yml is missing'];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const text = yamlText(readFileSync(file, 'utf8'));
   const code = codeOf(text);
   const keys = blank(code);
   const problems: string[] = textProblems('ci.yml', text, true);
+  const refusal = readWorkflow('ci.yml', text, true);
+
+  if (typeof refusal === 'string') problems.push(refusal);
 
   for (const [, action] of keys.matchAll(/["']?\buses["']?\s*:\s*["']?([^\s"']+)/g)) {
     if (!/@[0-9a-f]{40}$/.test(action!))
@@ -1692,7 +1702,7 @@ export function checkCiWorkflow(repository: string): string[] {
       );
   }
 
-  return problems;
+  return [...new Set(problems)];
 }
 
 /** The pull request label check: its shape (it runs untrusted code, so it holds no token) and the label list. */
@@ -1701,8 +1711,13 @@ export function checkLabelWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/pr-label.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/pr-label.yml is missing`];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const text = yamlText(readFileSync(file, 'utf8'));
   const problems: string[] = textProblems(where, text);
+  const refusal = readWorkflow(where, text);
+
+  if (typeof refusal === 'string') problems.push(refusal);
   const code = codeOf(text);
   const keys = blank(code);
 
@@ -1763,7 +1778,7 @@ export function checkLabelWorkflow(repository: string): string[] {
   if (listed !== wanted)
     problems.push(`${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`);
 
-  return problems;
+  return [...new Set(problems)];
 }
 
 /** Whether a workflow spells a key a reader cannot match as text: an explicit `? key` or an escaped quoted key (`"id\\x2dtoken"`). */
@@ -1808,8 +1823,13 @@ export function checkCanaryWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/kysely-canary.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/kysely-canary.yml is missing`];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const text = yamlText(readFileSync(file, 'utf8'));
   const problems: string[] = textProblems(where, text);
+  const refusal = readWorkflow(where, text);
+
+  if (typeof refusal === 'string') problems.push(refusal);
   const code = codeOf(text);
   const keys = blank(code);
 
@@ -1911,7 +1931,7 @@ export function checkCanaryWorkflow(repository: string): string[] {
     );
   }
 
-  return problems;
+  return [...new Set(problems)];
 }
 
 /**
@@ -1980,7 +2000,7 @@ function maskShas(line: string): string {
 }
 
 /** A workflow's text as YAML reads it: one leading BOM dropped, every CRLF a line feed. What stays (a lone CR, a later BOM) is for the checks to refuse. */
-function yamlText(text: string): string {
+export function yamlText(text: string): string {
   return text.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
 }
 
@@ -2059,6 +2079,298 @@ export function blank(text: string): string {
   }
 
   return lines.join('\n');
+}
+
+/**
+ * A leaf: the value of a `key: value` line as the file has it (quotes stay, a comment is gone), a block scalar's body (`block`),
+ * a port item such as `8080:80` under `ports`, or `''` for a `key:` with nothing below it. `line` is 1-based.
+ */
+export interface YamlScalar {
+  readonly kind: 'scalar';
+  readonly raw: string;
+  readonly block: boolean;
+  readonly line: number;
+}
+
+export interface YamlMap {
+  readonly kind: 'map';
+  readonly entries: ReadonlyMap<string, YamlNode>;
+  readonly line: number;
+}
+
+export interface YamlList {
+  readonly kind: 'list';
+  readonly items: readonly YamlNode[];
+  readonly line: number;
+}
+
+export type YamlNode = YamlScalar | YamlMap | YamlList;
+
+/** What the reader refuses: the 1-based line and why. */
+class WorkflowRefusal extends Error {
+  readonly line: number;
+  readonly reason: string;
+
+  constructor(line: number, reason: string) {
+    super(reason);
+    this.line = line;
+    this.reason = reason;
+  }
+}
+
+const KEY_LINE = /^([\w-]+):(?: (\S.*))?$/;
+const PORT_ITEM = /^(?:\d{1,3}(?:\.\d{1,3}){3}:)?\d+(?::\d+)?$/;
+const FLOW_LIST = /^\[[\w.-]+(?:, [\w.-]+)*\]$/;
+const SINGLE_QUOTED = /^'(?:[^']|'')*'$/;
+
+const indentOf = (line: string): number => line.length - line.replace(/^ +/, '').length;
+/** A line's text without its indent and trailing spaces: ASCII spaces only, so a no-break space stays and fails the reader. */
+const textOf = (line: string): string => line.replace(/^ +/, '').replace(/ +$/, '');
+const isItem = (text: string): boolean => text === '-' || text.startsWith('- ');
+
+/**
+ * A workflow as a tree, read exactly as far as the subset the rules allow: a map of `key: value` lines (one space after the colon,
+ * plain keys) nested by indentation, lists of `- key: value` items (and of ports such as `- 8080:80`), and the block scalars
+ * `run: |` and `options: >-`. Everything else is refused with its line: a tab, a duplicate key (in any case), a line deeper than the
+ * `key: value` before it, a line between two levels, a quoted key, an anchor, a tag, a flow mapping other than `{}`, a
+ * double-quoted value, a document marker. So a rule never reads a workflow differently from the YAML parser that runs it. A blank
+ * or comment line ({@link codeOf}) ends no map or list; a comment line less deep than a block scalar's body ends the block, as in YAML. The text of a tree that reads is also held to {@link textProblems}
+ * (line breaks and spaces YAML reads differently, a `#` that may not be a comment), `allowOptionsScalar` (true for `ci.yml` only) also allows the `options: >-` block scalars of its service containers. The caller passes
+ * the text through {@link yamlText} first.
+ *
+ * @returns the root map, or the refusal as a problem
+ */
+export function readWorkflow(where: string, text: string, allowOptionsScalar = false): YamlMap | string {
+  const lines = codeOf(text).split('\n');
+  const original = text.split('\n');
+  let next = 0;
+
+  function refuse(index: number, reason: string): never {
+    throw new WorkflowRefusal(index + 1, reason);
+  }
+
+  /** The next line with content: its index, its column, and its text without the indent and the trailing spaces. */
+  function peek(): { index: number; column: number; text: string } | undefined {
+    let index = next;
+
+    while (index < lines.length && /^ *$/.test(lines[index]!)) index++;
+    if (index >= lines.length) return undefined;
+    const line = lines[index]!;
+
+    if (line.includes('\t')) refuse(index, 'a tab (indent with spaces)');
+
+    return { index, column: indentOf(line), text: textOf(line) };
+  }
+
+  function scalar(key: string, value: string, column: number, index: number): YamlScalar {
+    if ((key === 'run' && ['|', '|-', '|+'].includes(value)) || (key === 'options' && value === '>-')) {
+      const body: string[] = [];
+      let indent: number | undefined;
+      let at = index + 1;
+
+      for (; at < lines.length; at++) {
+        const line = lines[at]!;
+
+        if (/^ *$/.test(line)) {
+          // A comment line (blank once the comments are gone) less deep than the body ends the block, as in YAML.
+          const depth = indentOf(original[at]!);
+
+          if (!/^ *$/.test(original[at]!) && (indent === undefined ? depth <= column : depth < indent)) break;
+          body.push('');
+          continue;
+        }
+
+        const depth = indentOf(line);
+
+        if (depth <= column) break;
+        indent ??= depth;
+
+        if (depth < indent) refuse(at, 'a block scalar line less indented than its first line');
+        body.push(line.slice(indent));
+      }
+
+      if (indent === undefined) refuse(index, 'an empty block scalar');
+      next = at;
+
+      return { kind: 'scalar', raw: body.join('\n').replace(/\n+$/, ''), block: true, line: index + 1 };
+    }
+
+    if (/^[|>"&*!%@`{[\]},#?']/.test(value) || isItem(value)) {
+      if (value !== '{}' && !FLOW_LIST.test(value) && !SINGLE_QUOTED.test(value))
+        refuse(
+          index,
+          `the value ${value} (a block scalar other than "run: |" or "options: >-", a double-quoted value, an anchor, an alias, a tag, a flow mapping or a flow list of more than plain words, an unclosed quote)`,
+        );
+    } else if (/: |:$/.test(value)) {
+      refuse(index, `the plain value ${value} holds a colon that ends a key`);
+    }
+
+    return { kind: 'scalar', raw: value, block: false, line: index + 1 };
+  }
+
+  function entry(entries: Map<string, YamlNode>, column: number, index: number, rest: string): void {
+    const found = KEY_LINE.exec(rest);
+
+    if (!found)
+      refuse(
+        index,
+        `the line "${rest}" is no "key: value" (a plain key, one space after the colon) nor a port item under a list`,
+      );
+    const key = found[1]!;
+    const known = [...entries.keys()].find((each) => each.toLowerCase() === key.toLowerCase());
+
+    if (known !== undefined)
+      refuse(index, `a duplicate key "${key}"${known === key ? '' : ` (the key "${known}" is there already)`}`);
+    next = index + 1;
+
+    if (found[2] === undefined) {
+      const below = peek();
+
+      if (below && below.column > column) entries.set(key, isItem(below.text) ? list(below.column, key) : mapAt(below.column));
+      else if (below && below.column === column && isItem(below.text)) entries.set(key, list(column, key));
+      else entries.set(key, { kind: 'scalar', raw: '', block: false, line: index + 1 });
+
+      return;
+    }
+
+    entries.set(key, scalar(key, found[2].trimEnd(), column, index));
+    const below = peek();
+
+    if (below && below.column > column) refuse(below.index, 'a line deeper than the "key: value" before it');
+  }
+
+  function mapAt(column: number, entries: Map<string, YamlNode> = new Map(), line?: number): YamlMap {
+    const first = line ?? peek()!.index + 1;
+
+    for (;;) {
+      const row = peek();
+
+      if (!row || row.column < column) break;
+      if (row.column > column) refuse(row.index, 'a line indented between two levels');
+      if (isItem(row.text)) refuse(row.index, 'a list item where a key belongs');
+      entry(entries, column, row.index, row.text);
+    }
+
+    return { kind: 'map', entries, line: first };
+  }
+
+  function list(column: number, key: string): YamlList {
+    const items: YamlNode[] = [];
+    const first = peek()!.index + 1;
+
+    for (;;) {
+      const row = peek();
+
+      if (!row || row.column < column) break;
+      if (row.column > column) refuse(row.index, 'a line indented between two levels');
+      if (!isItem(row.text)) break;
+      if (row.text === '-') refuse(row.index, 'a list item with nothing after the dash');
+      const rest = row.text.slice(2);
+
+      if (rest.startsWith(' ')) refuse(row.index, 'more than one space after the dash of a list item');
+      next = row.index + 1;
+
+      if (key === 'ports') {
+        if (!PORT_ITEM.test(rest)) refuse(row.index, `the item "${rest}" under ports is no port such as 8080:80`);
+
+        items.push({ kind: 'scalar', raw: rest, block: false, line: row.index + 1 });
+        const below = peek();
+
+        if (below && below.column > column) refuse(below.index, 'a line deeper than the list item before it');
+        continue;
+      }
+
+      if (!KEY_LINE.test(rest)) refuse(row.index, `a list item "${rest}" that is neither "key: value" nor a port`);
+      const entries = new Map<string, YamlNode>();
+
+      entry(entries, column + 2, row.index, rest);
+      items.push(mapAt(column + 2, entries, row.index + 1));
+    }
+
+    return { kind: 'list', items, line: first };
+  }
+
+  try {
+    const first = peek();
+
+    if (!first) refuse(0, 'a file with no key');
+    if (first.column !== 0) refuse(first.index, 'the file does not start in column 0');
+    if (isItem(first.text)) refuse(first.index, 'a list at the root (a workflow is a map)');
+
+    const tree = mapAt(0);
+
+    return textProblems(where, text, allowOptionsScalar)[0] ?? tree;
+  } catch (error) {
+    if (!(error instanceof WorkflowRefusal)) throw error;
+
+    return `${where}:${error.line}: ${error.reason} — the checks read a workflow as a small subset of YAML (one "key: value" per line, nested by indentation) and refuse what lies outside it`;
+  }
+}
+
+/** The entries of a map node, or `undefined` for a scalar, a list or nothing. */
+export function mapOf(node: YamlNode | undefined): ReadonlyMap<string, YamlNode> | undefined {
+  return node?.kind === 'map' ? node.entries : undefined;
+}
+
+/** The text of a one-line value, or `undefined` for a block scalar, a map, a list or nothing. */
+export function valueOf(node: YamlNode | undefined): string | undefined {
+  return node?.kind === 'scalar' && !node.block ? node.raw : undefined;
+}
+
+/** The items of a list node, or `undefined` for anything else. */
+export function listOf(node: YamlNode | undefined): readonly YamlNode[] | undefined {
+  return node?.kind === 'list' ? node.items : undefined;
+}
+
+/** The trimmed, non-empty lines of the step's own `run`, or `undefined` when it has none. */
+export function scriptOf(step: YamlMap): string[] | undefined {
+  const run = step.entries.get('run');
+
+  if (run?.kind !== 'scalar') return undefined;
+
+  return run.raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+}
+
+/** The keys of `map` against an allow-list (`allowed`) and the keys that must be there (`required`, all of them by default). */
+export function keyProblems(
+  where: string,
+  what: string,
+  map: YamlMap,
+  allowed: readonly string[],
+  why: string,
+  required: readonly string[] = allowed,
+): string[] {
+  return [
+    ...[...map.entries.keys()]
+      .filter((key) => !allowed.includes(key))
+      .map((key) => `${where}: ${what} has "${key}" — only ${allowed.join(', ')}: ${why}`),
+    ...required.filter((key) => !map.entries.has(key)).map((key) => `${where}: ${what} lacks "${key}" — ${why}`),
+  ];
+}
+
+/** The keys of `map` exactly those of `wanted`, each with its value as written (`raw`). */
+export function exactProblems(
+  where: string,
+  what: string,
+  map: YamlMap,
+  wanted: Readonly<Record<string, string>>,
+  why: string,
+): string[] {
+  return [
+    ...keyProblems(where, what, map, Object.keys(wanted), why),
+    ...Object.entries(wanted).flatMap(([key, value]) => {
+      const node = map.entries.get(key);
+
+      return node === undefined || (node.kind === 'scalar' && node.raw === value)
+        ? []
+        : [
+            `${where}: ${what} sets ${key} to ${node.kind === 'scalar' ? `"${node.raw}"` : `a ${node.kind}`}, not "${value}": ${why}`,
+          ];
+    }),
+  ];
 }
 
 /** A quote or a `[` a line opens and does not close. */
@@ -2240,6 +2552,8 @@ export function checkCodeqlWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/codeql.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/codeql.yml is missing`];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const text = yamlText(readFileSync(file, 'utf8'));
   const problems: string[] = nonAsciiProblems(where, text);
   const code = yamlLines(text).join('\n');
@@ -2433,6 +2747,8 @@ export function checkScorecardWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/scorecard.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/scorecard.yml is missing`];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const text = yamlText(readFileSync(file, 'utf8'));
   const ascii = nonAsciiProblems(where, text);
   const shape = shapeOf(text);
@@ -2452,8 +2768,13 @@ export function checkApiLabelWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/api-label.yml');
 
   if (!existsSync(file)) return [`${where}: .github/workflows/api-label.yml is missing`];
+  // A directory or other non-file here is reported by checkWorkflowFiles; reading it would throw.
+  if (!statSync(file).isFile()) return [];
   const text = yamlText(readFileSync(file, 'utf8'));
   const problems: string[] = textProblems(where, text);
+  const refusal = readWorkflow(where, text);
+
+  if (typeof refusal === 'string') problems.push(refusal);
   const code = codeOf(text);
   const keys = blank(code);
 
@@ -2575,7 +2896,7 @@ export function checkApiLabelWorkflow(repository: string): string[] {
     }
   }
 
-  return problems;
+  return [...new Set(problems)];
 }
 
 /** `.github/release.yml` is what the release rules generate. */
@@ -2626,6 +2947,40 @@ function actionlint(repository: string): string | undefined {
   return result.status === 0 ? '' : (result.stdout + result.stderr).trim();
 }
 
+/**
+ * The workflow files `.github/workflows/` may hold, each with the check that reads it. A check reports nothing for a file that is no
+ * regular file (a directory, say): {@link checkWorkflowFiles} reports it in the same `check()` run.
+ */
+export const WORKFLOW_CHECKS: Readonly<Record<string, (repository: string) => string[]>> = {
+  'release.yml': checkWorkflow,
+  'ci.yml': checkCiWorkflow,
+  'pr-label.yml': checkLabelWorkflow,
+  'api-label.yml': checkApiLabelWorkflow,
+  'kysely-canary.yml': checkCanaryWorkflow,
+  'codeql.yml': checkCodeqlWorkflow,
+  'scorecard.yml': checkScorecardWorkflow,
+};
+
+/**
+ * Refuses everything in `.github/workflows/` that is not a regular file named in {@link WORKFLOW_CHECKS}. GitHub runs every `.yml`
+ * and `.yaml` file; which other names it skips (the case of the extension, hidden files) is not documented, so any other name is
+ * refused, a local `.DS_Store` too. A known name that is a directory or a symlink is refused as well.
+ */
+export function checkWorkflowFiles(repository: string): string[] {
+  const directory = join(repository, '.github', 'workflows');
+
+  if (!existsSync(directory)) return [];
+
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => !Object.hasOwn(WORKFLOW_CHECKS, entry.name) || !entry.isFile())
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((entry) =>
+      Object.hasOwn(WORKFLOW_CHECKS, entry.name)
+        ? `.github/workflows/${entry.name}: not a regular file (a symlink or a directory)`
+        : `.github/workflows/${entry.name}: not a workflow check-release knows — GitHub runs every .yml and .yaml file here, and it is not documented which other names it skips (a local .DS_Store counts); a new workflow gets its check in WORKFLOW_CHECKS first, anything else goes out of the folder`,
+    );
+}
+
 export function check(repository: string = root): string[] {
   const packages = frameworkPackages(repository);
 
@@ -2634,13 +2989,8 @@ export function check(repository: string = root): string[] {
     ...checkPackageNames(packages),
     ...checkPublishConfig(packages),
     ...checkChangelogs(repository, packages),
-    ...checkWorkflow(repository),
-    ...checkCiWorkflow(repository),
-    ...checkLabelWorkflow(repository),
-    ...checkApiLabelWorkflow(repository),
-    ...checkCanaryWorkflow(repository),
-    ...checkCodeqlWorkflow(repository),
-    ...checkScorecardWorkflow(repository),
+    ...Object.values(WORKFLOW_CHECKS).flatMap((run) => run(repository)),
+    ...checkWorkflowFiles(repository),
     ...checkReleaseConfig(repository),
     ...checkTrust(repository),
     ...checkUpgrading(repository, UPGRADING_ANCHORS, packages[0]?.manifest.version, listsHardening(repository, packages)),
