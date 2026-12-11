@@ -10,7 +10,7 @@ import {
   type PackageSurface,
   packageSurfaces,
 } from '@marmeon/core/internal';
-import { normalizePath, type Plugin } from 'vite';
+import { normalizePath, type Plugin, type Rolldown } from 'vite';
 
 /** A template carrying this comment is a package's own document: the plugin injects no app client into it. */
 export const PACKAGE_ENTRY_MARK = '<!--marmeon:package-entry-->';
@@ -37,16 +37,14 @@ export function uiPackages(root: string, conditions: readonly string[]): readonl
   return packageSurfaces({ root, conditions });
 }
 
-/** The files and folders of the packages that get the app's plugin chain: names, real directories, client entries. */
+/** The names and real directories of the packages that get the app's plugin chain. */
 export function uiPackageSettings(packages: readonly PackageSurface[]): {
   names: string[];
   directories: string[];
-  clientEntries: string[];
 } {
   return {
     names: packages.map((surface) => surface.package),
     directories: packages.map((surface) => surface.dir),
-    clientEntries: packages.flatMap((surface) => (surface.entry === undefined ? [] : [surface.entry.client])),
   };
 }
 
@@ -104,6 +102,61 @@ export function packagePages(packages: () => readonly PackageSurface[]): Plugin 
       }
 
       return `export default {\n${entries.join('\n')}\n};\n`;
+    },
+  };
+}
+
+/**
+ * Has Vite's dependency scan in development follow the client entry and views of each package with an entry, starting from the
+ * app's client entry (docs/vite.md#packages-with-pages-or-components).
+ */
+export function packageScan(clientEntry: string, packages: () => readonly PackageSurface[]): Rolldown.Plugin {
+  const entry = normalizePath(clientEntry);
+  let entryReal: string | undefined;
+  let targets: Set<string> | undefined;
+  const isEntry = (id: string): boolean => {
+    if (normalizePath(id) === entry) return true;
+
+    try {
+      entryReal ??= normalizePath(realpathSync.native(clientEntry));
+
+      return normalizePath(realpathSync.native(id)) === entryReal;
+    } catch {
+      return false;
+    }
+  };
+
+  return {
+    name: 'marmeon:package-scan',
+    transform(code, id) {
+      if (!isEntry(id)) return undefined;
+      const found = new Set<string>();
+
+      for (const surface of packages()) {
+        if (surface.entry === undefined) continue;
+
+        for (const file of [surface.entry.client, ...Object.values(surface.views)]) {
+          try {
+            const real = realpathSync.native(file);
+
+            // A file that has turned into a link out of the package must not have the scan read app code; `virtual:marmeon/pages/<namespace>` reports it.
+            if (isInside(surface.dir, real) && belongsTo(surface.dir, real)) found.add(normalizePath(real));
+          } catch {
+            // Unreadable: left out, the page module reports it.
+          }
+        }
+      }
+
+      targets = found;
+      if (found.size === 0) return undefined;
+
+      return { code: `${code}\n${[...found].map((file) => `import ${codeString(file)};`).join('\n')}\n` };
+    },
+    resolveId(source, importer) {
+      // Vite's scan externalizes an absolute path that resolves to itself, so it would not follow these imports.
+      if (importer !== undefined && isEntry(importer) && targets?.has(source)) return { id: source };
+
+      return undefined;
     },
   };
 }

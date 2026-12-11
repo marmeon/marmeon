@@ -12,7 +12,6 @@ import {
 import {
   defaultClientConditions,
   defaultServerConditions,
-  normalizePath,
   searchForWorkspaceRoot,
   type Plugin,
   type Rolldown,
@@ -27,6 +26,7 @@ import {
   clientInputs,
   entriesFile,
   entryPackages,
+  packageScan,
   packagePages,
   serverInputs,
   uiPackages,
@@ -48,11 +48,6 @@ export const PLUGIN_NAME = 'marmeon';
 
 /** Vite's default `server.fs.deny`. A list of its own replaces this one rather than extending it, so ours has to repeat it. */
 const VITE_DEFAULT_DENY = ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**'];
-
-/** A path as a glob that matches only itself: Vite reads `optimizeDeps.entries` as globs, in which `[`, `(` or `{` in a folder's name would match nothing. */
-function globLiteral(path: string): string {
-  return normalizePath(path).replace(/[\\[\]{}()*?!+@|"]/g, (char) => (char === '\\' ? '?' : `\\${char}`));
-}
 
 /** What the dev server must never serve, even to a client that reaches it over the network: storage, databases, build output. */
 function privateFiles(root: string): string[] {
@@ -267,11 +262,16 @@ export function marmeon(options: MarmeonOptions = {}): Plugin[] {
       if (packages.length > 0 && !options.test) result.ssr!.noExternal = ui.names;
       if (command === 'serve' && !options.test) {
         // Vite scans index.html as written, which lacks the client entry and the devtools' bar: found only on the first request,
-        // each re-bundling reloads the page (a 504 "Outdated Optimize Dep").
+        // each re-bundling reloads the page (a 504 "Outdated Optimize Dep"). A package's modules are excluded, so the scan stops at
+        // them; it follows their client entry and views from the app's client entry instead (`packageScan`), because Vite drops
+        // entries that lie under a `dist` folder.
         result.optimizeDeps = {
-          entries: [entries.client, ...ui.clientEntries.map(globLiteral), ...PAGES],
+          entries: [entries.client, ...PAGES],
           include: installedModules(root, PREBUNDLED),
           ...(packages.length > 0 ? { exclude: ui.names } : {}),
+          ...(entryPackages(packages).length > 0
+            ? { rolldownOptions: { plugins: [packageScan(resolve(root, entries.client), () => packages)] } }
+            : {}),
         };
       }
 
