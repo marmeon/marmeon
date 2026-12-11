@@ -176,6 +176,8 @@ export interface FeatureHost {
   foreign(response: Response): boolean;
   /** Fires the flash messages that arrived (each once). */
   flushFlash(): void;
+  /** Fires the flash messages that arrived — unless a visit is under way or a page is drawing: then with the page that lands. */
+  flushFlashWhenIdle(): void;
   /** What a feature has under way changed (`pending` hook): who follows `navigator.visiting` and `isPending` reads again. */
   pendingChanged(): void;
   /** A visit — of the page (`from` undefined) or of a layer. */

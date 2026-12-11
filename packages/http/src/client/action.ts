@@ -95,6 +95,11 @@ export interface ActionHost {
   leaveFor(location: string): void;
   /** A write succeeded: pages fetched ahead are out of date. */
   changed(): void;
+  /**
+   * Goes to where its controller redirected (`onRedirect: 'visit'`); resolves once that visit ended — its page on screen,
+   * refused, failed or overtaken. The browser can take over (a full load: a new build, another origin, a 409 with a location):
+   * then nothing fires.
+   */
   visit(url: string): Promise<unknown>;
   /** The request of an action: URL, headers (XSRF for a write) and body. */
   request(
@@ -104,7 +109,7 @@ export interface ActionHost {
   ): { url: string; headers: Record<string, string>; body?: BodyInit };
   /** Asks the user: whether to send it. */
   confirm(confirm: Confirm): Promise<boolean>;
-  /** The flash messages its answer delivered: they fire, once each. */
+  /** The flash messages its answer delivered: they fire, once each — while a visit is under way, with the page it lands. */
   flash(messages: readonly FlashMessage[]): void;
 }
 
@@ -235,9 +240,10 @@ export class Actions {
       if (method !== 'get') this.#host.changed();
       // Its patches reconciled with the server's props — the submission stays listed until they are (no gap for a ghost row).
       await reconcile(applied, listOf(options.reload));
-      // Its flash messages — delivered with its answer, fired once what it reloads is on screen.
-      if (!this.#host.left) this.#host.flash(outcome.flash);
       if (outcome.kind === 'redirect' && onRedirect === 'visit' && !this.#host.left) await this.#host.visit(outcome.redirect);
+      // Its flash messages — delivered with its answer: fired once what it reloads, and the page its redirect lands, is on screen —
+      // or at once on the page that stays, when that visit is refused or fails.
+      if (!this.#host.left) this.#host.flash(outcome.flash);
 
       return outcome;
     } catch (error) {

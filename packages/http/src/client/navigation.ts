@@ -485,6 +485,7 @@ export class Navigator {
       fetchPage: (url, headers, signal) => this.#fetchPage(url, headers, signal),
       foreign: (response) => isForeign(response, this.#core.window),
       flushFlash: () => this.#flushFlash(),
+      flushFlashWhenIdle: () => this.#flushFlashWhenIdle(),
       pendingChanged: () => notify(this.#visitingListeners),
       visit: (from, url, visitOptions) => this.#visit(from, url, visitOptions),
       show: (page, history, showOptions) => this.#show(page, history, showOptions),
@@ -1352,7 +1353,7 @@ export class Navigator {
       this.#background.delete(controller);
       // Messages of an answer that did not land (moved on meanwhile, a failure page): they were taken — they fire anyway, once no
       // newer visit is under way or drawing (its page is not on screen yet: its messages wait for it, and its draw flushes them).
-      if (this.#inFlight === undefined && this.#drawing === undefined) this.#flushFlash();
+      this.#flushFlashWhenIdle();
       events.emit('finish', callbacks.onFinish, visit);
     }
   }
@@ -1549,6 +1550,11 @@ export class Navigator {
   #flushFlash(): void {
     if (this.#core.inbox.length === 0 || this.#core.left) return;
     this.#core.flash.deliver(this.#core.inbox.splice(0));
+  }
+
+  // A visit or a draw under way: its draw, or its end, fires them instead.
+  #flushFlashWhenIdle(): void {
+    if (this.#inFlight === undefined && this.#drawing === undefined) this.#flushFlash();
   }
 
   /**
