@@ -14,6 +14,8 @@ import { LATE_FAILURE, MarmeonDriver, releasedOpen } from './driver.ts';
 interface Stub {
   readonly marmeon: MarmeonDriver;
   readonly sent: string[];
+  /** How often the inner driver handed out a connection. */
+  readonly acquired: number;
   readonly released: DatabaseConnection[];
   /** What a statement of this text answers with instead of succeeding. */
   readonly fail: Map<string, unknown>;
@@ -28,7 +30,7 @@ function stub(): Stub {
   const fail = new Map<string, unknown>();
   const released: DatabaseConnection[] = [];
   const discarded: DatabaseConnection[] = [];
-  const state = { rollbackFails: false, commitAborts: false };
+  const state = { rollbackFails: false, commitAborts: false, acquired: 0 };
   const connection: DatabaseConnection = {
     executeQuery: async (query: CompiledQuery) => {
       sent.push(query.sql);
@@ -40,7 +42,11 @@ function stub(): Stub {
   } as unknown as DatabaseConnection;
   const driver: Driver = {
     init: async () => {},
-    acquireConnection: async () => connection,
+    acquireConnection: async () => {
+      state.acquired++;
+
+      return connection;
+    },
     beginTransaction: async (each) =>
       void (await each.executeQuery({ sql: 'begin', parameters: [] } as unknown as CompiledQuery)),
     commitTransaction: async () => {
@@ -63,6 +69,9 @@ function stub(): Stub {
   return {
     marmeon,
     sent,
+    get acquired() {
+      return state.acquired;
+    },
     released,
     fail,
     discarded,
@@ -549,6 +558,163 @@ describe('closed(): the outermost transaction while a holder keeps the connectio
     second.rollbackFails = true;
     await twoFrames(second, async ({ a }) => {
       await expect(second.marmeon.closed(a, false)).resolves.toBeUndefined();
+    });
+  });
+});
+
+describe('a transaction frame of the driver that finished without a level of its own', () => {
+  /** A frame on `default` that sends no statement, so no `begin`; the late work comes from a transaction on another connection. */
+  async function late(inner: Stub, outcome: 'commit' | 'rollback') {
+    const gate = Promise.withResolvers<void>();
+    let lateAcquire!: Promise<unknown>;
+    const outer = runTransaction(inner.marmeon, 'default', async () => {
+      lateAcquire = runTransaction({}, 'other', async () => {
+        await gate.promise;
+
+        return inner.marmeon.acquireConnection();
+      });
+      if (outcome === 'rollback') throw new Error('body failed');
+    });
+
+    await outer.catch(() => undefined);
+    gate.resolve();
+
+    return lateAcquire.then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+  }
+
+  it('refuses a connection that work from another connection asks for after the frame committed', async () => {
+    const inner = stub();
+    const error = await late(inner, 'commit');
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as TransactionFinishedError).message).toContain('ran after that transaction was committed');
+    expect((error as TransactionFinishedError).connection).toBe('default');
+    expect(inner.acquired).toBe(0);
+    expect(inner.sent).toEqual([]);
+  });
+
+  it('refuses a connection that work from another connection asks for after the frame rolled back', async () => {
+    const inner = stub();
+    const error = await late(inner, 'rollback');
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as TransactionFinishedError).message).toContain('was rolled back');
+    expect(inner.acquired).toBe(0);
+    expect(inner.sent).toEqual([]);
+  });
+
+  it.each([
+    ['committed', false],
+    ['rolled back', true],
+  ])('refuses late work, while the frame around is open, that a nested frame without a level %s', async (state, fails) => {
+    const inner = stub();
+    const gate = Promise.withResolvers<void>();
+    let lateAcquire!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      await runTransaction(inner.marmeon, 'default', async () => {
+        lateAcquire = runTransaction({}, 'other', async () => {
+          await gate.promise;
+
+          return inner.marmeon.acquireConnection();
+        });
+        if (fails) throw new Error('nested failed');
+      }).catch(() => undefined);
+      gate.resolve();
+      const error = await lateAcquire.then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(TransactionFinishedError);
+      expect((error as TransactionFinishedError).message).toContain(`was ${state}`);
+      expect(inner.acquired).toBe(0);
+    });
+    expect(inner.sent).toEqual([]);
+  });
+
+  it('refuses refuseEnded() for a finished frame that never owned a level', async () => {
+    const inner = stub();
+    let frame!: TransactionFrame;
+
+    await runTransaction(inner.marmeon, 'default', async (each) => void (frame = each));
+
+    expect(() => inner.marmeon.refuseEnded(frame)).toThrow(TransactionFinishedError);
+  });
+
+  it('refuses a statement on a connection that work from another connection took while the frame was open, after the frame finished', async () => {
+    const inner = stub();
+    const taken = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let late!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      late = runTransaction({}, 'other', async () => {
+        const connection = await inner.marmeon.acquireConnection();
+
+        await connection.executeQuery(insert('insert into early values (1)'));
+        taken.resolve();
+        await gate.promise;
+        await connection.executeQuery(insert('insert into late values (1)'));
+      });
+      late.catch(() => undefined);
+      await taken.promise;
+    });
+    gate.resolve();
+    const error = await late.then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as TransactionFinishedError).message).toContain('was committed');
+    expect(inner.sent).toContain('insert into early values (1)');
+    expect(inner.sent).not.toContain('insert into late values (1)');
+  });
+
+  it('refuses a statement of a nested frame that is still open when the frame around it, on the same connection, finished', async () => {
+    const inner = stub();
+    const taken = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let late!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      await inner.marmeon.acquireConnection();
+      late = runTransaction({}, 'other', () =>
+        runTransaction(inner.marmeon, 'default', async () => {
+          const connection = await inner.marmeon.acquireConnection();
+
+          await connection.executeQuery(insert('insert into early values (1)'));
+          taken.resolve();
+          await gate.promise;
+          await connection.executeQuery(insert('insert into late values (1)'));
+        }),
+      );
+      late.catch(() => undefined);
+      await taken.promise;
+    });
+    gate.resolve();
+    const error = await late.then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as TransactionFinishedError).message).toContain('was committed');
+    expect(inner.sent).toContain('insert into early values (1)');
+    expect(inner.sent).not.toContain('insert into late values (1)');
+  });
+
+  it('still hands out a connection inside an open frame without a level', async () => {
+    const inner = stub();
+
+    await runTransaction(inner.marmeon, 'default', async (frame) => {
+      inner.marmeon.refuseEnded(frame);
+      await expect(inner.marmeon.acquireConnection()).resolves.toBeDefined();
+      expect(inner.acquired).toBe(1);
     });
   });
 });

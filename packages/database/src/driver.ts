@@ -321,19 +321,33 @@ export class MarmeonDriver implements Driver {
     return this.#leases.get(connection)?.connection ?? connection;
   }
 
-  /** @internal — throws `TransactionFinishedError` when a level of `frame`, or of a transaction around it, ended on this driver's side, also before the frame itself is finished. */
+  /** @internal — throws `TransactionFinishedError` when a level of `frame`, or of a transaction of this connection around it, ended on the driver's side, or when one of them finished. */
   refuseEnded(frame: TransactionFrame): void {
     this.#refuseEnded(frame);
   }
 
-  /** Work started in a transaction (or a savepoint around it) whose level ended on the driver's side is refused before it takes a connection: it would register at the next level and run in the transaction around the ended one. */
+  /**
+   * Work started in a transaction (or a savepoint around it) is refused before it takes a connection when a level of `frame`, or of a transaction
+   * of this connection around it, ended on the driver's side, or when one of them finished, whether or not it owned a level: the work would
+   * register at the next level and run in the transaction around the ended one, or in none.
+   */
   #refuseEnded(frame: TransactionFrame): void {
+    const ended = this.#endedAround(frame);
+
+    if (ended) throw ended;
+  }
+
+  /** The refusal for the first transaction of this driver, from `frame` outwards, that finished or whose level ended; `undefined` when none did. */
+  #endedAround(frame: TransactionFrame): TransactionFinishedError | undefined {
     for (let current: TransactionFrame | undefined = frame; current; current = current.parent) {
       if (current.owner !== this) continue;
       const outcome = this.#frameEnds.get(current);
 
-      if (outcome !== undefined) throw new TransactionFinishedError(current, current.open ? outcome : undefined);
+      if (outcome !== undefined || !current.open)
+        return new TransactionFinishedError(current, current.open ? outcome : undefined);
     }
+
+    return undefined;
   }
 
   async releaseConnection(connection: DatabaseConnection, options?: Parameters<Driver['releaseConnection']>[1]): Promise<void> {
@@ -1263,17 +1277,16 @@ export class MarmeonDriver implements Driver {
     return this.#context.driver === 'mysql' ? transactionControls(connection) : connection;
   }
 
-  /** A statement sent after its transaction (or savepoint) queued its end: refused, never queued behind the end. */
+  /** A statement sent after its transaction (or savepoint), or a transaction of this connection around it, finished or queued its end: refused, never queued behind the end and never sent on its own. */
   #admit(connection: DatabaseConnection, query: CompiledQuery): Error | undefined {
     if (ENDS.has(query)) return undefined;
     const frame = anyTransactionOf(this);
 
-    if (frame?.resource === connection) {
-      const outcome = this.#frameEnds.get(frame);
+    // Routed through the frame (#begin, #join) and not released: not infrastructure work that shares the one connection.
+    if (frame?.resource === connection && this.#routed.get(frame)) {
+      const ended = this.#endedAround(frame);
 
-      // Routed through the frame (#begin, #join) and not released: not infrastructure work that shares the one connection.
-      if (outcome !== undefined && this.#routed.get(frame))
-        return new TransactionFinishedError(frame, frame.open ? outcome : undefined);
+      if (ended) return ended;
     }
 
     const sealed = this.#sealed.get(connection);

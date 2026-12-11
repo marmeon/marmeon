@@ -361,6 +361,7 @@ This work was started inside transaction() on "default" but ran after that trans
 The error is a `TransactionFinishedError`.
 It also covers a query that was already on its way when the transaction ended: it holds the transaction's connection but reaches it after the commit or rollback, so it is not sent.
 The same holds for a nested `transaction()`: work that arrives after its savepoint ended throws a `TransactionFinishedError` and does not run in the transaction around it.
+Work on this connection that you started inside the callback also throws a `TransactionFinishedError` when it runs inside a `transaction()` on another connection that you started in the callback and that is still running after this transaction ended. Statements on the other connection itself are not affected.
 Such work never runs on the bare connection by accident.
 This guarantee covers work started inside the callback, in its call chain. A `trx` that you use outside that call chain, and Kysely's own transactions, rely on Kysely's checks: an un-awaited statement on them can still run after the end, so await every one.
 

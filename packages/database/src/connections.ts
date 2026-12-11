@@ -284,7 +284,7 @@ export class Connections {
 
   /**
    * @internal The innermost open transaction of this connection in the current call chain, or `undefined`; throws `TransactionFinishedError` when a
-   * level of it ended on the driver's side, even if its frame is not finished yet.
+   * level of it, or of a transaction of this connection around it, ended on the driver's side, even if its frame is not finished yet, or when one of them finished.
    */
   openTransactionFrame(name = 'default'): TransactionFrame | undefined {
     const instance = this.#instances.get(name);
