@@ -187,7 +187,18 @@ export class StartSession {
 
       return response!;
     } finally {
-      await lease?.release();
+      if (lease) {
+        try {
+          await lease.release();
+        } catch (error) {
+          // A release error replaces neither the answer nor the error of the request. The lease renews nothing any more, so the
+          // lock runs out on its own and no other owner holds it before. The message names no lock or store key.
+          this.#report(
+            `The session lock could not be freed after the request: it may stay until it expires (${ctx.route?.blocking?.lockSeconds} s at most), and the next blocked request of this session may wait for it`,
+            error,
+          );
+        }
+      }
     }
   }
 

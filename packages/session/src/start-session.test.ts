@@ -1,4 +1,5 @@
 import { CacheServiceProvider } from '@marmeon/cache';
+import { MemoryStore } from '@marmeon/cache/internal';
 import { CliServiceProvider } from 'marmeon';
 import {
   createApplication,
@@ -14,7 +15,7 @@ import { defineSchedule, SchedulerServiceProvider } from '@marmeon/scheduler';
 import { CookieJar, type HttpContext } from '@marmeon/router';
 import { createHttpKernel } from '@marmeon/server';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CsrfProtection } from './csrf.ts';
 import { SessionConfig, sessionCookieName } from './config.ts';
 import { SessionServiceProvider } from './provider.ts';
@@ -222,6 +223,7 @@ const routes = openRoutes((Route) => {
   Route.get('/count', CountVisitsController);
   Route.post('/slow', SlowCountController);
   Route.post('/slow/blocked', SlowCountController).block({ lock: 2, wait: 2 });
+  Route.post('/abort/blocked', () => abort(422, 'Nope.')).block({ lock: 2, wait: 2 });
   Route.post('/slow/impatient', SlowCountController).block({ lock: 2, wait: 0.01 });
   Route.post('/save', SaveController);
   Route.post('/fail', FailingController);
@@ -695,6 +697,70 @@ describe('StartSession and shared caches', () => {
 
     expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
     expect(await (await send('/count')).json()).toMatchObject({ visits: 7 }); // 1 + 5 + this one
+  });
+
+  describe('block() when the lock cannot be freed after the request', () => {
+    const failRelease = () => {
+      const spy = vi
+        .spyOn(MemoryStore.prototype, 'unlock')
+        .mockRejectedValue(Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' }));
+
+      onTestFinished(() => spy.mockRestore());
+
+      return spy;
+    };
+    const logger = (warned: string[]): Logger => {
+      const log: Logger = { debug() {}, info() {}, warn: (message) => warned.push(message), error() {}, child: () => log };
+
+      return log;
+    };
+    const bootWarned = (warned: string[]) =>
+      boot(
+        {},
+        {},
+        {
+          providers: [
+            CacheServiceProvider,
+            class {
+              register = (container: Container) => container.instance(Logger, logger(warned));
+            },
+          ],
+        },
+      );
+
+    it('keeps the saved answer of the request and warns', async () => {
+      const warned: string[] = [];
+      const { send, application } = await bootWarned(warned);
+      const first = await send('/count'); // the session exists: visits 1
+      const id = await application.container
+        .make(Encrypter)
+        .decrypt(sealedSession(first), `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
+
+      const unlock = failRelease();
+      const response = await send('/slow/blocked', { method: 'POST' });
+
+      expect(unlock).toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      expect(await (await send('/count')).json()).toMatchObject({ visits: 3 }); // 1 + the blocked one + this one
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toMatch(/^The session lock could not be freed/);
+      expect(warned[0]).not.toContain(sessionKey(id));
+    });
+
+    it('keeps the error of the route', async () => {
+      const warned: string[] = [];
+      const { send } = await bootWarned(warned);
+
+      await send('/count');
+
+      const unlock = failRelease();
+      const response = await send('/abort/blocked', { method: 'POST' });
+
+      expect(unlock).toHaveBeenCalled();
+      expect(response.status).toBe(422);
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toMatch(/^The session lock could not be freed/);
+    });
   });
 
   it('without block(): concurrent read-modify-writes of one key — the last write wins (the compare-and-set merges, it cannot add)', async () => {
