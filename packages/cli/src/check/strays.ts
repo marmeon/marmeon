@@ -17,9 +17,9 @@ export interface StrayWindow {
    * Runs `work` with listeners for `unhandledRejection` and `uncaughtException` on. Returns its result and the failures that came
    * meanwhile while no `aside` ran, as warnings masked with the redactor `redactor` gives (asked after `work` ended, with the
    * listeners still on). The listeners go one turn of the loop later, whatever `work` did. When the loop runs empty while `work`
-   * is pending, `settled` is false: `work` can never finish, and the warnings end
-   * with {@link UNSETTLED_WARNING}. When `work` throws, that error propagates and the failures are dropped; what masks it is
-   * the command's error report, which knows the core's lists only.
+   * is pending, it ends `unsettled`: `work` can never finish, and the warnings end with {@link UNSETTLED_WARNING}. When `work`
+   * throws (or throws synchronously), the error is described right after the window ended, with no `await` in between, with the
+   * masking `runAppChecks` last knew or else `redactor`, and returned as `threw`; the failures caught are kept.
    */
   watch<T>(work: () => Promise<T>, redactor: () => Promise<Redactor>): Promise<Watched<T>>;
   /**
@@ -28,16 +28,18 @@ export interface StrayWindow {
    */
   aside<T>(work: () => Promise<T>): Promise<T>;
   /**
-   * Pass it to `runAppChecks`: the failures that function holds for its closing loop. When `watch` ends unsettled that loop is
-   * never reached, so `watch` describes them itself (with the masking `runAppChecks` last knew), after the ones it caught.
+   * Pass it to `runAppChecks`: the failures that function holds for its closing loop. When that loop is never reached (`watch` ends
+   * unsettled, or `runAppChecks` threw first) `runAppChecks` leaves them in the hold, so `watch` describes whatever it holds and did not
+   * describe, on every outcome (with the masking `runAppChecks` last knew), after the ones it caught.
    */
   readonly hold: StrayHold;
 }
 
-/** What `watch` returns: `work` finished, or the loop ran empty before it could. */
+/** What `watch` returns: `work` finished (`done`), threw (`threw`, `failure` is the error described and masked), or the loop ran empty before it could (`unsettled`). */
 export type Watched<T> =
-  | { readonly settled: true; readonly result: T; readonly warnings: readonly string[] }
-  | { readonly settled: false; readonly warnings: readonly string[] };
+  | { readonly ended: 'done'; readonly result: T; readonly warnings: readonly string[] }
+  | { readonly ended: 'threw'; readonly failure: string; readonly warnings: readonly string[] }
+  | { readonly ended: 'unsettled'; readonly warnings: readonly string[] };
 
 /** The warning for a `work` that never finished: it names no cause, because none is known. */
 export const UNSETTLED_WARNING = 'The event loop ran empty while app code still waited, so the run ended there.';
@@ -63,7 +65,7 @@ export function strayWindow(root: string): StrayWindow {
       };
       let emptied!: () => void;
       const loopEmpty = new Promise<void>((resolve) => (emptied = resolve));
-      let outcome: { readonly result: T } | undefined;
+      let outcome: { readonly result: T } | { readonly error: unknown } | undefined;
       let mask: Redactor;
 
       process.on('unhandledRejection', onStray);
@@ -71,7 +73,12 @@ export function strayWindow(root: string): StrayWindow {
       // The loop runs empty while `work` is pending only when what it waits on can never come.
       process.once('beforeExit', emptied);
       try {
-        outcome = await Promise.race([work().then((result) => ({ result })), loopEmpty.then(() => undefined)]);
+        const run = (async () => work())().then(
+          (result) => ({ result }),
+          (error: unknown) => ({ error }),
+        );
+
+        outcome = await Promise.race([run, loopEmpty.then(() => undefined)]);
         mask = await redactor().catch(() => new Redactor());
       } finally {
         process.off('beforeExit', emptied);
@@ -82,16 +89,17 @@ export function strayWindow(root: string): StrayWindow {
       }
 
       const warnings = caught.map((error) => UNOWNED_FAILURE + describeFailure(error, mask, root));
+      const held = hold.mask?.() ?? mask;
 
-      if (!outcome) {
-        const held = hold.mask?.() ?? mask;
+      // `runAppChecks` empties the hold at its closing loop; what is left comes from a run that threw before it
+      // (thrown here, or caught by the caller).
+      for (const { name, error } of hold.strays) warnings.push(heldFailure(name, describeFailure(error, held, root)));
+      hold.strays.length = 0;
 
-        for (const { name, error } of hold.strays) warnings.push(heldFailure(name, describeFailure(error, held, root)));
-      }
+      if (!outcome) return { ended: 'unsettled', warnings: [...warnings, UNSETTLED_WARNING] };
+      if ('error' in outcome) return { ended: 'threw', failure: describeFailure(outcome.error, held, root), warnings };
 
-      return outcome
-        ? { settled: true, result: outcome.result, warnings }
-        : { settled: false, warnings: [...warnings, UNSETTLED_WARNING] };
+      return { ended: 'done', result: outcome.result, warnings };
     },
   };
 }

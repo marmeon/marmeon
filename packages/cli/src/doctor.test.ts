@@ -834,6 +834,66 @@ export class ProbeProvider { boot(app: { container: { instance(token: unknown, v
     });
   });
 
+  describe('when doctor itself throws', () => {
+    const marker = ['st', 'ray', 'k3v9q0d2mz'].join('_');
+    // The registry of the booted app throws when `migrations` asks it for `migrate:status`; boot() runs in the run phase only, so the build app still finds the real command.
+    const shadowed = (extra = '') => {
+      const registry = new URL('./command.ts', import.meta.url).href;
+      const shadow = `import { CommandRegistry } from '${registry}';\nclass Shadow { ${extra}boot(app: { container: { instance(token: unknown, value: unknown): void } }) { app.container.instance(CommandRegistry, { get() { throw new Error('registry ${marker}'); } }); } }\nvoid Promise.reject(new Error('load ${marker}'));\nawait new Promise((resolve) => setTimeout(resolve, 100));\n`;
+      const root = migrated();
+
+      writeFileSync(
+        join(root, 'bootstrap/app.ts'),
+        shadow +
+          readFileSync(join(root, 'bootstrap/app.ts'), 'utf8').replace(
+            'defineApplication({',
+            'defineApplication({ providers: [Shadow], redact: { patterns: [/\\bst_ray_[a-z0-9]{10}\\b/] },',
+          ),
+      );
+
+      return root;
+    };
+
+    it("writes the document with the app's patterns, the failures that came before, and exit 3, and shows no stack", () => {
+      const { code, stdout, stderr } = doctor(shadowed(), ['--only=migrations', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(3);
+      expect(document).toMatchObject({ format: 1, ok: false, exitCode: 3, checks: [] });
+      expect(document.warnings).toEqual([
+        expect.stringMatching(/^Unhandled failure that belongs to no check: .*load \[redacted\]/),
+        expect.stringMatching(/^marmeon doctor failed: .*registry \[redacted\]/),
+      ]);
+      expect(stdout + stderr).not.toContain(marker);
+      expect(stdout + stderr).not.toMatch(/\n\s+at /);
+    });
+
+    it('prints the failures that came before, then the error, in the text report, and exits 3', () => {
+      const { code, stdout, stderr } = doctor(shadowed(), ['--only=migrations']);
+
+      expect(code).toBe(3);
+      expect(stderr).toContain('marmeon doctor failed: registry [redacted]');
+      expect(stderr.indexOf('load [redacted]')).toBeGreaterThan(-1);
+      expect(stderr.indexOf('load [redacted]')).toBeLessThan(stderr.indexOf('marmeon doctor failed'));
+      expect(stdout + stderr).not.toContain(marker);
+      expect(stdout + stderr).not.toMatch(/\n\s+at /);
+    });
+
+    it('keeps the finding of a check that ran before the error, and exits 1', () => {
+      const down =
+        "static health = [class Down { static check = 'cache-down'; handle() { throw new Error('connect failed'); } }]; ";
+      const { code, stdout } = doctor(shadowed(down), ['--only=readiness,migrations', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(1);
+      expect(document).toMatchObject({ ok: false, exitCode: 1 });
+      expect(names(stdout)).toEqual(['readiness']);
+      expect(reportOf(stdout, 'readiness').status).toBe('failed');
+      expect(document.warnings.at(-1)).toMatch(/^marmeon doctor failed: .*registry \[redacted\]/);
+      expect(stdout).not.toContain(marker);
+    });
+  });
+
   it('masks a pending migration with the patterns of the app', () => {
     const root = app({
       'modules/system/migrations/2099_01_01_000000_create_customer_acme_table.ts':

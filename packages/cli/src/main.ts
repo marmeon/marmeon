@@ -121,7 +121,7 @@ async function runCommandLine(
     } catch (error) {
       if (!(error instanceof CommandArgumentsError)) throw error;
       // No app is loaded for a built-in that needs none, and its code is not run for a wrong call: the core's lists mask the message.
-      output.error((await redactorAfter(undefined, root, false)).text(error.message));
+      output.error((await redactorAfter(undefined, root)).text(error.message));
 
       return EXIT_USAGE;
     }
@@ -237,14 +237,14 @@ async function runCommandLine(
     parseCommandArgs(Command, rest);
   } catch (error) {
     if (!(error instanceof CommandArgumentsError)) {
-      printError(output, error, await redactorAfter(app, root, booted));
+      printError(output, error, await redactorAfter(app, root));
       reportFailure(app, Command, error);
       await shutDown(app);
 
       return 1;
     }
 
-    output.error((await redactorAfter(app, root, booted)).text(error.message));
+    output.error((await redactorAfter(app, root)).text(error.message));
     await shutDown(app);
 
     return EXIT_USAGE;
@@ -283,12 +283,12 @@ async function runCommandLine(
 
     // An argument the command itself refuses is a wrong call, like one `parseCommandArgs` refuses: exit 2, not an error to report.
     if (error instanceof CommandArgumentsError) {
-      output.error((await redactorAfter(app, root, booted)).text(error.message));
+      output.error((await redactorAfter(app, root)).text(error.message));
 
       return EXIT_USAGE;
     }
 
-    printError(output, error, await redactorAfter(app, root, booted));
+    printError(output, error, await redactorAfter(app, root));
     printPackageAdvice(output, error, root, 'stderr', false);
     reportFailure(app, Command, error);
 

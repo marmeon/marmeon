@@ -1006,6 +1006,67 @@ await new Promise((resolve) => setTimeout(() => { JSON.parse('{bad'); resolve(un
       expect(stderr).not.toMatch(/\n\s+at /);
     });
 
+    describe('when shutdown() of the app throws on a wrong call', () => {
+      const probe = `import { Application } from '@marmeon/core';
+${PROBE}
+Application.prototype.shutdown = async function () { throw new Error('shutdown ${marker}'); };
+`;
+
+      it('says it masked, keeps the usage message and exit 2, and writes no document', () => {
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=nope', '--json']);
+
+        expect(code).toBe(2);
+        expect(stdout).toBe('');
+        expect(stderr).toContain('shutdown [redacted]');
+        expect(stderr).toContain('names no check: nope');
+        expect(stdout + stderr).not.toContain(marker);
+        expect(stdout + stderr).not.toMatch(/\n\s+at /);
+      });
+
+      it('keeps the failures that came before, masked, and says them after the shutdown', () => {
+        const before = `${probe}
+void Promise.reject(new Error('load ${marker}'));
+await new Promise((resolve) => setTimeout(resolve, 100));
+`;
+        const { code, stdout, stderr } = check(masked(app({ probe: before })), ['--only=nope']);
+
+        expect(code).toBe(2);
+        expect(stderr).toContain('names no check: nope');
+        expect(stderr).toContain('shutdown [redacted]');
+        expect(stderr).toContain('belongs to no check');
+        expect(stderr).toContain('load [redacted]');
+        expect(stderr.indexOf('shutdown [redacted]')).toBeLessThan(stderr.indexOf('load [redacted]'));
+        expect(stdout + stderr).not.toContain(marker);
+        expect(stdout + stderr).not.toMatch(/\n\s+at /);
+      });
+    });
+
+    describe('when the command itself throws', () => {
+      // A provider that replaces the registry of the checks with one that throws when the command asks it which checks exist.
+      const registry = new URL('./check/registry.ts', import.meta.url).href;
+      const probe = `import { CheckRegistry } from '${registry}';
+${PROBE}
+(ProbeProvider as { prototype: { register?: unknown } }).prototype.register = (container: { instance(token: unknown, value: unknown): void }) =>
+  container.instance(CheckRegistry, { all() { throw new Error('registry ${marker}'); } });
+void Promise.reject(new Error('load ${marker}'));
+await new Promise((resolve) => setTimeout(resolve, 100));
+`;
+
+      it('writes the document with the error masked after the failures that came before, and exits 3', () => {
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=boot', '--json']);
+        const document = JSON.parse(stdout);
+
+        expect(code).toBe(3);
+        expect(document).toMatchObject({ format: 1, ok: false, exitCode: 3, checks: [] });
+        expect(document.warnings).toEqual([
+          expect.stringMatching(/^Unhandled failure that belongs to no check: .*load \[redacted\]/),
+          expect.stringMatching(/^marmeon check failed: .*registry \[redacted\]/),
+        ]);
+        expect(stdout + stderr).not.toContain(marker);
+        expect(stdout + stderr).not.toMatch(/\n\s+at /);
+      });
+    });
+
     describe('while the app loads', () => {
       const probe = `${PROBE}
 void Promise.reject(new Error('load ${marker}'));

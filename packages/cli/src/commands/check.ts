@@ -70,6 +70,15 @@ export class CheckCommand {
           return EXIT_USAGE;
         };
         const warnings = held;
+        // A wrong call stays exit 2: a `shutdown()` that throws is said, masked, and does not replace the usage message.
+        const release = async () => {
+          if (!(build instanceof Application)) return;
+          try {
+            await build.shutdown();
+          } catch (error) {
+            output.warn(escapeControl(describeFailure(error, await redactorAfter(build, root), root), true));
+          }
+        };
         // An app that did not load cannot say which checks it adds: a name nobody knows is then no wrong call but a warning, and `boot` runs
         // so that the failure of the app is the result.
         const unknown = new Set<string>();
@@ -81,14 +90,14 @@ export class CheckCommand {
           const wrong = given?.filter((name) => !names.includes(name));
 
           if (wrong && given!.length === 0) {
-            if (build instanceof Application) await build.shutdown();
+            await release();
 
             return usage(`${flag} needs check names`);
           }
 
           if (wrong && wrong.length > 0) {
             if (!(build instanceof Error)) {
-              if (build instanceof Application) await build.shutdown();
+              await release();
 
               return usage(`${flag} names no check: ${wrong.join(', ')}`);
             }
@@ -110,7 +119,7 @@ export class CheckCommand {
         }
 
         if (selected.length === 0) {
-          if (build instanceof Application) await build.shutdown();
+          await release();
 
           return usage('--only and --skip leave no check to run');
         }
@@ -158,22 +167,26 @@ export class CheckCommand {
 
         return { runs, warnings, unowned };
       },
-      async () => used ?? (await redactorAfter(loaded instanceof Application ? loaded : undefined, root, loaded !== undefined)),
+      async () => used ?? (await redactorAfter(loaded instanceof Application ? loaded : undefined, root)),
     );
-    // A run that never finished has the reports that were done by then (a finding still wins over the exit code 3).
-    const { result, warnings: unownedWarnings } = watched.settled
-      ? watched
-      : {
-          result: {
-            runs: [
-              ...[...finishedTools.values()],
-              ...appNames.filter((name) => appReports.has(name)).map((name): CheckRun => ({ report: appReports.get(name)! })),
-            ],
-            warnings: held,
-            unowned: 0,
-          },
-          warnings: watched.warnings,
-        };
+
+    // A run that never finished, or that threw, has the reports that were done by then (a finding still wins over the exit code 3);
+    // the error of the command is one more failure that belongs to no check, after the ones the window caught.
+    const { result, warnings: unownedWarnings } =
+      watched.ended === 'done'
+        ? watched
+        : {
+            result: {
+              runs: [
+                ...[...finishedTools.values()],
+                ...appNames.filter((name) => appReports.has(name)).map((name): CheckRun => ({ report: appReports.get(name)! })),
+              ],
+              warnings: held,
+              unowned: 0,
+            },
+            warnings:
+              watched.ended === 'threw' ? [...watched.warnings, `marmeon check failed: ${watched.failure}`] : watched.warnings,
+          };
 
     // A wrong call stays exit 2, and what failed while the app loaded is still said, masked.
     if (typeof result === 'number') {
