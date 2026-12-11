@@ -498,9 +498,10 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of remove() on mysql', () => 
     expect((await store.create(2 as AuthUserId, marked('link', { id: 'o-2', provider: 'gitlab' }, '2'))).ok).toBe(true);
     await sql`analyze table social_accounts`.execute(raw());
     const ids = (await store.forUser(1 as AuthUserId)).map((account) => account.id);
-    const explained = await sql<{ type: string }>`explain delete from social_accounts where id in (${sql.join(ids)})`.execute(
-      raw(),
-    );
+    // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+    const explained = await sql<{
+      type: string;
+    }>`explain format=traditional delete from social_accounts where id in (${sql.join(ids)})`.execute(raw());
 
     expect(
       explained.rows[0]?.type,

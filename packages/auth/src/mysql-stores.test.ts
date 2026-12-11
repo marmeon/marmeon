@@ -259,7 +259,10 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       expect((await store.consume(copied)).ok).toBe(true); // the rotation: the copy now holds the previous validator
       clock.travel(60);
       await sql`analyze table sign_ins`.execute(db());
-      const explained = await sql<{ type: string }>`explain delete from sign_ins where id in (${sql.join(ids)})`.execute(db());
+      // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+      const explained = await sql<{
+        type: string;
+      }>`explain format=traditional delete from sign_ins where id in (${sql.join(ids)})`.execute(db());
 
       expect(
         explained.rows[0]?.type,
