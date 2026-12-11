@@ -3230,7 +3230,7 @@ describe("what a package's class may inject", () => {
           for (const [folder, name] of [
             ['a', 'svc.js'],
             ['b', 'svc.mjs'],
-          ]) {
+          ] as const) {
             mkdirSync(join(dir, folder), { recursive: true });
             writeFileSync(join(dir, folder, name), 'export class Svc {}\n');
             rmSync(join(dir, 'lib', name), { force: true });
