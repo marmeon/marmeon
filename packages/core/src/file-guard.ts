@@ -135,12 +135,18 @@ async function claimGuard(
   const token = randomUUID();
   const build = `${guard}.${token}.new`;
   let built = false;
+  let sweptMkdir = false;
 
   try {
     for (;;) {
+      let building = false;
+
       try {
         if (!built) {
+          building = true;
           await mkdir(join(build, token), { recursive: true, mode: 0o700 });
+          building = false;
+          sweptMkdir = false;
           built = true;
         }
 
@@ -156,8 +162,10 @@ async function claimGuard(
       } catch (error) {
         const code = codeOf(error);
 
-        if (code === 'ENOENT' && built) {
-          // Someone swept our half-built folder: build it again.
+        // A lasting ENOENT of `mkdir` (not a sweep) is thrown on its second round in a row.
+        if (code === 'ENOENT' && (built || (building && !sweptMkdir))) {
+          // Someone swept our half-built folder (also while it is made, once): build it again.
+          if (building) sweptMkdir = true;
           built = false;
           if (performance.now() - started > timeoutMs) throw busyError();
           continue;
@@ -288,7 +296,13 @@ function holdOf(file: string, own: string): FileGuardHold {
         await writeFile(temporary, text, { mode: 0o600 });
         await link(temporary, file);
       } catch (error) {
-        if (codeOf(error) === 'EEXIST') return false;
+        if (codeOf(error) === 'EEXIST') {
+          const failure = await missed(error, temporary);
+
+          if (failure === error) return false;
+          throw failure;
+        }
+
         if (NO_LINK_CODES.has(codeOf(error) ?? ''))
           throw new Error(
             `The file system under ${dirname(file)} does not support hard links, which a file store needs to create a file exclusively: put the store on one that does, or use another driver.`,
@@ -332,21 +346,31 @@ function holdOf(file: string, own: string): FileGuardHold {
     active = true;
   }
 
-  // A missing path is ambiguous (our folder, our temporary file or the file's folder): ours gone — the folder, or its content when
-  // the takeover is half through deleting it — means the guard was taken over, and that never comes back.
+  // A failed change says little through its code (on APFS one that runs while the takeover deletes the folder often fails with
+  // EINVAL, one of an earlier version that writes into the gone guard with ENOTDIR): the state decides. Our own folder gone —
+  // or, for a missing path, our temporary file, when the takeover is half through deleting the folder — means the guard was
+  // taken over, and that never comes back; the failed call wrote nothing. Our folder there: the error is not about the guard.
   async function missed(error: unknown, temporary = own): Promise<unknown> {
-    if (codeOf(error) !== 'ENOENT') return error;
-    const there = await Promise.all([own, temporary].map((path) => lstat(path))).then(
-      () => true,
-      (failure: unknown) => {
-        if (codeOf(failure) === 'ENOENT') return false;
+    const gone = async (path: string) => {
+      try {
+        await lstat(path);
+
+        return false;
+      } catch (failure) {
+        if (codeOf(failure) === 'ENOENT' || codeOf(failure) === 'ENOTDIR') return true;
         throw failure;
-      },
-    );
+      }
+    };
 
-    if (there) return error;
+    try {
+      if (await gone(own)) return new TakenOver(hold);
+      if (codeOf(error) === 'ENOENT' && temporary !== own && (await gone(temporary))) return new TakenOver(hold);
+    } catch (failure) {
+      // The state cannot be read: never the original error itself, so that no caller reads its code (ENOENT, EEXIST) as a result.
+      return new Error(`The state of the guard of ${file} cannot be read.`, { cause: failure });
+    }
 
-    return new TakenOver(hold);
+    return error;
   }
 
   return hold;

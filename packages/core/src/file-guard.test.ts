@@ -852,6 +852,173 @@ describe('the hold of a section', () => {
     },
   );
 
+  const CHANGES = [
+    ['replace', 'rename', (hold: FileGuardHold) => hold.replace('x')],
+    ['create', 'link', (hold: FileGuardHold) => hold.create('x')],
+    ['remove', 'rename', (hold: FileGuardHold) => hold.remove()],
+  ] as const;
+
+  it.each(CHANGES)(
+    'runs its work again, without a raw error, when %s() fails with EINVAL as the takeover deletes its folder',
+    async (_method, operation, change) => {
+      const dir = tempDir('marmeon-guard-');
+
+      try {
+        const file = join(dir, 'entry');
+        let runs = 0;
+
+        writeFileSync(file, 'old');
+        await withFileGuard(file, async (hold) => {
+          if (++runs === 1) {
+            before.set(operation, () => {
+              before.delete(operation);
+              rmSync(`${file}.guard`, { recursive: true, force: true });
+            });
+            failing.set(operation, 'EINVAL');
+          }
+
+          await change(hold);
+        });
+        expect(runs).toBe(2);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(CHANGES)(
+    'passes the error of %s() on as it is when it fails with EINVAL and the own folder is there',
+    async (_method, operation, change) => {
+      const dir = tempDir('marmeon-guard-');
+
+      try {
+        const file = join(dir, 'entry');
+        const work = vi.fn(async (hold: FileGuardHold) => {
+          failing.set(operation, 'EINVAL');
+
+          return change(hold);
+        });
+
+        writeFileSync(file, 'old');
+        await expect(withFileGuard(file, work)).rejects.toMatchObject({ code: 'EINVAL' });
+        expect(work).toHaveBeenCalledTimes(1);
+        expect(readFileSync(file, 'utf8')).toBe('old');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('runs its work again, without a raw error, when a process of an earlier version puts a guard file where its folder was (ENOTDIR)', async () => {
+    const dir = tempDir('marmeon-guard-');
+
+    try {
+      const file = join(dir, 'entry');
+      const guard = `${file}.guard`;
+      let runs = 0;
+
+      await withFileGuard(file, async (hold) => {
+        if (++runs === 1) {
+          rmSync(guard, { recursive: true });
+          writeFileSync(guard, 'earlier version');
+          age(guard);
+        }
+
+        await hold.replace('x');
+      });
+      expect(runs).toBe(2);
+      expect(readFileSync(file, 'utf8')).toBe('x');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['EACCES', 0],
+    ['EIO', 0],
+    ['EACCES', 1],
+    ['EACCES', 2],
+  ])(
+    'throws, and changes nothing, when the state of its folder cannot be read after a failed change (%s, change %i)',
+    async (code, index) => {
+      const dir = tempDir('marmeon-guard-');
+
+      try {
+        const file = join(dir, 'entry');
+        const [, operation, change] = CHANGES[index]!;
+        const work = vi.fn(async (hold: FileGuardHold) => {
+          before.set(operation, () => {
+            before.delete(operation);
+            rmSync(`${file}.guard`, { recursive: true, force: true });
+            failing.set('lstat', code);
+          });
+
+          return change(hold);
+        });
+
+        writeFileSync(file, 'old');
+        await expect(withFileGuard(file, work)).rejects.toThrow();
+        expect(work).toHaveBeenCalledTimes(1);
+        expect(readFileSync(file, 'utf8')).toBe('old');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('create(): throws, and does not say false, when the file exists and the state of its folder cannot be read', async () => {
+    const dir = tempDir('marmeon-guard-');
+
+    try {
+      const file = join(dir, 'entry');
+
+      writeFileSync(file, 'old');
+      await expect(
+        withFileGuard(file, async (hold) => {
+          failing.set('link', 'EEXIST');
+          before.set('link', () => {
+            before.delete('link');
+            failing.set('lstat', 'EIO');
+          });
+
+          return hold.create('x');
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('throws a mkdir ENOENT that comes twice in a row, and does not retry until the timeout', async () => {
+    const dir = tempDir('marmeon-guard-');
+
+    try {
+      const file = join(dir, 'entry');
+
+      failing.set('mkdir', 'ENOENT');
+      before.set('mkdir', () => {
+        if (!failing.has('mkdir')) failing.set('mkdir', 'ENOENT');
+      });
+      await expect(withFileGuard(file, async () => 'in', { timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gets the guard when the folder it is building is swept while it is made (mkdir ENOENT)', async () => {
+    const dir = tempDir('marmeon-guard-');
+
+    try {
+      const file = join(dir, 'entry');
+
+      failing.set('mkdir', 'ENOENT');
+      expect(await withFileGuard(file, async () => 'in')).toBe('in');
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('lets one change through when two are made at once, and refuses the other', async () => {
     const dir = tempDir('marmeon-guard-');
 

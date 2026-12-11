@@ -199,8 +199,8 @@ The `file` driver lets one process write a session at a time, across the process
 inside its write (a blocked event loop, a frozen virtual machine) for more than two seconds, while another process waits for the
 same session, loses its turn: the other takes over, and the first one compares the version again instead of overwriting what the
 other wrote. A sign-out waits for a write of the same session that is running. A call that does not get the session's turn within
-10 seconds, `destroy` included, fails with "stayed busy"; the clean-up gives up after 1 second. The driver needs a file system with
-hard links.
+10 seconds, `destroy` included, fails with "stayed busy"; the clean-up gives up after 1 second. A sign-out also fails when the disk
+has no room left for the guard's folders, and the session stays valid until it does. The driver needs a file system with hard links.
 
 ### The `database` driver
 

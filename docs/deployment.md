@@ -530,7 +530,10 @@ With old and new nodes side by side, from the release that marks them on:
 - **File sessions and the file cache** share one machine's folder until every process runs the new release. A process of the
   release before deletes a session without the guard, so a write-back on a newer process can bring it back
   ([signing out while requests run](session.md#signing-out-while-requests-run)). One that stands still inside its guard for more
-  than two seconds can still overwrite a session, a cache entry or a lock that a newer process wrote after taking over.
+  than two seconds can still overwrite a session, a cache entry or a lock that a newer process wrote after taking over. A process
+  of the release before cannot take over a guard folder that a newer process left behind when it died, and a call on that key
+  fails until a newer process takes it. Before rolling back to the release before, delete the `*.guard` folders in the session
+  and cache folders.
 - **The database** is shared, and a release that changes a table changes it for every node. Run `marmeon migrate --force` first, then
   roll the nodes. A migration that drops or renames a column or table breaks the previous release's `selectAll()`, `returningAll()`,
   relations and finders on that table for the rollout: stop its processes before `migrate`
