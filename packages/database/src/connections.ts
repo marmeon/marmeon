@@ -282,13 +282,6 @@ export class Connections {
     return instance !== undefined && transactionOf(instance.driver) !== undefined;
   }
 
-  /** @internal The innermost open transaction of this connection in the current call chain, or `undefined`: where work for its commit attaches. */
-  transactionFrame(name = 'default'): TransactionFrame | undefined {
-    const instance = this.#instances.get(name);
-
-    return instance === undefined ? undefined : transactionOf(instance.driver);
-  }
-
   /**
    * @internal The innermost open transaction of this connection in the current call chain, or `undefined`; throws `TransactionFinishedError` when a
    * level of it ended on the driver's side, even if its frame is not finished yet.

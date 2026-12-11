@@ -422,11 +422,12 @@ export function ownLevel(connections: Connections): { readonly isolationLevel?: 
  * after it, and tells whether it did; otherwise nothing is done and the caller writes at once. The work attaches to the innermost
  * transaction of that connection, so a savepoint that rolls back drops it and one that commits hands it up, and a transaction of
  * another connection inside neither drops nor delays it. A transaction of another connection around it would drop the work
- * without an error when it rolls back: that is a `TypeError`.
+ * without an error when it rolls back: that is a `TypeError`. A transaction on the default connection that has already ended refuses the
+ * work: `TransactionFinishedError`, or that `TypeError` when a transaction of another connection is around it.
  */
 async function afterCommitOfApp(connections: Connections, work: () => Promise<void>): Promise<boolean> {
   if (!(await readsSnapshot(connections))) return false;
-  const frame = connections.transactionFrame('default');
+  const frame = connections.openTransactionFrame('default');
 
   if (frame === undefined) return false;
   for (let parent = frame.parent; parent !== undefined; parent = parent.parent) {
