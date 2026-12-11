@@ -14,7 +14,7 @@ interface Stub {
   /** The statement of this text waits, once it was sent, until the hold is released. */
   hold(sql: string): Hold;
   /** The statement of this text fails with this error, after its hold if it has one. */
-  failing(sql: string, error: Error): void;
+  failing(sql: string, error: Error, times?: number): void;
   /** Resolves once a statement of this text was sent. */
   whenSent(sql: string): Promise<void>;
 }
@@ -23,14 +23,16 @@ interface Stub {
 function stub(driver: 'pgsql' | 'sqlite'): Stub {
   const sent: string[] = [];
   const holds = new Map<string, Promise<void>>();
-  const failures = new Map<string, Error>();
+  const failures = new Map<string, { error: Error; times: number }>();
   const waiting: Array<{ sql: string; resolve: () => void }> = [];
   const connection: DatabaseConnection = {
     executeQuery: async (query: CompiledQuery) => {
       sent.push(query.sql);
       for (const waiter of waiting.filter((each) => each.sql === query.sql)) waiter.resolve();
       await holds.get(query.sql);
-      if (failures.has(query.sql)) throw failures.get(query.sql);
+      const failure = failures.get(query.sql);
+
+      if (failure && failure.times-- > 0) throw failure.error;
 
       return { rows: [] };
     },
@@ -60,7 +62,7 @@ function stub(driver: 'pgsql' | 'sqlite'): Stub {
 
       return { release };
     },
-    failing: (sql, error) => void failures.set(sql, error),
+    failing: (sql, error, times = Infinity) => void failures.set(sql, { error, times }),
     whenSent: (sql) => (sent.includes(sql) ? Promise.resolve() : new Promise<void>((resolve) => waiting.push({ sql, resolve }))),
   };
 }
@@ -661,6 +663,182 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       expect((failed as Error).message).toBe('commit failed');
       expect(rolledBack).toBeUndefined();
       expect(inner.sent).toEqual([BEGIN, 'commit', 'rollback', BEGIN, 'rollback']);
+    });
+    it('a late savepoint over a level that began and ended meanwhile (the same depth again) is refused', async () => {
+      const inner = stub(driver);
+      const savepointHold = inner.hold('savepoint marmeon_savepoint_1');
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+        const lease = await inner.marmeon.acquireConnection();
+        const first = inner.marmeon.beginTransaction(lease, {});
+
+        await inner.whenSent('savepoint marmeon_savepoint_1');
+        // Reads the depth of the first one still, and queues its savepoint behind it.
+        const nested = settle(
+          run(inner, async () => {
+            const own = await inner.marmeon.acquireConnection();
+
+            try {
+              await inner.marmeon.beginTransaction(own, {});
+            } finally {
+              await inner.marmeon.releaseConnection(own);
+            }
+          }),
+        );
+
+        await new Promise((resolve) => setImmediate(resolve));
+        savepointHold.release();
+        await first;
+        const ending = inner.marmeon.commitTransaction(lease);
+        const late = await nested;
+
+        await ending;
+        await inner.marmeon.releaseConnection(lease);
+        await inner.marmeon.commitTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+
+        return late;
+      });
+
+      expect(outcome).toBeInstanceOf(TransactionError);
+      expect((outcome as Error).message).toContain(CONCURRENT_LEVEL);
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'savepoint marmeon_savepoint_1',
+        'release savepoint marmeon_savepoint_1',
+        'commit',
+      ]);
+    });
+
+    it('a failed rollback to a savepoint leaves the level below unable to commit: D24, and a rollback instead of the commit', async () => {
+      const inner = stub(driver);
+
+      inner.failing('rollback to savepoint marmeon_savepoint_1', new Error('rollback to failed'));
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+        const nested = await begin(inner);
+        const rolledBack = await settle(inner.marmeon.rollbackTransaction(nested));
+
+        await inner.marmeon.releaseConnection(nested);
+        const commit = await settle(inner.marmeon.commitTransaction(connection));
+
+        // Only a refused commit leaves the level to its rollback; a commit that went through fails the assertions below instead.
+        if (commit instanceof Error) await inner.marmeon.rollbackTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+
+        return { rolledBack, commit };
+      });
+
+      expect((outcome.rolledBack as Error).message).toBe('rollback to failed');
+      expect(outcome.commit).toBeInstanceOf(TransactionError);
+      expect((outcome.commit as Error).message).toContain('rollback of a transaction nested in this one failed');
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'rollback to savepoint marmeon_savepoint_1',
+        'rollback',
+      ]);
+    });
+    it('a later accepted rollback to a savepoint does not clear the failure of an earlier one: the outer still cannot commit', async () => {
+      const inner = stub(driver);
+
+      inner.failing('rollback to savepoint marmeon_savepoint_1', new Error('rollback to failed'), 1);
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+        const first = await begin(inner);
+        const failed = await settle(inner.marmeon.rollbackTransaction(first));
+
+        await inner.marmeon.releaseConnection(first);
+        const second = await begin(inner);
+
+        await inner.marmeon.rollbackTransaction(second);
+        await inner.marmeon.releaseConnection(second);
+        const commit = await settle(inner.marmeon.commitTransaction(connection));
+
+        // Only a refused commit leaves the level to its rollback; a commit that went through fails the assertions below instead.
+        if (commit instanceof Error) await inner.marmeon.rollbackTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+
+        return { failed, commit };
+      });
+
+      expect((outcome.failed as Error).message).toBe('rollback to failed');
+      expect(outcome.commit).toBeInstanceOf(TransactionError);
+      expect((outcome.commit as Error).message).toContain('rollback of a transaction nested in this one failed');
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'rollback to savepoint marmeon_savepoint_1',
+        'savepoint marmeon_savepoint_1',
+        'rollback to savepoint marmeon_savepoint_1',
+        'rollback',
+      ]);
+    });
+
+    it("a failed release of a level begun on the connection itself inside a frame keeps the level to that handle's rollback, not the frame's", async () => {
+      const inner = stub(driver);
+
+      inner.failing('release savepoint marmeon_savepoint_1', new Error('release failed'));
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+
+        await inner.marmeon.beginTransaction(connection, {});
+        const failed = await settle(inner.marmeon.commitTransaction(connection));
+
+        await inner.marmeon.rollbackTransaction(connection);
+        const commit = await settle(inner.marmeon.commitTransaction(connection));
+
+        await inner.marmeon.releaseConnection(connection);
+
+        return { failed, commit };
+      });
+
+      expect((outcome.failed as Error).message).toBe('release failed');
+      expect(outcome.commit).toBeUndefined();
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'release savepoint marmeon_savepoint_1',
+        'rollback to savepoint marmeon_savepoint_1',
+        'commit',
+      ]);
+    });
+    it('a failed rollback to a savepoint in closed() leaves the level below unable to commit', async () => {
+      const inner = stub(driver);
+
+      inner.failing('rollback to savepoint marmeon_savepoint_1', new Error('rollback to failed'), 1);
+      const outcome = await run(inner, async () => {
+        const connection = await begin(inner);
+        const closed = await run(inner, async (frame) => {
+          const own = await begin(inner);
+
+          await own.executeQuery(CompiledQuery.raw('insert N'));
+          const result = await settle(inner.marmeon.closed(frame, false));
+
+          await inner.marmeon.releaseConnection(own);
+
+          return result;
+        });
+        const commit = await settle(inner.marmeon.commitTransaction(connection));
+
+        // Only a refused commit leaves the level to its rollback; a commit that went through fails the assertions below instead.
+        if (commit instanceof Error) await inner.marmeon.rollbackTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+
+        return { closed, commit };
+      });
+
+      expect((outcome.closed as Error).message).toBe('rollback to failed');
+      expect(outcome.commit).toBeInstanceOf(TransactionError);
+      expect((outcome.commit as Error).message).toContain('rollback of a transaction nested in this one failed');
+      expect(inner.sent).toEqual([
+        BEGIN,
+        'savepoint marmeon_savepoint_1',
+        'insert N',
+        'rollback to savepoint marmeon_savepoint_1',
+        'rollback',
+      ]);
     });
   },
 );

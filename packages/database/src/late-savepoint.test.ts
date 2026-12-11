@@ -3,11 +3,21 @@ import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { drivers, freshConnections, silent } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
-import { LEVEL_TAKEN, OPEN_NESTED } from './driver.ts';
+import { migratorConnection } from './migrator-connection.ts';
+import { CONCURRENT_LEVEL, LEVEL_TAKEN, OPEN_NESTED } from './driver.ts';
 
 // The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
 class Refused extends Error {}
+// The savepoint of the empty db.transaction() and the late one of the nested transaction() share a name; the empty one's release lands on the late one.
+const SERVER_WIRE = [
+  'begin',
+  'savepoint marmeon_savepoint_1',
+  'savepoint marmeon_savepoint_1',
+  'release savepoint marmeon_savepoint_1',
+  'commit',
+];
+
 class Rollback extends Error {}
 
 const deferred = () => {
@@ -245,6 +255,45 @@ describe.each(drivers)('a nested transaction() that outlives the transaction aro
     await following();
   });
 
+  it('a nested transaction() whose savepoint lands after a db.transaction() beside it began and ended is refused, and nothing of it is committed', async () => {
+    const failure = new Rollback();
+    let nested!: Promise<unknown>;
+    let mid!: Promise<unknown>;
+    const statements: string[] = [];
+    const stopListening = connections.onQuery((query) => {
+      if (/^(begin|savepoint|commit|rollback|release)/.test(query.sql)) statements.push(query.sql);
+    });
+    const outer = await settle(
+      connections.transaction(async () => {
+        await insert(1, 'base');
+        // Not awaited: the empty transaction and the nested one reach the connection together.
+        const empty = connections
+          .get()
+          .transaction()
+          .execute(async () => {});
+
+        mid = insert(2, 'A-mid');
+        nested = connections.transaction(async () => {
+          await insert(3, 'N');
+          throw failure;
+        });
+        await Promise.allSettled([empty, mid, nested]);
+      }),
+    );
+    const refusal = await settle(nested);
+
+    stopListening();
+    // The nested one never started: its row is not committed, and A-mid is not undone while the outer reports a commit.
+    expect(await labels()).toEqual(['base', 'A-mid']);
+    if (serverDriver) expect(statements).toEqual(SERVER_WIRE);
+    expect(await settle(mid)).toMatchObject({ resolved: true });
+    expect(outer.resolved).toBe(true);
+    expect(refusal.resolved).toBe(false);
+    expect(refusal.error).toBeInstanceOf(TransactionError);
+    expect((refusal.error as Error).message).toContain(CONCURRENT_LEVEL);
+    await following();
+  });
+
   it.runIf(serverDriver)(
     'a nested transaction() whose savepoint completes after the outer commit leaves the commit standing: no D24, nothing of the nested one',
     async () => {
@@ -261,6 +310,96 @@ describe.each(drivers)('a nested transaction() that outlives the transaction aro
       await following();
     },
     20_000,
+  );
+
+  it.runIf(serverDriver)(
+    "under isolate(), a transaction of the migrator's connection inside transaction() that fails rolls back its own level, not the one of the transaction()",
+    async () => {
+      const isolation = await connections.isolate();
+
+      try {
+        const outcome = await settle(
+          connections.transaction(async () => {
+            await insert(1, 'outer');
+            await settle(
+              migratorConnection(connections)
+                .transaction()
+                .execute(async () => {
+                  throw new Refused();
+                }),
+            );
+            await insert(2, 'after');
+          }),
+        );
+
+        expect(outcome.resolved).toBe(true);
+        expect(await labels()).toEqual(['outer', 'after']);
+      } finally {
+        await isolation.rollback();
+      }
+
+      expect(await labels()).toEqual([]);
+    },
+  );
+
+  it.runIf(driver === 'pgsql')(
+    "under isolate(), a failed release of a migrator's transaction inside transaction() leaves its level to the rollback of the migrator's transaction, not the one of the transaction()",
+    async () => {
+      const isolation = await connections.isolate();
+
+      try {
+        const outcome = await settle(
+          connections.transaction(async () => {
+            await insert(1, 'outer');
+            const migration = await settle(
+              migratorConnection(connections)
+                .transaction()
+                .execute(async (trx) => {
+                  await sql`insert into late_notes values (2, 'm')`.execute(trx);
+                  // Not awaited: it fails after the callback returned, so the release of the level meets the aborted transaction.
+                  void sql`insert into late_notes values (2, 'dup')`.execute(trx).catch(() => {});
+                }),
+            );
+
+            expect(migration.error).toBeInstanceOf(TransactionError);
+            expect((migration.error as Error).message).toContain('D24');
+            await insert(3, 'after');
+          }),
+        );
+
+        expect(outcome.resolved).toBe(true);
+        expect(await labels()).toEqual(['outer', 'after']);
+      } finally {
+        await isolation.rollback();
+      }
+    },
+  );
+
+  it.runIf(driver === 'pgsql')(
+    'a nested transaction() whose savepoint was released by hand cannot roll back, and the outer one reports the failed rollback, not an abort',
+    async () => {
+      const nested: { error?: unknown } = {};
+      const outer = await settle(
+        connections.transaction(async () => {
+          await insert(1, 'outer');
+          nested.error = (
+            await settle(
+              connections.transaction(async () => {
+                await sql`release savepoint marmeon_savepoint_1`.execute(connections.get());
+                throw new Refused();
+              }),
+            )
+          ).error;
+        }),
+      );
+
+      expect(nested.error).toBeDefined();
+      expect(outer.resolved).toBe(false);
+      expect(outer.error).toBeInstanceOf(TransactionError);
+      expect((outer.error as Error).message).toContain('rollback of a transaction nested in this one failed');
+      expect(await labels()).toEqual([]);
+      await following();
+    },
   );
 
   it('under isolate(), a nested transaction() that outlives its outer one leaves the test transaction open', async () => {

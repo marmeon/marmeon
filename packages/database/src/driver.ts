@@ -107,13 +107,17 @@ export function withMarmeonDriver(dialect: Dialect, context: DriverContext): { d
 export class MarmeonDriver implements Driver {
   readonly #driver: Driver;
   readonly #context: DriverContext;
-  /** Open transaction levels per connection: 1 = a real transaction, 2+ = savepoints inside it. */
-  readonly #depth = new WeakMap<DatabaseConnection, number>();
+  /** Open transaction levels per connection: 1 = a real transaction, 2+ = savepoints inside it. Counts every change of a connection's level ({@link LevelMap.changes}). */
+  readonly #depth = new LevelMap();
+  /** The levels that a begin on a handle of no lease opened without an owner (a frame's chain, a second begin on the connection itself): an end on such a handle takes the top one. */
+  readonly #unowned = new WeakMap<DatabaseConnection, Set<number>>();
   /**
    * Postgres: the levels (of {@link #depth}) in which a statement failed on the server. Postgres aborts such a level, whatever the
    * code does with the error, so it cannot commit: see {@link MarmeonDriver.commitTransaction}.
    */
   readonly #tainted = new WeakMap<DatabaseConnection, Set<number>>();
+  /** The levels whose nested level failed to roll back: what that level did may still be part of them, so they cannot commit. A rollback of a level above it does not heal it; one of its own or of a level below it does. */
+  readonly #unrolled = new WeakMap<DatabaseConnection, Set<number>>();
   /**
    * Connections whose outermost transaction Postgres ended by answering the commit with a rollback. Kysely's rollback that follows
    * finds nothing left to undo and sends nothing; the entry goes with the next begin or release.
@@ -382,6 +386,7 @@ export class MarmeonDriver implements Driver {
       if (this.#depth.has(connection) && connection !== this.#pinned && !this.#retired.has(connection)) {
         this.#depth.delete(connection);
         this.#tainted.delete(connection);
+        this.#unrolled.delete(connection);
         this.#context.metadata?.release(connection);
         let failed = false;
 
@@ -494,6 +499,7 @@ export class MarmeonDriver implements Driver {
         return;
       this.#depth.delete(connection);
       this.#tainted.delete(connection);
+      this.#unrolled.delete(connection);
       this.#context.metadata?.release(connection);
       let failed = false;
 
@@ -520,7 +526,17 @@ export class MarmeonDriver implements Driver {
     this.#depth.set(connection, base);
     this.#healed(connection, base + 1);
     this.#endFrames(connection, base + 1, 'rolled back', frame);
-    await connection.executeQuery(control(`rollback to savepoint ${savepoint(base)}`));
+    try {
+      await connection.executeQuery(control(`rollback to savepoint ${savepoint(base)}`));
+    } catch (error) {
+      // What the abandoned level did may still be in the level below: that one must not commit.
+      let levels = this.#unrolled.get(connection);
+
+      if (!levels) this.#unrolled.set(connection, (levels = new Set()));
+      levels.add(base);
+      throw error;
+    }
+
     await connection.executeQuery(control(`release savepoint ${savepoint(base)}`));
     this.#undone(connection);
     if (completed) throw new TransactionError(withCode('D24', UNCLOSED_LEVEL));
@@ -658,6 +674,7 @@ export class MarmeonDriver implements Driver {
 
     this.#depth.set(connection, 1);
     this.#tainted.delete(connection);
+    this.#unrolled.delete(connection);
     if (this.#checksOwnTransaction()) {
       try {
         await connection.executeQuery(control(`savepoint ${ISOLATION_SAVEPOINT}`));
@@ -680,6 +697,7 @@ export class MarmeonDriver implements Driver {
         this.#retired.add(connection);
         this.#depth.delete(connection);
         this.#tainted.delete(connection);
+        this.#unrolled.delete(connection);
         this.#context.metadata?.release(connection);
         // The retired wrapper is discarded, never unsealed: what outlived the test is refused instead of running on a client the pool may have handed on.
         this.#sealed.set(connection, 'retired');
@@ -727,6 +745,7 @@ export class MarmeonDriver implements Driver {
     // A lease that begins again is a transaction of its own once more.
     if (lease) this.#leaseLost.delete(executor);
     const depth = this.#depth.get(connection) ?? 0;
+    const changes = this.#depth.changes(connection);
 
     // A transaction Postgres ended with its rollback answer is over, and a new one on the connection starts clean.
     if (depth === 0 && this.#ended.delete(connection)) this.#lift(connection);
@@ -738,11 +757,11 @@ export class MarmeonDriver implements Driver {
     else if (depth === 0) await this.#driver.beginTransaction(this.#beginControls(executor), settings);
     else {
       await executor.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
-      // The savepoint completed after the level below it changed: nothing is recorded, and nothing is sent to undo it. The end that made it late was
-      // queued behind it, and every end discards the savepoints set after its level; a `release` or `rollback to` by name could hit a savepoint of
-      // the same name that whoever owns the level since has set.
+      // The savepoint completed after the levels of the connection changed (any begin or end since it was read, even one that left the same depth):
+      // nothing is recorded, and nothing is sent to undo it. The end that made it late was queued behind it, and every end discards the savepoints
+      // set after its level; a `release` or `rollback to` by name could hit a savepoint of the same name that whoever owns the level since has set.
       if (chain) this.#refuseEnded(chain);
-      if (this.#depth.get(connection) !== depth) throw new TransactionError(CONCURRENT_LEVEL);
+      if (this.#depth.changes(connection) !== changes) throw new TransactionError(CONCURRENT_LEVEL);
     }
 
     this.#depth.set(connection, depth + 1);
@@ -755,8 +774,14 @@ export class MarmeonDriver implements Driver {
       if (!levels) this.#frameLevels.set(connection, (levels = new Map()));
       // Overwriting what an owner of an earlier run left on this level.
       levels.set(depth + 1, owner);
+      this.#unowned.get(connection)?.delete(depth + 1);
       if (lease) this.#leaseLevels.set(executor, [...(this.#leaseLevels.get(executor) ?? []), depth + 1]);
       else this.#levelOf.set(owner as TransactionFrame, depth + 1);
+    } else {
+      let marks = this.#unowned.get(connection);
+
+      if (!marks) this.#unowned.set(connection, (marks = new Set()));
+      marks.add(depth + 1);
     }
 
     this.#tainted.get(connection)?.delete(depth + 1);
@@ -789,8 +814,12 @@ export class MarmeonDriver implements Driver {
 
     if (level !== undefined && own !== undefined && this.#runningAbove(connection, own, level, owner))
       throw new TransactionError(withCode('D24', OPEN_NESTED));
+    // Before the abort of Postgres: a failed `rollback to` aborts the level there too, and the failure to roll back is the cause.
+    if (level !== undefined && this.#unrolled.get(connection)?.has(level))
+      throw new TransactionError(withCode('D24', UNROLLED_LEVEL));
     if (level !== undefined && this.#tainted.get(connection)?.has(level))
       throw new TransactionError(withCode('D24', ABORTED_TRANSACTION));
+    const unownedLevel = level !== undefined && (this.#unowned.get(connection)?.has(level) ?? false);
     const depth = this.#leave(connection, 'committed', level, owner);
 
     if (depth === 0) {
@@ -829,6 +858,7 @@ export class MarmeonDriver implements Driver {
       if (this.#depth.get(connection) === depth) {
         this.#depth.set(connection, depth + 1);
         this.#reopened(executor, depth + 1);
+        if (unownedLevel) this.#unowned.get(connection)?.add(depth + 1);
       }
 
       if (!outerTainted) this.#tainted.get(connection)?.delete(depth);
@@ -859,7 +889,7 @@ export class MarmeonDriver implements Driver {
 
       if (lost > 1) this.#leaseLost.set(executor, lost - 1);
       else if (lost === 1) this.#leaseLost.delete(executor);
-      // The rollback of an isolate() cleared the depth without ending this lease's level.
+      // A lease that outlived the rollback of an isolate() and rolls back after the next isolate() began: its stack holds a level above the new top, which no end counted lost.
       else this.#leaseLevels.get(executor)?.pop();
 
       return;
@@ -867,8 +897,11 @@ export class MarmeonDriver implements Driver {
 
     const depth = this.#leave(connection, 'rolled back', own, owner);
 
+    this.#unrollHealed(connection, depth + 1);
+
     if (depth === 0) {
       this.#tainted.delete(connection);
+      this.#unrolled.delete(connection);
       try {
         await this.#driver.rollbackTransaction(this.#controls(executor));
         this.#lift(connection);
@@ -879,7 +912,17 @@ export class MarmeonDriver implements Driver {
         this.#context.metadata?.release(connection);
       }
     } else {
-      await executor.executeQuery(control(`rollback to savepoint ${savepoint(depth)}`));
+      try {
+        await executor.executeQuery(control(`rollback to savepoint ${savepoint(depth)}`));
+      } catch (error) {
+        // The level is ended already, and what it did may still be in the level below: that one must not commit.
+        let levels = this.#unrolled.get(connection);
+
+        if (!levels) this.#unrolled.set(connection, (levels = new Set()));
+        levels.add(depth);
+        throw error;
+      }
+
       this.#healed(connection, depth + 1);
       this.#undone(connection);
     }
@@ -950,6 +993,7 @@ export class MarmeonDriver implements Driver {
       this.#pinned = undefined;
       this.#depth.delete(pinned);
       this.#tainted.delete(pinned);
+      this.#unrolled.delete(pinned);
       this.#context.metadata?.release(pinned);
       this.#sealed.set(pinned, 'closed');
       // Marked first: a rollback() that comes while this one runs, or one the session refuses, still finds it. Cleared only after a check that
@@ -1027,6 +1071,9 @@ export class MarmeonDriver implements Driver {
     const caller = anyTransactionOf(this);
 
     if (caller?.resource === connection && this.#levelOf.has(caller)) {
+      // A level begun on the connection itself inside the frame, with no owner (the migrator's transaction under isolate()): its end takes it, not the frame's.
+      if (top !== undefined && this.#unowned.get(connection)?.has(top))
+        return { frame: undefined, owner: undefined, own: top, gone: false };
       const own = this.#levelOf.get(caller)!;
 
       return { frame: caller, owner: caller, own, gone: this.#overtaken.has(caller) || (top !== undefined && own > top) };
@@ -1116,6 +1163,7 @@ export class MarmeonDriver implements Driver {
     outcome: 'committed' | 'rolled back',
     ending: TransactionFrame | DatabaseConnection | undefined = anyTransactionOf(this),
   ): void {
+    for (const level of this.#unowned.get(connection) ?? []) if (level >= open) this.#unowned.get(connection)!.delete(level);
     for (const [level, entry] of this.#frameLevels.get(connection) ?? []) {
       if (level < open) continue;
       if (this.#leases.has(entry as DatabaseConnection)) {
@@ -1137,8 +1185,17 @@ export class MarmeonDriver implements Driver {
     }
   }
 
+  /** The levels from `from` on are over or rolled back: a failed rollback inside them no longer matters. */
+  #unrollHealed(connection: DatabaseConnection, from: number): void {
+    const levels = this.#unrolled.get(connection);
+
+    if (!levels) return;
+    for (const level of levels) if (level >= from) levels.delete(level);
+  }
+
   /** `rollback to savepoint` brought the transaction back from level `from` on: nothing in those levels is aborted any more. */
   #healed(connection: DatabaseConnection, from: number): void {
+    this.#unrollHealed(connection, from);
     const levels = this.#tainted.get(connection);
 
     if (!levels) return;
@@ -1417,6 +1474,11 @@ export const CONCURRENT_LEVEL =
   "Another transaction began or ended on this connection while this one's savepoint was being set, so this transaction did not start. " +
   'Run the transactions of one connection one after the other.';
 
+/** A rollback of a level nested in this one failed. */
+const UNROLLED_LEVEL =
+  'The rollback of a transaction nested in this one failed, so what that nested transaction did may still be part of this one. ' +
+  'Marmeon rolled this transaction back instead of committing it.';
+
 /** What the release of a connection with a transaction still open says: the release itself is where it was found. */
 export const releasedOpen = (name: string): string =>
   `A transaction on "${name}" was still open when its connection was released, so Marmeon rolled it back. ` +
@@ -1533,6 +1595,37 @@ export function multipleConnections(adapter: DialectAdapter): DialectAdapter {
 }
 
 const ignore = () => {};
+
+/** The open levels per connection, counting how often each connection's level changed: a begin that read the depth before a savepoint compares the count after it. */
+class LevelMap {
+  readonly #levels = new WeakMap<DatabaseConnection, number>();
+  readonly #changes = new WeakMap<DatabaseConnection, number>();
+
+  changes(connection: DatabaseConnection): number {
+    return this.#changes.get(connection) ?? 0;
+  }
+
+  get(connection: DatabaseConnection): number | undefined {
+    return this.#levels.get(connection);
+  }
+
+  has(connection: DatabaseConnection): boolean {
+    return this.#levels.has(connection);
+  }
+
+  set(connection: DatabaseConnection, depth: number): this {
+    this.#changes.set(connection, this.changes(connection) + 1);
+    this.#levels.set(connection, depth);
+
+    return this;
+  }
+
+  delete(connection: DatabaseConnection): boolean {
+    this.#changes.set(connection, this.changes(connection) + 1);
+
+    return this.#levels.delete(connection);
+  }
+}
 
 /** Each lease the driver handed out → the connection it keeps its state by. */
 const LEASED = new WeakMap<DatabaseConnection, DatabaseConnection>();
