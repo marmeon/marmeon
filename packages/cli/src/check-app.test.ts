@@ -988,6 +988,24 @@ await new Promise((resolve) => setTimeout(() => { JSON.parse('{bad'); resolve(un
       expect(stderr).not.toMatch(/\n\s+at /);
     });
 
+    it('keeps the failure that a hanging boot() waited on, masked, with the check that was running, and exits 3', () => {
+      // The boot waits on a timer that throws, and never resolves: runAppChecks holds the failure, the loop runs empty.
+      const probe = `${PROBE}
+(ProbeProvider as { prototype: { boot?: unknown } }).prototype.boot = () => new Promise(() => setTimeout(() => { throw new Error('boot failed ${marker}'); }, 10));
+`;
+      const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=boot', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(3);
+      expect(document).toMatchObject({ ok: false, exitCode: 3, checks: [] });
+      expect(document.warnings).toEqual([
+        expect.stringMatching(/^Unhandled failure while boot ran: boot failed \[redacted\]$/),
+        'The event loop ran empty while app code still waited, so the run ended there.',
+      ]);
+      expect(stdout + stderr).not.toContain(marker);
+      expect(stderr).not.toMatch(/\n\s+at /);
+    });
+
     describe('while the app loads', () => {
       const probe = `${PROBE}
 void Promise.reject(new Error('load ${marker}'));

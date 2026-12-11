@@ -1,4 +1,4 @@
-import type { ErrorCode } from '@marmeon/core';
+import type { ErrorCode, Redactor } from '@marmeon/core';
 
 /** One finding of a check. Fields a tool cannot tell are left out. */
 export interface CheckProblem {
@@ -37,8 +37,23 @@ export interface CheckReport {
   readonly silenced?: readonly SilencedProblem[];
 }
 
+/**
+ * What `runAppChecks` has caught and not yet described, and what masks it. A run that never finishes (the loop runs empty) never
+ * reaches its closing loop: the command reads this instead, so the failure it waited on is not lost.
+ */
+export interface StrayHold {
+  readonly strays: { readonly name: string | undefined; readonly error: unknown }[];
+  /** The masking of the app that is active now, or of its definition; absent while nothing is known yet. */
+  mask?: () => Redactor | undefined;
+}
+
 /** Starts the warning for a failure that no check owns: an unhandled rejection or exception outside the check that was running. */
 export const UNOWNED_FAILURE = 'Unhandled failure that belongs to no check: ';
+
+/** The warning for a failure held by a run that never finished: it names the check that was running, when there was one. */
+export function heldFailure(name: string | undefined, text: string): string {
+  return name === undefined ? UNOWNED_FAILURE + text : `Unhandled failure while ${name} ran: ${text}`;
+}
 
 /** The report of a check that ran: its status is the worst of `problems`. */
 export function reportOf(name: string, problems: readonly CheckProblem[], ms: number): CheckReport {

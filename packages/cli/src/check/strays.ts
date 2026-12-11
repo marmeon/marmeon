@@ -1,7 +1,7 @@
 import { Redactor } from '@marmeon/core';
 import { setImmediate } from 'node:timers/promises';
 import { describeFailure } from './app.ts';
-import { UNOWNED_FAILURE } from './report.ts';
+import { heldFailure, UNOWNED_FAILURE, type StrayHold } from './report.ts';
 
 /**
  * The window of a command that runs checks against app code: from before the app loads until its checks end, a
@@ -27,6 +27,11 @@ export interface StrayWindow {
    * check; without a running check it becomes a warning that has no owner.
    */
   aside<T>(work: () => Promise<T>): Promise<T>;
+  /**
+   * Pass it to `runAppChecks`: the failures that function holds for its closing loop. When `watch` ends unsettled that loop is
+   * never reached, so `watch` describes them itself (with the masking `runAppChecks` last knew), after the ones it caught.
+   */
+  readonly hold: StrayHold;
 }
 
 /** What `watch` returns: `work` finished, or the loop ran empty before it could. */
@@ -39,8 +44,10 @@ export const UNSETTLED_WARNING = 'The event loop ran empty while app code still 
 
 export function strayWindow(root: string): StrayWindow {
   let asideDepth = 0;
+  const hold: StrayHold = { strays: [] };
 
   return {
+    hold,
     async aside(work) {
       asideDepth++;
       try {
@@ -75,6 +82,12 @@ export function strayWindow(root: string): StrayWindow {
       }
 
       const warnings = caught.map((error) => UNOWNED_FAILURE + describeFailure(error, mask, root));
+
+      if (!outcome) {
+        const held = hold.mask?.() ?? mask;
+
+        for (const { name, error } of hold.strays) warnings.push(heldFailure(name, describeFailure(error, held, root)));
+      }
 
       return outcome
         ? { settled: true, result: outcome.result, warnings }

@@ -141,7 +141,7 @@ export class CheckCommand {
         try {
           if (appNames.length > 0 && build)
             ({ unowned, redactor: used } = await strays.aside(() =>
-              runAppChecks({ root, build, selected: appNames, reports: appReports, warnings }),
+              runAppChecks({ root, build, selected: appNames, reports: appReports, warnings, hold: strays.hold }),
             ));
           else if (build instanceof Application) await build.shutdown();
         } catch (error) {

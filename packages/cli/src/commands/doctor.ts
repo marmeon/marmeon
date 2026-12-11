@@ -162,7 +162,15 @@ export class DoctorCommand {
           const loadedApp = build;
 
           ({ unowned, redactor: used } = await strays.aside(() =>
-            runAppChecks({ root, build: loadedApp, selected: appNames, reports: appReports, warnings, accept }),
+            runAppChecks({
+              root,
+              build: loadedApp,
+              selected: appNames,
+              reports: appReports,
+              warnings,
+              accept,
+              hold: strays.hold,
+            }),
           ));
 
           // A check without a report was not registered. Only a package the app does not depend on is proof that this is no fault.

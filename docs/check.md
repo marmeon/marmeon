@@ -82,7 +82,7 @@ running, instead of ending the process. One that no running check owns (it comes
 check ran out of time, after the app checks ended, or while `tsc` and oxlint still run) is a warning, masked the same way, and the
 run ends with exit `3` unless a check found an error. Once the report is written, a failure of app code changes neither the report
 nor the exit code, and its message is not shown.
-When the event loop runs empty while your app code still waits (a top-level `await` of a timer whose callback threw, for example), the run ends there: the report holds the checks that were done by then, says so in `warnings`, and ends with exit `3` unless one of them found an error.
+When the event loop runs empty while your app code still waits (a top-level `await` or a `boot()` that waits on a timer whose callback threw, for example), the run ends there: the report holds the checks that were done by then, names the failure it held, masked and with the check that was running when there was one, says so in `warnings`, and ends with exit `3` unless one of them found an error.
 
 ## Checks from packages
 

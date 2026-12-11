@@ -739,6 +739,25 @@ class OwnProvider { static commands = [Own]; }`;
     expect(stderr).not.toMatch(/\n\s+at /);
   });
 
+  it('keeps the failure that a hanging boot() waited on, masked, with the check that was running, and exits 3', () => {
+    const marker = ['st', 'ray', 'k3v9q0d2mz'].join('_');
+    const hang = `class Hang { boot() { return new Promise(() => setTimeout(() => { throw new Error('boot failed ${marker}'); }, 10)); } }\n`;
+    const source = readFileSync(join(blank, 'bootstrap/app.ts'), 'utf8')
+      .replace('modules: [system],', 'modules: [system],\n  providers: [Hang],')
+      .replace('defineApplication({', 'defineApplication({ redact: { patterns: [/\\bst_ray_[a-z0-9]{10}\\b/] },');
+    const root = app({ 'bootstrap/app.ts': hang + source });
+    const { code, stdout, stderr } = doctor(root, ['--only=boot', '--json']);
+    const document = JSON.parse(stdout);
+
+    expect(code).toBe(3);
+    expect(document).toMatchObject({ ok: false, exitCode: 3, checks: [] });
+    expect(document.warnings).toEqual([
+      expect.stringMatching(/^Unhandled failure while boot ran: boot failed \[redacted\]$/),
+      'The event loop ran empty while app code still waited, so the run ended there.',
+    ]);
+    expect(stdout + stderr).not.toContain(marker);
+  });
+
   it('stops the child of migrations when doctor is interrupted, and reports the check as an error', async () => {
     const state = realpathSync(tempDir('marmeon-doctor-state-'));
     // The child leaves its pid and hangs; it ends by itself after a while, so a failing test leaves nothing behind.

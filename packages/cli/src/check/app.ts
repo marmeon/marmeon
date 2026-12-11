@@ -19,6 +19,7 @@ import {
   type CheckProblem,
   type CheckReport,
   type SilencedProblem,
+  type StrayHold,
 } from './report.ts';
 
 /** How long one check of a package may take before it counts as one that could not run (ms). Readiness checks have their own limits. */
@@ -316,6 +317,8 @@ export interface AppChecksInput {
   readonly warnings: string[];
   /** Whether a registered check may run: a rejected one is never called, and has no report. Default: all. */
   readonly accept?: (check: AppCheckClass) => boolean;
+  /** Where the failures it has caught wait until it has described them, for a command that may never get its result. */
+  readonly hold?: StrayHold;
 }
 
 /**
@@ -331,6 +334,7 @@ export async function runAppChecks({
   reports,
   warnings,
   accept = () => true,
+  hold = { strays: [] },
 }: AppChecksInput): Promise<{ readonly unowned: number; readonly redactor: Redactor }> {
   const started = performance.now();
   const wants = (name: string) => selected.includes(name);
@@ -338,21 +342,14 @@ export async function runAppChecks({
   let active: Application | undefined = build instanceof Error ? undefined : build;
   // An app that did not load has no container: its definition's additions still mask what the report quotes.
   let fallback: Redactor | undefined;
-  // A failure that comes before the redactor of an app that did not load is known is kept raw, and belongs to no check.
-  let early: unknown[] | undefined = build instanceof Error ? [] : undefined;
-  // Kept raw and described at the end: the app that booted knows more patterns than the one that was active when the failure came.
-  const strays: { readonly name: string | undefined; readonly error: unknown }[] = [];
+  // Kept raw and described at the end: the app that booted knows more patterns than the one that was active when the failure came,
+  // and so does the redactor of an app that did not load, which is known only after the first `await`.
+  const strays = hold.strays;
   let timedOut = false;
+
+  hold.mask = () => (active !== undefined || fallback !== undefined ? safeRedactor(active, fallback) : undefined);
   // After a check ran out of time, a failure cannot be told from the one that check left behind: it has no owner.
-  const onStray = (error: unknown) => {
-    if (early) {
-      early.push(error);
-
-      return;
-    }
-
-    strays.push({ name: timedOut ? undefined : current, error });
-  };
+  const onStray = (error: unknown) => void strays.push({ name: timedOut ? undefined : current, error });
 
   process.on('unhandledRejection', onStray);
   process.on('uncaughtException', onStray);
@@ -394,8 +391,6 @@ export async function runAppChecks({
   try {
     if (build instanceof Error) {
       fallback = await appRedactor(root);
-      for (const error of early ?? []) strays.push({ name: undefined, error });
-      early = undefined;
       current = 'boot';
       await failedToLoad(build);
     } else {
@@ -458,6 +453,9 @@ export async function runAppChecks({
         ),
       );
   }
+
+  // Described and counted: a command that reads the hold later must not say them twice.
+  strays.length = 0;
 
   return { unowned, redactor };
 }

@@ -4,7 +4,7 @@ import { Redactor } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { runAppChecks } from './app.ts';
-import { UNOWNED_FAILURE, type CheckReport } from './report.ts';
+import { UNOWNED_FAILURE, type CheckReport, type StrayHold } from './report.ts';
 import { strayWindow, UNSETTLED_WARNING } from './strays.ts';
 
 type Event = 'unhandledRejection' | 'uncaughtException';
@@ -148,6 +148,27 @@ describe('strayWindow', () => {
 });
 
 describe('runAppChecks, for an app that did not load', () => {
+  it('empties its hold when it ends, so a failure is said once', async () => {
+    const root = tempDir('marmeon-strays-');
+    const before = snapshot();
+    const hold: StrayHold = { strays: [] };
+    const warnings: string[] = [];
+    const run = runAppChecks({
+      root,
+      build: new Error('did not load'),
+      selected: ['boot'],
+      reports: new Map(),
+      warnings,
+      hold,
+    });
+
+    for (const listener of added(before, 'uncaughtException')) listener(new Error('once'));
+    expect(hold.strays).toHaveLength(1);
+    expect(await run).toMatchObject({ unowned: 1 });
+    expect(hold.strays).toHaveLength(0);
+    expect(warnings).toHaveLength(1);
+  });
+
   it('keeps a failure that comes before its redactor is known, masked, as one that belongs to no check', async () => {
     const root = tempDir('marmeon-strays-');
 
