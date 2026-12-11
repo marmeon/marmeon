@@ -389,19 +389,27 @@ export class SocialAccountStore {
    */
   async removeAll(userId: AuthUserId): Promise<number> {
     return this.#connections.transaction(async () => {
-      const rows = await this.#db()
+      const db = this.#db();
+      const rows = await db
         .selectFrom(SOCIAL_ACCOUNTS_TABLE)
         .select(['id', 'user_id'])
         .where('user_id', '=', userId)
         .orderBy('provider', 'asc') // the order of remove()'s lock
         .forUpdate()
         .execute();
-      const ids = ownRows(rows, userId, 'removeAll').map((row) => row.id);
+      const owned = ownRows(rows, userId, 'removeAll');
+      let deleted = 0;
 
-      if (ids.length === 0) return 0;
-      const result = await this.#db().deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', 'in', ids).executeTakeFirst();
+      // Each row goes by its id, in the order of the lock. On MySQL a delete of `id in (…)` can scan the whole table when the user owns most of it, and then locks every
+      // row of other users and the end of the table until the commit: that matters in a transaction of the app that wraps the call, as the reset's own runs at READ COMMITTED.
+      // Even by id, a transaction of the app at REPEATABLE READ or SERIALIZABLE keeps the gaps of the `(user_id, provider)` index around the user's entries locked until its commit.
+      for (const row of owned) {
+        const result = await db.deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', '=', row.id).executeTakeFirst();
 
-      return Number(result.numDeletedRows);
+        deleted += Number(result.numDeletedRows);
+      }
+
+      return deleted;
     });
   }
 

@@ -383,7 +383,9 @@ export class PasskeyStore extends TwoFactorState {
     const db = this.#db();
     const mysql = onMysql(this.#connections);
     const work = async () => {
-      await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).forUpdate().execute();
+      // The account's rows are locked in id order on every driver. Postgres locks in the order its plan delivers rows, and after an update a sequential scan and an index scan
+      // deliver them differently. On MySQL the `user_id` index already holds them in id order, so this covering read stays on it: a read of whole rows ordered by id can scan the primary key instead.
+      await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute();
       const result = await db.deleteFrom(this.#passkeys).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
 
       if (result.numDeletedRows === 0n) return err({ kind: 'not-found' as const });
@@ -410,7 +412,17 @@ export class PasskeyStore extends TwoFactorState {
 
   /** Removes every passkey of the account (the operator's reset); the recovery codes are the caller's. */
   async removeAll(userId: AuthUserId): Promise<void> {
-    await this.#db().deleteFrom(this.#passkeys).where('user_id', '=', userId).execute();
+    const db = this.#db();
+    const work = async () => {
+      // Locked in id order, as `remove()` does, and deleted by id in that order: one statement by `user_id` deletes in the order of its plan, which can be the opposite one.
+      const ids = (
+        await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute()
+      ).map((row) => row.id);
+
+      for (const id of ids) await db.deleteFrom(this.#passkeys).where('id', '=', id).execute();
+    };
+
+    await (onMysql(this.#connections) ? mysqlTransaction(this.#connections, work) : this.#connections.transaction(work));
   }
 
   /** Whether the table has `credential_id_hash`: what the app's migrations say, remembered only while the schema metadata is settled. */

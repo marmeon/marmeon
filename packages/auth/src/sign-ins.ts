@@ -523,7 +523,7 @@ export class DatabaseSignIns extends SignInStore {
 
     if (previous && this.#clock.now() - rotatedAt < GRACE_MS) return device(undefined); // the other tab's response carries the new cookie
     // A validator that is neither current nor just rotated: someone else used this cookie first. Deleting every sign-in of the account
-    // and deciding who reports it are one step (one statement; on MySQL a locking select and a delete in one transaction): if it fails, nothing is deleted and the next replay starts over. Only the
+    // and deciding who reports it are one step (one statement; on MySQL a locking select and the deletes of the rows it locked, in one transaction): if it fails, nothing is deleted and the next replay starts over. Only the
     // request whose statement removed this row reports; parallel replays find it gone and are plain invalid ones, so the owner is
     // told once. No `outsideTransaction()`: SQLite has one connection.
     const removed = await this.#removeAllOf(row.user_id);
@@ -605,7 +605,7 @@ export class DatabaseSignIns extends SignInStore {
     }
 
     // A validator that is neither current nor just rotated: someone else holds a newer cookie of this token — the copy `consume()` reports.
-    // Every sign-in of the account goes in one step (one statement; on MySQL a locking select and a delete in one transaction), and only the request that removed this row reports it.
+    // Every sign-in of the account goes in one step (one statement; on MySQL a locking select and the deletes of the rows it locked, in one transaction), and only the request that removed this row reports it.
     const removed = await this.#removeAllOf(row.user_id);
 
     if (!removed.includes(row.id)) return commitAnyway(err({ kind: 'invalid' }));
@@ -641,8 +641,9 @@ export class DatabaseSignIns extends SignInStore {
 
   /**
    * Deletes every sign-in of the user in one step and answers the ids it deleted, so that of two requests removing the same row only one finds its id.
-   * MySQL has no `returning`: it locks the user's rows with a locking read (which reads what is committed now, at any isolation level), then deletes
-   * exactly those ids, in one transaction — a request that comes second waits for the first one's commit and reads no rows.
+   * MySQL has no `returning`: it locks the user's rows with a covering locking read through the `user_id` index, in id order (a read that reads what is committed now, at
+   * any isolation level), then deletes them one by one by primary key in that order, in one transaction. A delete of all the ids in one statement can scan the whole table on
+   * MySQL and lock every row of other accounts. Inside a transaction of the app at REPEATABLE READ or SERIALIZABLE the gaps around the account's index entries stay locked until its commit. A request that comes second waits for the first one's commit and reads no rows.
    */
   async #removeAllOf(userId: number | string): Promise<readonly string[]> {
     const db = this.#db();
@@ -653,11 +654,11 @@ export class DatabaseSignIns extends SignInStore {
       );
 
     return mysqlTransaction(this.#connections, async () => {
-      const ids = (await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).forUpdate().execute()).map(
-        (signIn) => signIn.id,
-      );
+      const ids = (
+        await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute()
+      ).map((signIn) => signIn.id);
 
-      if (ids.length > 0) await db.deleteFrom(this.#table).where('id', 'in', ids).execute();
+      for (const id of ids) await db.deleteFrom(this.#table).where('id', '=', id).execute();
 
       return ids;
     });

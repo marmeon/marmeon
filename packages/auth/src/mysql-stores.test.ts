@@ -133,13 +133,13 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       let release!: () => void;
       const released = new Promise<void>((resolve) => (release = resolve));
       const removing = connections.transaction(async () => {
-        const ids = (await db().selectFrom(SIGN_INS_TABLE).select('id').where('user_id', '=', 1).forUpdate().execute()).map(
-          (row: { id: string }) => row.id,
-        );
+        const ids = (
+          await db().selectFrom(SIGN_INS_TABLE).select('id').where('user_id', '=', 1).orderBy('id', 'asc').forUpdate().execute()
+        ).map((row: { id: string }) => row.id);
 
         locked();
         await released;
-        if (deleting) await db().deleteFrom(SIGN_INS_TABLE).where('id', 'in', ids).execute();
+        if (deleting) for (const id of ids) await db().deleteFrom(SIGN_INS_TABLE).where('id', '=', id).execute();
       });
 
       await holding;
@@ -173,7 +173,7 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       };
     };
 
-    // `removeAllOf` locks the account's rows by their primary keys and needs the selector's index record when it deletes them. A call that locked the index record first
+    // `removeAllOf` locks the account's rows (through the `user_id` index, then each row by its primary key) and needs the selector's index record when it deletes them. A call that locked the index record first
     // and then waited for the row would be the other half of a deadlock, and inside a transaction of the app it would take that transaction down.
     const calls: Record<
       'consume' | 'rebind' | 'remembered' | 'forgetToken',
@@ -241,6 +241,64 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
 
       expect(left).toHaveLength(1);
       expect(left[0]!.remember_selector, "the row that is left is not the cookie's").toBeNull();
+    }, 30_000);
+
+    // A delete of `id in (…)` can scan the whole table when the account owns most of it, and then locks every row of other accounts and the end of the table until the commit of the
+    // transaction of the app. The rows go one by one by their id, which locks no existing row of another account (the gaps around the account's own index entries stay locked).
+    it('leaves a sign-in of another account and a new sign-in of a later account unlocked while the revocation after a copied cookie waits for the commit of a transaction of the app', async () => {
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const ids = [own];
+
+      for (let n = 1; n < 30; n++) ids.push(await store.create({ userId: 1, userAgent: undefined }));
+      const theirs = await store.create({ userId: 2, userAgent: undefined });
+
+      await store.create({ userId: 2, userAgent: undefined });
+      const copied = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+
+      expect((await store.consume(copied)).ok).toBe(true); // the rotation: the copy now holds the previous validator
+      clock.travel(60);
+      await sql`analyze table sign_ins`.execute(db());
+      // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+      const explained = await sql<{
+        type: string;
+      }>`explain format=traditional delete from sign_ins where id in (${sql.join(ids)})`.execute(db());
+
+      expect(
+        explained.rows[0]?.type,
+        "These statistics no longer make the server scan the table for a delete of the account's ids, so the test lacks the state the danger needs and must be rebuilt.",
+      ).toBe('ALL');
+      const options = connections.options() as { url: string };
+      const second = new Connections({
+        connections: { default: { driver: 'mysql', url: options.url, poolMax: 1 } },
+        root: '/',
+        logger: silent,
+      });
+
+      try {
+        await connections.transaction(
+          async () => {
+            const answer = await store.consume(copied);
+
+            expect(answer.ok).toBe(false);
+            expect(answer.ok ? undefined : answer.error.kind).toBe('stolen');
+
+            // One transaction pins one connection, so the timeout is the one of these statements: a lock held by the first transaction ends it with errno 1205 after a second.
+            await second.transaction(async () => {
+              await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+              expect(await new DatabaseSignIns(second, clock).seen(2, theirs, true)).toBe(true);
+              await new DatabaseSignIns(second, clock).create({ userId: 3, userAgent: undefined });
+            });
+          },
+          { isolationLevel: 'repeatable read' },
+        );
+      } finally {
+        await second.destroy();
+      }
+
+      const left = await db().selectFrom(SIGN_INS_TABLE).select('user_id').execute();
+
+      expect(left.map((row: { user_id: number | string }) => Number(row.user_id)).sort()).toEqual([2, 2, 3]);
     }, 30_000);
 
     // A transaction of the app at REPEATABLE READ reads its snapshot first: a token that another connection issued after it is still found, as a locking read through the selector finds it.

@@ -488,6 +488,61 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of remove() on mysql', () => 
     60_000,
   );
 
+  // A delete of `id in (…)` can scan the whole table when the user owns most of it, and then locks every row of other users and the end of the table until the commit of the
+  // transaction of the app around it. The rows go one by one by their id, which locks no existing row of another user (the gaps around the user's own index entries stay locked).
+  it('leaves a row of another user and a new row of a later user unlocked while a removeAll() of a user who owns most of the table waits for the commit of a transaction of the app', async () => {
+    await createAll(accounts(30));
+    await w.add({ id: 2 });
+    await w.add({ id: 3 });
+    expect((await store.create(2 as AuthUserId, marked('link', { id: 'o-1', provider: 'github' }, '2'))).ok).toBe(true);
+    expect((await store.create(2 as AuthUserId, marked('link', { id: 'o-2', provider: 'gitlab' }, '2'))).ok).toBe(true);
+    await sql`analyze table social_accounts`.execute(raw());
+    const ids = (await store.forUser(1 as AuthUserId)).map((account) => account.id);
+    // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+    const explained = await sql<{
+      type: string;
+    }>`explain format=traditional delete from social_accounts where id in (${sql.join(ids)})`.execute(raw());
+
+    expect(
+      explained.rows[0]?.type,
+      "These statistics no longer make the server scan the table for a delete of the user's ids, so the test lacks the state the danger needs and must be rebuilt.",
+    ).toBe('ALL');
+    const theirs = (await store.forUser(2 as AuthUserId))[0]!.id;
+    const options = connections.options();
+    const second = new Connections({
+      connections: { default: { ...options, poolMax: 1 } as never },
+      root: '/',
+      logger: Object.assign(new ConsoleLogger(), { debug() {}, info() {} }),
+    });
+
+    try {
+      await connections.transaction(
+        async () => {
+          expect(await store.removeAll(1 as AuthUserId)).toBe(30);
+          const now = new Date();
+
+          // One transaction pins one connection, so the timeout is the one of these statements: a lock held by the first transaction ends it with errno 1205 after a second.
+          await second.transaction(async () => {
+            await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+            await second.get<any>().selectFrom('social_accounts').select('id').where('id', '=', theirs).forUpdate().execute();
+            await second
+              .get<any>()
+              .insertInto('social_accounts')
+              .values({ user_id: 3, provider: 'github', provider_id: 'u3-1', created_at: now, updated_at: now })
+              .execute();
+          });
+        },
+        { isolationLevel: 'repeatable read' },
+      );
+    } finally {
+      await second.destroy();
+    }
+
+    expect(await store.forUser(1 as AuthUserId)).toHaveLength(0);
+    expect(await store.forUser(2 as AuthUserId)).toHaveLength(2);
+    expect(await store.forUser(3 as AuthUserId)).toHaveLength(1);
+  }, 30_000);
+
   it('lets a removeLinkById() and a remove() of one user queue behind the index entry of the provider while the take-out waits for the index record of its delete', async () => {
     let release!: () => void;
     const started: Promise<unknown>[] = [];
