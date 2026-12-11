@@ -151,10 +151,22 @@ export class MarmeonDriver implements Driver {
   /** The outermost frame that began on the connection {@link #holders} counts: where every frame shares one connection (SQLite), whose holders those are. */
   readonly #holderOf = new Map<DatabaseConnection, TransactionFrame>();
 
-  /** Which transaction frame opened which level (of {@link #depth}) on a connection: the frames the driver marks ended when that level ends. */
-  readonly #frameLevels = new WeakMap<DatabaseConnection, Map<number, TransactionFrame>>();
+  /**
+   * Who opened which level (of {@link #depth}) on a connection: the transaction frame whose own begin it was, or the lease Kysely's own
+   * `db.transaction()` runs on. The frames of the levels an end takes are marked ended, the leases told ({@link #leaseLost}). A commit never takes a level that
+   * a frame or lease still running owns above its own: it refuses. A rollback ends its own level and everything above it, and those owners lose their levels.
+   */
+  readonly #frameLevels = new WeakMap<DatabaseConnection, Map<number, TransactionFrame | DatabaseConnection>>();
+  /** The levels the begins of one lease opened, in order: the last is the one its commit or rollback ends. */
+  readonly #leaseLevels = new WeakMap<DatabaseConnection, number[]>();
+  /** How many levels of a lease an end of another owner took: until its own rollback, the lease refuses every statement. */
+  readonly #leaseLost = new WeakMap<DatabaseConnection, number>();
   /** The frames whose level ended on the driver's side (a commit, rollback, release or rollback to savepoint was queued), and how. */
   readonly #frameEnds = new WeakMap<TransactionFrame, 'committed' | 'rolled back'>();
+  /** The level a frame's own begin opened (its first): the level its commit or rollback ends, never one below it. */
+  readonly #levelOf = new WeakMap<TransactionFrame, number>();
+  /** The frames whose level was ended by an end that was not their own: their commit is refused and their rollback has nothing left to send. */
+  readonly #overtaken = new WeakSet<TransactionFrame>();
   /** How many acquisitions routed through a frame are out (its transaction and each query inside it): infrastructure work that merely shares the connection is not counted. */
   readonly #routed = new WeakMap<TransactionFrame, number>();
   /**
@@ -263,7 +275,11 @@ export class MarmeonDriver implements Driver {
    */
   #lease(connection: DatabaseConnection, frame?: TransactionFrame): DatabaseConnection {
     const lease: Lease = { connection, frame, done: false, transaction: false, ended: false, view: connection };
-    const view = leaseOf(connection, () => this.#abandon(lease));
+    const view = leaseOf(
+      connection,
+      () => this.#abandon(lease),
+      () => ((this.#leaseLost.get(lease.view) ?? 0) > 0 ? new TransactionError(withCode('D24', LEVEL_TAKEN)) : undefined),
+    );
 
     if (!view) return connection;
     lease.view = view;
@@ -289,6 +305,11 @@ export class MarmeonDriver implements Driver {
   /** Shadowed today by the lease's refusing `executeQuery`; kept so a Kysely that calls these differently still fails closed. */
   #refuseEnded_(connection: DatabaseConnection): void {
     if (this.#leases.get(connection)?.ended) throw new Error(withCode('D33', leaseEnded(this.#context.name)));
+  }
+
+  /** A lease whose level another end took sends nothing more: its savepoints would run in the transaction of whoever owns the level now. */
+  #refuseLost(connection: DatabaseConnection): void {
+    if ((this.#leaseLost.get(connection) ?? 0) > 0) throw new TransactionError(withCode('D24', LEVEL_TAKEN));
   }
 
   /** The connection a lease was made of, which the driver keeps its state by. */
@@ -452,8 +473,10 @@ export class MarmeonDriver implements Driver {
    * error): its commit or rollback was taken for the one of an inner level, and this transaction's own savepoint is still open. That is
    * rolled back here, with everything above it, and a transaction that reported success throws D24 instead. The outermost transaction of
    * a connection is held to the same when a statement of its own still holds the connection, and otherwise at the release of the connection.
+   * A frame whose begin never took a level (it was refused), or whose level an end of another frame took, has nothing to undo: it returns at once.
    */
   async closed(frame: TransactionFrame, completed: boolean): Promise<void> {
+    if (!this.#levelOf.has(frame) || this.#overtaken.has(frame)) return;
     const base = this.#bases.get(frame);
     const connection = frame.resource as DatabaseConnection | undefined;
 
@@ -474,7 +497,7 @@ export class MarmeonDriver implements Driver {
       this.#context.metadata?.release(connection);
       let failed = false;
 
-      this.#endFrames(connection, 1, 'rolled back');
+      this.#endFrames(connection, 1, 'rolled back', frame);
       this.#sealed.set(connection, 'end');
       try {
         await this.#driver.rollbackTransaction(this.#controls(connection));
@@ -496,7 +519,7 @@ export class MarmeonDriver implements Driver {
     if (open === undefined || open <= base) return;
     this.#depth.set(connection, base);
     this.#healed(connection, base + 1);
-    this.#endFrames(connection, base + 1, 'rolled back');
+    this.#endFrames(connection, base + 1, 'rolled back', frame);
     await connection.executeQuery(control(`rollback to savepoint ${savepoint(base)}`));
     await connection.executeQuery(control(`release savepoint ${savepoint(base)}`));
     this.#undone(connection);
@@ -696,6 +719,13 @@ export class MarmeonDriver implements Driver {
     const executor = connection;
 
     connection = this.#canonical(connection);
+    const caller = anyTransactionOf(this);
+    const chain = caller?.resource === connection ? caller : undefined;
+
+    // Before anything is sent: a frame that began before the transaction around it ended must not open a level (or a real transaction) after it.
+    if (chain) this.#refuseEnded(chain);
+    // A lease that begins again is a transaction of its own once more.
+    if (lease) this.#leaseLost.delete(executor);
     const depth = this.#depth.get(connection) ?? 0;
 
     // A transaction Postgres ended with its rollback answer is over, and a new one on the connection starts clean.
@@ -706,16 +736,27 @@ export class MarmeonDriver implements Driver {
     if (depth === 0 && this.#single && settings.accessMode !== 'read only')
       await executor.executeQuery(CompiledQuery.raw('begin immediate'));
     else if (depth === 0) await this.#driver.beginTransaction(this.#beginControls(executor), settings);
-    else await executor.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
-    this.#depth.set(connection, depth + 1);
-    const frame = anyTransactionOf(this);
+    else {
+      await executor.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
+      // The savepoint completed after the level below it changed: nothing is recorded, and nothing is sent to undo it. The end that made it late was
+      // queued behind it, and every end discards the savepoints set after its level; a `release` or `rollback to` by name could hit a savepoint of
+      // the same name that whoever owns the level since has set.
+      if (chain) this.#refuseEnded(chain);
+      if (this.#depth.get(connection) !== depth) throw new TransactionError(CONCURRENT_LEVEL);
+    }
 
-    if (frame?.open && frame.resource === connection) {
+    this.#depth.set(connection, depth + 1);
+    // A lease owns each level its begins open; a frame owns its first one only.
+    const owner = lease ? executor : chain?.open && !this.#levelOf.has(chain) ? chain : undefined;
+
+    if (owner) {
       let levels = this.#frameLevels.get(connection);
 
       if (!levels) this.#frameLevels.set(connection, (levels = new Map()));
-      // One level per frame (the first), overwriting what a frame of an earlier run left on this level.
-      if (![...levels.values()].includes(frame)) levels.set(depth + 1, frame);
+      // Overwriting what an owner of an earlier run left on this level.
+      levels.set(depth + 1, owner);
+      if (lease) this.#leaseLevels.set(executor, [...(this.#leaseLevels.get(executor) ?? []), depth + 1]);
+      else this.#levelOf.set(owner as TransactionFrame, depth + 1);
     }
 
     this.#tainted.get(connection)?.delete(depth + 1);
@@ -728,16 +769,29 @@ export class MarmeonDriver implements Driver {
    * A statement that failed after the callback returned is met at the `release` of a savepoint (D24, Kysely rolls that level back) or
    * at the commit of the outermost transaction, which Postgres answers with a rollback: both throw D24. The outermost transaction's depth is
    * cleared here, a savepoint's is left for Kysely's rollback.
+   * A commit ends the level of its own owner (its frame, or the lease of Kysely's own transaction). With a frame or lease still running above that
+   * level it sends nothing and throws D24 (Kysely rolls back); when another end took its level already it sends nothing either: D24, or
+   * `TransactionFinishedError` for a frame. With only levels above it that nobody runs any more (a Kysely transaction left open), it ends the top
+   * one; `closed()` or the release then rolls back and throws D24.
    */
   async commitTransaction(connection: DatabaseConnection): Promise<void> {
     const executor = connection;
 
     connection = this.#canonical(connection);
+    const { frame, owner, own, gone } = this.#endLevel(connection, executor);
+
+    if (gone) {
+      if (frame && this.#overtaken.has(frame)) this.#refuseEnded(frame);
+      throw new TransactionError(withCode('D24', LEVEL_TAKEN));
+    }
+
     const level = this.#depth.get(connection);
 
+    if (level !== undefined && own !== undefined && this.#runningAbove(connection, own, level, owner))
+      throw new TransactionError(withCode('D24', OPEN_NESTED));
     if (level !== undefined && this.#tainted.get(connection)?.has(level))
       throw new TransactionError(withCode('D24', ABORTED_TRANSACTION));
-    const depth = this.#leave(connection);
+    const depth = this.#leave(connection, 'committed', level, owner);
 
     if (depth === 0) {
       try {
@@ -750,12 +804,13 @@ export class MarmeonDriver implements Driver {
         if (isAbortedTransactionError(error)) {
           this.#ended.add(connection);
           // What Postgres did was a rollback: late work is told so. The seal stays until Kysely's rollback, which sends nothing, lifts it.
-          this.#endFrames(connection, 1, 'rolled back');
+          this.#endFrames(connection, 1, 'rolled back', owner);
           throw new TransactionError(withCode('D24', LATE_FAILURE), { cause: error });
         }
 
         // The commit itself failed (a deferred constraint, a serialization failure): Kysely rolls back next, with the original error kept.
         this.#depth.set(connection, 1);
+        this.#reopened(executor, 1);
         throw error;
       } finally {
         this.#context.metadata?.release(connection);
@@ -771,7 +826,11 @@ export class MarmeonDriver implements Driver {
       await executor.executeQuery(control(`release savepoint ${savepoint(depth)}`));
     } catch (error) {
       // Kysely rolls this level back next.
-      this.#depth.set(connection, depth + 1);
+      if (this.#depth.get(connection) === depth) {
+        this.#depth.set(connection, depth + 1);
+        this.#reopened(executor, depth + 1);
+      }
+
       if (!outerTainted) this.#tainted.get(connection)?.delete(depth);
       // 25P02: a statement started inside this level failed after the check above, and the `release` met the aborted transaction.
       if (isServerError(error) && (error as { code?: string }).code === '25P02')
@@ -786,14 +845,27 @@ export class MarmeonDriver implements Driver {
     connection = this.#canonical(connection);
     if (this.#ended.delete(connection)) {
       // The end that succeeded by sending nothing: the aborted commit was a rollback.
-      this.#endFrames(connection, 1, 'rolled back');
+      this.#endFrames(connection, 1, 'rolled back', this.#leases.has(executor) ? executor : undefined);
       this.#lift(connection);
 
       return;
     }
 
-    const level = this.#depth.get(connection);
-    const depth = this.#leave(connection, 'rolled back');
+    const { owner, own, gone } = this.#endLevel(connection, executor);
+
+    // Its level was ended for it already.
+    if (gone) {
+      const lost = this.#leaseLost.get(executor) ?? 0;
+
+      if (lost > 1) this.#leaseLost.set(executor, lost - 1);
+      else if (lost === 1) this.#leaseLost.delete(executor);
+      // The rollback of an isolate() cleared the depth without ending this lease's level.
+      else this.#leaseLevels.get(executor)?.pop();
+
+      return;
+    }
+
+    const depth = this.#leave(connection, 'rolled back', own, owner);
 
     if (depth === 0) {
       this.#tainted.delete(connection);
@@ -808,7 +880,7 @@ export class MarmeonDriver implements Driver {
       }
     } else {
       await executor.executeQuery(control(`rollback to savepoint ${savepoint(depth)}`));
-      this.#healed(connection, level!);
+      this.#healed(connection, depth + 1);
       this.#undone(connection);
     }
   }
@@ -819,6 +891,7 @@ export class MarmeonDriver implements Driver {
         `The savepoint name "${ISOLATION_SAVEPOINT}" is the one the test isolation keeps for itself; choose another name.`,
       );
     this.#refuseEnded_(args[0]);
+    this.#refuseLost(args[0]);
     args[0] = this.#canonical(args[0]);
 
     return this.#driver.savepoint!(...args);
@@ -826,6 +899,7 @@ export class MarmeonDriver implements Driver {
 
   async rollbackToSavepoint(...args: Parameters<NonNullable<Driver['rollbackToSavepoint']>>): Promise<void> {
     this.#refuseEnded_(args[0]);
+    this.#refuseLost(args[0]);
     args[0] = this.#canonical(args[0]);
     await this.#driver.rollbackToSavepoint!(...args);
     this.#undone(args[0]);
@@ -833,6 +907,7 @@ export class MarmeonDriver implements Driver {
 
   releaseSavepoint(...args: Parameters<NonNullable<Driver['releaseSavepoint']>>): Promise<void> {
     this.#refuseEnded_(args[0]);
+    this.#refuseLost(args[0]);
     args[0] = this.#canonical(args[0]);
 
     return this.#driver.releaseSavepoint!(...args);
@@ -923,14 +998,88 @@ export class MarmeonDriver implements Driver {
     await this.#driver.rollbackTransaction(connection);
   }
 
-  /** Leaves one level and returns the level that remains (0 = the real transaction ends now). */
-  #leave(connection: DatabaseConnection, outcome: 'committed' | 'rolled back' = 'committed'): number {
-    const open = this.#depth.get(connection);
+  /**
+   * Whose end this is, and which level it takes. A commit or rollback of Kysely's own transaction comes on its lease and ends the last level that
+   * lease opened; one on the handle of a frame ends the level of the innermost frame of this driver in the call chain on this connection. `gone`: its level
+   * was ended by another end already. Any other handle (the migrator's, an isolation's) takes the top level.
+   */
+  #endLevel(
+    connection: DatabaseConnection,
+    handle: DatabaseConnection,
+  ): {
+    frame: TransactionFrame | undefined;
+    owner: TransactionFrame | DatabaseConnection | undefined;
+    own: number | undefined;
+    gone: boolean;
+  } {
+    const top = this.#depth.get(connection);
 
-    if (open === undefined)
-      throw new Error('No transaction is open on this connection — a commit or rollback without its begin.');
+    if (this.#leases.has(handle)) {
+      if ((this.#leaseLost.get(handle) ?? 0) > 0) return { frame: undefined, owner: handle, own: undefined, gone: true };
+      const own = this.#leaseLevels.get(handle)?.at(-1);
+
+      if (own === undefined)
+        throw new Error('No transaction is open on this connection — a commit or rollback without its begin.');
+
+      return { frame: undefined, owner: handle, own, gone: top !== undefined && own > top };
+    }
+
+    const caller = anyTransactionOf(this);
+
+    if (caller?.resource === connection && this.#levelOf.has(caller)) {
+      const own = this.#levelOf.get(caller)!;
+
+      return { frame: caller, owner: caller, own, gone: this.#overtaken.has(caller) || (top !== undefined && own > top) };
+    }
+
+    return { frame: undefined, owner: undefined, own: top, gone: false };
+  }
+
+  /** Whether a frame or a lease other than `owner` that is still running owns a level in `(own, top]`: an end of `owner` must not take it. */
+  #runningAbove(
+    connection: DatabaseConnection,
+    own: number,
+    top: number,
+    owner: TransactionFrame | DatabaseConnection | undefined,
+  ): boolean {
+    const levels = this.#frameLevels.get(connection);
+
+    for (let level = own + 1; level <= top; level++) {
+      const entry = levels?.get(level);
+
+      if (entry === undefined || entry === owner) continue;
+      if (this.#leases.has(entry as DatabaseConnection)) {
+        if (
+          this.#leaseLevels.get(entry as DatabaseConnection)?.includes(level) &&
+          !this.#leases.get(entry as DatabaseConnection)!.done
+        )
+          return true;
+      } else if (this.#levelOf.get(entry as TransactionFrame) === level && !this.#frameEnds.has(entry as TransactionFrame))
+        return true;
+    }
+
+    return false;
+  }
+
+  /** A failed end left its level open for Kysely's rollback: a lease takes it back. */
+  #reopened(handle: DatabaseConnection, level: number): void {
+    if (this.#leases.has(handle)) this.#leaseLevels.set(handle, [...(this.#leaseLevels.get(handle) ?? []), level]);
+  }
+
+  /** Ends `level` (default: the top one) and every level above it, and returns the level that remains (0 = the real transaction ends now). */
+  #leave(
+    connection: DatabaseConnection,
+    outcome: 'committed' | 'rolled back' = 'committed',
+    level?: number,
+    ending?: TransactionFrame | DatabaseConnection,
+  ): number {
+    const top = this.#depth.get(connection);
+
+    if (top === undefined) throw new Error('No transaction is open on this connection — a commit or rollback without its begin.');
+    const open = level ?? top;
+
     // Synchronously, before the end statement is queued: a statement sent after this can never take its turn ahead of it.
-    this.#endFrames(connection, open, outcome);
+    this.#endFrames(connection, open, outcome, ending);
     const depth = open - 1;
 
     if (depth === 0) this.#sealed.set(connection, 'end');
@@ -957,9 +1106,35 @@ export class MarmeonDriver implements Driver {
     if (raw && this.#serial.get(raw) === connection) this.#serial.delete(raw);
   }
 
-  /** The frames that opened level `open` or a level above it on `connection` are over: work of theirs that arrives from now on is refused. */
-  #endFrames(connection: DatabaseConnection, open: number, outcome: 'committed' | 'rolled back'): void {
-    for (const [level, frame] of this.#frameLevels.get(connection) ?? []) if (level >= open) this.#frameEnds.set(frame, outcome);
+  /**
+   * The levels from `open` up on `connection` are over. Their frames are marked ended (work of theirs that arrives from now on is refused), and a
+   * frame or lease other than `ending` loses its level: a frame is overtaken, a lease refuses its statements until its own rollback.
+   */
+  #endFrames(
+    connection: DatabaseConnection,
+    open: number,
+    outcome: 'committed' | 'rolled back',
+    ending: TransactionFrame | DatabaseConnection | undefined = anyTransactionOf(this),
+  ): void {
+    for (const [level, entry] of this.#frameLevels.get(connection) ?? []) {
+      if (level < open) continue;
+      if (this.#leases.has(entry as DatabaseConnection)) {
+        const stack = this.#leaseLevels.get(entry as DatabaseConnection) ?? [];
+        const at = stack.indexOf(level);
+
+        if (at < 0) continue;
+        stack.splice(at, 1);
+        if (entry !== ending)
+          this.#leaseLost.set(entry as DatabaseConnection, (this.#leaseLost.get(entry as DatabaseConnection) ?? 0) + 1);
+        continue;
+      }
+
+      const frame = entry as TransactionFrame;
+
+      // A frame still running whose level this end takes: its own end finds nothing left to do.
+      if (frame !== ending && !this.#frameEnds.has(frame)) this.#overtaken.add(frame);
+      this.#frameEnds.set(frame, outcome);
+    }
   }
 
   /** `rollback to savepoint` brought the transaction back from level `from` on: nothing in those levels is aborted any more. */
@@ -1226,6 +1401,21 @@ export const UNCLOSED_LEVEL =
   'A db.transaction() or db.startTransaction() opened inside this one was never closed, so Marmeon rolled this transaction back instead of committing it. ' +
   'The usual cause: Kysely does not roll back a db.transaction() whose callback throws an AbortedTransactionError, even when the error is caught outside the callback. ' +
   'Wrap that error before it leaves the callback (new Error(message, { cause })), or open nested transactions with connections.transaction(), which does it for you.';
+
+/** A nested transaction() or db.transaction() was still running when the one around it ended. */
+export const OPEN_NESTED =
+  'A transaction() or db.transaction() opened inside this one was still running when this one ended (not awaited, or left running by a Promise.all() that rejected early), ' +
+  'so Marmeon rolled this transaction back instead of committing it. Await each nested transaction() and db.transaction() before you start the next one and before the callback returns.';
+
+/** A transaction's level on the connection was ended by the end of another transaction before its own. */
+export const LEVEL_TAKEN =
+  'The transaction level of this transaction was ended by the end of another transaction on the same connection, so it did not commit. ' +
+  'Await each nested transaction() and db.transaction() before you start the next one and before the callback returns.';
+
+/** A savepoint was set while another level began or ended on the connection without a frame to explain it. */
+export const CONCURRENT_LEVEL =
+  "Another transaction began or ended on this connection while this one's savepoint was being set, so this transaction did not start. " +
+  'Run the transactions of one connection one after the other.';
 
 /** What the release of a connection with a transaction still open says: the release itself is where it was found. */
 export const releasedOpen = (name: string): string =>
@@ -1655,15 +1845,15 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         yield chunk;
       }
     };
-  // A lease of its own over the same turns: what Kysely sets on it (the query log) stays on it, and a stream of it tells its lease when it ends.
-  const lease = (ended?: () => void): DatabaseConnection => {
+  // A lease of its own over the same turns: what Kysely sets on it (the query log) stays on it, and a stream of it tells its lease when it ends. `refusal` returns an error that the lease throws for every statement and stream while it returns one.
+  const lease = (ended?: () => void, refusal?: () => Error | undefined): DatabaseConnection => {
     const own = new Map<PropertyKey, unknown>();
     let dead = false;
     // Whether anything but one stream went through the lease: a statement, a second stream, a transaction. Marked in the sender's call chain.
     let carried = false;
     let streamsSent = 0;
     const name = hooks.name ?? 'default';
-    const given = () => (dead ? new Error(withCode('D33', leaseEnded(name))) : undefined);
+    const given = () => (dead ? new Error(withCode('D33', leaseEnded(name))) : refusal?.());
     const gatedExecute: Execute = (query, ...rest) => {
       const refusal = given();
 
@@ -1742,12 +1932,22 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
 
 /**
  * The same connection as a lease of its own: its queries take the same turns, and `ended` is called when a stream of it is ended because
- * another query waits for the connection. Only for a connection {@link serialQueries} made.
+ * another query waits for the connection. Only for a connection {@link serialQueries} made. `refusal` returns an error that the lease throws for every
+ * statement and stream while it returns one.
  */
-export function leaseOf(connection: DatabaseConnection, ended: () => void): DatabaseConnection | undefined {
-  const lease = (connection as unknown as Record<symbol, ((ended: () => void) => DatabaseConnection) | undefined>)[LEASE];
+export function leaseOf(
+  connection: DatabaseConnection,
+  ended: () => void,
+  refusal?: () => Error | undefined,
+): DatabaseConnection | undefined {
+  const lease = (
+    connection as unknown as Record<
+      symbol,
+      ((ended: () => void, refusal?: () => Error | undefined) => DatabaseConnection) | undefined
+    >
+  )[LEASE];
 
-  return lease?.(ended);
+  return lease?.(ended, refusal);
 }
 
 /** Something besides its stream goes through the lease (a transaction began on it): a user who waits for the connection no longer ends its stream. */
