@@ -10,7 +10,7 @@ import {
   type Solution,
 } from '@marmeon/core';
 import { channels, type SsrRenderMessage } from '@marmeon/core/diagnostics';
-import { messageBase, trace } from '@marmeon/core/internal';
+import { guardedLog, messageBase, trace } from '@marmeon/core/internal';
 import {
   HttpError,
   isActionRequest,
@@ -104,6 +104,7 @@ import {
   withStyles,
 } from './html.ts';
 import { preloadTags, stylesheetTags, type AssetPreloads } from './preloads.ts';
+import { printable } from './printable.ts';
 
 export interface PageRenderOptions {
   /** Wait for the whole page before sending — for bots (see {@link isBot}). */
@@ -526,11 +527,13 @@ export function createResponseFactory(
             const result = await islands(url, { request, scope, requestId, ...entryOf(shownView(page)) });
 
             if (result.status === 'exception')
-              logger.error(`The island ${redactor.text(url)} on [${page.component}] failed — it shows its error`, {
-                component: page.component,
-                island: redactor.text(url),
-                status: result.failure.status,
-              });
+              guardedLog(() =>
+                logger.error(`The island ${redactor.text(url)} on [${page.component}] failed — it shows its error`, {
+                  component: page.component,
+                  island: redactor.text(url),
+                  status: result.failure.status,
+                }),
+              );
 
             return result;
           }
@@ -563,17 +566,24 @@ export function createResponseFactory(
               const result = await Promise.race([computed, late]);
 
               if (result === null)
-                logger.error(
-                  `The deferred group [${group}] of [${page.component}] took longer than ${deferredTimeoutMs} ms — the browser loads it`,
-                  { component: page.component },
+                guardedLog(() =>
+                  logger.error(
+                    `The deferred group [${group}] of [${page.component}] took longer than ${deferredTimeoutMs} ms — the browser loads it`,
+                    { component: page.component },
+                  ),
                 );
 
               return result;
             } catch (error) {
-              logger.error(`The deferred group [${group}] of [${page.component}] failed while streaming — the browser loads it`, {
-                component: page.component,
-                ...describe(error),
-              });
+              guardedLog(() =>
+                logger.error(
+                  `The deferred group [${group}] of [${page.component}] failed while streaming — the browser loads it`,
+                  {
+                    component: page.component,
+                    ...describe(error),
+                  },
+                ),
+              );
               try {
                 onDeferredError?.(error, request);
               } catch {
@@ -617,14 +627,14 @@ export function createResponseFactory(
 
     if (!ssr) return renderer.shell(page, request, nonce, appUrl);
     const report = (message: string) => (error: unknown) =>
-      logger.error(message, { component: page.component, ...describe(error) });
+      void guardedLog(() => logger.error(message, { component: page.component, ...describe(error) }));
     const complete = isBot(request);
     const render = () =>
       renderer.render(page, request, {
         complete,
         signal: request.signal,
         onError: report(`Server rendering of [${page.component}] failed in a Suspense boundary — the browser renders that part`),
-        onWarning: (message) => logger.warn(message, { component: page.component }),
+        onWarning: (message) => void guardedLog(() => logger.warn(message, { component: page.component })),
         ...resolvers,
         ...(nonce ? { nonce } : {}),
         ...(appUrl ? { appUrl } : {}),
@@ -661,7 +671,7 @@ export function createResponseFactory(
 
           if (markup) return at === -1 ? shell + markup : shell.slice(0, at) + markup + shell.slice(at);
         } catch (failure) {
-          logger.error('Reporting the server-rendering error to the overlay failed', { ...describe(failure) });
+          guardedLog(() => logger.error('Reporting the server-rendering error to the overlay failed', { ...describe(failure) }));
         }
       }
 
@@ -694,12 +704,15 @@ export function createResponseFactory(
 
     while (layerBases && parent && next !== undefined) {
       const answer = await layerBases(next, parent);
+      const failed = next;
 
       if (answer.status !== 'page') {
         if (answer.httpStatus >= 500)
-          logger.error(
-            `The base ${redactor.text(next)} of the layer [${layer.component}] failed (${answer.httpStatus}) — the layer shows alone`,
-            { component: layer.component },
+          guardedLog(() =>
+            logger.error(
+              `The base ${redactor.text(failed)} of the layer [${layer.component}] failed (${answer.httpStatus}) — the layer shows alone`,
+              { component: layer.component },
+            ),
           );
         break;
       }
@@ -710,9 +723,11 @@ export function createResponseFactory(
       }
 
       if (layers.length >= MAX_LAYER_DEPTH) {
-        logger.error(
-          `The layer [${layer.component}] has more than ${MAX_LAYER_DEPTH} bases stacked (a cycle?) — it shows alone`,
-          { component: layer.component },
+        guardedLog(() =>
+          logger.error(
+            `The layer [${layer.component}] has more than ${MAX_LAYER_DEPTH} bases stacked (a cycle?) — it shows alone`,
+            { component: layer.component },
+          ),
         );
         layers.splice(0, layers.length - 1);
         break;
@@ -872,9 +887,11 @@ export function createResponseFactory(
 
     if (crossesEntry(ctx.request, result.component)) {
       if (debug(ctx.request) && ctx.request.method !== 'GET' && ctx.request.method !== 'HEAD') {
-        logger.warn(
-          `[${result.component}] answered a ${ctx.request.method} from another package entry's document: the controller has run, and the browser loads this URL again with GET. A write that shows a page of another entry should redirect to it instead.`,
-          { component: result.component },
+        guardedLog(() =>
+          logger.warn(
+            `[${result.component}] answered a ${ctx.request.method} from another package entry's document: the controller has run, and the browser loads this URL again with GET. A write that shows a page of another entry should redirect to it instead.`,
+            { component: result.component },
+          ),
         );
       }
 
@@ -1263,13 +1280,18 @@ function regionOutcome(status: number): RegionOutcomeStatus {
 
 /** An error's name, message and stack for a log line's context — its text masked by `redactor` (the app's). */
 function errorFields(error: unknown, redactor: Redactor): { exception: string; message: string; stack?: string } {
-  return error instanceof Error
-    ? {
-        exception: error.name,
-        message: redactor.text(error.message),
-        ...(error.stack === undefined ? {} : { stack: redactor.text(error.stack) }),
-      }
-    : { exception: 'Error', message: redactor.text(String(error)) };
+  // Total: a getter or a proxy trap that throws gives the fixed text, so the line still names the failure.
+  try {
+    if (!(error instanceof Error)) return { exception: 'Error', message: redactor.text(printable(error)) };
+
+    return {
+      exception: error.name,
+      message: redactor.text(error.message),
+      ...(error.stack === undefined ? {} : { stack: redactor.text(error.stack) }),
+    };
+  } catch {
+    return { exception: 'Error', message: 'Unprintable error' };
+  }
 }
 
 /** The document a request of the client core names (`x-marmeon-document`, the tabSync feature) — undefined: none (a full page load). */

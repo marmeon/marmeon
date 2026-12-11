@@ -1,7 +1,7 @@
-import { ConsoleLogger } from '@marmeon/core';
+import { ConsoleLogger, type Logger } from '@marmeon/core';
 import { RequestNonce, type HttpContext } from '@marmeon/router';
-import { describe, expect, it } from 'vitest';
-import { compilePolicy, contentSecurityPolicy, DEFAULT_CSP, NONCE, withDefaultPolicy } from './csp.ts';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { compilePolicy, contentSecurityPolicy, DEFAULT_CSP, NONCE, warnIfSharedNonce, withDefaultPolicy } from './csp.ts';
 
 const html = () => new Response('<p>page</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
 const ctx = { request: new Request('http://app.test/page'), route: { path: '/page' } } as unknown as HttpContext;
@@ -104,5 +104,92 @@ describe('withDefaultPolicy()', () => {
 
     expect(secured.headers.get('content-security-policy')).toContain("'nonce-abc='");
     expect(secured.headers.get('content-security-policy-report-only')).toBe("default-src 'self'");
+  });
+});
+
+describe.each(['throws', 'rejects'] as const)('warnIfSharedNonce() with a log sink that %s', (failure) => {
+  it('marks the path, asks the sink once and leaves no unhandled rejection', async () => {
+    const seen: unknown[] = [];
+    const collect = (reason: unknown) => void seen.push(reason);
+
+    process.on('unhandledRejection', collect);
+    onTestFinished(() => void process.off('unhandledRejection', collect));
+    let asked = 0;
+    const warn = (): never | Promise<never> => {
+      asked++;
+      if (failure === 'throws') throw new Error('log sink down');
+
+      return Promise.reject(new Error('log sink down'));
+    };
+    const logger = { debug() {}, info() {}, warn, error() {}, child: () => logger } as unknown as Logger;
+    const warned = new Set<string>();
+    const response = new Response('x', { headers: { 'cache-control': 'public, max-age=60' } });
+
+    expect(() => warnIfSharedNonce(logger, warned, '/public', response, 'Drop public.')).not.toThrow();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(asked).toBe(1);
+    // A sink that threw did not take the line: the path stays open for the next response. A rejection after the call is accepted.
+    expect([...warned]).toEqual(failure === 'throws' ? [] : ['/public']);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe.each(['throws', 'rejects'] as const)(
+  'contentSecurityPolicy() with a log sink that %s on the warning about a public page',
+  (failure) => {
+    it('still sets the policy with its nonce and leaves no unhandled rejection', async () => {
+      const seen: unknown[] = [];
+      const collect = (reason: unknown) => void seen.push(reason);
+
+      process.on('unhandledRejection', collect);
+      onTestFinished(() => void process.off('unhandledRejection', collect));
+      let asked = 0;
+      const warn = (): never | Promise<never> => {
+        asked++;
+        if (failure === 'throws') throw new Error('log sink down');
+
+        return Promise.reject(new Error('log sink down'));
+      };
+      const logger = { debug() {}, info() {}, warn, error() {}, child: () => logger } as unknown as Logger;
+      const Policy = contentSecurityPolicy();
+      const response = await new Policy(new RequestNonce(), logger).handle(
+        ctx,
+        async () =>
+          new Response('<p>page</p>', { headers: { 'content-type': 'text/html', 'cache-control': 'public, max-age=60' } }),
+      );
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(response.headers.get('content-security-policy')).toMatch(/^script-src 'nonce-/);
+      expect(asked).toBe(1);
+      expect(seen).toEqual([]);
+    });
+  },
+);
+
+describe('warnIfSharedNonce() with a log sink that throws only the first time', () => {
+  it('writes the warning on the next response, then once only', () => {
+    const written: string[] = [];
+    let asked = 0;
+    const warn = (message: string): void => {
+      asked++;
+      if (asked === 1) throw new Error('log sink down');
+      written.push(message);
+    };
+    const logger = { debug() {}, info() {}, warn, error() {}, child: () => logger } as unknown as Logger;
+    const warned = new Set<string>();
+
+    for (let index = 0; index < 3; index++) {
+      warnIfSharedNonce(
+        logger,
+        warned,
+        '/public',
+        new Response('x', { headers: { 'cache-control': 'public, max-age=60' } }),
+        'Drop public.',
+      );
+    }
+
+    expect(asked).toBe(2);
+    expect(written).toHaveLength(1);
+    expect([...warned]).toEqual(['/public']);
   });
 });

@@ -82,4 +82,9 @@ export class SharedCacheWarnings {
 
     return true;
   }
+
+  /** Takes `key` back, so the next `first(key)` is true again: the warning for it was not written. */
+  forget(key: string): void {
+    this.#seen.delete(key);
+  }
 }

@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { createHttpKernel } from './kernel.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { SITEMAP_CACHE_MS, SITEMAP_FAILURE_MS, SITEMAP_LIMIT_URLS } from './sitemap.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 /** Records the warnings — the sitemap says what it left out. */
@@ -104,16 +105,17 @@ class LocalizedAboutController {
 
 const url = 'https://marmeon.example';
 
-async function boot({
+async function boot<L extends Logger = Recording>({
   routes,
   env = { APP_URL: url },
   urlLocales,
+  logger = new Recording() as unknown as L,
 }: {
   routes: RouteDefinitions;
   env?: Record<string, string>;
   urlLocales?: UrlLocales;
+  logger?: L;
 }) {
-  const logger = new Recording();
   const clock = new TestClock();
 
   clock.freeze();
@@ -1509,6 +1511,196 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
 
       expect(locs(xml)).toEqual([`${url}/de/about`, `${url}/en/about`]);
       expect(links(xml.split('<url>')[1]!)).toEqual([`de ${url}/de/about`, `en ${url}/en/about`, `x-default ${url}/about`]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+});
+
+describe.each(SINK_FAILURES)('/sitemap.xml with a log sink that %s', (failure) => {
+  it('leaves out an invalid entry and makes the file again from the new entries after the cache expires, though the warning cannot be written', async () => {
+    state.slugs = [{ params: { slug: '../admin' } }, { params: { slug: 'ok' } }];
+    const rejections = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { application, create, clock } = await boot({ routes: marked, logger });
+
+    try {
+      const kernel = create();
+      const response = await kernel.request('/sitemap.xml');
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/xml; charset=utf-8');
+      expect(locs(await response.text())).toEqual([`${url}/about`, `${url}/posts/ok`]);
+      expect(logger.calls.warn).toHaveLength(1);
+      expect(logger.calls.warn[0]).toContain('/posts/:slug');
+      state.slugs = [{ params: { slug: '../admin' } }, { params: { slug: 'next' } }];
+      clock.travel({ milliseconds: SITEMAP_CACHE_MS });
+      const again = await kernel.request('/sitemap.xml');
+
+      expect(again.status).toBe(200);
+      expect(locs(await again.text())).toEqual([`${url}/about`, `${url}/posts/next`]);
+      await settle();
+      expect(rejections).toEqual([]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+
+  it('keeps a sitemap whose entry another route answers, though the warning cannot be written', async () => {
+    class PageController {
+      handle() {
+        return 'page';
+      }
+
+      sitemap(): SitemapEntries<{ path: string }> {
+        return [{ params: { path: 'about' } }, { params: { path: 'free' } }];
+      }
+    }
+    const rejections = collectUnhandledRejections();
+    const logger = failingLogger(failure);
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => {
+        Route.get('/about', () => 'about');
+        Route.fallback(PageController).sitemap();
+      }),
+      logger,
+    });
+
+    try {
+      const response = await create().request('/sitemap.xml');
+
+      expect(response.status).toBe(200);
+      expect(locs(await response.text())).toEqual([`${url}/free`]);
+      expect(logger.calls.warn.filter((line) => line.includes('is answered by another route or the framework'))).toHaveLength(1);
+      await settle();
+      expect(rejections).toEqual([]);
+    } finally {
+      await application.shutdown();
+    }
+  });
+});
+
+describe('/sitemap.xml with a log sink that throws only on its first warning', () => {
+  it('writes the warning about an invalid entry when the file is made again', async () => {
+    state.slugs = [{ params: { slug: '../admin' } }, { params: { slug: 'ok' } }];
+    const written: string[] = [];
+    let asked = 0;
+    const logger = {
+      debug() {},
+      info() {},
+      warn: (message: string) => {
+        if (++asked === 1) throw new Error('log sink down');
+        written.push(message);
+      },
+      error() {},
+      child: () => logger,
+    } as unknown as Logger;
+    const { application, create, clock } = await boot({ routes: marked, logger });
+
+    try {
+      const kernel = create();
+
+      expect((await kernel.request('/sitemap.xml')).status).toBe(200);
+      expect(written).toEqual([]);
+      clock.travel({ milliseconds: SITEMAP_CACHE_MS });
+      expect((await kernel.request('/sitemap.xml')).status).toBe(200);
+      expect(written).toHaveLength(1);
+      expect(written[0]).toContain('/posts/:slug');
+      clock.travel({ milliseconds: SITEMAP_CACHE_MS });
+      await kernel.request('/sitemap.xml');
+      expect(written).toHaveLength(1);
+    } finally {
+      await application.shutdown();
+    }
+  });
+});
+
+describe('/sitemap.xml with a log sink that throws only on its first warning, for each warning made once', () => {
+  class Pages {
+    handle() {
+      return 'page';
+    }
+
+    sitemap(): SitemapEntries<{ path: string }> {
+      return [{ params: { path: 'free' } }, { params: { path: 'about' } }];
+    }
+  }
+  class WithAlternates {
+    handle() {
+      return 'page';
+    }
+
+    sitemap(): SitemapEntries<{ path: string }> {
+      return [{ params: { path: 'free' }, alternates: { en: { path: 'free' }, de: { path: 'about' } } }];
+    }
+  }
+  const de: UrlLocales = { supported: ['de', 'en'], unprefixed: undefined, preferred: async () => 'de' };
+  const cases: { name: string; part: string; urlLocales?: UrlLocales; routes: () => RouteDefinitions; slugs?: string[] }[] = [
+    {
+      name: 'the alternates of an entry that name a path another route answers',
+      part: 'The alternates of a sitemap entry',
+      routes: () =>
+        openRoutes((Route) => {
+          Route.get('/about', () => 'about');
+          Route.fallback(WithAlternates).sitemap();
+        }),
+    },
+    {
+      name: 'the version without a prefix that another route answers',
+      part: 'are left out: another route or the framework answers its address',
+      urlLocales: { supported: ['de', 'en'], unprefixed: 'de', preferred: async () => 'de' },
+      slugs: ['about', 'sitemap.xml'],
+      routes: () => openRoutes((Route) => void Route.localized().get('/:slug', PostController).name('slug').sitemap()),
+    },
+    {
+      name: 'the x-default whose address without a locale another route answers',
+      part: 'The x-default of a sitemap entry',
+      urlLocales: de,
+      routes: () =>
+        openRoutes((Route) => {
+          Route.get('/about', () => 'about');
+          Route.localized().fallback(Pages).sitemap();
+        }),
+    },
+    {
+      name: 'an entry that another route answers',
+      part: 'is answered by another route or the framework',
+      routes: () =>
+        openRoutes((Route) => {
+          Route.get('/about', () => 'about');
+          Route.fallback(Pages).sitemap();
+        }),
+    },
+  ];
+
+  it.each(cases)('writes the warning about $name when the file is made again', async ({ part, urlLocales, routes, slugs }) => {
+    if (slugs) state.slugs = slugs.map((slug) => ({ params: { slug } }));
+    const written: string[] = [];
+    let asked = 0;
+    const logger = {
+      debug() {},
+      info() {},
+      warn: (message: string) => {
+        if (++asked === 1) throw new Error('log sink down');
+        written.push(message);
+      },
+      error() {},
+      child: () => logger,
+    } as unknown as Logger;
+    const { application, create, clock } = await boot({ routes: routes(), logger, ...(urlLocales ? { urlLocales } : {}) });
+    const mine = () => written.filter((line) => line.includes(part));
+
+    try {
+      const kernel = create();
+
+      expect((await kernel.request('/sitemap.xml')).status).toBe(200);
+      expect(mine()).toEqual([]);
+      clock.travel({ milliseconds: SITEMAP_CACHE_MS });
+      expect((await kernel.request('/sitemap.xml')).status).toBe(200);
+      expect(mine()).toHaveLength(1);
+      clock.travel({ milliseconds: SITEMAP_CACHE_MS });
+      await kernel.request('/sitemap.xml');
+      expect(mine()).toHaveLength(1);
     } finally {
       await application.shutdown();
     }

@@ -157,7 +157,7 @@ describe.each(SINK_FAILURES)('a log sink that %s on the line of late work', (fai
 });
 
 describe.each(SINK_FAILURES)('a log sink that %s on a warning in the error path of a request', (failure) => {
-  it('does not change the 500 answer when the exception handler still has a report() method, and the warning was tried once', async () => {
+  it('does not change the 500 answer when the exception handler still has a report() method; a sink that threw is asked again, one that rejected is not', async () => {
     const rejections = collectUnhandledRejections();
     const { application, kernel, logger } = await boot(failure, false, true);
 
@@ -166,7 +166,9 @@ describe.each(SINK_FAILURES)('a log sink that %s on a warning in the error path 
       expect((await kernel.request('/boom')).status).toBe(500);
       await kernel.settle();
       await settle();
-      expect(logger.calls.warn.filter((line) => line.includes('The ExceptionHandler has a report() method'))).toHaveLength(1);
+      expect(logger.calls.warn.filter((line) => line.includes('The ExceptionHandler has a report() method'))).toHaveLength(
+        failure === 'throws' ? 2 : 1,
+      );
       expect(rejections).toEqual([]);
     } finally {
       await application.shutdown();
