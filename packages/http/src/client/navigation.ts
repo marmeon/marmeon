@@ -57,7 +57,7 @@ import type { InstantVisit } from './features/instant.ts';
 import type { DevtoolsGlobal } from './features/devtools.ts';
 import type { LayerStack } from './features/layers.ts';
 import type { DeclaredRevalidation } from './features/revalidate-on-back.ts';
-import { FLASH, INBOX, takeFlash, type FlashListener } from './flash.ts';
+import { FLASH, HELD, INBOX, takeFlash, type FlashListener } from './flash.ts';
 import {
   entry,
   HistoryWriter,
@@ -414,6 +414,9 @@ export class Navigator {
       get inbox() {
         return core.document(INBOX);
       },
+      get held() {
+        return core.document(HELD);
+      },
       key: undefined as string | undefined,
       left: false,
       started: false,
@@ -485,6 +488,7 @@ export class Navigator {
       fetchPage: (url, headers, signal) => this.#fetchPage(url, headers, signal),
       foreign: (response) => isForeign(response, this.#core.window),
       flushFlash: () => this.#flushFlash(),
+      flushFlashWhenIdle: () => this.#flushFlashWhenIdle(),
       pendingChanged: () => notify(this.#visitingListeners),
       visit: (from, url, visitOptions) => this.#visit(from, url, visitOptions),
       show: (page, history, showOptions) => this.#show(page, history, showOptions),
@@ -1103,6 +1107,8 @@ export class Navigator {
     if (this.#drawing !== drawing) return;
     this.#drawing = undefined;
     this.#core.transitioning = false;
+    // An action's message that came in while it drew (after the render's flush): nothing else would fire it.
+    if (this.#inFlight === undefined) this.#releaseHeld();
   }
 
   // -- Back/Forward -----------------------------------------------------------------------------------------------------
@@ -1352,7 +1358,7 @@ export class Navigator {
       this.#background.delete(controller);
       // Messages of an answer that did not land (moved on meanwhile, a failure page): they were taken — they fire anyway, once no
       // newer visit is under way or drawing (its page is not on screen yet: its messages wait for it, and its draw flushes them).
-      if (this.#inFlight === undefined && this.#drawing === undefined) this.#flushFlash();
+      this.#flushFlashWhenIdle();
       events.emit('finish', callbacks.onFinish, visit);
     }
   }
@@ -1549,6 +1555,19 @@ export class Navigator {
   #flushFlash(): void {
     if (this.#core.inbox.length === 0 || this.#core.left) return;
     this.#core.flash.deliver(this.#core.inbox.splice(0));
+  }
+
+  /** Fires what actions held for a visit — only here, never by the render of another page. */
+  #releaseHeld(): void {
+    if (this.#core.held.length === 0 || this.#core.left) return;
+    this.#core.flash.deliver(this.#core.held.splice(0));
+  }
+
+  // A visit or a draw under way: its end fires them instead.
+  #flushFlashWhenIdle(): void {
+    if (this.#inFlight !== undefined || this.#drawing !== undefined) return;
+    this.#flushFlash();
+    this.#releaseHeld();
   }
 
   /**

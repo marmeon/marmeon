@@ -81,6 +81,13 @@ export const INBOX = slot(
   (inbox) => void inbox.splice(0),
 );
 
+/** Flash messages of actions that wait for a visit under way — fired with its page, or when it ends (a slot of the document). */
+export const HELD = slot(
+  'held-flash',
+  (): FlashMessage[] => [],
+  (held) => void held.splice(0),
+);
+
 /** The page without its flash messages, and the messages — the core keeps pages, never what they delivered. */
 export function takeFlash(page: PageObject): { page: PageObject; flash: readonly FlashMessage[] } {
   if (!('flash' in page)) return { page, flash: [] };

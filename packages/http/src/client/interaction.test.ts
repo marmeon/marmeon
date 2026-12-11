@@ -15,7 +15,10 @@ import {
 import type { ConfirmRequest } from './confirm.ts';
 import { dirtyPaths, isDirtyPath } from './forms.ts';
 import { isCurrentLink } from './links.ts';
-import { boot, FakeWindow, ORIGIN, page, pageResponse, PATHS, settle, withActions } from './test-window.ts';
+import { boot, FakeWindow, historyFeatures, ORIGIN, page, pageResponse, PATHS, settle, withActions } from './test-window.ts';
+import { Navigator } from './navigation.ts';
+import { actionHost } from './action-host.ts';
+import { defineFeature } from './feature.ts';
 import { prefetch } from './features/prefetch.ts';
 import { guard } from './features/guard.ts';
 
@@ -150,6 +153,283 @@ describe('flash messages in the core', () => {
     navigator.onFlash('notice' as never, (message) => notices.push(message.id));
     expect(toasts).toEqual(['early']);
     expect(notices).toEqual(['n']);
+  });
+
+  describe('an action that visits its redirect', () => {
+    const MESSAGE = 'Link removed.';
+    const answer = (to: string) =>
+      new Response(null, {
+        status: 204,
+        headers: {
+          [ACTION_REDIRECT_HEADER]: to,
+          [FLASH_HEADER]: encodeURIComponent(JSON.stringify([toast('action', MESSAGE)])),
+        },
+      });
+    const isAction = (init: RequestInit) => Boolean((init.headers as Record<string, string>)[ACTION_HEADER]);
+    const gate = <T>() => {
+      let open!: (value: T) => void;
+      const promise = new Promise<T>((resolve) => (open = resolve));
+
+      return { promise, open };
+    };
+    const visits = { onRedirect: 'visit', method: 'delete' } as const;
+
+    it('fires once the page it visits is on screen: a layout the visit mounts anew hears it, once', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+      const heard: string[] = [];
+      let mount = 0;
+      let unsubscribe = (): void => undefined;
+      const listen = () => {
+        const n = mount;
+
+        unsubscribe = navigator.onFlash('toast', (message) => {
+          heard.push(`mount ${n} ${message.id}`);
+          win.log.push(`flash ${message.id}`);
+        });
+      };
+      const navigator: Navigator = new Navigator({
+        initialPage: page('/users/1/edit'),
+        window: win,
+        features: historyFeatures(win),
+        render: async (next) => {
+          win.log.push(`render ${next.url}`);
+          unsubscribe();
+          mount++;
+          listen();
+        },
+      });
+
+      navigator.start();
+      listen();
+      win.handler = (url, init) => (isAction(init) ? answer('/users/1') : pageResponse(page(new URL(url).pathname)));
+      await withActions(navigator).action('/users/1/links/2', visits);
+      await settle();
+      expect(heard).toEqual(['mount 1 action']);
+      expect(win.log.filter((entry) => entry === 'render /users/1' || entry === 'flash action')).toEqual([
+        'render /users/1',
+        'flash action',
+      ]);
+    });
+
+    it('the guard refuses the visit: it fires at once on the page that stays — once', async () => {
+      const { win, fired, navigator } = tab(page('/users/1/edit'), undefined, { confirm: () => false });
+
+      navigator.use(guard).add({ message: 'Unsaved.', active: () => true });
+      win.handler = () => answer('/users/1');
+      await withActions(navigator).action('/users/1/links/2', visits);
+      expect(win.requests).toHaveLength(1);
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+      win.handler = () => pageResponse(page('/people'));
+      await navigator.visit('/people', { ignoreGuards: true });
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+    });
+
+    it('a redirect that is no page (javascript:) visits nothing — the message fires at once, once', async () => {
+      const { win, fired, navigator } = tab(page('/users/1/edit'));
+
+      win.handler = () => answer('javascript:alert(1)');
+      await withActions(navigator).action('/users/1/links/2', visits);
+      expect(win.requests).toHaveLength(1);
+      expect(win.loads).toEqual([]);
+      expect(navigator.page.url).toBe('/users/1/edit');
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+    });
+
+    it('a newer visit overtakes it: the message fires with the newer page, not when the first is cancelled', async () => {
+      const { win, fired, navigator } = tab(page('/users/1/edit'));
+      const first = gate<Response>();
+      const second = gate<Response>();
+      const arrived = gate<void>();
+
+      win.handler = (url, init) => {
+        if (isAction(init)) return answer('/users/1');
+        if (new URL(url).pathname === '/users/1') arrived.open();
+
+        // As a real fetch does: an aborted request rejects at once.
+        const held = new URL(url).pathname === '/users/1' ? first.promise : second.promise;
+
+        return Promise.race([
+          held,
+          new Promise<never>((_resolve, reject) =>
+            init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))),
+          ),
+        ]);
+      };
+
+      const running = withActions(navigator).action('/users/1/links/2', visits);
+
+      await arrived.promise;
+      const newer = navigator.visit('/people');
+
+      await running;
+      expect(fired).toEqual([]);
+      second.open(pageResponse(page('/people')));
+      await newer;
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+      expect(navigator.page.url).toBe('/people');
+      expect(win.log.indexOf('render /people')).toBeGreaterThanOrEqual(0);
+      await settle();
+      expect(win.log).not.toContain('render /users/1');
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+    });
+
+    it('the visit fails (offline): the message fires once on the page that stays', async () => {
+      const { win, fired, navigator } = tab(page('/users/1/edit'));
+
+      win.handler = (_url, init) => {
+        if (isAction(init)) return answer('/users/1');
+        throw new TypeError('offline');
+      };
+
+      await withActions(navigator).action('/users/1/links/2', visits);
+      expect(win.requests).toHaveLength(2);
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+      expect(navigator.page.url).toBe('/users/1/edit');
+    });
+
+    it('the document is left on the way (a 409 with a location): nothing fires — not now, not for a later listener', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+      const { navigator } = boot(win, page('/users/1/edit'));
+
+      win.handler = (_url, init) =>
+        isAction(init) ? answer('/users/1') : new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
+      await withActions(navigator).action('/users/1/links/2', visits);
+      expect(win.loads.some((load) => load.endsWith('/login'))).toBe(true);
+      // A listener that comes only now would get whatever waits for it.
+      const later: string[] = [];
+
+      navigator.on('flash', (message) => later.push(message.id));
+      expect(later).toEqual([]);
+    });
+
+    it('a message that arrives after the document is left is never held — a later flush fires nothing', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+      const { navigator } = boot(win, page('/users/1/edit'));
+      const core = navigator.use(defineFeature('test-core', (host) => host));
+      const host = actionHost(core);
+      const later: string[] = [];
+
+      win.handler = () => new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
+      await navigator.visit('/people');
+      expect(host.left).toBe(true);
+      host.flash([toast('late', MESSAGE)]);
+      expect(core.held).toEqual([]);
+      core.flushFlash();
+      navigator.on('flash', (message) => later.push(message.id));
+      expect(later).toEqual([]);
+    });
+
+    it('a message that arrives while a page is drawing (Back, nothing in flight) waits until the render is done', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+      const held = gate<void>();
+      let hold = false;
+      const fired: string[] = [];
+      const navigator: Navigator = new Navigator({
+        initialPage: page('/users/1/edit'),
+        window: win,
+        features: historyFeatures(win),
+        render: async (next) => {
+          if (hold) await held.promise;
+          win.log.push(`render ${next.url}`);
+        },
+      });
+
+      navigator.start();
+      navigator.on('flash', (message) => {
+        fired.push(message.id);
+        win.log.push(`flash ${message.id}`);
+      });
+      win.handler = (url, init) =>
+        isAction(init)
+          ? new Response(null, {
+              status: 204,
+              headers: { [FLASH_HEADER]: encodeURIComponent(JSON.stringify([toast('action', MESSAGE)])) },
+            })
+          : pageResponse(page(new URL(url).pathname));
+      await navigator.visit('/people');
+      hold = true;
+      win.back();
+      await settle();
+      await withActions(navigator).action('/users/1/links/2', { method: 'delete' });
+      expect(fired).toEqual([]);
+      held.open();
+      await settle();
+      expect(fired).toEqual(['action']);
+      expect(win.log.indexOf('render /users/1/edit')).toBeLessThan(win.log.indexOf('flash action'));
+    });
+
+    it('a message that arrives after a page’s render flushed, before its draw ends (Back from memory), fires then — not with the next navigation', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+      const { navigator } = boot(win, page('/users/1/edit'));
+      const host = actionHost(navigator.use(defineFeature('test-core', (core) => core)));
+      const fired: string[] = [];
+
+      navigator.on('flash', (message) => fired.push(message.id));
+      win.handler = (url) => pageResponse(page(new URL(url).pathname));
+      await navigator.visit('/people');
+      // The scroll restore of a traversal runs after the render's flush, with the draw still open.
+      win.scrollTo = () => host.flash([toast('late', MESSAGE)]);
+      win.back();
+      await settle();
+      expect(navigator.page.url).toBe('/users/1/edit');
+      expect(fired).toEqual(['late']);
+    });
+
+    it('a message waiting for a visit survives the render of a background reload — it fires with the visit’s page', async () => {
+      const { win, fired, navigator } = tab(page('/a'));
+      const held = gate<Response>();
+
+      win.handler = (url, init) => {
+        if (isAction(init))
+          return new Response(null, {
+            status: 204,
+            headers: { [FLASH_HEADER]: encodeURIComponent(JSON.stringify([toast('action', MESSAGE)])) },
+          });
+
+        return new URL(url).pathname === '/b' ? held.promise : pageResponse(page('/a'));
+      };
+
+      const visiting = navigator.visit('/b');
+
+      await withActions(navigator).action('/a/links/2', { method: 'delete' });
+      await navigator.reload({ async: true, only: ['x'] });
+      expect(navigator.page.url).toBe('/a');
+      expect(fired).toEqual([]);
+      held.open(pageResponse(page('/b')));
+      await visiting;
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+      expect(navigator.page.url).toBe('/b');
+    });
+
+    it('the page that lands and the action both bring a message: the page’s fires first, then the action’s', async () => {
+      const { win, fired, navigator } = tab(page('/users/1/edit'));
+
+      win.handler = (url, init) =>
+        isAction(init) ? answer('/users/1') : pageResponse(withFlash(page(new URL(url).pathname), toast('page', 'Page.')));
+      await withActions(navigator).action('/users/1/links/2', visits);
+      expect(fired).toEqual(['page Page.', `action ${MESSAGE}`]);
+    });
+
+    it('an action without onRedirect that ends while a visit is under way: its message waits for that visit’s page', async () => {
+      const { win, fired, navigator } = tab(page('/users/1/edit'));
+      const held = gate<Response>();
+
+      win.handler = (_url, init) =>
+        isAction(init)
+          ? new Response(null, {
+              status: 204,
+              headers: { [FLASH_HEADER]: encodeURIComponent(JSON.stringify([toast('action', MESSAGE)])) },
+            })
+          : held.promise;
+      const visiting = navigator.visit('/people');
+
+      await withActions(navigator).action('/users/1/links/2', { method: 'delete' });
+      expect(fired).toEqual([]);
+      held.open(pageResponse(page('/people')));
+      await visiting;
+      expect(fired).toEqual([`action ${MESSAGE}`]);
+      expect(win.log).toContain('render /people');
+    });
   });
 });
 

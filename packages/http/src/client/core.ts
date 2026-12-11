@@ -100,6 +100,8 @@ export interface FeatureHost {
   readonly flash: FlashChannel;
   /** Flash messages of answers on their way to the screen — fired once what they came with is rendered (a slot of the document). */
   readonly inbox: FlashMessage[];
+  /** Flash messages of actions that wait for the visit under way — no render of another page fires them (a slot of the document). */
+  readonly held: FlashMessage[];
   /** The asset version this tab runs. */
   readonly version: string | null;
   /** The package entry whose document this tab runs in — null: the app's. */
@@ -176,6 +178,8 @@ export interface FeatureHost {
   foreign(response: Response): boolean;
   /** Fires the flash messages that arrived (each once). */
   flushFlash(): void;
+  /** Fires the flash messages that arrived — unless a visit is under way or a page is drawing: then with the page that lands. */
+  flushFlashWhenIdle(): void;
   /** What a feature has under way changed (`pending` hook): who follows `navigator.visiting` and `isPending` reads again. */
   pendingChanged(): void;
   /** A visit — of the page (`from` undefined) or of a layer. */

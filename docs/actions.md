@@ -112,7 +112,7 @@ compile errors in `useAction()`:
 | `reload` | What reloads once the call succeeded. See [reloading](#reloading-after-an-action). |
 | `confirm` | Asks first. A no sends nothing, and the call ends `cancelled`. |
 | `key` | A newer call with the same key cancels the older one, so the last click of a toggle wins. The server may have run the older call already: see [a stale save](#a-stale-save). |
-| `onRedirect` | `'visit'` follows the controller's redirect. By default it is only reported. |
+| `onRedirect` | `'visit'` follows the controller's redirect, and the call's flash messages fire once that page is on screen, or on the page that stays when the visit is refused or fails. By default it is only reported. |
 
 Calls run side by side, each with its own patches. A body with a file goes as `multipart/form-data`.
 

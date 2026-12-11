@@ -928,6 +928,10 @@ describe.each(PATHS)('%s path', (path) => {
 
         await settle();
         expect(win.requests.at(-1)!.url).toBe(`${ORIGIN}/users/9`);
+        // An action's message waiting for that page: it goes with the document.
+        const held = host.held;
+
+        held.push(toast('held'));
         await navigator.reload({ async: true });
         expect(win.loads).toEqual(['replace https://app.test/login']);
         // The protected page still arrives — after the document was left.
@@ -947,6 +951,8 @@ describe.each(PATHS)('%s path', (path) => {
         expect(navigator.cachedPages).toBe(0);
         expect(host.once.size).toBe(0);
         expect(host.inbox).toEqual([]);
+        expect(host.held).toEqual([]);
+        expect(held).toEqual([]);
         expect(historyWithCanary(win)).toEqual([]);
         // No entry written for it — Back's own entry (there before) keeps what it held.
         expect(win.entries.filter((entry) => entry.url.endsWith('/users/9')).map((entry) => JSON.parse(entry.state).key)).toEqual(
