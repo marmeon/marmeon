@@ -11,7 +11,7 @@ import { deriveRelations } from './introspection.ts';
 import { MigrationStateError } from './migration-state.ts';
 import { emptyProjection, factsOf } from './schema/projection.ts';
 import { MarmeonDriver } from './driver.ts';
-import { changesSchema, isRawSchemaChange, SchemaMetadata } from './metadata.ts';
+import { changesSchema, isRawSchemaChange, refusedLoad, SchemaMetadata } from './metadata.ts';
 import { softDelete, softDeleteFilter } from './schema-resolver.ts';
 import { Connections, cursorPaginate, Migrator, Repository } from './index.ts';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -486,11 +486,78 @@ describe('schema metadata, unit', () => {
     },
     async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
   });
+  /** A stream whose first read fails with what `read` throws. */
+  const unreadable = (read: () => Promise<never>) =>
+    ({
+      next: read,
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    }) as unknown as AsyncIterableIterator<QueryResult<never>>;
   const gate = () => {
     let open!: () => void;
 
     return { gate: new Promise<void>((resolve) => (open = resolve)), open: () => open() };
   };
+
+  /** A connection whose catalog read fails with the error `fail` makes, once `failing` settled; `reads` counts the reads. */
+  const unreadableConnection = (failing: Promise<void>, fail: () => Error, reads: { count: number }): DatabaseConnection => ({
+    async executeQuery() {
+      reads.count++;
+      await failing;
+      throw fail();
+    },
+    streamQuery: () =>
+      unreadable(async () => {
+        reads.count++;
+        await failing;
+        throw fail();
+      }),
+  });
+
+  it('lets a caller that only waited for a load that its starter was refused load on its own connection', async () => {
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const { gate: failing, open } = gate();
+    const starter = metadata.refresh(
+      unreadableConnection(failing, () => refusedLoad(new Error('the starter was refused')), { count: 0 }),
+    );
+    const waiter = metadata.refresh(fake());
+
+    open();
+    await expect(starter).rejects.toThrow('the starter was refused');
+    await expect(waiter).resolves.toBeUndefined();
+    expect(metadata.fresh).toBe(true);
+  });
+
+  it('gives each caller its own refusal when no connection may send the load, each one reading once', async () => {
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const { gate: failing, open } = gate();
+    const reads = { starter: { count: 0 }, waiter: { count: 0 } };
+    const starter = metadata.refresh(
+      unreadableConnection(failing, () => refusedLoad(new Error('the starter was refused')), reads.starter),
+    );
+    const waiter = metadata.refresh(
+      unreadableConnection(failing, () => refusedLoad(new Error('the waiter was refused')), reads.waiter),
+    );
+
+    open();
+    await expect(starter).rejects.toThrow('the starter was refused');
+    await expect(waiter).rejects.toThrow('the waiter was refused');
+    expect([reads.starter.count, reads.waiter.count]).toEqual([1, 1]);
+  });
+
+  it('fails every caller that waited with the error of a load that failed for another reason, after one load', async () => {
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const { gate: failing, open } = gate();
+    const reads = { starter: { count: 0 }, waiter: { count: 0 } };
+    const starter = metadata.refresh(unreadableConnection(failing, () => new Error('the catalog is unreadable'), reads.starter));
+    const waiter = metadata.refresh(unreadableConnection(failing, () => new Error('the waiter read it'), reads.waiter));
+
+    open();
+    await expect(starter).rejects.toThrow('the catalog is unreadable');
+    await expect(waiter).rejects.toThrow('the catalog is unreadable');
+    expect([reads.starter.count, reads.waiter.count]).toEqual([1, 0]);
+  });
 
   it('is not fresh while it loads again — what it had is being replaced', async () => {
     const metadata = new SchemaMetadata('sqlite', 'default', false);

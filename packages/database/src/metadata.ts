@@ -97,6 +97,19 @@ export interface SchemaSource {
 /** How soon a refused connection looks at the database again. */
 const RECHECK_MS = 1000;
 
+const refusals = new WeakSet<object>();
+
+/** @internal — marks `error` as the refusal of a connection that must no longer send the schema load ({@link SchemaMetadata.refresh}). */
+export function refusedLoad<T extends object>(error: T): T {
+  refusals.add(error);
+
+  return error;
+}
+
+function isRefusedLoad(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && refusals.has(error);
+}
+
 /**
  * What the connection knows about its schema: column kinds (for relations), secret columns, the relations the foreign keys
  * describe, and the tables the migrations marked with `timestamps()` and `softDeletes()`.
@@ -323,13 +336,21 @@ export class SchemaMetadata {
 
   /**
    * Loads what is stale, on `connection` — called by the driver whenever it hands out a connection. `owner` is the connection as
-   * the driver knows it (`connection` may be a view of it).
+   * the driver knows it (`connection` may be a view of it). A load that fails fails the callers that waited for it with the same error,
+   * except when the starter's connection refused it ({@link refusedLoad}: its transaction is over): the callers that waited then look
+   * again and load on their own connection.
    */
   async refresh(connection: DatabaseConnection, owner: object = connection): Promise<void> {
     // A load already under way may predate the latest change: wait for it, then look again.
     while (this.#loading || this.#stale) {
+      const started = this.#loading === undefined;
+
       this.#loading ??= this.#load(connection, owner).finally(() => (this.#loading = undefined));
-      await this.#loading;
+      try {
+        await this.#loading;
+      } catch (error) {
+        if (started || !isRefusedLoad(error)) throw error;
+      }
     }
   }
 
