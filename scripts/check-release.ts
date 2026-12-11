@@ -585,6 +585,562 @@ const DRAFT_SCRIPT = [
   'gh release create "v$VERSION" --draft --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --latest="$LATEST" --prerelease="$PRERELEASE"',
 ];
 
+/** The commands of the staging step, line by line. */
+const STAGE_SCRIPT = [
+  'set -o pipefail',
+  // The build job's output: anything but a bare hash would reach the log through the hash check's own messages.
+  `[[ "$SUMS" =~ ^[0-9a-f]{128}$ ]] || { echo "::error::the build job's hash of SHA512SUMS is not a SHA-512 hash; this attempt staged nothing"; exit 1; }`,
+  // A candidate is staged under `next` and nothing else; every other version under `latest` or `latest-<line>`, never `next`.
+  'if [[ "$VERSION" == *-rc.* ]]; then [[ "$DIST_TAG" == next ]] || { echo "::error::a release candidate goes out under next only"; exit 1; }; else [[ "$DIST_TAG" =~ ^latest(-[0-9]+(\\.[0-9]+)?)?$ ]] || { echo "::error::a release goes out under latest or latest-<line>, never next"; exit 1; }; fi',
+  'mkdir "$RUNNER_TEMP/empty"',
+  'cd "$TARBALLS"',
+  'printf \'%s  SHA512SUMS\\n\' "$SUMS" | sha512sum --check --strict -',
+  // SHA512SUMS is the build job's file: before a command prints a name from it, every line must be a hash and a plain tarball name.
+  `! grep -qvxE '[0-9a-f]{128}  [a-z0-9.-]+\\.tgz' SHA512SUMS || { echo "::error::SHA512SUMS has a line that is not a hash and a tarball name"; exit 1; }`,
+  'sha512sum --check --strict SHA512SUMS',
+  // Nothing but SHA512SUMS and the files it names, dotfiles and directories included: npm would read a planted .npmrc.
+  'expected=$( { echo ./SHA512SUMS; awk \'{ print "./" $2 }\' SHA512SUMS; } | sort )',
+  'found=$(find . -mindepth 1 | sort)',
+  'test "$expected" = "$found"',
+  'cat SHA512SUMS',
+  'cd "$RUNNER_TEMP/empty"',
+  // Every package must trust this workflow before the first one is staged: the token exchange of npm, one fresh ID token each; its answer is discarded.
+  'failures=0',
+  'while read -r _ name; do',
+  `test "\${name%-"$VERSION".tgz}" != "$name" || { echo "::error::$name is not a tarball of version $VERSION"; exit 1; }`,
+  // Defence in depth: refuse the tarball shapes known to make tar and npm read different manifests (a second package.json under another spelling, a tar that reads past zero blocks so that a second package.json behind one is seen, entries that are not plain files).
+  `members=$(tar -tizf "$TARBALLS/$name" < /dev/null 2> /dev/null) || members=`,
+  `kinds=$(tar -tvizf "$TARBALLS/$name" < /dev/null 2> /dev/null | cut -c1) || kinds=`,
+  `if ! { [[ -n "$members" && -n "$kinds" && "$(grep -cxF package/package.json <<< "$members")" == 1 ]] && ! grep -qvE '^package/' <<< "$members" && ! grep -qE '//|(^|/)\\.\\.?(/|$)' <<< "$members" && ! grep -qvx -- - <<< "$kinds"; }; then`,
+  `echo "::error::$name is not a tarball the stage job accepts; this attempt staged nothing"`,
+  'exit 1',
+  'fi',
+  `info=$(tar -xizOf "$TARBALLS/$name" package/package.json < /dev/null 2> /dev/null | jq -r '${PUBLISH_CONFIG_JQ}') || info=`,
+  'package=${info% *}',
+  `[[ "$package" =~ ${PACKAGE_NAME_PATTERN} ]] || { echo "::error::$name holds a package name that is not one of ours"; exit 1; }`,
+  `[[ "\${info##* }" == true ]] || { echo "::error::$package has a publishConfig the stage job does not accept; this attempt staged nothing"; exit 1; }`,
+  // The credentials go through stdin (-H @-), never onto a command line.
+  `token=$(curl -q --proto '=https' -sS --max-time 10 -H @- "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm:registry.npmjs.org" <<< "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" | jq -r '.value // empty') || token=`,
+  'status=no-id-token',
+  `if [[ -n "$token" ]]; then`,
+  // npm counts a 2xx without a token in the body as a failure. The body goes straight into jq: of the token only "there is one" comes out, never a shell variable or a file.
+  `exchange=$(curl -q --proto '=https' -sS --max-time 10 -X POST -H @- -o - -w '\\n%{http_code}' "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/\${package/\\//%2F}" <<< "Authorization: Bearer $token" | jq -Rrs '(split("\\n") | last) as $code | .[:length - ($code | length) - 1] as $body | "\\($code) \\($body | try (fromjson | (.token | type == "string" and length > 0)) catch false)"') || exchange='failed false'`,
+  'status=${exchange% *}',
+  `[[ "$status" =~ ^2[0-9][0-9]$ && "\${exchange#* }" != true ]] && status="$status-without-token"`,
+  'fi',
+  `[[ "$status" =~ ^2[0-9][0-9]$ ]] && continue`,
+  'failures=$((failures + 1))',
+  `if [[ "$status" =~ ^(401|403|404)$ ]]; then`,
+  `echo "::error::$package has no working trusted publisher for the environment npm-release (exchange: $status); this attempt staged nothing: run npm trust github $package --repository marmeon/marmeon --file release.yml --environment npm-release --allow-stage-publish, then Re-run failed jobs"`,
+  'else',
+  `echo "::error::$package: could not ask the registry (exchange: $status); this attempt staged nothing: Re-run failed jobs"`,
+  'fi',
+  `done < "$TARBALLS/SHA512SUMS"`,
+  `test "$failures" = 0 || exit 1`,
+  // Up to 60 requests of 10 seconds at most: the staging keeps the time the job has left.
+  `test "$SECONDS" -lt 300 || { echo "::error::the trust check took $SECONDS seconds; this attempt staged nothing: Re-run failed jobs"; exit 1; }`,
+  // npm's --json prints an error's code on stdout; a transient one is tried again 3 times in all, a 409 is skipped only after an uncertain error of the same tarball or in a re-run, every other code stops. No attempt starts after 780 seconds; one takes 310 at most with the fetch timeout of 60, inside the job's 25 minutes.
+  'run_attempt=${GITHUB_RUN_ATTEMPT:-1}',
+  '[[ "$run_attempt" =~ ^[0-9]{1,6}$ ]] || run_attempt=1',
+  'delays=(15 45)',
+  'skipped=0',
+  'while read -r _ name; do',
+  'test "${name%-"$VERSION".tgz}" != "$name"',
+  'package=$(tar -xizOf "$TARBALLS/$name" package/package.json < /dev/null 2> /dev/null | jq -r .name)',
+  'attempt=1',
+  'uncertain=0',
+  'while true; do',
+  `test "$SECONDS" -lt 780 || { echo "::error::$package ran out of time; this attempt may have staged packages: Re-run failed jobs"; exit 1; }`,
+  'code=unreadable',
+  // Flags win over the manifest's publishConfig: they pin the registry (--scope: an unscoped package takes its registry from the scope too), the proxies, strict-ssl and cafile; a `ca` from a manifest can only make TLS fail, so it is not pinned.
+  'if out=$(npm stage publish "$TARBALLS/$name" --provenance --access public --tag="$DIST_TAG" --registry=https://registry.npmjs.org/ --@marmeon:registry=https://registry.npmjs.org/ --scope=@marmeon --strict-ssl=true --proxy=null --https-proxy=null --cafile=null --fetch-timeout=60000 --json < /dev/null); then',
+  `id=$(jq -r --arg package "$package" '.[$package].stageId | strings' <<< "$out" 2> /dev/null) || id=`,
+  'if [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then echo "+ $package@$VERSION (staged with id $id)"; break; fi',
+  'else',
+  `code=$(jq -r '.error.code | strings' <<< "$out" 2> /dev/null) || code=unreadable`,
+  '[[ "$code" =~ ^[A-Z][A-Z0-9_]{1,30}$ ]] || code=unreadable',
+  'fi',
+  'status=',
+  'if [[ "$code" =~ ^E([0-9]{3})$ ]]; then status=${BASH_REMATCH[1]}; fi',
+  'if [[ "$status" == 409 ]]; then',
+  'if [[ "$uncertain" == 1 || "$run_attempt" -gt 1 ]]; then',
+  `echo "::warning::$package@$VERSION was staged before (the registry answered 409); skipped, ${VERIFY_HINT} shows whether it is this run's tarball"`,
+  'skipped=$((skipped + 1))',
+  'break',
+  'fi',
+  `echo "::error::$package@$VERSION is on the registry already: it was staged or rejected before this run, so it is not this run's upload; this run tags nothing, but do not re-run: a re-run skips it and tags v$VERSION; look at what is staged (CONTRIBUTING.md, When a run fails)"`,
+  'exit 1',
+  'fi',
+  `[[ "$status" =~ ^(429|500|502|503|504)$ || "$code" =~ ^(ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|ERR_SOCKET_TIMEOUT|ECONNECTIONTIMEOUT|EIDLETIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ENEEDAUTH)$ ]] || { echo "::error::$package is not confirmed as staged: the registry answered $code; this attempt may have staged packages"; exit 1; }`,
+  `test "$attempt" -lt 3 || { echo "::error::$package is not confirmed as staged after 3 attempts: the registry answered $code; this attempt may have staged packages: Re-run failed jobs"; exit 1; }`,
+  // The POST may have been processed (so a 409 after it is this run's own upload) only after these: not after a refusal, a missing login or no connection.
+  'if [[ "$status" =~ ^(500|502|503|504)$ || "$code" =~ ^(ETIMEDOUT|ECONNRESET|EPIPE|ERR_SOCKET_TIMEOUT|ECONNECTIONTIMEOUT|EIDLETIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR)$ ]]; then uncertain=1; fi',
+  'sleep "${delays[attempt - 1]}"',
+  'attempt=$((attempt + 1))',
+  'done',
+  'done < "$TARBALLS/SHA512SUMS"',
+  `test "$skipped" = 0 || echo "::notice::$skipped package(s) were staged before this attempt and skipped: ${VERIFY_HINT} must pass before you approve"`,
+];
+
+/** The commands of the tag step, line by line. */
+const TAG_SCRIPT = [
+  'set -o pipefail',
+  'test "$(git rev-parse HEAD)" = "$COMMIT"',
+  'existing=$(git ls-remote origin "refs/tags/v$VERSION^{}" | cut -f1)',
+  'if [ -z "$existing" ]; then existing=$(git ls-remote origin "refs/tags/v$VERSION" | cut -f1); fi',
+  'if [ -z "$existing" ]; then',
+  `git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' tag -a "v$VERSION" -m "v$VERSION" "$COMMIT"`,
+  `encoded=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)`,
+  'echo "::add-mask::$encoded"',
+  'git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $encoded" push origin "refs/tags/v$VERSION"',
+  'elif [ "$existing" = "$COMMIT" ]; then',
+  'echo "::notice::v$VERSION is already tagged on $COMMIT"',
+  'else',
+  'echo "::error::v$VERSION already points to $existing, not to the release commit $COMMIT"',
+  'exit 1',
+  'fi',
+];
+
+/** The env of the staging step: the only step that runs npm, with these variables and no other. */
+const STAGE_ENV: Readonly<Record<string, string>> = {
+  TARBALLS: '${{ runner.temp }}/tarballs',
+  SUMS: '${{ needs.build.outputs.sums }}',
+  VERSION: '${{ needs.build.outputs.version }}',
+  DIST_TAG: '${{ needs.build.outputs.dist-tag }}',
+  NPM_CONFIG_USERCONFIG: '${{ runner.temp }}/no-userconfig',
+  NPM_CONFIG_GLOBALCONFIG: '${{ runner.temp }}/no-globalconfig',
+};
+
+const commands = (lines: readonly string[]) => lines.map((line) => `\`${line}\``).join(', ');
+
+const stageScriptMessage = (where: string, name: string) =>
+  `${where}: the job "${name}" stages with exactly ${commands(STAGE_SCRIPT)} — the hash of SHA512SUMS and of every tarball and the trusted publisher of every package are checked before the first npm stage publish, and only the files SHA512SUMS names are staged with the build job's dist-tag`;
+
+const stageEnvMessage = (where: string, name: string) =>
+  `${where}: the job "${name}" stages with the env ${Object.keys(STAGE_ENV).sort().join(', ')} and no other (NPM_CONFIG_USERCONFIG and NPM_CONFIG_GLOBALCONFIG are two different files that do not exist, \${{ runner.temp }}/no-userconfig and /no-globalconfig; npm refuses one file for both) — npm reads its settings, a proxy and a registry among them, from the environment and from npmrc files`;
+
+const stageStepsMessage = (where: string, name: string) =>
+  `${where}: the job "${name}" has exactly three steps — the download of the artifact, actions/setup-node, the staging: it holds the OIDC token and runs nothing else`;
+
+const releaseStepsMessage = (where: string, name: string) =>
+  `${where}: the job "${name}" has exactly four steps — the checkout, actions/setup-node, the tag, the draft: it holds the write token and runs nothing else`;
+
+const nodeVersionMessage = (where: string, name: string, nvmrc: string | undefined) =>
+  `${where}: the job "${name}" sets up Node with "node-version: ${nvmrc ?? '<the version of .nvmrc>'}" — the job has no checkout to read .nvmrc from, so the version is written out and kept equal to .nvmrc, the Node that built the tarballs`;
+
+const tagScriptMessage = (where: string, name: string) =>
+  `${where}: the job "${name}" tags with exactly these commands, one per line: ${commands(TAG_SCRIPT)} — it holds the write token: a line in a quote, a forced tag or push, or another command would change what is tagged or where the token goes`;
+
+const draftScriptMessage = (where: string, name: string) =>
+  `${where}: the job "${name}" drafts with exactly these commands, one per line: ${commands(DRAFT_SCRIPT)} — a quote that spans two lines or another command would change what is published`;
+
+/** An action reference as the rules read it: lower case, unquoted, the full SHA. */
+const ACTION_REF = /^[a-z0-9][a-z0-9._/-]*@[0-9a-f]{40}$/;
+
+/**
+ * Every `uses` in the tree (a step's own, one under `with` or anywhere else) must be a one-line value in the plain form
+ * `<action>@<full SHA>` (lower case). The rules then compare the start of the value (`actions/checkout@`) without a quote or a case to spell around.
+ */
+export function actionRefProblems(where: string, node: YamlNode): string[] {
+  const problems: string[] = [];
+
+  function walk(current: YamlNode): void {
+    if (current.kind === 'list') current.items.forEach(walk);
+    if (current.kind !== 'map') return;
+
+    for (const [key, child] of current.entries) {
+      if (key === 'uses' && !(child.kind === 'scalar' && ACTION_REF.test(child.raw)))
+        problems.push(
+          `${where}: "${child.kind === 'scalar' ? child.raw : `a ${child.kind}`}" is not pinned to a commit in the plain form <action>@<full SHA> (unquoted, lower case) — every action is pinned by its full SHA, and a quoted or upper-case reference would slip past the rules for one action`,
+        );
+      walk(child);
+    }
+  }
+
+  walk(node);
+
+  return problems;
+}
+
+/**
+ * `release.yml` read key by key, for the three jobs: the keys of the workflow and of every job, the inputs of every action and the
+ * `env` of every step are exact lists with their values as written (but for the `fetch-depth` of the build checkout); the steps of
+ * the build job have an allow list of keys (`name` and `id` are optional), those of stage and release exactly the keys of their kind; the
+ * staging, the tag and the draft step run exactly their scripts, line by line. The checks on the text stay as a second layer and
+ * check, among other things, the order of the build job (guard, install, pack:check, pack), the pack script, the upload as its last
+ * step, no action after the guard, the `fetch-depth: 0` checkout before it and no expression in a script. Both layers report, and
+ * the findings are merged.
+ */
+export function releaseTreeProblems(where: string, tree: YamlMap, nvmrc: string | undefined): string[] {
+  const problems: string[] = [];
+  const mapIn = (what: string, node: YamlNode | undefined, why: string): YamlMap | undefined => {
+    if (node?.kind === 'map') return node;
+    problems.push(`${where}: ${what} is ${node === undefined ? 'missing' : `a ${node.kind}, not a map`} — ${why}`);
+
+    return undefined;
+  };
+  const keys = (
+    what: string,
+    map: YamlMap | undefined,
+    allowed: readonly string[],
+    why: string,
+    required?: readonly string[],
+  ) => {
+    if (map) problems.push(...keyProblems(where, what, map, allowed, why, required));
+  };
+  const values = (what: string, map: YamlMap | undefined, wanted: Readonly<Record<string, string>>, why: string) => {
+    if (map) problems.push(...valueProblems(where, what, map, wanted, why));
+  };
+  const exact = (what: string, node: YamlNode | undefined, wanted: Readonly<Record<string, string>>, why: string) => {
+    const map = mapIn(what, node, why);
+
+    if (map) problems.push(...exactProblems(where, what, map, wanted, why));
+  };
+  const output = (source: string) => `\${{ ${source} }}`;
+  const STEP_KEYS_WHY =
+    'a step key such as if, shell, working-directory, continue-on-error or timeout-minutes would change how the step runs or whether it runs at all';
+  const ACTION_WHY = 'the step runs exactly this action with exactly these inputs';
+  const SCRIPT_WHY = 'the step runs exactly its own script';
+  const PERMISSIONS_WHY = 'the scopes of a job are what its token can do';
+
+  keys(
+    'the workflow',
+    tree,
+    ['name', 'on', 'concurrency', 'permissions', 'jobs'],
+    'a key at the top (env, defaults, run-name) would reach every job, the ones that hold a token too',
+  );
+  exact('"on"', tree.entries.get('on'), { workflow_dispatch: '' }, 'a release is started by hand, by someone with write access');
+  exact(
+    '"concurrency"',
+    tree.entries.get('concurrency'),
+    { group: 'release', 'cancel-in-progress': 'false' },
+    'two releases never run side by side, and a running one is never cancelled halfway through staging',
+  );
+  exact(
+    'the workflow\'s "permissions"',
+    tree.entries.get('permissions'),
+    { contents: 'read' },
+    'each job asks for what it needs',
+  );
+  const jobs = mapIn('"jobs"', tree.entries.get('jobs'), 'the three jobs are read by their names');
+
+  keys('"jobs"', jobs, ['build', 'stage', 'release'], 'the three jobs hold the tokens; a fourth would run beside them');
+
+  /** The steps of a job as maps, each with its shape checked: one action or one script, the keys of that kind and no other. */
+  function stepListOf(name: string, job: YamlMap, generic: boolean): YamlMap[] {
+    const node = job.entries.get('steps');
+    const items = listOf(node);
+
+    if (node !== undefined && items === undefined)
+      problems.push(`${where}: the job "${name}" has steps that are no list — the steps are read one by one`);
+    const steps = (items ?? []).filter((item): item is YamlMap => item.kind === 'map');
+
+    for (const [index, step] of steps.entries()) {
+      const what = `step ${index + 1} of the job "${name}"`;
+      const action = step.entries.has('uses');
+
+      if (action === step.entries.has('run')) {
+        problems.push(
+          `${where}: ${what} has ${action ? 'both "uses" and "run"' : 'neither "uses" nor "run"'} — a step is one action or one script`,
+        );
+        continue;
+      }
+
+      // The steps of stage and release are held to the exact keys of their kind below (actionStep, scriptStep).
+      // `[]`, not the default: with no `required` argument every allowed key would be required, and the branch above already demands uses or run.
+      if (generic) keys(what, step, action ? ['name', 'id', 'uses', 'with'] : ['name', 'id', 'env', 'run'], STEP_KEYS_WHY, []);
+    }
+
+    return steps;
+  }
+
+  /** The step at `index`: a given action with exactly its inputs. */
+  function actionStep(
+    name: string,
+    steps: readonly YamlMap[],
+    index: number,
+    action: string,
+    wanted: Readonly<Record<string, string>>,
+    why: string,
+  ): void {
+    const step = steps[index];
+    const what = `step ${index + 1} of the job "${name}"`;
+
+    if (step === undefined) return;
+    keys(what, step, ['uses', 'with'], ACTION_WHY);
+
+    if (!(valueOf(step.entries.get('uses')) ?? '').startsWith(`${action}@`))
+      problems.push(
+        `${where}: ${what} uses ${valueOf(step.entries.get('uses')) ?? 'something that is no plain value'} — here ${action}: ${why}`,
+      );
+    const given = mapIn(`the "with" of ${what}`, step.entries.get('with'), ACTION_WHY);
+
+    if (given === undefined) return;
+    problems.push(...exactProblems(where, `the "with" of ${what}`, given, wanted, why));
+  }
+
+  /** The step at `index`: a script with its env and exactly its commands. */
+  function scriptStep(
+    name: string,
+    steps: readonly YamlMap[],
+    index: number,
+    env: Readonly<Record<string, string>>,
+    script: readonly string[],
+    message: string,
+    envWhy: string,
+  ): void {
+    const step = steps[index];
+    const what = `step ${index + 1} of the job "${name}"`;
+
+    if (step === undefined) return;
+    keys(what, step, ['name', 'env', 'run'], SCRIPT_WHY);
+    exact(`the env of ${what}`, step.entries.get('env'), env, envWhy);
+    const run = step.entries.get('run');
+
+    if (run?.kind !== 'scalar' || !run.block) {
+      problems.push(`${where}: ${what} has a "run" that is no block of lines (run: |) — ${SCRIPT_WHY}`);
+
+      return;
+    }
+
+    if ((scriptOf(step) ?? []).join('\n') !== script.join('\n')) problems.push(message);
+  }
+
+  const build = mapIn('the job "build"', jobs?.entries.get('build'), 'the job that packs and hashes the tarballs');
+
+  if (build) {
+    const what = 'the job "build"';
+    const why =
+      'it packs the tarballs and hashes them itself, so a key such as container, defaults, services or strategy would change what is staged without a hash showing it';
+
+    keys(what, build, ['name', 'runs-on', 'timeout-minutes', 'permissions', 'outputs', 'steps'], why);
+    values(what, build, { 'runs-on': 'ubuntu-latest' }, "the job runs on GitHub's own runner");
+
+    const minutes = build.entries.get('timeout-minutes');
+
+    if (minutes !== undefined && !/^\d+$/.test(valueOf(minutes) ?? ''))
+      problems.push(`${where}: ${what} has a "timeout-minutes" that is no plain number of minutes — ${why}`);
+    exact('the permissions of the job "build"', build.entries.get('permissions'), { contents: 'read' }, PERMISSIONS_WHY);
+    exact(
+      'the outputs of the job "build"',
+      build.entries.get('outputs'),
+      {
+        commit: output('steps.guard.outputs.commit'),
+        version: output('steps.guard.outputs.version'),
+        latest: output('steps.guard.outputs.latest'),
+        prerelease: output('steps.guard.outputs.prerelease'),
+        'dist-tag': output('steps.guard.outputs.dist-tag'),
+        sums: output('steps.pack.outputs.sums'),
+      },
+      'the staging and the release job work on these, and on nothing else of the build job',
+    );
+
+    const steps = stepListOf('build', build, true);
+
+    for (const [index, step] of steps.entries()) {
+      const stepWhat = `step ${index + 1} of the job "build"`;
+      const uses = step.entries.get('uses');
+
+      if (uses === undefined) {
+        const env = step.entries.get('env');
+
+        if (env === undefined) continue;
+        if (valueOf(step.entries.get('id')) !== 'pack')
+          problems.push(
+            `${where}: ${stepWhat} has an "env" — only the step with the id "pack" has one, a variable here reaches the build`,
+          );
+        else
+          exact(
+            `the env of ${stepWhat}`,
+            env,
+            { COMMIT: output('steps.guard.outputs.commit') },
+            'the pack step checks the tree against the commit the guard picked, and no other variable reaches it',
+          );
+        continue;
+      }
+
+      const action = valueOf(uses) ?? '';
+      /** The `with` of an action that takes inputs. */
+      const inputs = () => mapIn(`the "with" of ${stepWhat}`, step.entries.get('with'), ACTION_WHY);
+
+      if (action.startsWith('actions/checkout@')) {
+        const given = inputs();
+
+        if (given === undefined) continue;
+        keys(
+          `the "with" of ${stepWhat}`,
+          given,
+          ['fetch-depth', 'persist-credentials'],
+          'the token must not stay in .git/config',
+          ['persist-credentials'],
+        );
+        values(`the "with" of ${stepWhat}`, given, { 'persist-credentials': 'false' }, 'the token must not stay in .git/config');
+      } else if (action.startsWith('pnpm/action-setup@')) {
+        keys(stepWhat, step, ['uses'], 'pnpm/action-setup reads its version from package.json, nothing else configures it');
+      } else if (action.startsWith('actions/setup-node@')) {
+        const given = inputs();
+
+        if (given === undefined) continue;
+        problems.push(
+          ...exactProblems(
+            where,
+            `the "with" of ${stepWhat}`,
+            given,
+            { 'node-version-file': '.nvmrc', 'package-manager-cache': 'false' },
+            'the Node of .nvmrc, and no store restored by the action; a mirror or another input would change what runs',
+          ),
+        );
+      } else if (action.startsWith('actions/upload-artifact@')) {
+        const given = inputs();
+
+        if (given === undefined) continue;
+        problems.push(
+          ...exactProblems(
+            where,
+            `the "with" of ${stepWhat}`,
+            given,
+            {
+              name: 'tarballs',
+              path: '${{ runner.temp }}/tarballs',
+              'retention-days': '1',
+              'if-no-files-found': 'error',
+            },
+            'the staging job downloads exactly this artifact',
+          ),
+        );
+      } else {
+        problems.push(
+          `${where}: ${stepWhat} uses ${action || 'something that is no plain value'} — the build job runs actions/checkout, pnpm/action-setup, actions/setup-node and actions/upload-artifact, no other action`,
+        );
+      }
+    }
+  }
+
+  const stage = mapIn('the job "stage"', jobs?.entries.get('stage'), 'the job that holds the OIDC token');
+
+  if (stage) {
+    const what = 'the job "stage"';
+    const why =
+      'it holds the OIDC token, so a key such as container, defaults, services, strategy or env would run or change what the token meets';
+
+    keys(what, stage, ['name', 'needs', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'steps'], why);
+    values(what, stage, { needs: 'build' }, 'the job stages what the build job packed and hashed, and waits for nothing else');
+    values(what, stage, { 'runs-on': 'ubuntu-latest' }, 'trusted publishing needs a GitHub-hosted runner');
+    values(
+      what,
+      stage,
+      { 'timeout-minutes': '25' },
+      'the staging may take 25 minutes and no more: its attempts are timed to fit',
+    );
+    values(what, stage, { environment: ENVIRONMENT }, `npm trusts the staging only from the environment ${ENVIRONMENT}`);
+    exact(
+      'the permissions of the job "stage"',
+      stage.entries.get('permissions'),
+      { contents: 'read', 'id-token': 'write' },
+      PERMISSIONS_WHY,
+    );
+    const steps = stepListOf('stage', stage, false);
+
+    if (steps.length !== 3) problems.push(stageStepsMessage(where, 'stage'));
+    actionStep(
+      'stage',
+      steps,
+      0,
+      'actions/download-artifact',
+      { name: 'tarballs', path: '${{ runner.temp }}/tarballs' },
+      'the job downloads exactly the artifact the build job uploaded',
+    );
+    // The job has no checkout to read .nvmrc from: the Node of the build job is written out and kept equal to .nvmrc.
+    const written = valueOf(mapOf(steps[1]?.entries.get('with'))?.get('node-version'));
+    const version = nvmrc ?? (written !== undefined && /^\d+\.\d+\.\d+$/.test(written) ? written : '<the version of .nvmrc>');
+
+    if (written !== version) problems.push(nodeVersionMessage(where, 'stage', nvmrc));
+    actionStep(
+      'stage',
+      steps,
+      1,
+      'actions/setup-node',
+      { 'node-version': version, 'package-manager-cache': 'false' },
+      'the Node of the build job, and no store restored by the action',
+    );
+    scriptStep(
+      'stage',
+      steps,
+      2,
+      STAGE_ENV,
+      STAGE_SCRIPT,
+      stageScriptMessage(where, 'stage'),
+      'npm reads its settings, a proxy and a registry among them, from the environment',
+    );
+  }
+
+  const release = mapIn('the job "release"', jobs?.entries.get('release'), 'the job that holds the write token');
+
+  if (release) {
+    const what = 'the job "release"';
+    const why =
+      'it holds the write token, so a key such as container, defaults, services, strategy or env would run or change what the token meets';
+
+    keys(what, release, ['name', 'needs', 'runs-on', 'timeout-minutes', 'permissions', 'steps'], why);
+    values(what, release, { needs: '[build, stage]' }, 'the release job waits for build and stage: it tags only what was staged');
+    values(what, release, { 'runs-on': 'ubuntu-latest' }, "the job runs on GitHub's own runner");
+    values(
+      what,
+      release,
+      { 'timeout-minutes': '10' },
+      'the tag and the draft take minutes; a longer job holds the write token for nothing',
+    );
+    exact('the permissions of the job "release"', release.entries.get('permissions'), { contents: 'write' }, PERMISSIONS_WHY);
+    const steps = stepListOf('release', release, false);
+
+    if (steps.length !== 4) problems.push(releaseStepsMessage(where, 'release'));
+    actionStep(
+      'release',
+      steps,
+      0,
+      'actions/checkout',
+      { ref: output('needs.build.outputs.commit'), 'persist-credentials': 'false' },
+      'the job checks out the release commit the guard picked, and leaves no credentials in .git/config',
+    );
+    actionStep(
+      'release',
+      steps,
+      1,
+      'actions/setup-node',
+      { 'node-version-file': '.nvmrc', 'package-manager-cache': 'false' },
+      'the Node of .nvmrc, and no store restored by the action',
+    );
+    const token = output('github.token');
+    const version = output('needs.build.outputs.version');
+
+    scriptStep(
+      'release',
+      steps,
+      2,
+      { GH_TOKEN: token, VERSION: version, COMMIT: output('needs.build.outputs.commit') },
+      TAG_SCRIPT,
+      tagScriptMessage(where, 'release'),
+      'the script reads these variables, and one it does not name could change what is tagged or where the token goes',
+    );
+    scriptStep(
+      'release',
+      steps,
+      3,
+      {
+        GH_TOKEN: token,
+        VERSION: version,
+        LATEST: output('needs.build.outputs.latest'),
+        PRERELEASE: output('needs.build.outputs.prerelease'),
+      },
+      DRAFT_SCRIPT,
+      draftScriptMessage(where, 'release'),
+      'the script reads these variables, and one it does not name could change what is drafted or where the token goes',
+    );
+  }
+
+  return problems;
+}
+
 /** 4 · the release workflow. */
 export function checkWorkflow(repository: string): string[] {
   const file = join(repository, '.github/workflows/release.yml');
@@ -596,9 +1152,10 @@ export function checkWorkflow(repository: string): string[] {
   const code = codeOf(workflow); // comments say what must not happen — read only the YAML
   const where = 'release.yml';
   const problems: string[] = textProblems(where, workflow);
-  const refusal = readWorkflow(where, workflow);
+  const tree = readWorkflow(where, workflow);
+  const nvmrc = existsSync(join(repository, '.nvmrc')) ? readFileSync(join(repository, '.nvmrc'), 'utf8').trim() : undefined;
 
-  if (typeof refusal === 'string') problems.push(refusal);
+  if (typeof tree === 'string') problems.push(tree);
 
   if (hidesKeys(code))
     problems.push(`${where}: an explicit key ("? key") or an escaped quoted key — the rules read keys as plain text`);
@@ -916,9 +1473,7 @@ export function checkWorkflow(repository: string): string[] {
         usesOf(stage ?? '') !== undefined ||
         runScripts(stage ?? '').length !== 1
       ) {
-        problems.push(
-          `${where}: the job "${name}" has exactly three steps — the download of the artifact, actions/setup-node, the staging: it holds the OIDC token and runs nothing else`,
-        );
+        problems.push(stageStepsMessage(where, name));
       }
 
       if (download !== undefined && !artifactWith(download))
@@ -926,115 +1481,12 @@ export function checkWorkflow(repository: string): string[] {
           `${where}: the job "${name}" downloads the artifact "${ARTIFACT.name}" to ${ARTIFACT.path} — the one the build job uploads`,
         );
       const nodeVersion = /^\s*node-version:\s*(\S+)\s*$/m.exec(blank(setup ?? ''))?.[1];
-      const nvmrc = existsSync(join(repository, '.nvmrc')) ? readFileSync(join(repository, '.nvmrc'), 'utf8').trim() : undefined;
 
-      if (nodeVersion === undefined || (nvmrc !== undefined && nodeVersion !== nvmrc)) {
-        problems.push(
-          `${where}: the job "${name}" sets up Node with "node-version: ${nvmrc ?? '<the version of .nvmrc>'}" — the job has no checkout to read .nvmrc from, so the version is written out and kept the Node that built the tarballs`,
-        );
-      }
+      if (nodeVersion === undefined || (nvmrc !== undefined && nodeVersion !== nvmrc))
+        problems.push(nodeVersionMessage(where, name, nvmrc));
 
-      const wanted = [
-        'set -o pipefail',
-        // The build job's output: anything but a bare hash would reach the log through the hash check's own messages.
-        `[[ "$SUMS" =~ ^[0-9a-f]{128}$ ]] || { echo "::error::the build job's hash of SHA512SUMS is not a SHA-512 hash; this attempt staged nothing"; exit 1; }`,
-        // A candidate is staged under `next` and nothing else; every other version under `latest` or `latest-<line>`, never `next`.
-        'if [[ "$VERSION" == *-rc.* ]]; then [[ "$DIST_TAG" == next ]] || { echo "::error::a release candidate goes out under next only"; exit 1; }; else [[ "$DIST_TAG" =~ ^latest(-[0-9]+(\\.[0-9]+)?)?$ ]] || { echo "::error::a release goes out under latest or latest-<line>, never next"; exit 1; }; fi',
-        'mkdir "$RUNNER_TEMP/empty"',
-        'cd "$TARBALLS"',
-        'printf \'%s  SHA512SUMS\\n\' "$SUMS" | sha512sum --check --strict -',
-        // SHA512SUMS is the build job's file: before a command prints a name from it, every line must be a hash and a plain tarball name.
-        `! grep -qvxE '[0-9a-f]{128}  [a-z0-9.-]+\\.tgz' SHA512SUMS || { echo "::error::SHA512SUMS has a line that is not a hash and a tarball name"; exit 1; }`,
-        'sha512sum --check --strict SHA512SUMS',
-        // Nothing but SHA512SUMS and the files it names, dotfiles and directories included: npm would read a planted .npmrc.
-        'expected=$( { echo ./SHA512SUMS; awk \'{ print "./" $2 }\' SHA512SUMS; } | sort )',
-        'found=$(find . -mindepth 1 | sort)',
-        'test "$expected" = "$found"',
-        'cat SHA512SUMS',
-        'cd "$RUNNER_TEMP/empty"',
-        // Every package must trust this workflow before the first one is staged: the token exchange of npm, one fresh ID token each; its answer is discarded.
-        'failures=0',
-        'while read -r _ name; do',
-        `test "\${name%-"$VERSION".tgz}" != "$name" || { echo "::error::$name is not a tarball of version $VERSION"; exit 1; }`,
-        // Defence in depth: refuse the tarball shapes known to make tar and npm read different manifests (a second package.json under another spelling, a tar that reads past zero blocks so that a second package.json behind one is seen, entries that are not plain files).
-        `members=$(tar -tizf "$TARBALLS/$name" < /dev/null 2> /dev/null) || members=`,
-        `kinds=$(tar -tvizf "$TARBALLS/$name" < /dev/null 2> /dev/null | cut -c1) || kinds=`,
-        `if ! { [[ -n "$members" && -n "$kinds" && "$(grep -cxF package/package.json <<< "$members")" == 1 ]] && ! grep -qvE '^package/' <<< "$members" && ! grep -qE '//|(^|/)\\.\\.?(/|$)' <<< "$members" && ! grep -qvx -- - <<< "$kinds"; }; then`,
-        `echo "::error::$name is not a tarball the stage job accepts; this attempt staged nothing"`,
-        'exit 1',
-        'fi',
-        `info=$(tar -xizOf "$TARBALLS/$name" package/package.json < /dev/null 2> /dev/null | jq -r '${PUBLISH_CONFIG_JQ}') || info=`,
-        'package=${info% *}',
-        `[[ "$package" =~ ${PACKAGE_NAME_PATTERN} ]] || { echo "::error::$name holds a package name that is not one of ours"; exit 1; }`,
-        `[[ "\${info##* }" == true ]] || { echo "::error::$package has a publishConfig the stage job does not accept; this attempt staged nothing"; exit 1; }`,
-        // The credentials go through stdin (-H @-), never onto a command line.
-        `token=$(curl -q --proto '=https' -sS --max-time 10 -H @- "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm:registry.npmjs.org" <<< "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" | jq -r '.value // empty') || token=`,
-        'status=no-id-token',
-        `if [[ -n "$token" ]]; then`,
-        // npm counts a 2xx without a token in the body as a failure. The body goes straight into jq: of the token only "there is one" comes out, never a shell variable or a file.
-        `exchange=$(curl -q --proto '=https' -sS --max-time 10 -X POST -H @- -o - -w '\\n%{http_code}' "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/\${package/\\//%2F}" <<< "Authorization: Bearer $token" | jq -Rrs '(split("\\n") | last) as $code | .[:length - ($code | length) - 1] as $body | "\\($code) \\($body | try (fromjson | (.token | type == "string" and length > 0)) catch false)"') || exchange='failed false'`,
-        'status=${exchange% *}',
-        `[[ "$status" =~ ^2[0-9][0-9]$ && "\${exchange#* }" != true ]] && status="$status-without-token"`,
-        'fi',
-        `[[ "$status" =~ ^2[0-9][0-9]$ ]] && continue`,
-        'failures=$((failures + 1))',
-        `if [[ "$status" =~ ^(401|403|404)$ ]]; then`,
-        `echo "::error::$package has no working trusted publisher for the environment npm-release (exchange: $status); this attempt staged nothing: run npm trust github $package --repository marmeon/marmeon --file release.yml --environment npm-release --allow-stage-publish, then Re-run failed jobs"`,
-        'else',
-        `echo "::error::$package: could not ask the registry (exchange: $status); this attempt staged nothing: Re-run failed jobs"`,
-        'fi',
-        `done < "$TARBALLS/SHA512SUMS"`,
-        `test "$failures" = 0 || exit 1`,
-        // Up to 60 requests of 10 seconds at most: the staging keeps the time the job has left.
-        `test "$SECONDS" -lt 300 || { echo "::error::the trust check took $SECONDS seconds; this attempt staged nothing: Re-run failed jobs"; exit 1; }`,
-        // npm's --json prints an error's code on stdout; a transient one is tried again 3 times in all, a 409 is skipped only after an uncertain error of the same tarball or in a re-run, every other code stops. No attempt starts after 780 seconds; one takes 310 at most with the fetch timeout of 60, inside the job's 25 minutes.
-        'run_attempt=${GITHUB_RUN_ATTEMPT:-1}',
-        '[[ "$run_attempt" =~ ^[0-9]{1,6}$ ]] || run_attempt=1',
-        'delays=(15 45)',
-        'skipped=0',
-        'while read -r _ name; do',
-        'test "${name%-"$VERSION".tgz}" != "$name"',
-        'package=$(tar -xizOf "$TARBALLS/$name" package/package.json < /dev/null 2> /dev/null | jq -r .name)',
-        'attempt=1',
-        'uncertain=0',
-        'while true; do',
-        `test "$SECONDS" -lt 780 || { echo "::error::$package ran out of time; this attempt may have staged packages: Re-run failed jobs"; exit 1; }`,
-        'code=unreadable',
-        // Flags win over the manifest's publishConfig: they pin the registry (--scope: an unscoped package takes its registry from the scope too), the proxies, strict-ssl and cafile; a `ca` from a manifest can only make TLS fail, so it is not pinned.
-        'if out=$(npm stage publish "$TARBALLS/$name" --provenance --access public --tag="$DIST_TAG" --registry=https://registry.npmjs.org/ --@marmeon:registry=https://registry.npmjs.org/ --scope=@marmeon --strict-ssl=true --proxy=null --https-proxy=null --cafile=null --fetch-timeout=60000 --json < /dev/null); then',
-        `id=$(jq -r --arg package "$package" '.[$package].stageId | strings' <<< "$out" 2> /dev/null) || id=`,
-        'if [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then echo "+ $package@$VERSION (staged with id $id)"; break; fi',
-        'else',
-        `code=$(jq -r '.error.code | strings' <<< "$out" 2> /dev/null) || code=unreadable`,
-        '[[ "$code" =~ ^[A-Z][A-Z0-9_]{1,30}$ ]] || code=unreadable',
-        'fi',
-        'status=',
-        'if [[ "$code" =~ ^E([0-9]{3})$ ]]; then status=${BASH_REMATCH[1]}; fi',
-        'if [[ "$status" == 409 ]]; then',
-        'if [[ "$uncertain" == 1 || "$run_attempt" -gt 1 ]]; then',
-        `echo "::warning::$package@$VERSION was staged before (the registry answered 409); skipped, ${VERIFY_HINT} shows whether it is this run's tarball"`,
-        'skipped=$((skipped + 1))',
-        'break',
-        'fi',
-        `echo "::error::$package@$VERSION is on the registry already: it was staged or rejected before this run, so it is not this run's upload; this run tags nothing, but do not re-run: a re-run skips it and tags v$VERSION; look at what is staged (CONTRIBUTING.md, When a run fails)"`,
-        'exit 1',
-        'fi',
-        `[[ "$status" =~ ^(429|500|502|503|504)$ || "$code" =~ ^(ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|EPIPE|ERR_SOCKET_TIMEOUT|ECONNECTIONTIMEOUT|EIDLETIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR|ENEEDAUTH)$ ]] || { echo "::error::$package is not confirmed as staged: the registry answered $code; this attempt may have staged packages"; exit 1; }`,
-        `test "$attempt" -lt 3 || { echo "::error::$package is not confirmed as staged after 3 attempts: the registry answered $code; this attempt may have staged packages: Re-run failed jobs"; exit 1; }`,
-        // The POST may have been processed (so a 409 after it is this run's own upload) only after these: not after a refusal, a missing login or no connection.
-        'if [[ "$status" =~ ^(500|502|503|504)$ || "$code" =~ ^(ETIMEDOUT|ECONNRESET|EPIPE|ERR_SOCKET_TIMEOUT|ECONNECTIONTIMEOUT|EIDLETIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|FETCH_ERROR)$ ]]; then uncertain=1; fi',
-        'sleep "${delays[attempt - 1]}"',
-        'attempt=$((attempt + 1))',
-        'done',
-        'done < "$TARBALLS/SHA512SUMS"',
-        `test "$skipped" = 0 || echo "::notice::$skipped package(s) were staged before this attempt and skipped: ${VERIFY_HINT} must pass before you approve"`,
-      ];
-
-      if (stage !== undefined && linesOf(stage).join('\n') !== wanted.join('\n')) {
-        problems.push(
-          `${where}: the job "${name}" stages with exactly ${wanted.map((line) => `\`${line}\``).join(', ')} — the hash of SHA512SUMS and of every tarball and the trusted publisher of every package are checked before the first npm stage publish, and only the files SHA512SUMS names are staged with the build job's dist-tag`,
-        );
-      }
+      if (stage !== undefined && linesOf(stage).join('\n') !== STAGE_SCRIPT.join('\n'))
+        problems.push(stageScriptMessage(where, name));
 
       if (
         stage !== undefined &&
@@ -1062,9 +1514,7 @@ export function checkWorkflow(repository: string): string[] {
           !/^\s*NPM_CONFIG_USERCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-userconfig\s*$/m.test(blank(stage)) ||
           !/^\s*NPM_CONFIG_GLOBALCONFIG:\s*\$\{\{\s*runner\.temp\s*\}\}\/no-globalconfig\s*$/m.test(blank(stage)))
       ) {
-        problems.push(
-          `${where}: the job "${name}" stages with the env ${allowed.join(', ')} and no other (NPM_CONFIG_USERCONFIG and NPM_CONFIG_GLOBALCONFIG are two different files that do not exist, \${{ runner.temp }}/no-userconfig and /no-globalconfig; npm refuses one file for both) — npm reads its settings, a proxy and a registry among them, from the environment and from npmrc files`,
-        );
+        problems.push(stageEnvMessage(where, name));
       }
 
       if ((keys.match(/^\s*env:/gm) ?? []).length !== 1)
@@ -1261,9 +1711,7 @@ export function checkWorkflow(repository: string): string[] {
           draft !== 3 ||
           !/["']?\buses["']?\s*:\s*actions\/setup-node@/.test(blank(steps[1] ?? '')))
       ) {
-        problems.push(
-          `${where}: the job "${name}" has exactly four steps — the checkout, actions/setup-node, the tag, the draft: it holds the write token and runs nothing else`,
-        );
+        problems.push(releaseStepsMessage(where, name));
       }
 
       if (tag < 0 || draft < 0 || draft < tag)
@@ -1276,6 +1724,7 @@ export function checkWorkflow(repository: string): string[] {
         .join('\n');
 
       if (tag >= 0) {
+        if (linesOf(tagStep).join('\n') !== TAG_SCRIPT.join('\n')) problems.push(tagScriptMessage(where, name));
         if (!/^\s*test "\$\(git rev-parse HEAD\)" = "\$COMMIT"\s*$/m.test(tagLines))
           problems.push(`${where}: the job "${name}" asserts that HEAD is "$COMMIT" before it tags`);
         if (
@@ -1337,10 +1786,7 @@ export function checkWorkflow(repository: string): string[] {
           .map((line) => line.trim())
           .filter((line) => line !== '');
 
-        if (draftScript.join('\n') !== DRAFT_SCRIPT.join('\n'))
-          problems.push(
-            `${where}: the job "${name}" drafts with exactly these commands, one per line: ${DRAFT_SCRIPT.map((line) => `\`${line}\``).join(', ')} — a quote that spans two lines or another command would change what is published`,
-          );
+        if (draftScript.join('\n') !== DRAFT_SCRIPT.join('\n')) problems.push(draftScriptMessage(where, name));
       }
 
       // The write token reaches the tag and the draft step only — not another step, not the job's or the workflow's env.
@@ -1356,6 +1802,9 @@ export function checkWorkflow(repository: string): string[] {
 
   if (releaseName === undefined && /github\.token/.test(code))
     problems.push(`${where}: github.token without a release job — only the tag and draft steps after the staging get it`);
+
+  // A file the reader reads is also held to the tree rules; one it refuses has its refusal in the list already.
+  if (typeof tree !== 'string') problems.push(...releaseTreeProblems(where, tree, nvmrc), ...actionRefProblems(where, tree));
 
   return [...new Set(problems)];
 }
@@ -2351,6 +2800,25 @@ export function keyProblems(
   ];
 }
 
+/** The values `wanted` names, as written (`raw`): a key that is not there is left to {@link keyProblems}. */
+export function valueProblems(
+  where: string,
+  what: string,
+  map: YamlMap,
+  wanted: Readonly<Record<string, string>>,
+  why: string,
+): string[] {
+  return Object.entries(wanted).flatMap(([key, value]) => {
+    const node = map.entries.get(key);
+
+    return node === undefined || (node.kind === 'scalar' && node.raw === value)
+      ? []
+      : [
+          `${where}: ${what} sets ${key} to ${node.kind === 'scalar' ? `"${node.raw}"` : `a ${node.kind}`}, not "${value}": ${why}`,
+        ];
+  });
+}
+
 /** The keys of `map` exactly those of `wanted`, each with its value as written (`raw`). */
 export function exactProblems(
   where: string,
@@ -2359,18 +2827,7 @@ export function exactProblems(
   wanted: Readonly<Record<string, string>>,
   why: string,
 ): string[] {
-  return [
-    ...keyProblems(where, what, map, Object.keys(wanted), why),
-    ...Object.entries(wanted).flatMap(([key, value]) => {
-      const node = map.entries.get(key);
-
-      return node === undefined || (node.kind === 'scalar' && node.raw === value)
-        ? []
-        : [
-            `${where}: ${what} sets ${key} to ${node.kind === 'scalar' ? `"${node.raw}"` : `a ${node.kind}`}, not "${value}": ${why}`,
-          ];
-    }),
-  ];
+  return [...keyProblems(where, what, map, Object.keys(wanted), why), ...valueProblems(where, what, map, wanted, why)];
 }
 
 /** A quote or a `[` a line opens and does not close. */
