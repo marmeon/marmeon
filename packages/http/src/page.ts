@@ -159,7 +159,7 @@ export interface PageInfo<TProps = ViewProps> {
   readonly locale?: string;
   /** The page's parsed query — absent for a route without a query schema. */
   readonly query?: Readonly<Record<string, unknown>>;
-  /** The flash messages this page delivered. */
+  /** The flash messages of the first document, for a `<noscript>` — absent after a visit or an action; a toast takes `useFlash()`. */
   readonly flash?: readonly FlashMessage[];
 }
 
