@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { afterCommit, afterRollback, runTransaction } from './transaction-context.ts';
+import {
+  afterCommit,
+  afterRollback,
+  currentTransaction,
+  runTransaction,
+  TransactionFinishedError,
+  type TransactionFrame,
+} from './transaction-context.ts';
 
 /** A turn like the driver's: one holder at a time, and `held` tells whether the caller holds it. */
 function turnLike() {
@@ -53,5 +60,30 @@ describe('runTransaction with a turn', () => {
 
     await expect(rejection).rejects.toThrow('hook failed');
     expect(state.held).toBe(false);
+  });
+});
+
+describe('work handed to a finished transaction', () => {
+  const owner = {};
+
+  it('throws TransactionFinishedError from addAfterCommit and addAfterRollback on a committed frame', async () => {
+    let frame!: TransactionFrame;
+
+    await runTransaction(owner, 'main', async () => void (frame = currentTransaction()!));
+
+    expect(() => frame.addAfterCommit([() => undefined])).toThrow(TransactionFinishedError);
+    expect(() => frame.addAfterRollback([() => undefined])).toThrow(TransactionFinishedError);
+  });
+
+  it('throws TransactionFinishedError from addAfterCommit and addAfterRollback on a rolled back frame', async () => {
+    let frame!: TransactionFrame;
+
+    await runTransaction(owner, 'main', async () => {
+      frame = currentTransaction()!;
+      throw new Error('rolled back');
+    }).catch(() => undefined);
+
+    expect(() => frame.addAfterCommit([() => undefined])).toThrow(TransactionFinishedError);
+    expect(() => frame.addAfterRollback([() => undefined])).toThrow(TransactionFinishedError);
   });
 });

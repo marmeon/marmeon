@@ -342,7 +342,7 @@ describe.each(drivers)('the connection key of a transaction on %s', (driver) => 
       const frame = (resource: unknown) => {
         const found = () => ({ resource }) as never;
 
-        return { transactionFrame: found, openTransactionFrame: found };
+        return { openTransactionFrame: found };
       };
 
       expect(() => ambientConnectionKey(frame(undefined), 'default')).toThrow(/has no connection yet/);

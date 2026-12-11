@@ -1,4 +1,4 @@
-import { Clock, ConsoleLogger, type Application, type Logger } from '@marmeon/core';
+import { Clock, ConsoleLogger, TransactionFinishedError, type Application, type Logger } from '@marmeon/core';
 import { Connections, sql, type Connection, type Database } from '@marmeon/database';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migratedApp, PGSQL_URL } from './__fixtures__/databases.ts';
@@ -987,6 +987,193 @@ describe.skipIf(!PGSQL_URL)('a write after the commit and the transactions aroun
       expect(result.documents).toHaveLength(1);
     } finally {
       await other.destroy();
+    }
+  });
+
+  /**
+   * Holds the answer of the query that asks for the isolation level, for the one call that follows `arm()`: the query is answered on the
+   * connection first, and its caller gets the answer only once `until` has settled. What happens to the transaction meanwhile
+   * is therefore after the level was read and before the frame is looked up. `restore()` puts `connections.get` back.
+   */
+  function holdLevelAnswer(scene: Scene, until: Promise<unknown>) {
+    const original = scene.connections.get;
+    const get = original.bind(scene.connections);
+    let armed = false;
+    let answered!: () => void;
+    const level = new Promise<void>((resolve) => (answered = resolve));
+
+    scene.connections.get = ((name?: string) => {
+      const db = get(name);
+
+      if (!armed) return db;
+      armed = false;
+
+      return new Proxy(db, {
+        get: (target, key) => {
+          if (key !== 'getExecutor') {
+            const value = Reflect.get(target, key) as unknown;
+
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+
+          return () =>
+            new Proxy(target.getExecutor(), {
+              get: (executor, member) => {
+                const value = Reflect.get(executor, member) as unknown;
+
+                if (member !== 'executeQuery') return typeof value === 'function' ? value.bind(executor) : value;
+
+                return async (...args: unknown[]) => {
+                  const answer = await (value as (...given: unknown[]) => Promise<unknown>).apply(executor, args);
+
+                  answered();
+                  await until;
+
+                  return answer;
+                };
+              },
+            });
+        },
+      });
+    }) as typeof scene.connections.get;
+
+    return {
+      arm: () => void (armed = true),
+      level,
+      get: () => get('default'),
+      restore: () => void (scene.connections.get = original),
+    };
+  }
+
+  it('throws TransactionFinishedError instead of dropping the write when the transaction of the app commits right after index() asked for its isolation level', async () => {
+    const scene = await start();
+    const other = await secondConnections(scene);
+    let committed!: () => void;
+    const afterCommit = new Promise<void>((resolve) => (committed = resolve));
+    const held = holdLevelAnswer(scene, afterCommit);
+
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let inner!: Promise<unknown>;
+
+      const outer = scene.connections.transaction(
+        async () => {
+          await sql`select count(*) from pages`.execute(held.get());
+          // Not awaited: it goes on after the transaction of the app has committed.
+          inner = other
+            .transaction(
+              async () => {
+                await gate;
+                held.arm();
+                await scene.search.index(IsolationPageIndex, 1);
+              },
+              { connection: 'other' },
+            )
+            .catch((error: unknown) => error);
+          release();
+          await held.level;
+        },
+        { isolationLevel: 'repeatable read' },
+      );
+
+      await outer;
+      committed();
+
+      expect(await inner).toBeInstanceOf(TransactionFinishedError);
+      expect(await documents(scene.db)).toEqual([]);
+    } finally {
+      held.restore();
+      await other.destroy();
+    }
+  });
+
+  it('throws TransactionFinishedError when the savepoint of the app that index() belongs to has committed, and the transaction around it is still open', async () => {
+    const scene = await start();
+    const other = await secondConnections(scene);
+    let committed!: () => void;
+    const afterCommit = new Promise<void>((resolve) => (committed = resolve));
+    const held = holdLevelAnswer(scene, afterCommit);
+
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let inner!: Promise<unknown>;
+
+      await scene.connections.transaction(
+        async () => {
+          await sql`select count(*) from pages`.execute(held.get());
+          await scene.connections.transaction(async () => {
+            // Not awaited: it goes on after the savepoint has committed, while the transaction around it is open.
+            inner = other
+              .transaction(
+                async () => {
+                  await gate;
+                  held.arm();
+                  await scene.search.index(IsolationPageIndex, 1);
+                },
+                { connection: 'other' },
+              )
+              .catch((error: unknown) => error);
+            release();
+            await held.level;
+          });
+          committed();
+          expect(await inner).toBeInstanceOf(TransactionFinishedError);
+        },
+        { isolationLevel: 'repeatable read' },
+      );
+
+      expect(await documents(scene.db)).toEqual([]);
+    } finally {
+      held.restore();
+      await other.destroy();
+    }
+  });
+
+  it('throws TransactionFinishedError when the level of the savepoint of the app ended on the driver while its frame is open', async () => {
+    const scene = await start();
+    let committed!: () => void;
+    const afterCommit = new Promise<void>((resolve) => (committed = resolve));
+    const held = holdLevelAnswer(scene, afterCommit);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    let inner!: Promise<unknown>;
+    let refused: unknown;
+
+    try {
+      // The callback returns while the nested transaction is still running: the driver ends its level, its frame is open until it returns.
+      const outer = scene.connections
+        .transaction(
+          async () => {
+            await sql`select count(*) from pages`.execute(held.get());
+            inner = scene.connections
+              .transaction(async () => {
+                started();
+                await gate;
+                held.arm();
+                await scene.search.index(IsolationPageIndex, 1).catch((error: unknown) => void (refused = error));
+              })
+              .catch((error: unknown) => error);
+            await running;
+            release();
+            await held.level;
+          },
+          { isolationLevel: 'repeatable read' },
+        )
+        .catch((error: unknown) => error);
+
+      await outer;
+      committed();
+
+      await inner;
+      // The error of index() itself: the nested transaction fails at its own end whatever index() did.
+      expect(refused).toBeInstanceOf(TransactionFinishedError);
+      expect(await documents(scene.db)).toEqual([]);
+    } finally {
+      held.restore();
     }
   });
 

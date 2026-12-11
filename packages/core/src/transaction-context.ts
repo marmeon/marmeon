@@ -56,11 +56,15 @@ export class TransactionFrame {
 
   /** @internal */
   addAfterCommit(work: (() => unknown)[]): void {
+    // `finish()` emptied the list and nothing reads it again: work added now would never run, so it fails loudly instead of vanishing.
+    if (!this.open) throw new TransactionFinishedError(this);
     this.#afterCommit.push(...work);
   }
 
   /** @internal */
   addAfterRollback(work: (() => unknown)[]): void {
+    // As in `addAfterCommit`: the list was emptied by `finish()`, so late work fails loudly instead of vanishing.
+    if (!this.open) throw new TransactionFinishedError(this);
     this.#afterRollback.push(...work);
   }
 

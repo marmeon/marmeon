@@ -518,7 +518,7 @@ document, it reads the text of each weight with the text search configuration of
   document is better than a stale one. When the document existed at your snapshot and another transaction wrote it again since, the delete
   in your transaction raises the serialization failure `40001`, and nothing of your transaction is committed. A transaction on the default connection that runs inside a transaction of another
   connection is a `TypeError` at these levels, since the write would be dropped when the other transaction rolls back; a
-  transaction of another connection inside yours changes nothing. A rebuild, or a flush, refuses to run inside a transaction at
+  transaction of another connection inside yours changes nothing. An `index()` or `remove()` that only starts once your transaction has ended, such as from work you did not await, throws `TransactionFinishedError` ([await every statement](transactions.md#await-everything)). A rebuild, or a flush, refuses to run inside a transaction at
   these levels, with an error that tells you to run it outside a transaction or at READ COMMITTED. Inside a transaction at READ
   COMMITTED, the default, the documents are written in your transaction and a search finds them before the commit.
 - **Deadlocks.** Search locks the keys of one batch, up to 500, in a fixed order, so one call of up to 500 keys never deadlocks
