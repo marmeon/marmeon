@@ -66,7 +66,8 @@ if (process.env.MARMEON_CHILD === '1') {
  * The report is written: from here on the process only waits to end, and app code that is still running (a timer, a socket) must
  * not change it. The exit code is fixed against every exit app code can take (a `beforeExit` or `exit` listener, even one
  * registered later, or `process.exit(n)`), stdout goes to stderr (a late `console.log` stays out of the `--json` document), and an
- * error nobody caught is reported without its text (it may hold a secret that the checks' handlers mask only while a check runs).
+ * error nobody caught is reported without its text (it may hold a secret; the command masks failures until its checks end, and
+ * writes its report in the same turn of the event loop as this takes over).
  * Returns the writer of the real stdout, to flush it.
  */
 function holdReport() {

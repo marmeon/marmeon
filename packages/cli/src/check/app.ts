@@ -11,7 +11,16 @@ import {
 import { coreSolutions, loadDiscoveredPackages } from '@marmeon/core/internal';
 import { appRedactor, loadApplication, redactorOf, safeRedactor } from '../load.ts';
 import { CheckRegistry, type AppCheckClass } from './registry.ts';
-import { escapeControl, reportOf, unrunReport, type CheckProblem, type CheckReport, type SilencedProblem } from './report.ts';
+import {
+  escapeControl,
+  reportOf,
+  UNOWNED_FAILURE,
+  unrunReport,
+  type CheckProblem,
+  type CheckReport,
+  type SilencedProblem,
+  type StrayHold,
+} from './report.ts';
 
 /** How long one check of a package may take before it counts as one that could not run (ms). Readiness checks have their own limits. */
 export const CHECK_TIMEOUT = 60_000;
@@ -202,7 +211,7 @@ async function runCheck(Check: AppCheckClass, app: Application, root: string): P
 
       await Promise.race([
         work.catch(() => undefined),
-        new Promise((resolveGrace) => (grace = setTimeout(resolveGrace, ABORT_GRACE)).unref()),
+        new Promise((resolveGrace) => (grace = setTimeout(resolveGrace, ABORT_GRACE))),
       ]);
       clearTimeout(grace);
 
@@ -287,7 +296,6 @@ async function quietly(shutdown: Promise<void>): Promise<void> {
   try {
     const expired = new Promise<void>((resolveTimeout) => {
       timer = setTimeout(resolveTimeout, SHUTDOWN_TIMEOUT);
-      timer.unref();
     });
 
     await Promise.race([shutdown, expired]);
@@ -309,6 +317,8 @@ export interface AppChecksInput {
   readonly warnings: string[];
   /** Whether a registered check may run: a rejected one is never called, and has no report. Default: all. */
   readonly accept?: (check: AppCheckClass) => boolean;
+  /** Where the failures it has caught wait until it has described them, for a command that may never get its result. */
+  readonly hold?: StrayHold;
 }
 
 /**
@@ -324,21 +334,22 @@ export async function runAppChecks({
   reports,
   warnings,
   accept = () => true,
-}: AppChecksInput): Promise<{ readonly unowned: number }> {
+  hold = { strays: [] },
+}: AppChecksInput): Promise<{ readonly unowned: number; readonly redactor: Redactor }> {
   const started = performance.now();
   const wants = (name: string) => selected.includes(name);
   let current: string | undefined;
   let active: Application | undefined = build instanceof Error ? undefined : build;
   // An app that did not load has no container: its definition's additions still mask what the report quotes.
-  const fallback = build instanceof Error ? await appRedactor(root) : undefined;
-  const strays: { readonly name: string | undefined; readonly text: string }[] = [];
+  let fallback: Redactor | undefined;
+  // Kept raw and described at the end: the app that booted knows more patterns than the one that was active when the failure came,
+  // and so does the redactor of an app that did not load, which is known only after the first `await`.
+  const strays = hold.strays;
   let timedOut = false;
+
+  hold.mask = () => (active !== undefined || fallback !== undefined ? safeRedactor(active, fallback) : undefined);
   // After a check ran out of time, a failure cannot be told from the one that check left behind: it has no owner.
-  const onStray = (error: unknown) =>
-    void strays.push({
-      name: timedOut ? undefined : current,
-      text: describeFailure(error, safeRedactor(active, fallback), root),
-    });
+  const onStray = (error: unknown) => void strays.push({ name: timedOut ? undefined : current, error });
 
   process.on('unhandledRejection', onStray);
   process.on('uncaughtException', onStray);
@@ -379,6 +390,7 @@ export async function runAppChecks({
 
   try {
     if (build instanceof Error) {
+      fallback = await appRedactor(root);
       current = 'boot';
       await failedToLoad(build);
     } else {
@@ -419,13 +431,16 @@ export async function runAppChecks({
   }
 
   let unowned = 0;
+  // What masks the failures: the redactor of the app that booted, with the additions its providers made in `boot()`.
+  const redactor = safeRedactor(active, fallback);
 
-  for (const { name, text } of strays) {
+  for (const { name, error } of strays) {
+    const text = describeFailure(error, redactor, root);
     const report = name === undefined ? undefined : reports.get(name);
 
     if (!report) {
       unowned++;
-      warnings.push(`Unhandled failure that belongs to no check: ${text}`);
+      warnings.push(UNOWNED_FAILURE + text);
     } else if (report.status === 'error' || report.status === 'skipped')
       reports.set(report.name, { ...report, reason: `${report.reason ?? ''}\nUnhandled failure: ${text}`.trim() });
     else
@@ -439,5 +454,8 @@ export async function runAppChecks({
       );
   }
 
-  return { unowned };
+  // Described and counted: a command that reads the hold later must not say them twice.
+  strays.length = 0;
+
+  return { unowned, redactor };
 }
