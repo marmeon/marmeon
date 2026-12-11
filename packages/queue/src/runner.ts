@@ -545,6 +545,7 @@ export class JobRunner {
           ...(options.for === undefined ? {} : { for: options.for }),
           lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60,
           ...(attempt.locks ? { locks: attempt.locks } : {}),
+          ...(attempt.bookkeeping ? { warn: attempt.bookkeeping } : {}),
         }),
     };
 
@@ -582,7 +583,15 @@ export class JobRunner {
     prepared: Extract<Prepared, { kind: 'ready' }>,
     attempt: Pick<
       RunAttempt,
-      'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'
+      | 'attempt'
+      | 'queue'
+      | 'connection'
+      | 'signal'
+      | 'bookkeeping'
+      | 'readBatch'
+      | 'readCancelled'
+      | 'readChildren'
+      | 'readChildResults'
     >,
     error: unknown,
   ): Promise<void> {
