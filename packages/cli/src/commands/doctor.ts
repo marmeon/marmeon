@@ -9,6 +9,7 @@ import { nodeCheck } from '../check/node.ts';
 import { migrationsCheck, statusCommandOf, type MigrationsInput, type StatusCommand } from '../check/migrations.ts';
 import { packagesCheck } from '../check/packages.ts';
 import { printReports } from '../check/print.ts';
+import { strayWindow } from '../check/strays.ts';
 import { exitCodeOf, reportJson, unrunReport, type CheckReport } from '../check/report.ts';
 import type { CheckRun } from '../check/tools.ts';
 import { CheckRegistry, type AppCheckClass } from '../check/registry.ts';
@@ -135,113 +136,94 @@ export class DoctorCommand {
     let unowned = 0;
     let status: StatusCommand | undefined;
     // What app code rejects or throws while no check of the app runs (its load, the wait for the child of `migrations`) belongs to no check: it is kept, masked.
-    const strays: unknown[] = [];
-    // `runAppChecks` keeps its own strays while its checks run; this window takes the rest, from before the load to after the last check.
-    let inChecks = false;
-    const onStray = (error: unknown) => {
-      if (!inChecks) strays.push(error);
-    };
-    const watching = async <T>(work: () => Promise<T>): Promise<T> => {
-      process.on('unhandledRejection', onStray);
-      process.on('uncaughtException', onStray);
-      try {
-        return await work();
-      } finally {
-        // A rejection that is still on its way arrives in the next turn of the loop.
-        await new Promise((resolveTurn) => setImmediate(resolveTurn));
-        process.off('unhandledRejection', onStray);
-        process.off('uncaughtException', onStray);
-      }
-    };
+    const strays = strayWindow(root);
     let build: Application | Error | undefined;
 
-    await watching(async () => {
-      build = appNames.length > 0 || statusNames.length > 0 ? await loadApplication(root, 'build') : undefined;
-      if (build !== undefined && statusNames.length > 0) {
-        // Read before the checks shut the build app down.
-        status = statusCommandOf(build);
-        // Only the registry is needed from it: the child of `migrations` loads the app again.
-        if (appNames.length === 0 && build instanceof Application) await build.shutdown().catch(() => undefined);
-      }
-
-      if (build !== undefined && appNames.length > 0) {
-        // Only the class of the owning package runs under these names: any app can register a check named `db-types`, and its handler
-        // must not run (it could write, connect or hang). A rejected check has no report and falls into the miss branch below.
-        const own = new Map<string, AppCheckClass | undefined>();
-
-        for (const name of appNames) if (OWNER[name]) own.set(name, await ownCheck(root, name));
-        const accept = (check: AppCheckClass) => !own.has(check.check) || own.get(check.check) === check;
-
-        inChecks = true;
-        try {
-          ({ unowned } = await runAppChecks({ root, build, selected: appNames, reports: appReports, warnings, accept }));
-        } finally {
-          inChecks = false;
+    const { warnings: unownedWarnings } = await strays.watch(
+      async () => {
+        build = appNames.length > 0 || statusNames.length > 0 ? await loadApplication(root, 'build') : undefined;
+        if (build !== undefined && statusNames.length > 0) {
+          // Read before the checks shut the build app down.
+          status = statusCommandOf(build);
+          // Only the registry is needed from it: the child of `migrations` loads the app again.
+          if (appNames.length === 0 && build instanceof Application) await build.shutdown().catch(() => undefined);
         }
 
-        // A check without a report was not registered. Only a package the app does not depend on is proof that this is no fault.
-        const hasRegistry = build instanceof Application && build.container.has(CheckRegistry);
-        let discovered: readonly string[] | Error | undefined;
+        if (build !== undefined && appNames.length > 0) {
+          // Only the class of the owning package runs under these names: any app can register a check named `db-types`, and its handler
+          // must not run (it could write, connect or hang). A rejected check has no report and falls into the miss branch below.
+          const own = new Map<string, AppCheckClass | undefined>();
 
-        for (const name of appNames) {
-          if (appReports.has(name)) continue;
-          if (CHECKS[name].kind === 'database' && hasRegistry) {
-            if (discovered === undefined)
-              discovered = await loadDiscoveredPackages({ root }).then(
-                (found) => found.packages,
-                (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
-              );
-            if (discovered instanceof Error)
+          for (const name of appNames) if (OWNER[name]) own.set(name, await ownCheck(root, name));
+          const accept = (check: AppCheckClass) => !own.has(check.check) || own.get(check.check) === check;
+
+          const loadedApp = build;
+
+          ({ unowned } = await strays.aside(() =>
+            runAppChecks({ root, build: loadedApp, selected: appNames, reports: appReports, warnings, accept }),
+          ));
+
+          // A check without a report was not registered. Only a package the app does not depend on is proof that this is no fault.
+          const hasRegistry = build instanceof Application && build.container.has(CheckRegistry);
+          let discovered: readonly string[] | Error | undefined;
+
+          for (const name of appNames) {
+            if (appReports.has(name)) continue;
+            if (CHECKS[name].kind === 'database' && hasRegistry) {
+              if (discovered === undefined)
+                discovered = await loadDiscoveredPackages({ root }).then(
+                  (found) => found.packages,
+                  (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+                );
+              if (discovered instanceof Error)
+                appReports.set(
+                  name,
+                  unrunReport(
+                    name,
+                    'error',
+                    `the packages of the app could not be discovered: ${describeFailure(discovered, await appRedactor(root), root)}`,
+                    0,
+                  ),
+                );
+              else if (!discovered.includes('@marmeon/database'))
+                appReports.set(name, unrunReport(name, 'skipped', "@marmeon/database is not in the app's package.json", 0));
+              else
+                appReports.set(
+                  name,
+                  unrunReport(
+                    name,
+                    'error',
+                    `the check ${name} is not registered: add \`DatabaseServiceProvider\` of @marmeon/database to the app's providers`,
+                    0,
+                  ),
+                );
+            } else {
               appReports.set(
                 name,
                 unrunReport(
                   name,
                   'error',
-                  `the packages of the app could not be discovered: ${describeFailure(discovered, await appRedactor(root), root)}`,
+                  `the check ${name} is not registered: add \`CliServiceProvider\` of marmeon to the app's providers`,
                   0,
                 ),
               );
-            else if (!discovered.includes('@marmeon/database'))
-              appReports.set(name, unrunReport(name, 'skipped', "@marmeon/database is not in the app's package.json", 0));
-            else
-              appReports.set(
-                name,
-                unrunReport(
-                  name,
-                  'error',
-                  `the check ${name} is not registered: add \`DatabaseServiceProvider\` of @marmeon/database to the app's providers`,
-                  0,
-                ),
-              );
-          } else {
-            appReports.set(
-              name,
-              unrunReport(
-                name,
-                'error',
-                `the check ${name} is not registered: add \`CliServiceProvider\` of marmeon to the app's providers`,
-                0,
-              ),
-            );
+            }
           }
         }
-      }
 
-      // After the app's checks: a `migrations` run asks whether the app loaded, and its child process starts the app once more.
-      for (const name of statusNames) {
-        const check = CHECKS[name];
+        // After the app's checks: a `migrations` run asks whether the app loaded, and its child process starts the app once more.
+        for (const name of statusNames) {
+          const check = CHECKS[name];
 
-        if (check.kind === 'status' && status !== undefined)
-          tools.set(name, await check.run(root, { status, boot: appReports.get('boot') }));
-      }
-    });
-    if (strays.length > 0) {
-      const redactor = await redactorAfter(build instanceof Application ? build : undefined, root, build !== undefined);
+          if (check.kind === 'status' && status !== undefined)
+            tools.set(name, await check.run(root, { status, boot: appReports.get('boot') }));
+        }
+      },
+      () => redactorAfter(build instanceof Application ? build : undefined, root, build !== undefined),
+    );
 
-      for (const error of strays)
-        warnings.push(`Unhandled failure that belongs to no check: ${describeFailure(error, redactor, root)}`);
-      unowned += strays.length;
-    }
+    warnings.push(...unownedWarnings);
+    unowned += unownedWarnings.length;
 
     const runs = selected.map((name): CheckRun => tools.get(name) ?? { report: appReports.get(name)! });
     const reports = runs.map((run) => run.report);

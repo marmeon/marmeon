@@ -68,7 +68,7 @@ When the app fails to load, the message ends with the place in the app where it 
 
 What `marmeon` prints about a failed command or a failed start, including the hints on how to fix it, is masked with the app's [redactor](logging.md#patterns-of-your-own) (the core's lists and the `redact` additions of the app), as the messages of `marmeon check` are. Its control characters are written out, and the lines after the first of a command's error are indented. Three cases mask with the core's lists alone: an app whose definition cannot be read, a wrong option to a built-in command (found before the app starts; those messages quote no values), and the error of a built-in that does not start the app (`make:*`, `key:generate`, `build`). `marmeon` does not read the app's definition only to mask these.
 
-[`marmeon check` and `marmeon doctor`](check.md#exit-codes) add a `3` for a check that could not run.
+[`marmeon check` and `marmeon doctor`](check.md#exit-codes) add a `3` for a check that could not run or a failure outside every check.
 
 A command that ends with an error (exit code 1 because it threw) is also handed to the app's [error reporters](errors.md#reporting)
 (`source` `command`), with the command's name and never its arguments, which can carry secrets. A wrong call (2), a cancelled question

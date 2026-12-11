@@ -78,7 +78,10 @@ pnpm marmeon check --skip=readiness
 What the app checks print is masked by the app's redactor, which masks what looks like a secret (a password in a connection URL
 becomes `***`). It cannot know every secret: name none in a message. Nothing prints a stack, and the app's own directory is written
 as `.`. While the checks run, a rejection or an exception that nobody handles is recorded the same way on the check that was
-running, instead of ending the process.
+running, instead of ending the process. One that no running check owns (it comes while the app loads for the build checks, after a
+check ran out of time, after the app checks ended, or while `tsc` and oxlint still run) is a warning, masked the same way, and the
+run ends with exit `3` unless a check found an error. Once the report is written, a failure of app code changes neither the report
+nor the exit code, and its message is not shown.
 
 ## Checks from packages
 
@@ -103,7 +106,7 @@ Each check ends in one status:
 | `0` | Every check that ran passed. Warnings are allowed, and so is a skipped check. |
 | `1` | At least one check found an error. |
 | `2` | `marmeon check` or `marmeon doctor` was called wrongly, for example `--only=bogus`. See the [console](console.md#exit-codes). |
-| `3` | At least one check could not run (status `error`), or something failed outside every check (an unhandled rejection after a check ran out of time, said in `warnings`), and none found an error. |
+| `3` | At least one check could not run (status `error`), or something failed outside every check (an unhandled rejection or exception that belongs to no check, said in `warnings`), and none found an error. |
 
 A finding is more useful than a missing tool, so `1` wins over `3`.
 

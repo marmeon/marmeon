@@ -37,6 +37,9 @@ export interface CheckReport {
   readonly silenced?: readonly SilencedProblem[];
 }
 
+/** Starts the warning for a failure that no check owns: an unhandled rejection or exception outside the check that was running. */
+export const UNOWNED_FAILURE = 'Unhandled failure that belongs to no check: ';
+
 /** The report of a check that ran: its status is the worst of `problems`. */
 export function reportOf(name: string, problems: readonly CheckProblem[], ms: number): CheckReport {
   const status = problems.some((problem) => problem.severity === 'error') ? 'failed' : problems.length > 0 ? 'warning' : 'passed';

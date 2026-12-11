@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { generateKey } from '@marmeon/encryption';
 import { describe, expect, it } from 'vitest';
@@ -19,10 +19,15 @@ interface Fixture {
   files?: Record<string, string>;
   /** Source of `probe.ts`: what the app's provider and module bring. */
   probe?: string;
+  /**
+   * Source of a stub `tsc` (CommonJS): the app then gets a `node_modules` of its own, the one of the blank app linked entry by
+   * entry, except `typescript`, which holds the stub.
+   */
+  tsc?: string;
 }
 
 /** A copy of the blank app (SQLite) with a `probe.ts` that `bootstrap/app.ts` lists as a provider and a module. */
-function app({ files = {}, probe }: Fixture = {}): string {
+function app({ files = {}, probe, tsc }: Fixture = {}): string {
   // In the workspace: the node_modules link of the app points into the repository's store. With the app in the OS
   // temp dir, every store folder lies outside the app's workspace and is checked one by one, so a runner folder that
   // fails the check would add a discovery warning to a test that expects none.
@@ -33,7 +38,20 @@ function app({ files = {}, probe }: Fixture = {}): string {
     filter: (source) =>
       !/[/\\](node_modules|\.marmeon|storage|dist)([/\\]|$)/.test(source.slice(blank.length)) && !/[/\\]\.env$/.test(source),
   });
-  symlinkSync(join(blank, 'node_modules'), join(root, 'node_modules'), 'dir');
+  if (tsc === undefined) symlinkSync(join(blank, 'node_modules'), join(root, 'node_modules'), 'dir');
+  else {
+    mkdirSync(join(root, 'node_modules'));
+    for (const name of readdirSync(join(blank, 'node_modules')))
+      if (name !== 'typescript')
+        symlinkSync(realpathSync(join(blank, 'node_modules', name)), join(root, 'node_modules', name), 'dir');
+    mkdirSync(join(root, 'node_modules/typescript/bin'), { recursive: true });
+    writeFileSync(
+      join(root, 'node_modules/typescript/package.json'),
+      JSON.stringify({ name: 'typescript', version: '0.0.0', bin: { tsc: 'bin/tsc.js' } }),
+    );
+    writeFileSync(join(root, 'node_modules/typescript/bin/tsc.js'), tsc);
+  }
+
   mkdirSync(join(root, 'storage'));
   const all: Record<string, string> = { ...files };
 
@@ -806,6 +824,138 @@ export class Hangs { static check = 'hangs'; static phase = 'run' as const; stat
     expect(code).toBe(3);
     expect(reportOf(stdout, 'hangs')).toMatchObject({ status: 'error', reason: 'took longer than 300 ms' });
     expect(reportOf(stdout, 'boot').status).toBe('passed');
+  });
+
+  describe('failures outside the app checks', () => {
+    // Built at run time, so the literal is no token-shaped string in the source.
+    const marker = ['st', 'ray', 'k3v9q0d2mz'].join('_');
+    const masked = (root: string) => {
+      const entry = join(root, 'bootstrap/app.ts');
+
+      writeFileSync(
+        entry,
+        readFileSync(entry, 'utf8').replace(
+          'defineApplication({',
+          'defineApplication({ redact: { patterns: [/\\bst_ray_[a-z0-9]{10}\\b/] },',
+        ),
+      );
+
+      return root;
+    };
+    // Waits until the probe has thrown (its marker file), then ends. It also ends by itself after 30 s, so a red run leaves nothing behind.
+    const TSC = `
+const { existsSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[process.argv.indexOf('-p') + 1];
+const started = Date.now();
+const timer = setInterval(() => {
+  if (existsSync(join(root, 'storage/thrown')) || Date.now() - started > 30000) {
+    clearInterval(timer);
+    setTimeout(() => process.exit(0), 300);
+  }
+}, 50);
+`;
+
+    it('masks a failure that app code throws while tsc still runs, and exits 3', () => {
+      const probe = `${PROBE}
+export class Late {
+  static check = 'late'; static phase = 'run' as const;
+  handle() {
+    // The listener of runAppChecks is on now. Throw once the count is below this baseline: it has come off (the one of the command stays).
+    const baseline = process.listenerCount('uncaughtException');
+    const started = Date.now();
+    const timer = setInterval(() => {
+      // The limit is a backstop: the test fails on its assertions, nothing hangs.
+      if (process.listenerCount('uncaughtException') < baseline || Date.now() - started > 20000) {
+        clearInterval(timer);
+        writeFileSync(new URL('./storage/thrown', import.meta.url), '1');
+        throw new Error('lost ${marker}');
+      }
+    }, 10);
+    timer.unref();
+    return [];
+  }
+}
+(ProbeProvider as { checks?: unknown }).checks = [Late];
+`.replace('import { defineModule }', "import { writeFileSync } from 'node:fs';\nimport { defineModule }");
+      const root = masked(app({ probe, tsc: TSC }));
+      const { code, stdout, stderr } = check(root, ['--only=late,types', '--json']);
+      const document = JSON.parse(stdout);
+
+      expect(document.exitCode).toBe(3);
+      expect(code).toBe(3);
+      expect(reportOf(stdout, 'types').status).toBe('passed');
+      expect(reportOf(stdout, 'late')).toMatchObject({
+        status: 'passed',
+        problems: [],
+      });
+      expect(document.warnings).toHaveLength(1);
+      expect(document.warnings[0]).toMatch(/^Unhandled failure that belongs to no check: /);
+      expect(document.warnings[0]).toMatch(/lost \[redacted\]/);
+      expect(stdout + stderr).not.toContain(marker);
+      expect(stdout + stderr).not.toMatch(/\n\s+at /);
+    });
+
+    it('keeps a failure that the shutdown of the app leaves behind as its very last step, masked, and exits 3', () => {
+      // The shutdown of a build app calls no provider, so the probe replaces the one of the application: it waits until the tools are
+      // done (the shutdown is the last thing the command waits for), leaves a rejection and returns, with no `await` after it.
+      const probe = `import { Application } from '@marmeon/core';
+${PROBE}
+Application.prototype.shutdown = async function () { await new Promise((resolve) => setTimeout(resolve, 1500)); void Promise.reject(new Error('drain ${marker}')); };
+`;
+      // `bar` is skipped but known, so the app loads and no check of it runs: build.shutdown() of the command is the last step.
+      const { code, stdout, stderr } = check(masked(app({ probe, tsc: 'process.exit(0);' })), [
+        '--only=types,bar',
+        '--skip=bar',
+        '--json',
+      ]);
+      const document = JSON.parse(stdout);
+
+      expect(code).toBe(3);
+      expect(reportOf(stdout, 'types').status).toBe('passed');
+      expect(document.warnings).toHaveLength(1);
+      expect(document.warnings[0]).toMatch(/^Unhandled failure that belongs to no check: .*drain \[redacted\]/);
+      expect(stdout + stderr).not.toContain(marker);
+    });
+
+    describe('while the app loads', () => {
+      const probe = `${PROBE}
+void Promise.reject(new Error('load ${marker}'));
+await new Promise((resolve) => setTimeout(resolve, 100));
+`;
+
+      it('masks it in the document, and exits 3', () => {
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=boot', '--json']);
+        const document = JSON.parse(stdout);
+
+        expect(code).toBe(3);
+        expect(document.exitCode).toBe(3);
+        expect(reportOf(stdout, 'boot').status).toBe('passed');
+        expect(document.warnings).toHaveLength(1);
+        expect(document.warnings[0]).toMatch(/^Unhandled failure that belongs to no check: .*load \[redacted\]/);
+        expect(stdout + stderr).not.toContain(marker);
+      });
+
+      it('masks it in the text report, and exits 3', () => {
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=boot']);
+
+        expect(code).toBe(3);
+        expect(stderr).toContain('belongs to no check');
+        expect(stderr).toContain('[redacted]');
+        expect(stdout + stderr).not.toContain(marker);
+        expect(stdout + stderr).not.toMatch(/\n\s+at /);
+      });
+
+      it('says it on stderr after a wrong call, which stays exit 2 with an empty stdout', () => {
+        const { code, stdout, stderr } = check(masked(app({ probe })), ['--only=nope', '--json']);
+
+        expect(code).toBe(2);
+        expect(stdout).toBe('');
+        expect(stderr).toContain('names no check: nope');
+        expect(stderr).toContain('belongs to no check');
+        expect(stderr).not.toContain(marker);
+      });
+    });
   });
 
   describe('after the report', () => {

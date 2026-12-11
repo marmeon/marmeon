@@ -1,0 +1,160 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Redactor } from '@marmeon/core';
+import { describe, expect, it } from 'vitest';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
+import { runAppChecks } from './app.ts';
+import { UNOWNED_FAILURE, type CheckReport } from './report.ts';
+import { strayWindow } from './strays.ts';
+
+type Event = 'unhandledRejection' | 'uncaughtException';
+type Listener = (error: Error) => void;
+
+const EVENTS: readonly Event[] = ['unhandledRejection', 'uncaughtException'];
+const snapshot = () =>
+  Object.fromEntries(EVENTS.map((event) => [event, process.listeners(event) as unknown as Listener[]])) as Record<
+    Event,
+    Listener[]
+  >;
+const counts = () => EVENTS.map((event) => process.listenerCount(event));
+
+/**
+ * The listeners added since `before`. They are called directly: `process.emit` would reach the listeners of the test runner too,
+ * which report the failure as an error of the run.
+ */
+function added(before: Record<Event, Listener[]>, event: Event): Listener[] {
+  return (process.listeners(event) as unknown as Listener[]).filter((listener) => !before[event].includes(listener));
+}
+
+const secret = 'postgres://app:p4ss@db/x';
+// Built at run time; only the pattern of the app's redactor covers it.
+const marker = ['st', 'ray', 'k3v9q0d2mz'].join('_');
+const covered = () => new Redactor().addPatterns(/\bst_ray_[a-z0-9]{10}\b/);
+
+describe('strayWindow', () => {
+  it('returns the result of its work and the failures that came meanwhile, masked with the redactor it is given', async () => {
+    const before = snapshot();
+    const window = strayWindow('/srv/app');
+    const { result, warnings } = await window.watch(
+      async () => {
+        for (const listener of added(before, 'uncaughtException')) listener(new Error(`lost ${marker}`));
+
+        return 'done';
+      },
+      async () => covered(),
+    );
+
+    expect(result).toBe('done');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(new RegExp(`^${UNOWNED_FAILURE}`));
+    expect(warnings[0]).toContain('lost [redacted]');
+    expect(warnings[0]).not.toContain(marker);
+  });
+
+  it('masks with the core lists alone when the redactor callback rejects', async () => {
+    const before = snapshot();
+    const { warnings } = await strayWindow('/srv/app').watch(
+      async () => {
+        for (const listener of added(before, 'uncaughtException')) listener(new Error(`lost ${secret}`));
+      },
+      () => Promise.reject(new Error('no redactor')),
+    );
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('***');
+    expect(warnings[0]).not.toContain('p4ss');
+  });
+
+  it('stops leaving failures aside when the work of aside rejects', async () => {
+    const before = snapshot();
+    const window = strayWindow('/srv/app');
+    const { warnings } = await window.watch(
+      async () => {
+        await window.aside(() => Promise.reject(new Error('aside failed'))).catch(() => undefined);
+        for (const listener of added(before, 'uncaughtException')) listener(new Error('after a rejected aside'));
+      },
+      async () => new Redactor(),
+    );
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('after a rejected aside');
+  });
+
+  it('leaves a failure to the listeners of the work inside aside, and keeps one that comes after it', async () => {
+    const before = snapshot();
+    const window = strayWindow('/srv/app');
+    const inside = await window.watch(
+      () =>
+        window.aside(async () => {
+          for (const listener of added(before, 'unhandledRejection')) listener(new Error('inside'));
+        }),
+      async () => new Redactor(),
+    );
+
+    expect(inside.warnings).toHaveLength(0);
+
+    const after = await window.watch(
+      async () => {
+        await window.aside(async () => undefined);
+        for (const listener of added(before, 'unhandledRejection')) listener(new Error('after'));
+      },
+      async () => new Redactor(),
+    );
+
+    expect(after.warnings).toHaveLength(1);
+    expect(after.warnings[0]).toContain('after');
+  });
+
+  it('takes its listeners off again, when the work resolves and when it rejects', async () => {
+    const start = counts();
+    const window = strayWindow('/srv/app');
+
+    await window.watch(
+      async () => 1,
+      async () => new Redactor(),
+    );
+    expect(counts()).toEqual(start);
+
+    await expect(
+      window.watch(
+        async () => {
+          throw new Error('work failed');
+        },
+        async () => new Redactor(),
+      ),
+    ).rejects.toThrow('work failed');
+    expect(counts()).toEqual(start);
+  });
+});
+
+describe('runAppChecks, for an app that did not load', () => {
+  it('keeps a failure that comes before its redactor is known, masked, as one that belongs to no check', async () => {
+    const root = tempDir('marmeon-strays-');
+
+    // The redactor of an app that did not load comes from its definition: only this pattern covers the marker.
+    mkdirSync(join(root, 'bootstrap'));
+    writeFileSync(join(root, 'bootstrap/app.ts'), 'export default { redact: { patterns: [/\\bst_ray_[a-z0-9]{10}\\b/] } };\n');
+    const before = snapshot();
+    const reports = new Map<string, CheckReport>();
+    const warnings: string[] = [];
+    const run = runAppChecks({
+      root,
+      build: new Error('did not load'),
+      selected: ['boot'],
+      reports,
+      warnings,
+    });
+
+    // Synchronously: no `await` of runAppChecks has passed yet.
+    for (const listener of added(before, 'uncaughtException')) listener(new Error(`early ${marker}`));
+    const { unowned } = await run;
+
+    expect(unowned).toBe(1);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.startsWith(UNOWNED_FAILURE)).toBe(true);
+    expect(warnings[0]).toContain('early');
+    expect(warnings[0]).toContain('early [redacted]');
+    expect(warnings[0]).not.toContain(marker);
+    expect(reports.get('boot')?.status).toBe('failed');
+  });
+});

@@ -11,7 +11,15 @@ import {
 import { coreSolutions, loadDiscoveredPackages } from '@marmeon/core/internal';
 import { appRedactor, loadApplication, redactorOf, safeRedactor } from '../load.ts';
 import { CheckRegistry, type AppCheckClass } from './registry.ts';
-import { escapeControl, reportOf, unrunReport, type CheckProblem, type CheckReport, type SilencedProblem } from './report.ts';
+import {
+  escapeControl,
+  reportOf,
+  UNOWNED_FAILURE,
+  unrunReport,
+  type CheckProblem,
+  type CheckReport,
+  type SilencedProblem,
+} from './report.ts';
 
 /** How long one check of a package may take before it counts as one that could not run (ms). Readiness checks have their own limits. */
 export const CHECK_TIMEOUT = 60_000;
@@ -330,15 +338,24 @@ export async function runAppChecks({
   let current: string | undefined;
   let active: Application | undefined = build instanceof Error ? undefined : build;
   // An app that did not load has no container: its definition's additions still mask what the report quotes.
-  const fallback = build instanceof Error ? await appRedactor(root) : undefined;
+  let fallback: Redactor | undefined;
+  // A failure that comes before the redactor of an app that did not load is known is kept raw, and belongs to no check.
+  let early: unknown[] | undefined = build instanceof Error ? [] : undefined;
   const strays: { readonly name: string | undefined; readonly text: string }[] = [];
   let timedOut = false;
   // After a check ran out of time, a failure cannot be told from the one that check left behind: it has no owner.
-  const onStray = (error: unknown) =>
-    void strays.push({
+  const onStray = (error: unknown) => {
+    if (early) {
+      early.push(error);
+
+      return;
+    }
+
+    strays.push({
       name: timedOut ? undefined : current,
       text: describeFailure(error, safeRedactor(active, fallback), root),
     });
+  };
 
   process.on('unhandledRejection', onStray);
   process.on('uncaughtException', onStray);
@@ -379,6 +396,10 @@ export async function runAppChecks({
 
   try {
     if (build instanceof Error) {
+      fallback = await appRedactor(root);
+      for (const error of early ?? [])
+        strays.push({ name: undefined, text: describeFailure(error, safeRedactor(active, fallback), root) });
+      early = undefined;
       current = 'boot';
       await failedToLoad(build);
     } else {
@@ -425,7 +446,7 @@ export async function runAppChecks({
 
     if (!report) {
       unowned++;
-      warnings.push(`Unhandled failure that belongs to no check: ${text}`);
+      warnings.push(UNOWNED_FAILURE + text);
     } else if (report.status === 'error' || report.status === 'skipped')
       reports.set(report.name, { ...report, reason: `${report.reason ?? ''}\nUnhandled failure: ${text}`.trim() });
     else
