@@ -38,7 +38,7 @@ export { retryAfterSeconds } from './retry-after.ts';
 export { startedByReporter } from './error-reports.ts';
 export { guardedLog, guardedWarn } from './log-guard.ts';
 export { isQueuedListener } from './events.ts';
-export { withFileGuard } from './file-guard.ts';
+export { withFileGuard, type FileGuardHold } from './file-guard.ts';
 export { browserSources } from './injection/browser.ts';
 export { ISLAND_CONTROLLER } from './injection/analyze.ts';
 export { embedPackageInjections } from './injection/embed.ts';

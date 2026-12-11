@@ -292,6 +292,10 @@ lets two owners in would run a `withoutOverlapping` job twice.
 What a store must guarantee:
 
 - **`add` is atomic.** Of two calls at once for one key, one writes. It writes only when the key is absent or expired.
+- **A write under a lock that can be taken over fails once the lock is no longer the caller's.** A store that reads and writes
+  under a lock another process can take over (a file lock that goes stale, say) must make the write fail then, so a caller that
+  stood still between the read and the write never overwrites a newer value. This holds for `add`, `increment`, `lock` and
+  `unlock`.
 - **`increment` is atomic.** Two processes counting at once never lose a count. A counter is a whole number from
   -9,007,199,254,740,991 to 9,007,199,254,740,991. A missing, expired or other key (also a whole number outside that range) starts
   over at `by` with the given expiry; a counter keeps its expiry, so a rate limit window does not restart with every hit. A step
@@ -314,6 +318,7 @@ What a lock store must guarantee:
 - **Only the owner frees a lock.** `unlock(name, owner)` frees it only while `owner` holds it, and an expired lock that another
   owner took over stays. The framework never calls it with an empty owner.
 - **A lock expires.** A holder that crashed cannot block everyone forever; `lockOwner` returns nothing for an expired lock.
+- **A write under a lock that can be taken over fails once the lock is not the caller's** — the rule above, for `lock` and `unlock`.
 - **An unreadable lock is not free.** When the store cannot read a lock, `lock`, `unlock` and `lockOwner` throw instead of answering as if it were free or not held.
 
 The framework hands the driver only text as keys, lock names and owners, answers `true` only when the driver returned exactly
