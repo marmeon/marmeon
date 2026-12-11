@@ -38,7 +38,7 @@ export interface JobContext {
    * Runs `fn` — a side effect that must not repeat, like sending a mail — unless it already ran for `key`: after it
    * succeeds, a marker for `key` goes into the app's cache (kept for `options.for`, seconds or a duration, at most 2147483647 seconds, about 68 years; default a day; more throws a `QueueError`). Resolves true when `fn`
    * ran now, false when it was skipped. The marker is written after `fn`, so a worker that dies between the two runs `fn`
-   * again: repeats get rare, not impossible. Needs @marmeon/cache. On `sync` a busy key fails the job with a `JobOnceBusyError`. See `docs/queues.md#at-least-once`.
+   * again: repeats get rare, not impossible. If the cache cannot free the lock afterwards, `once()` still resolves and the lock expires; the worker or the `sync` connection logs a warning. Needs @marmeon/cache. On `sync` a busy key fails the job with a `JobOnceBusyError`. See `docs/queues.md#at-least-once`.
    */
   once(key: string, fn: () => unknown, options?: { readonly for?: Duration }): Promise<boolean>;
   /**

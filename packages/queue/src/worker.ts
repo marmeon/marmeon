@@ -2588,6 +2588,16 @@ export class Worker {
     return { connection: this.#deps.connection, queue: reserved.queue, job: record.job, jobId: record.uuid };
   }
 
+  /** What a middleware or `job.once()` calls when the cache fails it after the work ran: a warning, never the job's outcome. */
+  #bookkeeping(record: JobRecord, reserved: ReservedJob): (error: unknown) => void {
+    return (error) =>
+      guardedLog(() =>
+        this.#deps.logger
+          .child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts })
+          .warn(`Could not do the bookkeeping of ${record.job} in the cache: ${this.#message(error)}`, { queue: reserved.queue }),
+      );
+  }
+
   /** Frees a unique job's lock; a cache that fails is logged — the lock then expires after `uniqueFor`. */
   async #releaseUnique(record: JobRecord, moment: 'processing' | 'done'): Promise<void> {
     try {
@@ -2658,14 +2668,7 @@ export class Worker {
         started: () => this.#releaseUnique(prepared.record, 'processing'),
         // A lost claim and a stop end the attempt without the job having failed: a middleware that counts errors leaves them out.
         interruption: (reason) => reason instanceof JobClaimLostError || reason instanceof WorkerStoppingError,
-        bookkeeping: (error) =>
-          guardedLog(() =>
-            this.#deps.logger
-              .child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts })
-              .warn(`A middleware of ${prepared.record.job} could not do its bookkeeping in the cache: ${this.#message(error)}`, {
-                queue: reserved.queue,
-              }),
-          ),
+        bookkeeping: this.#bookkeeping(prepared.record, reserved),
       })
       .then(
         (attempted) => ({ kind: 'done' as const, ...attempted }),
@@ -3104,6 +3107,7 @@ export class Worker {
           queue: reserved.queue,
           connection: this.#deps.connection,
           signal: abort.signal,
+          bookkeeping: this.#bookkeeping(prepared.record, reserved),
           ...compositionReads(this.#source()),
         },
         error,

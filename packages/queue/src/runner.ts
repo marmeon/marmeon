@@ -236,7 +236,8 @@ export interface RunAttempt {
   readonly locks?: AttemptLocks;
   readonly started?: () => Promise<void>;
   readonly interruption?: (reason: unknown) => boolean;
-  readonly bookkeeping?: (error: unknown) => void;
+  /** Where a failure of the cache after the work ran goes (the worker and the `sync` connection log it as a warning): required, so a lock that cannot be freed never goes unseen. */
+  readonly bookkeeping: (error: unknown) => void;
   /** Reads a batch for `job.batch.get()`. Without it the job's batch reads as gone: a connection that keeps no batches has none to read. */
   readonly readBatch?: (id: string) => Promise<Batch | undefined>;
   /**
@@ -545,6 +546,7 @@ export class JobRunner {
           ...(options.for === undefined ? {} : { for: options.for }),
           lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60,
           ...(attempt.locks ? { locks: attempt.locks } : {}),
+          warn: attempt.bookkeeping,
         }),
     };
 
@@ -567,7 +569,7 @@ export class JobRunner {
         token: {},
         ranClean: () => running() && !asked(),
         interrupted: () => attempt.signal.aborted && attempt.interruption?.(attempt.signal.reason) === true,
-        warn: (error: unknown) => attempt.bookkeeping?.(error),
+        warn: (error: unknown) => attempt.bookkeeping(error),
       } satisfies AttemptState,
       ...(attempt.locks ? { [JOB_LOCKS]: attempt.locks } : {}),
     });
@@ -582,7 +584,15 @@ export class JobRunner {
     prepared: Extract<Prepared, { kind: 'ready' }>,
     attempt: Pick<
       RunAttempt,
-      'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'
+      | 'attempt'
+      | 'queue'
+      | 'connection'
+      | 'signal'
+      | 'bookkeeping'
+      | 'readBatch'
+      | 'readCancelled'
+      | 'readChildren'
+      | 'readChildResults'
     >,
     error: unknown,
   ): Promise<void> {

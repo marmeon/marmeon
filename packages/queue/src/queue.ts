@@ -1249,7 +1249,7 @@ export class QueueManager implements Queue {
           try {
             await this.#reportFailed(runner, ready, { connection, queue }, run.error);
           } finally {
-            await releaseUnique(this.#cache, record, 'done');
+            await this.#releaseUnique(record, 'done');
           }
 
           throw run.error;
@@ -1257,6 +1257,34 @@ export class QueueManager implements Queue {
 
         next = run.outcome === 'discarded' ? undefined : nextInChain(record, this.#deps.clock.now());
       }
+    }
+  }
+
+  /** What a middleware or `job.once()` calls when the cache fails it after the work ran: a warning, never the job's outcome. */
+  #bookkeeping(record: JobRecord, queue: string): (error: unknown) => void {
+    return (error) =>
+      guardedLog(() =>
+        this.#deps.logger
+          .child({ job: record.job, jobId: record.uuid, attempt: 1 })
+          .warn(
+            `Could not do the bookkeeping of ${record.job} in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+            { queue },
+          ),
+      );
+  }
+
+  /** Frees a unique job's lock; a cache that fails is logged — the lock then expires after `uniqueFor`, and the job keeps its outcome. */
+  async #releaseUnique(record: JobRecord, moment: 'processing' | 'done'): Promise<void> {
+    try {
+      await releaseUnique(this.#cache, record, moment);
+    } catch (error) {
+      guardedLog(() =>
+        this.#deps.logger
+          .child({ job: record.job, jobId: record.uuid })
+          .warn(
+            `Could not free the unique lock of ${record.job} (it expires after ${record.unique?.for}s): ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+          ),
+      );
     }
   }
 
@@ -1293,16 +1321,8 @@ export class QueueManager implements Queue {
             connection,
             signal,
             now: () => this.#deps.clock.now(),
-            started: () => releaseUnique(this.#cache, record, 'processing'),
-            bookkeeping: (error) =>
-              guardedLog(() =>
-                this.#deps.logger
-                  .child({ job: record.job, jobId: record.uuid, attempt: 1 })
-                  .warn(
-                    `A middleware of ${record.job} could not do its bookkeeping in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
-                    { queue },
-                  ),
-              ),
+            started: () => this.#releaseUnique(record, 'processing'),
+            bookkeeping: this.#bookkeeping(record, queue),
           }),
         true,
       );
@@ -1335,7 +1355,7 @@ export class QueueManager implements Queue {
       return { outcome: 'failed', error };
     }
 
-    await releaseUnique(this.#cache, record, 'done');
+    await this.#releaseUnique(record, 'done');
     const discarded = attempted.requested?.kind === 'discard';
 
     await this.#emit(new JobProcessed({ ...about, attempt: 1, ms: Math.round(performance.now() - started), discarded }));
@@ -1358,7 +1378,11 @@ export class QueueManager implements Queue {
     const { record } = ready;
 
     await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) =>
-      runner.failed(ready, { ...reads, attempt: 1, queue, connection, signal }, error),
+      runner.failed(
+        ready,
+        { ...reads, attempt: 1, queue, connection, signal, bookkeeping: this.#bookkeeping(record, queue) },
+        error,
+      ),
     ).catch((thrown: unknown) => {
       guardedLog(() =>
         this.#deps.logger

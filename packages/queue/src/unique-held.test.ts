@@ -1,18 +1,30 @@
 import { Cache, CacheServiceProvider, Limit } from '@marmeon/cache';
+import { MemoryStore } from '@marmeon/cache/internal';
 import { Clock, createApplication, listen, Logger, type Application } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import * as v from 'valibot';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { migrate, silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
-import { JobFailed, Queue, QueueServiceProvider, rateLimited, skipIf, withoutOverlapping, type JobMiddleware } from './index.ts';
+import { runOnce } from './locks.ts';
+import {
+  JobFailed,
+  Queue,
+  QueueServiceProvider,
+  rateLimited,
+  skipIf,
+  withoutOverlapping,
+  type JobContext,
+  type JobMiddleware,
+} from './index.ts';
 
 const ran: string[] = [];
 
 afterEach(() => {
   ran.length = 0;
+  failures.clear();
 });
 
 const schema = v.object({});
@@ -108,6 +120,88 @@ class SyncFailingJob {
   }
 }
 
+class SyncDoneJob {
+  static readonly job = 'held.sync-done';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  handle(): void {
+    ran.push('done');
+  }
+}
+
+class OverlapFailingJob {
+  static readonly job = 'held.overlap-failing';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  static readonly middleware = [withoutOverlapping('fail-key')];
+  handle(): void {
+    throw new Error('boom');
+  }
+}
+
+class OnceJob {
+  static readonly job = 'held.once';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  async handle(_payload: unknown, job: JobContext): Promise<void> {
+    await job.once('k', () => void ran.push('once'));
+    ran.push('after');
+  }
+}
+
+class OnceFailingJob {
+  static readonly job = 'held.once-failing';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  async handle(_payload: unknown, job: JobContext): Promise<void> {
+    await job.once('k2', () => {
+      throw new Error('boom');
+    });
+  }
+}
+
+class FailedOnceJob {
+  static readonly job = 'held.failed-once';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  handle(): void {
+    throw new Error('boom');
+  }
+
+  async failed(_payload: unknown, _error: Error, job: JobContext): Promise<void> {
+    await job.once('k3', () => void ran.push('failed-once'));
+    ran.push('failed-after');
+  }
+}
+
+/** Keeps the error of every failed job, by job name. */
+const failures = new Map<string, string>();
+
+class FailureProbe {
+  handle(event: JobFailed): void {
+    failures.set(event.job, event.error.message);
+  }
+}
+
+/** A logger that keeps its lines. */
+function recorded() {
+  const lines: { level: string; message: string }[] = [];
+  const make = (): Logger => {
+    const write = (level: string) => (message: string) => void lines.push({ level, message });
+
+    return { debug: write('debug'), info: write('info'), warn: write('warn'), error: write('error'), child: make };
+  };
+
+  return { lines, logger: make() };
+}
+
+/** Makes every lock release of the memory cache fail, from now on. */
+function failReleases(): void {
+  const spy = vi.spyOn(MemoryStore.prototype, 'unlock').mockRejectedValue(new Error('cache down'));
+
+  onTestFinished(() => spy.mockRestore());
+}
+
 /** Tries the key of a failed `SyncFailingJob` when `JobFailed` fires, to see whether it is still held. */
 class KeyProbe {
   static probing = false;
@@ -132,7 +226,7 @@ class KeyProbe {
   }
 }
 
-async function app(env: Record<string, string> = {}): Promise<Application & { clock: TestClock }> {
+async function app(env: Record<string, string> = {}, logger: Logger = silent): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
 
   clock.freeze();
@@ -144,8 +238,20 @@ async function app(env: Record<string, string> = {}): Promise<Application & { cl
       modules: [
         {
           name: 'test',
-          jobs: [HeldByLimitJob, HeldByOverlapJob, SkippedJob, RefusedJob, SyncJob, SyncFailingJob],
-          listeners: [listen(JobFailed, KeyProbe)],
+          jobs: [
+            HeldByLimitJob,
+            HeldByOverlapJob,
+            SkippedJob,
+            RefusedJob,
+            SyncJob,
+            SyncFailingJob,
+            SyncDoneJob,
+            OverlapFailingJob,
+            OnceJob,
+            OnceFailingJob,
+            FailedOnceJob,
+          ],
+          listeners: [listen(JobFailed, KeyProbe), listen(JobFailed, FailureProbe)],
         },
       ],
     },
@@ -160,7 +266,7 @@ async function app(env: Record<string, string> = {}): Promise<Application & { cl
       },
       override: (container) => {
         container.instance(Clock, clock);
-        container.instance(Logger, silent);
+        container.instance(Logger, logger);
       },
     },
   );
@@ -290,8 +396,243 @@ describe('an attempt that ends while the key is being freed', () => {
         connection: 'database',
         signal: lost.signal,
         started: async () => lost.abort(reason),
+        bookkeeping: () => {},
       }),
     ).rejects.toBe(reason);
     expect(ran).toEqual([]);
+  });
+});
+
+describe('a cache that cannot free a lock after the job ran', () => {
+  const sync = { QUEUE_DRIVER: 'sync' };
+  const freeing = 'Could not free the unique lock of';
+
+  it("keeps the result of a sync job unique until 'done': dispatch() resolves and logs a warning", async () => {
+    const { lines, logger } = recorded();
+    const application = await app(sync, logger);
+
+    await using _ = application;
+    failReleases();
+    expect(await application.container.make(Queue).dispatch(SyncDoneJob, {}, { unique: 'd', uniqueUntil: 'done' })).toEqual(
+      expect.any(String),
+    );
+    expect(ran).toEqual(['done']);
+    expect(lines.filter((line) => line.level === 'warn' && line.message.startsWith(`${freeing} held.sync-done`))).toHaveLength(1);
+  });
+
+  it("keeps the error of a failed sync job unique until 'done' and logs a warning", async () => {
+    const { lines, logger } = recorded();
+    const application = await app(sync, logger);
+
+    await using _ = application;
+    failReleases();
+    await expect(
+      application.container.make(Queue).dispatch(SyncFailingJob, { again: false }, { unique: 'f2', uniqueUntil: 'done' }),
+    ).rejects.toThrow('always fails');
+    expect(lines.some((line) => line.level === 'warn' && line.message.startsWith(`${freeing} held.sync-failing`))).toBe(true);
+  });
+
+  it("runs a sync job unique until 'processing' although its key cannot be freed", async () => {
+    const { lines, logger } = recorded();
+    const application = await app(sync, logger);
+
+    await using _ = application;
+    failReleases();
+    expect(await application.container.make(Queue).dispatch(SyncDoneJob, {}, unique)).toEqual(expect.any(String));
+    expect(ran).toEqual(['done']);
+    expect(lines.some((line) => line.message.startsWith(freeing))).toBe(true);
+  });
+
+  it('counts an attempt of withoutOverlapping() that ran as processed, not released', async () => {
+    const { lines, logger } = recorded();
+    const application = await app({}, logger);
+
+    await using _ = application;
+    expect(await application.container.make(Queue).dispatch(HeldByOverlapJob, {})).toEqual(expect.any(String));
+    failReleases();
+    expect(await work(application)).toMatchObject({ processed: 1, released: 0, failed: 0 });
+    expect(ran).toEqual(['overlap']);
+    expect(
+      lines.some(
+        (line) =>
+          line.level === 'warn' &&
+          line.message.includes('bookkeeping') &&
+          line.message.includes('withoutOverlapping() could not free its lock'),
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps the error of a job that failed inside withoutOverlapping()', async () => {
+    const { lines, logger } = recorded();
+    const application = await app({}, logger);
+
+    await using _ = application;
+    await application.container.make(Queue).dispatch(OverlapFailingJob, {});
+    failReleases();
+    expect(await work(application)).toMatchObject({ failed: 1 });
+    expect(failures.get('held.overlap-failing')).toBe('boom');
+    expect(
+      lines.filter((line) => line.level === 'warn' && line.message.includes('withoutOverlapping() could not free its lock')),
+    ).toHaveLength(1);
+  });
+
+  it('resolves job.once() and runs the rest of handle() once', async () => {
+    const { lines, logger } = recorded();
+    const application = await app({}, logger);
+
+    await using _ = application;
+    await application.container.make(Queue).dispatch(OnceJob, {});
+    failReleases();
+    expect(await work(application)).toMatchObject({ processed: 1, failed: 0 });
+    expect(ran).toEqual(['once', 'after']);
+    expect(lines.some((line) => line.level === 'warn' && line.message.includes('job.once() could not free its lock'))).toBe(true);
+  });
+
+  it('keeps the error of the function of job.once()', async () => {
+    const { lines, logger } = recorded();
+    const application = await app({}, logger);
+
+    await using _ = application;
+    await application.container.make(Queue).dispatch(OnceFailingJob, {});
+    failReleases();
+    expect(await work(application)).toMatchObject({ failed: 1 });
+    expect(failures.get('held.once-failing')).toBe('boom');
+    expect(
+      lines.filter((line) => line.level === 'warn' && line.message.includes('job.once() could not free its lock')),
+    ).toHaveLength(1);
+  });
+
+  it('runs the rest of failed() when its job.once() cannot free the lock, on a worker', async () => {
+    const { lines, logger } = recorded();
+    const application = await app({}, logger);
+
+    await using _ = application;
+    await application.container.make(Queue).dispatch(FailedOnceJob, {});
+    failReleases();
+    expect(await work(application)).toMatchObject({ failed: 1 });
+    expect(ran).toEqual(['failed-once', 'failed-after']);
+    expect(
+      lines.filter((line) => line.level === 'warn' && line.message.includes('job.once() could not free its lock')),
+    ).toHaveLength(1);
+  });
+
+  it('runs the rest of failed() when its job.once() cannot free the lock, on sync', async () => {
+    const { lines, logger } = recorded();
+    const application = await app(sync, logger);
+
+    await using _ = application;
+    failReleases();
+    await expect(application.container.make(Queue).dispatch(FailedOnceJob, {})).rejects.toThrow('boom');
+    expect(ran).toEqual(['failed-once', 'failed-after']);
+    expect(
+      lines.filter((line) => line.level === 'warn' && line.message.includes('job.once() could not free its lock')),
+    ).toHaveLength(1);
+  });
+
+  it('keeps the result of a sync job that used job.once(), with one warning', async () => {
+    const { lines, logger } = recorded();
+    const application = await app(sync, logger);
+
+    await using _ = application;
+    failReleases();
+    expect(await application.container.make(Queue).dispatch(OnceJob, {})).toEqual(expect.any(String));
+    expect(ran).toEqual(['once', 'after']);
+    expect(
+      lines.filter((line) => line.level === 'warn' && line.message.includes('job.once() could not free its lock')),
+    ).toHaveLength(1);
+  });
+
+  it('keeps the result of a sync job with withoutOverlapping(), with one warning', async () => {
+    const { lines, logger } = recorded();
+    const application = await app(sync, logger);
+
+    await using _ = application;
+    failReleases();
+    expect(await application.container.make(Queue).dispatch(HeldByOverlapJob, {})).toEqual(expect.any(String));
+    expect(ran).toEqual(['overlap']);
+    expect(
+      lines.filter((line) => line.level === 'warn' && line.message.includes('withoutOverlapping() could not free its lock')),
+    ).toHaveLength(1);
+  });
+});
+
+describe('locks used without a hook that reports bookkeeping', () => {
+  async function cacheOf() {
+    const application = await app();
+    const cache = application.container.make(Cache);
+
+    return { application, cache, source: async () => cache };
+  }
+
+  it('throws the error of the cache after job.once() ran, and never replaces the error of fn', async () => {
+    const { application, source } = await cacheOf();
+
+    await using _ = application;
+    failReleases();
+    await expect(runOnce(source, 'a', () => undefined, { lockSeconds: 30 })).rejects.toThrow('cache down');
+    await expect(
+      runOnce(
+        source,
+        'b',
+        () => {
+          throw new Error('fn failed');
+        },
+        { lockSeconds: 30 },
+      ),
+    ).rejects.toThrow('fn failed');
+  });
+
+  it('resolves false for a marker that appeared meanwhile, and throws the error of the cache', async () => {
+    const { application, cache, source } = await cacheOf();
+
+    await using _ = application;
+    await cache.put('queue:once:c', 1, 60);
+    const has = vi.spyOn(cache, 'has').mockResolvedValueOnce(false);
+
+    onTestFinished(() => has.mockRestore());
+    failReleases();
+    await expect(runOnce(source, 'c', () => undefined, { lockSeconds: 30 })).rejects.toThrow('cache down');
+  });
+
+  it('keeps the outcome of job.once() when the hook itself throws', async () => {
+    const { application, source } = await cacheOf();
+
+    await using _ = application;
+    failReleases();
+    const warn = () => {
+      throw new Error('hook failed');
+    };
+
+    await expect(runOnce(source, 'd', () => undefined, { lockSeconds: 30, warn })).resolves.toBe(true);
+    await expect(
+      runOnce(
+        source,
+        'e',
+        () => {
+          throw new Error('fn failed');
+        },
+        { lockSeconds: 30, warn },
+      ),
+    ).rejects.toThrow('fn failed');
+  });
+
+  it('throws the error of the cache after withoutOverlapping() ran, and keeps the error of the job', async () => {
+    const { application, source } = await cacheOf();
+
+    await using _ = application;
+    failReleases();
+    let calls = 0;
+    const handle = (next: () => Promise<void>) =>
+      withoutOverlapping(`x${calls++}`).handle(
+        { job: { name: 'held.x' }, payload: {}, cache: source, timeoutSeconds: 10 } as never,
+        next,
+      );
+
+    await expect(handle(async () => undefined)).rejects.toThrow('cache down');
+    await expect(
+      handle(async () => {
+        throw new Error('job failed');
+      }),
+    ).rejects.toThrow('job failed');
   });
 });

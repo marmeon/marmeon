@@ -2740,7 +2740,13 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
           const prepared = await runner.prepare(JSON.stringify({ ...record, ...extra }));
 
           if (prepared.kind !== 'ready') throw new Error(`The record is not ready: ${prepared.kind}`);
-          await runner.run(prepared, { attempt: 1, queue: 'default', connection: 'test', signal: new AbortController().signal });
+          await runner.run(prepared, {
+            attempt: 1,
+            queue: 'default',
+            connection: 'test',
+            signal: new AbortController().signal,
+            bookkeeping: () => {},
+          });
         }
 
         expect(answers).toEqual([false, false]);

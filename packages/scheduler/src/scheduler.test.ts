@@ -300,6 +300,19 @@ async function boot(
   return { app, scheduler, schedule: new ScheduleTester(scheduler, clock), clock, runs, gate, log };
 }
 
+/** Every scheduler event, in order — through the app's EventDispatcher, as a listener of the base class. */
+async function withEvents(schedule: ModuleDefinition['schedule'], options: Parameters<typeof boot>[1] = {}) {
+  const events: ScheduledTaskEvent[] = [];
+  const booted = await boot(schedule, {
+    ...options,
+    listeners: [listen(ScheduledTaskEvent, (event) => void events.push(event))],
+  });
+
+  return { ...booted, events };
+}
+
+const names = (events: readonly ScheduledTaskEvent[]) => events.map((event) => `${event.constructor.name} ${event.task}`);
+
 const at = (iso: string) => Date.parse(iso);
 
 describe('the schedule', () => {
@@ -1504,6 +1517,50 @@ describe('withoutOverlapping', () => {
     await one.app.shutdown();
   });
 
+  const unfreed = { level: 'warn', message: 'The lock schedule:overlap:%s could not be freed: it may stay until it expires' };
+
+  it('a run whose overlap lock cannot be freed afterwards still ends as ran: no Failed, no error report, a warning', async () => {
+    reported.length = 0;
+    const shared = new MemoryStore();
+    const { store } = locksOf(shared, { unlock: () => Promise.reject(new Error('connection lost')) });
+    const { scheduler, clock, events, app, log, runs } = await withEvents(
+      defineSchedule((s) => void s.call(CountRun).everyMinute().name('count').withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }), providers: [ReportingProvider] },
+    );
+    const [run] = (await scheduler.tick(clock.now())).runs;
+
+    expect(await run!.done).toMatchObject({ outcome: 'ran' });
+    await app.container.make(ErrorReports).flush();
+    expect(runs.count('count')).toBe(1);
+    expect(names(events)).toEqual(['ScheduledTaskStarting count', 'ScheduledTaskFinished count']);
+    expect(reported).toEqual([]);
+    expect(log.entries).toContainEqual(expect.objectContaining({ ...unfreed, message: unfreed.message.replace('%s', 'count') }));
+    await app.shutdown();
+  });
+
+  it('a failing task whose overlap lock cannot be freed afterwards: one Failed with its own error, and a warning', async () => {
+    reported.length = 0;
+    const shared = new MemoryStore();
+    const { store } = locksOf(shared, { unlock: () => Promise.reject(new Error('connection lost')) });
+    const { scheduler, clock, events, app, log } = await withEvents(
+      defineSchedule((s) => void s.call(FailingTask).everyMinute().name('failing').withoutOverlapping()),
+      { cache: new StoreCache({ store: shared, locks: store }), providers: [ReportingProvider] },
+    );
+    const [run] = (await scheduler.tick(clock.now())).runs;
+    const done = await run!.done;
+
+    expect(done).toMatchObject({ outcome: 'failed' });
+    expect((done.error as Error).message).toBe('the report service is down');
+    await app.container.make(ErrorReports).flush();
+    expect(names(events)).toEqual(['ScheduledTaskStarting failing', 'ScheduledTaskFailed failing']);
+    expect(((events[1] as ScheduledTaskFailed).error as Error).message).toBe('the report service is down');
+    expect(reported).toMatchObject([{ error: { message: 'the report service is down' }, context: { task: 'failing' } }]);
+    expect(log.entries).toContainEqual(
+      expect.objectContaining({ ...unfreed, message: unfreed.message.replace('%s', 'failing') }),
+    );
+    await app.shutdown();
+  });
+
   const unanswered = (entries: readonly { level: string; message: string }[]) =>
     entries.filter((entry) => entry.level === 'warn' && entry.message.includes('did not answer'));
 
@@ -1814,24 +1871,11 @@ describe('onOneServer', () => {
 });
 
 describe('events', () => {
-  /** Every scheduler event, in order — through the app's EventDispatcher, as a listener of the base class. */
-  async function withEvents(schedule: ModuleDefinition['schedule'], options: Parameters<typeof boot>[1] = {}) {
-    const events: ScheduledTaskEvent[] = [];
-    const booted = await boot(schedule, {
-      ...options,
-      listeners: [listen(ScheduledTaskEvent, (event) => void events.push(event))],
-    });
-
-    return { ...booted, events };
-  }
-
   it('refuses an event built with the old minute field', () => {
     expect(() => new ScheduledTaskStarting({ task: 'count', minute: START, reason: 'due' } as never)).toThrow(
       /dueAt is the time the task was due/,
     );
   });
-
-  const names = (events: readonly ScheduledTaskEvent[]) => events.map((event) => `${event.constructor.name} ${event.task}`);
 
   it('a run that ends: Starting, then Finished with how long it took', async () => {
     const { schedule, events, app } = await withEvents(defineSchedule((s) => void s.call(CountRun).everyMinute().name('count')));

@@ -88,7 +88,7 @@ export interface AttemptState {
   ranClean(): boolean;
   /** True when the attempt's signal aborted for a reason that is no failure of the job: its claim is lost, or the worker is stopping. Read from the attempt, never from what the job threw. */
   interrupted(): boolean;
-  /** Reports that a middleware could not do its bookkeeping (the cache failed): the worker and the sync connection log it as a warning. */
+  /** Reports that a middleware or `job.once()` could not do its bookkeeping (the cache failed): the worker and the sync connection log it as a warning. */
   warn(error: unknown): void;
 }
 
@@ -237,12 +237,40 @@ export class JobOnceBusyError extends Error {
   override name = 'JobOnceBusyError';
 }
 
+/**
+ * Frees a lock after the work it guarded. A cache that fails then must not replace the outcome: with a `warn` hook the failure is
+ * reported (the lock expires after `lock.seconds`) and the work keeps its result; without one it is thrown after a success (nothing
+ * is swallowed) and dropped after a failure (the error of the work is the one to see). No lock name in the message: it holds payload-dependent keys.
+ */
+async function freeAfter(lock: Lock, what: string, warn: ((error: unknown) => void) | undefined, failed: boolean): Promise<void> {
+  try {
+    await lock.release();
+  } catch (error) {
+    if (warn) {
+      try {
+        warn(
+          new Error(
+            `${what} could not free its lock, which expires after ${lock.seconds}s: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          ),
+        );
+      } catch {
+        // A hook that fails must not replace the outcome either.
+      }
+
+      return;
+    }
+
+    if (!failed) throw error;
+  }
+}
+
 /** `job.once(key, fn)`: `fn` only without a marker for `key`; the marker after `fn` succeeded (see `JobContext.once`). */
 export async function runOnce(
   cache: CacheSource,
   key: string,
   fn: () => unknown,
-  options: { for?: Duration; lockSeconds: number; locks?: AttemptLocks },
+  options: { for?: Duration; lockSeconds: number; locks?: AttemptLocks; warn?: (error: unknown) => void },
 ): Promise<boolean> {
   if (typeof key !== 'string' || key === '') throw new QueueError('job.once() needs a key, like `welcome-mail:${user.id}`.');
   const ttl = options.for === undefined ? DEFAULT_ONCE_FOR : seconds(options.for, 'job.once(): { for }');
@@ -256,16 +284,24 @@ export async function runOnce(
   if (!(await lock.get())) throw new JobOnceBusyError(`job.once('${key}') is running in another attempt right now.`);
   const forget = options.locks?.add(lock);
 
+  let failed = true;
+
   try {
-    if (await store.has(marker)) return false;
+    if (await store.has(marker)) {
+      failed = false;
+
+      return false;
+    }
+
     await fn();
     // The gap `once` admits: a crash right here — after `fn`, before the marker — runs `fn` again on the next attempt.
     await store.put(marker, 1, ttl);
+    failed = false;
 
     return true;
   } finally {
     await forget?.();
-    await lock.release();
+    await freeAfter(lock, 'job.once()', options.warn, failed);
   }
 }
 
@@ -337,12 +373,18 @@ export function withoutOverlapping<J extends { readonly schema: StandardSchemaV1
       const locks = expiresAfter === undefined ? (context.job as { [JOB_LOCKS]?: AttemptLocks })[JOB_LOCKS] : undefined;
       const forget = locks?.add(lock);
 
+      const state = (context.job as unknown as { [JOB_ATTEMPT_STATE]?: AttemptState })[JOB_ATTEMPT_STATE];
+
       try {
         await next();
-      } finally {
+      } catch (error) {
         await forget?.();
-        await lock.release();
+        await freeAfter(lock, 'withoutOverlapping()', state?.warn, true);
+        throw error;
       }
+
+      await forget?.();
+      await freeAfter(lock, 'withoutOverlapping()', state?.warn, false);
     },
   };
 }

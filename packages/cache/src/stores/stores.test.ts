@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreCache, type CacheStore, type LockStore } from '../cache.ts';
 import { RateLimiter } from '../rate-limiter.ts';
 import { FileStore } from './file.ts';
+import { MemoryStore } from './memory.ts';
 import { storeKinds, storeUnderTest, type StoreUnderTest } from '../__fixtures__/stores.ts';
 
 /** `JSON.rawJSON` (Node 22+), which the TypeScript library of the repository does not know yet. */
@@ -766,4 +767,60 @@ describe.each(storeKinds)('the %s store', (kind) => {
       ).toBe('v');
     });
   }
+});
+
+describe('a lock whose store cannot free it', () => {
+  const failures = {
+    rejects: () => Promise.reject(new Error('store down')),
+    'throws at once': (): Promise<boolean> => {
+      throw new Error('store down');
+    },
+  };
+
+  function cacheWithBrokenUnlock(fail: () => Promise<boolean>) {
+    const memory = new MemoryStore();
+    const unlock = vi.fn(fail);
+    const locks: LockStore = {
+      lock: (name, owner, expires) => memory.lock(name, owner, expires),
+      unlock,
+      forceUnlock: (name) => memory.forceUnlock(name),
+      lockOwner: (name) => memory.lockOwner(name),
+    };
+
+    return { cache: new StoreCache({ store: memory, locks }), unlock };
+  }
+
+  const throwing = () => {
+    throw new Error('boom');
+  };
+
+  describe.each(Object.entries(failures))('when unlock %s', (_how, fail) => {
+    it('keeps the error of a callback that throws in get(), after trying to free the lock', async () => {
+      const { cache, unlock } = cacheWithBrokenUnlock(fail);
+
+      await expect(cache.lock('job', 60).get(throwing)).rejects.toThrow('boom');
+      expect(unlock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the error of a callback that throws in block(), after trying to free the lock', async () => {
+      const { cache, unlock } = cacheWithBrokenUnlock(fail);
+
+      await expect(cache.lock('job', 60).block(1, throwing)).rejects.toThrow('boom');
+      expect(unlock).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('rejects get() with the error of the store after a callback that returned, which ran once', async () => {
+    const callback = vi.fn(() => 'done');
+
+    await expect(cacheWithBrokenUnlock(failures.rejects).cache.lock('job', 60).get(callback)).rejects.toThrow('store down');
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects block() with the error of the store after a callback that returned, which ran once', async () => {
+    const callback = vi.fn(() => 'done');
+
+    await expect(cacheWithBrokenUnlock(failures.rejects).cache.lock('job', 60).block(1, callback)).rejects.toThrow('store down');
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
 });
