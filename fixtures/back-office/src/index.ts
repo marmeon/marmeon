@@ -4,6 +4,7 @@ export { OfficeBeginTwoFactorController } from './OfficeBeginTwoFactorController
 export { ConfirmController } from './ConfirmController.ts';
 export { ConfirmOfficeTwoFactorController } from './ConfirmOfficeTwoFactorController.ts';
 export { DisableOfficeTwoFactorController } from './DisableOfficeTwoFactorController.ts';
+export { DeleteEditorAccount } from './DeleteEditorAccount.ts';
 export { EditorSignInLog, type EditorSignIn } from './EditorSignInLog.ts';
 export { EndSessionController } from './EndSessionController.ts';
 export { EditorSlot, OfficeAccountSessions, OfficeAuth, OfficeGuard, OfficePasskeys, OfficeTwoFactor } from './guard.ts';
