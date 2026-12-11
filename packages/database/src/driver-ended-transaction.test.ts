@@ -7,9 +7,12 @@ import {
   type CompiledQuery,
   type DatabaseConnection,
   type Driver,
+  type QueryResult,
 } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LATE_FAILURE, MarmeonDriver, releasedOpen } from './driver.ts';
+import { catalogRunnerOn } from './catalog-path.ts';
+import { SchemaMetadata } from './metadata.ts';
+import { LATE_FAILURE, MarmeonDriver, releasedOpen, type DriverContext } from './driver.ts';
 
 interface Stub {
   readonly marmeon: MarmeonDriver;
@@ -19,36 +22,80 @@ interface Stub {
   readonly released: DatabaseConnection[];
   /** What a statement of this text answers with instead of succeeding. */
   readonly fail: Map<string, unknown>;
+  /** The rows a statement of this text answers with. */
+  readonly answer: Map<string, unknown[]>;
+  /** A statement of this text answers only once this promise settled. */
+  readonly hold: Map<string, Promise<void>>;
+  /** What a Postgres would have answered with an error, when the stub emulates its savepoints (`savepoints: true`). */
+  readonly refusals: unknown[];
   readonly discarded: DatabaseConnection[];
   rollbackFails: boolean;
   commitAborts: boolean;
 }
 
 /** An inner driver that sends nothing anywhere: it records what a Postgres driver would have sent, and fails on demand. */
-function stub(): Stub {
+function stub(init: { context?: Partial<DriverContext>; single?: boolean; distinct?: boolean; savepoints?: boolean } = {}): Stub {
   const sent: string[] = [];
   const fail = new Map<string, unknown>();
+  const answer = new Map<string, unknown[]>();
+  const hold = new Map<string, Promise<void>>();
+  const refusals: unknown[] = [];
+  const stack: string[] = [];
+  let aborted = false;
   const released: DatabaseConnection[] = [];
   const discarded: DatabaseConnection[] = [];
   const state = { rollbackFails: false, commitAborts: false, acquired: 0 };
-  const connection: DatabaseConnection = {
-    executeQuery: async (query: CompiledQuery) => {
-      sent.push(query.sql);
-      if (fail.has(query.sql)) throw fail.get(query.sql);
+  // Postgres: a release of a savepoint or a rollback to it destroys the savepoints set after it; naming one that is gone is an error that aborts the transaction.
+  const emulate = (text: string) => {
+    const named = /^(savepoint|release savepoint|rollback to savepoint) (\S+)$/.exec(text);
+    const refuse = (code: string): never => {
+      const error = Object.assign(new Error(`${code}: ${text}`), { code });
 
-      return { rows: [] };
-    },
-    streamQuery: async function* () {},
-  } as unknown as DatabaseConnection;
+      refusals.push(error);
+      aborted = true;
+      throw error;
+    };
+
+    if (named?.[1] === 'rollback to savepoint') {
+      const at = stack.lastIndexOf(named[2]!);
+
+      if (at < 0) return refuse('3B001');
+      stack.length = at + 1;
+      aborted = false;
+
+      return;
+    }
+
+    if (aborted && text !== 'rollback') return refuse('25P02');
+    if (named?.[1] === 'savepoint') stack.push(named[2]!);
+    if (named?.[1] === 'release savepoint') {
+      const at = stack.lastIndexOf(named[2]!);
+
+      if (at < 0) return refuse('3B001');
+      stack.length = at;
+    }
+  };
+  const connect = (): DatabaseConnection =>
+    ({
+      executeQuery: async (query: CompiledQuery) => {
+        sent.push(query.sql);
+        await hold.get(query.sql);
+        if (fail.has(query.sql)) throw fail.get(query.sql);
+        if (init.savepoints) emulate(query.sql);
+
+        return { rows: answer.get(query.sql) ?? [] };
+      },
+      streamQuery: async function* () {},
+    }) as unknown as DatabaseConnection;
+  const connection = connect();
   const driver: Driver = {
     init: async () => {},
     acquireConnection: async () => {
       state.acquired++;
 
-      return connection;
+      return init.distinct ? connect() : connection;
     },
-    beginTransaction: async (each) =>
-      void (await each.executeQuery({ sql: 'begin', parameters: [] } as unknown as CompiledQuery)),
+    beginTransaction: async (each) => void (await each.executeQuery(Compiled.raw('begin'))),
     commitTransaction: async () => {
       sent.push('commit');
       if (state.commitAborts) throw new AbortedTransactionError();
@@ -64,7 +111,11 @@ function stub(): Stub {
     releaseConnection: async (each) => void released.push(each),
     destroy: async () => {},
   };
-  const marmeon = new MarmeonDriver(driver, { name: 'default', driver: 'pgsql', target: 'stub' });
+  const marmeon = new MarmeonDriver(
+    driver,
+    { name: 'default', driver: 'pgsql', target: 'stub', ...init.context },
+    init.single ? { single: true } : {},
+  );
 
   return {
     marmeon,
@@ -74,6 +125,9 @@ function stub(): Stub {
     },
     released,
     fail,
+    answer,
+    hold,
+    refusals,
     discarded,
     get rollbackFails() {
       return state.rollbackFails;
@@ -718,3 +772,430 @@ describe('a transaction frame of the driver that finished without a level of its
     });
   });
 });
+
+/** What a connection of the driver needs of the schema metadata, with the wait of `settle()` in the test's hands. */
+function waiting(settle: (own: DatabaseConnection) => Promise<void>, refresh?: (own: DatabaseConnection) => Promise<void>) {
+  const metadata = {
+    managed: true,
+    settle: async (own: DatabaseConnection) => settle(own),
+    refresh: async (own: DatabaseConnection) => refresh?.(own),
+    as: <T>(_owner: unknown, work: () => T) => work(),
+    release: () => {},
+    holds: () => false,
+  };
+  // Only the statement of the test is resolved: the driver's own `commit` and `rollback` pass the same hook.
+  const deferred = { deferred: (query: CompiledQuery) => query.sql === 'insert late', resolve: (query: CompiledQuery) => query };
+
+  return { metadata, deferred } as unknown as Pick<DriverContext, 'metadata' | 'deferred'>;
+}
+
+describe('a statement of a transaction that waits to be resolved past its end', () => {
+  const late = Compiled.raw('insert late');
+  const refused = (work: Promise<unknown>) =>
+    work.then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+  /** Kysely's order: acquire, begin, the statement (not awaited), the end, the release; the gate opens after the frame settled. */
+  async function ended(end: 'commit' | 'rollback', send: (connection: DatabaseConnection) => Promise<unknown>) {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({ context: waiting(() => gate.promise) });
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      pending = send(connection);
+      pending.catch(() => undefined);
+      if (end === 'commit') await inner.marmeon.commitTransaction(connection);
+      else await inner.marmeon.rollbackTransaction(connection);
+      await inner.marmeon.releaseConnection(connection);
+      if (end === 'rollback') throw new Error('body failed');
+    }).catch(() => undefined);
+    gate.resolve();
+
+    return { inner, error: await refused(pending) };
+  }
+
+  it.each([
+    ['commit', 'committed'],
+    ['rollback', 'rolled back'],
+  ] as const)('refuses it after the transaction ended by a %s and released, and sends nothing', async (end, state) => {
+    const { inner, error } = await ended(end, (connection) => connection.executeQuery(late));
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect((error as Error).message).toContain(`was ${state}`);
+    expect(inner.sent).not.toContain('insert late');
+  });
+
+  it('refuses a stream of it the same way', async () => {
+    const { inner, error } = await ended('commit', async (connection) => {
+      for await (const chunk of connection.streamQuery(late, 1)) void chunk;
+    });
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect(inner.sent).not.toContain('insert late');
+  });
+
+  it('refuses it after the savepoint around it rolled back and released, while the transaction around that goes on and commits', async () => {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({ context: waiting(() => gate.promise) });
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const outer = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(outer, {});
+      await runTransaction(inner.marmeon, 'default', async () => {
+        const connection = await inner.marmeon.acquireConnection();
+
+        await inner.marmeon.beginTransaction(connection, {});
+        pending = connection.executeQuery(late);
+        pending.catch(() => undefined);
+        await inner.marmeon.rollbackTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+        throw new Error('nested failed');
+      }).catch(() => undefined);
+      gate.resolve();
+      const error = await refused(pending);
+
+      expect(error).toBeInstanceOf(TransactionFinishedError);
+      expect((error as Error).message).toContain('was rolled back');
+      await inner.marmeon.commitTransaction(outer);
+      await inner.marmeon.releaseConnection(outer);
+    });
+    expect(inner.sent).not.toContain('insert late');
+    expect(inner.sent.at(-1)).toBe('commit');
+  });
+
+  it('refuses the schema load that the statement starts on its connection once the transaction ended, and the statement with it', async () => {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({
+      context: waiting(async (own) => {
+        await gate.promise;
+        await own.executeQuery(Compiled.raw('select catalog'));
+      }),
+    });
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      pending = connection.executeQuery(late);
+      pending.catch(() => undefined);
+      await inner.marmeon.commitTransaction(connection);
+      await inner.marmeon.releaseConnection(connection);
+    });
+    gate.resolve();
+    const error = await refused(pending);
+
+    expect(error).toBeInstanceOf(TransactionFinishedError);
+    expect(inner.sent).not.toContain('select catalog');
+    expect(inner.sent).not.toContain('insert late');
+  });
+
+  it('sends the schema load that the statement starts while the transaction is open', async () => {
+    const inner = stub({
+      context: waiting(async (own) => void (await own.executeQuery(Compiled.raw('select catalog')))),
+    });
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      await connection.executeQuery(late);
+      await inner.marmeon.commitTransaction(connection);
+      await inner.marmeon.releaseConnection(connection);
+    });
+    expect(inner.sent).toEqual(['begin', 'select catalog', 'insert late', 'commit']);
+  });
+
+  it('refuses the schema load that a connection handed out inside a savepoint starts after the savepoint ended, though the transaction around it is open', async () => {
+    const gate = Promise.withResolvers<void>();
+    const armed = { value: false };
+    const inner = stub({
+      context: waiting(
+        async () => {},
+        async (own) => {
+          if (!armed.value) return;
+          await gate.promise;
+          await own.executeQuery(Compiled.raw('select catalog join'));
+        },
+      ),
+    });
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const outer = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(outer, {});
+      await runTransaction(inner.marmeon, 'default', async () => {
+        armed.value = true;
+        pending = inner.marmeon.acquireConnection();
+        pending.catch(() => undefined);
+      });
+      gate.resolve();
+      expect(await refused(pending)).toBeInstanceOf(TransactionFinishedError);
+      expect(inner.sent).not.toContain('select catalog join');
+      await inner.marmeon.commitTransaction(outer);
+      await inner.marmeon.releaseConnection(outer);
+    });
+  });
+
+  it('refuses the schema load that a connection handed out inside a transaction starts after that transaction ended', async () => {
+    const gate = Promise.withResolvers<void>();
+    const armed = { value: false };
+    const inner = stub({
+      context: waiting(
+        async () => {},
+        async (own) => {
+          if (!armed.value) return;
+          await gate.promise;
+          await own.executeQuery(Compiled.raw('select catalog join'));
+        },
+      ),
+    });
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const outer = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(outer, {});
+      await runTransaction(inner.marmeon, 'default', async () => {
+        armed.value = true;
+        pending = inner.marmeon.acquireConnection();
+        pending.catch(() => undefined);
+      });
+      await inner.marmeon.commitTransaction(outer);
+      await inner.marmeon.releaseConnection(outer);
+    });
+    gate.resolve();
+    expect(await refused(pending)).toBeInstanceOf(TransactionFinishedError);
+    expect(inner.sent).not.toContain('select catalog join');
+  });
+
+  it('refuses a stream of the schema load once the transaction ended', async () => {
+    const gate = Promise.withResolvers<void>();
+    let streamed: unknown = 'not refused';
+    const inner = stub({
+      context: waiting(async (own) => {
+        await gate.promise;
+        streamed = await refused(
+          (async () => {
+            for await (const chunk of own.streamQuery(Compiled.raw('select catalog stream'), 1)) void chunk;
+          })(),
+        );
+      }),
+    });
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      pending = connection.executeQuery(late);
+      pending.catch(() => undefined);
+      await inner.marmeon.commitTransaction(connection);
+      await inner.marmeon.releaseConnection(connection);
+    });
+    gate.resolve();
+    await refused(pending);
+    expect(streamed).toBeInstanceOf(TransactionFinishedError);
+  });
+
+  it('sends no more of the schema load when the savepoint of its statement ends during it, so the transaction around it commits', async () => {
+    const readHeld = Promise.withResolvers<void>();
+    const inner = stub({
+      context: waiting(async (own) => {
+        await catalogRunnerOn(own, 'pgsql')('select catalog');
+      }),
+      savepoints: true,
+    });
+
+    inner.answer.set(`select pg_catalog.current_setting('search_path') as path`, [{ path: 'app' }]);
+    inner.hold.set('select catalog', readHeld.promise);
+    let pending!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const outer = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(outer, {});
+      await runTransaction(inner.marmeon, 'default', async () => {
+        const connection = await inner.marmeon.acquireConnection();
+
+        await inner.marmeon.beginTransaction(connection, {});
+        pending = connection.executeQuery(late);
+        pending.catch(() => undefined);
+        // The load has set its probe savepoint and pinned the path, and waits for its read.
+        while (!inner.sent.includes('select catalog')) await new Promise((resolve) => setImmediate(resolve));
+        // The end queues behind the read of the load; the load goes on once the read answers.
+        const rolledBack = inner.marmeon.rollbackTransaction(connection);
+
+        readHeld.resolve();
+        await rolledBack;
+        await inner.marmeon.releaseConnection(connection);
+        throw new Error('savepoint failed');
+      }).catch(() => undefined);
+      expect(await refused(pending)).toBeInstanceOf(TransactionFinishedError);
+      await outer.executeQuery(Compiled.raw('select outer'));
+      await inner.marmeon.commitTransaction(outer);
+      await inner.marmeon.releaseConnection(outer);
+    });
+    expect(inner.refusals).toEqual([]);
+    expect(inner.sent).not.toContain('release savepoint marmeon_catalog_probe');
+    expect(inner.sent.slice(-2)).toEqual(['select outer', 'commit']);
+  });
+
+  it('lets a caller that waited for a schema load that the end of its transaction refused load on its own connection', async () => {
+    const readHeld = Promise.withResolvers<void>();
+    const metadata = new SchemaMetadata('sqlite', 'default', false);
+    const first = await firstCatalogQuery();
+    const inner = stub({
+      context: {
+        metadata,
+        deferred: { deferred: (query: CompiledQuery) => query.sql === 'insert late', resolve: (query: CompiledQuery) => query },
+      },
+    });
+    const other = await stub().marmeon.acquireConnection();
+    let pending!: Promise<unknown>;
+    let waiter!: Promise<void>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      metadata.invalidate();
+      inner.hold.set(first, readHeld.promise);
+      pending = connection.executeQuery(late);
+      pending.catch(() => undefined);
+      while (!inner.sent.includes(first)) await new Promise((resolve) => setImmediate(resolve));
+      // The end queues behind the first statement of the load; a caller on another connection waits for that load.
+      const committing = inner.marmeon.commitTransaction(connection);
+
+      waiter = metadata.refresh(other);
+      waiter.catch(() => undefined);
+      readHeld.resolve();
+      await committing;
+      await inner.marmeon.releaseConnection(connection);
+    });
+    await expect(waiter).resolves.toBeUndefined();
+    expect(await refused(pending)).toBeInstanceOf(TransactionFinishedError);
+    expect(metadata.fresh).toBe(true);
+  });
+
+  it('refuses the statement of a transaction that finished, whose query id a transaction of another request runs too, and lets the other one through', async () => {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({ context: waiting(() => gate.promise), distinct: true });
+    const shared = Compiled.raw('insert late');
+    const sentShared = () => inner.sent.filter((text) => text === 'insert late');
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    const finished = Promise.withResolvers<void>();
+    const other = runTransaction({}, 'other', () =>
+      runTransaction(inner.marmeon, 'default', async () => {
+        const connection = await inner.marmeon.acquireConnection();
+
+        await inner.marmeon.beginTransaction(connection, {});
+        // Another request: the same compiled statement, still waiting for the schema while the first transaction is over.
+        await finished.promise;
+        second = connection.executeQuery(shared);
+        second.catch(() => undefined);
+        gate.resolve();
+        await second;
+        await inner.marmeon.commitTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+      }),
+    );
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      first = connection.executeQuery(shared);
+      first.catch(() => undefined);
+      await inner.marmeon.commitTransaction(connection);
+      await inner.marmeon.releaseConnection(connection);
+    });
+    finished.resolve();
+    await other;
+    expect(await refused(first)).toBeInstanceOf(TransactionFinishedError);
+    expect(await refused(second)).toBeUndefined();
+    expect(sentShared()).toHaveLength(1);
+  });
+
+  it('refuses the statement of a savepoint that rolled back, whose query id the transaction around it runs too, and lets the outer one through', async () => {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({ context: waiting(() => gate.promise) });
+    const shared = Compiled.raw('insert late');
+    let inSavepoint!: Promise<unknown>;
+    let inOuter!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const outer = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(outer, {});
+      await runTransaction(inner.marmeon, 'default', async () => {
+        const connection = await inner.marmeon.acquireConnection();
+
+        await inner.marmeon.beginTransaction(connection, {});
+        inSavepoint = connection.executeQuery(shared);
+        inSavepoint.catch(() => undefined);
+        await inner.marmeon.rollbackTransaction(connection);
+        await inner.marmeon.releaseConnection(connection);
+        throw new Error('savepoint failed');
+      }).catch(() => undefined);
+      inOuter = outer.executeQuery(shared);
+      inOuter.catch(() => undefined);
+      gate.resolve();
+      expect(await refused(inSavepoint)).toBeInstanceOf(TransactionFinishedError);
+      expect(await refused(inOuter)).toBeUndefined();
+      await inner.marmeon.commitTransaction(outer);
+      await inner.marmeon.releaseConnection(outer);
+    });
+    expect(inner.sent.filter((text) => text === 'insert late')).toHaveLength(1);
+  });
+
+  it('sends the deferred statement of work that took its connection after the frame ended and released it, on a single connection', async () => {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({ context: waiting(() => Promise.resolve()), single: true });
+    let work!: Promise<unknown>;
+
+    await runTransaction(inner.marmeon, 'default', async () => {
+      const connection = await inner.marmeon.acquireConnection();
+
+      await inner.marmeon.beginTransaction(connection, {});
+      work = (async () => {
+        await gate.promise;
+        const own = await inner.marmeon.acquireDetached();
+
+        await own.executeQuery(late);
+        await inner.marmeon.releaseDetached(own);
+      })();
+      work.catch(() => undefined);
+      await inner.marmeon.commitTransaction(connection);
+      await inner.marmeon.releaseConnection(connection);
+    });
+    gate.resolve();
+    await expect(work).resolves.toBeUndefined();
+    expect(inner.sent).toContain('insert late');
+  });
+});
+
+/** The first statement a schema load sends (to hold it there). */
+async function firstCatalogQuery(): Promise<string> {
+  const sent: string[] = [];
+
+  await new SchemaMetadata('sqlite', 'default', false).refresh({
+    async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
+      sent.push(query.sql);
+
+      return { rows: [] };
+    },
+    async *streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {},
+  });
+
+  return sent[0]!;
+}

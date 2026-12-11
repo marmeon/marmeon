@@ -12,7 +12,7 @@ import {
 } from 'kysely';
 import { forgetConnectionKey } from './connection-key-state.ts';
 import { markEndedIsolation } from './deadlock.ts';
-import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadata.ts';
+import { changesSchema, isRawSchemaChange, refusedLoad, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
 import { PREFIX, SECRET } from './placeholders.ts';
@@ -173,6 +173,8 @@ export class MarmeonDriver implements Driver {
   readonly #overtaken = new WeakSet<TransactionFrame>();
   /** How many acquisitions routed through a frame are out (its transaction and each query inside it): infrastructure work that merely shares the connection is not counted. */
   readonly #routed = new WeakMap<TransactionFrame, number>();
+  /** The transactions that sent a statement (by Kysely's query id, which every run of one builder shares) through their own connection: {@link #statementFrame}. */
+  readonly #ownStatements = new WeakMap<object, WeakSet<TransactionFrame>>();
   /**
    * Connections that accept only the driver's end statements, and why. `end`: the outermost transaction queued its commit or rollback; lifted when that
    * end succeeds, kept after a failed commit until `rollback()` succeeds and, once the connection's release undid a transaction left open, until the connection is handed out again. A failed rollback of any kind becomes `failed`.
@@ -654,7 +656,7 @@ export class MarmeonDriver implements Driver {
     if (holders !== undefined) this.#holders.set(connection, holders + 1);
     this.#routed.set(frame, (this.#routed.get(frame) ?? 0) + 1);
     try {
-      await this.#context.metadata?.refresh(unlogged(connection), connection);
+      await this.#context.metadata?.refresh(this.#loadView(unlogged(connection), frame), connection);
       // The wait can outlast the transaction (or a savepoint around it): work that began before the end and arrives after it is refused here.
       this.#refuseEnded(frame);
     } catch (error) {
@@ -1231,7 +1233,13 @@ export class MarmeonDriver implements Driver {
       if (deferred) {
         hooks.deferred = (query) => deferred.deferred(query);
         hooks.resolve = async (query, own) => {
-          await metadata?.settle(own, serial!, { limit: SCHEMA_CHANGE_WAIT_MS, name: this.#context.name });
+          // The statement's own transaction decides what the load may send: nothing once that transaction (or one around it) ended.
+          const frame = this.#statementFrame(serial!, query);
+
+          await metadata?.settle(frame ? this.#loadView(own, frame) : own, serial!, {
+            limit: SCHEMA_CHANGE_WAIT_MS,
+            name: this.#context.name,
+          });
 
           return seen(() => deferred.resolve(query));
         };
@@ -1277,13 +1285,46 @@ export class MarmeonDriver implements Driver {
     return this.#context.driver === 'mysql' ? transactionControls(connection) : connection;
   }
 
-  /** A statement sent after its transaction (or savepoint), or a transaction of this connection around it, finished or queued its end: refused, never queued behind the end and never sent on its own. */
+  /**
+   * `own` for the schema load that a statement of `frame` starts: it sends nothing once `frame` (or a transaction of this connection around it)
+   * finished or queued its end, because the connection is then back in the pool, or about to be, and the load would run outside the transaction
+   * or in the middle of another caller's work. The check runs when a load statement sends: one sent before the end runs inside the transaction.
+   * The error is marked ({@link refusedLoad}) so that callers that waited for the load do not take it on.
+   */
+  #loadView(own: DatabaseConnection, frame: TransactionFrame): DatabaseConnection {
+    const refusal = () => {
+      const ended = this.#endedAround(frame);
+
+      return ended && refusedLoad(ended);
+    };
+
+    return {
+      executeQuery: (query: CompiledQuery, ...rest: unknown[]) => {
+        const ended = refusal();
+
+        return ended
+          ? Promise.reject(ended)
+          : (own.executeQuery as (...args: unknown[]) => Promise<QueryResult<unknown>>)(query, ...rest);
+      },
+      streamQuery: async function* (query: CompiledQuery, ...rest: unknown[]) {
+        const ended = refusal();
+
+        if (ended) throw ended;
+        yield* (own.streamQuery as (...args: unknown[]) => AsyncIterableIterator<QueryResult<unknown>>)(query, ...rest);
+      },
+    } as unknown as DatabaseConnection;
+  }
+
+  /**
+   * A statement sent after its transaction (or savepoint), or a transaction of this connection around it, finished or queued its end: refused,
+   * never queued behind the end and never sent on its own. Whether a statement is its transaction's own, or infrastructure that shares the
+   * connection, is decided at its first admission and kept by its query id, because it may wait for the schema past the end and the release.
+   */
   #admit(connection: DatabaseConnection, query: CompiledQuery): Error | undefined {
     if (ENDS.has(query)) return undefined;
-    const frame = anyTransactionOf(this);
+    const frame = this.#statementFrame(connection, query);
 
-    // Routed through the frame (#begin, #join) and not released: not infrastructure work that shares the one connection.
-    if (frame?.resource === connection && this.#routed.get(frame)) {
+    if (frame) {
       const ended = this.#endedAround(frame);
 
       if (ended) return ended;
@@ -1294,6 +1335,35 @@ export class MarmeonDriver implements Driver {
     if (sealed) return new TransactionError(sealedMessage(sealed, this.#context.name));
 
     return undefined;
+  }
+
+  /**
+   * The transaction a statement belongs to, or `undefined` for work that merely shares the connection. It belongs to the transaction of its call
+   * chain when it is sent on that transaction's connection while the connection is routed through it (`#begin`, `#join`, not yet released). The
+   * query id remembers that, so the same statement (resolved into a new query with the same id) is still the transaction's after the release.
+   * Every run of one builder, and a compiled query run twice, share the id: it holds the set of the transactions that sent it, never one owner,
+   * so a run in another transaction does not make the run of a finished one infrastructure. A run that arrives after its transaction ended and
+   * shares the id with a run of that transaction is refused as well, which is the safe side.
+   */
+  #statementFrame(connection: DatabaseConnection, query: CompiledQuery): TransactionFrame | undefined {
+    const frame = anyTransactionOf(this);
+
+    if (frame?.resource !== connection) return undefined;
+    const id = (query as { queryId?: unknown }).queryId;
+    const key = typeof id === 'object' && id !== null ? id : undefined;
+
+    if (this.#routed.get(frame)) {
+      if (key) {
+        const frames = this.#ownStatements.get(key) ?? new WeakSet<TransactionFrame>();
+
+        frames.add(frame);
+        this.#ownStatements.set(key, frames);
+      }
+
+      return frame;
+    }
+
+    return key && this.#ownStatements.get(key)?.has(frame) ? frame : undefined;
   }
 
   /** MySQL commits a transaction at a schema change, silently: inside one the builder refuses it, before anything is sent. A temporary table, made or dropped, is no schema change to it. */
