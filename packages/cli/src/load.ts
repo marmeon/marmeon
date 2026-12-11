@@ -6,13 +6,20 @@ import { createApplication, Redactor, type Application, type ApplicationDefiniti
 import { redactorFor } from '@marmeon/core/internal';
 import { isLoaderCompileError, noteCompileFailure } from './load-failure.ts';
 
+/**
+ * The hrefs of the definitions {@link loadApplication} imported in this process. Added once the import settled, so `appRedactor`
+ * answers from the module cache and never waits on app code.
+ */
+const imported = new Set<string>();
+
 /** Imports `bootstrap/app.ts` — whose default export describes the app — and boots it (in the build phase: registers it). */
 export async function loadApplication(root: string, phase: ApplicationPhase): Promise<Application | Error> {
   const entry = join(root, 'bootstrap', 'app.ts');
 
   if (!existsSync(entry)) return new Error(`No Marmeon app in ${root} (bootstrap/app.ts not found)`);
   try {
-    const module = (await importObserved(pathToFileURL(entry).href)) as { default?: ApplicationDefinition };
+    const href = pathToFileURL(entry).href;
+    const module = (await importObserved(href).finally(() => imported.add(href))) as { default?: ApplicationDefinition };
 
     if (!module.default || typeof module.default.root !== 'string') {
       return new Error('bootstrap/app.ts must `export default defineApplication({ … })`.');
@@ -85,26 +92,39 @@ export function redactorOf(app: Application | undefined): Redactor {
   return app?.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
 }
 
-/** {@link redactorOf} that cannot fail: `fallback` (the redactor of the app's definition) when there is no app or its redactor cannot be built. */
-export function safeRedactor(app: Application | undefined, fallback: Redactor = new Redactor()): Redactor {
-  try {
-    return app ? redactorOf(app) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 /**
- * What masks the text a failed command or start prints: the app's redactor, or the one of its definition when there is no app or its
- * redactor cannot be built. `loaded` is whether {@link loadApplication} ran (the definition is in the module cache): a command that
- * needs no app never imports the app's code, so its text is masked with the core's lists alone.
+ * {@link redactorOf} that cannot fail: `fallback` (the redactor of the app's definition) when there is no app or its redactor cannot be
+ * built; without a `fallback`, the redactor of the app's own definition, and only then the core's lists.
  */
-export async function redactorAfter(app: Application | undefined, root: string, loaded = true): Promise<Redactor> {
+export function safeRedactor(app: Application | undefined, fallback?: Redactor): Redactor {
   try {
     if (app) return redactorOf(app);
   } catch {
     // Falls through to the definition.
   }
 
-  return loaded ? await appRedactor(root) : new Redactor();
+  if (fallback !== undefined) return fallback;
+
+  try {
+    if (app) return redactorFor(app.definition);
+  } catch {
+    // The additions of the definition throw too: the core's lists remain.
+  }
+
+  return new Redactor();
+}
+
+/**
+ * What masks the text a failed command or start prints: the app's redactor, or the one of its definition when there is no app or its
+ * redactor cannot be built. The definition masks once {@link loadApplication} imported it in this process, whichever command did; a
+ * command that never loaded the app masks with the core's lists alone and imports no app code.
+ */
+export async function redactorAfter(app: Application | undefined, root: string): Promise<Redactor> {
+  try {
+    if (app) return redactorOf(app);
+  } catch {
+    // Falls through to the definition.
+  }
+
+  return imported.has(pathToFileURL(join(root, 'bootstrap', 'app.ts')).href) ? await appRedactor(root) : new Redactor();
 }

@@ -44,7 +44,7 @@ describe('strayWindow', () => {
       async () => covered(),
     );
 
-    expect(watched).toMatchObject({ settled: true, result: 'done' });
+    expect(watched).toMatchObject({ ended: 'done', result: 'done' });
     const { warnings } = watched;
 
     expect(warnings).toHaveLength(1);
@@ -118,9 +118,9 @@ describe('strayWindow', () => {
     for (const listener of added(before, 'uncaughtException')) listener(new Error(`lost ${marker}`));
     // Called directly: an `emit` would reach the listeners of the test runner too.
     for (const listener of process.listeners('beforeExit').filter((one) => !emptyBefore.includes(one))) listener(0);
-    const { settled, warnings } = await watched;
+    const { ended, warnings } = await watched;
 
-    expect(settled).toBe(false);
+    expect(ended).toBe('unsettled');
     expect(warnings).toEqual([expect.stringContaining('lost [redacted]'), UNSETTLED_WARNING]);
     expect(process.listeners('beforeExit')).toEqual(emptyBefore);
   });
@@ -135,15 +135,89 @@ describe('strayWindow', () => {
     );
     expect(counts()).toEqual(start);
 
-    await expect(
-      window.watch(
-        async () => {
-          throw new Error('work failed');
-        },
-        async () => new Redactor(),
-      ),
-    ).rejects.toThrow('work failed');
+    const threw = await window.watch(
+      async () => {
+        throw new Error('work failed');
+      },
+      async () => new Redactor(),
+    );
+
+    expect(threw).toMatchObject({ ended: 'threw' });
     expect(counts()).toEqual(start);
+  });
+
+  it('describes a throw of its work with the redactor it is given and keeps the failures it caught', async () => {
+    const before = snapshot();
+    const watched = await strayWindow('/srv/app').watch(
+      async () => {
+        for (const listener of added(before, 'uncaughtException')) listener(new Error(`lost ${marker}`));
+        throw new Error(`failed ${marker}`);
+      },
+      async () => covered(),
+    );
+
+    expect(watched.ended).toBe('threw');
+    if (watched.ended !== 'threw') return;
+    expect(watched.failure).toContain('failed [redacted]');
+    expect(watched.warnings).toEqual([expect.stringMatching(new RegExp(`^${UNOWNED_FAILURE}.*lost \\[redacted\\]`))]);
+    expect(JSON.stringify(watched)).not.toContain(marker);
+  });
+
+  it('prefers the masking that runAppChecks last knew for a throw', async () => {
+    const window = strayWindow('/srv/app');
+
+    window.hold.mask = () => covered();
+    const watched = await window.watch(
+      async () => {
+        throw new Error(`failed ${marker}`);
+      },
+      async () => new Redactor(),
+    );
+
+    expect(watched.ended).toBe('threw');
+    expect(JSON.stringify(watched)).toContain('[redacted]');
+    expect(JSON.stringify(watched)).not.toContain(marker);
+  });
+
+  it('keeps a named failure that runAppChecks held when its work throws, with the text of a held failure', async () => {
+    const window = strayWindow('/srv/app');
+
+    window.hold.strays.push({ name: 'boot', error: new Error(`held ${marker}`) });
+    const watched = await window.watch(
+      async () => {
+        throw new Error(`failed ${marker}`);
+      },
+      async () => covered(),
+    );
+
+    expect(watched.ended).toBe('threw');
+    expect(watched.warnings).toEqual(['Unhandled failure while boot ran: held [redacted]']);
+    expect(window.hold.strays).toHaveLength(0);
+  });
+
+  it('describes what runAppChecks held when its work ends normally', async () => {
+    const window = strayWindow('/srv/app');
+
+    window.hold.strays.push({ name: 'boot', error: new Error(`held ${marker}`) });
+    const watched = await window.watch(
+      async () => 'done',
+      async () => covered(),
+    );
+
+    expect(watched.ended).toBe('done');
+    expect(watched.warnings).toEqual(['Unhandled failure while boot ran: held [redacted]']);
+    expect(window.hold.strays).toHaveLength(0);
+  });
+
+  it('catches a work that throws synchronously', async () => {
+    const watched = await strayWindow('/srv/app').watch(
+      (() => {
+        throw new Error('sync');
+      }) as () => Promise<never>,
+      async () => new Redactor(),
+    );
+
+    expect(watched.ended).toBe('threw');
   });
 });
 

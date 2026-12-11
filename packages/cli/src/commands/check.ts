@@ -1,14 +1,14 @@
 import { Application, type Redactor } from '@marmeon/core';
 import type { CommandInput } from '../command.ts';
-import { escapeControl, exitCodeOf, reportJson, unrunReport, type CheckReport } from '../check/report.ts';
-import { printReports } from '../check/print.ts';
+import { exitCodeOf, reportJson, unrunReport, type CheckReport } from '../check/report.ts';
+import { indentLines, printReports } from '../check/print.ts';
 import { checkRegistryOf, describeFailure, discoveredChecks, runAppChecks } from '../check/app.ts';
 import { BUILT_IN_CHECKS } from '../check/registry.ts';
 import { innerHtmlCheck, rawSqlCheck } from '../check/source-rules.ts';
 import { packagesCheck } from '../check/packages.ts';
 import { agentsCheck, internalImportsCheck, lintCheck, TOOL_CHECKS, typesCheck, type CheckRun } from '../check/tools.ts';
 import { strayWindow } from '../check/strays.ts';
-import { appRedactor, loadApplication, redactorAfter } from '../load.ts';
+import { loadApplication, redactorAfter } from '../load.ts';
 
 /** The process exits with this when `marmeon check` is called wrongly (see docs/check.md#exit-codes). */
 const EXIT_USAGE = 2;
@@ -70,6 +70,15 @@ export class CheckCommand {
           return EXIT_USAGE;
         };
         const warnings = held;
+        // A wrong call stays exit 2: a `shutdown()` that throws is said, masked, and does not replace the usage message.
+        const release = async () => {
+          if (!(build instanceof Application)) return;
+          try {
+            await build.shutdown();
+          } catch (error) {
+            output.warn(indentLines(describeFailure(error, await redactorAfter(build, root), root)));
+          }
+        };
         // An app that did not load cannot say which checks it adds: a name nobody knows is then no wrong call but a warning, and `boot` runs
         // so that the failure of the app is the result.
         const unknown = new Set<string>();
@@ -81,14 +90,14 @@ export class CheckCommand {
           const wrong = given?.filter((name) => !names.includes(name));
 
           if (wrong && given!.length === 0) {
-            if (build instanceof Application) await build.shutdown();
+            await release();
 
             return usage(`${flag} needs check names`);
           }
 
           if (wrong && wrong.length > 0) {
             if (!(build instanceof Error)) {
-              if (build instanceof Application) await build.shutdown();
+              await release();
 
               return usage(`${flag} names no check: ${wrong.join(', ')}`);
             }
@@ -110,7 +119,7 @@ export class CheckCommand {
         }
 
         if (selected.length === 0) {
-          if (build instanceof Application) await build.shutdown();
+          await release();
 
           return usage('--only and --skip leave no check to run');
         }
@@ -146,9 +155,22 @@ export class CheckCommand {
           else if (build instanceof Application) await build.shutdown();
         } catch (error) {
           // Whatever the run of the app's checks threw: the reports it finished stay, the others could not say.
+          // With what the app that booted knew, when `runAppChecks` got that far; else the loaded build app's.
+          const redactor = strays.hold.mask?.() ?? (await redactorAfter(build instanceof Application ? build : undefined, root));
+
+          let said = false;
+
           for (const name of appNames)
-            if (!appReports.has(name))
-              appReports.set(name, unrunReport(name, 'error', describeFailure(error, await appRedactor(root), root), 0));
+            if (!appReports.has(name)) {
+              appReports.set(name, unrunReport(name, 'error', describeFailure(error, redactor, root), 0));
+              said = true;
+            }
+
+          // No report is left to carry it (every selected check had one, or none was selected and the shutdown threw): it is a failure that belongs to no check.
+          if (!said) {
+            warnings.push(`marmeon check failed: ${describeFailure(error, redactor, root)}`);
+            unowned += 1;
+          }
         }
 
         const runs = [
@@ -158,26 +180,30 @@ export class CheckCommand {
 
         return { runs, warnings, unowned };
       },
-      async () => used ?? (await redactorAfter(loaded instanceof Application ? loaded : undefined, root, loaded !== undefined)),
+      async () => used ?? (await redactorAfter(loaded instanceof Application ? loaded : undefined, root)),
     );
-    // A run that never finished has the reports that were done by then (a finding still wins over the exit code 3).
-    const { result, warnings: unownedWarnings } = watched.settled
-      ? watched
-      : {
-          result: {
-            runs: [
-              ...[...finishedTools.values()],
-              ...appNames.filter((name) => appReports.has(name)).map((name): CheckRun => ({ report: appReports.get(name)! })),
-            ],
-            warnings: held,
-            unowned: 0,
-          },
-          warnings: watched.warnings,
-        };
+
+    // A run that never finished, or that threw, has the reports that were done by then (a finding still wins over the exit code 3);
+    // the error of the command is one more failure that belongs to no check, after the ones the window caught.
+    const { result, warnings: unownedWarnings } =
+      watched.ended === 'done'
+        ? watched
+        : {
+            result: {
+              runs: [
+                ...[...finishedTools.values()],
+                ...appNames.filter((name) => appReports.has(name)).map((name): CheckRun => ({ report: appReports.get(name)! })),
+              ],
+              warnings: held,
+              unowned: 0,
+            },
+            warnings:
+              watched.ended === 'threw' ? [...watched.warnings, `marmeon check failed: ${watched.failure}`] : watched.warnings,
+          };
 
     // A wrong call stays exit 2, and what failed while the app loaded is still said, masked.
     if (typeof result === 'number') {
-      for (const text of unownedWarnings) output.warn(escapeControl(text, true));
+      for (const text of unownedWarnings) output.warn(indentLines(text));
 
       return result;
     }

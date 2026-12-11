@@ -83,6 +83,7 @@ check ran out of time, after the app checks ended, or while `tsc` and oxlint sti
 run ends with exit `3` unless a check found an error. Once the report is written, a failure of app code changes neither the report
 nor the exit code, and its message is not shown.
 When the event loop runs empty while your app code still waits (a top-level `await` or a `boot()` that waits on a timer whose callback threw, for example), the run ends there: the report holds the checks that were done by then, names the failure it held, masked and with the check that was running when there was one, says so in `warnings`, and ends with exit `3` unless one of them found an error.
+When `marmeon check` or `marmeon doctor` fails itself, for example because app code throws while the command inspects the app, even after every check has its report, it still ends with a report: the checks that were done by then, and a warning `marmeon check failed: …` (`marmeon doctor failed: …` for doctor) that carries the error, masked the same way and without a stack, after the unhandled failures it caught, also those that came while a check ran. The exit code is `1` when a finished check found an error, else `3`. A wrong call stays exit `2`, also when the `shutdown()` of your app throws while the usage message is written: stderr then says that failure, masked, before the message.
 
 ## Checks from packages
 
@@ -107,7 +108,7 @@ Each check ends in one status:
 | `0` | Every check that ran passed. Warnings are allowed, and so is a skipped check. |
 | `1` | At least one check found an error. |
 | `2` | `marmeon check` or `marmeon doctor` was called wrongly, for example `--only=bogus`. See the [console](console.md#exit-codes). |
-| `3` | At least one check could not run (status `error`), or something failed outside every check (an unhandled rejection or exception that belongs to no check, said in `warnings`), and none found an error. |
+| `3` | At least one check could not run (status `error`), or something failed outside every check (an unhandled rejection or exception that belongs to no check, said in `warnings`), or the command itself failed, and none found an error. |
 
 A finding is more useful than a missing tool, so `1` wins over `3`.
 
@@ -456,7 +457,7 @@ Fix a finding with the command it shows; `-E` saves the version exactly, and `-D
 `devDependencies`. `marmeon dev` runs the same comparison at each start of the server, so after every restart, and warns without
 stopping. An app with a second copy gets that warning at each start too. The advice also prints in two other places:
 
-- A `K3` error of any command ends with all findings, since a package that is read in another version is a usual reason for it. The second copies come under a heading of their own.
+- A `K3` error of any command but `marmeon check` and `marmeon doctor` ends with all findings, since a package that is read in another version is a usual reason for it. The second copies come under a heading of their own. `marmeon check` and `marmeon doctor` print the failure themselves, and the versions are in their `packages` check.
 - Any other error that stops the app from starting ends with the second copies only, under the same heading. A copy may explain the failure. A version that differs is not shown to. A command that fails after the app has started prints no advice, unless the error is a `K3`.
 
 `marmeon start` does not look: the production server starts what CI has checked. Leave the check out with `--skip=packages`.

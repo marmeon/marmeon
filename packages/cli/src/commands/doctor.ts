@@ -191,7 +191,7 @@ export class DoctorCommand {
                   unrunReport(
                     name,
                     'error',
-                    `the packages of the app could not be discovered: ${describeFailure(discovered, await appRedactor(root), root)}`,
+                    `the packages of the app could not be discovered: ${describeFailure(discovered, used ?? (await appRedactor(root)), root)}`,
                     0,
                   ),
                 );
@@ -229,9 +229,12 @@ export class DoctorCommand {
             tools.set(name, await check.run(root, { status, boot: appReports.get('boot') }));
         }
       },
-      async () => used ?? (await redactorAfter(build instanceof Application ? build : undefined, root, build !== undefined)),
+      async () => used ?? (await redactorAfter(build instanceof Application ? build : undefined, root)),
     );
-    const unownedWarnings = watched.warnings;
+
+    // The error of the command is one more failure that belongs to no check, after the ones the window caught.
+    const unownedWarnings =
+      watched.ended === 'threw' ? [...watched.warnings, `marmeon doctor failed: ${watched.failure}`] : watched.warnings;
 
     warnings.push(...unownedWarnings);
     unowned += unownedWarnings.length;

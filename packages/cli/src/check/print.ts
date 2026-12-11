@@ -7,7 +7,7 @@ import type { CheckRun } from './tools.ts';
  * names the exit code. `raw` (the type checker's own output) follows the findings of a failed check.
  */
 export function printReports(output: Output, runs: readonly CheckRun[], warnings: readonly string[], exitCode: 0 | 1 | 3): void {
-  for (const warning of warnings) output.warn(escapeControl(warning, true));
+  for (const warning of warnings) output.warn(indentLines(warning));
   for (const { report, raw } of runs) {
     const errors = report.problems.filter((problem) => problem.severity === 'error').length;
     const warnings = report.problems.length - errors;
@@ -37,6 +37,11 @@ export function printReports(output: Output, runs: readonly CheckRun[], warnings
         ? 'Failed: a check found errors (exit 1).'
         : 'A check could not run, or something failed outside every check, and none found errors (exit 3).',
   );
+}
+
+/** A warning with control characters written out and the lines after the first indented, so a message cannot pass for a line of the report. */
+export function indentLines(text: string): string {
+  return indented(text, '  ');
 }
 
 /** `text` with control characters written out; the lines after the first are indented, so a message cannot pass for a line of the report. */
