@@ -55,6 +55,17 @@ describe.each(drivers)('API tokens on %s', (driver) => {
     expect(await tokens.list(1)).toEqual([]);
   });
 
+  it('revokes the tokens of the account it is called for, answers their number, and leaves the tokens of another account', async () => {
+    for (let n = 0; n < 3; n++) await tokens.create(1, 'CLI', { abilities: ['*'], expiresIn: null });
+    await tokens.create(2, 'CLI', { abilities: ['*'], expiresIn: null });
+    await tokens.create(2, 'CI', { abilities: ['*'], expiresIn: null });
+
+    expect(await tokens.revokeAll(1)).toBe(3);
+    expect(await tokens.list(1)).toEqual([]);
+    expect((await tokens.list(2)).map((token) => token.name)).toEqual(['CLI', 'CI']);
+    expect(await tokens.revokeAll(1)).toBe(0);
+  });
+
   it('expires a token with expiresIn 0 at once, and a token with no abilities allows nothing', async () => {
     const { plainText, token } = await tokens.create(1, 'CLI', { abilities: [], expiresIn: 0 });
 

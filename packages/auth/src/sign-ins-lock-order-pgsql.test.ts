@@ -134,8 +134,8 @@ describe.runIf(PGSQL_URL !== undefined)('the locks on the sign-ins of one accoun
   it.each(
     cases.flatMap((one) =>
       [
-        ['the first of the ids locked by the scan of the table', LO, HI],
-        ['the second of the ids locked by the scan of the table', HI, LO],
+        ['the higher id is held', LO, HI],
+        ['the lower id is held', HI, LO],
       ].map(([arrangement, first, second]) => [one.name, arrangement, one, first!, second!] as const),
     ),
   )(

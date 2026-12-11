@@ -53,6 +53,64 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
     clock.freeze(Date.parse('2026-10-05T10:00:00Z'));
   });
 
+  /** `connections`, except that the first `delete` that executes throws the deadlock error. */
+  const failingOnce = () => {
+    const state = { thrown: 0 };
+    const wrap = (target: any): any =>
+      new Proxy(target, {
+        get(object, key) {
+          const value = Reflect.get(object, key);
+
+          if (typeof value !== 'function') return value;
+          if (key === 'execute')
+            return async (...args: unknown[]) => {
+              if (state.thrown === 0) {
+                state.thrown++;
+                throw Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), {
+                  errno: 1213,
+                  sqlState: '40001',
+                });
+              }
+
+              return value.apply(object, args);
+            };
+
+          return (...args: unknown[]) => {
+            const result = value.apply(object, args);
+
+            return typeof result === 'object' && result !== null ? wrap(result) : result;
+          };
+        },
+      });
+    const proxied: Connections = new Proxy(connections, {
+      get(object, key) {
+        const value = Reflect.get(object, key);
+
+        if (typeof value !== 'function') return value;
+        if (key === 'get')
+          return (...args: unknown[]) => {
+            const database = value.apply(object, args);
+
+            return new Proxy(database, {
+              get(handle, name) {
+                const member = Reflect.get(handle, name);
+
+                return name === 'deleteFrom'
+                  ? (...rest: unknown[]) => wrap(member.apply(handle, rest))
+                  : typeof member === 'function'
+                    ? member.bind(handle)
+                    : member;
+              },
+            });
+          };
+
+        return value.bind(object);
+      },
+    });
+
+    return { proxied, state };
+  };
+
   describe('sign-ins', () => {
     beforeEach(async () => {
       await db().deleteFrom(SIGN_INS_TABLE).execute();
@@ -367,63 +425,6 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
 
     // The deadlock error is the one the driver throws, from the first delete of the account's rows: InnoDB does not promise which side of a real deadlock it picks.
     describe("when InnoDB picks the end of the account's sign-ins as the deadlock victim", () => {
-      /** `connections`, except that the first `delete` that executes throws the deadlock error. */
-      const failingOnce = () => {
-        const state = { thrown: 0 };
-        const wrap = (target: any): any =>
-          new Proxy(target, {
-            get(object, key) {
-              const value = Reflect.get(object, key);
-
-              if (typeof value !== 'function') return value;
-              if (key === 'execute')
-                return async (...args: unknown[]) => {
-                  if (state.thrown === 0) {
-                    state.thrown++;
-                    throw Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), {
-                      errno: 1213,
-                      sqlState: '40001',
-                    });
-                  }
-
-                  return value.apply(object, args);
-                };
-
-              return (...args: unknown[]) => {
-                const result = value.apply(object, args);
-
-                return typeof result === 'object' && result !== null ? wrap(result) : result;
-              };
-            },
-          });
-        const proxied: Connections = new Proxy(connections, {
-          get(object, key) {
-            const value = Reflect.get(object, key);
-
-            if (typeof value !== 'function') return value;
-            if (key === 'get')
-              return (...args: unknown[]) => {
-                const database = value.apply(object, args);
-
-                return new Proxy(database, {
-                  get(handle, name) {
-                    const member = Reflect.get(handle, name);
-
-                    return name === 'deleteFrom'
-                      ? (...rest: unknown[]) => wrap(member.apply(handle, rest))
-                      : typeof member === 'function'
-                        ? member.bind(handle)
-                        : member;
-                  },
-                });
-              };
-
-            return value.bind(object);
-          },
-        });
-
-        return { proxied, state };
-      };
       const accounts = async () => {
         const store = new DatabaseSignIns(connections, clock);
 
@@ -1068,6 +1069,153 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
         await unmanaged.destroy();
         await fresh.drop();
       }
+    });
+
+    // A delete of `user_id = ?` can scan the whole table when the account owns most of it, and then locks every row of other accounts and the end of the table until the commit of
+    // the transaction of the app. revokeAll() locks the account's tokens through the index and deletes them one by one by their id.
+    it("leaves another account's tokens and new tokens unlocked while a transaction of the app that called revokeAll() of an account that owns most of the table is still open", async () => {
+      // The index the foreign key of the kit's migration gives the table on MySQL; the fixture has no foreign key.
+      await sql`create index personal_access_tokens_user_id_index on personal_access_tokens (user_id)`.execute(db());
+      await sql`delete from personal_access_tokens`.execute(db());
+
+      try {
+        const config = { tokenPrefix: 'marmeon_' } as never;
+        const tokens = new DatabaseAccessTokens(connections, config, clock);
+
+        for (let n = 0; n < 30; n++) await tokens.create(1, 'CI', { abilities: ['*'], expiresIn: null });
+        const theirs = (await tokens.create(2, 'CI', { abilities: ['*'], expiresIn: null })).token;
+
+        await tokens.create(2, 'CI', { abilities: ['*'], expiresIn: null });
+        await sql`analyze table personal_access_tokens`.execute(db());
+        // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+        const explain = async (statement: string) =>
+          (await sql<{ type: string; key: string | null }>`explain format=traditional ${sql.raw(statement)}`.execute(db()))
+            .rows[0];
+        const message =
+          "These statistics no longer make the server leave the account's index for a delete of its tokens, so the test lacks the state the danger needs and must be rebuilt.";
+
+        expect((await explain('delete from personal_access_tokens where user_id = 1'))?.type, message).toBe('ALL');
+        expect(
+          (await explain('select id from personal_access_tokens where user_id = 1 order by id for update'))?.key,
+          message,
+        ).toBe('personal_access_tokens_user_id_index');
+        const options = connections.options() as { url: string };
+        const second = new Connections({
+          connections: { default: { driver: 'mysql', url: options.url, poolMax: 1 } },
+          root: '/',
+          logger: silent,
+        });
+
+        try {
+          await connections.transaction(
+            async () => {
+              expect(await tokens.revokeAll(1)).toBe(30);
+
+              // One transaction pins one connection, so the timeout is the one of these statements: a lock held by the first transaction ends it with errno 1205 after a second.
+              await second.transaction(async () => {
+                await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+                const other = new DatabaseAccessTokens(second, config, clock);
+
+                await other.touch(theirs);
+                await other.create(3, 'CI', { abilities: ['*'], expiresIn: null });
+              });
+            },
+            { isolationLevel: 'repeatable read' },
+          );
+        } finally {
+          await second.destroy();
+        }
+
+        expect((await tokens.list(1)).length).toBe(0);
+        expect((await tokens.list(2)).length).toBe(2);
+        expect((await tokens.list(3)).length).toBe(1);
+      } finally {
+        await sql`drop index personal_access_tokens_user_id_index on personal_access_tokens`.execute(db());
+        await sql`delete from personal_access_tokens`.execute(db());
+      }
+    }, 30_000);
+
+    // The covering read locks with the gaps next to the account's index entries at REPEATABLE READ: a token for the account that another connection inserts waits for the commit.
+    it('makes a new token of the account wait while a repeatable-read transaction of the app that called revokeAll() is still open', async () => {
+      // The index the foreign key of the kit's migration gives the table on MySQL; the fixture has no foreign key.
+      await sql`create index personal_access_tokens_user_id_index on personal_access_tokens (user_id)`.execute(db());
+      await sql`delete from personal_access_tokens`.execute(db());
+
+      try {
+        const config = { tokenPrefix: 'marmeon_' } as never;
+        const tokens = new DatabaseAccessTokens(connections, config, clock);
+
+        for (let n = 0; n < 3; n++) await tokens.create(1, 'CI', { abilities: ['*'], expiresIn: null });
+        await tokens.create(2, 'CI', { abilities: ['*'], expiresIn: null });
+        const options = connections.options() as { url: string };
+        const second = new Connections({
+          connections: { default: { driver: 'mysql', url: options.url, poolMax: 1 } },
+          root: '/',
+          logger: silent,
+        });
+
+        try {
+          await connections.transaction(
+            async () => {
+              expect(await tokens.revokeAll(1)).toBe(3);
+
+              // One transaction pins one connection, so the timeout is the one of these statements: a lock held by the first transaction ends the insert with errno 1205 after a second.
+              await expect(
+                second.transaction(async () => {
+                  await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+                  await new DatabaseAccessTokens(second, config, clock).create(1, 'CI', { abilities: ['*'], expiresIn: null });
+                }),
+              ).rejects.toMatchObject({ errno: 1205 });
+            },
+            { isolationLevel: 'repeatable read' },
+          );
+        } finally {
+          await second.destroy();
+        }
+
+        expect(await tokens.list(1)).toEqual([]);
+        expect(await tokens.list(2)).toHaveLength(1);
+      } finally {
+        await sql`drop index personal_access_tokens_user_id_index on personal_access_tokens`.execute(db());
+        await sql`delete from personal_access_tokens`.execute(db());
+      }
+    }, 30_000);
+
+    // The deadlock error is the one the driver throws, from the first delete of the account's tokens: InnoDB does not promise which side of a real deadlock it picks.
+    describe("when InnoDB picks the end of the account's tokens as the deadlock victim", () => {
+      const tokensOfTwo = async () => {
+        const tokens = new DatabaseAccessTokens(connections, { tokenPrefix: 'marmeon_' } as never, clock);
+
+        await sql`delete from personal_access_tokens`.execute(db());
+        for (let n = 0; n < 3; n++) await tokens.create(1, 'CI', { abilities: ['*'], expiresIn: null });
+        await tokens.create(2, 'CI', { abilities: ['*'], expiresIn: null });
+      };
+      const remaining = async () =>
+        (await db().selectFrom('personal_access_tokens').select('user_id').execute()).map((row: { user_id: number | string }) =>
+          Number(row.user_id),
+        );
+
+      it('runs revokeAll() again where it owns its transaction, and answers the full count', async () => {
+        await tokensOfTwo();
+        const { proxied, state } = failingOnce();
+
+        expect(await new DatabaseAccessTokens(proxied, { tokenPrefix: 'marmeon_' } as never, clock).revokeAll(1)).toBe(3);
+        expect(state.thrown).toBe(1);
+        expect(await remaining()).toEqual([2]);
+      });
+
+      it('lets the deadlock error reach the caller of revokeAll() inside a transaction of the app, which is not run again', async () => {
+        await tokensOfTwo();
+        const { proxied, state } = failingOnce();
+
+        await expect(
+          connections.transaction(() =>
+            new DatabaseAccessTokens(proxied, { tokenPrefix: 'marmeon_' } as never, clock).revokeAll(1),
+          ),
+        ).rejects.toMatchObject({ errno: 1213 });
+        expect(state.thrown).toBe(1);
+        expect(await remaining()).toHaveLength(4);
+      });
     });
   });
 
