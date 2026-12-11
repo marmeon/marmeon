@@ -396,6 +396,7 @@ describe('an attempt that ends while the key is being freed', () => {
         connection: 'database',
         signal: lost.signal,
         started: async () => lost.abort(reason),
+        bookkeeping: () => {},
       }),
     ).rejects.toBe(reason);
     expect(ran).toEqual([]);

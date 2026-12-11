@@ -319,7 +319,7 @@ blocks the password change and "sign out other devices".
 
 A running request keeps its lock and renews it every third of `lock`. `lock`, 10 seconds by default, only sets how long the lock of a request that crashed, or whose process stopped, stays.
 
-When the cache cannot free the lock after the request, the answer stays as it is (not a 500), and the log gets a warning. The lock may stay for at most `lock` seconds. A blocked request of this session that comes meanwhile gets it once it has expired, or answers 423 when `wait` ends first.
+When freeing the lock after the request fails with an error, the answer stays as it is (not a 500), and the log gets a warning. The lock may stay for at most `lock` seconds. A blocked request of this session that comes meanwhile gets it once it has expired, or answers 423 when `wait` ends first. A store that does not answer holds back the answer for as long as it does not answer; the lock still ends after `lock` seconds, because the request stopped renewing it.
 
 A request that hangs holds its session's lock as long as the process lives. The other blocked requests of that session answer 423 after `wait`. No other session and no other route is affected.
 

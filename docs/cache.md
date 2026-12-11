@@ -229,7 +229,8 @@ release a lock that a request took, given the lock's `owner`. The time to live m
 
 If freeing the lock fails after the callback of `get(callback)` or `block()` returned, for example because the store is
 unreachable, the call rejects with the error of the store although the callback ran, and the lock stays until its time is up. A
-callback that throws keeps its own error.
+callback that throws keeps its own error, and a failure to free the lock after it is dropped: the lock stays until its time
+is up, and nothing reports it, since a lock has no logger.
 
 A lock taken for work inside a transaction must go when the transaction rolls back. `afterRollback(() => lock.release())` of
 `@marmeon/database` does that, and the [transactions](transactions.md#after-a-rollback) page explains it.

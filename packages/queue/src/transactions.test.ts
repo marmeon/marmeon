@@ -784,11 +784,15 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     );
 
     if (prepared.kind !== 'ready') throw new Error(prepared.kind);
-    await container
-      .make(Connections)
-      .transaction(() =>
-        runner.run(prepared, { attempt: 1, queue: 'default', connection: 'test', signal: new AbortController().signal }),
-      );
+    await container.make(Connections).transaction(() =>
+      runner.run(prepared, {
+        attempt: 1,
+        queue: 'default',
+        connection: 'test',
+        signal: new AbortController().signal,
+        bookkeeping: () => {},
+      }),
+    );
     expect(application.seen.entries).toEqual([{ n: 1, found: false, inTransaction: false }]);
   });
 

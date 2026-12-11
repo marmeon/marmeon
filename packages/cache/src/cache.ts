@@ -181,7 +181,7 @@ export class Lock {
    * Tries once to take the lock. With `callback`: runs it while holding the lock, releases it afterwards and returns
    * `ok(its result)`, or `err({ kind: 'locked' })` without calling it when someone else holds the lock. When freeing the lock
    * fails after the callback returned, the call rejects with the store's error although the callback ran; a callback that
-   * throws keeps its own error. See `docs/cache.md#locks`.
+   * throws keeps its own error. Either way the lock then stays until it expires; after a callback that throws, nothing reports the failed release (a lock has no logger). See `docs/cache.md#locks`.
    */
   get(): Promise<boolean>;
   get<T>(callback: () => T | Promise<T>): Promise<Result<Awaited<T>, { kind: 'locked' }>>;
@@ -198,7 +198,7 @@ export class Lock {
    * Waits up to `wait` (real time, polled every 250 ms) for the lock, runs `callback` while holding it, releases it afterwards and
    * returns `ok(its result)`. A lock that stays held gives `err({ kind: 'timeout' })` and the callback never runs. To try once, use `get()`.
    * When freeing the lock fails after the callback returned, the call rejects with the store's error although the callback
-   * ran; a callback that throws keeps its own error. See `docs/cache.md#locks`.
+   * ran; a callback that throws keeps its own error. Either way the lock then stays until it expires; after a callback that throws, nothing reports the failed release (a lock has no logger). See `docs/cache.md#locks`.
    */
   async block<T>(wait: Duration, callback: () => T | Promise<T>): Promise<Result<Awaited<T>, { kind: 'timeout' }>> {
     if (typeof callback !== 'function')
