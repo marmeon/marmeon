@@ -179,7 +179,9 @@ export class Lock {
 
   /**
    * Tries once to take the lock. With `callback`: runs it while holding the lock, releases it afterwards and returns
-   * `ok(its result)`, or `err({ kind: 'locked' })` without calling it when someone else holds the lock. See `docs/cache.md#locks`.
+   * `ok(its result)`, or `err({ kind: 'locked' })` without calling it when someone else holds the lock. When freeing the lock
+   * fails after the callback returned, the call rejects with the store's error although the callback ran; a callback that
+   * throws keeps its own error. See `docs/cache.md#locks`.
    */
   get(): Promise<boolean>;
   get<T>(callback: () => T | Promise<T>): Promise<Result<Awaited<T>, { kind: 'locked' }>>;
@@ -188,27 +190,45 @@ export class Lock {
 
     if (!callback) return acquired;
     if (!acquired) return err({ kind: 'locked' });
-    try {
-      return ok(await callback());
-    } finally {
-      await this.release();
-    }
+
+    return ok(await this.#holding(callback));
   }
 
   /**
    * Waits up to `wait` (real time, polled every 250 ms) for the lock, runs `callback` while holding it, releases it afterwards and
    * returns `ok(its result)`. A lock that stays held gives `err({ kind: 'timeout' })` and the callback never runs. To try once, use `get()`.
-   * See `docs/cache.md#locks`.
+   * When freeing the lock fails after the callback returned, the call rejects with the store's error although the callback
+   * ran; a callback that throws keeps its own error. See `docs/cache.md#locks`.
    */
   async block<T>(wait: Duration, callback: () => T | Promise<T>): Promise<Result<Awaited<T>, { kind: 'timeout' }>> {
     if (typeof callback !== 'function')
       throw new TypeError(`block() takes a callback — to try once, use get() (lock "${this.name}").`);
     if (!(await waitForLock(this, wait))) return err({ kind: 'timeout' });
+
+    return ok(await this.#holding(callback));
+  }
+
+  /** Runs `callback` while the lock is held, then frees it. */
+  async #holding<T>(callback: () => T | Promise<T>): Promise<Awaited<T>> {
+    let result: Awaited<T>;
+
     try {
-      return ok(await callback());
-    } finally {
-      await this.release();
+      result = await callback();
+    } catch (error) {
+      // The error of the callback is the one to see; a lock the store does not free expires after `seconds`. A try/catch,
+      // not `.catch()`: a store whose `unlock` throws before it returns a promise would replace the error.
+      try {
+        await this.release();
+      } catch {
+        // dropped on purpose, see above
+      }
+
+      throw error;
     }
+
+    await this.release();
+
+    return result;
   }
 
   /** Frees the lock if this owner still holds it — after it expired and another took it, never. Whether it did. */
