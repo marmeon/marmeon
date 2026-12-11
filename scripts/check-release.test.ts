@@ -1783,6 +1783,15 @@ describe('checkWorkflow — the release run', () => {
   });
 
   describe('the build job: the guard and the release commit', () => {
+    it('does not take a line of a heredoc for the guard step', () => {
+      const heredoc =
+        "      - id: guard\n        run: |\n          cat <<'EOF'\n          run: node scripts/release-guard.ts\n          EOF\n";
+
+      expect(problemsOf(mutated(guardStep, heredoc))).toContain(
+        'the job "build" has no one step with the id "guard" that runs exactly `node scripts/release-guard.ts`',
+      );
+    });
+
     it('wants the guard step', () => {
       expect(problemsOf(mutated(guardStep, ''))).toContain('has no step "node scripts/release-guard.ts" with the id "guard"');
       expect(problemsOf(mutated(guardStep, '      - run: node scripts/release-guard.ts\n'))).toContain(
@@ -3447,6 +3456,25 @@ describe('checkWorkflow — the release run', () => {
         'release.yml: step 4 of the job "build" has an "env" — only the step with the id "pack" has one, a variable here reaches the build',
       ],
       [
+        'refuses a guard step that only holds the line in a heredoc',
+        swap(
+          guardStep,
+          "      - id: guard\n        run: |\n          cat <<'EOF'\n          run: node scripts/release-guard.ts\n          EOF\n",
+          'build',
+        ),
+        'release.yml: the job "build" has no one step with the id "guard" that runs exactly `node scripts/release-guard.ts`',
+      ],
+      [
+        'refuses a second step with the id guard',
+        swap(guardStep, `${guardStep}      - id: guard\n        run: echo hi\n`, 'build'),
+        'release.yml: the job "build" has no one step with the id "guard" that runs exactly `node scripts/release-guard.ts`',
+      ],
+      [
+        'refuses the guard as a block',
+        swap(guardStep, '      - id: guard\n        run: |\n          node scripts/release-guard.ts\n', 'build'),
+        'release.yml: the guard step of the job "build" has a "run" that is a block (run: |)',
+      ],
+      [
         'refuses another artifact path for the upload',
         swap(
           '          path: ${{ runner.temp }}/tarballs\n          retention-days',
@@ -4238,6 +4266,22 @@ describe('checkCiWorkflow — the pins of ci.yml', () => {
           '      - run: pnpm install --frozen-lockfile\n        continue-on-error: true\n',
         ),
         'ci.yml: step 6 of the job "check" has "continue-on-error" — only name, id, if, uses, with, env, run: a step key such as shell, working-directory, continue-on-error or timeout-minutes would change how the step runs or whether it runs at all',
+      ],
+      [
+        'an env on a cache restore',
+        mutated(
+          '          restore-keys: pnpm-store-${{ runner.os }}-\n',
+          '          restore-keys: pnpm-store-${{ runner.os }}-\n        env:\n          NODE_OPTIONS: --require ./x.js\n',
+        ),
+        'ci.yml: step 5 of the job "check" uses an action and has an "env" — the action runs with the env of its step: NODE_OPTIONS would change the Node it runs on, an INPUT_* variable would replace an input the file does not show',
+      ],
+      [
+        'an INPUT_ variable on the setup of Node',
+        mutated(
+          '          package-manager-cache: false\n',
+          '          package-manager-cache: false\n        env:\n          INPUT_CACHE: pnpm\n',
+        ),
+        'ci.yml: step 3 of the job "check" uses an action and has an "env" — the action runs with the env of its step: NODE_OPTIONS would change the Node it runs on, an INPUT_* variable would replace an input the file does not show',
       ],
       [
         'an action that nobody listed',
@@ -6556,6 +6600,10 @@ describe('readWorkflow — the subset of YAML the rules read', () => {
     expect(entryOf(tree, 'next')).toMatchObject({ line: 17 });
   });
 
+  it('reads a block that starts after lines of spaces no deeper than its first line', () => {
+    expect(entryOf(stepOf('run: |\n          \n\n          a\n'), 'run')).toMatchObject({ block: true, raw: '\n\na' });
+  });
+
   it('reads a block with the keep indicator', () => {
     expect(entryOf(stepOf('run: |+\n          a\n'), 'run')).toMatchObject({ block: true, raw: 'a' });
   });
@@ -6611,6 +6659,18 @@ describe('readWorkflow — the subset of YAML the rules read', () => {
     ['an empty block scalar', 'a: 1\nrun: |\nb: 1\n', 2, 'an empty block scalar'],
     ['a block line less deep than its first', 'run: |\n    a\n  b\n', 3, 'a block scalar line less indented than its first line'],
     ['an unclosed quote', "a: 'x\n", 1, shown("'x")],
+    [
+      'a line of spaces before the first line of a block that is deeper than it',
+      'run: |\n      \n    a\n',
+      2,
+      'a line of spaces before the first line of a block scalar that is deeper than that first line',
+    ],
+    [
+      'a line of spaces deeper than the first line of an options block',
+      'options: >-\n        \n  --a\n',
+      2,
+      'a line of spaces before the first line of a block scalar that is deeper than that first line',
+    ],
     ['no key at all', '\n# only a comment\n', 1, 'a file with no key'],
     ['an indented first line', '  a: 1\n', 1, 'the file does not start in column 0'],
   ])('refuses %s with its line and reason', (_name, text, line, reason) => {

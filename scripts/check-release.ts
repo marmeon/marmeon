@@ -936,6 +936,16 @@ export function releaseTreeProblems(where: string, tree: YamlMap, nvmrc: string 
     );
 
     const steps = stepListOf('build', build, true);
+    const guards = steps.filter((step) => valueOf(step.entries.get('id')) === 'guard');
+
+    if (guards.length !== 1 || (scriptOf(guards[0]!) ?? []).join('\n') !== 'node scripts/release-guard.ts')
+      problems.push(
+        `${where}: the job "build" has no one step with the id "guard" that runs exactly \`node scripts/release-guard.ts\` — it picks the release commit and refuses a version that is tagged or on npm; a line of that text inside another script is no step`,
+      );
+    else if (guards[0]!.entries.get('run')?.kind === 'scalar' && (guards[0]!.entries.get('run') as YamlScalar).block)
+      problems.push(
+        `${where}: the guard step of the job "build" has a "run" that is a block (run: |) — it is the one line \`run: node scripts/release-guard.ts\``,
+      );
 
     for (const [index, step] of steps.entries()) {
       const stepWhat = `step ${index + 1} of the job "build"`;
@@ -2134,7 +2144,7 @@ interface ActionRules {
   readonly setupNodeMessage: string;
   /** The message for a cache save that is not main-only (`ci.yml`); without it the cache actions are not allowed. */
   readonly cache?: { readonly saveMessage: string };
-  /** The env a step may have, as written; without it a step's env is not held to a list (`ci.yml`). */
+  /** The env a step may have, as written; without it a step that runs a script has an env that is not held to a list, and a step that uses an action has none (`ci.yml`). */
   readonly env?: Readonly<Record<string, string>>;
 }
 
@@ -2157,6 +2167,10 @@ function actionStepProblems(r: TreeRules, where: string, name: string, job: Yaml
         r.mapAt(`the env of ${what}`, step, 'env', 'the step reads exactly these variables'),
         rules.env,
         'a variable such as NODE_OPTIONS would change what the step runs, and the step has exactly these variables',
+      );
+    if (rules.env === undefined && step.entries.has('env') && step.entries.has('uses'))
+      r.problems.push(
+        `${where}: ${what} uses an action and has an "env" — the action runs with the env of its step: NODE_OPTIONS would change the Node it runs on, an INPUT_* variable would replace an input the file does not show`,
       );
     const action = actionOf(step);
 
@@ -2442,18 +2456,50 @@ const CI_EXPRESSIONS = [
 ];
 
 /**
+ * The `${{ … }}` of a text (each up to the first `}}` after it) and the text without them. Found with `indexOf`: a text of many `${{`
+ * and no `}}` is read once, not once per `${{`; from the first `${{` without a closing `}}` on, nothing more is cut out.
+ */
+function splitExpressions(text: string): { expressions: string[]; rest: string } {
+  const expressions: string[] = [];
+  let rest = '';
+  let at = 0;
+
+  for (let from = text.indexOf('${{'); from >= 0; from = text.indexOf('${{', at)) {
+    const end = text.indexOf('}}', from + 3);
+
+    if (end < 0) break;
+    rest += text.slice(at, from);
+    expressions.push(text.slice(from, end + 2));
+    at = end + 2;
+  }
+
+  return { expressions, rest: rest + text.slice(at) };
+}
+
+/**
  * Every `${{ … }}` of a scalar of the tree that is none of the {@link CI_EXPRESSIONS}, with the line of the scalar; `expression` is
  * `undefined` for a `${{` that has no closing `}}` (reachable only in a block scalar).
  */
 function foreignExpressions(node: YamlNode): { expression: string | undefined; line: number }[] {
   if (node.kind === 'list') return node.items.flatMap(foreignExpressions);
   if (node.kind === 'map') return [...node.entries.values()].flatMap(foreignExpressions);
-  const found = [...node.raw.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((match) => match[1]!.trim());
-  const open = node.raw.split('${{').length - 1 > found.length ? [undefined] : [];
+  const found: (string | undefined)[] = [];
 
-  return [...found.filter((expression) => !CI_EXPRESSIONS.some((allowed) => allowed.test(expression))), ...open].map(
-    (expression) => ({ expression, line: node.line }),
-  );
+  for (let from = node.raw.indexOf('${{'); from >= 0;) {
+    const end = node.raw.indexOf('}}', from + 3);
+
+    if (end < 0) {
+      found.push(undefined);
+      break;
+    }
+
+    found.push(node.raw.slice(from + 3, end).trim());
+    from = node.raw.indexOf('${{', end + 2);
+  }
+
+  return found
+    .filter((expression) => expression === undefined || !CI_EXPRESSIONS.some((allowed) => allowed.test(expression)))
+    .map((expression) => ({ expression, line: node.line }));
 }
 
 /** The jobs of `ci.yml` that have a matrix, and the one dimension of it. */
@@ -3053,7 +3099,7 @@ export function checkLabelWorkflow(repository: string): string[] {
   }
 
   const wanted = CATEGORIES.map((category) => category.label).join(' ');
-  const listed = /^\s+CATEGORIES:\s*(.*?)\s*$/m.exec(keys)?.[1];
+  const listed = /^\s+CATEGORIES:[ \t]*(.*)$/m.exec(keys)?.[1]?.trimEnd();
 
   if (typeof refusal === 'string' && listed !== wanted)
     problems.push(`${where}: CATEGORIES is "${listed ?? ''}", release-rules.ts has "${wanted}" — one list, in the same order`);
@@ -3191,7 +3237,7 @@ export function checkCanaryWorkflow(repository: string): string[] {
   }
 
   // The only value an expression may carry is a step's output (the resolved version); `github`, `env`, `runner` … stay out.
-  for (const [expression] of code.matchAll(/\$\{\{[\s\S]*?\}\}/g)) {
+  for (const expression of splitExpressions(code).expressions) {
     if (!/^\$\{\{\s*steps\.[\w-]+\.outputs\.[\w-]+\s*\}\}$/.test(expression))
       problems.push(`${where}: the expression "${expression}" — only \${{ steps.<id>.outputs.<name> }} is allowed`);
   }
@@ -3407,7 +3453,13 @@ const SINGLE_QUOTED = /^'(?:[^']|'')*'$/;
 
 const indentOf = (line: string): number => line.length - line.replace(/^ +/, '').length;
 /** A line's text without its indent and trailing spaces: ASCII spaces only, so a no-break space stays and fails the reader. */
-const textOf = (line: string): string => line.replace(/^ +/, '').replace(/ +$/, '');
+const textOf = (line: string): string => {
+  let end = line.length;
+
+  while (end > 0 && line[end - 1] === ' ') end--;
+
+  return line.slice(indentOf(line), Math.max(end, indentOf(line)));
+};
 const isItem = (text: string): boolean => text === '-' || text.startsWith('- ');
 
 /**
@@ -3416,7 +3468,7 @@ const isItem = (text: string): boolean => text === '-' || text.startsWith('- ');
  * `run: |` and `options: >-`. Everything else is refused with its line: a tab, a duplicate key (in any case), a line deeper than the
  * `key: value` before it, a line between two levels, a quoted key, an anchor, a tag, a flow mapping other than `{}`, a
  * double-quoted value, a document marker. So a rule never reads a workflow differently from the YAML parser that runs it. A blank
- * or comment line ({@link codeOf}) ends no map or list; a comment line less deep than a block scalar's body ends the block, as in YAML. The text of a tree that reads is also held to {@link textProblems}
+ * or comment line ({@link codeOf}) ends no map or list; a comment line less deep than a block scalar's body ends the block, as in YAML. A line of nothing but spaces before the first line of a block scalar may not be deeper than that line (YAML refuses the file). The text of a tree that reads is also held to {@link textProblems}
  * (line breaks and spaces YAML reads differently, a `#` that may not be a comment), `allowOptionsScalar` (true for `ci.yml` only) also allows the `options: >-` block scalars of its service containers. The caller passes
  * the text through {@link yamlText} first.
  *
@@ -3449,6 +3501,8 @@ export function readWorkflow(where: string, text: string, allowOptionsScalar = f
       const body: string[] = [];
       let indent: number | undefined;
       let at = index + 1;
+      /** The widest line of nothing but spaces before the first line of content, and where it is: YAML refuses a body less deep than it. */
+      let widest = { width: 0, at: 0 };
 
       for (; at < lines.length; at++) {
         const line = lines[at]!;
@@ -3458,6 +3512,8 @@ export function readWorkflow(where: string, text: string, allowOptionsScalar = f
           const depth = indentOf(original[at]!);
 
           if (!/^ *$/.test(original[at]!) && (indent === undefined ? depth <= column : depth < indent)) break;
+          if (indent === undefined && /^ *$/.test(original[at]!) && original[at]!.length > widest.width)
+            widest = { width: original[at]!.length, at };
           body.push('');
           continue;
         }
@@ -3465,6 +3521,8 @@ export function readWorkflow(where: string, text: string, allowOptionsScalar = f
         const depth = indentOf(line);
 
         if (depth <= column) break;
+        if (indent === undefined && widest.width > depth)
+          refuse(widest.at, 'a line of spaces before the first line of a block scalar that is deeper than that first line');
         indent ??= depth;
 
         if (depth < indent) refuse(at, 'a block scalar line less indented than its first line');
@@ -3763,12 +3821,7 @@ function commentProblems(where: string, text: string, options: boolean): string[
       ];
     if (rest.startsWith('[') && !/^\[[\w.-]+(?:, [\w.-]+)*\]$/.test(rest))
       return [`${at}: a "[" value that is no list of plain words — a flow sequence could hold a key the checks do not read`];
-    if (
-      rest
-        .replace(/\$\{\{.*?\}\}/g, '')
-        .replaceAll('{}', '')
-        .includes('{')
-    )
+    if (splitExpressions(rest).rest.replaceAll('{}', '').includes('{'))
       return [`${at}: a "{" in a value outside "\${{ … }}" and "{}" — a flow mapping could hold a key the checks do not read`];
     if (comment && !/^ *(?:- )?[\w-]+: [\w./@:-]+[ \t]*$/.test(code))
       return [
@@ -3931,7 +3984,7 @@ export function checkCodeqlWorkflow(repository: string): string[] {
 
   if (/^\s*(?:container|services)\s*:/m.test(code))
     problems.push(`${where}: "container:" or "services:" — the job runs on the runner itself, in no image nobody pinned`);
-  if (/(?:^|[\s:{[,-])[&*][\w-]+/m.test(code.replace(/\$\{\{[\s\S]*?\}\}/g, '').replace(/'[^'\n]*'|"[^"\n]*"/g, ''))) {
+  if (/(?:^|[\s:{[,-])[&*][\w-]+/m.test(splitExpressions(code).rest.replace(/'[^'\n]*'|"[^"\n]*"/g, ''))) {
     problems.push(`${where}: a YAML anchor or alias — it could hide a step or an input from this check`);
   }
 
