@@ -96,7 +96,10 @@ export type ActionSubmitOptions<N extends string, RequiresParams extends boolean
      * on what reloads goes in the same render the server's props land in; any other patch becomes the state.
      */
     reload?: ActionReload | readonly ActionReload[];
-    /** A newer call with the same key cancels this one (the last click of a toggle counts). Without one, calls run side by side. */
+    /**
+     * A newer call with the same key cancels this one (the last click of a toggle counts). The server may have run it already, so
+     * an autosave sends one save at a time instead (`docs/actions.md#a-stale-save`). Without one, calls run side by side.
+     */
     key?: string;
     /** `'visit'`: follow the controller's redirect afterwards. Default: report it (`{ kind: 'redirect' }`). */
     onRedirect?: 'visit';

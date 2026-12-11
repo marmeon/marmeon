@@ -342,8 +342,8 @@ with, as `useForm` does with its initial data, and do not follow the props while
 `onConflict` the same way: `{(form) => form.conflict && <p>{form.conflict.message}</p>}`. A form without JavaScript gets its
 input back with `old()`, and the page reads the conflict from its `_conflict` prop.
 
-An autosave is not a form visit: use an [action](actions.md#a-stale-save) with a `key`, which ends `conflict` instead of going
-back, and compare `current` with the draft.
+An autosave is not a form visit: use an [action](actions.md#a-stale-save) that sends one save at a time. It ends `conflict`
+instead of going back, and the page compares `current` with the draft.
 
 ## Unsaved changes
 
