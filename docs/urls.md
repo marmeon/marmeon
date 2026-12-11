@@ -182,6 +182,23 @@ export function Menu() {
 `<Link route={entry.route}>` with a name the build cannot work out from the code fails it: a prop, a parameter, a field of an object built
 at run time. Literals, conditionals of literals and `const` bindings, including the members of an `as const` object or array, are read.
 
+One component that serves two routes keeps one `as const` object, keyed by a prop, and indexes it with the prop's value:
+
+```tsx title="modules/notes/components/NoteButton.tsx"
+import { useAction } from '@marmeon/react';
+
+const ROUTES = { pin: 'notes.pin', archive: 'notes.archive' } as const;
+
+export function NoteButton({ kind }: { kind: 'pin' | 'archive' }) {
+  const action = useAction(ROUTES[kind]);
+  return <button onClick={() => action.submit({ params: { note: 1 } })}>{kind}</button>;
+}
+```
+
+Both names reach the manifest. A nested object such as `ROUTES[kind].pin` is not read and fails the build with `route names sent to the
+browser must be written out: …`. The hook takes the union of both names, so the compiler does not check the `params` against one route: the
+router does at run time. A name typed `string` does not compile, and a name the build cannot trace to literals fails the build.
+
 A route the manifest lacks at run time throws `[marmeon:C2]`, followed in development by the reason. The
 [error handling](errors.md#error-codes) page lists these codes.
 

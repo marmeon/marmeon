@@ -80,7 +80,13 @@ type ParamsOption<N extends string, RequiresParams extends boolean> = RequiresPa
   ? { params: BrowserParamsOf<N> }
   : { params?: BrowserParamsOf<N> };
 
-type QueryOption<N extends string> = MethodOf<N> extends 'get' ? { query?: QueryParams<N> } : { query?: never };
+// No generated entry (a package's own type check): the method is unknown, so any query goes, as `ActionBodyOf` takes any fields.
+type QueryOption<N extends string> =
+  string extends MethodOf<N>
+    ? { query?: QueryParams<N> }
+    : MethodOf<N> extends 'get'
+      ? { query?: QueryParams<N> }
+      : { query?: never };
 
 /** What one call of an action sends, and what it does on screen meanwhile and afterwards. */
 export type ActionSubmitOptions<N extends string, RequiresParams extends boolean = false> = DataOption<N> &

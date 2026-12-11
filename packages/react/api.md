@@ -901,7 +901,9 @@ type PropsOf<T> = T extends {
 // QueryFieldsOf
 type QueryFieldsOf<N extends string> = [RouteQueryOf<N>] extends [never] ? {} : RouteQueryOf<N>;
 // QueryOption
-type QueryOption<N extends string> = MethodOf<N> extends 'get' ? {
+type QueryOption<N extends string> = string extends MethodOf<N> ? {
+    query?: QueryParams<N>;
+} : MethodOf<N> extends 'get' ? {
     query?: QueryParams<N>;
 } : {
     query?: never;

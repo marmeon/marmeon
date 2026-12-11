@@ -14,6 +14,7 @@ export function Actions() {
   const remove = useAction('user-profile.links.destroy');
   const add = useAction('user-profile.links.store', { user: 1 });
   const revoke = useAction('auth.tokens.destroy');
+  const template = useAction('members.import.template');
 
   async function typed() {
     // The answer is typed by the controller: `this.json({ revoked: id })` → `data: { revoked: number }`.
@@ -50,6 +51,11 @@ export function Actions() {
     // (or it is a GET: pass `query`)"'.
     // @ts-expect-error
     await revoke.submit({ params: { token: 1 }, data: { name: 'x' } });
+    // Type '{ page: number; }' is not assignable to type 'undefined'.
+    // @ts-expect-error
+    await revoke.submit({ params: { token: 1 }, query: { page: 2 } });
+    // A GET takes `query` (a route without a query schema: any `Query`).
+    await template.submit({ query: { page: 2 } });
     // Property 'params' is missing in type '{}' but required in type '{ params: { link: Param; user: Param; }; }'.
     // @ts-expect-error
     await remove.submit({});
