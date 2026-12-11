@@ -16,6 +16,8 @@ import type { Feature } from './feature.ts';
 import { layers, type LayerStack } from './features/layers.ts';
 import { prefetch } from './features/prefetch.ts';
 import { loadLayers, loadPrefetch } from './lazy.ts';
+import { actionHost } from './action-host.ts';
+import { defineFeature } from './feature.ts';
 
 /** A layer's page object, as the server answers `this.view(…).layer({ base })`. */
 const layer = (
@@ -107,6 +109,20 @@ describe.each(PATHS)('layers on the %s path', (path) => {
       // Over /people — not over its declared base /users/1: that is for deep links.
       expect(app.navigator.page.component).toBe('users/People');
       expect(app.layers()).toHaveLength(1);
+    });
+
+    // Guard: the messages fire at the layer's render, before `onSuccess`.
+    it('a layer’s answer fires its messages once the layer is on screen — before onSuccess', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+      const toast = { id: 'm', key: 'toast', data: { message: 'Saved.' } };
+
+      win.handler = () => pageResponse({ ...layer('/users/1/edit'), flash: [toast] as never });
+      const app = profile(win);
+      const order: string[] = [];
+
+      app.navigator.on('flash', (flash) => order.push(`flash ${flash.id}`));
+      await app.navigator.visit('/users/1/edit', { layer: true, onSuccess: () => order.push('success') });
+      expect(order).toEqual(['flash m', 'success']);
     });
 
     it('a layer request answered with a page (signed out: the login) shows that page — no layer', async () => {
@@ -368,6 +384,282 @@ describe.each(PATHS)('layers on the %s path', (path) => {
       expect(successes[0]).not.toHaveProperty('version');
       expect(successes[0]).toMatchObject({ component: 'users/Show' });
       expect(win.current.url).toBe(`${ORIGIN}/users/1`);
+    });
+
+    // Guard: the messages fire at the layer's render, before `onSuccess`.
+    it('closeLayer({ reload }) fires the close’s messages when the layer goes — not after the reload', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+      const toast = { id: 'm', key: 'toast', data: { message: 'Saved.' } };
+      let release!: () => void;
+      const reload = new Promise<void>((resolve) => (release = resolve));
+
+      win.handler = async (url, init) => {
+        if (init.method === 'PUT') {
+          return new Response(JSON.stringify({ close: { layers: 1, reload: ['profile'] }, flash: [toast] }), {
+            headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+          });
+        }
+
+        if (url.endsWith('/edit')) return pageResponse(layer('/users/1/edit'));
+        await reload;
+
+        return pageResponse(page('/users/1', { profile: { name: 'Grace' } }, 'users/Show'));
+      };
+
+      const app = boot(win, page('/users/1', { profile: { name: 'Ada' } }, 'users/Show'));
+      const fired: string[] = [];
+
+      app.navigator.on('flash', (flash) => fired.push(flash.id));
+      await app.navigator.visit('/users/1/edit', { layer: true });
+      const closing = app.layers()[0]!.visit('/users/1', { method: 'put', data: { name: 'Grace' } });
+
+      await tick();
+      expect(app.layers()).toEqual([]);
+      expect(fired).toEqual(['m']);
+      release();
+      await closing;
+      expect(fired).toEqual(['m']);
+    });
+
+    it('a layer that closes fires its messages once it is gone — an action ending meanwhile does not fire them over the layer', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+      const toast = (id: string) => ({ id, key: 'toast', data: { message: 'Saved.' } }) as never;
+
+      win.handler = (url, init) => {
+        if (init.method === 'PUT') {
+          return new Response(JSON.stringify({ close: { layers: 1 }, flash: [toast('m')] }), {
+            headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+          });
+        }
+
+        return pageResponse(layer('/users/1/edit'));
+      };
+
+      const app = boot(win, page('/users/1', { profile: { name: 'Ada' } }, 'users/Show'));
+      const fired: string[] = [];
+
+      app.navigator.on('flash', (flash) => fired.push(flash.id));
+      await app.navigator.visit('/users/1/edit', { layer: true });
+      const closing = app.layers()[0]!.visit('/users/1', { method: 'put', data: { name: 'Grace' } });
+
+      // The response is read, the browser has not gone back yet: the layer is still on screen.
+      for (let step = 0; step < 20; step++) await Promise.resolve();
+      expect(app.layers()).toHaveLength(1);
+      expect(win.requests.at(-1)!.method).toBe('PUT');
+      actionHost(app.navigator.use(defineFeature('test-core', (host) => host))).flash([toast('a')]);
+      expect(fired).toEqual([]);
+      await tick();
+      expect(app.layers()).toEqual([]);
+      // The close's message first (at the render that removes the layer), the action's once the visit is over.
+      expect(fired).toEqual(['m', 'a']);
+      await closing;
+      expect(fired).toEqual(['m', 'a']);
+    });
+
+    it('a layer answer beyond the depth limit, shown as a page, fires its messages before onSuccess', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+      const toast = { id: 'm', key: 'toast', data: { message: 'Saved.' } } as never;
+      let n = 0;
+
+      win.handler = () =>
+        pageResponse({ ...layer(`/step/${++n}`, {}, `steps/Step${n}`), ...(n > MAX_LAYER_DEPTH ? { flash: [toast] } : {}) });
+      const app = profile(win);
+      const order: string[] = [];
+
+      app.navigator.on('flash', (flash) => order.push(`flash ${flash.id}`));
+      await app.navigator.visit('/step', { layer: true });
+      for (let depth = 2; depth <= MAX_LAYER_DEPTH; depth++) await app.layers().at(-1)!.visit('/step');
+      await app
+        .layers()
+        .at(-1)!
+        .visit('/step', { onSuccess: () => order.push('success') });
+      expect(app.layers()).toEqual([]);
+      expect(order).toEqual(['flash m', 'success']);
+    });
+
+    it('a layer’s revalidation that does not land does not fire what waits for a visit under way', async () => {
+      const win = new FakeWindow(`${ORIGIN}/users/1`);
+      let open!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => (open = resolve));
+
+      win.handler = (url) => (url.endsWith('/c') ? pending : pageResponse(layer('/users/1/edit')));
+      const app = boot(win, page('/users/1', {}, 'users/Show'));
+      const fired: string[] = [];
+      const core = app.navigator.use(defineFeature('test-core', (host) => host));
+      const stack = app.navigator.use(layers);
+
+      app.navigator.on('flash', (flash) => fired.push(`${flash.id} on ${app.visible().url}`));
+      await app.navigator.visit('/users/1/edit', { layer: true });
+      core.inbox.push({ id: 'm1', key: 'toast', data: { message: 'Saved.' } } as never);
+      const visiting = app.navigator.visit('/c');
+      const cancelled = new AbortController();
+
+      cancelled.abort();
+      await settle();
+      expect(await stack.revalidate(stack.controls[0]!, {}, new Set(), cancelled.signal)).toBe(false);
+      expect(fired).toEqual([]);
+      open(pageResponse(page('/c')));
+      await visiting;
+      expect(fired).toEqual(['m1 on /c']);
+    });
+
+    describe('the messages of an answer fire at the render that shows it', () => {
+      const toast = (id: string) => ({ id, key: 'toast', data: { message: 'Saved.' } }) as never;
+      const closing = (flash: string) =>
+        new Response(JSON.stringify({ close: { layers: 1 }, flash: [toast(flash)] }), {
+          headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+        });
+
+      it('a layer form that stays in the layer fires its messages once the layer shows the answer — before onSuccess', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+        win.handler = (_url, init) =>
+          pageResponse(
+            init.method === 'PUT' ? { ...layer('/users/1/edit', { step: 2 }), flash: [toast('m')] } : layer('/users/1/edit'),
+          );
+        const app = profile(win);
+        const order: string[] = [];
+
+        app.navigator.on('flash', (flash) => order.push(`flash ${flash.id}`));
+        await app.navigator.visit('/users/1/edit', { layer: true });
+        await app.layers()[0]!.visit('/users/1/edit', {
+          method: 'put',
+          data: { name: 'Grace' },
+          onSuccess: () => order.push('success'),
+        });
+        expect(app.layers()[0]!.page.props).toEqual({ step: 2 });
+        expect(order).toEqual(['flash m', 'success']);
+      });
+
+      it('a layer closed in place (no Back: a deep link’s layer) fires the close’s messages once it is gone — before onSuccess', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1/edit`);
+
+        win.handler = () => closing('m');
+        const app = boot(
+          win,
+          { ...page('/users/1', { name: 'Ada' }, 'users/Show'), layers: [layer('/users/1/edit')] },
+          { features: [layers] },
+        );
+        const order: string[] = [];
+
+        app.navigator.on('flash', (flash) => order.push(`flash ${flash.id} with ${app.layers().length} layers`));
+        await app.layers()[0]!.visit('/users/1', { method: 'put', data: {}, onSuccess: () => order.push('success') });
+        expect(order).toEqual(['flash m with 0 layers', 'success']);
+      });
+
+      it('a reload of the page under a layer fires its messages once it is on screen — before onSuccess', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+        win.handler = (url) =>
+          pageResponse(
+            url.endsWith('/edit')
+              ? layer('/users/1/edit')
+              : { ...page('/users/1', { activity: ['new'] }, 'users/Show'), flash: [toast('m')] },
+          );
+        const app = profile(win);
+        const order: string[] = [];
+
+        app.navigator.on('flash', (flash) => order.push(`flash ${flash.id}`));
+        await app.navigator.visit('/users/1/edit', { layer: true });
+        await app.navigator.reload({ only: ['activity'], onSuccess: () => order.push('success') });
+        expect(app.navigator.page.props).toMatchObject({ activity: ['new'] });
+        expect(order).toEqual(['flash m', 'success']);
+      });
+
+      it('Forward to a layer that is no more in memory fires the messages of the server’s answer at its render — while the request is still under way', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1`);
+        let version = 0;
+
+        win.handler = () => {
+          version += 1;
+
+          return pageResponse(version === 1 ? layer('/users/1/edit') : { ...layer('/users/1/edit'), flash: [toast('m')] });
+        };
+
+        const app = profile(win);
+        const order: string[] = [];
+
+        app.navigator.on('flash', (flash) =>
+          order.push(`flash ${flash.id} ${app.navigator.visiting === undefined ? 'after' : 'during'} the request`),
+        );
+        await app.navigator.visit('/users/1/edit', { layer: true });
+        await app.layers()[0]!.close();
+        win.forward();
+        await tick();
+        await tick();
+        expect(app.layers()).toHaveLength(1);
+        expect(order).toEqual(['flash m during the request']);
+      });
+
+      it('Forward to a layer entry that is no more in memory, answered with a plain page (signed out), fires the messages while the request is under way', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1`);
+        let version = 0;
+
+        win.handler = () => {
+          version += 1;
+
+          return pageResponse(
+            version === 1 ? layer('/users/1/edit') : { ...page('/login', {}, 'auth/Login'), flash: [toast('m')] },
+          );
+        };
+
+        const app = profile(win);
+        const order: string[] = [];
+
+        app.navigator.on('flash', (flash) =>
+          order.push(`flash ${flash.id} ${app.navigator.visiting === undefined ? 'after' : 'during'} the request`),
+        );
+        await app.navigator.visit('/users/1/edit', { layer: true });
+        await app.layers()[0]!.close();
+        win.forward();
+        await tick();
+        await tick();
+        expect(app.layers()).toEqual([]);
+        expect(app.navigator.page.component).toBe('auth/Login');
+        expect(order).toEqual(['flash m during the request']);
+      });
+
+      it('a layer closed by the server with a reload: the reload’s own messages fire when it lands — not at the end of the visit', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+        win.handler = (url, init) => {
+          if (init.method === 'PUT') {
+            return new Response(JSON.stringify({ close: { layers: 1, reload: ['profile'] }, flash: [toast('m')] }), {
+              headers: { 'content-type': 'application/json', [LAYER_CLOSE_HEADER]: 'true' },
+            });
+          }
+
+          if (url.endsWith('/edit')) return pageResponse(layer('/users/1/edit'));
+
+          return pageResponse({ ...page('/users/1', { profile: { name: 'Grace' } }, 'users/Show'), flash: [toast('r')] });
+        };
+
+        const app = boot(win, page('/users/1', { profile: { name: 'Ada' } }, 'users/Show'));
+        const order: string[] = [];
+
+        app.navigator.on('flash', (flash) => order.push(`flash ${flash.id}`));
+        await app.navigator.visit('/users/1/edit', { layer: true });
+        await app.layers()[0]!.visit('/users/1', { method: 'put', data: {}, onSuccess: () => order.push('success') });
+        expect(order).toEqual(['flash m', 'flash r', 'success']);
+      });
+
+      it('a layer’s revalidation that does not land fires what waits in the inbox when no visit is under way', async () => {
+        const win = new FakeWindow(`${ORIGIN}/users/1`);
+
+        win.handler = () => pageResponse(layer('/users/1/edit'));
+        const app = boot(win, page('/users/1', {}, 'users/Show'));
+        const fired: string[] = [];
+        const core = app.navigator.use(defineFeature('test-core', (host) => host));
+        const stack = app.navigator.use(layers);
+        const cancelled = new AbortController();
+
+        app.navigator.on('flash', (flash) => fired.push(`${flash.id} on ${app.visible().url}`));
+        await app.navigator.visit('/users/1/edit', { layer: true });
+        core.inbox.push(toast('m1'));
+        cancelled.abort();
+        expect(await stack.revalidate(stack.controls[0]!, {}, new Set(), cancelled.signal)).toBe(false);
+        expect(fired).toEqual(['m1 on /users/1']);
+      });
     });
 
     it('closing the top of two reloads both beneath, the page first — what the closed layer changed shows on each', async () => {

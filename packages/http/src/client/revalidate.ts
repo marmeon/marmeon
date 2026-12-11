@@ -9,7 +9,7 @@ import type { ReloadSpec } from './optimistic.ts';
 import { partialReloadHeaders } from './request.ts';
 
 /** What a revalidation needs of the navigator. */
-export type RevalidateCore = LandCore & Pick<FeatureHost, 'fetchPage' | 'flushFlash'>;
+export type RevalidateCore = LandCore & Pick<FeatureHost, 'fetchPage' | 'flushFlashWhenIdle'>;
 
 /**
  * Reloads the page of entry `key` in the background and lands it there (on screen or in memory), `landed` running in the same
@@ -35,7 +35,7 @@ export async function revalidate(
 
   // Another page (signed out meanwhile: the login page) is not what was asked for.
   if (!loaded || signal.aborted || loaded.component !== base.component) {
-    core.flushFlash();
+    core.flushFlashWhenIdle();
 
     return false;
   }
@@ -43,7 +43,7 @@ export async function revalidate(
   const props = partial && spec.only ? pick(loaded.props, spec.only) : loaded.props;
   const merged = await land(core, key, base, { ...loaded, props }, { replace: !partial, reset: resetOf(spec), landed });
 
-  core.flushFlash();
+  core.flushFlashWhenIdle();
 
   return merged !== undefined;
 }

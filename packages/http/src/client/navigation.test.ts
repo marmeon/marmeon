@@ -7,6 +7,11 @@ import type { RegionOwner } from './owner.ts';
 import { pageInfo } from '../page-support.ts';
 import { prefetch } from './features/prefetch.ts';
 import { prefetchWith } from './lazy.ts';
+import { defineFeature } from './feature.ts';
+import { instant } from './features/instant.ts';
+import { revalidate } from './revalidate.ts';
+import { actionHost } from './action-host.ts';
+import { layers } from './features/layers.ts';
 
 describe.each(PATHS)('the navigator on the %s path', (path) => {
   beforeEach(() => void (FakeWindow.path = path));
@@ -425,6 +430,503 @@ describe.each(PATHS)('the navigator on the %s path', (path) => {
       held.get('/slow-c')!();
       await newer;
       expect(fired).toEqual(['m1']);
+    });
+
+    describe('what waits in the inbox fires with the page of the visit under way', () => {
+      const message = (id: string) => ({ id, key: 'toast', data: { message: 'Saved.' } });
+      const gate = () => {
+        let open!: (response: Response) => void;
+        let reject!: (cause: unknown) => void;
+        const promise = new Promise<Response>((resolve, fail) => ((open = resolve), (reject = fail)));
+
+        return { promise, open, reject };
+      };
+      /** Records each message with the page last shown. */
+
+      function watch(navigator: Navigator, shown: string[]) {
+        const fired: string[] = [];
+
+        navigator.on('flash', (flash) => fired.push(`${flash.id} on ${shown.at(-1) ?? '/start'}`));
+
+        return fired;
+      }
+
+      const reloadOf = (navigator: Navigator) => {
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+
+        return () => revalidate(core, core.key!, {}, new AbortController().signal);
+      };
+
+      /** `/slow-a` brings `m1` and finishes after `/c` (gated) took over: `m1` waits in the inbox for the visit to `/c`. */
+      async function stale({ visitFirst }: { visitFirst?: string } = {}) {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+        const answers = new Map<string, ReturnType<typeof gate>>();
+        const answer = (path: string) => (answers.has(path) ? answers.get(path)! : answers.set(path, gate()).get(path)!);
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (path === '/c') return answer('/c').promise;
+
+          return pageResponse(path === '/slow-a' ? { ...page(path), flash: [message('m1')] as never } : page(path));
+        };
+
+        const booted = slowBoot(win, page('/start'));
+        const fired = watch(booted.navigator, booted.shown);
+
+        booted.navigator.use(instant);
+        if (visitFirst) await booted.navigator.visit(visitFirst);
+        const older = booted.navigator.visit('/slow-a');
+
+        await settle();
+        const newer = booted.navigator.visit('/c');
+
+        await settle();
+        booted.held.get('/slow-a')!();
+        await older;
+        await settle();
+        expect(fired).toEqual([]);
+
+        return { ...booted, win, fired, newer, answer };
+      }
+
+      it('while a visit’s page is still being drawn, a revalidation ending meanwhile does not fire what waits for it', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          return pageResponse(path === '/slow-c' ? { ...page(path), flash: [message('m1')] as never } : page(path));
+        };
+
+        const { navigator, held, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+        const reload = reloadOf(navigator);
+        const visit = navigator.visit('/slow-c');
+
+        await settle();
+        expect(held.has('/slow-c')).toBe(true);
+        await reload();
+        expect(fired).toEqual([]);
+        held.get('/slow-c')!();
+        await visit;
+        expect(fired).toEqual(['m1 on /slow-c']);
+      });
+
+      it('a revalidation that lands on screen while a newer visit is under way does not fire what waits for that visit', async () => {
+        const { navigator, newer, answer, fired } = await stale();
+
+        await reloadOf(navigator)();
+        expect(fired).toEqual([]);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('an overtaken instant visit taking its placeholder down does not fire what waits for the newer visit', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+        const open = new Map<string, ReturnType<typeof gate>>();
+        const answer = (path: string) => open.get(path) ?? open.set(path, gate()).get(path)!;
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (path === '/b' || path === '/c') return answer(path).promise;
+
+          return pageResponse(path === '/slow-a' ? { ...page(path), flash: [message('m1')] as never } : page(path));
+        };
+
+        const { navigator, held, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+
+        navigator.use(instant);
+        const first = navigator.visit('/slow-a');
+
+        await settle();
+        const overtaken = navigator.visit('/b', { instant: { component: 'B' } });
+
+        await settle();
+        held.get('/slow-a')!();
+        await first;
+        await settle();
+        const newer = navigator.visit('/c');
+
+        await settle();
+        answer('/b').open(pageResponse(page('/b')));
+        await overtaken;
+        await settle();
+        expect(fired).toEqual([]);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('a background reload that lands while a visit is under way does not fire what waits for that visit', async () => {
+        const { navigator, newer, answer, fired } = await stale();
+
+        await navigator.reload({ async: true, only: ['x'] });
+        expect(fired).toEqual([]);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('what waits for a visit that then fails fires once on the page that stays — not before, not twice', async () => {
+        const { navigator, newer, answer, fired } = await stale();
+
+        await reloadOf(navigator)();
+        expect(fired).toEqual([]);
+        answer('/c').reject(new TypeError('offline'));
+        await newer;
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+      });
+
+      it('a layer still rendering holds its messages back — an action ending meanwhile does not fire them', async () => {
+        const win = new FakeWindow(`${ORIGIN}/slow-p`);
+        const toast = (id: string) => ({ id, key: 'toast', data: { message: 'Saved.' } }) as never;
+
+        win.handler = () =>
+          pageResponse({ ...page('/slow-p/edit'), layer: { key: 'users/Edit', base: '/slow-p' }, flash: [toast('m')] });
+        const { navigator, held, shown } = slowBoot(win, page('/slow-p'), { loadLayers: async () => layers });
+        const fired = watch(navigator, shown);
+        const opening = navigator.visit('/slow-p/edit', { layer: true });
+
+        await settle();
+        expect(held.has('/slow-p')).toBe(true);
+        actionHost(navigator.use(defineFeature('test-core', (host) => host))).flash([toast('a')]);
+        expect(fired).toEqual([]);
+        held.get('/slow-p')!();
+        await opening;
+        expect(fired.map((entry) => entry.split(' ')[0])).toEqual(['m', 'a']);
+      });
+
+      it('Back from memory while a visit waits for its answer and is not cancelled does not fire what waits for it', async () => {
+        const { navigator, newer, answer, fired, win } = await stale({ visitFirst: '/p' });
+        let own = false;
+
+        navigator.use(
+          defineFeature('test-own', (host) => {
+            host.on('own', () => own || undefined);
+
+            return host;
+          }),
+        );
+        own = true;
+        win.back();
+        await settle();
+        expect(fired).toEqual([]);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('Back to an entry no longer in memory fires the messages of the server’s answer right after its render — before the scroll is restored', async () => {
+        const win = new FakeWindow(`${ORIGIN}/a`);
+        let requests = 0;
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          requests += 1;
+
+          return pageResponse(path === '/a' ? { ...page(path), flash: [message('r')] as never } : page(path));
+        };
+
+        const { navigator } = boot(win, page('/a'), { cacheSize: 1 });
+
+        navigator.on('flash', (flash) => win.log.push(`flash ${flash.id}`));
+        await navigator.visit('/b');
+        await navigator.visit('/c');
+        const before = requests;
+
+        win.back();
+        await settle();
+        win.back();
+        await settle();
+        expect(requests).toBeGreaterThan(before);
+        const log = win.log.slice(win.log.lastIndexOf('render /a'));
+
+        expect(log.indexOf('render /a')).toBe(0);
+        expect(log.indexOf('flash r')).toBeGreaterThan(0);
+        expect(log.findIndex((entry) => entry.startsWith('scroll '))).toBeGreaterThan(log.indexOf('flash r'));
+        expect(log.filter((entry) => entry === 'flash r')).toHaveLength(1);
+      });
+
+      it('a visit fires its messages right after its page is drawn — before onSuccess, before the location is written', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+
+        win.handler = (url) => pageResponse({ ...page(new URL(url).pathname), flash: [message('m1')] as never });
+        const { navigator } = boot(win, page('/start'));
+        const order: string[] = [];
+
+        navigator.on('flash', (flash) => order.push(`${flash.id} at ${new URL(win.current.url).pathname}`));
+        await navigator.visit('/p', { onSuccess: () => order.push('success') });
+        expect(order).toEqual(['m1 at /start', 'success']);
+      });
+
+      /** A revalidation (no render of its own: the page is drawing) brings `m1` while Back draws the page from memory. */
+      async function backDrawing() {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          return pageResponse(path === '/start' ? { ...page(path), flash: [message('m1')] as never } : page(path));
+        };
+
+        const booted = slowBoot(win, page('/start'));
+        const fired = watch(booted.navigator, booted.shown);
+
+        booted.navigator.on('flash', (flash) => win.log.push(`flash ${flash.id}`));
+        await booted.navigator.visit('/p');
+        booted.hold.add('/start');
+        win.back();
+        await settle();
+        expect(booted.held.has('/start')).toBe(true);
+        const release = booted.held.get('/start')!;
+
+        await reloadOf(booted.navigator)();
+        expect(fired).toEqual([]);
+
+        return { ...booted, win, fired, release };
+      }
+
+      it('Back from memory fires what waited while it drew right after its render — before the scroll is restored', async () => {
+        const { release, win, fired } = await backDrawing();
+        const before = win.log.length;
+
+        release();
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+        const log = win.log.slice(before);
+
+        expect(log.indexOf('flash m1')).toBeGreaterThanOrEqual(0);
+        expect(log.findIndex((entry) => entry.startsWith('scroll '))).toBeGreaterThan(log.indexOf('flash m1'));
+      });
+
+      it('Back from memory landing while a newer visit waits for its answer does not fire what waits — the visit’s page does', async () => {
+        const { release, navigator, win, fired } = await backDrawing();
+
+        const open = gate();
+
+        win.handler = (url) => (new URL(url).pathname === '/c' ? open.promise : pageResponse(page('/x')));
+        const newer = navigator.visit('/c');
+
+        await settle();
+        release();
+        await settle();
+        expect(fired).toEqual([]);
+        open.open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('a foreground visit cancelled by Back whose request has not ended yet does not hold the messages back', async () => {
+        const { navigator, newer, answer, fired, win } = await stale({ visitFirst: '/p' });
+
+        win.back();
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /start']);
+        expect(navigator.page.url).toBe('/start');
+      });
+
+      it('a feature’s render dropped as stale fires nothing — the messages stay for the page that lands', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+        const { navigator, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+        const stale = new AbortController();
+
+        core.inbox.push(message('m1') as never);
+        stale.abort();
+        await core.draw(core.page, { preserveState: false, signal: stale.signal });
+        expect(fired).toEqual([]);
+        core.flushFlashWhenIdle();
+        expect(fired).toEqual(['m1 on /start']);
+      });
+
+      it('a revalidation that lands another page or is cancelled does not fire what waits for a visit under way', async () => {
+        const { navigator, newer, answer, fired, win } = await stale();
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+        const cancelled = new AbortController();
+
+        cancelled.abort();
+        expect(await revalidate(core, core.key!, {}, cancelled.signal)).toBe(false);
+        expect(fired).toEqual([]);
+        win.handler = (url) =>
+          new URL(url).pathname === '/c' ? answer('/c').promise : pageResponse(page('/start', {}, 'other/Page'));
+        expect(await revalidate(core, core.key!, {}, new AbortController().signal)).toBe(false);
+        expect(fired).toEqual([]);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('a revalidation of an entry that is not on screen does not fire what waits for a visit under way', async () => {
+        const { navigator, newer, answer, fired, win } = await stale({ visitFirst: '/p' });
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+        const startKey = (JSON.parse(win.entries[0]!.state) as { key: string }).key;
+
+        expect(await revalidate(core, startKey, {}, new AbortController().signal)).toBe(true);
+        expect(fired).toEqual([]);
+        answer('/c').open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m1 on /c']);
+      });
+
+      it('a revalidation with no visit under way fires the messages of its answer at once', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+
+        win.handler = (url) => pageResponse({ ...page(new URL(url).pathname), flash: [message('r')] as never });
+        const { navigator, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+
+        await reloadOf(navigator)();
+        expect(fired).toEqual(['r on /start']);
+      });
+
+      it('a revalidation that fails or is cancelled with no visit under way fires what waits in the inbox — once, on the page that stays', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+        const { navigator, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+        const cancelled = new AbortController();
+
+        cancelled.abort();
+        core.inbox.push(message('m1') as never);
+        expect(await revalidate(core, core.key!, {}, cancelled.signal)).toBe(false);
+        expect(fired).toEqual(['m1 on /start']);
+        // The server cannot be reached: nothing loaded.
+        win.handler = () => Promise.reject(new TypeError('offline'));
+        core.inbox.push(message('m2') as never);
+        expect(await revalidate(core, core.key!, {}, new AbortController().signal)).toBe(false);
+        expect(fired).toEqual(['m1 on /start', 'm2 on /start']);
+      });
+
+      it('a layer render still under way when Back cancels its visit fires nothing for it — the messages fire once, with the page Back shows', async () => {
+        const win = new FakeWindow(`${ORIGIN}/a`);
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (path === '/b/edit')
+            return pageResponse({ ...page(path), layer: { key: 'users/Edit', base: '/b' }, flash: [message('m')] as never });
+
+          return pageResponse(page(path));
+        };
+
+        const { navigator, held, hold, shown } = slowBoot(win, page('/a'), { loadLayers: async () => layers });
+        const fired = watch(navigator, shown);
+
+        await navigator.visit('/b');
+        hold.add('/b');
+        const opening = navigator.visit('/b/edit', { layer: true });
+
+        await settle();
+        const release = held.get('/b')!;
+
+        hold.delete('/b');
+        hold.add('/a');
+        win.goTo(win.index - 2);
+        await settle();
+        expect(held.has('/a')).toBe(true);
+        release();
+        await opening;
+        await settle();
+        expect(fired).toEqual([]);
+        held.get('/a')!();
+        await settle();
+        expect(fired).toEqual(['m on /a']);
+      });
+
+      it('a revalidation of an entry that is not on screen, with no visit under way, fires what its answer brought — once', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+
+        win.handler = (url) =>
+          pageResponse(new URL(url).pathname === '/start' ? { ...page('/start'), flash: [message('r')] as never } : page('/p'));
+        const { navigator, shown } = slowBoot(win, page('/start'));
+        const fired = watch(navigator, shown);
+        const core = navigator.use(defineFeature('test-core', (host) => host));
+
+        await navigator.visit('/p');
+        const startKey = (JSON.parse(win.entries[0]!.state) as { key: string }).key;
+
+        expect(await revalidate(core, startKey, {}, new AbortController().signal)).toBe(true);
+        expect(fired).toEqual(['r on /p']);
+      });
+
+      it('a layer whose render was taken over by a newer visit fires nothing for it — the messages wait for the newer visit’s page, once', async () => {
+        const win = new FakeWindow(`${ORIGIN}/slow-p`);
+        const open = gate();
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (path === '/c') return open.promise;
+
+          return pageResponse({
+            ...page('/slow-p/edit'),
+            layer: { key: 'users/Edit', base: '/slow-p' },
+            flash: [message('m')] as never,
+          });
+        };
+
+        const { navigator, held, shown } = slowBoot(win, page('/slow-p'), { loadLayers: async () => layers });
+        const fired = watch(navigator, shown);
+        const older = navigator.visit('/slow-p/edit', { layer: true });
+
+        await settle();
+        expect(held.has('/slow-p')).toBe(true);
+        const newer = navigator.visit('/c');
+
+        await settle();
+        held.get('/slow-p')!();
+        await older;
+        await settle();
+        expect(fired).toEqual([]);
+        open.open(pageResponse(page('/c')));
+        await newer;
+        expect(fired).toEqual(['m on /c']);
+      });
+
+      it('Back that cuts a page draw short and shows only layers fires what waited while it drew — when the draw ends', async () => {
+        const win = new FakeWindow(`${ORIGIN}/start`);
+
+        win.handler = (url) => {
+          const path = new URL(url).pathname;
+
+          if (path === '/start/edit') return pageResponse({ ...page(path), layer: { key: 'users/Edit', base: '/start' } });
+
+          return pageResponse(path === '/start' ? { ...page(path), flash: [message('m1')] as never } : page(path));
+        };
+
+        const { navigator, held, hold, shown } = slowBoot(win, page('/start'), { loadLayers: async () => layers });
+        const fired = watch(navigator, shown);
+
+        await navigator.visit('/start/edit', { layer: true });
+        await navigator.visit('/p');
+        hold.add('/start');
+        // Back to the layer's entry: its page comes from memory — the draw is held.
+        win.back();
+        await settle();
+        expect(held.has('/start')).toBe(true);
+        const release = held.get('/start')!;
+
+        await reloadOf(navigator)();
+        expect(fired).toEqual([]);
+        hold.delete('/start');
+        // Back to the page's own entry: only the layers change, no draw by the navigator — the one held is aborted.
+        win.back();
+        await settle();
+        expect(fired).toEqual([]);
+        release();
+        await settle();
+        expect(fired).toEqual(['m1 on /start']);
+      });
     });
 
     it('keeps a background visit from landing while the newest draw is still held — a stale draw ending does not end it', async () => {
