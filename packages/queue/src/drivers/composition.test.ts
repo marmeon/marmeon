@@ -3000,6 +3000,58 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       },
     );
 
+    it.each(['connections.transaction()', "Kysely's db.transaction()"] as const)(
+      'a %s whose callback returns after n microticks with a batch through using(trx) still being written keeps the whole batch or none of it, whatever n is',
+      { timeout: 300_000 },
+      async (name) => {
+        const { queue, close } = await harness(kind);
+
+        try {
+          let refused = 0;
+
+          for (let ticks = 0; ticks <= 440; ticks += ticks < 400 ? 4 : 1) {
+            const id = crypto.randomUUID();
+            let unit!: Promise<unknown>;
+            const body = async (trx: Connection<any>) => {
+              unit = validBatch((queue.driver as DatabaseQueueDriver).using(trx), id).then(
+                () => 'fulfilled',
+                (error: unknown) => error,
+              );
+              // The first steps are microticks, the later ones macrotasks: the statements of a server take a few of those.
+              for (let tick = 0; tick < ticks; tick++)
+                await (tick < 400 ? Promise.resolve() : new Promise((resolve) => setImmediate(resolve)));
+            };
+            const outcome = await (
+              name === 'connections.transaction()'
+                ? queue.connections!.transaction(body)
+                : queue.connections!.get().transaction().execute(body)
+            ).then(
+              () => 'committed',
+              (error: unknown) => error,
+            );
+
+            await unit;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const batches = await batchRows(queue, id);
+            const kept = await queue.driver.size('kept');
+
+            if (outcome instanceof TransactionError) refused++;
+            expect({ batches, kept }, `n=${ticks}`).toSatisfy(
+              (found: { batches: number; kept: number }) =>
+                found.batches === found.kept && (found.batches === 0 || outcome === 'committed'),
+            );
+            await sql`delete from jobs`.execute(queue.connections!.get());
+            await sql`delete from job_batches`.execute(queue.connections!.get());
+          }
+
+          expect(refused).toBeGreaterThan(0);
+          await followedBy(queue);
+        } finally {
+          await close();
+        }
+      },
+    );
+
     it('rolls back only its savepoint when a nested connections.transaction() returns while a batch through using(trx) of it is still being written; the outer transaction commits its own row', async () => {
       const { queue, close } = await harness(kind);
 

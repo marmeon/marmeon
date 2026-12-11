@@ -596,6 +596,94 @@ describe.each([{ driver: 'pgsql' as const }, { driver: 'sqlite' as const }])(
       expect(inner.sent).not.toContain('insert two');
     });
 
+    it("a statement the work sends after its outermost transaction ended, while Kysely's handle still takes statements, is refused and not sent", async () => {
+      const inner = stub(driver);
+      const working = gate();
+      const entered = gate();
+      let late: unknown;
+      const host = await begin(inner);
+      const level = await inner.marmeon.openLevel(host);
+      const unit = settle(
+        level.run(async () => {
+          entered.open();
+          await working.promise;
+          late = await settle(host.executeQuery(CompiledQuery.raw('insert late')));
+        }),
+      );
+
+      await entered.promise;
+      const commit = await settle(inner.marmeon.commitTransaction(host));
+
+      await inner.marmeon.rollbackTransaction(host);
+      // The end has resolved, the connection is not released yet: Kysely's handle still passes statements for a few microticks.
+      working.open();
+      await unit;
+      await inner.marmeon.releaseConnection(host);
+
+      expect((commit as Error).message).toContain(OPEN_UNIT);
+      expect(late).toBeInstanceOf(TransactionError);
+      expect((late as Error).message).toContain(LEVEL_TAKEN);
+      expect(inner.sent).not.toContain('insert late');
+    });
+
+    it('a work that finishes between the refused commit and the rollback does not report success: its end is refused with LEVEL_TAKEN', async () => {
+      const inner = stub(driver);
+      const working = gate();
+      const entered = gate();
+      const host = await begin(inner);
+      const level = await inner.marmeon.openLevel(host);
+      const unit = settle(
+        level.run(async () => {
+          entered.open();
+          await working.promise;
+        }),
+      );
+
+      await entered.promise;
+      const commit = await settle(inner.marmeon.commitTransaction(host));
+
+      working.open();
+      const ended = await unit;
+
+      await inner.marmeon.rollbackTransaction(host);
+      await inner.marmeon.releaseConnection(host);
+
+      expect((commit as Error).message).toContain(OPEN_UNIT);
+      expect(ended).toBeInstanceOf(TransactionError);
+      expect((ended as Error).message).toContain(LEVEL_TAKEN);
+    });
+
+    it('a statement of a work after a transaction that was left open at the release is not refused: the connection belongs to whoever has it next', async () => {
+      const inner = stub(driver);
+      const working = gate();
+      const entered = gate();
+      let late: unknown;
+      const host = await begin(inner);
+      const level = await inner.marmeon.openLevel(host);
+      const unit = settle(
+        level.run(async () => {
+          entered.open();
+          await working.promise;
+          // The next user of the connection, reached from the work's call chain.
+          const next = await inner.marmeon.acquireConnection();
+
+          late = await settle(next.executeQuery(CompiledQuery.raw('insert late')));
+          await inner.marmeon.releaseConnection(next);
+        }),
+      );
+
+      await entered.promise;
+      // Kysely skipped the rollback: the release finds the transaction open and undoes it.
+      const released = await settle(inner.marmeon.releaseConnection(host));
+
+      working.open();
+      await unit;
+
+      expect((released as Error).message).toContain('D24');
+      expect(late).not.toBeInstanceOf(TransactionError);
+      expect(inner.sent).toContain('insert late');
+    });
+
     // SQLite has one connection: a second lease on the isolation's waits for the first, so the cases need the pool of Postgres.
     describe.runIf(driver === 'pgsql')('under isolate()', () => {
       it("a statement in the work's call chain after another end took its level is refused until the outermost transaction of the app ends, whose level is the second", async () => {

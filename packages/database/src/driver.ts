@@ -401,6 +401,8 @@ export class MarmeonDriver implements Driver {
 
     this.#holderOf.delete(connection);
     this.#ended.delete(connection);
+    // The transaction is over for good: what its work still sends belongs to whoever has the connection next.
+    if (connection !== this.#pinned) this.#pendingUnits.delete(connection);
     // A pinned connection (an isolated test) stays one transaction for as long as it is pinned.
     if (connection !== this.#pinned) forgetConnectionKey(connection);
     let leftOpen = false;
@@ -432,6 +434,8 @@ export class MarmeonDriver implements Driver {
         this.#warnLeftOpen(failed);
       }
 
+      // The rollback above marked the units again (`#endFrames`): the connection is released, and what their work sends now belongs to whoever has it next.
+      if (connection !== this.#pinned) this.#pendingUnits.delete(connection);
       if (connection !== this.#pinned && !this.#retired.has(connection))
         await this.#driver.releaseConnection(connection, options);
     } finally {
@@ -935,13 +939,17 @@ export class MarmeonDriver implements Driver {
    * transaction the work writes in anyway.
    */
   #refuseBesideTransaction(connection: DatabaseConnection): void {
-    const top = this.#depth.get(connection) ?? 0;
-    const owner = this.#frameLevels.get(connection)?.get(top);
+    const levels = this.#frameLevels.get(connection);
+    let top = this.#depth.get(connection) ?? 0;
 
-    if (owner === undefined || this.#leases.has(owner as DatabaseConnection)) return;
+    // Levels of a lease (a `db.transaction()`) or of nobody do not hide the frame below them: its rollback takes them along as well.
+    while (top > 0 && (levels?.get(top) === undefined || this.#leases.has(levels.get(top) as DatabaseConnection))) top--;
+    const owner = levels?.get(top);
+
+    if (owner === undefined) return;
     const frame = owner as TransactionFrame;
 
-    if (this.#levelOf.get(frame) !== top) return;
+    if (this.#levelOf.get(frame) !== top || this.#frameEnds.has(frame)) return;
     let nested = false;
 
     for (let parent = frame.parent; parent; parent = parent.parent)
@@ -1002,8 +1010,14 @@ export class MarmeonDriver implements Driver {
 
     const running = level !== undefined && own !== undefined ? this.#runningAbove(connection, own, level, owner) : undefined;
 
-    if (running !== undefined)
-      throw new TransactionError(withCode('D24', this.#units.has(running as DatabaseConnection) ? OPEN_UNIT : OPEN_NESTED));
+    if (running !== undefined) {
+      const unit = this.#units.has(running as DatabaseConnection);
+
+      // The rollback that follows undoes what the work wrote: the work must not report success when it is done between this refusal and that rollback.
+      if (unit) this.#leaseLost.set(running as DatabaseConnection, (this.#leaseLost.get(running as DatabaseConnection) ?? 0) + 1);
+      throw new TransactionError(withCode('D24', unit ? OPEN_UNIT : OPEN_NESTED));
+    }
+
     // Before the abort of Postgres: a failed `rollback to` aborts the level there too, and the failure to roll back is the cause.
     if (level !== undefined && this.#unrolled.get(connection)?.has(level))
       throw new TransactionError(withCode('D24', UNROLLED_LEVEL));
@@ -1382,14 +1396,15 @@ export class MarmeonDriver implements Driver {
               level: outermost,
               id: this.#levelIds.get(connection)?.get(outermost),
             };
-          // Under isolate() the end of the outermost transaction is a `rollback to savepoint` or a `release`, which no seal covers: until it has been sent, a statement
-          // of the unit would queue behind it and land in the test's transaction.
-          else if (this.#units.has(entry as DatabaseConnection) && connection === this.#pinned) {
+          // The outermost transaction itself ends: the seal does not cover the microticks between its end and the state Kysely's handle takes, and a statement of the
+          // unit in them would run without a transaction. Under isolate() the end is a `rollback to savepoint` or a `release` that lifts no seal at all, and
+          // the statement would land in the test's transaction. The mark goes when the end has been sent (isolate()) or the connection is released.
+          else if (this.#units.has(entry as DatabaseConnection)) {
             let pending = this.#pendingUnits.get(connection);
 
             if (!pending) this.#pendingUnits.set(connection, (pending = new Set()));
             pending.add(entry as DatabaseConnection);
-            this.#marks.push(entry as DatabaseConnection);
+            if (connection === this.#pinned) this.#marks.push(entry as DatabaseConnection);
           }
         }
 

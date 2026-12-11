@@ -456,6 +456,100 @@ describe.each(drivers)('work in a level of the driver, on a transaction handle o
     });
   });
 
+  it.each(['db.transaction()', 'connections.transaction()'] as const)(
+    'a %s whose callback returns after n microticks with a work still running keeps all of the work or none of it, whatever n is',
+    async (kind) => {
+      await withTable(async (connections) => {
+        const outcomes = new Set<string>();
+
+        for (let ticks = 0; ticks <= 60; ticks++) {
+          await sql`delete from level_notes`.execute(connections.get());
+          let unit: Promise<unknown> | undefined;
+          const body = async (trx: Trx) => {
+            unit = settle(
+              withinTransactionLevel(
+                trx,
+                async () => {
+                  await insert(trx, 1);
+                  await insert(trx, 2);
+                  await insert(trx, 3);
+                },
+                async () => undefined,
+              ),
+            );
+            // The first steps are microticks, the later ones macrotasks: the statements of a server take a few of those.
+            for (let tick = 0; tick < ticks; tick++)
+              await (tick < 30 ? Promise.resolve() : new Promise((resolve) => setImmediate(resolve)));
+          };
+          const outcome =
+            kind === 'db.transaction()'
+              ? await settle(connections.get().transaction().execute(body))
+              : await settle(connections.transaction((trx) => body(trx as Trx)));
+
+          await unit;
+          // Let the unit's statements that were queued behind the end settle.
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          const kept = await rows(connections);
+
+          outcomes.add(outcome instanceof TransactionError ? 'refused' : 'committed');
+          expect(kept, `n=${ticks} (${outcome instanceof Error ? outcome.message.slice(0, 20) : 'committed'})`).toSatisfy(
+            (found: number[]) =>
+              outcome instanceof TransactionError ? found.length === 0 : found.length === 0 || found.length === 3,
+          );
+        }
+
+        // (A work that began after the end took its otherwise path: committed, nothing written.)
+        // The connection is usable afterwards.
+        await followedBy(connections);
+        expect(outcomes.has('refused')).toBe(true);
+      });
+    },
+    120_000,
+  );
+
+  it('a work started beside a nested transaction() is refused even while a db.transaction() runs inside that nested one', async () => {
+    await withTable(async (connections) => {
+      const inside = gate();
+      const finish = gate();
+      let beside: unknown;
+      const outcome = await settle(
+        connections.transaction(async (trx) => {
+          const nested = settle(
+            connections.transaction(async (inner) => {
+              await insert(inner as Trx, 100);
+              const kysely = connections
+                .get()
+                .transaction()
+                .execute(async (k) => {
+                  await insert(k, 101);
+                  inside.open();
+                  await finish.promise;
+                });
+
+              await kysely;
+              throw new Error('nested fails');
+            }),
+          );
+
+          await inside.promise;
+          beside = await settle(
+            withinTransactionLevel(
+              trx as Trx,
+              async () => void (await insert(trx as Trx, 1)),
+              async () => undefined,
+            ),
+          );
+          finish.open();
+          await nested;
+        }),
+      );
+
+      expect(outcome).toBeUndefined();
+      expect((beside as Error).message).toContain(BESIDE_TRANSACTION);
+      expect(await rows(connections)).toEqual([]);
+    });
+  });
+
   it.runIf(driver !== 'sqlite')(
     "under isolate(), a request that opens its own transaction beside a work of another request's frameless transaction is not refused",
     async () => {
