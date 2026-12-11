@@ -58,6 +58,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
       return (fs.rm as (...args: unknown[]) => unknown)(path, ...rest);
     }) as typeof fs.rm,
+    rename: (async (from: Parameters<typeof fs.rename>[0], ...rest: unknown[]) => {
+      fail('rename', from);
+
+      return (fs.rename as (...args: unknown[]) => unknown)(from, ...rest);
+    }) as typeof fs.rename,
     stat: (async (path: Parameters<typeof fs.stat>[0], ...rest: unknown[]) => {
       fail('stat', path);
 
@@ -415,7 +420,7 @@ describe('FileSessionStore.gc', () => {
     const second = other;
 
     listedFirst.set(directory, first); // the failing file comes first, so a run that stops at it leaves the other behind
-    failing.set(`rm:${join(directory, first)}`, 'EPERM');
+    failing.set(`rename:${join(directory, first)}`, 'EPERM'); // an expired session goes by `hold.remove()`, a move under its guard
 
     await expect(store.gc(60)).rejects.toMatchObject({ code: 'EPERM' });
     expect(await store.read(second)).toBeUndefined();

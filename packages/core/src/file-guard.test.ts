@@ -870,6 +870,7 @@ describe('the hold of a section', () => {
 describe('a guard that cannot be taken over', () => {
   const busy = { timeoutMs: 200, busy: () => 'busy' };
   const attempts = { unlink: 0, rm: 0 };
+
   afterEach(() => {
     attempts.unlink = 0;
     attempts.rm = 0;
