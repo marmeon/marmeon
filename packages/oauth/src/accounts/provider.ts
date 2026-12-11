@@ -1,6 +1,7 @@
 import { Auth, AuthConfig, TwoFactorState, UserProvider } from '@marmeon/auth';
 import { onPasswordReset, reauthenticator } from '@marmeon/auth/internal';
 import { Clock, EventDispatcher, Logger, type Application, type Container, type ServiceProvider } from '@marmeon/core';
+import { guardedLog } from '@marmeon/core/internal';
 import { Connections, SchemaRequirements } from '@marmeon/database';
 import { OAuthProviders } from '../registry.ts';
 import { SocialAccountsConfig } from './config.ts';
@@ -30,12 +31,15 @@ export class SocialAccountsServiceProvider implements ServiceProvider {
 
       // The user and the count, never an address: an operator can see that the reset took links, and whose.
       if (removed > 0)
-        container
-          .make(Logger)
-          .info('A password reset removed the linked provider accounts of a user whose address is not confirmed', {
-            user: userId,
-            accounts: removed,
-          });
+        // Guarded: a sink that fails must not fail the reset and roll the removal back, nor leave a rejection nobody handles.
+        guardedLog(() =>
+          container
+            .make(Logger)
+            .info('A password reset removed the linked provider accounts of a user whose address is not confirmed', {
+              user: userId,
+              accounts: removed,
+            }),
+        );
     });
     container.scoped(
       SocialAccounts,

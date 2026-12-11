@@ -1,7 +1,7 @@
 import { AuthServiceProvider, PasswordBroker, UserProvider, type AuthUserId, type PasswordHash } from '@marmeon/auth';
 import { onPasswordReset } from '@marmeon/auth/internal';
 import { CacheServiceProvider } from '@marmeon/cache';
-import { ConsoleLogger, createApplication, type Application, type Container, type ServiceProvider } from '@marmeon/core';
+import { ConsoleLogger, createApplication, Logger, type Application, type Container, type ServiceProvider } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, Migrator, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
@@ -75,6 +75,13 @@ class Users {
 }
 
 const users = new Users();
+/** The `info` of the app's logger while a test sets one: a plain function, so a rejection it returns is nobody's but the caller's. */
+const sink = {
+  info: undefined as undefined | (() => unknown),
+  lines: [] as { message: string; context: unknown }[],
+};
+const REMOVAL_LINE = 'A password reset removed the linked provider accounts of a user whose address is not confirmed';
+const removalLines = () => sink.lines.filter((line) => line.message === REMOVAL_LINE);
 const hooks = { later: undefined as undefined | (() => Promise<void>), ran: [] as string[] };
 
 /** Binds the app's users, and claims a second hook after the one of the oauth provider (providers register in the order listed). */
@@ -125,6 +132,8 @@ describe.each(drivers)(
       users.idForm = undefined;
       hooks.later = undefined;
       hooks.ran.length = 0;
+      sink.info = undefined;
+      sink.lines.length = 0;
       // Postgres: a database of its own per run and the pool of the app, so the removal has to join the transaction of the reset to roll back with it.
       let database: Record<string, string> = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
 
@@ -165,6 +174,20 @@ describe.each(drivers)(
           modules: [{ name: 'auth', migrations: AUTH_TABLES }],
         },
         {
+          override: (container) =>
+            container.instance(Logger, {
+              debug: () => {},
+              info: (message: string, context?: unknown) => {
+                sink.lines.push({ message, context });
+
+                return sink.info?.();
+              },
+              warn: () => {},
+              error: () => {},
+              child() {
+                return this;
+              },
+            } as unknown as Logger),
           env: {
             NODE_ENV: 'test',
             APP_KEY: generateKey(),
@@ -235,6 +258,45 @@ describe.each(drivers)(
       users.idForm = (id) => `0${id}`;
       await expect(resetFor(squatter)).rejects.toThrow(/A10/);
       expect(await linked(1)).toBe(1);
+    });
+
+    it('writes one line with the user and the count, and no address, when the links of an unconfirmed account are removed', async () => {
+      const squatter = await add({ id: 1, email_verified_at: null });
+
+      expect((await resetFor(squatter)).ok).toBe(true);
+      expect(removalLines()).toEqual([{ message: REMOVAL_LINE, context: { user: 1, accounts: 1 } }]);
+    });
+
+    it('still resets and removes the links when the logger throws on the line about the removal', async () => {
+      const squatter = await add({ id: 1, email_verified_at: null });
+
+      sink.info = () => {
+        throw new Error('sink is down');
+      };
+
+      expect((await resetFor(squatter)).ok).toBe(true);
+      expect(removalLines()).toEqual([{ message: REMOVAL_LINE, context: { user: 1, accounts: 1 } }]);
+      expect(await linked(1)).toBe(0);
+      expect(hooks.ran).toEqual(['later']);
+    });
+
+    it('leaves no unhandled rejection when the logger returns a rejecting promise for the line about the removal', async () => {
+      const squatter = await add({ id: 1, email_verified_at: null });
+      const unhandled: unknown[] = [];
+      const listener = (reason: unknown) => void unhandled.push(reason);
+
+      sink.info = () => Promise.reject(new Error('sink rejected'));
+      process.on('unhandledRejection', listener);
+      try {
+        expect((await resetFor(squatter)).ok).toBe(true);
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+
+      expect(removalLines()).toEqual([{ message: REMOVAL_LINE, context: { user: 1, accounts: 1 } }]);
+      expect(unhandled).toEqual([]);
+      expect(await linked(1)).toBe(0);
     });
   },
 );
