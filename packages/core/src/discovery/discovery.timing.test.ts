@@ -44,4 +44,53 @@ describe('the time discovery needs for a hostile package.json', () => {
       expect(performance.now() - started).toBeLessThan(1_000);
     }
   });
+
+  it('derives the lists of 250 classes bundled behind 250 subpaths in time that does not grow with the square of that number', () => {
+    // A class without a JavaScript file for its declaration asks which other subpaths export it. Reading the exports of every subpath
+    // again for every class took tens of seconds at this size; reading them once per package takes a fraction of a second.
+    const count = 250;
+    const root = tempDir('marmeon-bundled-');
+    const dir = join(root, 'node_modules/@acme/svc');
+    const exports: Record<string, unknown> = {};
+
+    mkdirSync(join(dir, 'types'), { recursive: true });
+    mkdirSync(join(dir, 'lib'), { recursive: true });
+    mkdirSync(join(root, 'node_modules/@acme/dep'), { recursive: true });
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } }),
+    );
+    writeFileSync(
+      join(root, 'node_modules/@acme/dep/package.json'),
+      JSON.stringify({ name: '@acme/dep', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' }),
+    );
+    writeFileSync(join(root, 'node_modules/@acme/dep/index.js'), 'export class Dep {}\n');
+    writeFileSync(join(root, 'node_modules/@acme/dep/index.d.ts'), 'export declare class Dep {}\n');
+
+    for (let index = 0; index < count; index++) {
+      exports[`./s${index}`] = { types: `./types/s${index}.d.ts`, default: `./lib/s${index}.bundle.js` };
+      writeFileSync(
+        join(dir, `types/s${index}.d.ts`),
+        `import { Dep } from '@acme/dep';\nexport declare class C${index} {\n    constructor(d: Dep);\n}\n`,
+      );
+      writeFileSync(join(dir, `lib/s${index}.bundle.js`), `export class C${index} {}\n`);
+    }
+
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: '@acme/svc',
+        version: '1.0.0',
+        type: 'module',
+        marmeon: {},
+        exports,
+        dependencies: { '@acme/dep': '1.0.0' },
+      }),
+    );
+    const started = performance.now();
+    const { manifest } = generateManifest({ root, conditions: runtimeConditions([], '') });
+
+    expect(manifest.injections.filter((entry) => 'inject' in entry)).toHaveLength(count);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
 });

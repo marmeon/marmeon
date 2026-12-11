@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
+import { withCode } from '../error-codes.ts';
 import { parseSync } from '../oxc.ts';
 import { entryInside } from './contain.ts';
 import { DiscoveryError } from './error.ts';
-import type { PackageInfo } from './resolve.ts';
+import { shownPath, type PackageInfo } from './resolve.ts';
 
 /** Levels of `export *` and re-exports the reader follows; a longer chain is a hostile or broken package, not a real one. */
 const MAX_REEXPORT_DEPTH = 64;
@@ -23,8 +24,8 @@ export interface ParamInfo {
   /** `Clock` or `mail.Mailer`; undefined when the parameter cannot be injected. */
   readonly type: string | undefined;
   readonly optional: boolean;
-  /** Source text of the parameter, for messages. */
-  readonly text: string;
+  /** Name of the parameter, escapes decoded; `undefined` when the binding is no plain identifier (a destructuring pattern). For messages. */
+  readonly name: string | undefined;
   readonly line: number;
 }
 
@@ -103,7 +104,22 @@ export class DeclarationReader {
   }
 
   #parse(file: string, owner: Owner, depth: number, info: DeclarationFile): void {
-    const source = readFileSync(file, 'utf8');
+    let source: string;
+
+    try {
+      source = readFileSync(file, 'utf8');
+    } catch (cause) {
+      // No cause: the error of the file system names the path in full, and the file is someone else's.
+      const rel = relative(owner.dir, file).split(sep).join('/');
+
+      throw new Error(
+        withCode(
+          'K7',
+          `${owner.name} has a declaration file ${shownPath(rel)} that cannot be read (${(cause as NodeJS.ErrnoException).code ?? 'unknown'}).`,
+        ),
+      );
+    }
+
     const { program } = parseSync(file, source);
     const body = program.body as Node[];
 
@@ -303,7 +319,8 @@ export class DeclarationReader {
       if (existsSync(candidate)) return candidate;
     }
 
-    if (outside) throw new DiscoveryError(`${owner.name} imports "${specifier}" in its types, which lies outside the package.`);
+    if (outside)
+      throw new DiscoveryError(`${owner.name} imports ${shownPath(specifier)} in its types, which lies outside the package.`);
 
     return undefined;
   }
@@ -316,6 +333,9 @@ export class DeclarationReader {
 
 function paramInfo(param: Node, source: string): ParamInfo {
   const type: Node | undefined = param.typeAnnotation?.typeAnnotation;
+  const target: Node | undefined = param.type === 'TSParameterProperty' ? param.parameter : param;
+  const binding: Node | undefined =
+    target?.type === 'AssignmentPattern' ? target.left : target?.type === 'RestElement' ? target.argument : target;
 
   return {
     type:
@@ -323,7 +343,7 @@ function paramInfo(param: Node, source: string): ParamInfo {
         ? source.slice(type.typeName.start, type.typeName.end)
         : undefined,
     optional: Boolean(param.optional) || param.type === 'AssignmentPattern',
-    text: source.slice(param.start, param.end),
+    name: binding?.type === 'Identifier' ? binding.name : undefined,
     line: source.slice(0, param.start).split('\n').length,
   };
 }

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
 import { isInside } from './contain.ts';
@@ -93,6 +93,19 @@ export function shownPath(text: string): string {
   return /^[\w@./%?#\\+~=,-]{1,128}[ \p{Cc}]?$/u.test(text) ? `"${text}"` : NOT_SHOWN;
 }
 
+/**
+ * Whether `text` is path-shaped for an installed package: the characters of {@link shownPath}, up to 1024 of them. A pnpm store path
+ * (`node_modules/.pnpm/@scope+name@1.2.3_peer…/node_modules/@scope/name/…`) is often longer than 128, and a copy cannot be told apart without it.
+ */
+function shownInstalledPath(text: string): boolean {
+  return /^[\w@./%?#\\+~=,-]{1,1024}[ \p{Cc}]?$/u.test(text);
+}
+
+/** `text` as `shownFile` and `installedLabel` write a path of an installed package: as it is when path-shaped, else {@link NOT_SHOWN}. */
+export function installedPathText(text: string): string {
+  return shownInstalledPath(text) ? text : NOT_SHOWN;
+}
+
 /** A valid npm package name (older ones have capitals) — never a path, so a name from a manifest cannot walk out of `node_modules`. */
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
 
@@ -101,7 +114,11 @@ export function shownName(name: string): string {
   return name.length <= 214 && PACKAGE_NAME.test(name) ? `"${name}"` : NOT_SHOWN;
 }
 
-/** Finds a package the way Node does: `node_modules/<name>` in `fromDir` and every parent. */
+/**
+ * Finds a package in `node_modules/<name>` of `fromDir` and every parent: the first such folder that has a package.json, read strictly
+ * through its real path. Node stops at the first folder `node_modules/<name>` instead, so a folder without a package.json, or one this
+ * cannot look into, is passed over here but not by Node.
+ */
 export function findPackage(name: string, fromDir: string): PackageInfo | undefined {
   return findFoundPackage(name, fromDir);
 }
@@ -112,6 +129,27 @@ function realDir(dir: string): string {
   } catch {
     return dir;
   }
+}
+
+/**
+ * Whether the package in `dir` is installed (someone else's, from `node_modules`) and not a package of the workspace: a `node_modules`
+ * segment in the path inside the workspace `limit`, else in the whole path (a store outside it). A workspace that lies below a folder
+ * named node_modules is not installed.
+ */
+export function installedPackage(limit: string, dir: string): boolean {
+  return inNodeModules(dir === limit || isInside(limit, dir) ? relative(limit, dir) : dir);
+}
+
+/** Whether a segment of `path` is `node_modules`, in any case: a case-insensitive file system gives the folder as it is spelt on disk. */
+export function inNodeModules(path: string): boolean {
+  return path.split(sep).some((segment) => segment.toLowerCase() === 'node_modules');
+}
+
+/** A path of an installed package for a message: relative to the workspace `limit` where it lies in it, only when path-shaped. */
+function installedLabel(limit: string, path: string): string {
+  const shown = path === limit || isInside(limit, path) ? relative(limit, path).split(sep).join('/') : path;
+
+  return installedPathText(shown);
 }
 
 /** The folder that holds the outermost `node_modules` `dir` lies in; `dir` itself when it lies in none. */
@@ -309,13 +347,19 @@ function parseNodePackageJson(bytes: Uint8Array, lenient: boolean): NodeRead {
   };
 }
 
-/** The K7 message for a package.json that Node refuses to load, for the package `name` whose file is `file`. */
-export function refusalMessage(name: string, file: string, reason: string): string {
-  return withCode('K7', `The package.json of ${name} (${printable(file)}) is one Node refuses to load: ${printable(reason)}.`);
+/** The K7 message for a package.json that Node refuses to load, for the package `name` whose file is `file`; `shown` replaces the printed path. */
+export function refusalMessage(name: string, file: string, reason: string, shown?: string): string {
+  return withCode(
+    'K7',
+    `The package.json of ${name} (${shown ?? printable(file)}) is one Node refuses to load: ${printable(reason)}.`,
+  );
 }
 
-/** With `lenient`, a package.json that Node refuses to load is returned with its `refused` reason instead of thrown. */
-function readPackage(name: string, candidate: string, lenient = false): FoundPackage {
+/**
+ * With `lenient`, a package.json that Node refuses to load is returned with its `refused` reason instead of thrown. `shown` replaces the
+ * printed path of `candidate` in the messages.
+ */
+function readPackage(name: string, candidate: string, lenient = false, shown?: string): FoundPackage {
   let found: string;
   let json: PackageJson | undefined;
   let refused: string | undefined;
@@ -327,19 +371,23 @@ function readPackage(name: string, candidate: string, lenient = false): FoundPac
     bytes = readFileSync(join(found, 'package.json'));
     ({ json, refused, selfName } = lenient ? readPackageJson(bytes) : parseNodePackageJson(bytes, false));
   } catch (cause) {
-    if (cause instanceof NodeRefusal) throw new Error(refusalMessage(name, candidate, cause.message), { cause });
+    if (cause instanceof NodeRefusal) throw new Error(refusalMessage(name, candidate, cause.message, shown), { cause });
 
     // The text of a parser error quotes the file, which may be someone else's: only the code or the fact that it is no JSON is said.
     const why = cause instanceof SyntaxError ? 'it is no JSON' : ((cause as NodeJS.ErrnoException).code ?? 'unknown error');
 
-    const message = withCode('K7', `The package.json of ${name} (${printable(candidate)}) cannot be read as JSON: ${why}.`);
+    const message = withCode(
+      'K7',
+      `The package.json of ${name} (${shown ?? printable(candidate)}) cannot be read as JSON: ${why}.`,
+    );
 
     // The SyntaxError holds the text of the file and causes get printed: only an error of the file system stays as the cause.
-    throw cause instanceof SyntaxError ? new Error(message) : new Error(message, { cause });
+    // With `shown` the path is hidden on purpose, and the error of the file system names it in full: only the code stays.
+    throw cause instanceof SyntaxError || shown !== undefined ? new Error(message) : new Error(message, { cause });
   }
 
   if (json === undefined) {
-    throw new Error(withCode('K7', `The package.json of ${name} (${printable(candidate)}) is not a JSON object.`));
+    throw new Error(withCode('K7', `The package.json of ${name} (${shown ?? printable(candidate)}) is not a JSON object.`));
   }
 
   return { name, dir: found, json, digest: createHash('sha256').update(bytes).digest('hex'), refused, selfName };
@@ -400,27 +448,35 @@ export function readScopePackageJson(file: string): { json: PackageJson; selfNam
 }
 
 /**
- * The first folder `node_modules/<name>` from `fromDir` up to below `stopDir` (`fromDir` lies in `stopDir`), as Node finds it: the first
- * that is a folder, whatever it holds. Returns its real path, `undefined` when there is none. Reads nothing in it. Throws an `Error`
- * with the `code` of `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer:
- * nothing is judged by `distrust`.
+ * The first folder `node_modules/<name>` from `fromDir` up to `stopDir` (`fromDir` lies in `stopDir`), `stopDir` itself only
+ * `withStop`, as Node finds it: the first that is a folder, whatever it holds. Returns `at`, the path as Node builds it (a link not
+ * followed), and `dir`, its real path; `undefined` when there is none. Reads nothing in it. Throws an `Error` with the `code` of
+ * `statSync` and the `dir` for any failure but a missing path. These folders lie in the package of the importer: nothing is judged
+ * by `distrust`.
  */
-export function nodeModulesWithin(name: string, fromDir: string, stopDir: string): string | undefined {
+export function nodeModulesWithin(
+  name: string,
+  fromDir: string,
+  stopDir: string,
+  { withStop = false }: { readonly withStop?: boolean } = {},
+): { readonly dir: string; readonly at: string } | undefined {
   if (!PACKAGE_NAME.test(name)) return undefined;
 
-  for (let dir = fromDir; dir !== stopDir && dirname(dir) !== dir; dir = dirname(dir)) {
+  for (let dir = fromDir; ; dir = dirname(dir)) {
+    if (dir === stopDir && !withStop) return undefined;
+
     const candidate = join(dir, 'node_modules', name);
 
     try {
-      if (statSync(candidate).isDirectory()) return realDir(candidate);
+      if (statSync(candidate).isDirectory()) return { dir: realDir(candidate), at: candidate };
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code;
 
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw Object.assign(new Error(code ?? 'unknown'), { code, dir: candidate });
     }
-  }
 
-  return undefined;
+    if (dir === stopDir || dirname(dir) === dir) return undefined;
+  }
 }
 
 /** Whether `file` is a file, following links; a missing path is no file. Throws what `statSync` throws otherwise. */
@@ -435,9 +491,9 @@ export function isFile(file: string): boolean {
   }
 }
 
-/** {@link readPackage} for the package in `dir`, read strictly. */
-export function readPackageAt(name: string, dir: string): FoundPackage {
-  return readPackage(name, join(dir, 'package.json'));
+/** {@link readPackage} for the package in `dir`, read strictly; `shown` stands for the file in messages where the path is foreign text. */
+export function readPackageAt(name: string, dir: string, shown?: string): FoundPackage {
+  return readPackage(name, join(dir, 'package.json'), false, shown);
 }
 
 /** Where discovery looks: the app, and the workspace root above it that no lookup passes. */
@@ -490,6 +546,8 @@ export function lookupPackage(
     // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
     (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
 
+  // A start in an installed package lies below foreign folders: their names stay out of the messages about the package.json found.
+  const shown = (candidate: string) => (installedPackage(limit, start) ? installedLabel(limit, candidate) : undefined);
   const judge = (dir: string): Distrust | undefined => {
     if (bound.judged?.has(dir)) return bound.judged.get(dir);
     const verdict = distrust(dir, owner);
@@ -510,7 +568,7 @@ export function lookupPackage(
       };
     const candidate = join(dir, 'node_modules', name, 'package.json');
 
-    if (existsSync(candidate)) return { found: readPackage(name, candidate, options.lenient) };
+    if (existsSync(candidate)) return { found: readPackage(name, candidate, options.lenient, shown(candidate)) };
     if (dir === last || dirname(dir) === dir)
       return { above: installedFrom(name, dirname(dir)), ...(inside ? {} : { outside: true, installedAt: last }) };
   }

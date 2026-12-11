@@ -6,7 +6,7 @@
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
 import { withoutCode } from '../error-codes.ts';
-import { entryInside, isInside } from './contain.ts';
+import { belongsTo, entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
 import { createHash } from 'node:crypto';
@@ -54,6 +54,7 @@ import {
   readPackageAt,
   readScopePackageJson,
   refusalMessage,
+  installedPackage,
   resolveNodeEntry,
   resolveTypes,
   SubpathRefusal,
@@ -96,15 +97,17 @@ export function jsEntryOf(pkg: PackageInfo, subpath: string, conditions: readonl
   return contained(pkg, resolveNodeEntry(pkg, subpath, conditions));
 }
 
+/** The JS and types entry a class was found through. */
+interface EntryPair {
+  readonly js: string;
+  readonly types: string;
+}
+
 /**
  * The JS and types entry of a subpath that a search for a class walks over: `undefined` for a subpath that has no JS entry or no
  * declaration file, or whose target discovery does not take (see {@link SubpathRefusal}). Discovery loads nothing from it then, and a class that only it exports is not found.
  */
-function searchedEntries(
-  pkg: PackageInfo,
-  subpath: string,
-  conditions: readonly string[],
-): { readonly js: string; readonly types: string } | undefined {
+function searchedEntries(pkg: PackageInfo, subpath: string, conditions: readonly string[]): EntryPair | undefined {
   try {
     const js = jsEntryOf(pkg, subpath, conditions);
     const types = js && typesEntryOf(pkg, subpath, js);
@@ -163,6 +166,8 @@ export interface DiscoverySummary {
 interface PublicRef {
   readonly url: string;
   readonly exportName: string;
+  /** The entry pair the class was found through: the JavaScript Node runs for it, and the types it is read from. */
+  readonly entry: EntryPair;
 }
 
 /** `[module index, export name]` */
@@ -232,7 +237,13 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
 
   // Judged here, not in `typesEntryOf`: `derive()` reaches that too, and its catch of a DiscoveryError would turn this stop into a later K3.
   const readTypes = (pkg: PackageInfo, typesEntry: string, subpath: string) => {
-    if (isMissingFile(typesEntry)) throw missingEntryError(pkg, typesEntry, `the types of "${subpath}"`, root);
+    if (isMissingFile(typesEntry))
+      throw missingEntryError(
+        pkg,
+        typesEntry,
+        `the types of ${installedPackage(bound.limit, pkg.dir) ? shownPath(subpath) : `"${printable(subpath)}"`}`,
+        root,
+      );
 
     return reader.read(typesEntry, pkg);
   };
@@ -249,24 +260,94 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     worklist.push({ home, declared, ref });
   };
 
+  // The entry pairs of a package and the classes each exports, read once per package: a class without a JavaScript file for its
+  // declaration asks for them, and a package of many subpaths and classes would otherwise read them once per class. A failure is kept
+  // with the pair (or the package), so the class that asks gets it.
+  const pairsOf = new Map<
+    string,
+    readonly { readonly entry: EntryPair; readonly exported: ReadonlySet<string> | Error }[] | Error
+  >();
+  const entriesOf = (pkg: FoundPackage) => {
+    let pairs = pairsOf.get(pkg.dir);
+
+    if (pairs) return pairs;
+
+    try {
+      const seenPairs = new Set<string>();
+      const list: { entry: EntryPair; exported: ReadonlySet<string> | Error }[] = [];
+
+      for (const subpath of exportedSubpaths(pkg)) {
+        const entry = searchedEntries(pkg, subpath, conditions);
+
+        // A types file that is missing exports nothing; any other failure to read it stays a failure of the answer.
+        if (!entry || isMissingFile(entry.types) || seenPairs.has(`${entry.js}\0${entry.types}`)) continue;
+        seenPairs.add(`${entry.js}\0${entry.types}`);
+
+        try {
+          list.push({
+            entry,
+            exported: new Set([...reader.read(entry.types, pkg).exports.values()].map((one) => `${one.file}#${one.name}`)),
+          });
+        } catch (cause) {
+          list.push({ entry, exported: cause as Error });
+        }
+      }
+
+      pairs = list;
+    } catch (cause) {
+      pairs = cause as Error;
+    }
+
+    pairsOf.set(pkg.dir, pairs);
+
+    return pairs;
+  };
+
   /** Records the injection list of the class `location` of `pkg`, or why it has none. */
-  const derive = (pkg: FoundPackage, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
+  const derive = (pkg: FoundPackage, location: Location, params: readonly ParamInfo[], target: ExportRef, entry: EntryPair) => {
     const required = params.slice(0, firstOptional(params));
 
     if (required.length === 0) return;
     // Handed on only when the whole list resolves: a class that cannot be built pulls nothing in.
     const resolved: Parameters<typeof enqueue>[] = [];
     const found = (...args: Parameters<typeof enqueue>) => void resolved.push(args);
+    let scripted: ScriptFolder | undefined;
+    const script = () =>
+      (scripted ??= scriptFolder(pkg.dir, location.file, entry, () => {
+        const pairs = entriesOf(pkg);
+        const key = `${location.file}#${location.name}`;
+
+        if (pairs instanceof Error) throw pairs;
+
+        return pairs.flatMap(({ entry: other, exported }) => {
+          if (other.js === entry.js && other.types === entry.types) return [];
+          if (exported instanceof Error) throw exported;
+
+          return exported.has(key) ? [other] : [];
+        });
+      }));
 
     try {
       const inject = required.map((param): ExportRef => {
-        const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
+        // A declaration file is foreign input: the class name (identifiers may hold invisible characters), the parameter and the type are
+        // shown only when identifier-shaped, the file only when path-shaped.
+        const name = SHOWN_KEY.test(location.name) ? location.name : NOT_SHOWN;
+        const where = `${shownIn(pkg, location.file, bound.limit)}:${param.line} — ${name}, parameter ${shownParameter(param)}`;
 
         if (!param.type) {
           throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
         }
 
-        const ref = resolveDependency(param.type, location, pkg, { reached, nearer, reader, conditions, where, bound, found });
+        const ref = resolveDependency(param.type, location, pkg, {
+          reached,
+          nearer,
+          reader,
+          conditions,
+          where,
+          bound,
+          found,
+          script,
+        });
 
         return [moduleIndex(ref.url), ref.exportName];
       });
@@ -334,7 +415,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
         if (!params || seen.has(key)) continue;
         seen.add(key);
 
-        derive(pkg, location, params, [module(), publicName]);
+        derive(pkg, location, params, [module(), publicName], entries);
       }
     }
 
@@ -360,7 +441,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
     if (/\.[cm]?tsx?$/.test(fileURLToPath(ref.url))) continue;
     const params = reader.read(declared.file, home).classes.get(declared.name);
 
-    if (params) derive(home, declared, params, [moduleIndex(ref.url), ref.exportName]);
+    if (params) derive(home, declared, params, [moduleIndex(ref.url), ref.exportName], ref.entry);
   }
 
   checkNamespaces(namespaces);
@@ -402,8 +483,31 @@ export const MARMEON_KEYS = [
   'lang',
 ] as const;
 const CLASS_NAME = /^[A-Za-z_$][\w$]*$/;
-/** A key the message may repeat: short and identifier-shaped, so a hostile `package.json` cannot put text of its own into it. */
+/** An identifier a message may repeat — a `package.json` key, or a parameter or class name from a declaration file: ASCII, at most 64 characters, so foreign text cannot ride along in it. */
 const SHOWN_KEY = /^[A-Za-z_$][\w$]{0,63}$/;
+/** A type reference a message may repeat: dotted identifiers, as `Clock` or `mail.Mailer`; a comment or space inside is foreign text. */
+const SHOWN_TYPE = /^[A-Za-z_$][\w$]{0,63}(?:\.[A-Za-z_$][\w$]{0,63}){0,7}$/;
+
+/**
+ * `path` as the package shows it in a message (`name/relative/path`). An installed package is someone else's, so the path shows only when
+ * it is path-shaped, else `name/(not shown)`; a package of the workspace shows its own path.
+ */
+function shownIn(pkg: Pick<PackageInfo, 'name' | 'dir'>, path: string, limit: string): string {
+  const rel = relative(pkg.dir, path).split(sep).join('/');
+
+  return `${pkg.name}/${installedPackage(limit, pkg.dir) && shownPath(rel) === NOT_SHOWN ? NOT_SHOWN : printable(rel)}`;
+}
+
+function shownType(text: string | undefined): string {
+  return text !== undefined && SHOWN_TYPE.test(text) ? `"${text}"` : NOT_SHOWN;
+}
+
+/** The parameter by its name from the parser, with its type reference when that is identifier-shaped; anything else is foreign text. */
+function shownParameter(param: ParamInfo): string {
+  if (param.name === undefined || !SHOWN_KEY.test(param.name)) return NOT_SHOWN;
+
+  return param.type !== undefined && SHOWN_TYPE.test(param.type) ? `"${param.name}: ${param.type}"` : `"${param.name}"`;
+}
 
 /**
  * The `"marmeon"` field of a package, checked — `undefined` when it has none. `package.json` of a dependency is someone else's input:
@@ -905,6 +1009,8 @@ interface ResolveContext {
   readonly found: (home: FoundPackage, declared: Location, ref: PublicRef) => void;
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
+  /** The real folder the importing file of the class being resolved lies in, or why none can be taken. Worked out at the first import by a package name, once per class. */
+  readonly script: () => ScriptFolder;
 }
 
 /** Why a folder is not trusted, as the end of a sentence about it: it starts with `which` or `whose`, as in `which everyone can write to`. */
@@ -932,40 +1038,137 @@ function fromApp(app: string, path: string): string {
 /** The digest of a nearer package.json that is a link discovery cannot watch: not a hash, so no read of a file matches it. */
 const LINK_DIGEST = 'link';
 
+/** The folder discovery takes the importing file of a declaration to lie in, or why it takes none. */
+type ScriptFolder = { readonly folder: string } | { readonly refused: 'link' | 'unresolved' | 'pairs' };
+
 /**
- * Decides by the package.json nearest the importing file, as Node does, not by the package root's; the file is taken to lie in the
- * folder of its `.d.ts`. `importer` is the folder where the `node_modules` search starts. Refuses what discovery cannot follow: a
- * folder that does not lie in the package or cannot be resolved, a nearer package.json that cannot be read or that Node refuses, and one
- * that names the package and has `exports` itself.
+ * The names of the JavaScript files a declaration file stands for: `service.d.ts` for `service.js`, `service.mjs` or `service.cjs`,
+ * whichever of them exist (a build with `.mjs` or `.cjs` files writes `.d.ts` beside them); `.d.mts` for `.mjs`, `.d.cts` for `.cjs`.
+ * Any other declaration file stands for none.
+ */
+function standInNames(declaration: string): readonly string[] {
+  const match = /^(.+)\.d\.([cm]?)ts$/.exec(basename(declaration));
+
+  if (!match) return [];
+
+  return match[2] === '' ? [`${match[1]}.js`, `${match[1]}.mjs`, `${match[1]}.cjs`] : [`${match[1]}.${match[2]}js`];
+}
+
+/**
+ * The folder of the JavaScript file that `declaration` stands for (see {@link standInNames}), or why none can be told. The file is looked
+ * for where a build with `declarationDir` puts it (the folder of the types entry becomes the folder of the JS entry:
+ * `dist/types/svc/service.d.ts` is looked up from `dist/esm/svc`), then beside the declaration. A file that is a link counts with the
+ * folder of its target. `backed` is true when such a file was found. Without one (JS bundled into the entry), the folder of the JS entry is
+ * taken and `backed` is false. Files of one place that lie in different folders (links) leave the folder unresolved.
+ */
+function standInFolder(
+  pkgDir: string,
+  declaration: string,
+  entry: EntryPair,
+): { readonly folder: string; readonly backed: boolean } | { readonly refused: 'link' | 'unresolved' } {
+  const names = standInNames(declaration);
+
+  try {
+    if (names.length > 0) {
+      const mirror = resolvePath(dirname(entry.js), relative(dirname(entry.types), dirname(declaration)));
+      const places = [...new Set([mirror, dirname(declaration)])].map((dir) => {
+        const folders = new Set<string>();
+
+        for (const name of names) {
+          const file = join(dir, name);
+
+          // A mirror outside the package is no file of it; a link that leaves it, dangles or loops, or a folder that cannot be read, is refused.
+          if (!belongsTo(pkgDir, file)) continue;
+          if (!entryInside(pkgDir, file)) return { refused: 'link' as const };
+          if (isFile(file)) folders.add(dirname(realpathSync.native(file)));
+        }
+
+        return { folders };
+      });
+      const refused = places.find((place) => 'refused' in place);
+
+      if (refused) return { refused: refused.refused! };
+      const present = places.find((place) => place.folders !== undefined && place.folders.size > 0);
+
+      if (present?.folders) {
+        if (present.folders.size > 1) return { refused: 'unresolved' };
+
+        return { folder: [...present.folders][0]!, backed: true };
+      }
+    }
+
+    return { folder: dirname(realpathSync.native(entry.js)), backed: false };
+  } catch {
+    return { refused: 'unresolved' };
+  }
+}
+
+/**
+ * Where discovery takes the importing file of a class to lie: see {@link standInFolder}. When no file stands in for the declaration, the
+ * other entries the class is exported through are asked too (`others` lists them). An entry that is refused, or that finds a file in
+ * another folder, makes the answer `pairs`.
+ */
+function scriptFolder(pkgDir: string, declaration: string, entry: EntryPair, others: () => readonly EntryPair[]): ScriptFolder {
+  const own = standInFolder(pkgDir, declaration, entry);
+
+  if ('refused' in own) return own;
+  if (own.backed) return { folder: own.folder };
+
+  try {
+    for (const other of others()) {
+      const found = standInFolder(pkgDir, declaration, other);
+
+      if ('refused' in found || (found.backed && found.folder !== own.folder)) return { refused: 'pairs' };
+    }
+  } catch {
+    return { refused: 'pairs' };
+  }
+
+  return { folder: own.folder };
+}
+
+/**
+ * Decides by the package.json nearest the importing file, as Node does, not by the package root's; the importing file lies in the folder
+ * `script` names (see {@link scriptFolder}). `importer` is the folder where the `node_modules` search starts. Refuses what discovery cannot
+ * follow: a JavaScript file behind a link that dangles, loops or leaves the package, a folder that cannot be resolved, entries that
+ * disagree on the folder, a nearer package.json that cannot be read or that Node refuses, and one that names the package and has `exports`
+ * itself.
  */
 function selfReference(
   packageName: string,
-  location: Location,
+  script: () => ScriptFolder,
   pkg: FoundPackage,
   where: string,
   nearer: Map<string, string | undefined>,
   limit: string,
 ): { self: boolean; importer: string } {
-  const shown = (file: string) => `${pkg.name}/${relative(pkg.dir, file).split(sep).join('/')}`;
-  let importer: string;
-
-  try {
-    importer = realpathSync.native(dirname(location.file));
-  } catch {
-    throw new DiscoveryError(`Cannot inject ${where}: the folder of the declaration file cannot be resolved.`);
-  }
-
-  if (importer !== pkg.dir && !isInside(pkg.dir, importer)) {
+  const scripted = script();
+  const link = (): never => {
     throw new DiscoveryError(
-      `Cannot inject ${where}: the folder of the declaration file does not lie in ${pkg.name}, so Node's lookup from it cannot be followed.`,
+      `Cannot inject ${where}: the JavaScript file this declaration file stands for lies behind a link that dangles, loops or leads out of ${pkg.name}, or a folder that cannot be read, so Node's lookup from it cannot be followed.`,
+    );
+  };
+
+  if ('refused' in scripted) {
+    if (scripted.refused === 'link') link();
+
+    throw new DiscoveryError(
+      scripted.refused === 'pairs'
+        ? `Cannot inject ${where}: ${pkg.name} exports the class through more than one entry, and they do not agree on the folder of the JavaScript of this declaration file, so discovery cannot tell which folder Node's lookup starts in.`
+        : `Cannot inject ${where}: the folder of the JavaScript file this declaration file stands for cannot be resolved.`,
     );
   }
+
+  const importer = scripted.folder;
+
+  // Cannot happen after the judgement above; kept as a guard.
+  if (importer !== pkg.dir && !isInside(pkg.dir, importer)) link();
 
   const unreadable = (cause: unknown, file: string) => {
     const { code } = cause as { code?: string };
 
     return new DiscoveryError(
-      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, cannot be read (${printable(code ?? 'unknown')}).`,
+      `Cannot inject ${where}: ${shownIn(pkg, file, limit)}, the package.json nearest the importing file, cannot be read (${printable(code ?? 'unknown')}).`,
     );
   };
   let scope: string | undefined;
@@ -1035,13 +1238,13 @@ function selfReference(
     if ('code' in (cause as object)) throw unreadable(cause, file);
 
     throw new DiscoveryError(
-      `Cannot inject ${where}: Node refuses ${shown(file)}, the package.json nearest the importing file: ${printable((cause as Error).message)}.`,
+      `Cannot inject ${where}: Node refuses ${shownIn(pkg, file, limit)}, the package.json nearest the importing file: ${printable((cause as Error).message)}.`,
     );
   }
 
   if (found.selfName === packageName && Object.hasOwn(found.json, 'exports') && hasExports(found.json)) {
     throw new DiscoveryError(
-      `Cannot inject ${where}: ${shown(file)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
+      `Cannot inject ${where}: ${shownIn(pkg, file, limit)}, the package.json nearest the importing file, names the package ${shownName(packageName)} and has "exports", so Node resolves the import through it; discovery does not follow a second "exports" in a package.`,
     );
   }
 
@@ -1062,9 +1265,11 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   } else {
     const imported = file.imports.get(root!);
 
-    if (!imported) throw new DiscoveryError(`Cannot inject ${where}: "${root}" is not imported or declared.`);
+    if (!imported) throw new DiscoveryError(`Cannot inject ${where}: ${shownType(root)} is not imported or declared.`);
     if (imported.typeOnly) {
-      throw new DiscoveryError(`Cannot inject ${where}: "${root}" is imported with "import type" — it has no runtime value.`);
+      throw new DiscoveryError(
+        `Cannot inject ${where}: ${shownType(root)} is imported with "import type" — it has no runtime value.`,
+      );
     }
 
     const name = imported.imported === '*' ? member : imported.imported;
@@ -1077,13 +1282,15 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      const { self, importer } = selfReference(packageName, location, pkg, where, context.nearer, context.bound.limit);
+      const { self, importer } = selfReference(packageName, context.script, pkg, where, context.nearer, context.bound.limit);
       // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
       // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
       // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
-      // owner's own node_modules also links its dev copy. Node's lookup may end at the owner itself (identity: its real path, decided
-      // before anything is read) or at a copy, which is read strictly only when the owner lists the name. A name the owner does not list is
-      // refused without a lookup, unless it is the owner's own name (as `name` or as Node reads it), which the lookup may find.
+      // owner's own node_modules also links its dev copy. Node's lookup inside the owner ends at the first folder of the name, the root's
+      // `node_modules` included (not for a peer of a workspace owner). That folder may be the owner itself (identity: its real path, decided
+      // before anything is read) or a copy, which is read strictly only when the owner lists the name. Beyond the owner, `lookupPackage`
+      // takes the first folder that has a package.json. A name the owner does not list is refused without a lookup, unless it is the
+      // owner's own name (as `name` or as Node reads it), which the lookup may find.
       const listed = listsAtRunTime(pkg, packageName);
       const unlisted = () =>
         new DiscoveryError(
@@ -1097,27 +1304,24 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
           Object.hasOwn(ownRecord(pkg.json, 'peerDependencies'), packageName) &&
           !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) &&
           !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
-        // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
-        // workspace that lies below a folder named node_modules is not installed.
         const { limit } = context.bound;
-        const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
-        const installed = owned.split(sep).includes('node_modules');
+        const installed = installedPackage(limit, pkg.dir);
         let found: FoundPackage | undefined;
-        let near: string | undefined;
+        let near: { readonly dir: string; readonly at: string } | undefined;
 
         try {
-          near = nodeModulesWithin(packageName, importer, pkg.dir);
+          near = nodeModulesWithin(packageName, importer, pkg.dir, { withStop: !(peerOnly && !installed) });
         } catch (cause) {
           const { code, dir } = cause as { code?: string; dir: string };
 
           throw new DiscoveryError(
-            `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, dir).split(sep).join('/')}, a folder Node looks the package up in, cannot be read (${printable(code ?? 'unknown')}).`,
+            `Cannot inject ${where}: ${shownIn(pkg, dir, context.bound.limit)}, a folder Node looks the package up in, cannot be read (${printable(code ?? 'unknown')}).`,
           );
         }
 
         if (near !== undefined) {
           // Node takes the first `node_modules/<name>` that is a folder, and discovery follows it or refuses; it never goes on to look further.
-          if (near === pkg.dir) {
+          if (near.dir === pkg.dir) {
             found = pkg;
           } else if (!listed) {
             throw unlisted();
@@ -1125,20 +1329,20 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
             let hasPackageJson: boolean;
 
             try {
-              hasPackageJson = isFile(join(near, 'package.json'));
+              hasPackageJson = isFile(join(near.dir, 'package.json'));
             } catch (cause) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')}/package.json cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
+                `Cannot inject ${where}: ${shownIn(pkg, join(near.at, 'package.json'), limit)} cannot be read (${printable((cause as { code?: string }).code ?? 'unknown')}).`,
               );
             }
 
             if (!hasPackageJson) {
               throw new DiscoveryError(
-                `Cannot inject ${where}: Node uses ${pkg.name}/${relative(pkg.dir, near).split(sep).join('/')} for "${packageName}", which has no package.json; discovery does not follow it.`,
+                `Cannot inject ${where}: Node uses ${shownIn(pkg, near.at, limit)} for ${shownName(packageName)}, which has no package.json; discovery does not follow it.`,
               );
             }
 
-            found = readPackageAt(packageName, near);
+            found = readPackageAt(packageName, near.dir, shownIn(pkg, join(near.at, 'package.json'), limit));
           }
         } else {
           let looked;
@@ -1193,7 +1397,9 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
   }
 
   if (!declared || !reader.read(declared.file, home).values.has(declared.name)) {
-    throw new DiscoveryError(`Cannot inject ${where}: "${type}" is only a type — the package needs to export a token for it.`);
+    throw new DiscoveryError(
+      `Cannot inject ${where}: ${shownType(type)} is only a type — the package needs to export a token for it.`,
+    );
   }
 
   if (!hasExports(home.json)) {
@@ -1206,7 +1412,7 @@ function resolveDependency(type: string, location: Location, pkg: FoundPackage, 
 
   if (!ref) {
     throw new DiscoveryError(
-      `Cannot inject ${where}: "${type}" is not exported by ${home.name}, so it cannot be imported from outside.`,
+      `Cannot inject ${where}: ${shownType(type)} is not exported by ${home.name}, so it cannot be imported from outside.`,
     );
   }
 
@@ -1230,7 +1436,7 @@ function publicRef(
 
     for (const [exportName, location] of reader.read(types, pkg).exports) {
       if (location.file === declared.file && location.name === declared.name) {
-        return { url: pathToFileURL(js).href, exportName };
+        return { url: pathToFileURL(js).href, exportName, entry: entries };
       }
     }
   }

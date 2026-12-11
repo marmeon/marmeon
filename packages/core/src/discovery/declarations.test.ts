@@ -49,6 +49,30 @@ describe('the exports of a declaration file', () => {
   });
 });
 
+describe('the parameters of a constructor in a declaration file', () => {
+  it('carry the name the parser reads, and none for a destructuring pattern', () => {
+    const dir = tempDir('marmeon-declarations-');
+    const escape = String.fromCharCode(92);
+
+    writeFileSync(
+      join(dir, 'p.d.ts'),
+      [
+        'export declare class A {',
+        '    constructor(a: Dep, b?: X, e?: Dep, d = 1, { x }: Opts, ...r: Dep[]);',
+        '}',
+        'export declare class B {',
+        `    constructor(private p: Dep, a${escape}u0062: Dep);`,
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const { classes } = new DeclarationReader().read(join(dir, 'p.d.ts'), { name: 'p', dir });
+
+    expect(classes.get('A')?.map((param) => param.name)).toEqual(['a', 'b', 'e', 'd', undefined, 'r']);
+    expect(classes.get('B')?.map((param) => param.name)).toEqual(['p', 'ab']);
+  });
+});
+
 describe('relative imports of a declaration file', () => {
   it('reach the index of the package through ".." and "./", though the candidate above the package lies outside', () => {
     const dir = tempDir('marmeon-declarations-');
