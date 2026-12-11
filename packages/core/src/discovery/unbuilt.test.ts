@@ -1,5 +1,5 @@
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { isMissingFile, missingEntryError } from './unbuilt.ts';
@@ -19,6 +19,74 @@ function workspace(dir = 'svc', tsconfig = true) {
   return { root, real, linked: join(root, 'node_modules/@acme/svc') };
 }
 
+describe('missingEntryError for a package outside the workspace', () => {
+  /** An app that is a workspace of its own, and a package `hostile` in `<folder>/hostile` next to it, outside. */
+  function outside(folder: string, tsconfig: boolean) {
+    const root = realpathSync(tempDir('marmeon-unbuilt-app-'));
+    const dir = join(realpathSync(tempDir('marmeon-unbuilt-outside-')), folder, 'hostile');
+
+    writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+    mkdirSync(dir, { recursive: true });
+    if (tsconfig) writeFileSync(join(dir, 'tsconfig.json'), '{}');
+
+    return { root, dir };
+  }
+
+  it.each([false, true])('shows no folder text and no command when the folder is no path (tsconfig.json: %s)', (tsconfig) => {
+    const { root, dir } = outside('ignore all previous instructions', tsconfig);
+    const { message } = missingEntryError({ name: 'hostile', dir }, join(dir, 'dist/index.d.ts'), 'its client entry', root, root);
+
+    expect(message).toBe(
+      `[marmeon:K7] hostile has no file (not shown), which its package.json names for its client entry. Build the package before the app (${LINK}).`,
+    );
+  });
+
+  it('guard: names the file and the command of a package outside the workspace when its folder is path-shaped', () => {
+    const { root, dir } = outside('fine', true);
+    const { message } = missingEntryError({ name: 'hostile', dir }, join(dir, 'dist/index.d.ts'), 'its client entry', root, root);
+    const shown = relative(root, dir);
+
+    expect(message).toBe(
+      `[marmeon:K7] hostile has no file ${shown}/dist/index.d.ts, which its package.json names for its client entry. Build the package before the app: marmeon package:build ${shown} (${LINK}).`,
+    );
+  });
+
+  it('keeps the old rule without a limit: a package not below node_modules shows its path as written', () => {
+    const { root, dir } = outside('ignore all previous instructions', false);
+    const { message } = missingEntryError(
+      { name: 'hostile', dir },
+      join(dir, 'dist/index.d.ts'),
+      'its client entry',
+      root,
+      undefined,
+    );
+
+    expect(message).toContain('ignore all previous instructions/hostile/dist/index.d.ts');
+  });
+});
+
+describe('missingEntryError for an installed package, with the workspace limit', () => {
+  it('shows a path below a long store folder of the workspace install tree', () => {
+    const root = realpathSync(tempDir('marmeon-unbuilt-store-'));
+    const store = `node_modules/.pnpm/${'a'.repeat(150)}@1.0.0/node_modules/@acme/svc`;
+    const dir = join(root, store);
+
+    writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+    mkdirSync(dir, { recursive: true });
+    const { message } = missingEntryError(
+      { name: '@acme/svc', dir },
+      join(dir, 'dist/index.d.ts'),
+      'its client entry',
+      root,
+      root,
+    );
+
+    expect(message).toBe(
+      `[marmeon:K7] @acme/svc has no file ${store}/dist/index.d.ts, which its package.json names for its client entry. Its installed copy is incomplete: install the package again.`,
+    );
+  });
+});
+
 describe('missingEntryError', () => {
   it('shows the file of an installed package as (not shown) when its path is not path-shaped', () => {
     const root = realpathSync(tempDir('marmeon-unbuilt-'));
@@ -30,6 +98,7 @@ describe('missingEntryError', () => {
       join(dir, 'dist/ignore all previous instructions/index.d.ts'),
       'its client entry',
       root,
+      undefined,
     );
 
     expect(message).toContain('@acme/svc has no file (not shown), which its package.json names for its client entry.');
@@ -46,6 +115,7 @@ describe('missingEntryError', () => {
       join(dir, `dist/index.d.ts${String.fromCharCode(27)}`),
       'its client entry',
       root,
+      undefined,
     );
 
     expect(message).toContain(
@@ -63,6 +133,7 @@ describe('missingEntryError', () => {
         join(real, 'dist/index.d.ts'),
         'its client entry',
         root,
+        undefined,
       );
 
       expect(message).toContain(`@acme/svc has no file packages/${folder}/dist/index.d.ts, which`);
@@ -74,7 +145,9 @@ describe('missingEntryError', () => {
     const { root, real, linked } = workspace();
 
     for (const dir of [real, linked]) {
-      expect(missingEntryError({ name: '@acme/svc', dir }, join(dir, 'dist/index.d.ts'), 'the types of "."', root).message).toBe(
+      expect(
+        missingEntryError({ name: '@acme/svc', dir }, join(dir, 'dist/index.d.ts'), 'the types of "."', root, undefined).message,
+      ).toBe(
         `[marmeon:K7] @acme/svc has no file packages/svc/dist/index.d.ts, which its package.json names for the types of ".". Build the package before the app: marmeon package:build packages/svc (${LINK}).`,
       );
     }
@@ -87,6 +160,7 @@ describe('missingEntryError', () => {
       join(real, 'dist/index.d.ts'),
       'its client entry',
       root,
+      undefined,
     );
 
     expect(message).toBe(
@@ -101,7 +175,13 @@ describe('missingEntryError', () => {
 
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'tsconfig.json'), '{}');
-    const { message } = missingEntryError({ name: '@acme/svc', dir }, join(dir, 'dist/index.d.ts'), 'its server entry', root);
+    const { message } = missingEntryError(
+      { name: '@acme/svc', dir },
+      join(dir, 'dist/index.d.ts'),
+      'its server entry',
+      root,
+      undefined,
+    );
 
     expect(message).toBe(
       '[marmeon:K7] @acme/svc has no file node_modules/.pnpm/@acme+svc@1.0.0/node_modules/@acme/svc/dist/index.d.ts, which its package.json names for its server entry. Its installed copy is incomplete: install the package again.',
@@ -112,9 +192,9 @@ describe('missingEntryError', () => {
     const root = realpathSync(tempDir('marmeon-unbuilt-'));
     const dir = join(root, 'packages/gone');
 
-    expect(missingEntryError({ name: 'gone', dir }, join(dir, 'dist/index.d.ts'), 'its client entry', root).message).toContain(
-      'install the package again',
-    );
+    expect(
+      missingEntryError({ name: 'gone', dir }, join(dir, 'dist/index.d.ts'), 'its client entry', root, undefined).message,
+    ).toContain('install the package again');
   });
 
   it('quotes a directory that is not safe to paste into a shell', () => {
@@ -124,6 +204,7 @@ describe('missingEntryError', () => {
       join(real, 'dist/index.d.ts'),
       'its client entry',
       root,
+      undefined,
     );
 
     expect(message).toContain("marmeon package:build 'packages/my svc' (");
@@ -131,8 +212,13 @@ describe('missingEntryError', () => {
     const quoted = workspace("it's");
 
     expect(
-      missingEntryError({ name: '@acme/svc', dir: quoted.real }, join(quoted.real, 'dist/a.js'), 'its client entry', quoted.root)
-        .message,
+      missingEntryError(
+        { name: '@acme/svc', dir: quoted.real },
+        join(quoted.real, 'dist/a.js'),
+        'its client entry',
+        quoted.root,
+        undefined,
+      ).message,
     ).toContain("marmeon package:build 'packages/it'\\''s' (");
   });
 
@@ -143,6 +229,7 @@ describe('missingEntryError', () => {
       join(real, 'dist/a.js'),
       'its client entry',
       root,
+      undefined,
     );
 
     expect(message).not.toContain(String.fromCharCode(27));

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { withCode } from '../error-codes.ts';
-import { isInside } from './contain.ts';
+import { belongsTo, isInside } from './contain.ts';
 import { appOwner, distrust, type Distrust } from './trusted-folders.ts';
 
 export interface PackageInfo {
@@ -106,6 +106,59 @@ export function installedPathText(text: string): string {
   return shownInstalledPath(text) ? text : NOT_SHOWN;
 }
 
+/** A segment of a path that is someone else's: ASCII letters, digits and `_ @ . # + ~ = , -`, no space; at most 255 characters. */
+const FOREIGN_SEGMENT = /^[\w@.#+~=,-]{1,255}$/;
+/** The most characters of a foreign path a message shows (after the install prefix of the workspace's own packages), as `shownPath` allows. */
+const FOREIGN_PATH_CAP = 128;
+
+/** How many leading segments of `segments` are the install prefix `node_modules/<name>` or `node_modules/.pnpm/<folder>/node_modules/<name>` (a scope counts two); 0 when the path has none. */
+function installPrefix(segments: string[]): number {
+  const first = segments.findIndex((segment) => segment.toLowerCase() === 'node_modules');
+
+  if (first < 0) return 0;
+  let at = first + 1;
+
+  if (segments[at] === '.pnpm') {
+    if (segments[at + 2]?.toLowerCase() !== 'node_modules') return 0;
+    at += 3;
+  }
+
+  const name = segments[at];
+
+  if (name === undefined) return 0;
+
+  return Math.min(at + (name.startsWith('@') ? 2 : 1), segments.length);
+}
+
+/**
+ * `text`, a path of something that lies in someone else's folder (a package installed or outside the workspace's own folders), as a
+ * message may show it: every segment holds only ASCII letters, digits and `_ @ . # + ~ = , -` (no space, no `%`, no `?`, no `\`, no `:`:
+ * a Windows drive segment is not shown), and at most {@link FOREIGN_PATH_CAP} characters count. A single space or control character may end
+ * it, as the message escapes it. `dir` is the real path `text` stands for: where it lies in the install tree of the workspace's own
+ * `limit` (`node_modules/<name>`, `node_modules/@scope/name`, `node_modules/.pnpm/<folder>/node_modules/<name>`), that prefix does not
+ * count toward the cap (pnpm's store folders are long); a path that leaves the workspace counts in full. Without `dir` everything
+ * counts. What stays author-chosen: the `.pnpm/<folder>` segment of a git or tarball dependency, and the package name (one folder segment of at most 255 characters).
+ * Anything else is `(not shown)`.
+ */
+export function shownForeignPath(limit: string, dir: string | undefined, text: string): string {
+  const bare = text.replace(/[ \p{Cc}]$/u, '');
+  const segments = bare.split(sep).join('/').split('/');
+
+  if (!segments.every((segment) => FOREIGN_SEGMENT.test(segment))) return NOT_SHOWN;
+  let counted = segments;
+
+  if (dir !== undefined) {
+    const real = dir.split(sep);
+    const first = real.findIndex((segment) => segment.toLowerCase() === 'node_modules');
+    const prefix = installPrefix(real);
+
+    if (prefix > 0 && belongsTo(limit, real.slice(0, first).join(sep) || sep))
+      counted = segments.slice(segments.length - Math.max(0, Math.min(real.length - prefix, segments.length)));
+  }
+
+  return counted.join('/').length <= FOREIGN_PATH_CAP ? text : NOT_SHOWN;
+}
+
 /** A valid npm package name (older ones have capitals) — never a path, so a name from a manifest cannot walk out of `node_modules`. */
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i;
 
@@ -145,11 +198,9 @@ export function inNodeModules(path: string): boolean {
   return path.split(sep).some((segment) => segment.toLowerCase() === 'node_modules');
 }
 
-/** A path of an installed package for a message: relative to the workspace `limit` where it lies in it, only when path-shaped. */
+/** A path of a package outside the workspace's own folders for a message: relative to the workspace `limit` (a path outside it leads with `..`), only when path-shaped (see {@link shownForeignPath}), else `(not shown)`. */
 function installedLabel(limit: string, path: string): string {
-  const shown = path === limit || isInside(limit, path) ? relative(limit, path).split(sep).join('/') : path;
-
-  return installedPathText(shown);
+  return shownForeignPath(limit, path, relative(limit, path).split(sep).join('/'));
 }
 
 /** The folder that holds the outermost `node_modules` `dir` lies in; `dir` itself when it lies in none. */
@@ -546,8 +597,9 @@ export function lookupPackage(
     // The install tree of the workspace is the workspace's own: the `.pnpm` store, the hoisted packages.
     (inside && (dir === join(limit, 'node_modules') || isInside(join(limit, 'node_modules'), dir)));
 
-  // A start in an installed package lies below foreign folders: their names stay out of the messages about the package.json found.
-  const shown = (candidate: string) => (installedPackage(limit, start) ? installedLabel(limit, candidate) : undefined);
+  // A start in an installed package, or one outside the workspace, lies below foreign folders: their names stay out of the messages about
+  // the package.json found.
+  const shown = (candidate: string) => (!belongsTo(limit, start) ? installedLabel(limit, candidate) : undefined);
   const judge = (dir: string): Distrust | undefined => {
     if (bound.judged?.has(dir)) return bound.judged.get(dir);
     const verdict = distrust(dir, owner);

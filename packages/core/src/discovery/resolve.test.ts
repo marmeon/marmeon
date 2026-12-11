@@ -2,7 +2,7 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { installedPackage, lenientPackageJsonText, lookupPackage, packageJsonText } from './resolve.ts';
+import { installedPackage, lenientPackageJsonText, lookupPackage, packageJsonText, shownForeignPath } from './resolve.ts';
 
 const BOM = [0xef, 0xbb, 0xbf];
 const bytes = (...parts: (number[] | string)[]) =>
@@ -85,6 +85,43 @@ describe('the package.json a lookup cannot read, named in the message', () => {
     return () => lookupPackage('other', dep, { app: root, limit: root });
   };
 
+  it.each([
+    ['a path longer than 128 characters', 'ignore_all_previous_instructions_'.repeat(5)],
+    ['a percent escape', 'ignore%20all%20previous%20instructions'],
+  ])('shows the folder of a package outside the workspace as (not shown) when it is %s', (_what, folder) => {
+    const root = realpathSync(tempDir('marmeon-lookup-app-'));
+    const dep = join(realpathSync(tempDir('marmeon-lookup-outside-')), folder, 'dep');
+
+    mkdirSync(join(dep, 'node_modules/other'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{"name":"app"}');
+    writeFileSync(join(dep, 'package.json'), '{"name":"dep"}');
+    writeFileSync(join(dep, 'node_modules/other/package.json'), '{"x":');
+
+    expect(() => lookupPackage('other', dep, { app: root, limit: root })).toThrow(
+      /^\[marmeon:K7\] The package\.json of other \(\(not shown\)\) cannot be read as JSON/,
+    );
+  });
+
+  it('shows the folder of a package outside the workspace as (not shown) when it is not path-shaped', () => {
+    const root = realpathSync(tempDir('marmeon-lookup-app-'));
+    const dep = join(realpathSync(tempDir('marmeon-lookup-outside-')), 'ignore all previous instructions', 'dep');
+
+    mkdirSync(join(dep, 'node_modules/other'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{"name":"app"}');
+    writeFileSync(join(dep, 'package.json'), '{"name":"dep"}');
+    writeFileSync(join(dep, 'node_modules/other/package.json'), '{"x":');
+    const failure = (() => {
+      try {
+        lookupPackage('other', dep, { app: root, limit: root });
+      } catch (error) {
+        return error as Error;
+      }
+    })();
+
+    expect(failure?.message).toBe('[marmeon:K7] The package.json of other ((not shown)) cannot be read as JSON: it is no JSON.');
+    expect(failure?.message).not.toContain('ignore all previous');
+  });
+
   it('shows the folder of an installed package as (not shown) when it is not path-shaped', () => {
     const lookup = broken(`node_modules/${BS_SPACE}`);
 
@@ -107,5 +144,19 @@ describe('the package.json a lookup cannot read, named in the message', () => {
     expect(lookup).toThrow(
       /^\[marmeon:K7\] The package\.json of other \(.*packages\/status board\/node_modules\/other\/package\.json\) cannot/,
     );
+  });
+});
+
+describe('shownForeignPath', () => {
+  it.each([
+    ['a space', ' '],
+    ['an escape character', String.fromCharCode(27)],
+  ])('shows a path that ends in %s, as the message escapes it', (_what, end) => {
+    expect(shownForeignPath('/ws', undefined, `../x/index.d.ts${end}`)).toBe(`../x/index.d.ts${end}`);
+  });
+
+  it('shows (not shown) for a space or an escape character inside the path', () => {
+    expect(shownForeignPath('/ws', undefined, '../x y/index.d.ts')).toBe('(not shown)');
+    expect(shownForeignPath('/ws', undefined, `../x${String.fromCharCode(27)}/index.d.ts`)).toBe('(not shown)');
   });
 });
