@@ -8,7 +8,7 @@ import {
   type Resolver,
   type ServiceProvider,
 } from '@marmeon/core';
-import { collectDrivers, guardedLog, withCode } from '@marmeon/core/internal';
+import { collectDrivers, guardedLog, guardedWarn, withCode } from '@marmeon/core/internal';
 import { devOnly } from '@marmeon/core/dev';
 import type { HttpClient } from '@marmeon/fetch';
 import {
@@ -253,13 +253,13 @@ export class MailServiceProvider implements ServiceProvider {
     if (config.protected && config.driver === 'log') {
       const logger = app.container.make(Logger);
 
-      guardedLog(() => logger.warn(LOG_MAILER_WARNING, { driver: 'log' }));
+      guardedWarn(logger, LOG_MAILER_WARNING, { driver: 'log' });
     }
 
     if (config.protected && config.driver === 'postmark' && config.postmark.token.trim() === POSTMARK_TEST_TOKEN) {
       const logger = app.container.make(Logger);
 
-      guardedLog(() => logger.warn(POSTMARK_TEST_TOKEN_WARNING, { driver: 'postmark' }));
+      guardedWarn(logger, POSTMARK_TEST_TOKEN_WARNING, { driver: 'postmark' });
     }
 
     if (config.protected && config.fromDefaulted) {

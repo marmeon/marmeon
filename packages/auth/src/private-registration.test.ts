@@ -178,6 +178,45 @@ describe('a log sink that fails at boot', () => {
   );
 });
 
+describe('the registration warning when the log sink fails at boot', () => {
+  /** Boots in production with private registration off and returns the lines the console logger wrote with the warning. */
+  async function bootWritingToConsole(mode: 'throws' | 'rejects') {
+    const lines: string[] = [];
+    const sink = brokenSink(mode);
+    const spy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+
+    try {
+      const { app } = await boot(
+        { NODE_ENV: 'production', APP_URL: 'https://example.com', AUTH_PRIVATE_REGISTRATION: 'false' },
+        sink,
+      );
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+    } finally {
+      spy.mockRestore();
+    }
+
+    return { sink, lines: lines.filter((line) => line.includes(PRIVATE_REGISTRATION_OFF_WARNING)) };
+  }
+
+  it('says it once on stderr when the sink throws', async () => {
+    const { sink, lines } = await bootWritingToConsole('throws');
+
+    expect(lines).toHaveLength(1);
+    expect(sink.calls).toBe(1);
+  });
+
+  it('says it once on stderr when the sink rejects', async () => {
+    const { sink, lines } = await bootWritingToConsole('rejects');
+
+    expect(lines).toHaveLength(1);
+    expect(sink.calls).toBe(1);
+  });
+});
+
 describe('AUTH_UNVERIFIED_DAYS', () => {
   it('is 7 unless set — only whole numbers of days boot, 0 (the command deletes none)', async () => {
     const days = async (value?: string) =>

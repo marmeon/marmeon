@@ -7,9 +7,17 @@ import { BROWSER_LOG_EVENT } from '@marmeon/http/protocol';
 import { channels, type BrowserLogMessage } from '@marmeon/core/diagnostics';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { defineRoutes, HttpServiceProvider, json, view } from '@marmeon/http';
+import { ServerServing } from '@marmeon/http/internal';
 import { everyone, RouteAccessError } from '@marmeon/router';
 import { describe, expect, it, vi } from 'vitest';
 import { startServer } from './kernel.ts';
+import {
+  collectUnhandledRejections,
+  failingLogger,
+  type FailingLogger,
+  settle,
+  SINK_FAILURES,
+} from './test-helpers/failing-logger.ts';
 import { createViteDevRenderer } from './vite.ts';
 import { ServerServiceProvider } from './provider.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -134,6 +142,64 @@ describe('startServer', () => {
     }
   });
 
+  describe.each(SINK_FAILURES)('a log sink that %s', (failure) => {
+    const bootWith = (logger: FailingLogger) =>
+      createApplication(
+        {
+          root,
+          discover: false,
+          providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+        },
+        {
+          env: { APP_KEY: generateKey(), PORT: '1' },
+          override: (container) => container.instance(Logger, logger),
+        },
+      );
+
+    it('on the line that says where the server listens does not stop the start, and close() runs', async () => {
+      const rejections = collectUnhandledRejections();
+      const logger = failingLogger(failure, ['info']);
+      const app = await bootWith(logger);
+      const running = await startServer({ app, ssrEntry: 'ssr.ts', host: '127.0.0.1', port: 0, mode: 'development' });
+
+      try {
+        await settle();
+        expect(running.server.listening).toBe(true);
+        expect(logger.calls.info.filter((line) => line.startsWith('Marmeon in'))).toHaveLength(1);
+        await running.close();
+        expect(running.server.listening).toBe(false);
+        expect(rejections).toEqual([]);
+      } finally {
+        await running.close().catch(() => {});
+        await app.shutdown();
+      }
+    });
+
+    it('on the warning of a start-up task that does not finish does not stop the start', async () => {
+      const rejections = collectUnhandledRejections();
+      const logger = failingLogger(failure, ['warn']);
+      const app = await bootWith(logger);
+      const serving = app.container.make(ServerServing);
+
+      serving.deadlineMs = 20;
+      serving.onServe(() => new Promise<void>(() => {}));
+      const running = await startServer({ app, ssrEntry: 'ssr.ts', host: '127.0.0.1', port: 0, mode: 'development' });
+
+      try {
+        await settle();
+        expect(running.server.listening).toBe(true);
+        expect(logger.calls.warn).toEqual([
+          'A start-up task did not finish within 20 ms; the server starts without waiting for it',
+        ]);
+        await running.close();
+        expect(rejections).toEqual([]);
+      } finally {
+        await running.close().catch(() => {});
+        await app.shutdown();
+      }
+    });
+  });
+
   describe('a program holding the port on 127.0.0.1', () => {
     /** A decoy: another program on 127.0.0.1 only, at a port the system picked. */
     const decoy = async (): Promise<{ program: NetServer; port: number }> => {
@@ -186,6 +252,50 @@ describe('startServer', () => {
         }
       }
     });
+
+    it.each(SINK_FAILURES)(
+      'a log sink that %s on the warning about it does not change the start; the warning stays on stderr once',
+      async (failure) => {
+        const rejections = collectUnhandledRejections();
+        const { program, port } = await decoy();
+        const logger = failingLogger(failure);
+        const seen = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const app = await createApplication(
+          {
+            root,
+            discover: false,
+            providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+          },
+          {
+            env: { APP_KEY: generateKey(), PORT: '1' },
+            override: (container) => container.instance(Logger, logger),
+          },
+        );
+        let running: Awaited<ReturnType<typeof startServer>> | undefined;
+
+        try {
+          running = await startServer({ app, ssrEntry: 'ssr.ts', host: '0.0.0.0', port, mode: 'development' }).catch(
+            (error: NodeJS.ErrnoException) => {
+              expect(error.code).toBe('EADDRINUSE');
+
+              return undefined;
+            },
+          );
+          await settle();
+          const line = `Another program holds 127.0.0.1:${port} — this server listens on every interface`;
+          const onStderr = seen.mock.calls.filter((call) => call.join(' ').includes(line));
+
+          expect(logger.calls.warn.filter((text) => text.includes(line))).toHaveLength(1);
+          expect(onStderr).toHaveLength(1);
+          expect(rejections).toEqual([]);
+        } finally {
+          seen.mockRestore();
+          await running?.close().catch(() => {});
+          program.close();
+          await app.shutdown();
+        }
+      },
+    );
 
     it('without HOST the server listens on 127.0.0.1 only, says so as localhost, and a taken port fails the start without a warning', async () => {
       const { program, port } = await decoy();
@@ -255,6 +365,49 @@ describe('startServer', () => {
           await app.shutdown();
         }
       });
+
+      it.for([...SINK_FAILURES])(
+        'a log sink that %s on that warning does not change the start; the warning stays on stderr once',
+        async (failure, ctx) => {
+          const decoyed = await v6Decoy();
+
+          if (!decoyed) return ctx.skip(); // no IPv6 loopback here
+          const { program, port } = decoyed;
+          const rejections = collectUnhandledRejections();
+          const logger = failingLogger(failure);
+          const seen = vi.spyOn(console, 'error').mockImplementation(() => {});
+          const app = await createApplication(
+            {
+              root,
+              discover: false,
+              providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider],
+            },
+            { env: { APP_KEY: generateKey(), PORT: '1' }, override: (container) => container.instance(Logger, logger) },
+          );
+          let running: Awaited<ReturnType<typeof startServer>> | undefined;
+
+          try {
+            running = await startServer({ app, ssrEntry: 'ssr.ts', port, mode: 'development' }).catch(
+              (error: NodeJS.ErrnoException) => {
+                expect(error.code).toBe('EADDRINUSE');
+
+                return undefined;
+              },
+            );
+            await settle();
+            const line = `Another program holds [::1]:${port}`;
+
+            expect(logger.calls.warn.filter((text) => text.includes(line))).toHaveLength(1);
+            expect(seen.mock.calls.filter((call) => call.join(' ').includes(line))).toHaveLength(1);
+            expect(rejections).toEqual([]);
+          } finally {
+            seen.mockRestore();
+            await running?.close().catch(() => {});
+            program.close();
+            await app.shutdown();
+          }
+        },
+      );
     });
 
     it("says nothing when the port is free there — and a chosen interface that is taken fails the start with Node's error", async () => {

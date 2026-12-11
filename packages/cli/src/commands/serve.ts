@@ -5,7 +5,7 @@ import { watch, type FSWatcher } from 'node:fs';
 import { flushCompileCache } from 'node:module';
 import { join } from 'node:path';
 import { Application, environment, errorCodeOf, Logger } from '@marmeon/core';
-import { CLUSTER_WORKER } from '@marmeon/core/internal';
+import { CLUSTER_WORKER, guardedLog, guardedWarn } from '@marmeon/core/internal';
 import { ServerConfig, startServer, ViteSetupError } from '@marmeon/server';
 import { refuseUndecidedRoutes, heldOnLoopback, shadowedLocalhost, startLastError } from '@marmeon/server/internal';
 import { RouteAccessError } from '@marmeon/router';
@@ -132,10 +132,14 @@ export class ServeCommand {
     const providerLimit = this.#app.shutdownTimeoutMs;
 
     setTimeout(() => process.exit(1), 10_000 + SHUTDOWN_MARGIN_MS + delay + providerLimit).unref();
-    this.#logger.info(
-      delay > 0
-        ? `${signal} received, shutting down — not ready any more, still answering for ${delay / 1000} s (SERVER_SHUTDOWN_DELAY_SECONDS)`
-        : `${signal} received, shutting down`,
+    const logger = this.#logger;
+
+    guardedLog(() =>
+      logger.info(
+        delay > 0
+          ? `${signal} received, shutting down — not ready any more, still answering for ${delay / 1000} s (SERVER_SHUTDOWN_DELAY_SECONDS)`
+          : `${signal} received, shutting down`,
+      ),
     );
     views?.close();
     migrations?.close();
@@ -167,7 +171,7 @@ export class ServeCommand {
     const stop = (signal: NodeJS.Signals) => {
       if (stopping) return;
       stopping = signal;
-      logger.info(`${signal} received, stopping ${workers.size} worker${workers.size === 1 ? '' : 's'}`);
+      guardedLog(() => logger.info(`${signal} received, stopping ${workers.size} worker${workers.size === 1 ? '' : 's'}`));
       for (const worker of workers) worker.process.kill(signal);
       if (workers.size === 0) done();
       // Each worker ends by itself within 10 s (plus the shutdown delay); one that does not is ended here.
@@ -176,7 +180,7 @@ export class ServeCommand {
 
       setTimeout(() => {
         for (const worker of workers) {
-          logger.error(`Worker ${worker.process.pid} did not end within ${limit / 1000} s; killing it`);
+          guardedLog(() => logger.error(`Worker ${worker.process.pid} did not end within ${limit / 1000} s; killing it`));
           worker.process.kill('SIGKILL');
         }
       }, limit).unref();
@@ -196,7 +200,7 @@ export class ServeCommand {
 
         if (stopping) {
           if (ended !== 0) {
-            logger.warn(`Worker ${worker.process.pid} ended with ${reason(exitCode, signal)}`);
+            guardedLog(() => logger.warn(`Worker ${worker.process.pid} ended with ${reason(exitCode, signal)}`));
             if (code === 0) code = ended;
           }
 
@@ -207,8 +211,10 @@ export class ServeCommand {
 
         if (!listening) {
           // A start that fails (configuration, a missing build) would only fail again: the cluster ends with its code.
-          logger.error(
-            `Worker ${worker.process.pid} ended before it listened (${reason(exitCode, signal)}); stopping the cluster`,
+          guardedLog(() =>
+            logger.error(
+              `Worker ${worker.process.pid} ended before it listened (${reason(exitCode, signal)}); stopping the cluster`,
+            ),
           );
           code = ended || 1;
           stop('SIGTERM');
@@ -216,7 +222,7 @@ export class ServeCommand {
           return;
         }
 
-        logger.warn(`Worker ${worker.process.pid} ended (${reason(exitCode, signal)}); starting another`);
+        guardedLog(() => logger.warn(`Worker ${worker.process.pid} ended (${reason(exitCode, signal)}); starting another`));
         setTimeout(() => !stopping && fork(), 1000).unref();
       });
     };
@@ -228,13 +234,13 @@ export class ServeCommand {
       const { port, host } = this.#app.container.make(ServerConfig);
       const beside = await heldOnLoopback(port, host);
 
-      if (beside) logger.warn(beside);
+      if (beside) guardedWarn(logger, beside);
       const shadow = await shadowedLocalhost(port, host);
 
-      if (shadow) logger.warn(shadow);
+      if (shadow) guardedWarn(logger, shadow);
     }
 
-    logger.info(`Starting ${count} worker${count === 1 ? '' : 's'} (node:cluster, primary ${process.pid})`);
+    guardedLog(() => logger.info(`Starting ${count} worker${count === 1 ? '' : 's'} (node:cluster, primary ${process.pid})`));
     for (let n = 0; n < count; n++) fork();
     await finished;
 
@@ -243,6 +249,7 @@ export class ServeCommand {
 
   /** Runs `marmeon <args>` next to the server until `stop()`; one that ends on its own is started again (unless it fails right away). */
   #companion(definition: DevProcess, root: string): { stop(): Promise<void> } {
+    const logger = this.#logger;
     let child: ChildProcess | undefined;
     let stopping = false;
     const start = () => {
@@ -255,14 +262,16 @@ export class ServeCommand {
         const reason = signal ? `signal ${signal}` : `code ${code}`;
 
         if (Date.now() - started < 3000) {
-          this.#logger.error(
-            `The ${definition.name} process (marmeon ${definition.args.join(' ')}) ended right after it started (${reason}); fix the problem and save a file to restart.`,
+          guardedLog(() =>
+            logger.error(
+              `The ${definition.name} process (marmeon ${definition.args.join(' ')}) ended right after it started (${reason}); fix the problem and save a file to restart.`,
+            ),
           );
 
           return;
         }
 
-        this.#logger.warn(`The ${definition.name} process ended (${reason}); starting it again`);
+        guardedLog(() => logger.warn(`The ${definition.name} process ended (${reason}); starting it again`));
         setTimeout(() => !stopping && start(), 1000).unref();
       });
     };

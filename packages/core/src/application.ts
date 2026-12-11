@@ -23,6 +23,7 @@ import { ErrorReports } from './error-reports.ts';
 import { HealthChecks, type HealthCheckClass } from './health.ts';
 import { takeInjectionWarning } from './injection/artifacts.ts';
 import { ConsoleLogger, LogContextSources, Logger } from './logger.ts';
+import { guardedLog, guardedWarn } from './log-guard.ts';
 import type { ModuleDefinition } from './module.ts';
 import { providerJobs, type ServiceProvider, type ServiceProviderClass } from './provider.ts';
 
@@ -205,11 +206,13 @@ export class Application {
             if (!provider.shutdown) continue;
             if (!(await this.#within(provider.shutdown(this), limit, provider.constructor.name))) {
               this.#stuck.push(provider.constructor.name);
-              this.container
-                .make(Logger)
-                .warn(
-                  `${provider.constructor.name}.shutdown() did not finish within ${limit / 1000} s (APP_SHUTDOWN_TIMEOUT_SECONDS); going on with the next provider`,
-                );
+              guardedLog(() =>
+                this.container
+                  .make(Logger)
+                  .warn(
+                    `${provider.constructor.name}.shutdown() did not finish within ${limit / 1000} s (APP_SHUTDOWN_TIMEOUT_SECONDS); going on with the next provider`,
+                  ),
+              );
             }
           } catch (error) {
             errors.push(error);
@@ -238,18 +241,21 @@ export class Application {
     });
     const settled = Promise.resolve(work).then(() => true as const);
 
-    // A provider left behind may still fail later: said here, since nobody awaits it any more (and it must not turn into an unhandled rejection).
+    // A provider left behind may still fail later: said here, since nobody awaits it any more (and it must not turn into an unhandled
+    // rejection, so a failing logger or a Logger that cannot be built is guarded too).
     settled.catch((error: unknown) => {
       if (!timedOut) return;
-      // Like a failing error reporter: the message through the redactor, the class name beside it — never the error object, its stack or its cause chain.
-      const redactor = this.container.has(Redactor) ? this.container.make(Redactor) : new Redactor();
+      guardedLog(() => {
+        // Like a failing error reporter: the message through the redactor, the class name beside it — never the error object, its stack or its cause chain.
+        const redactor = this.container.has(Redactor) ? this.container.make(Redactor) : new Redactor();
 
-      this.container
-        .make(Logger)
-        .warn(
-          `${name}.shutdown() failed after its time limit: ${redactor.text(error instanceof Error ? error.message : String(error))}`,
-          { exception: error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'Error' },
-        );
+        return this.container
+          .make(Logger)
+          .warn(
+            `${name}.shutdown() failed after its time limit: ${redactor.text(error instanceof Error ? error.message : String(error))}`,
+            { exception: error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'Error' },
+          );
+      });
     });
     try {
       return await Promise.race([settled, timeout]);
@@ -484,7 +490,9 @@ export async function createApplication(
   // A defaulted or optional constructor parameter of an injectable type is never injected: said once per class, in
   // development — `container.warnings` keeps them for the error page.
   if (environment.isDevelopment(env)) {
-    container.onWarning((warning) => container.make(Logger).warn(`Injection: ${warning.message}`, { class: warning.className }));
+    container.onWarning((warning) =>
+      guardedLog(() => container.make(Logger).warn(`Injection: ${warning.message}`, { class: warning.className })),
+    );
   }
 
   // One registry; a dispatcher per resolution, bound to the asking container (e.g. the request scope).
@@ -541,18 +549,21 @@ export async function createApplication(
     if (providers.some((Provider) => Provider.errorReporters?.length)) container.make(ErrorReports);
     // An out-of-date manifest in a read-only .marmeon/: discovered in memory — said once per process, in the app's log.
     if (discovered?.warning && !said) {
-      // Marked once the app's logger took it: a logger that throws leaves it to the console, in the catch below.
-      container.make(Logger).warn(discovered.warning);
+      // Said once the app's logger took it, or the console when that logger throws — a sink that rejected may have written it, so it is not said again.
+      guardedWarn(container.make(Logger), discovered.warning);
       said = true;
     }
 
-    for (const warning of resolved?.warnings ?? []) container.make(Logger).warn(warning);
+    // The logger is made here, outside the guard: a factory that throws fails the start (the catch below says what discovery found).
+    // Both lines below are said once per process, so a sink that throws would lose them: they go to the console instead.
+    for (const warning of resolved?.warnings ?? []) guardedWarn(container.make(Logger), warning);
+
     // Modules that changed since `marmeon build`: they were analysed at start — said once per process.
     const staleInjections = takeInjectionWarning();
 
-    if (staleInjections) container.make(Logger).warn(staleInjections);
+    if (staleInjections) guardedWarn(container.make(Logger), staleInjections);
   } catch (error) {
-    // The app's logger may be the one that failed: the console says what discovery found before the error leaves.
+    // Whatever fails while booting (a provider, the logger's factory) leaves what discovery found to the console before the error leaves.
     sayOnConsole();
     throw error;
   } finally {

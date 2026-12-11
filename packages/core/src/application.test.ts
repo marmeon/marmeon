@@ -14,6 +14,7 @@ import { coreSolutions } from './core-solutions.ts';
 import { defineSolutions, ErrorSolutions } from './solutions.ts';
 import { defineModule } from './module.ts';
 import type { ServiceProvider } from './provider.ts';
+import { collectUnhandledRejections, failingLogger, settle, SINK_FAILURES } from './test-helpers/failing-logger.ts';
 
 function recorder() {
   const calls: string[] = [];
@@ -68,10 +69,10 @@ describe('Application.shutdown', () => {
   describe('the time limit of a provider', () => {
     afterEach(() => vi.useRealTimers());
 
-    function stuckApp(shutdownEnv: Record<string, string> = {}, reject = false) {
+    function stuckApp(shutdownEnv: Record<string, string> = {}, reject = false, sink?: Logger) {
       const calls: string[] = [];
       const warnings: string[] = [];
-      const logger: Logger = {
+      const logger: Logger = sink ?? {
         debug() {},
         info() {},
         warn: (message) => void warnings.push(message),
@@ -164,6 +165,133 @@ describe('Application.shutdown', () => {
       fail(new Error('too late'));
       await vi.advanceTimersByTimeAsync(0);
       expect(warnings.at(-1)).toBe('Late.shutdown() failed after its time limit: too late');
+    });
+
+    it.each(SINK_FAILURES)('goes on with the other providers when the logger %s on the stuck one', async (failure) => {
+      vi.useFakeTimers();
+      const unhandled = collectUnhandledRejections();
+      const sink = failingLogger(failure);
+      const { app: pending, calls } = stuckApp({}, false, sink);
+      const app = await pending;
+      const shutdown = app.shutdown();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(shutdown).resolves.toBeUndefined();
+      expect(calls).toEqual(['last', 'stuck', 'first']);
+      expect(sink.calls.warn).toEqual([
+        'Stuck.shutdown() did not finish within 10 s (APP_SHUTDOWN_TIMEOUT_SECONDS); going on with the next provider',
+      ]);
+      expect(app.stuckProviders).toEqual(['Stuck']);
+      vi.useRealTimers();
+      await settle();
+      expect(unhandled).toEqual([]);
+    });
+
+    it.each(SINK_FAILURES)(
+      'leaves no unhandled rejection when a provider left behind fails later and the logger %s',
+      async (failure) => {
+        vi.useFakeTimers();
+        const unhandled = collectUnhandledRejections();
+        const sink = failingLogger(failure);
+        let fail: (error: Error) => void = () => {};
+
+        class Late {
+          shutdown(): Promise<void> {
+            return new Promise<void>((_, reject) => (fail = reject));
+          }
+        }
+        const app = await createApplication(
+          { root: import.meta.dirname, discover: false, providers: [Late] },
+          { env: {}, override: (container) => container.instance(Logger, sink) },
+        );
+        const shutdown = app.shutdown();
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        await shutdown;
+        fail(new Error('too late'));
+        await vi.advanceTimersByTimeAsync(0);
+        vi.useRealTimers();
+        await settle();
+        expect(sink.calls.warn).toEqual([
+          'Late.shutdown() did not finish within 10 s (APP_SHUTDOWN_TIMEOUT_SECONDS); going on with the next provider',
+          'Late.shutdown() failed after its time limit: too late',
+        ]);
+        expect(unhandled).toEqual([]);
+      },
+    );
+
+    it('goes on with the other providers when the logger cannot be built for the stuck one', async () => {
+      vi.useFakeTimers();
+      const calls: string[] = [];
+      let broken = false;
+
+      class Stuck {
+        shutdown(): Promise<void> {
+          calls.push('stuck');
+          broken = true;
+
+          return new Promise<void>(() => {});
+        }
+      }
+      class First {
+        shutdown(): void {
+          calls.push('first');
+        }
+      }
+      const app = await createApplication(
+        { root: import.meta.dirname, discover: false, providers: [First, Stuck] },
+        {
+          env: {},
+          override: (container) =>
+            container.bind(Logger, () => {
+              if (broken) throw new Error('logger factory down');
+
+              return failingLogger('throws');
+            }),
+        },
+      );
+      const shutdown = app.shutdown();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(shutdown).resolves.toBeUndefined();
+      expect(calls).toEqual(['stuck', 'first']);
+      expect(app.stuckProviders).toEqual(['Stuck']);
+    });
+
+    it('leaves no unhandled rejection when a provider left behind fails later and the logger cannot be built', async () => {
+      vi.useFakeTimers();
+      const unhandled = collectUnhandledRejections();
+      let broken = false;
+      let fail: (error: Error) => void = () => {};
+
+      class Late {
+        shutdown(): Promise<void> {
+          broken = true;
+
+          return new Promise<void>((_, reject) => (fail = reject));
+        }
+      }
+      const app = await createApplication(
+        { root: import.meta.dirname, discover: false, providers: [Late] },
+        {
+          env: {},
+          override: (container) =>
+            container.bind(Logger, () => {
+              if (broken) throw new Error('logger factory down');
+
+              return failingLogger('throws');
+            }),
+        },
+      );
+      const shutdown = app.shutdown();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await shutdown;
+      fail(new Error('too late'));
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      await settle();
+      expect(unhandled).toEqual([]);
     });
 
     it('does not read the limit in the build phase', async () => {
@@ -308,6 +436,41 @@ describe('injection warnings in the log', () => {
         /^Injection: DueDates \(.*application\.test\.ts:\d+\): the parameter "clock: Clock = new SystemClock\(\)" is defaulted/,
       ),
     ]);
+    expect(app.container.warnings).toHaveLength(1);
+  });
+
+  it.each(SINK_FAILURES)('development: a logger that %s does not stop the resolution', async (failure) => {
+    const unhandled = collectUnhandledRejections();
+    const sink = failingLogger(failure);
+    const app = await createApplication(
+      { root: import.meta.dirname, discover: false },
+      { env: { NODE_ENV: 'development' }, override: (container) => container.instance(Logger, sink) },
+    );
+
+    expect(() => app.container.make(DueDates)).not.toThrow();
+    await settle();
+    expect(sink.calls.warn).toEqual([expect.stringMatching(/^Injection: DueDates /)]);
+    expect(app.container.warnings).toHaveLength(1);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('development: a logger whose factory throws does not stop the resolution', async () => {
+    let broken = false;
+    const app = await createApplication(
+      { root: import.meta.dirname, discover: false },
+      {
+        env: { NODE_ENV: 'development' },
+        override: (container) =>
+          container.bind(Logger, () => {
+            if (broken) throw new Error('logger factory down');
+
+            return failingLogger('throws');
+          }),
+      },
+    );
+
+    broken = true;
+    expect(() => app.container.make(DueDates)).not.toThrow();
     expect(app.container.warnings).toHaveLength(1);
   });
 

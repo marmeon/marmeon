@@ -41,7 +41,12 @@ afterEach(() => {
 let lastApp: Application | undefined;
 
 /** Runs `marmeon serve` for an app that is stubbed, and stops it with SIGINT once the server listens. */
-async function serve(nodeEnv: string, root = '/nowhere', warn: (text: string) => void = () => {}) {
+async function serve(
+  nodeEnv: string,
+  root = '/nowhere',
+  warn: (text: string) => void = () => {},
+  logger: Logger = { info: () => {} } as unknown as Logger,
+) {
   vi.stubEnv('NODE_ENV', nodeEnv);
   server.startServer.mockImplementation(async () => ({ close: server.close }));
   server.startLastError.mockImplementation(async () => server.lastError);
@@ -59,7 +64,6 @@ async function serve(nodeEnv: string, root = '/nowhere', warn: (text: string) =>
   } as unknown as Application;
 
   lastApp = app;
-  const logger = { info: () => {} } as unknown as Logger;
   const devProcesses = { all: () => [] } as unknown as DevProcesses;
   const command = new ServeCommand(app, logger, {} as RouteTypes, devProcesses);
   const output = { error: () => {}, warn, info: () => {} } as unknown as CommandInput['output'];
@@ -70,6 +74,35 @@ async function serve(nodeEnv: string, root = '/nowhere', warn: (text: string) =>
   process.emit('SIGINT');
   expect(await running).toBe(0);
 }
+
+describe('marmeon serve and a log sink that is down', () => {
+  it.each(['throws', 'rejects'] as const)(
+    'a sink that %s on the line of the stop does not keep the server from closing, and leaves no rejection nobody handled',
+    async (failure) => {
+      const lines: string[] = [];
+      const rejections: unknown[] = [];
+      const collect = (reason: unknown) => void rejections.push(reason);
+      const info = (message: string): Promise<never> => {
+        lines.push(message);
+        if (failure === 'throws') throw new Error('log sink down');
+
+        return Promise.reject(new Error('log sink down'));
+      };
+
+      process.on('unhandledRejection', collect);
+      try {
+        await serve('production', '/nowhere', () => {}, { info } as unknown as Logger);
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        process.off('unhandledRejection', collect);
+      }
+
+      expect(lines).toEqual(['SIGINT received, shutting down']);
+      expect(server.close).toHaveBeenCalledTimes(1);
+      expect(rejections).toEqual([]);
+    },
+  );
+});
 
 describe('marmeon serve and the last-error file', () => {
   it('starts the writer where the development server starts, and stops it with the server', async () => {

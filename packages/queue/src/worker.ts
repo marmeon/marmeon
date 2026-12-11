@@ -3093,8 +3093,9 @@ export class Worker {
     const abort = new AbortController();
     const timers = new AbortController();
     // The child logger is built inside the guard: a logger whose child() throws costs neither failed() nor JobFailed.
-    const log = (message: string): void =>
+    const log = (message: string): void => {
       guardedLog(() => this.#deps.logger.child(bindings).error(message, { queue: reserved.queue }));
+    };
     const running = this.#deps.runner
       .failed(
         prepared,

@@ -1,9 +1,9 @@
 import { createApplication, Logger, type LogContext, type ServiceProviderClass } from '@marmeon/core';
 import { FetchServiceProvider, HttpClient } from '@marmeon/fetch';
 import { HttpClientFake } from '@marmeon/fetch/testing';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Mailer, MailServiceProvider, MailTransport, type Mailable, type MailDriverFactory } from '../index.ts';
-import { POSTMARK_TEST_TOKEN_WARNING } from '../config.ts';
+import { fromDefaultWarning, LOG_MAILER_WARNING, POSTMARK_TEST_TOKEN_WARNING } from '../config.ts';
 import { PostmarkTransport } from './postmark.ts';
 import { ResendTransport } from './resend.ts';
 
@@ -368,6 +368,70 @@ describe('a log sink that fails at boot', () => {
 
       expect(sink.calls, name).toBe(1);
       expect(rejections).toEqual([]);
+    },
+  );
+});
+
+describe('the boot warnings when the log sink fails', () => {
+  // The fallback is for the two security warnings only; the default sender has none.
+  const cases = [
+    ['the log mailer', { MAIL_DRIVER: 'log', MAIL_FROM_ADDRESS: 'team@app.test' }, LOG_MAILER_WARNING, 1],
+    [
+      'the Postmark test token',
+      { MAIL_DRIVER: 'postmark', MAIL_POSTMARK_TOKEN: 'POSTMARK_API_TEST', MAIL_FROM_ADDRESS: 'team@app.test' },
+      POSTMARK_TEST_TOKEN_WARNING,
+      1,
+    ],
+    ['the default sender', { MAIL_DRIVER: 'array' }, fromDefaultWarning('array'), 0],
+  ] as const;
+
+  /** Boots in production with a failing sink and returns the lines on `console.error` that carry `text`, and the sink. */
+  async function bootWritingToConsole(mode: 'throws' | 'rejects', env: Record<string, string>, text: string) {
+    const lines: string[] = [];
+    const sink = brokenSink(mode);
+    const logger: Logger = { debug() {}, info() {}, warn: sink, error() {}, child: () => logger };
+    const spy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+
+    try {
+      const app = await createApplication(
+        { root: import.meta.dirname, discover: false, providers: [MailServiceProvider, FetchServiceProvider] },
+        {
+          env: { LOG_LEVEL: 'silent', NODE_ENV: 'production', ...env },
+          override: (container) => {
+            container.instance(HttpClient, new HttpClientFake());
+            container.instance(Logger, logger);
+          },
+        },
+      );
+
+      onTestFinished(() => app.shutdown());
+      await settle();
+    } finally {
+      spy.mockRestore();
+    }
+
+    return { sink, lines: lines.filter((line) => line.includes(text)) };
+  }
+
+  it.each(cases)(
+    'writes the warning about %s to stderr once when the sink throws (the default sender: never)',
+    async (name, env, text, expected) => {
+      const { sink, lines } = await bootWritingToConsole('throws', env, text);
+
+      expect(lines, name).toHaveLength(expected);
+      expect(sink.calls, name).toBe(1);
+    },
+  );
+
+  it.each(cases)(
+    'writes the warning about %s to stderr once when the sink rejects (the default sender: never)',
+    async (name, env, text, expected) => {
+      const { sink, lines } = await bootWritingToConsole('rejects', env, text);
+
+      expect(lines, name).toHaveLength(expected);
+      expect(sink.calls, name).toBe(1);
     },
   );
 });

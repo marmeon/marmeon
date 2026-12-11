@@ -20,7 +20,7 @@ import { DATABASE_SESSION_DRIVERS, DatabaseSessionStore, SESSIONS_COLUMNS, SESSI
 import { FileSessionStore } from './stores/file.ts';
 import { MemorySessionStore } from './stores/memory.ts';
 import { RedisSessionStore } from './stores/redis.ts';
-import { guardedLog, withCode } from '@marmeon/core/internal';
+import { guardedWarn, withCode } from '@marmeon/core/internal';
 import type { CommandClass } from 'marmeon';
 
 declare module '@marmeon/core' {
@@ -89,7 +89,7 @@ export class SessionServiceProvider implements ServiceProvider {
     if (app.container.make(SessionConfig).protected && !secure) {
       const logger = app.container.make(Logger);
 
-      guardedLog(() => logger.warn(insecureCookieWarning(secureFrom), { secureFrom }));
+      guardedWarn(logger, insecureCookieWarning(secureFrom), { secureFrom });
     }
 
     if (driver === 'redis') {

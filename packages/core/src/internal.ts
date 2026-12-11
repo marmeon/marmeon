@@ -36,7 +36,7 @@ export { canonicalTimeZone, isTimeZone } from './time-zone.ts';
 export { readBoundedText } from './bounded-body.ts';
 export { retryAfterSeconds } from './retry-after.ts';
 export { startedByReporter } from './error-reports.ts';
-export { guardedLog } from './log-guard.ts';
+export { guardedLog, guardedWarn } from './log-guard.ts';
 export { isQueuedListener } from './events.ts';
 export { withFileGuard } from './file-guard.ts';
 export { browserSources } from './injection/browser.ts';
