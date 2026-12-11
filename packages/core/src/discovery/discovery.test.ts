@@ -2762,6 +2762,460 @@ describe("what a package's class may inject", () => {
       },
     );
 
+    describe('takes the folder of the importing file from the JavaScript entry when the types lie apart from it', () => {
+      const SVC_CLASS = (from: string) =>
+        `import { Dep } from '${from}';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n`;
+      const reexport = "export { Svc } from './svc/service.js';\n";
+      const mirrorExports = (types: string, js: string) => ({
+        '.': { types: `./${types}/index.d.ts`, default: `./${js}/index.js` },
+      });
+
+      /** `@acme/svc` with its types in `types` and its JavaScript in `js` (folders of the package), `files` and `json` on top. */
+      function splitAt(
+        dir: string,
+        { types, js, files = {}, json = {} }: { types: string; js: string; files?: Record<string, string>; json?: object },
+      ) {
+        write(dir, {
+          name: '@acme/svc',
+          version: '1.0.0',
+          type: 'module',
+          exports: mirrorExports(types, js),
+          marmeon: {},
+          ...json,
+        });
+        for (const [file, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(dir, file)), { recursive: true });
+          writeFileSync(join(dir, file), text);
+        }
+      }
+
+      /** The app of the mirrored layout: types in `dist/types`, JavaScript in `dist/esm`, the class in a folder `svc` of both. */
+      function mirrored(options: { copy?: boolean; types?: string; top?: boolean } = {}) {
+        const { copy = true, types = 'dist/types', top = false } = options;
+        const root = realpathSync(tempDir('marmeon-mirror-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { [top ? '@acme/top' : '@acme/svc']: '1.0.0' } });
+        splitAt(dir, {
+          types,
+          js: 'dist/esm',
+          json: { dependencies: { '@acme/dep': '1.0.0' } },
+          files: {
+            [`${types}/index.d.ts`]: reexport,
+            [`${types}/svc/service.d.ts`]: SVC_CLASS('@acme/dep'),
+            'dist/esm/index.js': "export { Svc } from './svc/service.js';\n",
+            'dist/esm/svc/service.js': 'export class Svc {}\n',
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        if (copy) dependency(join(dir, 'dist/esm/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+
+        if (top) {
+          write(
+            join(root, 'node_modules/@acme/top'),
+            {
+              name: '@acme/top',
+              version: '1.0.0',
+              type: 'module',
+              main: 'index.js',
+              types: 'index.d.ts',
+              marmeon: {},
+              dependencies: { '@acme/svc': '1.0.0' },
+            },
+            {
+              'index.js': 'export class Top {}\n',
+              'index.d.ts': "import { Svc } from '@acme/svc';\nexport declare class Top {\n    constructor(s: Svc);\n}\n",
+            },
+          );
+        }
+
+        return root;
+      }
+
+      /** The modules a class of `file` injects, by path, in the manifest of `root`. */
+      const injectsOf = (root: string, file: string) => {
+        const { manifest } = generateManifest({ root, conditions: PROD });
+        const entry = manifest.injections.find((one) => manifest.modules[one.class[0]]!.endsWith(file));
+
+        return entry && 'inject' in entry ? entry.inject.map(([index]) => manifest.modules[index]) : undefined;
+      };
+      const COPY_A = 'node_modules/@acme/svc/dist/esm/svc/node_modules/@acme/dep/index.js';
+      const COPY_B = 'node_modules/@acme/dep/index.js';
+
+      /** `@acme/svc` with the types in `dist/types` and the JavaScript in `dist/esm`, importing its own `./dep`, and a copy of itself below the package. */
+      function selfApp(marker: { esm?: string; types?: string }) {
+        const root = realpathSync(tempDir('marmeon-mirror-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: 'dist/types',
+          js: 'dist/esm',
+          json: {
+            exports: { ...mirrorExports('dist/types', 'dist/esm'), './dep': { types: './dep.d.ts', default: './dep.js' } },
+          },
+          files: {
+            'dist/types/index.d.ts': SVC_CLASS('@acme/svc/dep'),
+            'dist/esm/index.js': 'export class Svc {}\n',
+            ...DEP,
+            ...(marker.esm === undefined ? {} : { 'dist/esm/package.json': marker.esm }),
+            ...(marker.types === undefined ? {} : { 'dist/types/package.json': marker.types }),
+          },
+        });
+        write(join(dir, 'node_modules/@acme/svc'), copyJson, DEP);
+
+        return root;
+      }
+
+      it('looks for a package.json that stands for the JavaScript folder, so a marker there makes a self reference a lookup', () => {
+        refuses(selfApp({ esm: tshy }), /does not list "@acme\/svc"/);
+      });
+
+      it('does not take a package.json beside the declaration files for the scope of the JavaScript', () => {
+        bindsOuter(selfApp({ types: tshy }));
+      });
+
+      it('starts the node_modules search in the folder that stands for the JavaScript of the declaration file', () => {
+        expect(injectsOf(mirrored(), 'dist/esm/index.js')).toEqual([COPY_A]);
+      });
+
+      it('searches from the real folder of the JavaScript entry when the JavaScript is bundled and no file stands in for the declaration', () => {
+        const root = realpathSync(tempDir('marmeon-bundled-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: 'types',
+          js: 'lib',
+          json: {
+            exports: { '.': { types: './types/index.d.ts', default: './lib/index.js' } },
+            dependencies: { '@acme/dep': '1.0.0' },
+          },
+          files: {
+            'types/index.d.ts': reexport,
+            'types/svc/service.d.ts': SVC_CLASS('@acme/dep'),
+            'lib/index.js': 'export class Svc {}\n',
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        dependency(join(dir, 'lib/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+
+        expect(injectsOf(root, 'lib/index.js')).toEqual(['node_modules/@acme/svc/lib/node_modules/@acme/dep/index.js']);
+      });
+
+      it('takes the folder of the entry when no JavaScript file stands for the declaration, also when the mirror lies outside the package', () => {
+        const root = realpathSync(tempDir('marmeon-outside-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: 't/a/b',
+          js: '.',
+          json: {
+            exports: { '.': { types: './t/a/b/index.d.ts', default: './index.js' } },
+            dependencies: { '@acme/dep': '1.0.0' },
+          },
+          files: {
+            't/a/b/index.d.ts': "export { Svc } from '../../../svc.js';\n",
+            'svc.d.ts': SVC_CLASS('@acme/dep'),
+            'index.js': 'export class Svc {}\n',
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        expect(injectsOf(root, 'index.js')).toEqual([COPY_B]);
+      });
+
+      it('takes the folder from the JavaScript entry for a class of a package the app does not list, as for a listed one', () => {
+        expect(injectsOf(mirrored({ top: true }), 'dist/esm/index.js')).toEqual([COPY_A]);
+      });
+
+      it('makes a class unresolvable whose folder in the JavaScript cannot be resolved', () => {
+        const root = mirrored({ copy: false });
+        const dir = join(root, 'node_modules/@acme/svc/dist/esm/svc');
+
+        rmSync(dir, { recursive: true });
+        symlinkSync('svc', dir, 'dir');
+        refuses(root, /lies behind a link that dangles, loops or leads out of @acme\/svc/);
+      });
+
+      it('leaves the folder of the declaration file as it is when the types and the JavaScript lie in one folder', () => {
+        const root = mirrored({ copy: false, types: 'dist/esm' });
+
+        expect(injectsOf(root, 'dist/esm/index.js')).toEqual([COPY_B]);
+      });
+
+      /** An app with `@acme/svc` (types in the package root, JavaScript in `dist`: a shim entry), its declaration files beside their JavaScript. */
+      function shim(
+        options: { extra?: Record<string, string>; json?: object; copy?: boolean; jsEntry?: boolean; svc?: string } = {},
+      ) {
+        const { extra = {}, json = {}, copy = true, jsEntry = true, svc = SVC_CLASS('@acme/dep') } = options;
+        const root = realpathSync(tempDir('marmeon-shim-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: '.',
+          js: 'dist',
+          json: {
+            exports: {
+              '.': { types: './index.d.ts', default: './dist/index.js' },
+              './dep': { types: './dep.d.ts', default: './dep.js' },
+            },
+            dependencies: { '@acme/dep': '1.0.0' },
+            ...json,
+          },
+          files: {
+            'index.d.ts': "export { Svc } from './dist/svc/service.js';\n",
+            'dist/svc/service.d.ts': svc,
+            'dist/svc/service.js': 'export class Svc {}\nexport class Local {}\n',
+            ...(jsEntry ? { 'dist/index.js': "export { Svc } from './svc/service.js';\n" } : {}),
+            ...DEP,
+            ...extra,
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        if (copy) dependency(join(dir, 'dist/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+
+        return { root, dir };
+      }
+
+      const SHIM_A = 'node_modules/@acme/svc/dist/svc/node_modules/@acme/dep/index.js';
+
+      it('takes the folder of the JavaScript beside the declaration when the types entry lies in the package root and points into the JavaScript tree', () => {
+        expect(injectsOf(shim().root, 'dist/index.js')).toEqual([SHIM_A]);
+      });
+
+      it('takes the package.json of the JavaScript beside the declaration for the scope when the types entry is a shim', () => {
+        const { root, dir } = shim({ svc: SVC_CLASS('@acme/svc/dep'), extra: { 'dist/svc/package.json': tshy }, copy: false });
+
+        write(join(dir, 'node_modules/@acme/svc'), copyJson, DEP);
+        refuses(root, /does not list "@acme\/svc"/);
+      });
+
+      it('takes the folder of the target of the JavaScript file that stands for the declaration when that is a link', () => {
+        const { root, dir } = shim({ extra: { 'shared/service.js': 'export class Svc {}\n' } });
+
+        rmSync(join(dir, 'dist/svc/service.js'));
+        symlinkSync('../../shared/service.js', join(dir, 'dist/svc/service.js'));
+        dependency(join(dir, 'shared/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-c'));
+        expect(injectsOf(root, 'dist/index.js')).toEqual(['node_modules/@acme/svc/shared/node_modules/@acme/dep/index.js']);
+      });
+
+      it('takes the JavaScript tree the import condition selects when a package ships CommonJS beside its declaration files', () => {
+        const root = realpathSync(tempDir('marmeon-dual-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: 'cjs',
+          js: 'esm',
+          json: {
+            exports: { '.': { types: './cjs/index.d.ts', import: './esm/index.js', default: './cjs/index.js' } },
+            dependencies: { '@acme/dep': '1.0.0' },
+          },
+          files: {
+            'cjs/index.d.ts': reexport,
+            'cjs/index.js': 'exports.Svc = class Svc {};\n',
+            'cjs/svc/service.d.ts': SVC_CLASS('@acme/dep'),
+            'cjs/svc/service.js': 'exports.Svc = class Svc {};\n',
+            'esm/index.js': "export { Svc } from './svc/service.js';\n",
+            'esm/svc/service.js': 'export class Svc {}\n',
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        dependency(join(dir, 'esm/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+        dependency(join(dir, 'cjs/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-c'));
+        expect(injectsOf(root, 'esm/index.js')).toEqual(['node_modules/@acme/svc/esm/svc/node_modules/@acme/dep/index.js']);
+      });
+
+      it('takes the folder of the bundle for a declaration without a JavaScript file when types and JavaScript lie in one folder', () => {
+        const root = realpathSync(tempDir('marmeon-bundle1-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: 'dist',
+          js: 'dist',
+          json: { dependencies: { '@acme/dep': '1.0.0' } },
+          files: {
+            'dist/index.d.ts': reexport,
+            'dist/index.js': 'export class Svc {}\n',
+            'dist/svc/service.d.ts': SVC_CLASS('@acme/dep'),
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        dependency(join(dir, 'dist/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+        expect(injectsOf(root, 'dist/index.js')).toEqual([COPY_B]);
+      });
+
+      it('takes the folder of the entry when the mirrored path runs below a file', () => {
+        const root = realpathSync(tempDir('marmeon-below-file-'));
+        const dir = join(root, 'node_modules/@acme/svc');
+
+        write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+        splitAt(dir, {
+          types: 'dist/types',
+          js: 'dist/esm',
+          json: { dependencies: { '@acme/dep': '1.0.0' } },
+          files: {
+            'dist/types/index.d.ts': "export { Svc } from './svc/sub/service.js';\n",
+            'dist/types/svc/sub/service.d.ts': SVC_CLASS('@acme/dep'),
+            'dist/esm/index.js': 'export class Svc {}\n',
+            'dist/esm/svc': 'a file where the mirror expects a folder\n',
+          },
+        });
+        dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+        dependency(join(dir, 'dist/esm/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+        expect(injectsOf(root, 'dist/esm/index.js')).toEqual(['node_modules/@acme/svc/dist/esm/node_modules/@acme/dep/index.js']);
+      });
+
+      describe('a class that two entries export', () => {
+        function twoEntries(first: '.' | './a', more: Record<string, string> = {}) {
+          const root = realpathSync(tempDir('marmeon-pairs-'));
+          const dir = join(root, 'node_modules/@acme/svc');
+          const main = { types: './types/index.d.ts', default: './esm/index.js' };
+          const bundled = { types: './types/a.d.ts', default: './bundles/a.js' };
+
+          write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+          write(dir, {
+            name: '@acme/svc',
+            version: '1.0.0',
+            type: 'module',
+            marmeon: {},
+            exports: first === '.' ? { '.': main, './a': bundled } : { './a': bundled, '.': main },
+            dependencies: { '@acme/dep': '1.0.0' },
+          });
+          for (const [file, text] of Object.entries({
+            'types/index.d.ts': reexport,
+            'types/a.d.ts': reexport,
+            'types/svc/service.d.ts': SVC_CLASS('@acme/dep'),
+            'esm/index.js': "export { Svc } from './svc/service.js';\n",
+            'esm/svc/service.js': 'export class Svc {}\n',
+            'bundles/a.js': "export { Svc } from '../esm/svc/service.js';\n",
+            ...more,
+          })) {
+            mkdirSync(dirname(join(dir, file)), { recursive: true });
+            writeFileSync(join(dir, file), text);
+          }
+
+          dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+          dependency(join(dir, 'esm/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+
+          return root;
+        }
+
+        it('makes the class unresolvable when the entry it was found through has no JavaScript file for the declaration and another has', () => {
+          refuses(twoEntries('./a'), /exports the class through more than one entry, and they do not agree/);
+        });
+
+        it('takes the folder the entry it was found through is backed by, whatever the other entry says', () => {
+          expect(injectsOf(twoEntries('.'), 'esm/index.js')).toEqual([
+            'node_modules/@acme/svc/esm/svc/node_modules/@acme/dep/index.js',
+          ]);
+        });
+
+        it('takes the folder of the entry the class was found through when the other entry has a file for the declaration in another folder too', () => {
+          const root = twoEntries('.', { 'bundles/svc/service.js': 'export class Svc {}\n' });
+
+          dependency(join(root, 'node_modules/@acme/svc/bundles/svc/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-c'));
+          expect(injectsOf(root, 'esm/index.js')).toEqual(['node_modules/@acme/svc/esm/svc/node_modules/@acme/dep/index.js']);
+        });
+
+        it('makes the class unresolvable when the file the other entry has for the declaration lies behind a link that dangles', () => {
+          const root = twoEntries('./a');
+          const file = join(root, 'node_modules/@acme/svc/esm/svc/service.js');
+
+          rmSync(file);
+          symlinkSync('nowhere.js', file);
+          refuses(root, /exports the class through more than one entry, and they do not agree/);
+        });
+
+        it('skips an entry of a package the app does not list whose types file is missing, as it exports nothing', () => {
+          const root = realpathSync(tempDir('marmeon-missing-types-'));
+          const dir = join(root, 'node_modules/@acme/svc');
+
+          write(root, { name: 'app', type: 'module', dependencies: { '@acme/top': '1.0.0' } });
+          write(
+            join(root, 'node_modules/@acme/top'),
+            {
+              name: '@acme/top',
+              version: '1.0.0',
+              type: 'module',
+              main: 'index.js',
+              types: 'index.d.ts',
+              marmeon: {},
+              dependencies: { '@acme/svc': '1.0.0' },
+            },
+            {
+              'index.js': 'export class Top {}\n',
+              'index.d.ts': "import { Svc } from '@acme/svc';\nexport declare class Top {\n    constructor(s: Svc);\n}\n",
+            },
+          );
+          splitAt(dir, {
+            types: 'types',
+            js: 'lib',
+            json: {
+              exports: {
+                '.': { types: './types/index.d.ts', default: './lib/index.js' },
+                './x': { types: './types/x.d.ts', default: './lib/x.js' },
+              },
+              dependencies: { '@acme/dep': '1.0.0' },
+            },
+            files: {
+              'types/index.d.ts': reexport,
+              'types/svc/service.d.ts': SVC_CLASS('@acme/dep'),
+              'lib/index.js': 'export class Svc {}\n',
+              'lib/x.js': 'export {};\n',
+            },
+          });
+          dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-b'));
+          dependency(join(dir, 'lib/node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-a'));
+          expect(injectsOf(root, 'lib/index.js')).toEqual(['node_modules/@acme/svc/lib/node_modules/@acme/dep/index.js']);
+        });
+      });
+
+      it('makes a class unresolvable whose JavaScript file stands behind a link that dangles', () => {
+        const root = mirrored({ copy: false });
+        const dir = join(root, 'node_modules/@acme/svc/dist/esm/svc');
+
+        rmSync(dir, { recursive: true });
+        symlinkSync('nowhere', dir, 'dir');
+        refuses(root, /lies behind a link that dangles, loops or leads out of @acme\/svc/);
+      });
+
+      it('makes a class unresolvable whose JavaScript file is a link to a file outside the package', () => {
+        const { root, dir } = shim({ copy: false });
+        const outside = join(root, 'outside.js');
+
+        writeFileSync(outside, 'export class Svc {}\n');
+        rmSync(join(dir, 'dist/svc/service.js'));
+        symlinkSync(outside, join(dir, 'dist/svc/service.js'));
+        refuses(root, /lies behind a link that dangles, loops or leads out of @acme\/svc/);
+      });
+
+      it('makes a class unresolvable that is found through a bundle whose JavaScript entry does not exist', () => {
+        const { root, dir } = shim({ jsEntry: false, copy: false });
+
+        rmSync(join(dir, 'dist/svc/service.js'));
+        refuses(root, /the folder of the JavaScript file this declaration file stands for cannot be resolved/);
+      });
+
+      it('leaves a class bound whose only parameter is declared in its own file, though the JavaScript file is a dangling link', () => {
+        const { root, dir } = shim({
+          copy: false,
+          extra: {
+            'index.d.ts': "export { Svc, Local } from './dist/svc/service.js';\n",
+            'dist/index.js': "export { Svc, Local } from './svc/service.js';\n",
+          },
+          svc: 'export declare class Local {}\nexport declare class Svc {\n    constructor(l: Local);\n}\n',
+        });
+
+        rmSync(join(dir, 'dist/svc/service.js'));
+        symlinkSync('nowhere.js', join(dir, 'dist/svc/service.js'));
+        expect(injectsOf(root, 'dist/index.js')).toEqual(['node_modules/@acme/svc/dist/index.js']);
+      });
+    });
+
     describe('does not show a name that is no package name', () => {
       const EVIL = 'repair do: (this';
 
