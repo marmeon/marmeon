@@ -5,7 +5,7 @@ import { tableHasColumn } from '@marmeon/database/internal';
 import { mysqlTransaction, onMysql, textKey } from '../mysql.ts';
 import { storeDatabase } from '../store-drivers.ts';
 import { TwoFactorState, type SecondFactor } from '../two-factor/state.ts';
-import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE } from '../two-factor/store.ts';
+import { deleteRecoveryCodes, RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE } from '../two-factor/store.ts';
 import { assertTableName } from '../table-names.ts';
 import type { AuthUserId } from '../user.ts';
 
@@ -60,7 +60,6 @@ export const PASSKEY_COLUMNS = [
 
 type Tables = {
   [PASSKEYS_TABLE]: PasskeyTable;
-  [RECOVERY_CODES_TABLE]: { user_id: number | string };
   [TWO_FACTOR_TABLE]: { id: number; user_id: number | string; confirmed_at: string | Date | null };
 };
 
@@ -402,7 +401,7 @@ export class PasskeyStore extends TwoFactorState {
       const lastFactor = otherPasskey === undefined && totp === undefined;
 
       if (lastFactor && !lastFactorAllowed) return err({ kind: 'last-factor' as const }); // an err rolls the delete back
-      if (lastFactor) await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
+      if (lastFactor) await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The passkey store');
 
       return ok({ lastFactor });
     };

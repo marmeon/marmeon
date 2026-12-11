@@ -21,6 +21,7 @@ import { DatabasePasswordResetTokens } from './password-reset.ts';
 import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from './two-factor/store.ts';
 import { createHash } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
 
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 const HOUR = 3_600_000;
@@ -54,7 +55,7 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
   });
 
   /** `connections`, except that the first `delete` that executes throws the deadlock error. */
-  const failingOnce = () => {
+  const failingOnce = (only?: string) => {
     const state = { thrown: 0 };
     const wrap = (target: any): any =>
       new Proxy(target, {
@@ -96,7 +97,11 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
                 const member = Reflect.get(handle, name);
 
                 return name === 'deleteFrom'
-                  ? (...rest: unknown[]) => wrap(member.apply(handle, rest))
+                  ? (...rest: unknown[]) => {
+                      const query = member.apply(handle, rest);
+
+                      return only === undefined || rest[0] === only ? wrap(query) : query;
+                    }
                   : typeof member === 'function'
                     ? member.bind(handle)
                     : member;
@@ -716,6 +721,274 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
       expect(await store.confirm(1, 7, 'the-secret-again', null)).toBe(true);
       await expect(store.startSetup(1, 'another-secret')).rejects.toThrow(/already on/);
       expect(await store.find(1)).toMatchObject({ encryptedSecret: 'the-secret-again', confirmed: true, lastUsedStep: 7 });
+    });
+  });
+
+  describe('recovery codes and the order of locks', () => {
+    const CASES = ['replaceRecoveryCodes', 'removeTotp', 'passkey remove'] as const;
+    const hash = (n: number) => String(n).padStart(64, '0');
+    const passkey: NewPasskey = {
+      userId: 1,
+      userHandle: 'handle-1',
+      credentialId: 'cred-1',
+      publicKey: 'key-1',
+      algorithm: -7,
+      signCount: 0,
+      transports: [],
+      aaguid: '00000000-0000-0000-0000-000000000000',
+      backupEligible: false,
+      backedUp: false,
+      name: 'Laptop',
+    };
+
+    beforeEach(async () => {
+      for (const table of [RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, PASSKEYS_TABLE]) await db().deleteFrom(table).execute();
+    });
+
+    /** Account 1 owns ten of twelve codes, inserted in an order that differs from the order of their hashes. Returns the call of the case, which deletes them, and the id of a code of account 2. */
+    const seeded = async (which: (typeof CASES)[number]) => {
+      const twoFactor = new TwoFactorStore(connections, clock);
+      const passkeys = new PasskeyStore(connections, clock);
+
+      await twoFactor.replaceRecoveryCodes(
+        1,
+        [7, 2, 9, 0, 5, 3, 8, 1, 6, 4].map((n) => hash(n)),
+      );
+      await twoFactor.replaceRecoveryCodes(2, [hash(100), hash(101)]);
+      if (which === 'removeTotp') await twoFactor.startSetup(1, 'secret');
+      if (which === 'passkey remove') await passkeys.create(passkey);
+      await sql`analyze table two_factor_recovery_codes`.execute(db());
+      const theirs = (await sql<{ id: number }>`select id from two_factor_recovery_codes where user_id = 2 limit 1`.execute(db()))
+        .rows[0]!.id;
+      const call = async () => {
+        if (which === 'replaceRecoveryCodes') return twoFactor.replaceRecoveryCodes(1, [hash(200)]);
+        if (which === 'removeTotp') return twoFactor.removeTotp(1, { lastFactor: true });
+        const pk = (await passkeys.forUser(1))[0]!.id;
+
+        expect(await passkeys.remove(1, pk, { lastFactorAllowed: true })).toEqual({ ok: true, value: { lastFactor: true } });
+      };
+
+      return { theirs, call };
+    };
+    const codesOf = async (userId: number) =>
+      (
+        await sql<{ n: number | string }>`select count(*) as n from two_factor_recovery_codes where user_id = ${userId}`.execute(
+          db(),
+        )
+      ).rows[0]!.n;
+    const secondConnection = () =>
+      new Connections({
+        connections: { default: { driver: 'mysql', url: (connections.options() as { url: string }).url, poolMax: 1 } },
+        root: '/',
+        logger: silent,
+      });
+
+    // At REPEATABLE READ and SERIALIZABLE, a delete of `user_id = ?` can scan the whole table when the account owns most of it, and then locks every code of other accounts and the
+    // end of the table until the commit of the transaction of the app. The deletes of the three callers lock the account's codes through the index on (user_id, code_hash) and delete them one by one by id.
+    it.each(CASES)(
+      "leaves another account's recovery codes and new ones unlocked while %s() deletes the codes of an account that owns most of the table and waits for the commit of a transaction of the app",
+      async (which) => {
+        const { theirs, call } = await seeded(which);
+        // The format is named: MySQL 9 explains as a tree by default, which has no `type` column.
+        const explain = async (statement: string) =>
+          (await sql<{ type: string; key: string | null }>`explain format=traditional ${sql.raw(statement)}`.execute(db()))
+            .rows[0];
+        const message =
+          "These statistics no longer make the server scan the table for a delete of the account's recovery codes, so the test lacks the state the danger needs and must be rebuilt.";
+
+        expect((await explain('delete from two_factor_recovery_codes where user_id = 1'))?.type, message).toBe('ALL');
+        expect(
+          (await explain('select id from two_factor_recovery_codes where user_id = 1 order by code_hash for update'))?.key,
+          message,
+        ).toBe('two_factor_recovery_codes_user_id_code_hash_unique');
+        const second = secondConnection();
+
+        try {
+          await connections.transaction(
+            async () => {
+              await call();
+
+              // The second transaction pins its own connection and the timeout set here applies to its statements. No timeout is expected: nothing the first transaction still holds
+              // is in the way, and a lock that it did hold would end the statement with errno 1205 after a second.
+              await second.transaction(async () => {
+                await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+                expect(
+                  (await sql`select id from two_factor_recovery_codes where id = ${theirs} for update`.execute(second.get<any>()))
+                    .rows,
+                ).toHaveLength(1);
+                await sql`insert into two_factor_recovery_codes (user_id, code_hash, created_at, updated_at) values (3, ${hash(300)}, now(), now())`.execute(
+                  second.get<any>(),
+                );
+              });
+            },
+            { isolationLevel: 'repeatable read' },
+          );
+        } finally {
+          await second.destroy();
+        }
+
+        expect(Number(await codesOf(1))).toBe(which === 'replaceRecoveryCodes' ? 1 : 0);
+        expect(Number(await codesOf(2))).toBe(2);
+        expect(Number(await codesOf(3))).toBe(1);
+      },
+      30_000,
+    );
+
+    // The documented gap locks of the covering read at REPEATABLE READ: a code for the account that another connection inserts waits for the commit. This test pins
+    // the locking read (`forUpdate()`); the old delete by `user_id` would pass it too, so it does not show the scan fix.
+    it.each(CASES)(
+      'makes a new recovery code of the account wait while a repeatable-read transaction of the app that called %s() is still open',
+      async (which) => {
+        const { call } = await seeded(which);
+        const second = secondConnection();
+
+        try {
+          await connections.transaction(
+            async () => {
+              await call();
+
+              // The second transaction pins its own connection and the timeout set here applies to its statements: the lock that the first transaction still holds ends the insert
+              // with errno 1205 after a second.
+              await expect(
+                second.transaction(async () => {
+                  await sql`set session innodb_lock_wait_timeout = 1`.execute(second.get<any>());
+                  await sql`insert into two_factor_recovery_codes (user_id, code_hash, created_at, updated_at) values (1, ${hash(150)}, now(), now())`.execute(
+                    second.get<any>(),
+                  );
+                }),
+              ).rejects.toMatchObject({ errno: 1205 });
+            },
+            { isolationLevel: 'repeatable read' },
+          );
+        } finally {
+          await second.destroy();
+        }
+
+        expect(Number(await codesOf(1))).toBe(which === 'replaceRecoveryCodes' ? 1 : 0);
+        expect(Number(await codesOf(2))).toBe(2);
+      },
+      30_000,
+    );
+
+    /** Counts the lock waits on locks of the transaction `trx` (an id of InnoDB); no other connection of the server is looked at. */
+    const waitsOn = async (trx: string) =>
+      Number(
+        (
+          await sql<{
+            n: number | string;
+          }>`select count(*) as n from performance_schema.data_lock_waits where blocking_engine_transaction_id = ${trx}`.execute(
+            other.get<any>(),
+          )
+        ).rows[0]!.n,
+      );
+
+    // The codes are locked in the order of the index, so a transaction that locks the last code of the account while the call waits for the first one cannot deadlock with it.
+    // Locked in the opposite order, the call would hold the last code while it waits for the first, and the two would wait for each other.
+    it.each(CASES)(
+      'does not deadlock with a transaction that locks the last recovery code of the account in the order of their hashes while %s() waits for the first one',
+      async (which) => {
+        const { call } = await seeded(which);
+        const ids = (
+          await sql<{ id: number }>`select id from two_factor_recovery_codes where user_id = 1 order by code_hash asc`.execute(
+            db(),
+          )
+        ).rows.map((row) => row.id);
+        const second = secondConnection();
+        const lock = (id: number) =>
+          sql`select id from two_factor_recovery_codes where id = ${id} for update`.execute(second.get<any>());
+
+        try {
+          let calling: Promise<void> | undefined;
+          const holding = second.transaction(
+            async () => {
+              await lock(ids[0]!);
+              const trx = // Not information_schema.innodb_trx: its contents are cached for a tenth of a second.
+                (
+                  await sql<{
+                    trx_id: string;
+                  }>`select engine_transaction_id as trx_id from performance_schema.data_locks where lock_type = 'RECORD' and thread_id = (select thread_id from performance_schema.threads where processlist_id = connection_id()) limit 1`.execute(
+                    second.get<any>(),
+                  )
+                ).rows[0]!.trx_id;
+
+              // A transaction of the app, so that a deadlock victim is not run again.
+              calling = connections.transaction(() => call(), { isolationLevel: 'read committed' });
+              const deadline = Date.now() + 10_000;
+
+              while ((await waitsOn(String(trx))) === 0) {
+                if (Date.now() > deadline) throw new Error('The call did not come into a lock wait within ten seconds.');
+                await pause(20); // the poll waits for work to happen; it does not measure it
+              }
+
+              await lock(ids[ids.length - 1]!);
+            },
+            { isolationLevel: 'read committed' },
+          );
+          const settled = [
+            ...(await Promise.allSettled([holding])),
+            ...(await Promise.allSettled([calling ?? Promise.reject(new Error('The call never started.'))])),
+          ];
+
+          expect(settled.map((result) => (result.status === 'fulfilled' ? 'fulfilled' : String(result.reason)))).toEqual([
+            'fulfilled',
+            'fulfilled',
+          ]);
+        } finally {
+          await second.destroy();
+        }
+
+        expect(Number(await codesOf(1))).toBe(which === 'replaceRecoveryCodes' ? 1 : 0);
+        expect(Number(await codesOf(2))).toBe(2);
+      },
+      30_000,
+    );
+
+    // The first delete of a recovery code, the one that every caller runs, throws the deadlock error. Whether InnoDB picks the transaction of the store's call as the victim is not
+    // promised; what is promised is that the store's own transaction runs again and a transaction of the app does not.
+    describe('when the first delete of a recovery code of the account fails with the deadlock error of InnoDB', () => {
+      const seededCodes = async (which: (typeof CASES)[number]) => {
+        const twoFactor = new TwoFactorStore(connections, clock);
+        const passkeys = new PasskeyStore(connections, clock);
+
+        await twoFactor.replaceRecoveryCodes(1, [hash(1), hash(2), hash(3)]);
+        await twoFactor.replaceRecoveryCodes(2, [hash(100)]);
+        if (which === 'removeTotp') await twoFactor.startSetup(1, 'secret');
+        if (which === 'passkey remove') await passkeys.create(passkey);
+      };
+      /** The call of the case on the stores over `on`; the codes of account 1 are gone after it, or replaced by one. */
+      const callOn = async (which: (typeof CASES)[number], on: Connections) => {
+        if (which === 'replaceRecoveryCodes') return new TwoFactorStore(on, clock).replaceRecoveryCodes(1, [hash(200)]);
+        if (which === 'removeTotp') return new TwoFactorStore(on, clock).removeTotp(1, { lastFactor: true });
+        const pk = (await new PasskeyStore(connections, clock).forUser(1))[0]!.id;
+
+        expect(await new PasskeyStore(on, clock).remove(1, pk, { lastFactorAllowed: true })).toEqual({
+          ok: true,
+          value: { lastFactor: true },
+        });
+      };
+
+      it.each(CASES)('runs %s() again where the store opens its own transaction, and deletes every code', async (which) => {
+        await seededCodes(which);
+        const { proxied, state } = failingOnce(RECOVERY_CODES_TABLE);
+
+        await callOn(which, proxied);
+        expect(state.thrown).toBe(1);
+        expect(Number(await codesOf(1))).toBe(which === 'replaceRecoveryCodes' ? 1 : 0);
+        expect(Number(await codesOf(2))).toBe(1);
+      });
+
+      it.each(CASES)(
+        'lets the deadlock error reach the caller of %s() inside a transaction of the app, which is not run again, and keeps every code',
+        async (which) => {
+          await seededCodes(which);
+          const { proxied, state } = failingOnce(RECOVERY_CODES_TABLE);
+
+          await expect(connections.transaction(() => callOn(which, proxied))).rejects.toMatchObject({ errno: 1213 });
+          expect(state.thrown).toBe(1);
+          expect(Number(await codesOf(1))).toBe(3);
+          expect(Number(await codesOf(2))).toBe(1);
+        },
+      );
     });
   });
 

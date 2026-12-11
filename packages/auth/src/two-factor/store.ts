@@ -52,6 +52,41 @@ export const RECOVERY_CODE_COLUMNS = [
   'updated_at',
 ] as const satisfies readonly (keyof RecoveryCodeTable)[];
 
+/**
+ * @internal
+ * Deletes every recovery code of the account inside the caller's transaction; it opens none. `what` names the store for the error that a driver without SQL support for the stores gives.
+ *
+ * MySQL: at REPEATABLE READ and SERIALIZABLE, one `delete … where user_id = ?` can scan the whole table when the account owns most of it, and then locks the codes of other
+ * accounts until the commit. The codes are locked with a covering read through the `(user_id, code_hash)` index, in its own order (an order by id adds a sort and can move the read to the
+ * primary key), and deleted one by one by id.
+ *
+ * Postgres keeps one delete: it locks in the order of its plan, as the foreign key cascade of a deleted account does, and an order of this statement alone would differ from the
+ * cascade's and could deadlock with it. SQLite keeps it too: it has one writer and no row locks.
+ */
+export async function deleteRecoveryCodes(
+  connections: Connections,
+  table: typeof RECOVERY_CODES_TABLE,
+  userId: AuthUserId,
+  what: string,
+): Promise<void> {
+  const db = storeDatabase<{ [RECOVERY_CODES_TABLE]: Pick<RecoveryCodeTable, 'id' | 'user_id' | 'code_hash'> }>(
+    connections,
+    what,
+  );
+
+  if (!onMysql(connections)) {
+    await db.deleteFrom(table).where('user_id', '=', userId).execute();
+
+    return;
+  }
+
+  const ids = (
+    await db.selectFrom(table).select('id').where('user_id', '=', userId).orderBy('code_hash', 'asc').forUpdate().execute()
+  ).map((row) => row.id);
+
+  for (const id of ids) await db.deleteFrom(table).where('id', '=', id).execute();
+}
+
 /** What the store keeps for an account's authenticator: the secret still encrypted (the service decrypts it). */
 export interface TotpRecord {
   readonly encryptedSecret: string;
@@ -326,7 +361,7 @@ export class TwoFactorStore extends TwoFactorState {
 
     await this.#transaction(async () => {
       await db.deleteFrom(this.#twoFactor).where('user_id', '=', userId).execute();
-      if (lastFactor) await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
+      if (lastFactor) await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The two-factor store');
     });
   }
 
@@ -338,7 +373,7 @@ export class TwoFactorStore extends TwoFactorState {
   async #replaceCodes(userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
     const db = this.#db();
 
-    await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
+    await deleteRecoveryCodes(this.#connections, this.#recoveryCodes, userId, 'The two-factor store');
     if (codeHashes.length === 0) return;
     const now = this.#now();
 
@@ -348,7 +383,7 @@ export class TwoFactorStore extends TwoFactorState {
       .execute();
   }
 
-  /** A transaction; on MySQL a store's own at read committed, which locks no gaps (the recovery codes are deleted and inserted by `user_id`) and runs again after a deadlock. */
+  /** A transaction; on MySQL a store's own at read committed, which locks no gaps (the recovery codes are deleted by id after a locking read by `user_id`, and inserted) and runs again after a deadlock. */
   #transaction<R>(work: () => Promise<R>): Promise<R> {
     return onMysql(this.#connections) ? mysqlTransaction(this.#connections, work) : this.#connections.transaction(work);
   }
