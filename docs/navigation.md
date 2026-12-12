@@ -430,7 +430,18 @@ useBlocker({ when: drawing.length > 0, message: 'Discard your drawing?' });
 
 While the guard holds, a visit elsewhere, Back, Forward and closing the dialog it is in ask first, through the app's confirm
 dialog. Closing the tab and reloading get the browser's own question, whose words a page cannot choose. The form's own submit
-passes its guard. Background requests never ask, and neither does a sign-in or sign-out, which always loads the page anew.
+passes its guard.
+
+A partial reload, "load more" and a reload of the page keep the page, so they ask nothing. The exception is an answer that is
+a page of the app but not the one they kept, such as `back()` without a `Referer`, which lands on `/`, or the same page under
+another address, or an answer that closes a dialog over the one it kept. Then the guard asks before that page is shown. Stay keeps the page, its props and its address, but the request
+has already run on the server, so an uploaded file is stored, and its flash messages show. A dialog's request that the server
+answers with a page asks about the page and the dialogs beneath it.
+
+Background requests never ask. An answer that would close a dialog with a guard or replace a guarded page is dropped instead:
+a page, a dialog in place and a dialog over a dialog. Two answers are not asked about: one that leaves the app or is no page (a
+redirect to another site, a download), and the answer that closes a dialog (`closeLayer()`). A sign-in or sign-out never asks
+either, because it always loads the page anew.
 
 What a page may stop is limited on purpose, so that no page can trap its user:
 

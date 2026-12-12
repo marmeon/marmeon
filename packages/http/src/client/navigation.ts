@@ -11,6 +11,7 @@ import type { DeferredResult, FlashKey, FlashMessage, ValidationErrors } from '.
 import {
   ENTRY_HEADER,
   LOCATION_HEADER,
+  MAX_LAYER_DEPTH,
   protocolHeaders,
   REGION_HEADER,
   speaksProtocol,
@@ -132,7 +133,9 @@ export interface VisitOptions extends VisitCallbacks {
   headers?: Record<string, string>;
   /**
    * A partial reload: the server sends (and computes) only these props of the current page, merged into the props the page
-   * has. Applies when the response is the same page component; `always()` props come anyway.
+   * has. Applies when the response is the same page component; `always()` props come anyway. An answer that is another page of
+   * the app (a redirect elsewhere) asks the navigation guard first, as any visit does, unless `ignoreGuards` passes it; in the
+   * background it is dropped instead (see `async`). See docs/navigation.md#leaving-with-unsaved-changes.
    */
   only?: readonly string[];
   /** A partial reload of every prop but these (`optional()`/`defer()` props still only by name, with `only`). */
@@ -142,7 +145,7 @@ export interface VisitOptions extends VisitCallbacks {
   /**
    * In the background (a poll, "load more" as you scroll): no progress bar, it does not cancel the visit under way
    * and a newer visit does not cancel it. It lands only on the page it started from — moved on meanwhile, the
-   * answer is dropped.
+   * answer is dropped, and so is any answer that would close a dialog with a guard or replace a guarded page (a page, a dialog in place, a dialog over a dialog).
    */
   async?: boolean;
   /**
@@ -930,8 +933,37 @@ export class Navigator {
         // The server answered with a layer (it may, to any visit) and nothing loaded the layers yet: their code
         // first — never shown as a page, never dropped.
         if (page.layer && !(await this.#needLayers(signal, page.url))) return undefined;
-        // A layer that closed while its visit was out (Escape mid-request) gets no answer: it would open the layer again.
-        if ((background && (core.left || core.key !== fromKey || core.transitioning)) || from?.layer.closed) return undefined;
+        // A layer that closed while its visit was out (Escape mid-request) gets no answer: it would open the layer again. A
+        // request in the background also lands only where it started (the document still here, the page it started from).
+        const gone = () =>
+          (background && (core.left || core.key !== fromKey || core.transitioning)) || from?.layer.closed === true;
+
+        if (gone()) return undefined;
+        // The answer may take more off the screen than the visit asked about before it went: a partial reload, a reload of the same
+        // page and a background request asked nobody, a dialog's request only about the dialog. A redirect elsewhere (`back()`
+        // without a Referer lands on `/`) asks now, before anything of it lands; in the background it is dropped instead.
+        const takes = takenBy(
+          page,
+          {
+            current,
+            from,
+            level,
+            partial: partial !== undefined,
+            inPlace: partial !== undefined || replace || preserveUrl,
+            layers: core.layers.length,
+            url: request.url,
+          },
+          core.window.location.href,
+        );
+        const asked = keeps ? () => false : pending.leaving;
+        const unasked = (at: number) => takes(at) && !asked(at);
+
+        if (options.ignoreGuards !== true && core.blocking(unasked, options.ignoreGuards).length > 0) {
+          if (background || !(await core.mayLeave(unasked, options.ignoreGuards)) || signal.aborted) return undefined;
+          // The visit's layer may have closed meanwhile.
+          if (gone()) return undefined;
+        }
+
         // The answer replaces what the parts and the patches showed — in the same render (the server's props then, or its errors).
         for (const part of parts) part.landed?.();
         for (const [target, ids] of patched) target.settle(ids, false, { quiet: true });
@@ -1724,6 +1756,56 @@ export class Navigator {
     this.#inFlight?.abort();
     this.#drawing?.abort();
   }
+}
+
+/** `url` as the address the browser shows for it: path and query, never the hash. */
+function addressOf(url: string, base: string): string {
+  const { pathname, search } = new URL(url, base);
+
+  return pathname + search;
+}
+
+/**
+ * The levels (0: the page, 1…: a layer's depth) an answer takes off the screen when it lands for a visit sent from `from` — none
+ * when it is the view the visit kept. Mirrors where `LayersFeature.place` puts an answer: a page replaces the page and the layers
+ * (unless it is the page under open layers reloading in place: then only the page, or nothing when it is the kept view), a layer
+ * answering its own layer lands in place and dismisses what is over it (its own level too, unless it is the kept view), another
+ * layer opens over `level` and dismisses what is above it, and one too deep is shown as a page.
+ */
+function takenBy(
+  page: PageObject,
+  visit: {
+    readonly current: PageObject;
+    readonly from: LayerControl | undefined;
+    readonly level: number;
+    readonly partial: boolean;
+    /** The page reloads where it is (a partial reload, `replace`, `preserveUrl`): open layers stay over it. */
+    readonly inPlace: boolean;
+    /** The layers on screen when the answer came. */
+    readonly layers: number;
+    readonly url: string;
+  },
+  base: string,
+): (at: number) => boolean {
+  const { current, from, level, partial } = visit;
+  const sameComponent = page.component === current.component;
+  const sameView =
+    sameComponent && [current.url, visit.url].some((address) => addressOf(address, base) === addressOf(page.url, base));
+
+  if (!page.layer) {
+    if (from) return () => true;
+    // The page under open layers reloading in place: the layers stay, only the page is replaced.
+    if (sameComponent && visit.inPlace && visit.layers > 0) return sameView ? () => false : (at) => at === 0;
+
+    return sameView && visit.layers === 0 ? () => false : () => true;
+  }
+
+  // The same layer in place: what is over it goes, even when the view is the one the visit kept.
+  if (from && (page.layer.key === from.layer.key || (partial && page.component === from.layer.page.component)))
+    return sameView ? (at) => at > level : (at) => at >= level;
+  if (level >= MAX_LAYER_DEPTH) return () => true;
+
+  return (at) => at > level;
 }
 
 /** The validation errors a page carries (the shared `errors` prop), or undefined when there are none. */

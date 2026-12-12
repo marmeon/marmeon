@@ -7,6 +7,7 @@ import {
   FLASH_WAITING_HEADER,
   LAYER_CLOSE_HEADER,
   LOCATION_HEADER,
+  MAX_LAYER_DEPTH,
   PAGE_HEADER,
   REGION_HEADER,
   type PageObject,
@@ -590,6 +591,519 @@ describe.each(PATHS)('the guard on the %s path', (path) => {
       await navigator.layers[0]!.visit('/users/1/links/1/remove', { layer: true });
       expect(navigator.layers).toHaveLength(2);
       expect(asked).toHaveLength(1);
+    });
+
+    describe('an answer that takes more off the screen than the visit asked about', () => {
+      const edit = () => page('/users/1/edit', { title: 'Draft' }, 'user-profile/Edit');
+      const dialog = (url: string) => ({
+        ...page(url, {}, 'user-profile/Edit'),
+        layer: { key: url, base: '/users/1' },
+      });
+
+      it('a partial reload answered with another page — back() without a Referer lands on / — asks first: Stay keeps the page, Leave shows it', async () => {
+        const { asked, confirm } = asking([false, true]);
+        const { win, fired, navigator, visible } = tab(edit(), undefined, {
+          confirm,
+        });
+
+        win.handler = () => pageResponse(withFlash(page('/', {}, 'Home'), toast('m1', 'Stored.')));
+        navigator.use(guard).add({ message: 'Unsaved changes.' });
+        const entries = win.entries.length;
+        const index = win.index;
+        const result = await navigator.visit('/media', {
+          method: 'post',
+          data: {},
+          only: [],
+          preserveState: true,
+        });
+
+        expect(result).toBeUndefined();
+        expect(asked).toEqual([{ kind: 'leave', message: 'Unsaved changes.' }]);
+        expect(visible().url).toBe('/users/1/edit');
+        expect(visible().component).toBe('user-profile/Edit');
+        expect(visible().props).toEqual({ title: 'Draft' });
+        expect(win.current.url).toBe(`${ORIGIN}/users/1/edit`);
+        expect(win.entries).toHaveLength(entries);
+        expect(win.index).toBe(index);
+        expect(fired).toEqual(['m1 Stored.']);
+
+        await navigator.visit('/media', {
+          method: 'post',
+          data: {},
+          only: [],
+          preserveState: true,
+        });
+        expect(asked).toHaveLength(2);
+        expect(visible().url).toBe('/');
+        expect(visible().component).toBe('Home');
+      });
+
+      it('a form’s own guard passes, another still asks — only after the answer is in', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = () => {
+          expect(asked, 'asked before the answer').toEqual([]);
+
+          return pageResponse(page('/', {}, 'Home'));
+        };
+
+        const own = { message: 'Own.' };
+
+        navigator.use(guard).add(own);
+        navigator.use(guard).add({ message: 'Other.' });
+        await navigator.visit('/media', {
+          method: 'post',
+          data: {},
+          only: [],
+          preserveState: true,
+          ignoreGuards: [own],
+        });
+        expect(win.requests).toHaveLength(1);
+        expect(asked).toEqual([{ kind: 'leave', message: 'Other.' }]);
+        expect(visible().url).toBe('/users/1/edit');
+      });
+
+      it('a visit that asked before it went does not ask again about the page it replaces', async () => {
+        const { asked, confirm } = asking([true]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = () => pageResponse(page('/elsewhere', {}, 'Home'));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        await navigator.visit('/media');
+        expect(asked).toHaveLength(1);
+        expect(visible().url).toBe('/elsewhere');
+      });
+
+      it('a dialog that closed while its request was out gets no question — the page answer lands unasked', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+        let release: (response: Response) => void = () => undefined;
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => new Promise<Response>((resolve) => (release = resolve)) as unknown as Response;
+        const sent = navigator.layers[0]!.visit('/users/1/links', {
+          method: 'post',
+          data: {},
+        });
+
+        await settle();
+        await navigator.layers[0]!.close();
+        release(pageResponse(page('/', {}, 'Home')));
+        await sent;
+        expect(asked).toEqual([]);
+        expect(visible().url).toBe('/users/1');
+      });
+
+      it('the same page under another address — a normalising redirect — asks', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(page('/users?page=2', {}, 'users/Index'), undefined, { confirm });
+
+        win.handler = () => pageResponse(page('/users', {}, 'users/Index'));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        await navigator.visit('/people?page=9', {
+          only: ['users'],
+          preserveState: true,
+        });
+        expect(asked).toHaveLength(1);
+        expect(visible().url).toBe('/users?page=2');
+      });
+
+      it('the same page at the same address under open dialogs asks unless it reloads in place', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Unsaved.', layer: navigator.layers[0]! });
+        win.handler = () => pageResponse(page('/users/1'));
+        await navigator.visit('/users/1', {
+          method: 'post',
+          data: {},
+          preserveState: true,
+        });
+        expect(asked).toHaveLength(1);
+        expect(navigator.layers).toHaveLength(1);
+        await navigator.visit('/users/1', { only: ['x'] });
+        expect(asked).toHaveLength(1);
+        expect(navigator.layers).toHaveLength(1);
+      });
+
+      it('a layer’s partial reload answered in place with another address or another component asks about that layer', async () => {
+        const { asked, confirm } = asking([false, false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        const layer = navigator.layers[0]!;
+
+        navigator.use(guard).add({ message: 'Layer.', layer });
+        // The same layer at another address.
+        win.handler = () =>
+          pageResponse({
+            ...dialog('/users/1/other'),
+            layer: { key: '/users/1/edit', base: '/users/1' },
+          });
+        await layer.visit('/users/1/edit', { only: ['x'] });
+        expect(asked).toHaveLength(1);
+        // Another component at the address the visit asked for.
+        win.handler = () =>
+          pageResponse({
+            ...page('/users/1/edit', {}, 'other/Page'),
+            layer: dialog('/users/1/edit').layer,
+          });
+        await layer.visit('/users/1/edit', { only: ['x'] });
+        expect(asked).toHaveLength(2);
+      });
+
+      it('a layer’s partial reload answered with another key of the same component is still in place — it asks about that layer', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        const layer = navigator.layers[0]!;
+
+        navigator.use(guard).add({ message: 'Layer.', layer });
+        win.handler = () => pageResponse(dialog('/users/1/other'));
+        await layer.visit('/users/1/edit', { only: ['x'] });
+        expect(asked).toEqual([{ kind: 'leave', message: 'Layer.' }]);
+      });
+
+      it('a dialog’s request answered with a page of the dialog’s own component and address still asks about the page beneath', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => pageResponse(page('/users/1/edit', {}, 'user-profile/Edit'));
+        await navigator.layers[0]!.visit('/users/1/edit', { only: ['x'] });
+        expect(asked).toHaveLength(1);
+      });
+
+      it('a request from the deepest dialog answered with another dialog is shown as a page — it asks about every level', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        for (let depth = 1; depth <= MAX_LAYER_DEPTH; depth++) {
+          await (navigator.layers.at(-1)?.visit(`/d/${depth}`) ?? navigator.visit(`/d/${depth}`, { layer: true }));
+        }
+
+        expect(navigator.layers).toHaveLength(MAX_LAYER_DEPTH);
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => pageResponse(dialog('/d/over'));
+        await navigator.layers.at(-1)!.visit('/d/over', { method: 'post', data: {} });
+        expect(asked).toHaveLength(1);
+      });
+
+      it('a partial reload answered at the address the visit asked for is the kept view, though the page is elsewhere now', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator } = tab(page('/users', {}, 'users/Index'), undefined, { confirm });
+
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => pageResponse(page('/users?page=2', {}, 'users/Index'));
+        await navigator.visit('/users?page=2', {
+          only: ['users'],
+          preserveState: true,
+        });
+        expect(asked).toEqual([]);
+      });
+
+      it('a layer’s answer that is another layer over it asks about what is above it only; a page asks about the layers beneath too', async () => {
+        const { asked, confirm } = asking([false, false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        await navigator.layers[0]!.visit('/users/1/links');
+        const [first, second] = navigator.layers;
+
+        navigator.use(guard).add({ message: 'Page.' });
+        navigator.use(guard).add({ message: 'First.', layer: first! });
+        navigator.use(guard).add({ message: 'Second.', layer: second! });
+        const sent = win.requests.length;
+
+        // A partial reload of the first layer keeps it, so nothing is asked before it goes. Answered with another layer, it
+        // opens over the first and dismisses the second: only that one is asked.
+        win.handler = () =>
+          pageResponse({ ...page('/users/1/other', {}, 'other/Page'), layer: { key: '/users/1/other', base: '/users/1' } });
+        await first!.visit('/users/1/edit', { only: ['x'] });
+        expect(win.requests.length, 'the request did not run').toBe(sent + 1);
+        expect(asked).toEqual([{ kind: 'leave', message: 'Second.' }]);
+        expect(navigator.layers).toHaveLength(2);
+        // Answered with a page: every level goes, the page's guard first.
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        await first!.visit('/users/1/edit', { only: ['x'] });
+        expect(win.requests.length, 'the request did not run').toBe(sent + 2);
+        expect(asked).toEqual([
+          { kind: 'leave', message: 'Second.' },
+          { kind: 'leave', message: 'Page.' },
+        ]);
+        expect(navigator.layers).toHaveLength(2);
+      });
+
+      it('a request in the background answered with another page is dropped while a guard holds — nothing asked, nothing lands', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+        let dirty = true;
+
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        navigator.use(guard).add({ message: 'Unsaved.', active: () => dirty });
+        await navigator.visit('/users/1/edit', { async: true, only: ['x'] });
+        expect(asked).toEqual([]);
+        expect(visible().url).toBe('/users/1/edit');
+        dirty = false;
+        await navigator.visit('/users/1/edit', { async: true, only: ['x'] });
+        expect(visible().url).toBe('/');
+      });
+
+      it('a dialog’s request answered with a page asks about the page beneath', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(page('/users/1'), undefined, {
+          confirm,
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        expect(navigator.layers).toHaveLength(1);
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        await navigator.layers[0]!.visit('/users/1/links', {
+          method: 'post',
+          data: {},
+        });
+        expect(asked).toEqual([{ kind: 'leave', message: 'Unsaved.' }]);
+        expect(navigator.layers).toHaveLength(1);
+        expect(visible().url).toBe('/users/1');
+      });
+
+      it('an answer that is the view the visit kept asks nothing', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(page('/users', { users: [1] }, 'users/Index'), undefined, { confirm });
+
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => pageResponse(page('/users', { users: [2] }, 'users/Index'));
+        await navigator.visit('/users', {
+          only: ['users'],
+          preserveState: true,
+        });
+        win.handler = () => pageResponse(page('/users?page=2', { users: [3] }, 'users/Index'));
+        await navigator.visit('/users?page=2', {
+          only: ['users'],
+          preserveState: true,
+        });
+        win.handler = () => pageResponse(page('/users?page=3', { users: [4] }, 'users/Index'));
+        await navigator.visit('/users?page=3', {
+          preserveUrl: true,
+          only: ['users'],
+        });
+        expect(asked).toEqual([]);
+        expect(visible().component).toBe('users/Index');
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', {
+          layer: true,
+          ignoreGuards: true,
+        });
+        win.handler = () => pageResponse(dialog('/users/1/edit'));
+        await navigator.layers[0]!.visit('/users/1/edit', {
+          method: 'post',
+          data: {},
+        });
+        expect(navigator.layers).toHaveLength(1);
+        expect(asked).toEqual([]);
+        // Opening another layer over it dismisses nothing the visit did not ask about.
+        win.handler = () => pageResponse(dialog('/users/1/links'));
+        await navigator.layers[0]!.visit('/users/1/links');
+        expect(asked).toEqual([]);
+      });
+
+      it('a dialog reloaded in place answered with itself takes the dialogs over it — a guard there asks, in the background it drops the answer', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator } = tab(page('/users/1'), undefined, { confirm });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        await navigator.layers[0]!.visit('/users/1/links');
+        expect(navigator.layers).toHaveLength(2);
+        navigator.use(guard).add({ message: 'Nested.', layer: navigator.layers[1]! });
+        win.handler = () => pageResponse(dialog('/users/1/edit'));
+        await navigator.layers[0]!.visit('/users/1/edit', { async: true, only: ['x'] });
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(2);
+        await navigator.layers[0]!.visit('/users/1/edit', { only: ['x'] });
+        expect(asked).toEqual([{ kind: 'leave', message: 'Nested.' }]);
+        expect(navigator.layers).toHaveLength(2);
+      });
+
+      it('the page under open dialogs reloading in place at another address takes the page only — a guard on a dialog does not ask, one on the page does', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(page('/users?page=1', {}, 'users/Index'), undefined, { confirm });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+        win.handler = () => pageResponse(page('/users?page=2', {}, 'users/Index'));
+        await navigator.visit('/users?page=1', { only: ['users'], preserveState: true });
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(1);
+        expect(visible().url).toBe('/users?page=2');
+        navigator.use(guard).add({ message: 'Page.' });
+        win.handler = () => pageResponse(page('/users?page=3', {}, 'users/Index'));
+        await navigator.visit('/users?page=2', { only: ['users'], preserveState: true });
+        expect(asked).toEqual([{ kind: 'leave', message: 'Page.' }]);
+        expect(navigator.layers).toHaveLength(1);
+      });
+
+      it('the page under an open dialog reloaded partially and answered with another page asks about the dialog — Stay keeps it', async () => {
+        const { asked, confirm } = asking([false]);
+        const { win, navigator, visible } = tab(page('/users?page=1', {}, 'users/Index'), undefined, { confirm });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Layer.', layer: navigator.layers[0]! });
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        await navigator.visit('/users?page=1', { only: ['users'], preserveState: true });
+        expect(asked).toEqual([{ kind: 'leave', message: 'Layer.' }]);
+        expect(navigator.layers).toHaveLength(1);
+        expect(visible().url).toBe('/users?page=1');
+      });
+
+      it('a partial POST answered with back() to the page itself asks nothing — the new props show', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = () => pageResponse(page('/users/1/edit', { title: 'Saved' }, 'user-profile/Edit'));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        await navigator.visit('/media', { method: 'post', data: {}, only: [], preserveState: true });
+        expect(asked).toEqual([]);
+        expect(visible().props).toEqual({ title: 'Saved' });
+      });
+
+      it('a poll in the background answered with the same page lands with a guard active — nothing asked', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = () => pageResponse(page('/users/1/edit', { title: 'Polled' }, 'user-profile/Edit'));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        await navigator.visit('/users/1/edit', { async: true, only: ['title'] });
+        expect(asked).toEqual([]);
+        expect(visible().props).toEqual({ title: 'Polled' });
+      });
+
+      it('a dialog form’s validation re-render — its own dialog at the same address — asks nothing with a guard on that dialog', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator } = tab(page('/users/1'), undefined, { confirm });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+        await navigator.layers[0]!.visit('/users/1/edit', { method: 'post', data: {} });
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(1);
+      });
+
+      it('under open dialogs, replace and preserveUrl reload the page in place — the dialogs stay, nothing asked', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator } = tab(page('/users/1'), undefined, { confirm });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Dialog.', layer: navigator.layers[0]! });
+        win.handler = () => pageResponse(page('/users/1'));
+        await navigator.visit('/users/1', { replace: true, preserveState: true });
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(1);
+        await navigator.visit('/users/1', { preserveUrl: true });
+        expect(asked).toEqual([]);
+        expect(navigator.layers).toHaveLength(1);
+      });
+
+      it('a dialog that closes while the question is open gets no answer landed', async () => {
+        let answer: (leave: boolean) => void = () => undefined;
+        const { win, navigator, visible } = tab(page('/users/1'), undefined, {
+          confirm: () => new Promise<boolean>((resolve) => (answer = resolve)),
+        });
+
+        win.handler = (url) => pageResponse(dialog(new URL(url).pathname));
+        await navigator.visit('/users/1/edit', { layer: true });
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        const sent = navigator.layers[0]!.visit('/users/1/links', { method: 'post', data: {} });
+
+        await settle();
+        await navigator.layers[0]!.close();
+        answer(true);
+        expect(await sent).toBeUndefined();
+        expect(visible().url).toBe('/users/1');
+      });
+
+      it('a form’s own guard passes a request in the background too — the only guard, the answer lands', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+        const own = { message: 'Own.' };
+
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        navigator.use(guard).add(own);
+        await navigator.visit('/users/1/edit', { async: true, only: ['x'], ignoreGuards: [own] });
+        expect(asked).toEqual([]);
+        expect(visible().url).toBe('/');
+      });
+
+      it('the exception ignoreGuards: true — it passes every guard, so an answer elsewhere asks nothing and lands', async () => {
+        const { asked, confirm } = asking([]);
+        const { win, navigator, visible } = tab(edit(), undefined, { confirm });
+
+        win.handler = () => pageResponse(page('/', {}, 'Home'));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        await navigator.visit('/media', {
+          method: 'post',
+          data: {},
+          only: [],
+          ignoreGuards: true,
+        });
+        expect(asked).toEqual([]);
+        expect(visible().url).toBe('/');
+      });
+
+      it('a newer visit while the question is open wins — answering Leave afterwards lands nothing of the old answer', async () => {
+        let answer: (leave: boolean) => void = () => undefined;
+        const { win, navigator, visible } = tab(edit(), undefined, {
+          confirm: () => new Promise<boolean>((resolve) => (answer = resolve)),
+        });
+
+        win.handler = (url) => pageResponse(page(new URL(url).pathname === '/media' ? '/' : '/people', {}, 'Home'));
+        navigator.use(guard).add({ message: 'Unsaved.' });
+        const old = navigator.visit('/media', {
+          method: 'post',
+          data: {},
+          only: [],
+        });
+
+        await settle();
+        await navigator.visit('/people', { ignoreGuards: true });
+        answer(true);
+        expect(await old).toBeUndefined();
+        expect(visible().url).toBe('/people');
+      });
     });
 
     it('closing the tab or reloading while dirty gets the browser’s question — never after a 409 (signed out, a new build): the server wins', async () => {

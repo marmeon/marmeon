@@ -675,6 +675,51 @@ describe('a UI adapter on the client core alone (no UI framework)', () => {
     stop();
   });
 
+  it('asks through the adapter’s dialog when a partial reload is answered with another page: Stay keeps the page and its address', async () => {
+    window.fetch = ((input: string, init: RequestInit = {}) =>
+      new URL(input, 'https://app.test').pathname === '/media'
+        ? Promise.resolve(respond(page('media/Index', '/', {})))
+        : server(input, init)) as typeof fetch;
+    window.history.replaceState(null, '', '/users/1');
+    serverRenderedDocument(page('users/Show', '/users/1', { user: 'Ada' }));
+    const root = await rootElement('app');
+    const asked: string[] = [];
+    let answer = false;
+    const navigator = new Navigator({
+      features: [historyFallback],
+      initialPage: readInitialPage(),
+      render: async (next) => void (root.textContent = `${next.component} ${JSON.stringify(next.props)}`),
+      confirm: (request) => (asked.push(`${request.kind}: ${request.message}`), answer),
+    });
+    const stop = navigator.start();
+    const lift = navigator.use(guard).add({ message: 'Unsaved changes.' });
+    const before = root.textContent;
+
+    expect(
+      await navigator.visit('/media', {
+        method: 'post',
+        data: {},
+        only: [],
+        preserveState: true,
+      }),
+    ).toBeUndefined();
+    expect(asked).toEqual(['leave: Unsaved changes.']);
+    expect(root.textContent).toBe(before);
+    expect(window.location.pathname).toBe('/users/1');
+
+    answer = true;
+    await navigator.visit('/media', {
+      method: 'post',
+      data: {},
+      only: [],
+      preserveState: true,
+    });
+    expect(root.textContent).toContain('media/Index');
+    expect(window.location.pathname).toBe('/');
+    lift();
+    stop();
+  });
+
   it('shows an instant visit’s placeholder, remembers state per entry and postpones a new build — all from the core', async () => {
     let release!: () => void;
     let newBuild = false;
