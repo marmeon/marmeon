@@ -2036,7 +2036,8 @@ export interface SerialHooks {
   refuse?(query: CompiledQuery): Error | undefined;
   /**
    * Why a statement must not be sent, asked when it is sent through the connection (not its unlogged view), in the sender's call chain, before it is
-   * resolved and again right before it queues; unlike `refuse`, which is asked on its turn.
+   * resolved and again right before it queues; unlike `refuse`, which is asked on its turn. A stream asks it on its turn as well: the transaction
+   * it was admitted to can end while it waits for the turn.
    */
   admit?(query: CompiledQuery): Error | undefined;
   /** The connection's name, for the message when a query holds placeholders nobody resolves. */
@@ -2131,11 +2132,13 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
 
   /**
    * The stream, as an iterator of its own: a generator that nobody reads cannot give up its turn. It ends at the chunk it is fetching,
-   * once another query waits; `ended` then tells the lease it runs in, and its next read fails.
+   * once another query waits; `ended` then tells the lease it runs in, and its next read fails. `admitted` is asked again on its turn, beside
+   * `refuse`: the end of its transaction can fall between the sender's last admission and the turn, and the stream would then run after it.
    */
   function turnedStream(
     ended: (() => void) | undefined,
     plain: () => boolean,
+    admitted: ((query: CompiledQuery) => Error | undefined) | undefined,
     query: CompiledQuery,
     ...rest: unknown[]
   ): AsyncIterableIterator<QueryResult<unknown>> {
@@ -2189,7 +2192,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       try {
         if (!inner) {
           await take();
-          const refusal = refuse?.(query);
+          const refusal = admitted?.(query) ?? refuse?.(query);
 
           if (refusal) throw refusal;
           inner = stream(query, ...rest)[Symbol.asyncIterator]();
@@ -2257,13 +2260,13 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       const given = gate();
 
       if (given) throw given;
-      yield* turnedStream(ended, plain, query, ...rest);
+      yield* turnedStream(ended, plain, admit, query, ...rest);
     };
   // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
   // resolve is queued at once, so queries keep the order they were sent in.
   const unloggedView = {
     executeQuery: turned,
-    streamQuery: (query: CompiledQuery, ...rest: unknown[]) => turnedStream(undefined, () => true, query, ...rest),
+    streamQuery: (query: CompiledQuery, ...rest: unknown[]) => turnedStream(undefined, () => true, undefined, query, ...rest),
   } as unknown as DatabaseConnection;
   const resolving = (query: CompiledQuery) => {
     if (hooks.deferred?.(query)) return hooks.resolve!(query, unloggedView);
