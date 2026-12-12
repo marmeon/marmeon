@@ -392,8 +392,11 @@ describe.runIf(MYSQL_URL !== undefined)('the auth stores on MySQL', () => {
         const message =
           "These statistics no longer make the server leave the account's index for a delete of its sign-ins, so the test lacks the state the danger needs and must be rebuilt.";
 
-        if (keepOwn) expect(explained?.key, message).toBe('PRIMARY');
-        else expect(explained?.type, message).toBe('ALL');
+        // Either plan leaves the account's index: a scan of the whole table, or a range over the primary key, which MySQL 8.4 picks for the `id != ?` of the sign-in that stays.
+        expect(
+          explained?.type === 'ALL' || explained?.key === 'PRIMARY',
+          `${message} (type ${explained?.type}, key ${explained?.key})`,
+        ).toBe(true);
         const options = connections.options() as { url: string };
         const second = new Connections({
           connections: { default: { driver: 'mysql', url: options.url, poolMax: 1 } },
