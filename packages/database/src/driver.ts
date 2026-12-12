@@ -191,7 +191,8 @@ export class MarmeonDriver implements Driver {
    * end succeeds, kept after a failed commit until `rollback()` succeeds and, once the connection's release undid a transaction left open, until the connection is handed out again. A failed rollback of any kind becomes `failed`.
    * `retired`, `closed` and `failed` (an outermost rollback failed: the wrapper is dead and the raw connection gets a fresh one at its next hand-out): never
    * lifted. A frameless handle (the `trx` of Kysely's own transaction, or a `trx` used outside the callback's call chain) is sealed only while the end statement
-   * runs; after the lift Kysely's own state check takes over, and statements already queued in Kysely can still go out. A savepoint's handle is never sealed.
+   * runs; after the lift Kysely's own state check takes over, and statements already queued in Kysely can still go out — until Kysely releases the
+   * lease: from then on its gate refuses them, so they never reach the transaction of the next caller of the connection. A savepoint's handle is never sealed.
    * Work started in the callback's own call chain is refused by its frame. One more exit: a `begin` at depth 0 on a connection whose commit ended in D24 (no
    * rollback yet) lifts the seal; only a direct driver call reaches it.
    */
@@ -292,10 +293,17 @@ export class MarmeonDriver implements Driver {
    */
   #lease(connection: DatabaseConnection, frame?: TransactionFrame): DatabaseConnection {
     const lease: Lease = { connection, frame, done: false, transaction: false, ended: false, view: connection };
+    // Asked in the sender's call chain and again once the statement is resolved: one that waited (for the schema metadata) past the
+    // release would run in the transaction of whoever got the connection next. A lease its stream gave up refuses on its own (D33).
     const view = leaseOf(
       connection,
       () => this.#abandon(lease),
-      () => ((this.#leaseLost.get(lease.view) ?? 0) > 0 ? new TransactionError(withCode('D24', LEVEL_TAKEN)) : undefined),
+      () =>
+        lease.done && !lease.ended
+          ? new TransactionError(leaseReleased(this.#context.name))
+          : (this.#leaseLost.get(lease.view) ?? 0) > 0
+            ? new TransactionError(withCode('D24', LEVEL_TAKEN))
+            : undefined,
     );
 
     if (!view) return connection;
@@ -2453,6 +2461,14 @@ function leaseEnded(name: string): string {
     `This connection of "${name}" was given up when the stream that held it ended, because another query needed it, so nothing more is ` +
     'sent through it. Read the stream to the end or close it before you send other queries on that connection, or send them to another ' +
     'connection. See docs/queries.md#queries-take-turns.'
+  );
+}
+
+function leaseReleased(name: string): string {
+  return (
+    `This statement was sent on a connection of "${name}" after it was released (its transaction committed or rolled back, or its ` +
+    'query finished), so it was not sent: the connection may belong to another caller by now. Await every statement before the ' +
+    'transaction or callback ends. See docs/transactions.md#await-everything.'
   );
 }
 

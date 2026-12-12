@@ -366,6 +366,7 @@ The same holds for a nested `transaction()`: work that arrives after its savepoi
 Work on this connection that you started inside the callback also throws a `TransactionFinishedError` when it runs inside a `transaction()` on another connection that you started in the callback and that is still running after this transaction ended. Statements on the other connection itself are not affected.
 Such work never runs on the bare connection by accident.
 This guarantee covers work started inside the callback, in its call chain. A `trx` that you use outside that call chain, and Kysely's own transactions, rely on Kysely's checks: an un-awaited statement on them can still run after the end, so await every one.
+Once Kysely has released the connection of such a transaction, a statement that reaches it is refused with a `TransactionError`: it never runs in the transaction of whoever gets the connection next.
 
 A statement that is still running when the callback returns is no exception: if it fails while the transaction is still open, the transaction is rolled back and throws D24, as described under [Nested transactions](#nested-transactions).
 

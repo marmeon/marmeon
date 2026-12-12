@@ -1184,6 +1184,62 @@ describe('a statement of a transaction that waits to be resolved past its end', 
   });
 });
 
+describe("a statement on a lease of Kysely's own transaction that waits to be resolved past the release", () => {
+  const late = Compiled.raw('insert late');
+
+  /** Kysely's own `db.transaction()` without a frame: acquire, begin, the statement (not awaited), commit, release; then the next caller gets the connection. */
+  async function released(send: (lease: DatabaseConnection) => Promise<unknown>) {
+    const gate = Promise.withResolvers<void>();
+    const inner = stub({ context: waiting(() => gate.promise) });
+    const first = await inner.marmeon.acquireConnection();
+
+    await inner.marmeon.beginTransaction(first, {});
+    const pending = send(first).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+    await inner.marmeon.commitTransaction(first);
+    await inner.marmeon.releaseConnection(first);
+    const next = await inner.marmeon.acquireConnection();
+
+    await inner.marmeon.beginTransaction(next, {});
+    gate.resolve();
+    const error = await pending;
+
+    await inner.marmeon.commitTransaction(next);
+    await inner.marmeon.releaseConnection(next);
+
+    return { inner, error };
+  }
+
+  it('is refused and never runs in the transaction of the next caller on the same connection', async () => {
+    const { inner, error } = await released((lease) => lease.executeQuery(late));
+
+    expect(error).toBeInstanceOf(TransactionError);
+    expect((error as Error).message).toContain('was released');
+    expect(inner.sent).toEqual(['begin', 'commit', 'begin', 'commit']);
+  });
+
+  it('refuses a stream of it the same way', async () => {
+    const { inner, error } = await released(async (lease) => {
+      for await (const chunk of lease.streamQuery(late, 1)) void chunk;
+    });
+
+    expect(error).toBeInstanceOf(TransactionError);
+    expect(inner.sent).toEqual(['begin', 'commit', 'begin', 'commit']);
+  });
+
+  it('is refused at once when it is sent after the release', async () => {
+    const inner = stub({ context: waiting(() => Promise.resolve()) });
+    const lease = await inner.marmeon.acquireConnection();
+
+    await inner.marmeon.releaseConnection(lease);
+    await expect(lease.executeQuery(Compiled.raw('select 1'))).rejects.toThrow(TransactionError);
+    expect(inner.sent).toEqual([]);
+  });
+});
+
 /** The first statement a schema load sends (to hold it there). */
 async function firstCatalogQuery(): Promise<string> {
   const sent: string[] = [];
