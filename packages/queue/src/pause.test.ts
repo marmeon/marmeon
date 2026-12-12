@@ -3,7 +3,7 @@ import { Clock, createApplication, Logger, type Logger as LoggerType } from '@ma
 import { TestClock } from '@marmeon/core/testing';
 import { DatabaseServiceProvider } from '@marmeon/database';
 import * as v from 'valibot';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { app, gate, ProbeDriver, setup } from './__fixtures__/concurrency.ts';
 import { silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
@@ -854,7 +854,7 @@ describe('a worker and the paused queues', () => {
 });
 
 describe('QueueConnections pause, resume and paused', () => {
-  async function connections(env: Record<string, string> = {}) {
+  async function connections(env: Record<string, string> = {}, logger: LoggerType = silent) {
     const clock = new TestClock();
     const application = await createApplication(
       {
@@ -874,7 +874,7 @@ describe('QueueConnections pause, resume and paused', () => {
         },
         override: (container) => {
           container.instance(Clock, clock);
-          container.instance(Logger, silent);
+          container.instance(Logger, logger);
         },
       },
     );
@@ -961,6 +961,65 @@ describe('QueueConnections pause, resume and paused', () => {
     );
     expect(await queue.paused()).toEqual([]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('no queue counts as paused'));
+  });
+
+  describe('when the logger fails on the warning about a stored list that is none', () => {
+    /** Rejections nobody handled while a test ran. */
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const unhandled = () => {
+      const seen: unknown[] = [];
+      const listener = (reason: unknown) => void seen.push(reason);
+
+      process.on('unhandledRejection', listener);
+      onTestFinished(() => void process.off('unhandledRejection', listener));
+
+      return async () => {
+        await settle();
+        await settle();
+
+        return seen;
+      };
+    };
+    const sinks = {
+      throws: () => {
+        throw new Error('log sink down');
+      },
+      rejects: () => Promise.reject(new Error('log sink down')) as unknown as void,
+    };
+
+    for (const [how, warn] of Object.entries(sinks))
+      it(`still answers paused(), pause() and resume() when warn ${how}`, async () => {
+        const seen = unhandled();
+        let warned = 0;
+        // A plain function: a spy that returns a rejecting promise would handle the rejection itself.
+        const logger: LoggerType = {
+          debug() {},
+          info() {},
+          error() {},
+          warn() {
+            warned++;
+
+            return warn();
+          },
+          child: () => logger,
+        };
+        const { application, queue } = await connections({}, logger);
+
+        await using _application = application;
+        const cache = application.container.make(Cache);
+        const broken = () => cache.put(PAUSED_KEY('database'), 'not a list');
+
+        await broken();
+        expect(await queue.paused()).toEqual([]);
+        await broken();
+        await queue.pause('a');
+        expect(await queue.paused()).toEqual(['a']);
+        await broken();
+        await queue.resume('a');
+        expect(await queue.paused()).toEqual([]);
+        expect(warned, 'the warning was tried on each broken read').toBe(3);
+        expect(await seen()).toEqual([]);
+      });
   });
 
   it('refuses what a JavaScript caller can pass that the types do not allow', async () => {
