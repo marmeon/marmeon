@@ -1,7 +1,7 @@
 /**
  * `pnpm pack:smoke` — the framework as a stranger gets it: a new app (the starter kit with pnpm and `--agents`, `--minimal --npm`) made from the
  * tarballs by `create-marmeon` OUTSIDE the monorepo: install, test, build without .env, `marmeon start` (exactly one Node
- * process; no oxc-parser or pino-pretty loaded), `/login` 200, the notes demo (examples/notes), the recipes (examples/recipes), the landing's snippets (examples/landing), a package in the app's workspace (docs/package-workspace.md, run from its source and from its dist/), the packages of the app's own workspace under test (scripts/workspace-packages.ts), `install --prod`, Redis and S3 steps, the skills and `.mcp.json` the creator wrote with `--agents` (and none without it; the block of AGENTS.md names them) and `marmeon mcp` over stdio, and `marmeon doctor --json` (every check passed) in both apps.
+ * process; no oxc-parser or pino-pretty loaded), `/login` 200, the notes demo (examples/notes), the recipes (examples/recipes), the landing's snippets (examples/landing), a package in the app's workspace (docs/package-workspace.md, run from its source and from its dist/, built by the app's build script), the packages of the app's own workspace under test (scripts/workspace-packages.ts), `install --prod`, Redis and S3 steps, the skills and `.mcp.json` the creator wrote with `--agents` (and none without it; the block of AGENTS.md names them) and `marmeon mcp` over stdio, and `marmeon doctor --json` (every check passed) in both apps.
  *
  *   pnpm pack:smoke              # packs the current dist/ (pnpm build first; pnpm run ci does)
  *   pnpm pack:smoke --keep       # leaves the apps in $TMPDIR (the path is printed); a red run always keeps them
@@ -226,10 +226,10 @@ const KEY_SHAPE = /base64:[A-Za-z0-9+/]{43}=/;
 
 /**
  * Every place in what `marmeon build` wrote (`dist/`, `.marmeon/`) that holds something shaped like an `APP_KEY` or one of
- * `values` — the app's own secrets (the build has none, so none may end up there). Compressed copies are skipped: their
- * originals are read.
+ * `values` — the app's own secrets (the build has none, so none may end up there), and in the directories `extraDirs` names
+ * (relative to the app, such as a workspace package's `dist/`). Compressed copies are skipped: their originals are read.
  */
-export function secretsIn(app: string, values: readonly string[]): string[] {
+export function secretsIn(app: string, values: readonly string[], extraDirs: readonly string[] = []): string[] {
   const found: string[] = [];
   const walk = (dir: string): void => {
     if (!existsSync(dir)) return;
@@ -249,7 +249,7 @@ export function secretsIn(app: string, values: readonly string[]): string[] {
     }
   };
 
-  for (const dir of ['dist', '.marmeon']) walk(join(app, dir));
+  for (const dir of ['dist', '.marmeon', ...extraDirs]) walk(join(app, dir));
 
   return found;
 }
@@ -469,10 +469,16 @@ export class Smoke {
   }
 
   /**
-   * `marmeon build` as an image builds it: without the app's `.env` — no key, no name, no database — then what it wrote must
-   * hold no secret: neither the app's `APP_KEY` nor anything shaped like one (a placeholder a build phase might have used).
+   * `marmeon build` (or the command given, such as the app's `pnpm run build`) as an image builds it: without the app's `.env` —
+   * no key, no name, no database — then what it wrote must hold no secret: neither the app's `APP_KEY` nor anything shaped like one
+   * (a placeholder a build phase might have used). Scanned are the app's `dist/` and `.marmeon/` and the directories `scan` names
+   * (relative to the app, such as a workspace package's `dist/`); a build that writes elsewhere is not read.
    */
-  buildWithoutEnv(): string {
+  buildWithoutEnv(
+    command: string = join(this.app, 'node_modules/.bin/marmeon'),
+    args: string[] = ['build'],
+    scan: readonly string[] = [],
+  ): string {
     const env = join(this.app, '.env');
     const aside = join(this.app, '.env.aside-for-the-build');
 
@@ -480,16 +486,18 @@ export class Smoke {
     let output: string;
 
     try {
-      output = this.marmeon('build');
+      output = this.run(command, args);
     } finally {
       renameSync(aside, env);
     }
 
     const key = /^APP_KEY=(.*)$/m.exec(readFileSync(env, 'utf8'))?.[1] ?? '';
-    const leaked = secretsIn(this.app, [key]);
+    const leaked = secretsIn(this.app, [key], scan);
 
     if (leaked.length > 0)
-      throw new SmokeError(`marmeon build wrote a secret (or a placeholder key) into its output: ${leaked.join('; ')}`);
+      throw new SmokeError(
+        `${[command, ...args].join(' ')} wrote a secret (or a placeholder key) into its output: ${leaked.join('; ')}`,
+      );
 
     return output;
   }
@@ -1309,7 +1317,7 @@ async function main(): Promise<number> {
     );
     // A package in the app's workspace (docs/package-workspace.md): its source with the variable, its dist/ without — the app as found afterwards.
     await pnpmApp.step(
-      "a package in the app's workspace: dev, migrate and check run its source without dist/, build and start its dist/; each fails without the variable",
+      "a package in the app's workspace: dev, migrate and check run its source without dist/ and fail without the variable; the app's build script builds its dist/ and the app, start runs its dist/",
       () => checkWorkspacePackage(pnpmApp, pnpmFlags),
     );
     // The packages of the app's own workspace (sources, a source condition, built files, a guard) after the landing: the tests of the app run against them with and without the import of `virtual:marmeon/test-packages`.

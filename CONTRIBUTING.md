@@ -1246,10 +1246,11 @@ shortened, never deleted.
 The docs under `docs/` are the framework's documentation: one page per topic, in the order `apps/website/docs.config.ts` lists
 them. They are the only source, written in English for people who build apps. **A change to a public API, an environment
 default or a command changes its docs page in the same commit.** No check compiles the examples, except those of the recipes, of
-"Your First App" and of the section "A package in your app's workspace" of `docs/package-workspace.md`, which `pnpm test` and
-`pnpm pack:smoke` check against an app; for every other page that commit is where they stay true. That section's heading, the titles
-of its code blocks and its `sh` block are tied to `scripts/workspace-package-smoke.ts`: the smoke writes the files from the blocks and
-runs the commands, so a rename there fails the smoke and `scripts/workspace-package-smoke.test.ts`. Comments in the code follow [Comments](#comments).
+"Your First App", of the section "A package in your app's workspace" of `docs/package-workspace.md` and of the `package.json`
+block of its section "Build packages before the app", which `pnpm test` and `pnpm pack:smoke` check against an app; for every
+other page that commit is where they stay true. The two sections' headings, the titles of their code blocks, the `sh` block and
+the build script are tied to `scripts/workspace-package-smoke.ts`: the smoke writes the files from the blocks and runs the
+commands and the build script, so a rename there fails the smoke and `scripts/workspace-package-smoke.test.ts`. Comments in the code follow [Comments](#comments).
 `pnpm website:dev` shows the pages on http://localhost:3970. `docs/installation.md` and `docs/routing.md` are the model for every
 other page.
 
