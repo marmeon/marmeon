@@ -1,11 +1,13 @@
 import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
+import { join, matchesGlob, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Application } from '@marmeon/core';
 import {
+  definingLocations,
   escapesRoot,
   isNamespace,
   isViewName,
+  leavesApp,
   packageSurfaces,
   PAGE_TESTS_GLOB,
   PAGES_GLOB,
@@ -26,7 +28,6 @@ import {
 } from '@marmeon/http/internal';
 import { Router, type RouteDefinition } from '@marmeon/router';
 import { isControllerClass } from '@marmeon/router/internal';
-import { definingFiles } from './function-source.ts';
 
 /** Where the generated routes and views live, relative to the app root. Committed, like `bootstrap/database.d.ts`. */
 export const ROUTES_FILE = 'bootstrap/routes.ts';
@@ -339,10 +340,10 @@ export class RouteTypes {
       }
     }
 
-    for (const [fn, path] of await definingFiles(candidates)) {
-      if (path === undefined) continue;
+    for (const [fn, location] of await definingLocations(candidates)) {
+      if (location === undefined) continue;
       try {
-        const real = realpathSync.native(path);
+        const real = realpathSync.native(location.file);
 
         if (appFiles.has(real) && !leavesApp(realRoot, real)) unexported.add(fn);
       } catch {
@@ -352,25 +353,6 @@ export class RouteTypes {
 
     return { located, unexported };
   }
-}
-
-/**
- * Whether `file` is no proof of a class of the app: it lies outside `root` (a symlink out of the app), or a folder
- * between it and `root` (the root excluded) has its own `package.json`.
- */
-function leavesApp(root: string, file: string): boolean {
-  const outside = (path: string) => {
-    const below = relative(root, path);
-
-    return below.startsWith('..') || isAbsolute(below);
-  };
-
-  if (outside(file)) return true;
-  for (let dir = dirname(file); dir !== root && !outside(dir); dir = dirname(dir)) {
-    if (existsSync(join(dir, 'package.json'))) return true;
-  }
-
-  return false;
 }
 
 /** The names `<namespace>::<view>` of a package's views. */
