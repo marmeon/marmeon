@@ -162,6 +162,8 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     stillClaimed: [] as (boolean | Error)[],
     /** What was logged: level, message and context. */
     logs: [] as { level: string; message: string; context?: Readonly<Record<string, unknown>> }[],
+    /** Runs after a line is recorded, and what it throws or returns is what the logger does: a sink that fails. */
+    afterLog: undefined as ((level: string) => unknown) | undefined,
   };
   const db = () => connections.get<any>();
   const add = async (user: Partial<TestUser> & { id: number }): Promise<TestUser> => {
@@ -290,10 +292,16 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     socialUsersOf as never,
     clock,
     {
-      warn: (message: string, context?: Readonly<Record<string, unknown>>) =>
-        void state.logs.push({ level: 'warn', message, context }),
-      error: (message: string, context?: Readonly<Record<string, unknown>>) =>
-        void state.logs.push({ level: 'error', message, context }),
+      warn: (message: string, context?: Readonly<Record<string, unknown>>) => {
+        state.logs.push({ level: 'warn', message, context });
+
+        return state.afterLog?.('warn');
+      },
+      error: (message: string, context?: Readonly<Record<string, unknown>>) => {
+        state.logs.push({ level: 'error', message, context });
+
+        return state.afterLog?.('error');
+      },
     } as never,
     reauthenticator,
   );

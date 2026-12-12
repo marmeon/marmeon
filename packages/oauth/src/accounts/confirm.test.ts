@@ -186,6 +186,50 @@ describe.each(drivers)('SocialAccounts.confirm() on %s', (driver) => {
     ]);
   });
 
+  it('still opens the window when the logger throws on the line about the failed refresh', async () => {
+    w.store.touch = async () => {
+      throw new Error('database down');
+    };
+
+    let calls = 0;
+
+    w.state.afterLog = () => {
+      calls++;
+      throw new Error('sink is down');
+    };
+
+    expect(await w.accounts.confirm(confirming('idp-1', '1', ago(1_000)))).toEqual({ ok: true, value: undefined });
+    expect(calls).toBe(1);
+    expect(w.state.proofs).toHaveLength(1);
+  });
+
+  it('leaves no unhandled rejection when the logger returns a rejecting promise for the line about the failed refresh', async () => {
+    w.store.touch = async () => {
+      throw new Error('database down');
+    };
+
+    let calls = 0;
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => void unhandled.push(reason);
+
+    w.state.afterLog = () => {
+      calls++;
+
+      return Promise.reject(new Error('sink rejected'));
+    };
+
+    process.on('unhandledRejection', listener);
+    try {
+      expect(await w.accounts.confirm(confirming('idp-1', '1', ago(1_000)))).toEqual({ ok: true, value: undefined });
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', listener);
+    }
+
+    expect(calls).toBe(1);
+    expect(unhandled).toEqual([]);
+  });
+
   it('answers expired when the guard refuses the proof, and stores nothing', async () => {
     w.state.windowOpens = false;
     const untouched = (await w.store.find('idp', 'idp-1'))?.lastUsedAt;
