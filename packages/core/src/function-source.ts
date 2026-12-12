@@ -10,8 +10,10 @@ export interface FunctionLocation {
 
 /**
  * The file and line each function was defined at, read from V8's own record through an in-process inspector session;
- * `undefined` where V8 names no `file:` script (Vite's module runner, `vm` with a plain filename and `new Function` give
- * none). The line is V8's: for a class with a constructor, the constructor's line. The session runs synchronously, so no
+ * `undefined` where V8 names no `file:` script (Vite's module runner, `vm` with a relative filename and `new Function` give
+ * none). The file is the name V8 keeps for the script, not a proof of origin: code that names itself a `file:` URL
+ * (`//# sourceURL=`, `vm` with such a filename) is placed there. The line is V8's: for a class with a constructor, the
+ * constructor's line. The session runs synchronously, so no
  * app code runs while the debugger is on: a `debugger;` statement there would pause the main thread with nobody to resume it.
  */
 export async function definingLocations(fns: readonly Function[]): Promise<Map<Function, FunctionLocation | undefined>> {

@@ -86,7 +86,8 @@ function isAppSource(realRoot: string, real: string): boolean {
 
 /**
  * The file and line of the controller class `name` that `routes` hold — for the route at `routePath` when given. The class
- * comes from the routes, never from the name alone; V8 says which file defined it. Undefined (fail closed) when the name
+ * comes from the routes, never from the name alone; the file is the one V8 records for its script (code can name its own
+ * script a `file:` URL, so this is where Node loaded it from, not a proof). Undefined (fail closed) when the name
  * fits no class or more than one, when V8 names no file, and when the file is not one of the app's own sources: outside the
  * root (also through a link), below `node_modules` or `dist`, in a folder with its own `package.json`, or no `.ts`/`.tsx`.
  * See docs/devtools.md#the-bar-on-every-page.

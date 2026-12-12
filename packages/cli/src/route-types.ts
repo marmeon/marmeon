@@ -275,9 +275,9 @@ export class RouteTypes {
    * Which file exports each controller class, and which classes the app defines without exporting them. The router
    * only holds the class objects, so: find the app's files that declare a class of that name (a cheap prefilter),
    * import them (already loaded — the routes imported them) and compare identities. Two modules with a
-   * `ShowController` each are told apart. A class no file exports is `unexported` only when V8 says an app file
-   * defines it, outside any folder with its own `package.json` and inside the app root after symlinks; a same-named
-   * class of a package does not qualify.
+   * `ShowController` each are told apart. A class no file exports is `unexported` only when V8 records an app file
+   * for its script, outside any folder with its own `package.json` and inside the app root after symlinks; a same-named
+   * class of a package does not qualify (unless its code names its own script after an app file).
    */
   async #locateControllers(
     routes: readonly RouteDefinition[],
